@@ -6,6 +6,143 @@ first. Evidence tags as in [phones-as-data.md](../phones-as-data.md).
 Reproduce with `cargo run --example nemu-boot-rm561` (needs your own
 `rm561__09.98.mcusw`; pass its path if it is not in `firmware/`).
 
+## 2026-12-27 (night): secure ROM answered, NOR commands work; stops at the 0x20032210 poll
+
+**Result:** the boot passes the secure-ROM gateway, formats a flash area and
+stalls at 0xF0480F42, waiting for bit 0 of 0x20032210. The loop starts at icount
+48.04 M.
+
+**The boot info now reports the real flash chip.** The NOR bank tag carried
+lori47's Samsung IDs (0xEC/0x220C). It now has the Intel IDs from the flashing
+log (0x0089/0x8982), which the profile already listed. The firmware then picks
+another driver, so NOR commands differ from lori47's harness from here on.
+
+### Iterations
+
+| Item | 1 | 2 | 3 |
+|---|---|---|---|
+| Change | gateway returns 1 | Intel flash IDs in the boot info | Intel command set |
+| Stop | store fault, pc 0xFE0014A8 (Thumb), icount 40288596 | store fault, pc 0xFE0013A6 (Thumb), icount 40286465 | stall, pc 0xF0480F42 (Thumb), icount 48178866 |
+| Access | 0xF0 to flash 0x3FE0000 | 0xFF to flash 0x3FC0000 | reads of 0x20032210 return 0 |
+| Cause | Samsung driver resets the chip | Intel driver selects read-array mode | block not modelled |
+| Timer 44 load, IRQs | 0x8000, none | 0x8000, none | 0x7EF3, none |
+| Next fix | report the real chip | model the commands | answer the poll |
+
+### Secure-ROM calling convention
+
+From all 45 call sites in MCUSW (0xF0401514 to 0xF04028BE) \[M\]:
+
+| Register | Meaning |
+|---|---|
+| r0 | **physical** address of a 16-byte descriptor: UUID `ab0fbd96 af2ac271 d26264af`, a zero halfword, the service number |
+| r1 | 0x1F at 44 sites, 0 for service 0x1B |
+| r2, r3, stack | service arguments; pointers are physical |
+| r0 on return | 1 = success |
+
+- **r1 is not the service number.** The previous entry's "service 0x1F" was wrong.
+  The service of both calls in this boot is 0x18.
+- Services with call sites: 0x07, 0x0A, 0x0F to 0x15, 0x17, 0x18, 0x1A, 0x1B and
+  0x1D. 0x12 has 32 of the 45 sites and takes a further command number in a
+  structure on the stack.
+- Taurus describes the same descriptor on the X3-00. It returns 0 for 0x18, but
+  the callers here compare the result with 1 (0xF040181E, 0xF03F253C).
+- The firmware maps RAM over the first 1 KB of the 0xFFFF0000 page only, so the
+  gateway stays visible after the vectors are installed.
+
+**Gap: services that fill a buffer.** 0x18 and 0x1D return a word at r2. The HLE
+does not write it, because its meaning is unknown.
+
+- Both calls come from 0xF03F3078, which tests bit 4 of that word: 8 if set, 9 if
+  clear.
+- The word is leftover stack: 0xF01E8A8B, then 6. Bit 4 is clear both times, so
+  both calls give 9. That is luck, not a model.
+- 0xF040182A also refuses 0x18 when the word is 0. The boot has not reached it.
+
+### NOR commands
+
+The table is in `nor.rs`. In this boot the driver unlocks, programs and locks 31
+blocks: 0x1DC0000 to 0x215FFFF, 0x3FC0000 and 0x3FE0000 (31 buffered and 33
+single-halfword programs). It never erases: the area is already 0xFF.
+
+| Status bit | Use in the driver | nemu |
+|---|---|---|
+| 7 | ready | 0 for one read after an erase starts, else 1 |
+| 1, 3, 4, 5 | errors (mask 0x3A) | 0 |
+| 6 | erase suspended | 0 |
+
+- **"Always ready" would hang an erase.** The loop at 0xFE00142E ends only after
+  it has seen the chip busy.
+- Block locks are accepted and not enforced.
+- Programming or erasing drops the decoded code of the changed range at all four
+  addresses of the chip, not just at the address of the store.
+- Status mode covers one erase block. Real chips switch a partition; its size is
+  unknown \[I\].
+
+### Timer 36
+
+Loaded with 0x493E00 at icount 40.25 M. At 9.6 MHz \[I\] that is 0.5 s, or icount
+158 M, so the boot stalls long before it matters. The rate has more support now:
+the driver refuses arguments above 1000000, which fits microseconds and a limit of
+1 s. Not modelled yet.
+
+### Next fix
+
+0x20032200 is an I2C controller according to lori47. The init code at 0xF0480EEE
+writes 0x8000 to +0x24 and polls +0x10 bit 0. It then accepts 0x21, 0x22, 0x31,
+0x32, 0x36 or 0x38 in the low byte of +0x00.
+
+In an uncommitted build that answered 1 and 0x32, the boot went on for a short
+while and parked in the power-off loop at 0xF029A288. lori47 reached the same loop
+and traced it to CBUS reads of 0, which the firmware takes for an empty battery.
+**So the CBUS registers and battery values are needed right after this block.**
+
+### Transcript
+
+Register list shortened to the entries that no earlier transcript shows.
+
+```text
+reset, entry 0xF01003D0, tags at 0x18020000, image table at 0x18010800
+  icount     100000  pc 0xF01034C0
+  ...
+  icount   48063520  pc 0xF0480F44
+  icount   48163520  pc 0xF0480F46
+  stop: stall: a full chunk in a tight loop
+  pc 0xF0480F42 (Thumb, Flash), icount 48178866
+  r0-r12: FFD32200 0 74 0 1 D80BB538 8000 0 0 0 0 0 F03D27F1
+  sp D8D199F8 lr F0480F37 cpsr 4000013F sctlr 0009317F
+  IRQs delivered 0, INTC pending None, timer-44 load 0x7EF3
+  secure-ROM calls (HLE): 2
+    service 0x18 r0=30ECDF5C r1=1F r2=18013F2C r3=FFFF0809 [r2]=F01E8A8B -> 1 to F04015F3, icount 38936414
+    service 0x18 r0=30ECDF5C r1=1F r2=18013EFC r3=FFFF0809 [r2]=00000006 -> 1 to F04015F3, icount 38940341
+  recent blocks: F0480F46 F0480F42
+  Flash 0xF0100000+0x1152000: 6706 loads, 0 stores
+  Flash 0x00000000+0x4000000: 1016975 loads, 1016 stores
+  Flash 0x30100000+0x1152000: 207907 loads, 0 stores
+  Ram 0x08000000+0x100000: 26333 loads, 8571 stores
+  Ram 0x18000000+0x2000000: 7746363 loads, 3895362 stores
+  registers touched: 105
+    0x20030718 write x109, last 0xA8
+    0x20030720 read  x109, last 0x0
+    0x20032210 read  x47523, last 0x0
+    0x20032220 write x1, last 0x2
+    0x20032224 write x1, last 0x8000
+    0x20032C10 read  x2, last 0x0
+    0x20032CD4 write x1, last 0x40
+    0x20036914 write x190, last 0x1
+    0x20040168 read  x5, last 0x0
+    0x200401A8 write x1, last 0x493E00
+    0x20040208 read  x25, last 0x1
+    0x2004020C read  x1, last 0x1
+    0x20040508 write x1, last 0x50000
+    0x20100800 write x1, last 0x16
+    0x40000008 read  x64, last 0xFFFFFFFF
+    0x4000000C write x6, last 0x2C
+    0x40000020 write x4, last 0x24
+    0x40000024 write x4, last 0x2
+    0x40000090 write x29, last 0x0
+    0x4000009C write x1, last 0x0
+```
+
 ## 2026-12-27: calibration passes; interrupt path fixed; stops at the secure ROM gateway 0xFFFF0808
 
 **Result:** the delay calibration completes, the boot drives the LCD controller

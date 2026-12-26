@@ -32,15 +32,19 @@
 //!   \[M\]. `0xFFDxxxxx` addresses (such as the DSP mailbox `0xFFD36600`) are
 //!   the virtual aliases of `0x200xxxxx` and are therefore not mapped here.
 //! * RAM: nothing by default, so its first use is reported as a fault.
-//! * Secure ROM `0xFFFF0000`: not modelled. The exception vectors need no
+//! * Secure ROM `0xFFFF0000`: not mapped; calls through its gateway are
+//!   answered by the HLE in [`secure_rom`]. The exception vectors need no
 //!   stand-in: before it unmasks IRQs the firmware maps RAM at VA 0xFFFF0000
 //!   and writes its own table there \[M, 0xF01009C8\].
 
 pub mod bootinfo;
 pub mod intc;
+pub mod nor;
+pub mod secure_rom;
 
 use std::cell::{Ref, RefCell};
 use std::collections::{BTreeMap, VecDeque};
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
@@ -49,6 +53,8 @@ use nemu_cpu_arm926::{uc_error, Cpu, RegisterARM};
 use nemu_firmware::FpsxImage;
 
 use intc::{IntcState, RapIntc};
+use nor::Nor;
+use secure_rom::SecureCall;
 
 /// 64 MB Intel NOR \[H\].
 pub const NOR_SIZE: usize = 0x0400_0000;
@@ -313,7 +319,7 @@ fn irq_level(timers: &Mutex<TimersState>, intc: &Mutex<IntcState>, now: u64) -> 
 }
 
 enum Backing {
-    /// Read-only view of the chip from this flash offset.
+    /// View of the chip from this flash offset.
     Nor(u32),
     Ram(Vec<u8>),
 }
@@ -339,7 +345,10 @@ impl Window {
 
 /// Physical memory of a RAP phone. See the module doc.
 pub struct PhysBus {
-    nor: Rc<[u8]>,
+    nor: Nor,
+    /// Address ranges of flash that changed; the CPU collects them after the
+    /// store and drops the code it decoded from there.
+    code_changes: Vec<Range<u32>>,
     pub windows: Vec<Window>,
     regs: nemu_core::Bus,
     /// The most recent access nothing answered.
@@ -418,7 +427,7 @@ impl PhysBus {
             nor_window(NOR_PA_BASE, NOR_SIZE as u32, 0),
             nor_window(MCUSW_PA_BASE, MCUSW_SIZE, MCUSW_FLASH),
         ];
-        PhysBus { nor, windows, regs, last_fault: None }
+        PhysBus { nor: Nor::new(nor), code_changes: Vec::new(), windows, regs, last_fault: None }
     }
 
     fn window(&self, addr: u32) -> Option<usize> {
@@ -444,11 +453,10 @@ impl PhysBus {
             let w = &mut self.windows[i];
             w.loads += 1;
             let o = (addr - w.base) as usize;
-            let (mem, o) = match &w.backing {
-                Backing::Nor(flash) => (&self.nor[..], o + *flash as usize),
-                Backing::Ram(ram) => (&ram[..], o),
-            };
-            return Ok(mem[o..o + N].try_into().unwrap());
+            return Ok(match &w.backing {
+                Backing::Nor(flash) => self.nor.read(o + *flash as usize),
+                Backing::Ram(ram) => ram[o..o + N].try_into().unwrap(),
+            });
         }
         match self.regs.read(addr) {
             Ok(v) => Ok(v.to_le_bytes()[..N].try_into().unwrap()),
@@ -459,8 +467,8 @@ impl PhysBus {
         }
     }
 
-    /// Store `N` little-endian bytes. Stores to NOR fail: they are chip
-    /// commands, which are not modelled.
+    /// Store `N` little-endian bytes. Stores to NOR are chip commands; the ones
+    /// [`nor`] does not model fail, and so does any that is not a halfword.
     #[inline]
     pub fn store<const N: usize>(&mut self, addr: u32, bytes: [u8; N]) -> Result<(), uc_error> {
         let mut value = [0; 4];
@@ -476,6 +484,13 @@ impl PhysBus {
                         ram[o..o + N].copy_from_slice(&bytes);
                         true
                     }
+                    Backing::Nor(flash) if N == 2 => {
+                        let changed = self.nor.write((addr - w.base + *flash) as usize, value as u16);
+                        if let Some(r) = changed.clone().filter(|r| !r.is_empty()) {
+                            self.flash_changed(r.start as u32..r.end as u32);
+                        }
+                        changed.is_some()
+                    }
                     Backing::Nor(_) => false,
                 }
             }
@@ -486,6 +501,18 @@ impl PhysBus {
         }
         self.last_fault = Some(Access { addr, size: N as u32, stored: Some(value) });
         Err(uc_error::WRITE_UNMAPPED)
+    }
+
+    /// Note a changed range of flash offsets at every address it appears at.
+    fn flash_changed(&mut self, range: Range<u32>) {
+        for w in &self.windows {
+            if let Backing::Nor(flash) = w.backing {
+                let (start, end) = (range.start.max(flash), range.end.min(flash + w.size));
+                if start < end {
+                    self.code_changes.push(start - flash + w.base..end - flash + w.base);
+                }
+            }
+        }
     }
 }
 
@@ -511,6 +538,9 @@ impl nemu_cpu_arm926::Bus for CpuPort {
     fn write32(&mut self, addr: u32, v: u32) -> Result<(), uc_error> {
         self.0.borrow_mut().store(addr, v.to_le_bytes())
     }
+    fn take_code_changes(&mut self) -> Vec<Range<u32>> {
+        std::mem::take(&mut self.0.borrow_mut().code_changes)
+    }
     /// Only memory is executable: a jump into registers is a fetch fault.
     fn mapped(&self, addr: u32) -> bool {
         self.0.borrow().window(addr).is_some()
@@ -530,6 +560,8 @@ pub struct RapMachine {
     pub timers: Arc<Mutex<TimersState>>,
     /// IRQ exception entries performed by [`RapMachine::run`].
     pub irq_count: u64,
+    /// Every secure-ROM call so far, in order.
+    pub secure_calls: Vec<SecureCall>,
     bus: Rc<RefCell<PhysBus>>,
     trail: Rc<RefCell<VecDeque<u32>>>,
 }
@@ -587,7 +619,7 @@ impl RapMachine {
         })
         .unwrap();
         cpu.set_pc(ENTRY.into()).unwrap();
-        RapMachine { cpu, mmio, intc, timers, irq_count: 0, bus, trail }
+        RapMachine { cpu, mmio, intc, timers, irq_count: 0, secure_calls: Vec::new(), bus, trail }
     }
 
     fn pc_of(cpu: &Cpu) -> u32 {
@@ -646,7 +678,12 @@ impl RapMachine {
             // `run` takes the Thumb state from bit 0 of the address
             let begin = self.pc() | self.thumb() as u32;
             let left = (end - self.cpu.icount) as usize;
-            self.cpu.run(begin.into(), u32::MAX.into(), 0, left)?;
+            match self.cpu.run(begin.into(), u32::MAX.into(), 0, left) {
+                Err(uc_error::FETCH_UNMAPPED) if self.pc() | self.thumb() as u32 == secure_rom::GATEWAY => {
+                    self.secure_rom_call()
+                }
+                r => r?,
+            }
             if self.cpu.wfi || self.cpu.icount >= end {
                 return Ok(());
             }

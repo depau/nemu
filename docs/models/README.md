@@ -29,6 +29,7 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
 - `entry`: virtual address of the first firmware instruction.
 - `certificate`: a certified flash partition. `flash-addr` is an offset into the chip, not a CPU address.
 - `component`: `base` and `size` are 32-bit integers. Every other parameter is a string or an integer.
+- `hle` on a component: nemu replaces it with a stand-in; the value says what the stand-in does.
 - A component's tag covers all its facts. Put a fact with a different tag in a child node.
 
 ## Profiles

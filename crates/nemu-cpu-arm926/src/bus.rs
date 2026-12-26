@@ -13,6 +13,8 @@
 //! unmapped addresses return `READ_UNMAPPED` (c3emu's hooks live in the CPU;
 //! the bus only reports mappedness).
 
+use std::ops::Range;
+
 use crate::uc_error;
 
 pub(crate) const PAGE_BITS: u32 = 12;
@@ -32,6 +34,13 @@ pub trait Bus {
     /// hooks (which may map the page and retry) before failing the run.
     fn mapped(&self, _addr: u32) -> bool {
         true
+    }
+
+    /// Memory that the last write changed beyond the bytes it stored (a flash
+    /// erase, or another address of the same chip). The CPU asks after every
+    /// store and drops the code it decoded from these ranges.
+    fn take_code_changes(&mut self) -> Vec<Range<u32>> {
+        Vec::new()
     }
 
     /// Bulk read/write for loaders (defaults are bytewise).

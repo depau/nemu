@@ -62,6 +62,19 @@ impl<'a> Cpu<'a> {
         if self.code_lines[line >> 6] & (1 << (line & 63)) != 0 {
             self.smc(pa);
         }
+        for r in self.bus_mut().take_code_changes() {
+            self.invalidate_code(r);
+        }
+    }
+
+    /// nemu: a store changed all of `range` (physical, not empty).
+    fn invalidate_code(&mut self, range: std::ops::Range<u32>) {
+        for page in range.start >> PAGE_BITS..=(range.end - 1) >> PAGE_BITS {
+            let first = page << (PAGE_BITS - LINE_BITS);
+            if self.code_lines[(first >> 6) as usize] >> (first & 63) & 0xFFFF != 0 {
+                self.smc(page << PAGE_BITS);
+            }
+        }
     }
 
     #[cold]

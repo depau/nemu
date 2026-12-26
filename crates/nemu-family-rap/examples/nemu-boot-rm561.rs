@@ -2,7 +2,7 @@
 //! discovery). Runs from reset until something stops the firmware and reports
 //! the state there; the next model change comes from that report.
 //!
-//! `cargo run --release --example nemu-boot-rm561 [path/to/rm561__09.98.mcusw]`
+//! `cargo run --release --example nemu-boot-rm561 [path/to/rm561__09.98.mcusw [icount limit]]`
 
 use std::process::ExitCode;
 use std::rc::Rc;
@@ -19,7 +19,8 @@ const FIRMWARE: &str = concat!(
     "/../../firmware/rm561/files/Nokia 2700 (RM-561) 9.98/RM-561/rm561__09.98.mcusw"
 );
 const CHUNK: usize = 100_000;
-const CLEAN_ICOUNT: u64 = 100_000_000;
+/// Default limit. The first timeout of timer 44 is 4 s, or 940 M instructions.
+const CLEAN_ICOUNT: u64 = 2_000_000_000;
 /// A whole chunk inside this few distinct blocks, without a store to memory
 /// (a memset or memcpy makes progress), may be a stall.
 const STALL_BLOCKS: usize = 8;
@@ -56,9 +57,9 @@ fn loops(m: &mut RapMachine) -> bool {
     repeats && m.run(STALL_PERIOD).is_ok()
 }
 
-fn run(m: &mut RapMachine) -> Stop {
+fn run(m: &mut RapMachine, limit: u64) -> Stop {
     let stores = |m: &RapMachine| m.bus().windows.iter().map(|w| w.stores).sum::<u64>();
-    while m.cpu.icount < CLEAN_ICOUNT {
+    while m.cpu.icount < limit {
         let before = m.cpu.icount;
         let stores_before = stores(m);
         if let Err(e) = m.run(CHUNK) {
@@ -67,7 +68,7 @@ fn run(m: &mut RapMachine) -> Stop {
         if m.cpu.wfi {
             return Stop::Idle;
         }
-        println!("  icount {:>8}  pc 0x{:08X}", m.cpu.icount, m.pc());
+        println!("  icount {:>10}  pc 0x{:08X}", m.cpu.icount, m.pc());
         // ponytail: a poll that stores to memory is not detected and runs to
         // the instruction limit; a loop waiting for an interrupt is reported
         if m.cpu.icount - before == CHUNK as u64
@@ -128,6 +129,10 @@ fn report(m: &RapMachine, stop: &Stop) {
         m.intc.lock().unwrap().pending(),
         m.timers.lock().unwrap().load,
     );
+    println!("  secure-ROM calls (HLE): {}", m.secure_calls.len());
+    for call in &m.secure_calls {
+        println!("    {call}");
+    }
     let trail: Vec<String> = m.trail().iter().map(|p| format!("{p:08X}")).collect();
     println!("  recent blocks: {}", trail.join(" "));
     for w in bus.windows.iter().filter(|w| w.loads + w.stores > 0) {
@@ -143,6 +148,13 @@ fn report(m: &RapMachine, stop: &Stop) {
 
 fn main() -> ExitCode {
     let path = std::env::args().nth(1).unwrap_or_else(|| FIRMWARE.into());
+    let limit = match std::env::args().nth(2).map(|n| n.parse()).transpose() {
+        Ok(n) => n.unwrap_or(CLEAN_ICOUNT),
+        Err(e) => {
+            eprintln!("error: icount limit: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
     let bytes = match std::fs::read(&path) {
         Ok(b) => b,
         Err(e) => {
@@ -168,7 +180,7 @@ fn main() -> ExitCode {
     m.reg_write(68, RM561_TAGS).unwrap(); // r2
     println!("reset, entry 0x{ENTRY:08X}, tags at 0x{RM561_TAGS:08X}, image table at 0x{RM561_IMAGE_TABLE:08X}");
 
-    let stop = run(&mut m);
+    let stop = run(&mut m, limit);
     report(&m, &stop);
     ExitCode::SUCCESS
 }

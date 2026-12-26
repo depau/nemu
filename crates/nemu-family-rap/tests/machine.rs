@@ -210,3 +210,136 @@ fn irq_waits_for_the_global_mask_and_the_cpu_mask() {
     m.run(100).unwrap();
     assert_resumed_after_one_irq(&m, true);
 }
+
+/// Calls the secure-ROM gateway once from ARM or Thumb code in flash.
+fn gateway_caller(thumb: bool) -> RapMachine {
+    // blx r3; b .
+    let code: &[u32] = if thumb { &[0xE7FE_4798] } else { &[0xE12F_FF33, 0xEAFF_FFFE] };
+    let mut m = machine(vec![record(ENTRY_FLASH, code)], &[(0x1800_0000, 0x1000)]);
+    let mut descriptor = secure_rom::UUID.to_vec();
+    descriptor.extend([0, 0, 0x18, 0]);
+    m.write_ram(0x1800_0100, &descriptor);
+    m.write_ram(0x1800_0200, &0x1234_5678u32.to_le_bytes());
+    for (reg, v) in [(66, 0x1800_0100), (67, 0x1F), (68, 0x1800_0200), (69, secure_rom::GATEWAY)] {
+        m.reg_write(reg, v).unwrap();
+    }
+    m.cpu.set_pc(u64::from(ENTRY | thumb as u32)).unwrap();
+    m
+}
+
+#[test]
+fn secure_rom_call_succeeds_and_returns_to_its_caller() {
+    for thumb in [false, true] {
+        let mut m = gateway_caller(thumb);
+        // one at a time: a run may also begin at the gateway
+        for _ in 0..3 {
+            m.run(1).unwrap();
+        }
+        let size = if thumb { 2 } else { 4 };
+        assert_eq!((m.pc(), m.thumb()), (ENTRY + size, thumb));
+        let regs = [66, 67, 68, 69].map(|r| m.cpu.reg_read(nemu_cpu_arm926::Reg(r)).unwrap() as u32);
+        assert_eq!(regs, [1, 0x1F, 0x1800_0200, secure_rom::GATEWAY]);
+        let call = secure_rom::SecureCall {
+            icount: 1,
+            service: Some(0x18), // from the descriptor, not r1
+            args: [0x1800_0100, 0x1F, 0x1800_0200, secure_rom::GATEWAY],
+            at_r2: Some(0x1234_5678),
+            ret: 1,
+            caller: (ENTRY + size) | thumb as u32,
+        };
+        assert_eq!(m.secure_calls, [call]);
+        assert_eq!(m.cpu.bus_mut().read32(0x1800_0200), Ok(0x1234_5678), "the buffer is not made up");
+    }
+}
+
+#[test]
+fn only_the_thumb_gateway_is_answered() {
+    let mut m = gateway_caller(false);
+    m.reg_write(69, secure_rom::GATEWAY & !1).unwrap(); // enters in ARM state
+    assert_eq!(m.run(10), Err(uc_error::FETCH_UNMAPPED));
+    assert_eq!(m.secure_calls, []);
+}
+
+#[test]
+fn a_secure_rom_call_without_a_descriptor_is_logged() {
+    let mut m = gateway_caller(true);
+    m.reg_write(66, 0xDEAD_BEE0).unwrap();
+    m.run(10).unwrap();
+    assert_eq!(m.secure_calls[0].service, None);
+}
+
+/// Write command cycles to the chip through the window at PA 0.
+fn nor_write(m: &mut RapMachine, cycles: &[(u32, u16)]) {
+    for &(offset, value) in cycles {
+        assert_eq!(m.cpu.bus_mut().write16(offset, value), Ok(()), "0x{value:X} at 0x{offset:X}");
+    }
+}
+
+#[test]
+fn nor_programs_and_erases_like_the_firmware_driver() {
+    let mut m = machine(vec![record(0x15_FFFC, &[0x1111_1111, 0x2222_2222])], &[]);
+    let block = 0x16_0000;
+    let read = |m: &mut RapMachine, a: u32| m.cpu.bus_mut().read16(a).unwrap();
+
+    // unlock, then program one halfword (0xFE0012A8)
+    nor_write(&mut m, &[(block, 0x60), (block, 0xD0), (block, 0xFF), (block, 0x40), (block, 0x3302)]);
+    assert_eq!(read(&mut m, block), 0x80, "status: ready, no errors");
+    assert_eq!(read(&mut m, block - 2), 0x1111, "other blocks stay readable");
+    nor_write(&mut m, &[(block, 0x50), (block, 0xFF)]);
+    assert_eq!(read(&mut m, block), 0x2222 & 0x3302, "programming only clears bits");
+    assert_eq!(read(&mut m, 0xF012_0000), 0x2202, "seen in every window");
+
+    // buffered program (0xFE00112A); 0xFF and 0xD0 are data here
+    nor_write(&mut m, &[(block + 8, 0xE8)]);
+    assert_eq!(read(&mut m, block + 8), 0x80, "buffer available");
+    nor_write(&mut m, &[(block + 8, 1), (block + 8, 0xFF), (block + 10, 0xD0), (block + 8, 0xD0), (block, 0xFF)]);
+    assert_eq!(m.cpu.bus_mut().read32(block + 8), Ok(0x00D0_00FF));
+
+    // erase (0xFE001410), polling until busy was seen and then until ready
+    nor_write(&mut m, &[(block, 0x20), (block, 0xD0)]);
+    assert_eq!(read(&mut m, block) & 0x80, 0, "busy first");
+    nor_write(&mut m, &[(block, 0x70)]);
+    assert_eq!(read(&mut m, block), 0x80);
+    nor_write(&mut m, &[(block, 0xFF)]);
+    for a in [block, block + 8, block + 0x1_FFFC] {
+        assert_eq!(m.cpu.bus_mut().read32(a), Ok(u32::MAX));
+    }
+    assert_eq!(read(&mut m, block - 2), 0x1111, "only its own block");
+}
+
+#[test]
+fn nor_refuses_what_it_does_not_model() {
+    let mut m = machine(vec![], &[]);
+    let bus = m.cpu.bus_mut();
+    assert_eq!(bus.write16(0x10_0000, 0x98), Err(uc_error::WRITE_UNMAPPED), "CFI query");
+    assert_eq!(bus.write32(0x10_0000, 0xFF), Err(uc_error::WRITE_UNMAPPED), "not a halfword");
+}
+
+#[test]
+fn flash_writes_drop_decoded_code_in_every_window() {
+    let function = 0x18_2000;
+    let run = |target: u32, setup: u32, confirm: u32| {
+        // mov r0, #3; bx lr
+        let code = record(function, &[0xE3A0_0003, 0xE12F_FF1E]);
+        let mut m = machine(vec![code], &[(0x1800_0000, 0x1000)]);
+        // blx r4; mov r5, r0; strh r6, [r7]; strh r8, [r7]; strh r9, [r7]; blx r4; b .
+        let caller = [
+            0xE12F_FF34u32, 0xE1A0_5000, 0xE1C7_60B0, 0xE1C7_80B0, 0xE1C7_90B0, 0xE12F_FF34, 0xEAFF_FFFE,
+        ];
+        m.write_ram(0x1800_0000, &caller.map(u32::to_le_bytes).concat());
+        let called = MCUSW_BASE + function - MCUSW_FLASH;
+        for (reg, v) in [(70, called), (72, setup), (73, target), (74, confirm), (75, 0xFF)] {
+            m.reg_write(reg, v).unwrap();
+        }
+        m.cpu.set_pc(0x1800_0000).unwrap();
+        let end = m.run(50);
+        assert_eq!(m.cpu.reg_read(RegisterARM::R5), Ok(3), "ran before the write");
+        (end, m.cpu.reg_read(RegisterARM::R0).unwrap(), m.pc())
+    };
+    // program the immediate from 3 to 1 through another window
+    let (end, r0, _) = run(function, 0x40, 1);
+    assert_eq!((end, r0), (Ok(()), 1));
+    // erase the block by its first address, in another page
+    let (end, _, pc) = run(function & !0x1_FFFF, 0x20, 0xD0);
+    assert_eq!((end, pc), (Err(uc_error::INSN_INVALID), MCUSW_BASE + function - MCUSW_FLASH));
+}

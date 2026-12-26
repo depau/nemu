@@ -37,8 +37,7 @@ impl BootInfoBuilder {
     /// tag\]. Base 0 satisfies the type-8 VA formula
     /// `VA = 0xC0000000 + (type8_base - type0_base)`; size 0x40000000 is the
     /// constructed bank span containing every type-8 subregion \[M,
-    /// lori47\]. The NOR init compares the ids (Samsung 0xEC/0x220C for
-    /// RM-561).
+    /// lori47\]. The ids pick the NOR driver (0xF01993C0) \[M\].
     pub fn nor_bank(&mut self, size: u32, base: u32, manid: u32, devid: u32) {
         let mut payload = [0u32; 7];
         payload[0] = size;
@@ -239,7 +238,9 @@ pub fn rm561_boot_info(nor: &[u8]) -> Vec<(u32, Vec<u8>)> {
     tags.sdram(0x0200_0000, 0x1800_0000);
     tags.reserved_sdram(0x10_0000, 0x19E0_0000);
     tags.reserved_region(0x10_0000, 0x19F0_0000);
-    tags.nor_bank(0x4000_0000, 0, 0xEC, 0x220C);
+    // The IDs from the flashing log of a real phone; the firmware has a driver
+    // for this chip (0xF01994CC) [H]. lori47's harness reports a Samsung part.
+    tags.nor_bank(0x4000_0000, 0, 0x89, 0x8982);
     tags.nor_subregion(crate::MCUSW_SIZE, crate::MCUSW_PA_BASE); // -> VA 0xF0100000
     tags.nor_subregion(0x0300_0000, 0x0100_0000); // -> VA 0xC1000000
     tags.end();
