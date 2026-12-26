@@ -1,0 +1,125 @@
+# nemu architecture & roadmap
+
+Status: proposal, no code yet. Informed by docs/findings.md. Decisions marked **[decision]** are decided (2026-12-26, user).
+
+**[decision]** Target 2 confirmed **RM-561 / 2700c-2** (user-verified).
+**[decision]** License: **GPL-3.0-or-later**, docs CC-BY-SA. Same-license code (c3emu, lori47, Taurus) may be copied directly; ngfxe's MPL-2.0 core files usable with attribution; **djr's emulator is GPL-2-only — reference as documentation only, never copy code**. No Unicorn (GPL-2-only, incompatible).
+**[decision]** Greenfield nemu, not a fork. c3emu/lori47's single-device architecture conflicts with multi-phone phones-as-data + event-sourced core; GPL-3 means we can still lift their ARM926 core and lori47's memfd AArch64 JIT wholesale.
+
+## Guiding shape
+
+```
++---------------------------------------------------------------+
+| frontends: egui desktop / Android (Kotlin UI + JNI) / headless |
++----------------------------+----------------------------------+
+                             | core API (wasm-compatible, no I/O)
++----------------------------v----------------------------------+
+| nemu-core                                                    |
+|  phones-as-data: model profiles (memory map, LCD, keypad,    |
+|  ADC defaults, firmware entry, per-model quirks)             |
+|  + CPU core        + DSP (HLE default / LLE later)           |
+|  + MAD2/RAP, CCONT/AVILMA+BETTY, PCD8544/LCD, flash (NOR),    |
+|    keypad matrix, buzzer, vibra PWM, FBUS/MBUS                 |
++----------------------------+----------------------------------+
+                             | event stream out (frame, audio sample,
+                             | vibra on/off with raw regs, key scan in)
++----------------------------v----------------------------------+
+| peripherals on host: screen, cpal audio, Android haptics,     |
+| SIM/network stub (synthetic cell), GDB stub (gdbstub crate)  |
++---------------------------------------------------------------+
+```
+
+Event-sourced boundary: the core emits timestamped events (LCD frame, audio, vibra toggles with raw register values) and consumes timed input (key matrix states). Keeps haptics/audio mapping Kotlin-side, keeps core testable/deterministic/replayable (ngfxe's trace-and-diff model).
+
+## Target order — 2700 first (user decision, 2026-12-26)
+
+**[decision]** **RM-561 / 2700c-2 first**, 3310 second. Rationale (user's): it's the phone that matters most to them; publicly unsolved (bigger win); NOR flash keeps its memory model simple. Accepted tradeoffs vs the 3310-first path: less prior art (nobody reached its home screen), secure-ROM gateway must be HLE'd from day one, and its register maps are only partially known (lori47 report + Taurus proxy). The 3310 stays in scope as second target and as a cross-check of the multi-target core; its ecosystem (djr reference behavior, free reference firmware, four working emulators to diff against) still anchors our validation tooling.
+
+**[decision]** **Modular + pluggable against phone architectures**: crates split by architectural layer (CPU, DSP, machine bus, peripherals, model profiles), never per-phone projects. The 2700 and 3310 instantiate the same `Machine` from different profile data; shared DCT3/BB5 components live in families (`family/rap`, `family/dct3`) only where they're actually shared silicon (e.g. an LCD driver used by both, the NOR flash model). A phone = config data + at most a thin profile crate.
+
+## Platform A: Nokia 2700 classic (S40/BB5) — first target
+
+**[decision]** Rust, and reuse proven cores (below) — we are not writing a CPU core from scratch.
+
+**[decision]** Architecture = Taurus model: full-system LLE with HLE at three pain points. Evidence: Taurus boots X3-00 S40 to home screen + Java + sound with (1) secure-ROM gateway stubbed, (2) DSP/modem HLE (firmware decodes/mixes audio on ARM; DSP just plays PCM from a ring buffer), (3) SIM/network stubbed. lori47's RM-561 boot report gives a starting map (entry 0xF01003D0, IRQ controller 0x40000000, LCD 0x20022200, DSP mailbox 0x20036600).
+
+Scope (RM-561), ordered:
+1. ARM926EJ-S interpreter + MMU/CP15 (c3emu-derived, differential-fuzzed against reference until clean).
+2. Secure-ROM gateway HLE at 0xFFFF0808 (Taurus pattern: image-auth returns 1, no crypto), boot chain into MCUSW running in place at 0xF0100000 (entry 0xF01003D0).
+3. Machine bus + linear 64 MB Intel NOR model (clear-bits-only programming semantics).
+4. AVILMA + BETTY power/ADC/RTC (register encodings unknown — to be learned from the firmware, cross-check Taurus/lori47) reporting sane battery/temperature; wrong values make firmware power itself off.
+5. Interrupt controller 0x40000000: per-source + global mask semantics (lori47 found the +0x88/+0x8C/+0x90 global-mask twist the hard way).
+6. Timers + watchdog; DSP mailbox HLE 0x20036600 — answer before the handshake timeout resets the phone.
+7. LCD at 0x20022200 (240×320, panel ID unknown — study the firmware's init sequence).
+8. Keypad matrix (schematic or a study of the firmware needed), vibra via AVILMA.
+9. Peripheral stubs: BCM2048 BT/FM must answer HCI init or boot blocks; SIM/network stubs.
+10. Cap: home screen + menus; keypad-driven Java games later (M5).
+
+CPU: ARM926EJ-S with VMSAv5 MMU, CP15, FCSE PID (needed — X3-00 kernel writes it), BXJ-as-BX. **[decision]** copy c3emu's proven ARM926 interpreter (`cpu/`, GPL-3) into nemu as a starting core, and lift lori47's memfd AArch64 JIT when Android speed matters; differential-fuzz our copy against Unicorn as reference until divergence-free (Taurus method, minus its two documented Unicorn quirks). `rsemu-cpu-arm` (MIT) stays a watch-list alternative if the c3emu lineage stalls.
+
+NOR (linear 64 MB, not NAND) makes the 2700 flash model simpler than the X3-00's — one genuine advantage of this device.
+
+Performance note: interpreter alone may be too slow on Android (c3emu ~100 MIPS against a 208 MHz phone). JIT from day one on AArch64 is not needed for bring-up; add before shipping Android (lori47's memfd dual-mapping JIT proves it works inside Android apps).
+
+## Platform B: Nokia 3310 (DCT3) — second target
+
+Scope of the DCT3 core, ordered:
+1. ARM7TDMI BE32 interpreter + 2.25M SingleStepTests suite (big-endian gap: must extend/adapt — most suites are little-endian, ngfxe's port passes and is the license-clean reference).
+2. Memory map + boot at 0x200040 (djr's open `mad_reset.S` sequence = known-good landing zone).
+3. PCD8544 LCD, keypad matrix, CCONT (power/ADC: report a sane battery, else firmware powers off; watchdog), timers (incl. the 125/128 Timer0 divider quirk measured on real phones).
+4. **DSP HLE** (reference: djr's default mode — his own C54x interpreter exists as LLE escalation path; ROM6 dump can also come from the user's phone via his ESP32 tool or DSP bench).
+5. Buzzer/vibra PWM events; EEPROM-in-flash emulation (djr ships 10 I²C EEPROM templates as reference data).
+6. Model profiles: 3310 first, then 3330/3210/3410/8210 (one core covers all — done before, differences are page-level data).
+
+## Phones as data
+
+Model profile = declarative data (address map, LCD type, keypad matrix, ADC defaults, NVRAM location, firmware entry point, quirk flags), never code — the ngfxe approach (facts.yaml with per-fact evidence tags). This is also good preservation: the catalog itself documents the phones.
+
+Concrete workspace shape for the two decided targets:
+
+```
+nemu/                    (workspace)
+  crates/
+    nemu-core/           # Machine: bus, scheduler, events, replay; family-agnostic
+    nemu-cpu-arm926/     # ARM926EJ-S + MMU + CP15 (c3emu-derived)
+    nemu-cpu-arm7/       # ARM7TDMI BE32 (ngfxe-derived, MPL-2.0 file headers)
+    nemu-family-rap/     # BB5/RAP bits: secure-ROM HLE, IRQ ctl, AVILMA/BETTY, DSP mailbox HLE, NOR
+    nemu-family-dct3/    # MAD2, CCONT, COBBA-stub, PCD8544, DSP HLE, EEPROM-in-flash
+    nemu-models/         # profiles: rm561.toml, nhm5.toml, … (+ evidence notes)
+    nemu-host-desktop/   # egui frontend + cpal + trace tools
+    nemu-firmware/       # loaders/converters: FIASCO/DCT3 .fls, S40 mcusw/ppm/image
+  android/               # Gradle project, Kotlin UI + JNI
+  docs/                  # this documentation
+```
+
+Rule: `nemu-family-*` never references `nemu-models`, and both only meet inside `nemu-core`'s `Machine` assembly. A new phone = new TOML in `nemu-models` (+ a new family crate only for genuinely new silicon).
+
+## DSP strategy
+
+Default HLE everywhere (proven to reach full UI on both platforms). LLE (real C54x code) is stretch accuracy work, not a blocker; lori47/djr prove HLE suffices for UI/games.
+
+## Host platform
+
+- Desktop: egui (Linux/macOS/Windows, wasm too) + cpal audio. minifb/djr prove SDL-class is enough.
+- Android: Kotlin UI + JNI bridge + AArch64 JIT (interpreter is the oracle, Taurus pattern). ngfxe's Cranelift translator is an alternative for desktop JIT.
+- Deterministic core, wall-clock pacing outside; trace/diff format from day one for regression testing (ngfxe pattern) + golden LCD frames (bitplane pattern).
+
+## Validation plan
+
+1. CPU: ARM926 SingleStepTests; interpreter is the oracle for any later JIT. ARMv4T suite for the 3310 core (adapted BE).
+2. Bring-up: golden frames per firmware milestone (boot logo → date/time → home screen → menu → app).
+3. Real-hardware reference: the user's own 2700c (once revived — docs/hardware-bringup.md) for vibra/buzzer/battery measurements; the two 3310s for DCT3. Logic-analyzer trace capture is a possible future escalation; prior art mostly did fine without.
+4. Gammu/gnokii against the FBUS virtual serial port as an external conformance harness (djr pattern).
+
+## Milestones
+
+1. **M1 — 2700 boots.** ARM926 interpreter + MMU + bus + NOR + secure-ROM HLE + IRQ controller + DSP mailbox HLE; RM-561 v09.98 running from MCUSW to the date/time screen (parity with best public prior art), then past it to the home screen.
+2. **M2 — 2700 usable.** Keypad, LCD, audio path, vibra events, saved NVRAM; menus and settings navigable; first Java game if reachable. Android APK with interpreter, AArch64 JIT added.
+3. **M3 — 3310 boots.** ARM7 BE32 core (ngfxe-derived) + bus + PCD8544 + keypad + CCONT + HLE DSP; firmware reaches standby screen; deterministic replay; v5.79 reference image. Proves the multi-target `Machine` abstraction with the second family.
+4. **M4 — 3310 usable.** Menu/Snake II/composer, buzzer+vibra events, FBUS PTY (Gammu harness), Android build. Haptics channels A+B live.
+5. **M5 — multi-model expansion.** 2–3 more profiles per family from profile data alone.
+
+## Deferred, not current decisions
+
+- Add more phones later (other S40 editions, DCT4) via ngfxe-style profile data.
+- Whether to upstream shared improvements (ARM926 core fixes, RM-561 register maps) back to c3emu/lori47/Taurus after they are proven here.
