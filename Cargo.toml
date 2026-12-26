@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/nemu-core",
+    "crates/nemu-profile",
+    "crates/nemu-firmware",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/depau/nemu"
+
+[workspace.dependencies]
+kdl = "6"
+thiserror = "2"

@@ -1,0 +1,9 @@
+[package]
+name = "nemu-core"
+description = "Machine assembly: bus, scheduler, event stream — family-agnostic"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+thiserror = { workspace = true }

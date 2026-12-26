@@ -1,0 +1,13 @@
+[package]
+name = "nemu-profile"
+description = "KDL phone profiles: facts, not behavior (see docs/phones-as-data.md)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+nemu-core = { path = "../nemu-core" }
+kdl = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]

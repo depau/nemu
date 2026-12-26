@@ -1,0 +1,10 @@
+[package]
+name = "nemu-firmware"
+description = "Firmware loaders: DCT3 .fls/FIASCO, BB5 FPSX (mcusw/ppm/image)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+thiserror = { workspace = true }
+flate2 = "1"
