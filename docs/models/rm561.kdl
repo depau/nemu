@@ -18,8 +18,12 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
     // ---- Memory ----
 
     component "nor-flash" evidence="H" size=0x4000000 {
-        // Virtual, not physical: linear window, VA = base + offset (lori47 boot
-        // tags 0 and 8). The physical base is unproven.
+        // Linear window, VA = base + offset (lori47 boot tags 0 and 8).
+        // The chip also answers at PA 0 (the type-0 boot tag's bank base is 0;
+        // the MMU-on maps translate VA 0xCxxxxxxx to PA = flash offset), and
+        // MCUSW has a duplicate at the constructed type-8 base PA 0x30100000
+        // (VA formula gives 0xF0100000) — both evidenced by the lori47 harness
+        // physical map, modelled in Rust this slice.
         base 0xC0000000 evidence="M"
         toc-offset 0x40000
         // MCUSW executes in place through its own window, not the linear one:
@@ -74,9 +78,12 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
     component "rap-intc" evidence="H" base=0x40000000 size=0x1000 va=0xFFC00000 {
         pending-offset 0x08 evidence="M"  // pending IRQ number, 0xFFFFFFFF = none
         // Global mask registers; wrong semantics hang the firmware (lori47).
+        // Firmware dispatcher 0xF02A9584 (mcusw 09.98): read pending, write the
+        // IRQ number to ack-addr, write byte 3 to byte-ack-addr, call the
+        // handler table at 0xD80A8EE4, loop until pending = none.
         global-mask-offsets "0x88 0x8C 0x90" evidence="M"
-        ack-addr 0x20101000 evidence="M"
-        byte-ack-addr 0x20100800 evidence="M"
+        ack-addr 0x20101000 evidence="M"  // latches the serviced line
+        byte-ack-addr 0x20100800 evidence="M"  // dispatcher writes byte 3
     }
 
     component "lcd" evidence="H" base=0x20022200 va=0xFFD22200 width=240 height=320 {
@@ -93,10 +100,19 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
         ready-addr 0x20036704 evidence="M"   // bit 2 polled
     }
 
-    component "timer" evidence="M" base=0x20040128 irq=44
+    component "timer" evidence="M" base=0x20040128 irq=44  // +0x128 = compare (lori47)
     component "calibration-timer" evidence="M" base=0x20040480 va=0xFFD40480
     component "pin-mux" evidence="M" base=0x20031C00 va=0xFFD31C00
     component "clock-control" evidence="M" base=0x20032D80 va=0xFFD32D80  // bit 0 = ready
+    // The static MMU table also maps an unnamed 12K block at PA 0x20050000
+    // (VA 0xFFD50000): boot polls bit 1 of +0x14 in a bounded loop and parks
+    // in a deliberate `b .` on timeout (firmware 0xF010330C); identity
+    // unproven. Answered "ready" in Rust this slice.
+    //
+    // Vector page: the ROM base at 0xFFFF0000 holds the exception vectors;
+    // the IRQ vector enters the firmware trampoline at 0xF0100C58 [M,
+    // lori47]. Modelled as a synthesized 4 KB read-only page in Rust (the
+    // profile schema has no component for it yet).
     component "cbus" evidence="I" base=0x20030700 va=0xFFD30700 irq=36  // identity not proven
 
     // ---- Off-chip parts: no CPU address ----

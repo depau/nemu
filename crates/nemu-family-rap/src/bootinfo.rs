@@ -31,15 +31,32 @@ impl BootInfoBuilder {
         self.tags.extend_from_slice(payload);
     }
 
-    /// Tag 0x00: Physical NOR bank with manufacturer and device IDs.
-    ///
-    /// The firmware's NOR init reads these from the tag and compares them
-    /// against expected values (Samsung 0xEC/0x220C for RM-561).
-    pub fn nor_bank(&mut self, manid: u32, devid: u32) {
+    /// Tag 0x00: Physical NOR bank, payload `[size, base, manid, devid, 0,
+    /// 0, 0]` — seven words \[M, lori47 default_cfg; the report notes the
+    /// tag must not be shorter or NOR init reads the ids from the next
+    /// tag\]. Base 0 satisfies the type-8 VA formula
+    /// `VA = 0xC0000000 + (type8_base - type0_base)`; size 0x40000000 is the
+    /// constructed bank span containing every type-8 subregion \[M,
+    /// lori47\]. The NOR init compares the ids (Samsung 0xEC/0x220C for
+    /// RM-561).
+    pub fn nor_bank(&mut self, size: u32, base: u32, manid: u32, devid: u32) {
+        let mut payload = [0u32; 7];
+        payload[0] = size;
+        payload[1] = base;
+        payload[2] = manid;
+        payload[3] = devid;
+        let bytes: Vec<u8> = payload.iter().flat_map(|w| w.to_le_bytes()).collect();
+        self.push_tag(0x00, &bytes);
+    }
+
+    /// Tag 0x07: reserved SDRAM region, payload `{size, base}` \[M, lori47
+    /// default_cfg has one at {0x100000, 0x19E00000}; semantics unproven
+    /// there\]. Without it the firmware hits an alloc assert (lr 0xF01C2DFD).
+    pub fn reserved_sdram(&mut self, size: u32, base: u32) {
         let mut payload = [0u8; 8];
-        payload[0..4].copy_from_slice(&manid.to_le_bytes());
-        payload[4..8].copy_from_slice(&devid.to_le_bytes());
-        self.push_tag(0x00, &payload);
+        payload[0..4].copy_from_slice(&size.to_le_bytes());
+        payload[4..8].copy_from_slice(&base.to_le_bytes());
+        self.push_tag(0x07, &payload);
     }
 
     /// Tag 0x04: SDRAM region.
@@ -64,17 +81,17 @@ impl BootInfoBuilder {
         self.push_tag(0x05, &payload);
     }
 
-    /// Tag 0x08: NOR subregion for VA calculation.
+    /// Tag 0x08: NOR subregion inside the type-0 bank, payload `[size, base,
+    /// 0, 0, 0, 0]` — six words \[M, lori47 default_cfg\].
     ///
-    /// The firmware computes: `VA = 0xC0000000 + (type8_base - type0_base)`.
-    /// Multiple type-8 tags can be present for different partitions.
-    ///
-    /// `size` and `base` are the partition size and physical base.
+    /// The firmware computes `VA = 0xC0000000 + (type8_base - type0_base)`
+    /// and maps the subregion there, rewriting the tag's base PA -> VA.
     pub fn nor_subregion(&mut self, size: u32, base: u32) {
-        let mut payload = [0u8; 8];
-        payload[0..4].copy_from_slice(&size.to_le_bytes());
-        payload[4..8].copy_from_slice(&base.to_le_bytes());
-        self.push_tag(0x08, &payload);
+        let mut payload = [0u32; 6];
+        payload[0] = size;
+        payload[1] = base;
+        let bytes: Vec<u8> = payload.iter().flat_map(|w| w.to_le_bytes()).collect();
+        self.push_tag(0x08, &bytes);
     }
 
     /// Tag 0x0A: Image table pointer.
@@ -122,19 +139,26 @@ impl Default for BootInfoBuilder {
 
 /// Image table entry (0x20 bytes).
 ///
-/// The firmware reads entries until it finds one with offset -1 (0xFFFFFFFF).
+/// Evidence [M, lori47 report + firmware 0xF01031CC]: the name-search walks
+/// 0x20-byte entries comparing the string at `+0x14` and stops when that byte
+/// is 0xFF — the same layout as the real TOC at flash 0x400 (checked on the
+/// retail 09.98 mcusw: entries "RAP3"/"TOC" with name at +0x14). The word at
+/// +0x10 is a further field of unknown purpose [I] (0 in the real TOC's
+/// pointer entries).
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct ImageEntry {
-    /// Flash offset of the image.
+    /// Flash offset of the image; `find_image` returns base + offset.
     pub offset: i32,
     /// Size of the image in bytes.
     pub size: u32,
-    /// Load address (VA).
+    /// Load address (VA) [I].
     pub load_addr: u32,
-    /// Entry point or flags.
+    /// Entry point or flags [I].
     pub entry_point: u32,
-    /// Image name (12 bytes, null-padded).
+    /// Unknown fourth word [I]; 0 in the real TOC entries.
+    pub flags: u32,
+    /// Image name (12 bytes, null-padded), at offset +0x14 [M].
     pub name: [u8; 12],
 }
 
@@ -150,18 +174,21 @@ impl ImageEntry {
             size,
             load_addr,
             entry_point,
+            flags: 0,
             name: name_buf,
         }
     }
 
-    /// Terminator entry (offset = -1).
+    /// Terminator entry: the real TOC's erased entries are all 0xFF, and the
+    /// firmware's walk stops on a 0xFF name byte [M], so fill the lot.
     pub fn terminator() -> Self {
         Self {
             offset: -1,
-            size: 0,
-            load_addr: 0,
-            entry_point: 0,
-            name: [0; 12],
+            size: u32::MAX,
+            load_addr: u32::MAX,
+            entry_point: u32::MAX,
+            flags: u32::MAX,
+            name: [0xFF; 12],
         }
     }
 
@@ -188,21 +215,24 @@ mod tests {
     #[test]
     fn test_tag_format() {
         let mut builder = BootInfoBuilder::new();
-        builder.nor_bank(0xEC, 0x220C);
+        builder.nor_bank(0x0400_0000, 0, 0xEC, 0x220C);
         builder.end();
 
         let tags = builder.build();
 
-        // First tag: type 0x00, size 16 (8 header + 8 payload)
+        // First tag: type 0x00, size 36 (8 header + 28 payload: seven words)
         assert_eq!(&tags[0..4], &0x00u32.to_le_bytes());
-        assert_eq!(&tags[4..8], &16u32.to_le_bytes());
-        assert_eq!(&tags[8..12], &0xECu32.to_le_bytes()); // manid
-        assert_eq!(&tags[12..16], &0x220Cu32.to_le_bytes()); // devid
+        assert_eq!(&tags[4..8], &36u32.to_le_bytes());
+        assert_eq!(&tags[8..12], &0x0400_0000u32.to_le_bytes()); // size
+        assert_eq!(&tags[12..16], &0u32.to_le_bytes()); // base
+        assert_eq!(&tags[16..20], &0xECu32.to_le_bytes()); // manid
+        assert_eq!(&tags[20..24], &0x220Cu32.to_le_bytes()); // devid
+        assert_eq!(&tags[24..28], &0u32.to_le_bytes()); // tail zeroes
 
-        // End tag: type 0x02, size 8
-        assert_eq!(&tags[16..20], &0x02u32.to_le_bytes());
-        assert_eq!(&tags[20..24], &8u32.to_le_bytes());
-        assert_eq!(tags.len(), 24);
+        // End tag: type 0x02, size 8, right after the 36-byte type-0 tag
+        assert_eq!(&tags[36..40], &0x02u32.to_le_bytes());
+        assert_eq!(&tags[40..44], &8u32.to_le_bytes());
+        assert_eq!(tags.len(), 44);
     }
 
     #[test]
@@ -220,8 +250,9 @@ mod tests {
         assert_eq!(&bytes[8..12], &0xF0100000u32.to_le_bytes());
         // Check entry point
         assert_eq!(&bytes[12..16], &0xF01003D0u32.to_le_bytes());
-        // Check name
-        assert_eq!(&bytes[16..23], b"MCUSW\0\0");
+        // Check name: at +0x14, not +0x10 [M, firmware 0xF01031CC]
+        assert_eq!(&bytes[16..20], &0u32.to_le_bytes());
+        assert_eq!(&bytes[20..27], b"MCUSW\0\0");
     }
 
     #[test]
@@ -229,6 +260,8 @@ mod tests {
         let term = ImageEntry::terminator();
         let bytes = term.as_bytes();
         assert_eq!(&bytes[0..4], &0xFFFFFFFFu32.to_le_bytes());
+        // The firmware's walk stops on a 0xFF name byte at +0x14 [M]
+        assert_eq!(&bytes[20..24], &[0xFF; 4]);
     }
 
     #[test]
@@ -237,7 +270,7 @@ mod tests {
         let mut builder = BootInfoBuilder::new();
 
         // NOR bank (Samsung IDs)
-        builder.nor_bank(0xEC, 0x220C);
+        builder.nor_bank(0x0400_0000, 0, 0xEC, 0x220C);
 
         // IRAM
         builder.iram(0x4000, 0x08000000);

@@ -59,12 +59,15 @@ fn mmio_is_logged_and_reads_zero() {
     let bus = m.cpu.bus_mut();
     bus.write32(0x2002_2204, 0x0550_0000).unwrap();
     assert_eq!(bus.read32(0x2002_2204), Ok(0));
-    assert_eq!(bus.read8(0x4000_0008), Ok(0));
-    assert_eq!(bus.read8(0x4000_0008), Ok(0));
+    // The INTC pending register now reads the pending IRQ number
+    // (0xFFFFFFFF = none) [M] — as a byte load that is 0xFF.
+    assert_eq!(bus.read8(0x4000_0008), Ok(0xFF));
+    assert_eq!(bus.read8(0x4000_0008), Ok(0xFF));
     let log = m.mmio.lock().unwrap();
     assert_eq!(log[&(0x2002_2204, true)], (1, 0x0550_0000));
     assert_eq!(log[&(0x2002_2204, false)], (1, 0));
-    assert_eq!(log[&(0x4000_0008, false)], (2, 0));
+    // the pending read is logged with the value it returned (0xFFFFFFFF)
+    assert_eq!(log[&(0x4000_0008, false)], (2, 0xFFFF_FFFF));
     assert_eq!(log.len(), 3);
 }
 
