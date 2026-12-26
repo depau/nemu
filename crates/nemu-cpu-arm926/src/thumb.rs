@@ -1,6 +1,9 @@
 //! Thumb (16-bit) instruction set, ARMv5T: one small handler per format, chosen when
 //! a block is decoded (decode).
 
+//! Lifted from androettop/c3emu (`crates/c3emu/src/cpu/thumb.rs`, commit
+//! 9b0d3ae2da326e109428f64d8760ea823ee1b648); GPL-3.0-or-later, same project.
+
 use super::arm::{shift_imm, shift_reg};
 use super::block::OpFn;
 use super::{Cpu, Ex, R};

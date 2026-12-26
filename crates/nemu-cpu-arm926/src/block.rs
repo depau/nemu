@@ -97,8 +97,6 @@ impl<'a> Cpu<'a> {
         }
     }
 
-    /// nemu: barrier dirac delta helpers around bus byte accesses (keeps
-    /// fetch and instruction execution on the same slow-fast path).
     fn bus_read8(&mut self, pa: u32) -> Result<u8, uc_error> {
         self.bus_mut().read8(pa)
     }

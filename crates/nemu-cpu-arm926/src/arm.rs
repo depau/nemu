@@ -2,10 +2,11 @@
 //!
 //! Lifted from androettop/c3emu (`crates/c3emu/src/cpu/arm.rs`, commit
 //! 9b0d3ae2da326e109428f64d8760ea823ee1b648); GPL-3.0-or-later, same project.
-//! nemu fix: LDRD/STRD in `arm_mul_or_extra` were unreachable (the `sh`
-//! dispatch gave LDRD the STRD body and vice versa, and a real STRD
-//! encoding reached the SWP arm first); they are decoded and executed per
-//! the ARM926 TRM now.
+//! nemu: LDRD/STRD (superset of the halfword-transfer space, `sh` 2/3 with
+//! L=0) execute here — encoding verified against llvm-mc (armv5te):
+//! `ldrd rD,[rN,#imm]` = 0xE1C1_20D4-style, `strd` = 0xE1C1_20F4-style.
+//! Odd rD is UNPREDICTABLE (TRM): the encoding's even base is used, as
+//! upstream. Pinned by tests in `tests/`.
 
 use super::block::OpFn;
 use super::{Cpu, Ex, R};
@@ -496,9 +497,9 @@ impl<'a> Cpu<'a> {
             }
             return Ok(());
         }
-        // halfword / signed / doubleword transfers (sh: 1=LDRH/STRH, 2=LDRSB,
-        // 3=LDRSH; LDRD/STRD are sh == 0 and can never reach here because the
-        // `sh == 0` arm above took SWP/BX/multiply or the real doubleword code)
+        // halfword / signed / doubleword transfers
+        // (loads: sh 1=LDRH, 2=LDRSB, 3=LDRSH; stores: sh 1=STRH, 2=LDRD,
+        // 3=STRD — LDRD is a store-L encoding whose SH=10 marks the pair load)
         let p = i & (1 << 24) != 0;
         let u = i & (1 << 23) != 0;
         let wb = i & (1 << 21) != 0;
@@ -530,25 +531,19 @@ impl<'a> Cpu<'a> {
                 }
             }
             (false, 2) => {
-                // nemu fix: LDRD (sh == 2 store arm was executing the STRD
-                // semantics). rd is the lower register; odd rd is
-                // UNPREDICTABLE (TRM A9.6.47) — the even base is used.
-                let rd = rd & !1;
+                // LDRD (L = 0, SH = 10)
                 let lo = self.ld32(addr)?;
                 let hi = self.ld32(addr.wrapping_add(4))?;
                 if writeback {
                     self.w(rn, moved);
                 }
-                self.w(rd, lo);
-                self.w(rd + 1, hi);
+                self.w(rd & !1, lo);
+                self.w((rd & !1) + 1, hi);
             }
             _ => {
-                // nemu fix: STRD (the old `_` arm had the LDRD bodies'
-                // crossover; a genuine STRD fell through MUL first).
-                // AS(a).k = 0 && a.e = 1: sh == 3 store is STRSH?? --
-                // no: sh: 1=H,2=SB,3=SH loads, stores: 1=H, 2/3=D.
-                let rd = rd & !1;
-                let (lo, hi) = (self.r(rd), self.r(rd + 1));
+                // STRD (L = 0, SH = 11)
+                let rd2 = rd & !1;
+                let (lo, hi) = (self.r(rd2), self.r(rd2 + 1));
                 self.st32(addr, lo)?;
                 self.st32(addr.wrapping_add(4), hi)?;
                 if writeback {

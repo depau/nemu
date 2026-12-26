@@ -47,6 +47,9 @@ mod block;
 mod fxhash;
 mod thumb;
 
+#[cfg(test)]
+mod tests;
+
 pub mod bus;
 pub use bus::{Bus, RamBus};
 
@@ -830,17 +833,20 @@ impl<'a> Cpu<'a> {
     /// nemu: unaligned LDR rotates the word right by 8*(addr&3) — the ARMv5TE
     /// contract (c3emu kept QEMU's no-rotate model; on real ARM926 silicon the
     /// rotated load is architecturally defined, so it is implemented here).
+    /// The bus returns the ALIGNED word (Mem[addr AND NOT 3, 4] per the ARM
+    /// ARM); the CPU applies the rotation — the previous code rotated the
+    /// byte-composed unaligned word a second time.
     #[inline(always)]
     pub(crate) fn ld32(&mut self, va: u32) -> R<u32> {
-        let v = self.load_slow(va, 4, self.rd_perm)?;
+        let v = self.load_slow(va & !3, 4, self.rd_perm)?;
         Ok(v.rotate_right(8 * (va & 3)))
     }
 
     /// nemu: unaligned LDRH (bit 0 set) rotates the halfword right by 8 — the
-    /// ARMv5TE contract.
+    /// ARMv5TE contract. The bus returns the aligned halfword.
     #[inline(always)]
     pub(crate) fn ld16(&mut self, va: u32) -> R<u32> {
-        let v = self.load_slow(va, 2, self.rd_perm)?;
+        let v = self.load_slow(va & !1, 2, self.rd_perm)?;
         Ok(v.rotate_right(8 * (va & 1)))
     }
 
