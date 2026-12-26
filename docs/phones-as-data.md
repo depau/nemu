@@ -28,6 +28,32 @@ Code (component crates, shared across phones): how each component *behaves* (an 
 A component definition in the profile names a Rust type + hands it config. If a phone needs behavior no existing component has, that's a new component (code), not more profile data. This keeps profiles honest: they can't smuggle in logic, so they stay reviewable and diffable as pure facts.
 
 Escape valve: named `quirk` flags on component instances (`quirk "timer0-skips-3-of-128"`), each backed by code in the component + a doc entry. Never free-form expressions in profiles.
+## References, buses, and family import (proposed 2026-12-26)
+
+Linux devicetree's three wins, mapped to KDL (names instead of phandles —
+those exist for binary DTB size; a text format doesn't need them):
+
+```kdl
+component "rap-intc" id="intc" base=0x40000000 { ... }
+component "i2c" id="i2c0" base=0x... { clock-hz 2650000 }
+
+component "timers" id="timers" base=0x20040000 {
+    irq "intc" line=44 edge="rising" evidence="M"
+}
+component "avilma" id="power-i2c" bus="i2c0" addr=0x48 { ... }
+```
+
+- `id` = unique string; `irq`/`bus` reference by id; unknown id is a load
+  error. The machine builder resolves wires after parse — IRQ line
+  assignments become data, not hardcoded Rust.
+- Buses are components with an attach API; children carry `bus=` +
+  bus-local `addr` (DT address cells become typed KDL properties).
+- `model ... extends="families/rap"`: shared family peripherals live in a
+  family file; model nodes with the same id merge field-by-field, model
+  wins, arrays replace wholesale. **Every overridden field restates its
+  evidence tag** — provenance survives the merge; nothing inherits [M]
+  silently. This kills the copy-paste drift between same-family models
+  (3310/DCT4 later, RM-561's siblings first).
 
 ## Sketch: RM-561 as KDL
 
