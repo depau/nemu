@@ -33,6 +33,8 @@
 //! * RAM: nothing by default, so its first use is reported as a fault.
 //! * Secure ROM `0xFFFF0000`: not mapped; a call into it is a fetch fault.
 
+pub mod bootinfo;
+
 use std::cell::{Ref, RefCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
@@ -368,6 +370,21 @@ impl RapMachine {
 
     pub fn thumb(&self) -> bool {
         Self::thumb_of(&self.cpu)
+    }
+
+    /// Set a general-purpose register (0-15) or CPSR/SPSR (13).
+    pub fn reg_write(&mut self, reg: u32, value: u32) -> Result<(), uc_error> {
+        use nemu_cpu_arm926::Reg;
+        self.cpu.reg_write(Reg(reg as i32), value.into())
+    }
+
+    /// Write bytes to a RAM window at `addr`. Panics if the address is not in a RAM window.
+    pub fn write_ram(&mut self, addr: u32, data: &[u8]) {
+        let mut bus = self.bus.borrow_mut();
+        for (i, &byte) in data.iter().enumerate() {
+            bus.store::<1>(addr + i as u32, [byte])
+                .unwrap_or_else(|e| panic!("write_ram failed at 0x{:08X}: {e:?}", addr + i as u32));
+        }
     }
 
     pub fn bus(&self) -> Ref<'_, PhysBus> {

@@ -5,6 +5,8 @@
 // docs/research/2026-12-26-c3emu-core-porting-inventory.md section 2.2.
 // `base` is a physical address unless noted; `va` is where the firmware maps it.
 // PA/VA pairs come from the static MMU table at MCUSW+0x5500 (mcusw 09.98, lori47).
+//
+// Boot: firmware expects a boot-info tag list in r2 (docs/bringup/rm561-boot-log.md).
 model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
     // MCUSW header +0x148 = 0x3D0, plus the 0xF0100000 link address (mcusw 09.98, lori47).
     entry 0xF01003D0 evidence="H"

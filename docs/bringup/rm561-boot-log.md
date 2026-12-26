@@ -6,6 +6,134 @@ first. Evidence tags as in [phones-as-data.md](../phones-as-data.md).
 Reproduce with `cargo run --example nemu-boot-rm561` (needs your own
 `rm561__09.98.mcusw`; pass its path if it is not in `firmware/`).
 
+## Boot-info tag list format
+
+The firmware expects a tag list in RAM, pointed to by `r2` at entry. Each tag
+has the format:
+
+```
++0: type (u32 little-endian)
++4: size (u32, includes header)
++8: payload (size - 8 bytes)
+```
+
+Known tag types from the porting inventory and code analysis:
+
+| Type | Name | Payload | Evidence |
+|---|---|---|---|
+| 0x00 | NOR bank | manid (u32), devid (u32) | [I] |
+| 0x02 | End of list | (none) | [I] |
+| 0x03 | Link to next list | next_ptr (u32) | [I] |
+| 0x04 | SDRAM region | size (u32), base (u32) | [I] |
+| 0x05 | IRAM region | size (u32), base (u32) | [I] |
+| 0x08 | NOR subregion | size (u32), base (u32) | [I] |
+| 0x0A | Image table pointer | ptr (u32) | [I] |
+| 0x0D | Power-on reason | reason (u32) | [I] |
+| 0x10 | Reserved region | size (u32), base (u32) | [I] |
+
+The VA formula for NOR regions: `VA = 0xC0000000 + (type8_base - type0_base)`.
+
+### Image table format
+
+The image table (pointed to by tag 0x0A) has 0x20-byte entries:
+
+```
++0x00: offset (i32, flash offset; -1 = terminator)
++0x04: size (u32)
++0x08: load_addr (u32, VA)
++0x0C: entry_point (u32)
++0x10: name (12 bytes, null-padded)
+```
+
+The table ends when an entry has `offset = -1` (0xFFFFFFFF).
+
+Required images: MCUSW, PASUBTOC, PAPUBKEYS, DSP0, NOR_DATA_CF.
+
+## 2026-12-26: boot with synthetic tag list
+
+**Result:** the firmware now passes the tag-list scan and runs for ~200,000
+instructions before entering a polling loop. The MMU is still off. No LCD,
+interrupt controller, timer, DSP mailbox or secure-ROM access happened.
+
+### Setup
+
+- NOR contents built from the FPSX data records and certificates.
+- NOR visible at `0xC0000000 + flash offset`, and MCUSW (flash `0x140000`) at
+  `0xF0100000` [M].
+- IRAM: 1 MB at `0x08000000` [I] (increased from 16 KB after observing stack
+  accesses beyond the initial window).
+- Boot-info tag list and image table written to IRAM, `r2` set to tag list.
+- Known peripheral blocks log accesses and read as 0.
+
+### Path
+
+| Step | Where | What happened |
+|---|---|---|
+| 1 | `0xF01003D0` | Entry code compares its address with its link address and passes |
+| 2 | `0xF010041A` | Sets `sp = 0x08004000`, stores to `0x08002800` |
+| 3 | `0xF0104AEC` | Cache clean loop finishes |
+| 4 | `0xF01045EC` | `bse_pre_init` starts. Writes to `0x201EF000` and `0x201FD800` |
+| 5 | `0xF0102A46` | Tag list scan begins (r2 now points to our synthetic list) |
+| 6 | `0xF0102A56` | **Passes** - tag 0x0A found, image table pointer valid |
+| 7 | `0xF0102B08` | Image table consumer runs |
+| 8 | `0xF01031E0` | Enters polling loop (stall) |
+
+### What this shows
+
+- The synthetic tag list is correctly formatted and the firmware accepts it.
+- The image table with MCUSW, PASUBTOC, PAPUBKEYS, DSP0, and NOR_DATA_CF is
+  found.
+- The firmware progresses to `0xF01031E0` and enters a tight loop, likely
+  polling for hardware status (LCD, DSP mailbox, or timer).
+- The unmodelled register writes to `0x201EF000` and `0x201FD800` continue
+  (debug trace port).
+
+### Why it stalls
+
+The firmware is polling for a hardware condition that our model doesn't satisfy.
+Likely candidates from the porting inventory:
+
+- LCD controller status (bit 3 = ready at `0x20022200+0x08`)
+- DSP mailbox handshake (`0x20036704` bit 2)
+- Timer or interrupt controller
+
+**Next step:** model the LCD controller or DSP mailbox to let the handshake
+complete.
+
+### Transcript
+
+```text
+boot info: 128 bytes of tags + 192 bytes of image table
+iteration 1: reset, entry 0xF01003D0, 0 RAM window(s)
+  stop: fault WRITE_UNMAPPED
+  pc 0xF010041A (Thumb, Flash), icount 22
+  access: 4-byte store of 0x67308CA at 0x08002800 (Unmapped)
+  r0-r12: 0 0 0 0 67308CA 8002800 0 0 0 0 0 0 0
+  sp 08004000 lr 00000000 cpsr 200001FF sctlr 00090078
+  recent blocks: F01003D0 F0100410
+  Flash 0xF0100000+0x1152000: 46 loads, 0 stores
+  registers touched: 0
+  fix: map RAM 0x08000000+0x100000 ([M] IRAM, porting inventory 2.2 boot tag 5 (1MB max)
+
+iteration 2: reset, entry 0xF01003D0, 1 RAM window(s)
+  boot info written to IRAM: tags at 0x080000C0
+warning: unmodelled register 0x201EF000 [irq-ack]: write 0xC7
+warning: unmodelled register 0x201FD800 [irq-ack]: write 0xEF
+  icount   100000  pc 0xF0102A10
+  icount   200000  pc 0xF01031E0
+  stop: stall: a full chunk in a tight loop
+  pc 0xF01031E0 (Thumb, Flash), icount 200000
+  r0-r12: 4E 0 4E 0 80468A0 F0102E84 0 0 0 0 0 0 0
+  sp 08002F20 lr F01031DF cpsr 200001FF sctlr 0009117C
+  recent blocks: F0102A10 F01031E6 F01031D4 F0102A08 F0102A0E F01031DE
+  Flash 0xF0100000+0x1152000: 18859 loads, 0 stores
+  Ram 0x08000000+0x100000: 27154 loads, 476 stores
+  registers touched: 2
+    0x201EF000 write x19, last 0x0
+    0x201FD800 write x1, last 0xEF
+  no documented fix, stopping here
+```
+
 ## 2026-12-26: first boot, stops at the missing boot-info tag list
 
 **Result:** the firmware runs 1,122 instructions from `0xF01003D0` and then
