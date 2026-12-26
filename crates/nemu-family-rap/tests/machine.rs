@@ -92,3 +92,26 @@ fn only_cp14_undefs_are_skipped() {
     assert_eq!(m.run(100), Err(uc_error::INSN_INVALID));
     assert_eq!(m.pc(), ENTRY + 4);
 }
+
+#[test]
+fn calibration_timer_returns_nonzero() {
+    // Calibration timer at PA 0x20040480 should return non-zero at counter (+0x10) and latch (+0x14)
+    // Evidence: porting inventory notes "calibration timer VA 0xFFD40480 / PA 0x20040480,
+    // counter +0x10, latch +0x14"
+    // The timer peripheral is at base 0x20040000, so calibration timer is at offset 0x480
+    // Counter is at offset 0x480+0x10=0x490, latch at 0x480+0x14=0x494 from base
+    let mut m = machine(vec![], &[]);
+    let bus = m.cpu.bus_mut();
+    
+    // Counter register
+    assert_eq!(bus.read32(0x2004_0490), Ok(0xFFFF_FFFF), "counter returns non-zero");
+    
+    // Latch register
+    assert_eq!(bus.read32(0x2004_0494), Ok(0xFFFF_FFFF), "latch returns non-zero");
+    
+    // Other registers in the calibration timer block return 0 and log the access
+    assert_eq!(bus.read32(0x2004_0480), Ok(0), "unknown register returns 0");
+    
+    let log = m.mmio.lock().unwrap();
+    assert!(log.contains_key(&(0x2004_0480, false)), "access was logged");
+}

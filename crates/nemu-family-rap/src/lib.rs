@@ -148,6 +148,63 @@ impl Component for MmioLogger {
     }
 }
 
+/// Minimal timer model for the calibration timer at PA 0x20040480.
+///
+/// Evidence: porting inventory notes "calibration timer VA 0xFFD40480 / PA 0x20040480,
+/// counter +0x10, latch +0x14". The boot code accesses this timer; we model it as
+/// always-ready to avoid blocking boot on unmodelled timer IRQs.
+struct CalibrationTimer {
+    base: u32,
+    log: MmioLog,
+    /// Timer value - returns non-zero to indicate "expired" state
+    value: u32,
+}
+
+impl CalibrationTimer {
+    fn new(base: u32, log: &MmioLog) -> Self {
+        Self {
+            base,
+            log: log.clone(),
+            value: 0xFFFF_FFFF, // Non-zero = timer expired/ready
+        }
+    }
+
+    fn record(&self, offset: u32, write: bool, value: u32) {
+        let addr = self.base + offset;
+        let mut log = self.log.lock().unwrap();
+        let e = log.entry((addr, write)).or_insert_with(|| {
+            let what = if write { format!("write 0x{value:X}") } else { "read, returning 0".into() };
+            eprintln!("warning: unmodelled register 0x{addr:08X} [calibration-timer]: {what}");
+            (0, 0)
+        });
+        *e = (e.0 + 1, value);
+    }
+}
+
+impl Component for CalibrationTimer {
+    fn read(&mut self, offset: u32) -> u32 {
+        // Calibration timer is at PA 0x20040480, which is offset 0x480 from the timers base
+        // Counter is at +0x10 from calibration timer base = offset 0x490 from timers base
+        // Latch is at +0x14 from calibration timer base = offset 0x494 from timers base
+        match offset {
+            0x490 | 0x494 => self.value, // Counter and latch return non-zero
+            _ => {
+                self.record(offset, false, 0);
+                0
+            }
+        }
+    }
+    fn write(&mut self, offset: u32, value: u32) {
+        match offset {
+            0x490 | 0x494 => self.value = value, // Allow writing to counter/latch
+            _ => self.record(offset, true, value),
+        }
+    }
+    fn name(&self) -> &str {
+        "calibration-timer"
+    }
+}
+
 enum Backing {
     /// Read-only view of the chip from this flash offset.
     Nor(u32),
@@ -186,7 +243,14 @@ impl PhysBus {
     fn new(nor: Rc<[u8]>, log: &MmioLog) -> Self {
         let mut regs = nemu_core::Bus::new();
         for (name, base, size) in PERIPHERALS {
-            regs.attach(base, size, Box::new(MmioLogger { name, base, log: log.clone() }))
+            // Use CalibrationTimer model for the calibration timer at 0x20040480
+            // Evidence: porting inventory notes this timer is polled during boot
+            let comp: Box<dyn Component> = if name.contains("timers") {
+                Box::new(CalibrationTimer::new(base, log))
+            } else {
+                Box::new(MmioLogger { name, base, log: log.clone() })
+            };
+            regs.attach(base, size, comp)
                 .expect("PERIPHERALS do not overlap");
         }
         let nor_window = |base, size, offset| Window {

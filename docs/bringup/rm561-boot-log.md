@@ -90,15 +90,56 @@ interrupt controller, timer, DSP mailbox or secure-ROM access happened.
 
 ### Why it stalls
 
-The firmware is polling for a hardware condition that our model doesn't satisfy.
-Likely candidates from the porting inventory:
+**Evidence from tracing:** The loop at `0xF01031E0` does **not** poll any peripheral
+registers directly. The "registers touched" output shows only the debug trace port
+writes at `0x201EF000` and `0x201FD800` (from `bse_pre_init`, unrelated to the loop).
 
-- LCD controller status (bit 3 = ready at `0x20022200+0x08`)
-- DSP mailbox handshake (`0x20036704` bit 2)
-- Timer or interrupt controller
+The loop's code reads from **RAM at `0x080030F8`** (via
+`ldr r0, [sp, #0x1d8]` with sp=0x08002F20). The value at this location never
+changes, causing the infinite loop.
 
-**Next step:** model the LCD controller or DSP mailbox to let the handshake
-complete.
+This RAM location is likely a **mailbox or completion flag** that would be written
+by:
+- A DMA transfer completion (DMA controller not modeled)
+- An interrupt handler (interrupt controller not modeled)
+- A timer callback (timer device not modeled)
+
+The lori47 porting inventory notes that IRQ 44 (timer at PA `0x20040128`) and
+the DSP mailbox (PA `0x20036704` bit 2) are polled later in boot, but those
+accesses would happen through the interrupt controller or direct peripheral
+reads, which we don't see here.
+
+**Root cause:** The loop at `0xF01031E0` reads from **RAM at `0x080030F8`** (via
+`ldr r0, [sp, #0x1d8]` with sp=0x08002F20). This location is a **mailbox or
+completion flag** that should be written by hardware (DMA, interrupt controller,
+or timer callback) that is not modeled.
+
+The loop does **not** poll any peripheral directly - all memory accesses are to
+RAM or flash. The "registers touched" output confirms no MMIO accesses from the
+loop itself.
+
+**Evidence:**
+- The code has `ldr r0, [sp, #0x1d8]` at 0xF01031DE, reading from 0x080030F8
+- Register state at stall: r0=0x4E (value never changes)
+- No peripheral reads in the 0x200xxxxx range during the stall window
+- Calibration timer model at PA 0x20040480 did not affect the loop (confirmed:
+  loop doesn't access this peripheral)
+
+**What would unblock this:**
+1. Model the interrupt controller at PA 0x40000000 and timer IRQ 44 at PA 0x20040128,
+   allowing timer callbacks to update RAM mailboxes
+2. Model the DMA controller (if present) that writes completion status to RAM
+3. Identify the specific firmware function that should initialize 0x080030F8 and
+   HLE its expected behavior
+
+**Iteration summary:**
+- Iteration 1: Mapped 1MB IRAM at 0x08000000 (per boot tag 5 evidence)
+- Iteration 2: Stall at 0xF01031E0, icount=200,000, polling RAM mailbox 0x080030F8
+- Added calibration timer model at PA 0x20040480 (did not affect this stall)
+
+**Next iteration hypothesis:** The mailbox at 0x080030F8 is written by an interrupt
+handler or DMA completion. Model the INTC at PA 0x40000000 and timer at PA 0x20040128
+to generate the expected interrupt, or HLE the initialization of this mailbox.
 
 ### Transcript
 
