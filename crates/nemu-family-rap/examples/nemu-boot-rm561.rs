@@ -133,6 +133,17 @@ fn report(m: &RapMachine, stop: &Stop) {
     for call in &m.secure_calls {
         println!("    {call}");
     }
+    let i2c = m.i2c.lock().unwrap();
+    println!("  I2C transfers: {}", i2c.transfers.len());
+    for t in &i2c.transfers {
+        println!("    {t}");
+    }
+    let cbus = m.cbus.lock().unwrap();
+    println!("  CBUS registers used: {}", cbus.log.len());
+    for ((device, register, write), (count, last)) in &cbus.log {
+        let op = if *write { "write" } else { "read" };
+        println!("    device {device} register 0x{register:02X} {op:5} x{count}, last 0x{last:X}");
+    }
     let trail: Vec<String> = m.trail().iter().map(|p| format!("{p:08X}")).collect();
     println!("  recent blocks: {}", trail.join(" "));
     for w in bus.windows.iter().filter(|w| w.loads + w.stores > 0) {

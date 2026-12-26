@@ -6,6 +6,250 @@ first. Evidence tags as in [phones-as-data.md](../phones-as-data.md).
 Reproduce with `cargo run --example nemu-boot-rm561` (needs your own
 `rm561__09.98.mcusw`; pass its path if it is not in `firmware/`).
 
+## 2026-12-27 (late night): I2C, power chips and timer 36; first interrupts; stops when Bluetooth stays silent
+
+**Result:** the boot passes the I2C init and the battery check, delivers its first
+interrupts, writes to the LCD (96000 data words) and resets itself at icount 947.4 M. The
+Bluetooth chip did not answer within 2.5 s. This is a deliberate reset (reason 13,
+an assert), not the power-off loop.
+
+**The power chips are on CBUS, not on I2C.** The battery check that parked the
+boot reads AVILMA over CBUS: the battery is sampled before the I2C init and judged
+right after it (0xF015F7C4). The only I2C client in this boot is the LED driver.
+
+### Iterations
+
+| Item | 1 | 2 | 3 |
+|---|---|---|---|
+| Change | I2C controller | battery values and chip IDs on CBUS | DSP mailbox ready bit, timer 36, LP5521 acknowledges |
+| Stop | power-off loop, pc 0xF029A288 (Thumb), entered at icount 48059959 | stall, pc 0xF01A7C9E (Thumb), icount 123222306 | stall, pc 0xF029A26A (Thumb), icount 947580529 |
+| Loop | `cmp r4, #1; bne` with r4 = 0 | poll of 0x20036704 bit 2, r1 = 0xFFD36700 | `b .` after the reset request |
+| Cause | AVILMA status 0: no battery | mailbox not modelled | no answer from the Bluetooth chip |
+| Timer 44 load | not recorded | 0x74BD | 0x173 |
+| IRQs delivered | 0 | 0 | 62 |
+| I2C transfers | 0 | 0 | 9 |
+| Next fix | battery values | answer the poll | Bluetooth UART |
+
+### I2C controller
+
+Driver: init 0xF0480EEE, transfers 0xF0481084 to 0xF04812FE, interrupt handler
+0xF0481814 with a table of routines at 0xF0ED812C. The layout is that of TI's
+OMAP I2C block (Linux `i2c-omap.c`), and every use below is in the driver \[M\].
+
+| Offset | Meaning |
+|---|---|
+| 0x00 | revision; the low byte must be 0x21, 0x22, 0x31, 0x32, 0x36 or 0x38. nemu returns 0x32 \[I\] |
+| 0x04 | interrupt enable, 0x3F |
+| 0x08 | status, write 1 to clear |
+| 0x10 | bit 0: reset done |
+| 0x18 | byte count |
+| 0x1C | data, two bytes per access, first byte low |
+| 0x20 | 2 = reset |
+| 0x24 | control: 0x01 start, 0x02 stop, 0x200 transmit, 0x400 master, 0x8000 enable |
+| 0x28, 0x2C | own address, target address |
+| 0x30, 0x34, 0x38 | clock divider and SCL times; no effect in nemu |
+
+| Status bit | Routine | Meaning |
+|---|---|---|
+| 0x01 | 0xF04817F0 | arbitration lost \[I\]; never raised |
+| 0x02 | 0xF0481762 | no acknowledge: stop, retry once, then error 5 |
+| 0x04 | 0xF0481680 | done: stop or repeated start, then the callback |
+| 0x08 | 0xF0481594 | receive data waits; with 0x8000 it is a single byte |
+| 0x10 | 0xF048151E | transmit data wanted |
+| 0x1000 | none | busy: a new transfer is refused (mask 0x103F) |
+
+- **The poll at 0xF0480F42 waits for the end of the reset.** The init writes 2 to
+  +0x20, enables the block and polls. nemu reports "done" while the block is
+  enabled \[I\].
+- **Transfers complete by interrupt** (line 123), not by polling. The handler
+  clears a status bit only after its routine ran, so nemu raises the next event
+  on that write. Raising it on the data access would lose it.
+- Start and stop clear themselves. The driver spins on the stop bit.
+- Not used by the driver: 0x0C, 0x14 and 0x3C.
+
+**Client: LED driver LP5521 at address 0x32** \[M\]. The first write puts 0xAF in
+registers 5 to 7, the reset value of its current registers in Linux's
+`leds-lp5521.c`. The rest is reset, enable, currents, config and mode. nemu
+acknowledges the address and drops the data. Without the acknowledge, the
+firmware gives up after one retry and boots on. The camera (0x10) and the client
+at 0x60 in lori47's report are not contacted in this boot.
+
+### Power chips on CBUS
+
+Device 1 is AVILMA, device 2 is BETTY. Their registers match Linux's Retu/Vilma
+driver (`retu-mfd.c`) \[M\].
+
+| Register | Value in nemu | Evidence |
+|---|---|---|
+| AVILMA 0, chip ID | 0x0280 | 0xF0479B56 accepts 0x2xx with bit 7 set together with BETTY's 0xBxx; bit 7 is Linux's "Vilma" bit |
+| BETTY 0, chip ID | 0x0B00 | same check |
+| AVILMA 0x16, status | 0x0100 | bit 8 clear means no battery (0xF01655B6), bit 12 is the charger (0xF016552A) |
+| AVILMA 8, ADC | see below | channel in bits 10 to 13, result in bits 0 to 9 (0xF03D2118) |
+
+- The revision bits of the IDs are unknown and read 0 \[I\].
+- **lori47 calls status bit 8 "charger present".** The code says battery present.
+- lori47 patches the ADC routine and the ID getter. nemu answers the bus, so the
+  firmware's own conversion runs.
+
+| ADC channel | Raw | Meaning, by the default calibration at 0xF0E17084 |
+|---|---|---|
+| 8 | 506 | 3901 mV. The boot needs 3300 mV, or 3400 mV with a charger (0xF015F7C4) |
+| 1 | 786 | 85 kOhm type resistor, which 0xF0167FD0 turns into 1020 mAh: the BL-5C. 1413 and up means no battery |
+| 2 | 327 | 25 degrees C. The check at 0xF015F850 compares with 333 K |
+| others | 0 | \[I\] |
+
+All other registers store what is written, without a function \[I\].
+
+### Timer 36
+
+It counts down like timer 44, with two differences from the driver
+(0xF03D1CBA to 0xF03D1EE0) \[M\]:
+
+- The count runs on below 0. The driver reads it as signed and subtracts the delay.
+- +0x48 *adds* signed ticks to the count. The handler adds the next timeout to
+  the expired one, and a shorter timeout goes first by adding a negative number.
+
+**The rate stays 9.6 MHz \[I\]**, with more support. The driver loads 9.6 ticks per
+unit \[M\]. The LED client waits 1000 units after the enable write and 500 after the
+mode write, and the chip needs 488 us and 153 us (`leds-lp5521.c`), so a unit of
+1 us fits. With it, the first load (0x493E00 at icount 40.25 M) expires at
+157.76 M, after 0.5 s.
+
+Line 36 belongs to this timer (registered at 0xF03D1D82), not to CBUS as lori47 has
+it.
+
+### Interrupts
+
+The CPU took 62 interrupts and the handlers ran 86 times, because the dispatcher
+serves every pending line before it returns: 51 times timer 44, 25 times I2C and
+10 times timer 36.
+
+The first one is I2C at icount 123715037, for the first LED write. Entry, handler
+and return need no change since the interrupt probe two entries below.
+
+### Why it stops
+
+1. At icount 358.35 M the Bluetooth server sets up its UART and sends the first
+   packets.
+2. It starts a timeout of 500 OS units (0xF01BF7C0), 2.5 s. Nothing answers.
+3. At 947.40 M the timeout reports error 0xE0 (0xF01BFB9E). The error path
+   unregisters the server (0x46, 0x80) from the shutdown list. It was never
+   registered, so 0xF0449EFC asserts and the firmware resets with reason 13.
+
+lori47's harness stops at the same assert and passes it when the timeout reports
+no error.
+
+### Next fix
+
+The Bluetooth UART. The driver's literals point to PA 0x20020000 and 0x20020100
+(pool at 0xF01C0A58). Its lines are 88 (0xF01C0918), 207 (0xF01C08F8) and 215. The
+model must answer the HCI and vendor packets of 0xF01C0AB4. Two smaller gaps:
+
+- The DSP mailbox only reports "ready" (0x20036704 reads 4, as in lori47's model).
+  No DSP answers behind it, and the boot has not waited for one yet.
+- Eleven secure-ROM calls now, with the new services 0x0A, 0x13, 0x14, 0x17, 0x1A
+  and 0x1D. All return 1 and fill no buffer.
+
+### How this maps onto the proposed bus schema
+
+The I2C model fits the sketch in [phones-as-data.md](../phones-as-data.md). The
+controller is `component "i2c" id="i2c0"` with its base address and line. The LED
+driver is a child reference, `component "lp5521" bus="i2c0" addr=0x32`, and a loader
+would pass the addresses of all such children to the controller, which today gets
+the list from `RapMachine::new`. A chip with registers that can be read needs one
+more step: the controller has to hand each byte to the component, not only log it.
+Two points of the sketch need a change. AVILMA and BETTY belong on `bus="cbus"`,
+with a device number instead of an I2C address. The battery is neither chip: its
+values reach the firmware through AVILMA's ADC, so AVILMA needs a reference to it.
+The profile already uses these names, but nothing reads them yet.
+
+### Transcript
+
+CBUS and register lists shortened to the entries that matter here.
+
+```text
+reset, entry 0xF01003D0, tags at 0x18020000, image table at 0x18010800
+  icount     100000  pc 0xF01034C0
+  ...
+  icount  947465184  pc 0xF029A26A
+  icount  947565184  pc 0xF029A26A
+  stop: stall: a full chunk in a tight loop
+  pc 0xF029A26A (Thumb, Flash), icount 947580529
+  r0-r12: FFD32D00 2 FFD50000 F029A22B D 140000 0 3 0 0 0 0 0
+  sp D8D00AE8 lr F029A23D cpsr 200001FF sctlr 0009317F
+  IRQs delivered 62, INTC pending None, timer-44 load 0x173
+  secure-ROM calls (HLE): 11
+    service 0x18 r0=30ECDF5C r1=1F r2=18013F2C r3=FFFF0809 [r2]=F01E8A8B -> 1 to F04015F3, icount 38936414
+    service 0x18 r0=30ECDF5C r1=1F r2=18013EFC r3=FFFF0809 [r2]=00000006 -> 1 to F04015F3, icount 38940341
+    service 0x0A r0=30ECDF2C r1=1F r2=18E199F8 r3=4 [r2]=00000003 -> 1 to F0401A8F, icount 121793885
+    service 0x1D r0=30ECDF6C r1=1F r2=18E199A4 r3=FFFF0809 [r2]=00000001 -> 1 to F0401625, icount 121824251
+    service 0x1D r0=30ECDF6C r1=1F r2=18E1990C r3=FFFF0809 [r2]=00000000 -> 1 to F0401625, icount 121932690
+    service 0x14 r0=30ECDF7C r1=1F r2=01380000 r3=0 [r2]=809795A3 -> 1 to F04015A5, icount 123049345
+    service 0x18 r0=30ECDF5C r1=1F r2=18E0923C r3=FFFF0809 [r2]=00000014 -> 1 to F04015F3, icount 123049912
+    service 0x13 r0=30ECDF1C r1=1F r2=F03EE1E3 r3=19E66D40 -> 1 to F0401565, icount 129325076
+    service 0x1A r0=30ECDFCC r1=1F r2=1800FB00 r3=FFFF0809 [r2]=50415055 -> 1 to F0401517, icount 129325642
+    service 0x17 r0=30ECDFBC r1=1F r2=18C1E288 r3=FFFF0809 [r2]=55555555 -> 1 to F0401653, icount 129326009
+    service 0x1D r0=30ECDF6C r1=1F r2=18E047CC r3=FFFF0809 [r2]=00000000 -> 1 to F0401625, icount 129328195
+  I2C transfers: 9
+    0x32 write 00 00 00 00 00 00 AF AF AF 00 00 00 00 (LP5521 from register 0x00, enable), icount 123708124
+    0x32 write 0D 00 00 (LP5521 from register 0x0D, reset), icount 123765708
+    0x32 write 00 80 (LP5521 from register 0x00, enable), icount 123837460
+    0x32 write 05 FA (LP5521 from register 0x05, LED current), icount 123902011
+    0x32 write 06 4B (LP5521 from register 0x06, LED current), icount 123966572
+    0x32 write 07 5A (LP5521 from register 0x07, LED current), icount 124031136
+    0x32 write 08 38 (LP5521 from register 0x08, config), icount 124095705
+    0x32 write 00 C0 (LP5521 from register 0x00, enable), icount 124160262
+    0x32 write 01 3F (LP5521 from register 0x01, operation mode), icount 124419051
+  CBUS registers used: 48
+    device 1 register 0x00 read  x2, last 0x280
+    device 1 register 0x08 read  x1545, last 0xC00
+    device 1 register 0x08 write x1030, last 0x2000
+    device 1 register 0x16 read  x6, last 0x100
+    device 1 register 0x17 read  x1, last 0x0
+    device 1 register 0x17 write x1, last 0x20
+    device 2 register 0x00 read  x2, last 0xB00
+  recent blocks: F029A26A
+  Flash 0xF0100000+0x1152000: 6718 loads, 0 stores
+  Flash 0x00000000+0x4000000: 1027206 loads, 12510 stores
+  Flash 0x30100000+0x1152000: 86018100 loads, 0 stores
+  Ram 0x08000000+0x100000: 26494 loads, 9084 stores
+  Ram 0x18000000+0x2000000: 485026167 loads, 133244568 stores
+  registers touched: 220
+    0x20020004 write x5, last 0x0
+    0x20020008 write x1, last 0x0
+    0x2002000C write x1, last 0x0
+    0x20020014 write x1, last 0x7
+    0x20020018 write x1, last 0x0
+    0x2002001C write x1, last 0x0
+    0x20020038 write x2, last 0x3D
+    0x20020044 write x1, last 0x0
+    0x20020060 write x1, last 0x0
+    0x20020104 write x5, last 0x0
+    0x20020108 write x1, last 0x0
+    0x2002010C write x1, last 0x0
+    0x20020110 write x1, last 0x7
+    0x20020114 write x1, last 0x0
+    0x20020118 write x1, last 0x0
+    0x20020130 write x1, last 0x0
+    0x20020138 write x1, last 0x0
+    0x20020208 write x1, last 0x0
+    0x20020308 write x1, last 0x0
+    0x20022204 write x38419, last 0x5500000
+    0x20022208 read  x38428, last 0x8
+    0x20022208 write x38439, last 0x9
+    0x2002220C write x19200, last 0x67
+    0x20022210 read  x6, last 0x0
+    0x20022210 write x57616, last 0x29
+    0x20022214 write x96000, last 0x398A4188
+    0x20036704 read  x1, last 0x4
+    0x20036704 write x2, last 0x3E000
+    0x20036708 write x1, last 0x40000000
+    0x2003670C read  x1, last 0x0
+    0x2003670C write x1, last 0x0
+    0x20036914 write x1220, last 0x1
+    0x40000008 read  x750, last 0xFFFFFFFF
+```
+
 ## 2026-12-27 (night): secure ROM answered, NOR commands work; stops at the 0x20032210 poll
 
 **Result:** the boot passes the secure-ROM gateway, formats a flash area and

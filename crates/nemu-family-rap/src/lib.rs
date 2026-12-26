@@ -38,6 +38,8 @@
 //!   and writes its own table there \[M, 0xF01009C8\].
 
 pub mod bootinfo;
+pub mod cbus;
+pub mod i2c;
 pub mod intc;
 pub mod nor;
 pub mod secure_rom;
@@ -52,6 +54,8 @@ use nemu_core::Component;
 use nemu_cpu_arm926::{uc_error, Cpu, RegisterARM};
 use nemu_firmware::FpsxImage;
 
+use cbus::{Cbus, CbusState};
+use i2c::{I2cState, RapI2c};
 use intc::{IntcState, RapIntc};
 use nor::Nor;
 use secure_rom::SecureCall;
@@ -92,14 +96,29 @@ pub const COUNTER_TICK_INSNS: u64 = 7172;
 /// 8.192 * 5 for this timer and 32.768 * 5 for the counter \[M, lori47\].
 pub const TIMER44_TICK_INSNS: u64 = 4 * COUNTER_TICK_INSNS;
 
+/// Interrupt line of timer 36 \[M: 0xF03D1D82 registers it\].
+pub const TIMER36_IRQ: u32 = 36;
+/// Timer 36 runs at 9.6 MHz, a quarter of 38.4 MHz: the driver (0xF03D1D4C)
+/// loads 384/40 ticks per unit of its argument \[M\], and the unit is taken as
+/// 1 us \[I\]. The LED client passes 1000 after the enable write and 500 after the
+/// mode write; the chip needs 488 us and 153 us (Linux's leds-lp5521 driver).
+const TIMER36_HZ: u128 = 9_600_000;
+/// CPU clock \[M\], at one instruction per clock \[I\].
+const CPU_HZ: u128 = 235_000_000;
+
 /// Peripheral windows (name, physical base, size), from the static MMU table
 /// at MCUSW+0x5500 \[M\]. Names say what is known to live inside. The table's
-/// 0x20040000 window is split around the semaphore block.
-pub const PERIPHERALS: [(&str, u32, u32); 10] = [
+/// 0x20030000 window is split around the CBUS and I2C controllers, the
+/// 0x20040000 window around the semaphore block.
+pub const PERIPHERALS: [(&str, u32, u32); 14] = [
     ("block-14000000", 0x1400_0000, 0x1000),
     ("block-20010000", 0x2001_0000, 0x1000),
     ("lcd (0x20022200)", 0x2002_0000, 0x3000),
-    ("cbus/gpio/dsp-mailbox (0x20036704)", 0x2003_0000, 0x7000),
+    ("block-20030000", 0x2003_0000, 0x700),
+    ("cbus", cbus::BASE, 0x40),
+    ("pin-mux (0x20031C00)", 0x2003_0740, 0x1AC0),
+    ("i2c", i2c::BASE, 0x40),
+    ("clock/dsp-mailbox (0x20036704)", 0x2003_2240, 0x4DC0),
     ("timers", TIMERS_BASE, 0x200),
     ("rap-semaphores", 0x2004_0200, 0x20),
     ("timers", 0x2004_0220, 0x3DE0),
@@ -228,10 +247,10 @@ fn note(log: &MmioLog, addr: u32, write: bool, value: u32, name: &str) {
     *e = (e.0 + 1, value);
 }
 
-/// The timer block at PA 0x20040000: the one-shot countdown timer that raises
-/// IRQ 44 (`+0x128` \[M\]) and the free-running counter the firmware
-/// calibrates its delay loops with (`+0x490`, latch `+0x494` \[M\]). Its
-/// clock is the retired-instruction count.
+/// The timer block at PA 0x20040000: the one-shot countdown timers that raise
+/// IRQ 44 (`+0x128` \[M\]) and IRQ 36 (`+0x1A8`, `+0x1C8` \[M\]), and the
+/// free-running counter the firmware calibrates its delay loops with (`+0x490`,
+/// latch `+0x494` \[M\]). Its clock is the retired-instruction count.
 #[derive(Default)]
 pub struct TimersState {
     /// Current time, in retired instructions.
@@ -242,6 +261,8 @@ pub struct TimersState {
     loaded_at: u64,
     /// Timer 44 is counting down.
     armed: bool,
+    /// Tick at which timer 36 reaches 0; `None` = never loaded.
+    timer36_zero: Option<i64>,
 }
 
 impl TimersState {
@@ -261,6 +282,36 @@ impl TimersState {
         if self.armed && self.remaining() == 0 {
             self.armed = false;
             intc.set_line(TIMER_IRQ, true);
+        }
+        if self.timer36_zero.is_some_and(|zero| zero <= self.timer36_now()) {
+            intc.set_line(TIMER36_IRQ, true);
+        }
+    }
+
+    fn timer36_now(&self) -> i64 {
+        (u128::from(self.now) * TIMER36_HZ / CPU_HZ) as i64
+    }
+
+    /// Timer-36 ticks left. Runs on below 0: the driver reads it as signed and
+    /// makes up for the delay (0xF03D1DF6) \[M\].
+    fn timer36(&self) -> i32 {
+        self.timer36_zero.map_or(0, |zero| (zero - self.timer36_now()) as i32)
+    }
+
+    /// `+0x1A8`: start timer 36 with this many ticks.
+    fn timer36_load(&mut self, ticks: u32, intc: &mut IntcState) {
+        self.timer36_zero = Some(self.timer36_now() + i64::from(ticks));
+        intc.set_line(TIMER36_IRQ, false);
+    }
+
+    /// `+0x1C8`: add signed ticks to timer 36. The driver keeps a list of
+    /// deltas: the handler adds the next one to the expired count (0xF03D1D3A),
+    /// and a shorter timeout is put first by adding a negative difference
+    /// (0xF03D1E10) \[M\].
+    fn timer36_add(&mut self, ticks: u32, intc: &mut IntcState) {
+        if let Some(zero) = &mut self.timer36_zero {
+            *zero += i64::from(ticks as i32);
+            intc.set_line(TIMER36_IRQ, self.timer36() <= 0);
         }
     }
 
@@ -287,6 +338,7 @@ impl Component for RapTimers {
         let offset = self.start + offset;
         match offset {
             0x128 => self.state.lock().unwrap().remaining(),
+            0x1A8 => self.state.lock().unwrap().timer36() as u32,
             0x490 => self.state.lock().unwrap().counter(),
             _ => {
                 note(&self.log, TIMERS_BASE + offset, false, 0, "timers");
@@ -299,6 +351,8 @@ impl Component for RapTimers {
         let offset = self.start + offset;
         match offset {
             0x128 => self.state.lock().unwrap().load(value, &mut self.intc.lock().unwrap()),
+            0x1A8 => self.state.lock().unwrap().timer36_load(value, &mut self.intc.lock().unwrap()),
+            0x1C8 => self.state.lock().unwrap().timer36_add(value, &mut self.intc.lock().unwrap()),
             // The firmware writes this before nearly every counter read, with
             // varying values \[M\]; reads are live here, so it has no effect.
             0x494 => {}
@@ -361,6 +415,8 @@ impl PhysBus {
         log: &MmioLog,
         intc: &Arc<Mutex<IntcState>>,
         timers: &Arc<Mutex<TimersState>>,
+        i2c: &Arc<Mutex<I2cState>>,
+        cbus: &Arc<Mutex<CbusState>>,
     ) -> Self {
         let mut regs = nemu_core::Bus::new();
         for (name, base, size) in PERIPHERALS {
@@ -393,12 +449,21 @@ impl PhysBus {
                     name,
                     ready: &[(0x2208, 0x8)],
                 }),
-                // Clock control: bit 0 of 0x20032D80 = ready [M, lori47 models it]
-                "cbus/gpio/dsp-mailbox (0x20036704)" => Box::new(ReadyRegs {
+                "cbus" => Box::new(Cbus { state: cbus.clone(), log: log.clone() }),
+                "i2c" => Box::new(RapI2c {
+                    state: i2c.clone(),
+                    timers: timers.clone(),
+                    intc: intc.clone(),
+                    log: log.clone(),
+                }),
+                // Clock control: bit 0 of 0x20032D80 = ready [M, lori47 models it].
+                // DSP mailbox: bit 2 of 0x20036704, polled at 0xF01A7C9E after
+                // a write of 2 [M, lori47 returns 4]. No DSP answers behind it.
+                "clock/dsp-mailbox (0x20036704)" => Box::new(ReadyRegs {
                     log: log.clone(),
                     base,
                     name,
-                    ready: &[(0x2D80, 0x1)],
+                    ready: &[(0xB40, 0x1), (0x44C4, 0x4)],
                 }),
                 // Unknown block: the boot polls bit 1 of 0x20050014 in a
                 // bounded loop and dead-loops on timeout [M, observed];
@@ -558,6 +623,10 @@ pub struct RapMachine {
     pub intc: Arc<Mutex<IntcState>>,
     /// Shared timer state; its clock follows `cpu.icount`.
     pub timers: Arc<Mutex<TimersState>>,
+    /// I2C controller state, with its transfer log.
+    pub i2c: Arc<Mutex<I2cState>>,
+    /// Registers of the power chips, with their transaction log.
+    pub cbus: Arc<Mutex<CbusState>>,
     /// IRQ exception entries performed by [`RapMachine::run`].
     pub irq_count: u64,
     /// Every secure-ROM call so far, in order.
@@ -572,7 +641,9 @@ impl RapMachine {
         let mmio = MmioLog::default();
         let intc = Arc::new(Mutex::new(IntcState::default()));
         let timers = Arc::new(Mutex::new(TimersState::default()));
-        let mut phys = PhysBus::new(nor, &mmio, &intc, &timers);
+        let i2c = Arc::new(Mutex::new(I2cState::new(vec![i2c::LP5521])));
+        let cbus = Arc::new(Mutex::new(CbusState::default()));
+        let mut phys = PhysBus::new(nor, &mmio, &intc, &timers, &i2c, &cbus);
         for &(base, size) in ram {
             let backing = Backing::Ram(vec![0; size as usize]);
             phys.windows.push(Window { base, size, loads: 0, stores: 0, backing });
@@ -619,7 +690,7 @@ impl RapMachine {
         })
         .unwrap();
         cpu.set_pc(ENTRY.into()).unwrap();
-        RapMachine { cpu, mmio, intc, timers, irq_count: 0, secure_calls: Vec::new(), bus, trail }
+        RapMachine { cpu, mmio, intc, timers, i2c, cbus, irq_count: 0, secure_calls: Vec::new(), bus, trail }
     }
 
     fn pc_of(cpu: &Cpu) -> u32 {

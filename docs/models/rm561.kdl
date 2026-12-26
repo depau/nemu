@@ -132,7 +132,7 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
     // Must answer before the handshake timeout or the firmware resets.
     component "dsp-mailbox" evidence="H" base=0x20036600 va=0xFFD36600 {
         irq-status-offset 0x30 evidence="M"  // write 1 to clear
-        ready-addr 0x20036704 evidence="M"   // bit 2 polled
+        ready-addr 0x20036704 evidence="M"   // bit 2 polled (0xF01A7C9E), answered as set
     }
 
     // Countdown timer of the OS: +0x28 loads it and reads the ticks left, 0
@@ -141,12 +141,14 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
     component "timer" id="timer44" evidence="M" base=0x20040100 va=0xFFD40100 irq=44 {
         tick-hz 8192 evidence="M"
     }
-    // Same layout at +0x80, plus a next-load register at +0x48. Not modelled yet:
-    // the boot loads 0x493E00 at icount 40.25M and stops long before it expires.
-    // The driver (0xF03D1D4C) loads 9.6 ticks per unit of its argument, which it
-    // limits to 1000000.
+    // Same layout at +0x80. The count runs on below 0, and +0x48 adds signed
+    // ticks to it (0xF03D1D3A, 0xF03D1E10). The driver (0xF03D1D4C) loads 9.6
+    // ticks per unit of its argument, which it limits to 1000000. In microseconds
+    // that is 1 s, and the LP5521 client's delays (1000 after enable, 500 after
+    // the mode write) then cover what the chip needs (488 and 153 us).
     component "timer" id="timer36" evidence="M" base=0x20040180 va=0xFFD40180 irq=36 {
-        tick-hz 9600000 evidence="I"  // if that argument is in microseconds
+        tick-hz 9600000 evidence="I"
+        add-offset 0x48 evidence="M"
     }
     // Free-running counter at +0x10; the firmware writes the latch at +0x14
     // before nearly every read. 32768 Hz (mcusw 09.98): 0xF0482BA8 computes
@@ -163,9 +165,20 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
     // Users: 0 = cbus, 1 = 0xF03D2136/0xF03D21A2, 2 = clock-control,
     // 3 = 0xF05DCB22, 4 and 5 only initialised.
     component "rap-semaphores" evidence="I" base=0x20040204 va=0xFFD40204 count=6
-    // Not modelled: init (0xF0480EEE) writes 0x8000 to +0x24 and polls bit 0 of
-    // +0x10, then wants 0x21, 0x22, 0x31, 0x32, 0x36 or 0x38 in the low byte of +0.
-    component "i2c" evidence="M" base=0x20032200 va=0xFFD32200 irq=123  // role and line: lori47
+    // Register map from the driver in mcusw 09.98 (0xF0480EA8..0xF0481868). The
+    // layout is that of TI's OMAP I2C block. +0x04 = interrupt enable, +0x18 =
+    // byte count, +0x20 = reset, +0x28 = own address, +0x30..+0x38 = clocks.
+    component "i2c" id="i2c0" evidence="M" base=0x20032200 va=0xFFD32200 irq=123 {
+        revision 0x32 evidence="I"         // +0x00; the driver also takes 0x21, 0x22, 0x31, 0x36, 0x38
+        // Status, write 1 to clear: 0x02 no acknowledge, 0x04 done, 0x08 receive,
+        // 0x10 transmit, 0x1000 busy, 0x8000 single byte (handlers at 0xF0ED812C).
+        status-offset 0x08 evidence="M"
+        reset-done-offset 0x10 evidence="M"  // bit 0, polled at 0xF0480F42
+        data-offset 0x1C evidence="M"      // two bytes per access, first byte low
+        // 0x01 start, 0x02 stop, 0x200 transmit, 0x400 master, 0x8000 enable.
+        control-offset 0x24 evidence="M"
+        target-offset 0x2C evidence="M"
+    }
     component "pin-mux" evidence="M" base=0x20031C00 va=0xFFD31C00
     component "clock-control" evidence="M" base=0x20032D80 va=0xFFD32D80  // bit 0 = ready
     // The static MMU table also maps an unnamed 12K block at PA 0x20050000
@@ -176,12 +189,49 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
     // Exception vectors: the firmware maps RAM at VA 0xFFFF0000 and copies its
     // own table there (mcusw 09.98 0xF01009C8). 0xF0482986 sets the IRQ slot
     // to 0xF0DA01A0. 0xF0100C58 is the undefined-instruction handler.
-    component "cbus" evidence="I" base=0x20030700 va=0xFFD30700 irq=36  // identity not proven
+    // Serial bus to AVILMA and BETTY (0xF03D2B72, 0xF03D2BC6). lori47 gives it
+    // IRQ 36, but 0xF03D1D82 registers that line for the timer above.
+    component "cbus" evidence="M" base=0x20030700 va=0xFFD30700
 
     // ---- Off-chip parts: no CPU address ----
 
-    component "avilma" evidence="M"  // power, audio, vibra; register encodings unknown
-    component "betty" evidence="M"   // energy management
-    component "bcm2048" evidence="M" bus="uart"  // Bluetooth/FM; must answer HCI init
+    // Power, audio, ADC, vibra; on CBUS, not I2C. The registers match Linux's
+    // Retu/Vilma driver as far as the boot uses them. Vibra encoding unknown.
+    component "avilma" evidence="M" bus="cbus" device=1 {
+        // Register 0. 0xF0479B56 expects 0x2xx with bit 7 set, together with
+        // BETTY's 0xBxx. The revision (low bits) is unknown.
+        chip-id 0x0280 evidence="M"
+        // Register 0x16: 0x100 = battery present, 0x1000 = charger present.
+        status 0x0100 evidence="M"
+        // Register 8: channel in bits 10..13, 10-bit result (0xF03D2118).
+        adc-register 0x08 evidence="M"
+        adc-channel-battery-voltage 8 evidence="M"
+        adc-channel-battery-type 1 evidence="M"
+        adc-channel-battery-temperature 2 evidence="M"
+    }
+    // Energy management.
+    component "betty" evidence="M" bus="cbus" device=2 {
+        chip-id 0x0B00 evidence="M"
+    }
+    // BL-5C, 1020 mAh (service manual). ADC values follow from the firmware's
+    // default calibration at 0xF0E17084: input = 1.3196 mV per step, voltage =
+    // 2581 + 1.9767 * input. The firmware computes the capacity from the type
+    // resistor (0xF0167FD0) and gets 1020 mAh for 85 kOhm. It powers off below
+    // 3300 mV (3400 with a charger).
+    component "battery" evidence="M" {
+        voltage-mv 3900 evidence="I"        // chosen: a charged cell
+        voltage-adc 506 evidence="M"
+        type-resistor-ohm 85000 evidence="M"
+        type-adc 786 evidence="M"
+        temperature-c 25 evidence="I"       // chosen: the calibration point
+        temperature-adc 327 evidence="M"
+    }
+    // LED driver. Address and registers from the boot's writes: 0xAF to registers
+    // 5..7 (their reset value on this chip), then reset, enable, currents, config.
+    component "lp5521" evidence="M" bus="i2c0" addr=0x32
+    // Bluetooth/FM; must answer HCI init. The driver (0xF01C0A58) uses PA
+    // 0x20020000 and 0x20020100 and IRQs 88, 207 and 215. After 2.5 s of silence
+    // the firmware resets.
+    component "bcm2048" evidence="M" bus="uart"
     component "keypad" evidence="M" matrix="5x4"  // key positions unknown
 }

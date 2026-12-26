@@ -1,0 +1,187 @@
+//! CBUS, the serial bus to the power chips, and those chips' registers.
+//!
+//! Host registers at PA 0x20030700, from 0xF03D2B72 (write) and 0xF03D2BC6
+//! (read) \[M\]:
+//!
+//! | Offset | Meaning |
+//! |---|---|
+//! | `+0x04` | 1 during a transaction, then 0 |
+//! | `+0x08` | busy, polled until 0 |
+//! | `+0x18` | start a read: device << 6 \| 0x20 \| register |
+//! | `+0x1C` | start a write: device << 6 \| register |
+//! | `+0x20` | data |
+//! | `+0x2C` | always 15 |
+//!
+//! Device 1 is AVILMA, device 2 is BETTY. Their registers match Linux's drivers
+//! for the older pair, Retu and Tahvo, as far as this boot uses them. Registers
+//! that are not listed store what is written \[I\].
+//!
+//! | Register | Meaning |
+//! |---|---|
+//! | 0 of both | chip ID; bits 8 to 12 pick the type (table at 0xF0EC2A54) |
+//! | 1 of both | interrupt status, write 1 to clear; no source is modelled |
+//! | AVILMA 8 | ADC: channel in bits 10 to 13, result in bits 0 to 9 (0xF03D2118) |
+//! | AVILMA 0x16 | status: bit 8 = battery present, bit 12 = charger present |
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use nemu_core::Component;
+
+use crate::{note, MmioLog};
+
+pub(crate) const BASE: u32 = 0x2003_0700;
+
+const AVILMA: u32 = 1;
+const BETTY: u32 = 2;
+
+/// The IDs the check at 0xF0479B56 expects for this pair: 0x2xx with bit 7 set
+/// (which Linux calls the Vilma bit) and 0xBxx \[M\]. The revision bits are
+/// unknown, so 0 \[I\].
+const AVILMA_ID: u16 = 0x0280;
+const BETTY_ID: u16 = 0x0B00;
+/// AVILMA status: battery present, no charger. With bit 8 clear the firmware
+/// takes the battery as missing (0xF01655B6, 0xF0167F9A) and powers off \[M\].
+const AVILMA_STATUS: u16 = 0x0100;
+
+/// ADC results for a good battery, by the firmware's default calibration at
+/// 0xF0E17084 \[M\]. An input of `raw` is `1.3196 * raw` mV; 1023 is full scale.
+///
+/// * Voltage: `2581 + 1.9767 * input` mV, so 506 is 3901 mV. The boot needs
+///   3300 mV, or 3400 mV with a charger (0xF015F7C4).
+/// * Battery type: a resistor against 120 kOhm at 2500 mV. 786 is 85 kOhm, which
+///   the formula at 0xF0167FD0 turns into 1020 mAh: the BL-5C. From 1413 up
+///   (0x585) there is no battery.
+/// * Temperature: an NTC with B = 4000. 327 is its 25 degrees C point; the boot
+///   compares with 333 K (0xF015F850).
+///
+/// Other channels read 0: no charger voltage or current \[I\].
+fn adc(channel: u16) -> u16 {
+    match channel {
+        8 => 506,
+        1 => 786,
+        2 => 327,
+        _ => 0,
+    }
+}
+
+#[derive(Default)]
+pub struct CbusState {
+    /// Last value written, by (device, register).
+    regs: BTreeMap<(u32, u32), u16>,
+    data: u32,
+    /// Transactions by (device, register, is-write): count and last value.
+    pub log: BTreeMap<(u32, u32, bool), (u64, u16)>,
+}
+
+impl CbusState {
+    fn chip_read(&self, device: u32, register: u32) -> u16 {
+        let stored = self.regs.get(&(device, register)).copied().unwrap_or(0);
+        match (device, register) {
+            (AVILMA, 0) => AVILMA_ID,
+            (BETTY, 0) => BETTY_ID,
+            (AVILMA | BETTY, 1) => 0,
+            (AVILMA, 8) => stored & !0x3FF | adc(stored >> 10 & 0xF),
+            (AVILMA, 0x16) => AVILMA_STATUS,
+            _ => stored,
+        }
+    }
+
+    /// Run the transaction that a write to `+0x18` or `+0x1C` starts.
+    fn transfer(&mut self, command: u32, write: bool) {
+        let (device, register) = (command >> 6 & 7, command & 0x1F);
+        if write {
+            self.regs.insert((device, register), self.data as u16);
+        } else {
+            self.data = self.chip_read(device, register).into();
+        }
+        let e = self.log.entry((device, register, write)).or_default();
+        *e = (e.0 + 1, self.data as u16);
+    }
+}
+
+/// Host side of the bus.
+pub(crate) struct Cbus {
+    pub state: Arc<Mutex<CbusState>>,
+    pub log: MmioLog,
+}
+
+impl Component for Cbus {
+    fn read(&mut self, offset: u32) -> u32 {
+        match offset {
+            0x20 => self.state.lock().unwrap().data,
+            // transactions finish at once, so it is never busy
+            0x04 | 0x08 => 0,
+            _ => {
+                note(&self.log, BASE + offset, false, 0, "cbus");
+                0
+            }
+        }
+    }
+
+    fn write(&mut self, offset: u32, value: u32) {
+        let mut s = self.state.lock().unwrap();
+        match offset {
+            0x18 => s.transfer(value, false),
+            0x1C => s.transfer(value, true),
+            0x20 => s.data = value,
+            0x04 | 0x2C => {}
+            _ => note(&self.log, BASE + offset, true, value, "cbus"),
+        }
+    }
+
+    fn name(&self) -> &str {
+        "cbus"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(c: &mut Cbus, device: u32, register: u32) -> u32 {
+        c.write(0x18, device << 6 | 0x20 | register);
+        c.read(0x20)
+    }
+
+    fn write(c: &mut Cbus, device: u32, register: u32, value: u32) {
+        c.write(0x20, value);
+        c.write(0x1C, device << 6 | register);
+    }
+
+    /// As 0xF03D2118 does it: change the channel bits only, read the result.
+    fn convert(c: &mut Cbus, channel: u32) -> f64 {
+        let old = read(c, AVILMA, 8);
+        write(c, AVILMA, 8, old & !0x3C00 | channel << 10);
+        let v = read(c, AVILMA, 8);
+        assert_eq!(v >> 10 & 0xF, channel);
+        1.3196 * f64::from(v & 0x3FF)
+    }
+
+    #[test]
+    fn battery_passes_the_startup_checks() {
+        let mut c = Cbus { state: Default::default(), log: Default::default() };
+        assert_eq!(read(&mut c, AVILMA, 0x16) & 0x1100, 0x100, "battery, no charger");
+        let mv = 2581.0 + 1.9767 * convert(&mut c, 8);
+        assert!((3890.0..3910.0).contains(&mv), "{mv}");
+
+        let v = convert(&mut c, 1);
+        let r = 1200.0 / (2500.0 / v - 1.0); // in 100 Ohm
+        let mah = (4338.0 * r - 1_800_000.0) / (r + 1000.0);
+        assert!((1015.0..1025.0).contains(&mah), "{mah}");
+
+        let v = convert(&mut c, 2);
+        let kelvin = 1.0 / ((2.127 * v / (1.3196 * 1023.0 - v)).ln() / 4000.0 + 1.0 / 298.0);
+        assert!((297.0..299.0).contains(&kelvin), "{kelvin}");
+    }
+
+    #[test]
+    fn registers_are_per_device_and_interrupt_status_does_not_store() {
+        let mut c = Cbus { state: Default::default(), log: Default::default() };
+        write(&mut c, AVILMA, 5, 0x7D);
+        assert_eq!(read(&mut c, AVILMA, 5), 0x7D);
+        assert_eq!(read(&mut c, BETTY, 5), 0);
+        write(&mut c, BETTY, 1, 2);
+        assert_eq!(read(&mut c, BETTY, 1), 0);
+    }
+}

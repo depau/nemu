@@ -155,6 +155,34 @@ fn timer_44_counts_down_once_and_holds_its_line_until_reloaded() {
     assert!(!line(&mut m), "0 disarms, and it does not fire twice");
 }
 
+#[test]
+fn timer_36_runs_past_zero_and_takes_relative_loads() {
+    let mut m = machine(vec![record(ENTRY_FLASH, &[0xEAFF_FFFE])], &[]);
+    let line = |m: &mut RapMachine| m.cpu.bus_mut().read32(0x4000_0008).unwrap() == TIMER36_IRQ;
+    let left = |m: &mut RapMachine| m.cpu.bus_mut().read32(0x2004_01A8).unwrap() as i32;
+    let ms = |n: usize| n * 235_000; // 9600 ticks
+    m.cpu.bus_mut().write32(0x4000_000C, TIMER36_IRQ).unwrap();
+    m.run(ms(1)).unwrap();
+    assert!(!line(&mut m), "never loaded");
+
+    m.cpu.bus_mut().write32(0x2004_01A8, 5 * 9600).unwrap();
+    m.run(ms(1)).unwrap();
+    assert!((left(&mut m) - 4 * 9600).abs() <= 1);
+    // a 2 ms timeout goes in front of the 4 ms one: add the difference
+    m.cpu.bus_mut().write32(0x2004_01C8, (-2 * 9600_i32) as u32).unwrap();
+    m.run(ms(1)).unwrap();
+    assert!(!line(&mut m));
+    m.run(ms(2)).unwrap();
+    assert!(line(&mut m));
+    assert!((left(&mut m) + 9600).abs() <= 1, "1 ms late");
+    // the handler adds the rest; the delay does not shift the next timeout
+    m.cpu.bus_mut().write32(0x2004_01C8, 2 * 9600).unwrap();
+    assert!(!line(&mut m));
+    assert!((left(&mut m) - 9600).abs() <= 1);
+    m.run(ms(1) + COUNTER_TICK_INSNS as usize).unwrap();
+    assert!(line(&mut m));
+}
+
 /// Runs a loop that adds 1 to r0, r1 and r4 in turn, with timer 44 armed and
 /// an IRQ handler that disarms it and returns like the firmware's.
 fn interrupted_loop(thumb: bool) -> RapMachine {
