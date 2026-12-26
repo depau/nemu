@@ -7,4 +7,4 @@
 
 mod parse;
 
-pub use parse::{load, Profile, ProfileError};
+pub use parse::{load, CertificateSpec, ComponentSpec, Fact, Profile, ProfileError};

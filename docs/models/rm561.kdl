@@ -1,0 +1,106 @@
+// Nokia 2700 classic (RM-561, 2700c-2). Syntax and tags: docs/models/README.md.
+//
+// "mcusw 09.98" below means read directly from the retail rm561__09.98.mcusw.
+// "lori47" is the RM-561 boot report summarised in
+// docs/research/2026-12-26-c3emu-core-porting-inventory.md section 2.2.
+// `base` is a physical address unless noted; `va` is where the firmware maps it.
+// PA/VA pairs come from the static MMU table at MCUSW+0x5500 (mcusw 09.98, lori47).
+model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
+    // MCUSW header +0x148 = 0x3D0, plus the 0xF0100000 link address (mcusw 09.98, lori47).
+    entry 0xF01003D0 evidence="H"
+
+    component "cpu" id="arm926" evidence="H" core="arm926ej-s" endian="little" {
+        clock-hz 235000000 evidence="M"  // LPCwiki; Wikipedia says 203 MHz, unresolved
+    }
+
+    // ---- Memory ----
+
+    component "nor-flash" evidence="H" size=0x4000000 {
+        // Virtual, not physical: linear window, VA = base + offset (lori47 boot
+        // tags 0 and 8). The physical base is unproven.
+        base 0xC0000000 evidence="M"
+        toc-offset 0x40000
+        // MCUSW executes in place through its own window, not the linear one:
+        // VA = mcusw-va + (offset - mcusw-offset). String pointers in
+        // mcusw 09.98 resolve under this mapping.
+        mcusw-offset 0x140000
+        mcusw-va 0xF0100000
+        mcusw-size 0x1151B00
+        dsp0-offset 0x1380000
+        dsp0-va 0xC1380000 evidence="M"     // lori47 image table
+        ppm-offset 0x1520000
+        ppm-va 0xC1520000 evidence="I"      // from the linear window
+        content-offset 0x2160000
+        content-va 0xC2160000 evidence="M"  // lori47: erase buffer address
+        // ATF flashing log of one phone. lori47's harness had to report a
+        // Samsung part (0xEC/0x220C) to get through NOR init: unresolved.
+        manid 0x0089 evidence="M"
+        devid 0x8982 evidence="M"
+        // Data records in mcusw 09.98: offsets of the first and last record,
+        // and the end of the last one. The span has gaps.
+        record-count 1232
+        record-first 0x400
+        record-last 0x1508400
+        record-end 0x150B480
+    }
+
+    // Certificate records in mcusw 09.98 (24 = 8 names x 3), names and addresses
+    // also in the 09.97 analysis. For UPDAPP, DSP0 and MCUSW the record holds only
+    // the first 0x400 bytes; data records carry the rest.
+    certificate "NOLO"      flash-addr=0x402C0   size=0x400  copies=3 evidence="H"
+    certificate "KEYS"      flash-addr=0x452C0   size=0x580  copies=3 evidence="H"
+    certificate "PRIMAPP"   flash-addr=0x472C0   size=0x180  copies=3 evidence="H"
+    certificate "PASUBTOC"  flash-addr=0x492C0   size=0xEA40 copies=3 evidence="H"
+    certificate "PAPUBKEYS" flash-addr=0x582C0   size=0x600  copies=3 evidence="H"
+    certificate "UPDAPP"    flash-addr=0x60000   size=0x400  copies=3 evidence="H"
+    certificate "MCUSW"     flash-addr=0x140000  size=0x400  copies=3 evidence="H"
+    certificate "DSP0"      flash-addr=0x1380000 size=0x400  copies=3 evidence="H"
+
+    component "sdram" evidence="H" size=0x2000000 {
+        base 0x18000000 evidence="I"  // lori47 harness value, not proven
+        va 0xD8000000 evidence="I"
+    }
+
+    component "iram" evidence="I" base=0x08000000 size=0x4000 va=0xFF000000  // lori47 harness values
+
+    // Mask ROM is in no firmware package: HLE the gateway. mcusw 09.98 holds the
+    // address with the Thumb bit set (0xFFFF0809), so it is entered in Thumb state.
+    component "secure-rom" evidence="H" gateway-va=0xFFFF0808
+
+    // ---- RAP peripherals ----
+
+    component "rap-intc" evidence="H" base=0x40000000 size=0x1000 va=0xFFC00000 {
+        pending-offset 0x08 evidence="M"  // pending IRQ number, 0xFFFFFFFF = none
+        // Global mask registers; wrong semantics hang the firmware (lori47).
+        global-mask-offsets "0x88 0x8C 0x90" evidence="M"
+        ack-addr 0x20101000 evidence="M"
+        byte-ack-addr 0x20100800 evidence="M"
+    }
+
+    component "lcd" evidence="H" base=0x20022200 va=0xFFD22200 width=240 height=320 {
+        // +0x04 config, +0x08 status (bit 3 = ready), +0x10 command/data, +0x14 data.
+        status-offset 0x08 evidence="M"
+        command-offset 0x10 evidence="M"
+        data-offset 0x14 evidence="M"
+        // Panel ID unknown.
+    }
+
+    // Must answer before the handshake timeout or the firmware resets.
+    component "dsp-mailbox" evidence="H" base=0x20036600 va=0xFFD36600 {
+        irq-status-offset 0x30 evidence="M"  // write 1 to clear
+        ready-addr 0x20036704 evidence="M"   // bit 2 polled
+    }
+
+    component "timer" evidence="M" base=0x20040128 irq=44
+    component "calibration-timer" evidence="M" base=0x20040480 va=0xFFD40480
+    component "pin-mux" evidence="M" base=0x20031C00 va=0xFFD31C00
+    component "clock-control" evidence="M" base=0x20032D80 va=0xFFD32D80  // bit 0 = ready
+    component "cbus" evidence="I" base=0x20030700 va=0xFFD30700 irq=36  // identity not proven
+
+    // ---- Off-chip parts: no CPU address ----
+
+    component "avilma" evidence="M"  // power, audio, vibra; register encodings unknown
+    component "betty" evidence="M"   // energy management
+    component "bcm2048" evidence="M" bus="uart"  // Bluetooth/FM; must answer HCI init
+    component "keypad" evidence="M" matrix="5x4"  // key positions unknown
+}
