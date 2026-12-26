@@ -72,6 +72,27 @@ fn mmio_is_logged_and_reads_zero() {
 }
 
 #[test]
+fn semaphores_can_be_taken_again_after_release() {
+    let mut m = machine(vec![], &[]);
+    let bus = m.cpu.bus_mut();
+    for reg in (0x2004_0204..=0x2004_0218).step_by(4) {
+        bus.write32(reg, 1).unwrap(); // init, 0xF03D2C18
+        for _ in 0..2 {
+            // take: loop while the read is < 1 (signed), 0xF03D35CC
+            assert!(bus.read32(reg).unwrap() as i32 >= 1, "{reg:#x}");
+            bus.write32(reg, u32::MAX).unwrap(); // release, 0xF03D35DE
+        }
+    }
+    // not semaphores: still unmodelled
+    assert_eq!(bus.read32(0x2004_0200), Ok(0));
+    assert_eq!(bus.read32(0x2004_021C), Ok(0));
+    // the timers on both sides keep their addresses
+    bus.write32(0x2004_0128, 0x29).unwrap();
+    assert_eq!(bus.read32(0x2004_0128), Ok(0x29));
+    assert_eq!(bus.read32(0x2004_0490), Ok(u32::MAX));
+}
+
+#[test]
 fn unmapped_ram_faults_with_its_address_until_mapped() {
     // mov r1, #0x08000000; str r1, [r1, #16]; b .
     let code = || vec![record(ENTRY_FLASH, &[0xE3A0_1302, 0xE581_1010, 0xEAFF_FFFE])];

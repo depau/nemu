@@ -6,6 +6,183 @@ first. Evidence tags as in [phones-as-data.md](../phones-as-data.md).
 Reproduce with `cargo run --example nemu-boot-rm561` (needs your own
 `rm561__09.98.mcusw`; pass its path if it is not in `firmware/`).
 
+## 2026-12-26 (late night): semaphores modelled; stops in the timer calibration at 0xF03D259A
+
+**Result:** the CBUS routine takes semaphore 0, does its transfer and releases
+the semaphore. The boot clears `.bss`, starts the interrupt controller, timers
+and clocks, and stalls at 0xF03D2598..0xF03D259E, waiting for the calibration
+timer counter 0x20040490 to change.
+
+### Semaphore semantics
+
+From the firmware's code \[M\]; semaphore `n` is the word at 0x20040204 + 4*n:
+
+| Operation | Code | Access |
+|---|---|---|
+| Init | 0xF03D2C18 | writes 1 to semaphores 0 to 5 |
+| Take | 0xF03D35BC | reads until the value is at least 1 (signed); writes nothing |
+| Release | 0xF03D35D4 | writes 0xFFFFFFFF |
+
+- A take writes nothing, so if the hardware excludes other masters, the read
+  itself must take the lock \[I\].
+- The register cannot be plain storage. It would hold -1 after the first release,
+  and the next take would never end.
+- MCUSW has seven direct calls to take. Each one is followed by a release of the
+  same semaphore. The block address appears in one literal pool only, the one
+  these three routines share.
+- lori47 does not emulate a semaphore: its harness writes 1 to the register
+  before every read in 0x20040200..0x2004021F.
+
+nemu returns a constant 1 for the six words. With the ARM as the only bus master
+and every take released, a real semaphore would also read as free each time.
+
+**Evidence gap:** nothing here shows what a busy semaphore reads as, or who else
+takes them. When a DSP model shares these registers, they need real
+take-on-read behavior. 0x20040200 and 0x2004021C stay unmodelled; lori47 returns
+1 there too, but the firmware has not touched them.
+
+### Iterations
+
+| Item | 1 | 2 |
+|---|---|---|
+| Change | semaphores read 1 | stall detector ignores loops that store to memory |
+| Stop | reported at icount 1500000, pc 0xF0105804 (ARM) | stall, pc 0xF03D259A (Thumb), loop entered at icount 3424308, reported at 3600000 |
+| Loop | `subs r2, #16; stmhs r1!, {r3-r6}; bhi` | `str r0, [r3, #0x14]; ldr r1, [r3, #0x10]; cmp r1, r2; beq` with r3 = 0xFFD40480 |
+| Cause | not a stall: clears 0xA614B8 bytes from VA 0xD803801C, icount 1371230 to 3412035 | counter 0x20040490 always reads 0xFFFFFFFF |
+| Next fix | make the detector tell a clear from a poll | make the counter advance |
+
+**Why it stalls now:** our stub of the calibration timer returns a constant. The
+function at 0xF03D2572 writes 0 to the latch (+0x14), reads the counter (+0x10)
+and repeats until the value changes. It then counts delay loops until the
+counter has moved by more than 0x20. "Always expired" was the wrong model.
+
+**Next fix:** derive the counter at 0x20040490 from the instruction count.
+lori47 adds 0x100 per read by default. Its `FREECNT` option uses a rate instead,
+and its notes give 131.072 kHz, four times the timer-44 tick. A per-read step
+gets past the loop, but the result is stored as the delay calibration
+(0xD8000FBC), so a rate is the better model.
+
+### CBUS
+
+One transfer has run, a write from 0xF03D2B72: device 1, register 0x10, value
+0x2000, length field 0xF. The registers are still unmodelled:
+
+| Register | Access |
+|---|---|
+| 0x20030704 | write 1 before the transfer, 0 after it; read by the wait routine 0xF03D2B48 |
+| 0x2003072C | write 0xF |
+| 0x20030720 | write 0x2000 (data) |
+| 0x2003071C | write 0x50 (device << 6 \| register) |
+
+**Divergence from lori47:** the wait routine returns at once if 0x20030704 reads
+0. Ours does. lori47 backs the registers with RAM, so it reads back the 1, and
+the firmware goes on to poll 0x20030708 until it is 0. Both paths report success,
+but nemu skips the busy poll. A CBUS model must read 0x20030704 back.
+
+Apart from that, the order in which registers are first accessed is the same as
+on lori47's harness up to the stall.
+
+### Interrupts
+
+None delivered, so vector entry and handler return are still untested. The
+timer-44 compare is 0 (disarmed).
+
+**The global mask model in `intc.rs` is wrong.** It treats 0x40000088, 0x8C and
+0x90 as enable bits for lines 0 to 95. The firmware writes 1 to 0x88 on entry to
+a critical section (0xF02A95CA) and 1 to 0x8C on exit (0xF02A95C2) \[M,
+code\]. They are strobes for one global mask bit: 0x88 masks, 0x8C
+unmasks. lori47 found the same and adds that 0x90 reads the state and unmasks
+when 0 is written \[M, lori47\]. The per-line state is set through 0x40000020
+(line number) and 0x40000024 (2 = IRQ) \[M, lori47\]. With the current model
+timer 44 can never be delivered: 0x8C = 1 enables line 32 only. This run does
+not reach that problem. It must be fixed before the first interrupt.
+
+### Transcript
+
+```text
+reset, entry 0xF01003D0, tags at 0x18020000, image table at 0x18010800
+  icount  1300000  pc 0xF0101C24
+  icount  1400000  pc 0xF010580C
+  ...
+  icount  3400000  pc 0xF0105808
+  icount  3500000  pc 0xF03D259A
+  icount  3600000  pc 0xF03D259A
+  stop: stall: a full chunk in a tight loop
+  pc 0xF03D259A (Thumb, Flash), icount 3600000
+  r0-r12: 0 FFFFFFFF FFFFFFFF FFD40480 0 0 0 0 0 0 F1218D78 0 F0101F7B
+  sp E0007F50 lr F03D258F cpsr 600001FF sctlr 0009317F
+  IRQs delivered 0, INTC pending None, timer-44 compare 0x0 flag false
+  recent blocks: F03D259A F03D2598
+  Flash 0xF0100000+0x1152000: 6706 loads, 0 stores
+  Flash 0x00000000+0x4000000: 8 loads, 0 stores
+  Flash 0x30100000+0x1152000: 68684 loads, 0 stores
+  Ram 0x08000000+0x100000: 26333 loads, 8571 stores
+  Ram 0x18000000+0x2000000: 4227594 loads, 3014528 stores
+  registers touched: 62
+    0x20030704 read  x2, last 0x0
+    0x20030704 write x2, last 0x0
+    0x2003071C write x1, last 0x50
+    0x20030720 write x1, last 0x2000
+    0x2003072C write x1, last 0xF
+    0x20031C10 write x1, last 0xAAAA80F0
+    0x20031C20 write x1, last 0x52825555
+    0x20031C30 write x1, last 0x0
+    0x20031C40 write x1, last 0x1400C00
+    0x20031C50 write x1, last 0x1520
+    0x20031C60 write x1, last 0x100
+    0x20031C70 write x1, last 0x155555
+    0x20031C90 write x1, last 0xF4C0
+    0x20031CB0 write x1, last 0x0
+    0x20031CC0 write x1, last 0x800000
+    0x20031CD0 write x1, last 0x1
+    0x20031CD4 write x1, last 0x6
+    0x20031CE0 write x1, last 0x2000000
+    0x20031CF0 write x1, last 0x20005780
+    0x20031D00 write x1, last 0x8
+    0x20031D10 write x1, last 0xFD00BBFF
+    0x20031D20 write x1, last 0xE7DFB87F
+    0x20031D30 write x1, last 0x397
+    0x20032C10 write x1, last 0xACC2
+    0x20032C18 read  x2, last 0x0
+    0x20032C34 write x1, last 0x0
+    0x20032C84 write x2, last 0x8000
+    0x20032C88 write x3, last 0x8000
+    0x20032CA8 write x2, last 0x3000
+    0x20032CB0 write x1, last 0x3AC
+    0x20032CB8 write x3, last 0x4
+    0x20032CD8 write x2, last 0x3EF
+    0x20032D80 read  x1, last 0x1
+    0x20032D80 write x1, last 0x2F50
+    0x20040104 write x1, last 0x1
+    0x20040108 write x1, last 0x3
+    0x20040120 write x1, last 0x0
+    0x20040124 write x1, last 0x0
+    0x20040130 write x1, last 0x0
+    0x20040184 write x1, last 0x1
+    0x20040188 write x1, last 0x3
+    0x20040204 read  x1, last 0x1
+    0x20040204 write x2, last 0xFFFFFFFF
+    0x20040208 write x1, last 0x1
+    0x2004020C write x1, last 0x1
+    0x20040210 write x1, last 0x1
+    0x20040214 write x1, last 0x1
+    0x20040218 write x1, last 0x1
+    0x20040308 write x1, last 0x600000
+    0x20040388 write x1, last 0x1FE
+    0x20040400 read  x4, last 0x0
+    0x20040400 write x1, last 0x0
+    0x20040484 write x1, last 0x1
+    0x201EF000 write x34, last 0xC0000000
+    0x201FD800 write x2, last 0xEF
+    0x40000004 write x1, last 0x1
+    0x40000010 write x1, last 0xFFFFFFFF
+    0x4000001C write x1, last 0x0
+    0x40000084 write x1, last 0x5
+    0x40000088 write x4, last 0x1
+    0x4000008C write x3, last 0x1
+    0x40000094 write x1, last 0x1
+```
+
 ## 2026-12-26 (night): boot info in SDRAM; past the mapper assert, stops at the 0x20040204 poll
 
 **Result:** with the image table in SDRAM the mapper no longer asserts. All 53

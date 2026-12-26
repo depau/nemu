@@ -75,6 +75,8 @@ pub const ENTRY: u32 = 0xF010_03D0;
 pub const VECTOR_BASE: u32 = 0xFFFF_0000;
 /// The IRQ-44 timer's interrupt line \[M, lori47\].
 pub const TIMER_IRQ: u32 = 44;
+/// Base of the timers block \[M\]; [`RapTimers`] offsets count from here.
+const TIMERS_BASE: u32 = 0x2004_0000;
 /// Timer cycles advance once per this many retired instructions \[I\]: the
 /// icount is the only clock, and no source fixes the timer's prescaler.
 pub const TIMER_TICK_INSNS: u64 = 4096;
@@ -96,13 +98,16 @@ pub fn vectors_content() -> Vec<u8> {
 }
 
 /// Peripheral windows (name, physical base, size), from the static MMU table
-/// at MCUSW+0x5500 \[M\]. Names say what is known to live inside.
-pub const PERIPHERALS: [(&str, u32, u32); 8] = [
+/// at MCUSW+0x5500 \[M\]. Names say what is known to live inside. The table's
+/// 0x20040000 window is split around the semaphore block.
+pub const PERIPHERALS: [(&str, u32, u32); 10] = [
     ("block-14000000", 0x1400_0000, 0x1000),
     ("block-20010000", 0x2001_0000, 0x1000),
     ("lcd (0x20022200)", 0x2002_0000, 0x3000),
     ("cbus/gpio/dsp-mailbox (0x20036704)", 0x2003_0000, 0x7000),
-    ("timers", 0x2004_0000, 0x4000),
+    ("timers", TIMERS_BASE, 0x200),
+    ("rap-semaphores", 0x2004_0200, 0x20),
+    ("timers", 0x2004_0220, 0x3DE0),
     ("block-20050000", 0x2005_0000, 0x3000),
     ("irq-ack", 0x2010_0000, 0x10_0000),
     ("intc", 0x4000_0000, 0x1000),
@@ -221,7 +226,7 @@ impl Component for ReadyRegs {
 fn note(log: &MmioLog, addr: u32, write: bool, value: u32, name: &str) {
     let mut log = log.lock().unwrap();
     let e = log.entry((addr, write)).or_insert_with(|| {
-        let what = if write { format!("write 0x{value:X}") } else { "read, returning 0".into() };
+        let what = if write { format!("write 0x{value:X}") } else { format!("read, returning 0x{value:X}") };
         eprintln!("warning: unmodelled register 0x{addr:08X} [{name}]: {what}");
         (0, 0)
     });
@@ -270,20 +275,23 @@ impl TimersState {
     }
 }
 
-/// Register file of the timers window.
+/// Register file of the timers block, or of a window into it.
 pub struct RapTimers {
+    /// Offset of this window from [`TIMERS_BASE`].
+    start: u32,
     state: Arc<Mutex<TimersState>>,
     log: MmioLog,
 }
 
 impl RapTimers {
-    fn new(state: Arc<Mutex<TimersState>>, log: &MmioLog) -> Self {
-        Self { state, log: log.clone() }
+    fn new(start: u32, state: Arc<Mutex<TimersState>>, log: &MmioLog) -> Self {
+        Self { start, state, log: log.clone() }
     }
 }
 
 impl Component for RapTimers {
     fn read(&mut self, offset: u32) -> u32 {
+        let offset = self.start + offset;
         let s = self.state.lock().unwrap();
         match offset {
             // timer 44: compare [M, lori47 "compare PA 0x20040128"],
@@ -294,20 +302,21 @@ impl Component for RapTimers {
             0x490 | 0x494 => u32::MAX,
             _ => {
                 drop(s);
-                note(&self.log, 0x2004_0000 + offset, false, 0, "timers");
+                note(&self.log, TIMERS_BASE + offset, false, 0, "timers");
                 0
             }
         }
     }
 
     fn write(&mut self, offset: u32, value: u32) {
+        let offset = self.start + offset;
         match offset {
             0x128 | 0x12C => self.state.lock().unwrap().reprogram(
                 if offset == 0x12C { Some(value) } else { None },
                 if offset == 0x128 { Some(value) } else { None },
             ),
             0x490 | 0x494 => {}
-            _ => note(&self.log, 0x2004_0000 + offset, true, value, "timers"),
+            _ => note(&self.log, TIMERS_BASE + offset, true, value, "timers"),
         }
     }
 
@@ -365,7 +374,20 @@ impl PhysBus {
             let comp: Box<dyn Component> = match name {
                 "intc" => Box::new(RapIntc::new(intc.clone(), log)),
                 "irq-ack" => Box::new(RapIrqAck::new(intc.clone(), log)),
-                "timers" => Box::new(RapTimers::new(timers.clone(), log)),
+                "timers" => Box::new(RapTimers::new(base - TIMERS_BASE, timers.clone(), log)),
+                // Hardware semaphores 0..5 at +4 + 4*n [I]. A take (0xF03D35BC)
+                // only polls until the read is >= 1; the release (0xF03D35D4)
+                // writes -1 [M, its code]. So a register that reads back
+                // the last write would deadlock the second take. All 7 takers
+                // release, and the ARM is the only bus master here, so every
+                // read finds the semaphore free: constant 1, as lori47 does.
+                // ponytail: needs real take-on-read once a DSP contends.
+                "rap-semaphores" => Box::new(ReadyRegs {
+                    log: log.clone(),
+                    base,
+                    name,
+                    ready: &[(0x04, 1), (0x08, 1), (0x0C, 1), (0x10, 1), (0x14, 1), (0x18, 1)],
+                }),
                 // Clock control: bit 0 of 0x20032D80 = ready [M, lori47 models it]
                 "cbus/gpio/dsp-mailbox (0x20036704)" => Box::new(ReadyRegs {
                     log: log.clone(),

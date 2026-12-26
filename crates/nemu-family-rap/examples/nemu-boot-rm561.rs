@@ -20,7 +20,8 @@ const FIRMWARE: &str = concat!(
 );
 const CHUNK: usize = 100_000;
 const CLEAN_ICOUNT: u64 = 100_000_000;
-/// A whole chunk inside this few distinct blocks counts as a stall.
+/// A whole chunk inside this few distinct blocks, without a store to memory
+/// (a memset or memcpy makes progress), counts as a stall.
 const STALL_BLOCKS: usize = 8;
 
 /// RAM named by the boot tags: IRAM (tag 5; the window is larger than the
@@ -36,8 +37,10 @@ enum Stop {
 }
 
 fn run(m: &mut RapMachine) -> Stop {
+    let stores = |m: &RapMachine| m.bus().windows.iter().map(|w| w.stores).sum::<u64>();
     while m.cpu.icount < CLEAN_ICOUNT {
         let before = m.cpu.icount;
+        let stores_before = stores(m);
         if let Err(e) = m.run(CHUNK) {
             return Stop::Fault(e);
         }
@@ -45,9 +48,13 @@ fn run(m: &mut RapMachine) -> Stop {
             return Stop::Idle;
         }
         println!("  icount {:>8}  pc 0x{:08X}", m.cpu.icount, m.pc());
-        // ponytail: a long memset also looks like this; the report shows the
-        // blocks, compare registers between chunks if it ever misfires
-        if m.cpu.icount - before == CHUNK as u64 && m.trail().len() <= STALL_BLOCKS {
+        // ponytail: a long checksum also looks like this, and a poll that
+        // stores does not; the report shows the blocks, compare registers
+        // between chunks if it ever misfires
+        if m.cpu.icount - before == CHUNK as u64
+            && m.trail().len() <= STALL_BLOCKS
+            && stores(m) == stores_before
+        {
             return Stop::Stall;
         }
     }

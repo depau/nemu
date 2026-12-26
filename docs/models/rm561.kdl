@@ -81,6 +81,9 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
         // Firmware dispatcher 0xF02A9584 (mcusw 09.98): read pending, write the
         // IRQ number to ack-addr, write byte 3 to byte-ack-addr, call the
         // handler table at 0xD80A8EE4, loop until pending = none.
+        // One global mask bit, three strobes: 0x88 write 1 = mask (mcusw 09.98
+        // 0xF02A95CA), 0x8C write 1 = unmask (0xF02A95C2), 0x90 reads the mask
+        // state and write 0 = unmask (lori47). Not per-line enables.
         global-mask-offsets "0x88 0x8C 0x90" evidence="M"
         ack-addr 0x20101000 evidence="M"  // latches the serviced line
         byte-ack-addr 0x20100800 evidence="M"  // dispatcher writes byte 3
@@ -102,6 +105,12 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
 
     component "timer" evidence="M" base=0x20040128 irq=44  // +0x128 = compare (lori47)
     component "calibration-timer" evidence="M" base=0x20040480 va=0xFFD40480
+    // Six words, semaphore n at base + 4*n (mcusw 09.98): init writes 1, a take
+    // polls until the read is >= 1 and writes nothing, a release writes -1.
+    // That a read takes the lock is inferred. lori47 returns 1 for every read.
+    // Users: 0 = cbus, 1 = 0xF03D2136/0xF03D21A2, 2 = clock-control,
+    // 3 = 0xF05DCB22, 4 and 5 only initialised.
+    component "rap-semaphores" evidence="I" base=0x20040204 va=0xFFD40204 count=6
     component "pin-mux" evidence="M" base=0x20031C00 va=0xFFD31C00
     component "clock-control" evidence="M" base=0x20032D80 va=0xFFD32D80  // bit 0 = ready
     // The static MMU table also maps an unnamed 12K block at PA 0x20050000
