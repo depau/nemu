@@ -177,25 +177,35 @@ pub fn load_fpsx(bytes: &[u8]) -> Result<FpsxImage, FpsxError> {
                 p += 19 + dlen;
             }
             0x5D => {
-                // Certificate records, block types 0x27 (NOLO/KEYS/PRIMAPP)
-                // and 0x28 (PAPUBKEYS; second 20-byte digest lands inside the
-                // data region, same header offsets): +4 digest(20),
-                // +0x18 name(12), +0x24 asic(3), +0x27 dchk(2), +0x29 dlen(4),
-                // +0x2D addr(4), data, then one trailing byte.
-                // Layout verified against retail rm561__09.98.mcusw.
-                if p + 0x31 > bytes.len() {
-                    return Err(FpsxError::Truncated(p, 0x31));
+                // Certificate records, block types 0x27 (body 0x2D bytes) and
+                // 0x28 (PAPUBKEYS, body 0x43: extra fields after the address):
+                // +3 body length, +4 digest(20), +0x18 name(12), +0x24 asic(3),
+                // +0x27 dchk(2), +0x29 dlen(4), +0x2D addr(4), then the header
+                // checksum at 4+body, then the data.
+                // Both checksums verified on retail rm561__09.98.mcusw.
+                if p + 0x32 > bytes.len() {
+                    return Err(FpsxError::Truncated(p, 0x32));
                 }
+                let hck = 4 + (bytes[p + 3] as usize).max(0x2D);
                 let dlen = be32(bytes, p + 0x29) as usize;
-                if p + 0x31 + dlen + 1 > bytes.len() {
-                    return Err(FpsxError::Truncated(p, 0x31 + dlen + 1));
+                let start = p + hck + 1;
+                if start + dlen > bytes.len() {
+                    return Err(FpsxError::Truncated(p, hck + 1 + dlen));
+                }
+                let sum = bytes[p + 1..p + hck].iter().fold(0u8, |a, &b| a.wrapping_add(b));
+                if !sum != bytes[p + hck] {
+                    return Err(FpsxError::HeaderChecksum(p));
+                }
+                let data = &bytes[start..start + dlen];
+                if xor16(data) != be16(bytes, p + 0x27) {
+                    return Err(FpsxError::DataChecksum(p));
                 }
                 img.certificates.push(Certificate {
                     name: trim_name(&bytes[p + 0x18..p + 0x24]),
                     flash_addr: be32(bytes, p + 0x2D),
-                    data: bytes[p + 0x31..p + 0x31 + dlen].to_vec(),
+                    data: data.to_vec(),
                 });
-                p += 0x31 + dlen + 1;
+                p = start + dlen;
             }
             other => return Err(FpsxError::UnknownRecord(other, p)),
         }
@@ -256,6 +266,11 @@ mod tests {
         let names: Vec<&str> = img.certificates.iter().map(|c| c.name.as_str()).collect();
         assert!(names.contains(&"NOLO"), "certificates: {names:?}");
         assert!(names.contains(&"PAPUBKEYS"), "certificates: {names:?}");
+        // the MCUSW copy covers the entry point: flash 0x1403D0 holds the
+        // first instruction, `sub r4, pc, #8`
+        let mcusw = img.certificates.iter().find(|c| c.name == "MCUSW").unwrap();
+        assert_eq!(mcusw.flash_addr, 0x14_0000);
+        assert_eq!(mcusw.data[0x3D0..0x3D4], 0xE24F_4008u32.to_le_bytes());
         // duplicate-address copies exist (research §5.3: partitions repeat
         // per root-key hierarchy — on real files within certificate records)
         let mut addrs: Vec<u32> = img.certificates.iter().map(|c| c.flash_addr).collect();
@@ -295,6 +310,30 @@ mod tests {
         let n = v.len() - 1;
         v[n] ^= 0xFF;
         assert!(matches!(load_fpsx(&v), Err(FpsxError::DataChecksum(_))));
+    }
+
+    /// Certificate data starts after the header checksum byte, whose position
+    /// depends on the body length (0x2D for type 27, 0x43 for type 28).
+    #[test]
+    fn certificate_data_follows_header_checksum() {
+        for (kind, body) in [(0x27u8, 0x2Du8), (0x28, 0x43)] {
+            let data = [0x11u8, 0x22, 0x33, 0x44];
+            let mut rec = vec![0u8; 4 + body as usize];
+            rec[..4].copy_from_slice(&[0x5D, 0x01, kind, body]);
+            rec[0x18..0x1D].copy_from_slice(b"MCUSW");
+            rec[0x27..0x29].copy_from_slice(&(xor16(&data) as u16).to_be_bytes());
+            rec[0x2C] = data.len() as u8;
+            rec[0x2D..0x31].copy_from_slice(&0x14_0000u32.to_be_bytes());
+            rec.push(!rec[1..].iter().fold(0u8, |a, &b| a.wrapping_add(b)));
+            rec.extend_from_slice(&data);
+            let mut file = vec![0xB2, 0, 0, 0, 0, 0, 0, 0, 0];
+            file.extend_from_slice(&rec);
+            let img = load_fpsx(&file).unwrap();
+            assert_eq!(img.certificates[0].flash_addr, 0x14_0000);
+            assert_eq!(img.certificates[0].data, data);
+            *file.last_mut().unwrap() ^= 1;
+            assert!(matches!(load_fpsx(&file), Err(FpsxError::DataChecksum(_))));
+        }
     }
 
     #[test]
