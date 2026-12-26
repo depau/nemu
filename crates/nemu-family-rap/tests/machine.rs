@@ -1,4 +1,4 @@
-use nemu_cpu_arm926::uc_error;
+use nemu_cpu_arm926::{uc_error, RegisterARM};
 use nemu_family_rap::*;
 use nemu_firmware::{load_fpsx, FpsxImage, FpsxRecord};
 
@@ -89,7 +89,6 @@ fn semaphores_can_be_taken_again_after_release() {
     // the timers on both sides keep their addresses
     bus.write32(0x2004_0128, 0x29).unwrap();
     assert_eq!(bus.read32(0x2004_0128), Ok(0x29));
-    assert_eq!(bus.read32(0x2004_0490), Ok(u32::MAX));
 }
 
 #[test]
@@ -118,24 +117,96 @@ fn only_cp14_undefs_are_skipped() {
 }
 
 #[test]
-fn calibration_timer_returns_nonzero() {
-    // Calibration timer at PA 0x20040480 should return non-zero at counter (+0x10) and latch (+0x14)
-    // Evidence: porting inventory notes "calibration timer VA 0xFFD40480 / PA 0x20040480,
-    // counter +0x10, latch +0x14"
-    // The timer peripheral is at base 0x20040000, so calibration timer is at offset 0x480
-    // Counter is at offset 0x480+0x10=0x490, latch at 0x480+0x14=0x494 from base
-    let mut m = machine(vec![], &[]);
+fn counter_advances_within_a_run_and_ignores_the_latch() {
+    // The firmware's wait for the next tick, 0xF03D2598:
+    // l: str r0, [r3, #0x14]; ldr r1, [r3, #0x10]; cmp r1, r2; beq l; b .
+    let code = [0xE583_0014, 0xE593_1010, 0xE151_0002, 0x0AFF_FFFB, 0xEAFF_FFFE];
+    let mut m = machine(vec![record(ENTRY_FLASH, &code)], &[]);
+    m.reg_write(66, 0x1234).unwrap();
+    m.reg_write(69, 0x2004_0480).unwrap();
+    m.run(COUNTER_TICK_INSNS as usize - 10).unwrap();
+    assert_eq!(m.cpu.reg_read(RegisterARM::R1), Ok(0));
+    m.run(20).unwrap();
+    assert_eq!(m.cpu.reg_read(RegisterARM::R1), Ok(1));
+    m.run(3 * COUNTER_TICK_INSNS as usize).unwrap();
+    assert_eq!(m.cpu.bus_mut().read32(0x2004_0490), Ok(4));
+}
+
+#[test]
+fn timer_44_counts_down_once_and_holds_its_line_until_reloaded() {
+    let mut m = machine(vec![record(ENTRY_FLASH, &[0xEAFF_FFFE])], &[]);
+    let line = |m: &mut RapMachine| m.cpu.bus_mut().read32(0x4000_0008).unwrap() == 44;
+    let ticks = |n| n * TIMER44_TICK_INSNS as usize;
+    m.cpu.bus_mut().write32(0x4000_000C, 44).unwrap();
+    m.run(ticks(3)).unwrap();
+    assert!(!line(&mut m), "not armed");
+
+    m.cpu.bus_mut().write32(0x2004_0128, 5).unwrap();
+    m.run(ticks(2) + 100).unwrap();
+    assert_eq!(m.cpu.bus_mut().read32(0x2004_0128), Ok(3), "ticks left");
+    assert!(!line(&mut m));
+    m.run(ticks(4)).unwrap();
+    assert_eq!(m.cpu.bus_mut().read32(0x2004_0128), Ok(0));
+    assert!(line(&mut m));
+
+    m.cpu.bus_mut().write32(0x2004_0128, 0).unwrap();
+    assert!(!line(&mut m));
+    m.run(ticks(10)).unwrap();
+    assert!(!line(&mut m), "0 disarms, and it does not fire twice");
+}
+
+/// Runs a loop that adds 1 to r0, r1 and r4 in turn, with timer 44 armed and
+/// an IRQ handler that disarms it and returns like the firmware's.
+fn interrupted_loop(thumb: bool) -> RapMachine {
+    let code: &[u32] = if thumb {
+        &[0x3101_3001, 0xE7FB_3401] // adds r0, r1, r4; b
+    } else {
+        &[0xE280_0001, 0xE281_1001, 0xE284_4001, 0xEAFF_FFFB]
+    };
+    let mut m = machine(vec![record(ENTRY_FLASH, code)], &[(0xFFFF_0000, 0x1000)]);
+    // str r3, [r2]; subs pc, lr, #4
+    m.write_ram(0xFFFF_0018, &[0xE582_3000u32, 0xE25E_F004].map(u32::to_le_bytes).concat());
+    m.reg_write(68, 0x2004_0128).unwrap();
     let bus = m.cpu.bus_mut();
-    
-    // Counter register
-    assert_eq!(bus.read32(0x2004_0490), Ok(0xFFFF_FFFF), "counter returns non-zero");
-    
-    // Latch register
-    assert_eq!(bus.read32(0x2004_0494), Ok(0xFFFF_FFFF), "latch returns non-zero");
-    
-    // Other registers in the calibration timer block return 0 and log the access
-    assert_eq!(bus.read32(0x2004_0480), Ok(0), "unknown register returns 0");
-    
-    let log = m.mmio.lock().unwrap();
-    assert!(log.contains_key(&(0x2004_0480, false)), "access was logged");
+    bus.write32(0x4000_000C, 44).unwrap();
+    bus.write32(0x2004_0128, 1).unwrap();
+    m.reg_write(3, 0x13).unwrap(); // supervisor mode, IRQs on
+    m.cpu.set_pc(u64::from(ENTRY | thumb as u32)).unwrap();
+    m
+}
+
+fn assert_resumed_after_one_irq(m: &RapMachine, thumb: bool) {
+    assert_eq!(m.irq_count, 1);
+    assert_eq!(m.thumb(), thumb);
+    assert_eq!(m.cpu.reg_read(RegisterARM::CPSR).unwrap() & 0x9F, 0x13);
+    // every loop instruction ran exactly once: none skipped, none repeated
+    let done = m.cpu.icount - 2; // the handler's two
+    let regs = [66, 67, 70].map(|r| m.cpu.reg_read(nemu_cpu_arm926::Reg(r)).unwrap());
+    assert_eq!(regs, [done.div_ceil(4), (done + 2) / 4, (done + 1) / 4]);
+}
+
+#[test]
+fn irq_enters_the_vector_and_resumes() {
+    for thumb in [false, true] {
+        let mut m = interrupted_loop(thumb);
+        m.run(3 * TIMER44_TICK_INSNS as usize).unwrap();
+        assert_resumed_after_one_irq(&m, thumb);
+    }
+}
+
+#[test]
+fn irq_waits_for_the_global_mask_and_the_cpu_mask() {
+    let mut m = interrupted_loop(true);
+    m.cpu.bus_mut().write32(0x4000_0088, 1).unwrap();
+    m.run(2 * TIMER44_TICK_INSNS as usize).unwrap();
+    assert_eq!(m.irq_count, 0, "masked in the controller");
+
+    m.reg_write(3, 0xB3).unwrap();
+    m.cpu.bus_mut().write32(0x4000_008C, 1).unwrap();
+    m.run(100).unwrap();
+    assert_eq!(m.irq_count, 0, "masked in the CPU");
+
+    m.reg_write(3, 0x33).unwrap();
+    m.run(100).unwrap();
+    assert_resumed_after_one_irq(&m, true);
 }

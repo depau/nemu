@@ -1,22 +1,28 @@
-//! RAP interrupt controller (PA 0x40000000) and its ack block (PA 0x20100000).
+//! RAP interrupt controller (PA 0x40000000).
 //!
-//! Evidence, all from the firmware (rm561 v09.98, its code) and the lori47
-//! report (docs/research/2026-12-26-c3emu-core-porting-inventory.md §2.2):
+//! From the firmware (rm561 v09.98, its code \[M\]) and lori47's report:
 //!
-//! * The IRQ dispatcher at 0xF02A9584 loops: read pending at `+0x08`
-//!   (VA alias 0xFFC00008); `0xFFFFFFFF` means none [M]. For each pending
-//!   number it writes the number to the ack register 0x20101000, writes byte
-//!   3 to the byte-ack 0x20100800, then calls the handler from the table at
-//!   0xD80A8EE4 and re-reads pending [M].
-//! * Global mask registers at `+0x88/+0x8C/+0x90` [M, lori47]; the report
-//!   warns wrong semantics hang the firmware. Line-to-bit mapping and
-//!   polarity are not documented there: bit `n % 32` of `+0x88 + n/32` gates
-//!   line `n`, set = enabled, reset value 0 = all masked [I, adjusted against
-//!   the boot trace].
-//! * Ack semantics are not documented anywhere: the ack is taken *before* the
-//!   handler runs, so it cannot be what clears the device; the pending
-//!   register follows the device lines, and devices de-assert when the
-//!   handler services them [I]. The ack value is latched as in-service.
+//! | Offset | Meaning |
+//! |---|---|
+//! | `+0x08` | number of a pending IRQ, 0xFFFFFFFF = none (dispatcher 0xF02A9584) |
+//! | `+0x0C` | write n: enable line n (0xF02A9642) |
+//! | `+0x10` | write n: disable line n (0xF02A9654); init writes 0xFFFFFFFF = all |
+//! | `+0x20`, `+0x24` | select a line, set its type: 2 = IRQ, 6 = FIQ |
+//! | `+0x40..` | the same bank for FIQ (`+0x48` = pending) |
+//! | `+0x88`, `+0x8C` | write 1: mask / unmask all IRQs |
+//! | `+0x90` | the global mask bit; the scheduler writes 0 to unmask |
+//! | `+0x94`, `+0x98`, `+0x9C` | the same three for FIQ (0xF03D353A, 0xF03D3532, 0xF03D3572) |
+//!
+//! `+0x08` ignores the global mask \[I\]. The firmware does not tell: its IRQ
+//! entry (0xF0DA01A0) returns at once if `+0x90` is set, so it only reads the
+//! number while unmasked \[M\].
+//!
+//! No acknowledge register is known. The writes to 0x20101000 and 0x20100800
+//! before each handler go to the trace port, so lines are level-triggered and
+//! drop when the handler services the device \[I\].
+//!
+//! Line types and the FIQ bank are not modelled: the only device raising a
+//! line is timer 44, an IRQ.
 
 use std::sync::{Arc, Mutex};
 
@@ -24,61 +30,39 @@ use nemu_core::Component;
 
 use crate::MmioLog;
 
-/// Highest IRQ line the firmware registers (217 observed, lori47) [M].
-pub const LINES: usize = 224;
+/// The firmware rejects line numbers from 226 up \[M\].
+pub const LINES: usize = 226;
 
-/// Shared controller state: reached from the register components, from
-/// devices that raise lines, and from the machine's tick.
+/// Shared controller state: reached from the register file, from devices that
+/// raise lines, and from the machine's run loop.
 #[derive(Debug)]
 pub struct IntcState {
     lines: [bool; LINES],
-    masks: [u32; 3],
-    in_service: Option<u32>,
+    enabled: [bool; LINES],
+    /// All IRQs are masked, whatever the lines say.
+    masked: bool,
 }
 
 impl Default for IntcState {
     fn default() -> Self {
-        Self { lines: [false; LINES], masks: [0; 3], in_service: None }
+        Self { lines: [false; LINES], enabled: [false; LINES], masked: false }
     }
 }
 
 impl IntcState {
     /// Assert or de-assert an IRQ input line.
     pub fn set_line(&mut self, line: u32, on: bool) {
-        if let Some(l) = self.lines.get_mut(line as usize) {
-            *l = on;
-        }
+        self.lines[line as usize] = on;
     }
 
-    /// The pending IRQ number: the lowest asserted line whose global-mask bit
-    /// is set. `None` = 0xFFFFFFFF = nothing pending.
+    /// The lowest asserted and enabled line \[I: the priority order\].
     pub fn pending(&self) -> Option<u32> {
-        for (n, &on) in self.lines.iter().enumerate() {
-            if on && self.masks[n / 32] & (1 << (n % 32)) != 0 {
-                return Some(n as u32);
-            }
-        }
-        None
+        (0..LINES).find(|&n| self.lines[n] && self.enabled[n]).map(|n| n as u32)
     }
 
-    /// Any line that would reach the CPU right now.
-    pub fn any_pending(&self) -> bool {
-        self.pending().is_some()
-    }
-
-    /// Write to the ack register (0x20101000): latch the serviced line [I].
-    pub fn ack(&mut self, line: u32) {
-        self.in_service = Some(line);
-    }
-
-    /// Write to the byte-ack register (0x20100800): end of service [I].
-    pub fn byte_ack(&mut self, _byte: u32) {
-        self.in_service = None;
-    }
-
-    /// Global mask register `i` (0 = `+0x88`, 1 = `+0x8C`, 2 = `+0x90`).
-    pub fn set_mask(&mut self, i: usize, value: u32) {
-        self.masks[i] = value;
+    /// The IRQ input of the CPU.
+    pub fn irq_level(&self) -> bool {
+        !self.masked && self.pending().is_some()
     }
 }
 
@@ -107,10 +91,10 @@ impl RapIntc {
 
 impl Component for RapIntc {
     fn read(&mut self, offset: u32) -> u32 {
-        let v = if offset == 0x08 {
-            self.state.lock().unwrap().pending().unwrap_or(u32::MAX)
-        } else {
-            0
+        let v = match offset {
+            0x08 => self.state.lock().unwrap().pending().unwrap_or(u32::MAX),
+            0x90 => self.state.lock().unwrap().masked.into(),
+            _ => 0,
         };
         self.record(offset, false, v);
         v
@@ -118,8 +102,14 @@ impl Component for RapIntc {
 
     fn write(&mut self, offset: u32, value: u32) {
         self.record(offset, true, value);
-        if (0x88..=0x90).contains(&offset) && offset.is_multiple_of(4) {
-            self.state.lock().unwrap().set_mask(((offset - 0x88) / 4) as usize, value);
+        let mut s = self.state.lock().unwrap();
+        match offset {
+            0x0C | 0x10 if (value as usize) < LINES => s.enabled[value as usize] = offset == 0x0C,
+            0x10 if value == u32::MAX => s.enabled = [false; LINES],
+            0x88 if value & 1 != 0 => s.masked = true,
+            0x8C if value & 1 != 0 => s.masked = false,
+            0x90 => s.masked = value != 0,
+            _ => {}
         }
     }
 
@@ -128,131 +118,72 @@ impl Component for RapIntc {
     }
 }
 
-/// The ack block around PA 0x20101000: ack at +0x1000, byte-ack at +0x800.
-/// The rest of the window (0x201E/Fxxxx debug trace port) is unmodelled and
-/// logged.
-pub struct RapIrqAck {
-    state: Arc<Mutex<IntcState>>,
-    log: MmioLog,
-}
-
-impl RapIrqAck {
-    pub fn new(state: Arc<Mutex<IntcState>>, log: &MmioLog) -> Self {
-        Self { state, log: log.clone() }
-    }
-
-    fn record(&self, offset: u32, write: bool, value: u32) {
-        let addr = 0x2010_0000 + offset;
-        let mut log = self.log.lock().unwrap();
-        let e = log.entry((addr, write)).or_insert_with(|| {
-            let what = if write { format!("write 0x{value:X}") } else { "read".into() };
-            eprintln!("warning: rap-irq-ack 0x{addr:08X}: {what}");
-            (0, 0)
-        });
-        *e = (e.0 + 1, value);
-    }
-}
-
-impl Component for RapIrqAck {
-    fn read(&mut self, offset: u32) -> u32 {
-        self.record(offset, false, 0);
-        0
-    }
-
-    fn write(&mut self, offset: u32, value: u32) {
-        self.record(offset, true, value);
-        match offset {
-            0x1000 => self.state.lock().unwrap().ack(value),
-            0x800 => self.state.lock().unwrap().byte_ack(value),
-            _ => {}
-        }
-    }
-
-    fn name(&self) -> &str {
-        "rap-irq-ack"
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn state() -> Arc<Mutex<IntcState>> {
-        Arc::new(Mutex::new(IntcState::default()))
-    }
-
-    fn intc(s: &Arc<Mutex<IntcState>>) -> RapIntc {
-        RapIntc::new(s.clone(), &Arc::new(Mutex::new(Default::default())))
+    fn intc() -> (Arc<Mutex<IntcState>>, RapIntc) {
+        let s = Arc::new(Mutex::new(IntcState::default()));
+        let c = RapIntc::new(s.clone(), &MmioLog::default());
+        (s, c)
     }
 
     #[test]
-    fn pending_reads_none_then_the_line_number() {
-        let s = state();
-        let mut c = intc(&s);
-        // No line asserted: 0xFFFFFFFF [M]
-        assert_eq!(c.read(0x08), u32::MAX);
-        s.lock().unwrap().set_mask(1, 1 << 12); // enable line 44
+    fn a_line_is_pending_only_while_asserted_and_enabled() {
+        let (s, mut c) = intc();
         s.lock().unwrap().set_line(44, true);
-        // The dispatcher reads the pending IRQ number [M]
+        assert_eq!(c.read(0x08), u32::MAX, "lines are disabled at reset");
+        c.write(0x0C, 44);
         assert_eq!(c.read(0x08), 44);
-    }
-
-    #[test]
-    fn masks_gate_the_pending_read() {
-        let s = state();
-        let mut c = intc(&s);
-        s.lock().unwrap().set_line(44, true);
-        // Reset masks are 0: nothing is delivered until the firmware enables
+        c.write(0x10, 44);
         assert_eq!(c.read(0x08), u32::MAX);
-        // +0x8C covers lines 32..63; the dispatcher's ack uses the number.
-        c.write(0x8C, 1 << 12);
-        assert_eq!(c.read(0x08), 44);
-        c.write(0x8C, 0);
+        c.write(0x0C, 44);
+        s.lock().unwrap().set_line(44, false);
         assert_eq!(c.read(0x08), u32::MAX);
     }
 
     #[test]
-    fn lowest_enabled_line_wins() {
-        let s = state();
-        let mut c = intc(&s);
-        {
-            let mut s = s.lock().unwrap();
-            s.set_mask(0, u32::MAX);
-            s.set_mask(1, u32::MAX);
-            s.set_mask(2, u32::MAX);
-            s.set_line(153, true);
-            s.set_line(44, true);
+    fn disable_all_and_priority() {
+        let (s, mut c) = intc();
+        for n in [153, 44] {
+            c.write(0x0C, n);
+            s.lock().unwrap().set_line(n, true);
         }
-        assert_eq!(c.read(0x08), 44);
-    }
-
-    #[test]
-    fn ack_latches_and_byte_ack_ends_service() {
-        let s = state();
-        let log = Arc::new(Mutex::new(Default::default()));
-        s.lock().unwrap().set_mask(1, 1 << 12); // enable line 44
-        let mut ack = RapIrqAck::new(s.clone(), &log);
-        ack.write(0x1000, 44);
-        assert_eq!(s.lock().unwrap().in_service, Some(44));
-        // The dispatcher writes byte 3 to 0x20100800 [M]
-        ack.write(0x800, 3);
-        assert_eq!(s.lock().unwrap().in_service, None);
-        // Ack does not clear the line: the handler services the device [I]
-        s.lock().unwrap().set_line(44, true);
-        ack.write(0x1000, 44);
-        assert!(s.lock().unwrap().pending().is_some());
-    }
-
-    #[test]
-    fn intc_accesses_are_logged() {
-        let s = state();
-        let log = Arc::new(Mutex::new(Default::default()));
-        let mut c = RapIntc::new(s.clone(), &log);
-        c.write(0x88, 0x1234);
-        assert_eq!(c.read(0x08), u32::MAX); // nothing pending [M]
+        assert_eq!(c.read(0x08), 44, "lowest line first");
+        c.write(0x10, u32::MAX);
         assert_eq!(c.read(0x08), u32::MAX);
-        let log = log.lock().unwrap();
-        assert_eq!(log[&(0x4000_0088, true)], (1, 0x1234));
-        assert_eq!(log[&(0x4000_0008, false)], (2, u32::MAX));
+    }
+
+    #[test]
+    fn global_mask_strobes_gate_the_cpu_but_not_the_pending_number() {
+        let (s, mut c) = intc();
+        c.write(0x0C, 44);
+        s.lock().unwrap().set_line(44, true);
+        assert!(s.lock().unwrap().irq_level());
+
+        c.write(0x88, 0); // strobes act on 1 only
+        assert_eq!(c.read(0x90), 0);
+        c.write(0x88, 1);
+        assert_eq!(c.read(0x90), 1);
+        assert!(!s.lock().unwrap().irq_level());
+        assert_eq!(c.read(0x08), 44);
+
+        c.write(0x8C, 0);
+        assert_eq!(c.read(0x90), 1);
+        c.write(0x8C, 1);
+        assert!(s.lock().unwrap().irq_level());
+
+        c.write(0x88, 1);
+        c.write(0x90, 0); // the scheduler's way out
+        assert!(s.lock().unwrap().irq_level());
+    }
+
+    #[test]
+    fn fiq_mask_strobe_leaves_irqs_alone() {
+        let (s, mut c) = intc();
+        c.write(0x0C, 44);
+        s.lock().unwrap().set_line(44, true);
+        c.write(0x94, 1);
+        assert!(s.lock().unwrap().irq_level());
     }
 }

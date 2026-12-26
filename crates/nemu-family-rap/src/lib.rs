@@ -32,11 +32,11 @@
 //!   \[M\]. `0xFFDxxxxx` addresses (such as the DSP mailbox `0xFFD36600`) are
 //!   the virtual aliases of `0x200xxxxx` and are therefore not mapped here.
 //! * RAM: nothing by default, so its first use is reported as a fault.
-//! * Secure ROM `0xFFFF0000`: not modelled, except a 4 KB vector-page
-//!   stand-in at the ROM base (see [`vectors_content`]) so IRQ exception entry
-//!   can fetch the vector.
- 
- pub mod bootinfo;
+//! * Secure ROM `0xFFFF0000`: not modelled. The exception vectors need no
+//!   stand-in: before it unmasks IRQs the firmware maps RAM at VA 0xFFFF0000
+//!   and writes its own table there \[M, 0xF01009C8\].
+
+pub mod bootinfo;
 pub mod intc;
 
 use std::cell::{Ref, RefCell};
@@ -48,7 +48,7 @@ use nemu_core::Component;
 use nemu_cpu_arm926::{uc_error, Cpu, RegisterARM};
 use nemu_firmware::FpsxImage;
 
-use intc::{IntcState, RapIntc, RapIrqAck};
+use intc::{IntcState, RapIntc};
 
 /// 64 MB Intel NOR \[H\].
 pub const NOR_SIZE: usize = 0x0400_0000;
@@ -69,33 +69,22 @@ pub const NOR_PA_BASE: u32 = 0x0000_0000;
 pub const MCUSW_PA_BASE: u32 = 0x3010_0000;
 /// MCUSW entry point \[M\].
 pub const ENTRY: u32 = 0xF010_03D0;
-/// Vector page: the ROM base holds the exception vectors \[M, lori47\]; the
-/// IRQ vector at `+0x18` enters the firmware trampoline at 0xF0100C58 \[M,
-/// lori47\]. The rest of the ROM stays unmapped.
-pub const VECTOR_BASE: u32 = 0xFFFF_0000;
+/// The architectural IRQ vector (high vectors).
+const IRQ_VECTOR: u32 = 0xFFFF_0018;
 /// The IRQ-44 timer's interrupt line \[M, lori47\].
 pub const TIMER_IRQ: u32 = 44;
 /// Base of the timers block \[M\]; [`RapTimers`] offsets count from here.
 const TIMERS_BASE: u32 = 0x2004_0000;
-/// Timer cycles advance once per this many retired instructions \[I\]: the
-/// icount is the only clock, and no source fixes the timer's prescaler.
-pub const TIMER_TICK_INSNS: u64 = 4096;
-
-/// The 4 KB vector page stand-in \[I\]: reset vector to the entry point, IRQ
-/// vector to the observed handler, unknown slots branch to themselves.
-pub fn vectors_content() -> Vec<u8> {
-    let branch = |from: u32, to: u32| -> u32 {
-        0xEA00_0000 | (((to.wrapping_sub(from + 8)) >> 2) & 0x00FF_FFFF)
-    };
-    let mut words = vec![0xEAFF_FFFE; 0x400]; // b . (self-loop)
-    words[0] = branch(VECTOR_BASE, ENTRY);
-    words[6] = branch(VECTOR_BASE + 0x18, 0xF010_0C58);
-    let mut v = Vec::with_capacity(0x1000);
-    for w in words {
-        v.extend_from_slice(&w.to_le_bytes());
-    }
-    v
-}
+/// Retired instructions per tick of the free-running counter. The counter
+/// runs at 32768 Hz: the firmware's clock (0xF0482BA8) computes
+/// milliseconds as `(ticks * 1000000 >> 15) / 1000` \[M\]. At 235 MHz and one
+/// instruction per clock \[I\] a tick is 7172 instructions.
+// ponytail: the instruction count is the only clock; tune this if guest time
+// has to match real time.
+pub const COUNTER_TICK_INSNS: u64 = 7172;
+/// Timer 44 runs at 8192 Hz: the OS converts its 5 ms units with a factor of
+/// 8.192 * 5 for this timer and 32.768 * 5 for the counter \[M, lori47\].
+pub const TIMER44_TICK_INSNS: u64 = 4 * COUNTER_TICK_INSNS;
 
 /// Peripheral windows (name, physical base, size), from the static MMU table
 /// at MCUSW+0x5500 \[M\]. Names say what is known to live inside. The table's
@@ -109,7 +98,7 @@ pub const PERIPHERALS: [(&str, u32, u32); 10] = [
     ("rap-semaphores", 0x2004_0200, 0x20),
     ("timers", 0x2004_0220, 0x3DE0),
     ("block-20050000", 0x2005_0000, 0x3000),
-    ("irq-ack", 0x2010_0000, 0x10_0000),
+    ("trace-port", 0x2010_0000, 0x10_0000),
     ("intc", 0x4000_0000, 0x1000),
 ];
 
@@ -233,75 +222,67 @@ fn note(log: &MmioLog, addr: u32, write: bool, value: u32, name: &str) {
     *e = (e.0 + 1, value);
 }
 
-/// The timer block at PA 0x20040000: the periodic timer that raises IRQ 44
-/// (device PA 0x20040128, compare register \[M, lori47\]) plus the calibration
-/// timer at PA 0x20040480 (counter `+0x10`, latch `+0x14` \[M\], modelled as
-/// always-expired).
+/// The timer block at PA 0x20040000: the one-shot countdown timer that raises
+/// IRQ 44 (`+0x128` \[M\]) and the free-running counter the firmware
+/// calibrates its delay loops with (`+0x490`, latch `+0x494` \[M\]). Its
+/// clock is the retired-instruction count.
 #[derive(Default)]
 pub struct TimersState {
-    /// Timer-44 counter, in timer cycles.
-    pub counter: u32,
-    /// Timer-44 compare; 0 = disarmed.
-    pub compare: u32,
-    /// Timer-44 interrupt output, held until reprogrammed.
-    pub int_flag: bool,
-    /// Instruction accumulator for [`TIMER_TICK_INSNS`].
-    acc: u64,
+    /// Current time, in retired instructions.
+    now: u64,
+    /// Last value loaded into timer 44; 0 = never armed.
+    pub load: u32,
+    /// When it was loaded.
+    loaded_at: u64,
+    /// Timer 44 is counting down.
+    armed: bool,
 }
 
 impl TimersState {
-    /// Advance guest time by `delta` retired instructions.
-    fn tick(&mut self, delta: u64, intc: &mut IntcState) {
-        self.acc += delta;
-        let cycles = (self.acc / TIMER_TICK_INSNS) as u32;
-        self.acc %= TIMER_TICK_INSNS;
-        self.counter = self.counter.wrapping_add(cycles);
-        if self.compare != 0 && self.counter >= self.compare {
-            self.counter = 0; // periodic: reload and fire again
-            self.int_flag = true;
-        }
-        intc.set_line(TIMER_IRQ, self.int_flag);
+    fn counter(&self) -> u32 {
+        (self.now / COUNTER_TICK_INSNS) as u32
     }
 
-    /// A firmware write to the timer-44 registers re-arms (and services) it.
-    fn reprogram(&mut self, counter: Option<u32>, compare: Option<u32>) {
-        if let Some(c) = counter {
-            self.counter = c;
+    /// Timer-44 ticks left. The OS computes the elapsed time as load - read.
+    fn remaining(&self) -> u32 {
+        let elapsed = (self.now - self.loaded_at) / TIMER44_TICK_INSNS;
+        u64::from(self.load).saturating_sub(elapsed) as u32
+    }
+
+    /// Set the time; an expiry raises [`TIMER_IRQ`].
+    fn advance(&mut self, now: u64, intc: &mut IntcState) {
+        self.now = now;
+        if self.armed && self.remaining() == 0 {
+            self.armed = false;
+            intc.set_line(TIMER_IRQ, true);
         }
-        if let Some(c) = compare {
-            self.compare = c;
-        }
-        self.int_flag = false;
+    }
+
+    /// A load restarts the countdown and drops the interrupt; 0 disarms.
+    fn load(&mut self, value: u32, intc: &mut IntcState) {
+        self.load = value;
+        self.loaded_at = self.now;
+        self.armed = value != 0;
+        intc.set_line(TIMER_IRQ, false);
     }
 }
 
 /// Register file of the timers block, or of a window into it.
-pub struct RapTimers {
+struct RapTimers {
     /// Offset of this window from [`TIMERS_BASE`].
     start: u32,
     state: Arc<Mutex<TimersState>>,
+    intc: Arc<Mutex<IntcState>>,
     log: MmioLog,
-}
-
-impl RapTimers {
-    fn new(start: u32, state: Arc<Mutex<TimersState>>, log: &MmioLog) -> Self {
-        Self { start, state, log: log.clone() }
-    }
 }
 
 impl Component for RapTimers {
     fn read(&mut self, offset: u32) -> u32 {
         let offset = self.start + offset;
-        let s = self.state.lock().unwrap();
         match offset {
-            // timer 44: compare [M, lori47 "compare PA 0x20040128"],
-            // counter one word up [I]
-            0x128 => s.compare,
-            0x12C => s.counter,
-            // calibration timer counter/latch, modelled as expired
-            0x490 | 0x494 => u32::MAX,
+            0x128 => self.state.lock().unwrap().remaining(),
+            0x490 => self.state.lock().unwrap().counter(),
             _ => {
-                drop(s);
                 note(&self.log, TIMERS_BASE + offset, false, 0, "timers");
                 0
             }
@@ -311,11 +292,10 @@ impl Component for RapTimers {
     fn write(&mut self, offset: u32, value: u32) {
         let offset = self.start + offset;
         match offset {
-            0x128 | 0x12C => self.state.lock().unwrap().reprogram(
-                if offset == 0x12C { Some(value) } else { None },
-                if offset == 0x128 { Some(value) } else { None },
-            ),
-            0x490 | 0x494 => {}
+            0x128 => self.state.lock().unwrap().load(value, &mut self.intc.lock().unwrap()),
+            // The firmware writes this before nearly every counter read, with
+            // varying values \[M\]; reads are live here, so it has no effect.
+            0x494 => {}
             _ => note(&self.log, TIMERS_BASE + offset, true, value, "timers"),
         }
     }
@@ -325,12 +305,17 @@ impl Component for RapTimers {
     }
 }
 
+/// Bring the timers up to `now` and return the CPU's IRQ line.
+fn irq_level(timers: &Mutex<TimersState>, intc: &Mutex<IntcState>, now: u64) -> bool {
+    let mut intc = intc.lock().unwrap();
+    timers.lock().unwrap().advance(now, &mut intc);
+    intc.irq_level()
+}
+
 enum Backing {
     /// Read-only view of the chip from this flash offset.
     Nor(u32),
     Ram(Vec<u8>),
-    /// Read-only bytes of our own, not the NOR chip (the vector page).
-    Rom(Vec<u8>),
 }
 
 /// A directly served memory window and how often it was used.
@@ -348,7 +333,6 @@ impl Window {
         match self.backing {
             Backing::Nor(_) => Region::Flash,
             Backing::Ram(_) => Region::Ram,
-            Backing::Rom(_) => Region::Rom,
         }
     }
 }
@@ -373,8 +357,12 @@ impl PhysBus {
         for (name, base, size) in PERIPHERALS {
             let comp: Box<dyn Component> = match name {
                 "intc" => Box::new(RapIntc::new(intc.clone(), log)),
-                "irq-ack" => Box::new(RapIrqAck::new(intc.clone(), log)),
-                "timers" => Box::new(RapTimers::new(base - TIMERS_BASE, timers.clone(), log)),
+                "timers" => Box::new(RapTimers {
+                    start: base - TIMERS_BASE,
+                    state: timers.clone(),
+                    intc: intc.clone(),
+                    log: log.clone(),
+                }),
                 // Hardware semaphores 0..5 at +4 + 4*n [I]. A take (0xF03D35BC)
                 // only polls until the read is >= 1; the release (0xF03D35D4)
                 // writes -1 [M, its code]. So a register that reads back
@@ -387,6 +375,14 @@ impl PhysBus {
                     base,
                     name,
                     ready: &[(0x04, 1), (0x08, 1), (0x0C, 1), (0x10, 1), (0x14, 1), (0x18, 1)],
+                }),
+                // LCD status: bit 3 = ready for the next word [M, polled at
+                // 0xF021FA9E; lori47]
+                "lcd (0x20022200)" => Box::new(ReadyRegs {
+                    log: log.clone(),
+                    base,
+                    name,
+                    ready: &[(0x2208, 0x8)],
                 }),
                 // Clock control: bit 0 of 0x20032D80 = ready [M, lori47 models it]
                 "cbus/gpio/dsp-mailbox (0x20036704)" => Box::new(ReadyRegs {
@@ -416,20 +412,12 @@ impl PhysBus {
             stores: 0,
             backing: Backing::Nor(offset),
         };
-        let mut windows = vec![
+        let windows = vec![
             nor_window(MCUSW_BASE, MCUSW_SIZE, MCUSW_FLASH),
             nor_window(NOR_BASE, NOR_SIZE as u32, 0),
             nor_window(NOR_PA_BASE, NOR_SIZE as u32, 0),
             nor_window(MCUSW_PA_BASE, MCUSW_SIZE, MCUSW_FLASH),
         ];
-        // The vector page stand-in: read-only like the ROM it replaces.
-        windows.push(Window {
-            base: VECTOR_BASE,
-            size: 0x1000,
-            loads: 0,
-            stores: 0,
-            backing: Backing::Rom(vectors_content()),
-        });
         PhysBus { nor, windows, regs, last_fault: None }
     }
 
@@ -459,7 +447,6 @@ impl PhysBus {
             let (mem, o) = match &w.backing {
                 Backing::Nor(flash) => (&self.nor[..], o + *flash as usize),
                 Backing::Ram(ram) => (&ram[..], o),
-                Backing::Rom(rom) => (&rom[..], o),
             };
             return Ok(mem[o..o + N].try_into().unwrap());
         }
@@ -489,7 +476,7 @@ impl PhysBus {
                         ram[o..o + N].copy_from_slice(&bytes);
                         true
                     }
-                    Backing::Nor(_) | Backing::Rom(_) => false,
+                    Backing::Nor(_) => false,
                 }
             }
             None => self.regs.write(addr, value).is_ok(),
@@ -539,7 +526,7 @@ pub struct RapMachine {
     pub mmio: MmioLog,
     /// Shared interrupt-controller state (also drives [`TIMER_IRQ`]).
     pub intc: Arc<Mutex<IntcState>>,
-    /// Shared timer state; advanced by [`RapMachine::run`].
+    /// Shared timer state; its clock follows `cpu.icount`.
     pub timers: Arc<Mutex<TimersState>>,
     /// IRQ exception entries performed by [`RapMachine::run`].
     pub irq_count: u64,
@@ -562,8 +549,16 @@ impl RapMachine {
         let mut cpu = Cpu::new(Box::new(CpuPort(bus.clone())));
 
         let trail = Rc::new(RefCell::new(VecDeque::with_capacity(TRAIL)));
-        let t = trail.clone();
-        cpu.add_block_hook(1, 0, move |_, pc, _| {
+        let (t, clock, lines) = (trail.clone(), timers.clone(), intc.clone());
+        let mut poll_at = 0;
+        cpu.add_block_hook(1, 0, move |cpu, pc, _| {
+            // Counter reads need the time inside a run; interrupts are only
+            // checked once per counter tick.
+            clock.lock().unwrap().now = cpu.icount;
+            if cpu.icount >= poll_at {
+                poll_at = cpu.icount + COUNTER_TICK_INSNS;
+                cpu.irq_request(irq_level(&clock, &lines, cpu.icount));
+            }
             let mut t = t.borrow_mut();
             let pc = pc as u32;
             if let Some(i) = t.iter().position(|&p| p == pc) {
@@ -635,53 +630,44 @@ impl RapMachine {
         self.trail.borrow().iter().copied().collect()
     }
 
-    /// Continue from the current pc for up to `count` instructions. Guest time
-    /// advances by the retired count and the timer lines are re-evaluated.
+    /// Continue from the current pc for up to `count` instructions, entering
+    /// the IRQ exception whenever the interrupt controller asks for it.
     pub fn run(&mut self, count: usize) -> Result<(), uc_error> {
-        self.deliver_irq();
         self.trail.borrow_mut().clear();
-        // `run` takes the Thumb state from bit 0 of the address
-        let begin = self.pc() | self.thumb() as u32;
-        let before = self.cpu.icount;
-        let r = self.cpu.run(begin.into(), 0, 0, count);
-        self.tick(self.cpu.icount.saturating_sub(before));
-        r
-    }
-
-    /// Advance guest time and mirror the timer's line into the INTC and the
-    /// CPU's interrupt line.
-    fn tick(&mut self, delta: u64) {
-        let mut timers = self.timers.lock().unwrap();
-        let mut intc = self.intc.lock().unwrap();
-        timers.tick(delta, &mut intc);
-        let pending = intc.any_pending();
-        drop((timers, intc));
-        if pending {
-            self.cpu.interrupt_assert(0);
-        } else {
-            self.cpu.interrupt_clear(0);
+        let end = self.cpu.icount + count as u64;
+        loop {
+            // The CPU also stops when it unmasks IRQs with the line high. The
+            // line may have dropped since, so look again.
+            let irq = irq_level(&self.timers, &self.intc, self.cpu.icount);
+            self.cpu.irq_request(irq);
+            if irq {
+                self.enter_irq();
+            }
+            // `run` takes the Thumb state from bit 0 of the address
+            let begin = self.pc() | self.thumb() as u32;
+            let left = (end - self.cpu.icount) as usize;
+            self.cpu.run(begin.into(), u32::MAX.into(), 0, left)?;
+            if self.cpu.wfi || self.cpu.icount >= end {
+                return Ok(());
+            }
         }
     }
 
-    /// Perform the architectural IRQ entry the CPU core does not do (the
-    /// c3emu-derived core stops the run instead; see its module doc):
-    /// SPSR_irq = CPSR, LR_irq = resume pc, CPSR = IRQ mode with I set,
-    /// pc = the IRQ vector \[I\]. The handler returns with `movs pc, lr`
-    /// (firmware 0xF0100C58) and the core stops that run at the unmask.
-    fn deliver_irq(&mut self) {
-        if !self.cpu.interrupt_pending() {
-            return;
-        }
+    /// The architectural IRQ entry, unless masked. The CPU core leaves it to
+    /// the machine: LR_irq = next instruction + 4 in both ARM and Thumb state
+    /// (handlers return with `subs pc, lr, #4`), SPSR_irq = CPSR, IRQ mode in
+    /// ARM state with I set, pc = the IRQ vector.
+    fn enter_irq(&mut self) {
         let cpsr = self.cpu.reg_read(RegisterARM::CPSR).unwrap() as u32;
         if cpsr & 0x80 != 0 {
-            return; // masked: deliver as soon as the firmware unmasks
+            return; // the CPU stops the run when it unmasks
         }
-        let resume = self.pc();
-        let irq_mode = (cpsr & !(0x1F | 0x20)) | 0x12 | 0x80;
-        self.cpu.reg_write(RegisterARM::CPSR, u64::from(irq_mode)).unwrap();
-        self.cpu.reg_write(RegisterARM::SPSR, u64::from(cpsr)).unwrap();
-        self.cpu.reg_write(RegisterARM::LR, u64::from(resume)).unwrap();
-        self.cpu.set_pc(u64::from(VECTOR_BASE + 0x18)).unwrap();
+        let lr = self.pc().wrapping_add(4);
+        let irq_mode = (cpsr & !0x3F) | 0x80 | 0x12;
+        self.cpu.reg_write(RegisterARM::CPSR, irq_mode.into()).unwrap();
+        self.cpu.reg_write(RegisterARM::SPSR, cpsr.into()).unwrap();
+        self.cpu.reg_write(RegisterARM::LR, lr.into()).unwrap();
+        self.cpu.set_pc(IRQ_VECTOR.into()).unwrap();
         self.irq_count += 1;
     }
 }

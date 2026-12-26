@@ -76,18 +76,27 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
     // ---- RAP peripherals ----
 
     component "rap-intc" evidence="H" base=0x40000000 size=0x1000 va=0xFFC00000 {
+        // Offsets from the code of mcusw 09.98 (0xF02A9584..0xF02A9690 and
+        // 0xF03D34F0..0xF03D3578).
         pending-offset 0x08 evidence="M"  // pending IRQ number, 0xFFFFFFFF = none
-        // Global mask registers; wrong semantics hang the firmware (lori47).
-        // Firmware dispatcher 0xF02A9584 (mcusw 09.98): read pending, write the
-        // IRQ number to ack-addr, write byte 3 to byte-ack-addr, call the
-        // handler table at 0xD80A8EE4, loop until pending = none.
-        // One global mask bit, three strobes: 0x88 write 1 = mask (mcusw 09.98
-        // 0xF02A95CA), 0x8C write 1 = unmask (0xF02A95C2), 0x90 reads the mask
-        // state and write 0 = unmask (lori47). Not per-line enables.
+        line-enable-offset 0x0C evidence="M"   // write a line number
+        line-disable-offset 0x10 evidence="M"  // write a line number, 0xFFFFFFFF = all
+        line-select-offset 0x20 evidence="M"
+        line-type-offset 0x24 evidence="M"     // for the selected line: 2 = IRQ, 6 = FIQ
+        fiq-pending-offset 0x48 evidence="M"   // the FIQ bank starts at 0x40
+        // One global mask bit for IRQs: write 1 to 0x88 = mask, 1 to 0x8C =
+        // unmask; 0x90 reads the bit, and writing 0 to it unmasks. 0x94, 0x98
+        // and 0x9C are the same three for FIQs. Not per-line enables.
         global-mask-offsets "0x88 0x8C 0x90" evidence="M"
-        ack-addr 0x20101000 evidence="M"  // latches the serviced line
-        byte-ack-addr 0x20100800 evidence="M"  // dispatcher writes byte 3
+        fiq-mask-offsets "0x94 0x98 0x9C" evidence="M"
+        // No acknowledge register: the dispatcher's writes to 0x20101000 and
+        // 0x20100800 go to the trace port. Lines are taken as level-triggered.
+        trigger "level" evidence="I"
     }
+
+    // Debug trace output (mcusw 09.98): channel n takes data at base + (n << 12);
+    // short ones at base + 0x800. The FIQ dispatcher writes to channel 0xED.
+    component "trace-port" evidence="I" base=0x20100000 size=0x100000 va=0xFFB00000
 
     component "lcd" evidence="H" base=0x20022200 va=0xFFD22200 width=240 height=320 {
         // +0x04 config, +0x08 status (bit 3 = ready), +0x10 command/data, +0x14 data.
@@ -103,8 +112,26 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
         ready-addr 0x20036704 evidence="M"   // bit 2 polled
     }
 
-    component "timer" evidence="M" base=0x20040128 irq=44  // +0x128 = compare (lori47)
-    component "calibration-timer" evidence="M" base=0x20040480 va=0xFFD40480
+    // Countdown timer of the OS: +0x28 loads it and reads the ticks left, 0
+    // disarms, +0x68 = busy. The boot loads 0x8000 = 4 s first.
+    // 8192 Hz: the OS converts its 5 ms units with 8.192 * 5 (lori47).
+    component "timer" id="timer44" evidence="M" base=0x20040100 va=0xFFD40100 irq=44 {
+        tick-hz 8192 evidence="M"
+    }
+    // Same layout at +0x80, plus a next-load register at +0x48. Not modelled yet.
+    // The driver (0xF03D1D4C) loads 9.6 ticks per unit of its argument.
+    component "timer" id="timer36" evidence="M" base=0x20040180 va=0xFFD40180 irq=36 {
+        tick-hz 9600000 evidence="I"  // if that argument is in microseconds
+    }
+    // Free-running counter at +0x10; the firmware writes the latch at +0x14
+    // before nearly every read. 32768 Hz (mcusw 09.98): 0xF0482BA8 computes
+    // milliseconds as (ticks * 1000000 >> 15) / 1000. The delay calibration at
+    // 0xF03D2572 agrees: it takes one tick as 30 us. lori47 uses 131072 Hz.
+    component "calibration-timer" evidence="M" base=0x20040480 va=0xFFD40480 {
+        tick-hz 32768 evidence="M"
+        counter-offset 0x10 evidence="M"
+        latch-offset 0x14 evidence="M"
+    }
     // Six words, semaphore n at base + 4*n (mcusw 09.98): init writes 1, a take
     // polls until the read is >= 1 and writes nothing, a release writes -1.
     // That a read takes the lock is inferred. lori47 returns 1 for every read.
@@ -118,10 +145,9 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
     // in a deliberate `b .` on timeout (firmware 0xF010330C); identity
     // unproven. Answered "ready" in Rust this slice.
     //
-    // Vector page: the ROM base at 0xFFFF0000 holds the exception vectors;
-    // the IRQ vector enters the firmware trampoline at 0xF0100C58 [M,
-    // lori47]. Modelled as a synthesized 4 KB read-only page in Rust (the
-    // profile schema has no component for it yet).
+    // Exception vectors: the firmware maps RAM at VA 0xFFFF0000 and copies its
+    // own table there (mcusw 09.98 0xF01009C8). 0xF0482986 sets the IRQ slot
+    // to 0xF0DA01A0. 0xF0100C58 is the undefined-instruction handler.
     component "cbus" evidence="I" base=0x20030700 va=0xFFD30700 irq=36  // identity not proven
 
     // ---- Off-chip parts: no CPU address ----

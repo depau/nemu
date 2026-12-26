@@ -10,7 +10,7 @@ use std::rc::Rc;
 use nemu_cpu_arm926::{uc_error, Reg, RegisterARM};
 use nemu_family_rap::{
     bootinfo::{rm561_boot_info, RM561_IMAGE_TABLE, RM561_TAGS},
-    nor_from_fpsx, RapMachine, ENTRY,
+    nor_from_fpsx, RapMachine, COUNTER_TICK_INSNS, ENTRY,
 };
 use nemu_firmware::load_fpsx;
 
@@ -21,8 +21,11 @@ const FIRMWARE: &str = concat!(
 const CHUNK: usize = 100_000;
 const CLEAN_ICOUNT: u64 = 100_000_000;
 /// A whole chunk inside this few distinct blocks, without a store to memory
-/// (a memset or memcpy makes progress), counts as a stall.
+/// (a memset or memcpy makes progress), may be a stall.
 const STALL_BLOCKS: usize = 8;
+/// It is one if the registers come back to old values within this many
+/// instructions (a delay loop counts down).
+const STALL_PERIOD: usize = 1000;
 
 /// RAM named by the boot tags: IRAM (tag 5; the window is larger than the
 /// tag's 16 KB) and SDRAM (tag 4), which also holds the boot info.
@@ -34,6 +37,23 @@ enum Stop {
     Stall,
     Idle,
     Fault(uc_error),
+}
+
+/// Do pc, CPSR and all registers come back to their current values?
+fn loops(m: &mut RapMachine) -> bool {
+    let state = |m: &RapMachine| {
+        let regs = (66..=78).map(Reg).chain([RegisterARM::SP, RegisterARM::LR, RegisterARM::CPSR]);
+        (m.pc(), regs.map(|r| m.cpu.reg_read(r).unwrap()).collect::<Vec<_>>())
+    };
+    let start = state(m);
+    // two counter ticks, so that a wait on the counter does not look stuck
+    if m.run(2 * COUNTER_TICK_INSNS as usize).is_err() {
+        return false;
+    }
+    // an error here comes back in the next chunk
+    let repeats = (0..STALL_PERIOD).any(|_| m.run(1).is_ok() && state(m) == start);
+    // stepping left one block in the trail
+    repeats && m.run(STALL_PERIOD).is_ok()
 }
 
 fn run(m: &mut RapMachine) -> Stop {
@@ -48,12 +68,12 @@ fn run(m: &mut RapMachine) -> Stop {
             return Stop::Idle;
         }
         println!("  icount {:>8}  pc 0x{:08X}", m.cpu.icount, m.pc());
-        // ponytail: a long checksum also looks like this, and a poll that
-        // stores does not; the report shows the blocks, compare registers
-        // between chunks if it ever misfires
+        // ponytail: a poll that stores to memory is not detected and runs to
+        // the instruction limit; a loop waiting for an interrupt is reported
         if m.cpu.icount - before == CHUNK as u64
             && m.trail().len() <= STALL_BLOCKS
             && stores(m) == stores_before
+            && loops(m)
         {
             return Stop::Stall;
         }
@@ -102,13 +122,11 @@ fn report(m: &RapMachine, stop: &Stop) {
         reg(RegisterARM::CPSR),
         m.cpu.cp15(1, 0, 0).unwrap()
     );
-    let timers = m.timers.lock().unwrap();
     println!(
-        "  IRQs delivered {}, INTC pending {:?}, timer-44 compare 0x{:X} flag {}",
+        "  IRQs delivered {}, INTC pending {:?}, timer-44 load 0x{:X}",
         m.irq_count,
         m.intc.lock().unwrap().pending(),
-        timers.compare,
-        timers.int_flag,
+        m.timers.lock().unwrap().load,
     );
     let trail: Vec<String> = m.trail().iter().map(|p| format!("{p:08X}")).collect();
     println!("  recent blocks: {}", trail.join(" "));

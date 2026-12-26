@@ -6,6 +6,153 @@ first. Evidence tags as in [phones-as-data.md](../phones-as-data.md).
 Reproduce with `cargo run --example nemu-boot-rm561` (needs your own
 `rm561__09.98.mcusw`; pass its path if it is not in `firmware/`).
 
+## 2026-12-27: calibration passes; interrupt path fixed; stops at the secure ROM gateway 0xFFFF0808
+
+**Result:** the delay calibration completes, the boot drives the LCD controller
+and stops at icount 38936414 with a call to the secure ROM at 0xFFFF0808, which
+is not emulated.
+
+**No interrupt has been delivered in this boot.** The firmware calls the gateway
+before it arms timer 44. The interrupt path was tested with the real firmware in
+a modified, uncommitted build (see "Interrupt probe").
+
+### Iterations
+
+| Item | 1 | 2 | 3 |
+|---|---|---|---|
+| Change | counter 0x20040490 follows the instruction count; interrupt controller rewritten | counter rate set to 32768 Hz; stall detector compares registers | LCD status 0x20022208 reads bit 3 (ready) |
+| Stop | reported at icount 3700000, pc 0xF0D9FEC0 (ARM) | stall, pc 0xF021FAA2 (Thumb), entered at 38836682, reported at 38945003 | fetch fault, pc 0xFFFF0808 (Thumb), icount 38936414 |
+| Loop | `subs r0, #1; bcs` with r0 = 0x2F94B | `ldr r2, [r1, #8]; lsls r2, #28; bpl` with r1 = 0xFFD22200 | none |
+| Cause | not a stall: a 10 ms delay | LCD status always reads 0 | the firmware calls the secure ROM |
+| Timer 44 load, IRQs | 0, none | 0, none | 0, none |
+| Next fix | tell a delay loop from a poll | LCD ready bit (M, lori47 and the loop itself) | emulate the gateway |
+
+The stall detector now also needs pc and all registers to come back to an
+earlier state across more than two counter ticks. The `.bss` clear still passes.
+
+### Counter and calibration
+
+The function at 0xF03D2572 measures how many delay loops fit in a counter tick
+and stores the factor at 0xD8000FBC. The delay at 0xF0D9FEA8 then runs
+`us * factor / 32` loops of two instructions.
+
+- **The counter runs at 32768 Hz** \[M\]. The OS clock at 0xF0482BA8 computes
+  milliseconds as `(ticks * 1000000 >> 15) / 1000`. The variant at 0xF0482BF2
+  divides by 5 once more, for the OS's 5 ms unit. The calibration agrees: it
+  takes a tick as 30 us.
+- **lori47 uses 131072 Hz, four times too fast.** Its argument only fixes the
+  ratio between the counter and timer 44 (163.84 and 40.96 ticks per OS unit),
+  which is 4. With the counter at 32768 Hz, timer 44 runs at 8192 Hz, not 32768.
+- **nemu's rate:** 7172 instructions per counter tick, from 235 MHz at one
+  instruction per clock \[I\].
+- **Result:** the factor is 3743, or 234 instructions per microsecond. That
+  matches the assumed clock. With lori47's rate, delays came out four times short.
+- **Latch (+0x14):** written before nearly every read, with different values. It
+  has no effect in nemu.
+
+### Interrupt controller
+
+Offsets from 0x40000000, from the firmware's code \[M\]:
+
+| Offset | Meaning |
+|---|---|
+| 0x0C, 0x10 | enable / disable the line whose number is written; 0xFFFFFFFF to 0x10 disables all |
+| 0x20, 0x24 | select a line, set its type (2 = IRQ, 6 = FIQ) |
+| 0x40.. | the same bank for FIQs |
+| 0x88, 0x8C, 0x90 | global IRQ mask: mask, unmask, state |
+| 0x94, 0x98, 0x9C | the same three for FIQs |
+
+- **0x40000094 is the global FIQ mask strobe** (0xF03D353A). 0x98 unmasks.
+- **0x20101000 and 0x20100800 are not acknowledge registers** \[I\]. They are
+  channel 1 of the trace port. The FIQ dispatcher (0xF03D34F0) writes the same
+  kind of data to channel 0xED and also acknowledges nothing. The old model
+  stored these writes but nothing used them, so it is gone.
+- **What drops the line:** the timer releases it when it is reloaded, and the
+  handler disables line 44 when no timeout is left.
+
+### Bugs in the interrupt entry
+
+| | Before | After |
+|---|---|---|
+| LR_irq | next instruction | next instruction + 4, for ARM and Thumb. The firmware returns with `subs pc, lr, #4`, so the old value resumed 4 bytes too early |
+| IRQ vector | ROM stand-in, branch to 0xF0100C58 | none needed: the firmware maps RAM at VA 0xFFFF0000 and writes its own table (0xF01009C8) |
+| Handler | 0xF0100C58, taken from lori47's report | 0xF0DA01A0, installed at 0xF0482986. 0xF0100C58 is the undefined-instruction handler |
+| Delivery | checked once per `run` call | checked once per counter tick, and when the CPU unmasks IRQs |
+| Timer 44 | periodic, counted up | one-shot, counts down; a read returns the ticks left |
+
+### Interrupt probe
+
+To reach the interrupt code, a temporary build returned 1 from the gateway,
+ignored stores to NOR and ran timer 44 far too fast. None of this is committed.
+
+- The firmware enables line 44 and loads 0x8000 (4 s) at icount 40255496.
+- The first interrupt went vector, 0xF0DA01A0, dispatcher 0xF02A9584 (reads 44),
+  handler 0xF04829C2. The handler found no timeout and disabled the line. The
+  scheduler loaded 0x8000 again, and the interrupted Thumb code resumed.
+- 799 interrupts were delivered over 9 M instructions, with no repeat before a
+  reload.
+- That run ended in the firmware's reset routine (0xF029A26A). The ignored NOR
+  stores are the likely cause \[I\].
+
+### What blocks the first real interrupt
+
+1. **Gateway 0xFFFF0808.** Called from 0xF04015F0 with r1 = 0x1F and
+   r2 = 0x18013F2C, twice. lori47 returns 1, which the caller treats as success.
+2. **NOR commands.** With the gateway answered, the next stop is at icount
+   40288588: a halfword store of 0xF0 (reset to read mode) to flash 0x3FE0000.
+3. **Time.** The first load of 4 s is 940 M instructions, above the example's
+   limit of 100 M. Timer 36 (0x200401A8, loaded with 0x493E00, 0.5 s if its rate
+   is 9.6 MHz \[I\]) should fire before it and is not modelled.
+
+**Next fix:** the gateway, then the NOR command set, then timer 36.
+
+### Transcript
+
+Register list shortened to the entries that are new since the last stop.
+
+```text
+reset, entry 0xF01003D0, tags at 0x18020000, image table at 0x18010800
+  icount   100000  pc 0xF01034C0
+  ...
+  icount 38818544  pc 0xF0D9FEC4
+  icount 38933888  pc 0xF0220992
+  stop: fault FETCH_UNMAPPED
+  pc 0xFFFF0808 (Thumb, Rom), icount 38936414
+  r0-r12: 30ECDF5C 1F 18013F2C FFFF0809 E0007F28 D80AA098 18013F2C FFFFFFFE 0 0 F1218D78 0 0
+  sp E0007F18 lr F04015F3 cpsr 000001FF sctlr 0009317F
+  IRQs delivered 0, INTC pending None, timer-44 load 0x0
+  recent blocks: F01049C4 F0101C0E F0101C1A F0104BC8 F0104BCC F0101C1E F0101C46 F0101C5E F01049C8 F01049CC F01049D0 F0101C64 F0102370 F0102386 F01023AA F04015EA
+  Flash 0xF0100000+0x1152000: 6706 loads, 0 stores
+  Flash 0x00000000+0x4000000: 8 loads, 0 stores
+  Flash 0x30100000+0x1152000: 94798 loads, 0 stores
+  Ram 0x08000000+0x100000: 26333 loads, 8571 stores
+  Ram 0x18000000+0x2000000: 4488929 loads, 3072973 stores
+  registers touched: 85
+    0x20022204 write x6, last 0xBB40000
+    0x20022208 read  x9, last 0x8
+    0x20022208 write x9, last 0x9
+    0x20022210 read  x6, last 0x0
+    0x20022210 write x3, last 0xDC
+    0x20031C24 write x2, last 0x0
+    0x20031C28 write x2, last 0xFFFF
+    0x20031CC4 write x2, last 0x800000
+    0x20031CC8 write x3, last 0x800000
+    0x20031CE8 write x9, last 0x800000
+    0x20031CF8 write x2, last 0x800000
+    0x20031D08 write x1, last 0x10
+    0x20031D14 write x10, last 0x800000
+    0x20031D44 write x1, last 0x1
+    0x20031D48 read  x2, last 0x0
+    0x20031D4C write x1, last 0x0
+    0x20031D84 write x1, last 0x1
+    0x20031D8C write x1, last 0x0
+    0x20031DC4 write x1, last 0x1
+    0x20031DCC write x1, last 0x0
+    0x2004012C write x1, last 0x0
+    0x201EC000 write x11, last 0x0
+    0x40000098 write x1, last 0x1
+```
+
 ## 2026-12-26 (late night): semaphores modelled; stops in the timer calibration at 0xF03D259A
 
 **Result:** the CBUS routine takes semaphore 0, does its transfer and releases
@@ -423,7 +570,8 @@ working lori47 `default_cfg`, research/rm561-2700/boot.py [M])
   line (no exception entry), so `RapMachine` performs the architectural entry
   (SPSR_irq/LR_irq/mode switch, pc = vector). The vector page is a 4 KB
   read-only stand-in at 0xFFFF0000: IRQ vector branches to the observed
-  handler 0xF0100C58 [M, lori47], other slots self-loop [I].
+  handler 0xF0100C58 [M, lori47], other slots self-loop [I]. **Wrong handler, see the
+  2026-12-27 entry.**
 
 ### Path
 
