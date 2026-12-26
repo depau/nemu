@@ -9,18 +9,18 @@ Status: proposal, no code yet. Informed by docs/findings.md. Decisions marked **
 ## Guiding shape
 
 ```
-+---------------------------------------------------------------+
++----------------------------------------------------------------+
 | frontends: egui desktop / Android (Kotlin UI + JNI) / headless |
-+----------------------------+----------------------------------+
++----------------------------+-----------------------------------+
                              | core API (wasm-compatible, no I/O)
-+----------------------------v----------------------------------+
-| nemu-core                                                    |
-|  phones-as-data: model profiles (memory map, LCD, keypad,    |
-|  ADC defaults, firmware entry, per-model quirks)             |
-|  + CPU core        + DSP (HLE default / LLE later)           |
-|  + MAD2/RAP, CCONT/AVILMA+BETTY, PCD8544/LCD, flash (NOR),    |
++----------------------------v-----------------------------------+
+| nemu-core                                                      |
+|  phones-as-data: model profiles (memory map, LCD, keypad,      |
+|  ADC defaults, firmware entry, per-model quirks)               |
+|  + CPU core        + DSP (HLE default / LLE later)             |
+|  + MAD2/RAP, CCONT/AVILMA+BETTY, PCD8544/LCD, flash (NOR),     |
 |    keypad matrix, buzzer, vibra PWM, FBUS/MBUS                 |
-+----------------------------+----------------------------------+
++----------------------------+-----------------------------------+
                              | event stream out (frame, audio sample,
                              | vibra on/off with raw regs, key scan in)
 +----------------------------v----------------------------------+
@@ -103,6 +103,24 @@ Default HLE everywhere (proven to reach full UI on both platforms). LLE (real C5
 - Desktop: egui (Linux/macOS/Windows, wasm too) + cpal audio. minifb/djr prove SDL-class is enough.
 - Android: Kotlin UI + JNI bridge + AArch64 JIT (interpreter is the oracle, Taurus pattern). ngfxe's Cranelift translator is an alternative for desktop JIT.
 - Deterministic core, wall-clock pacing outside; trace/diff format from day one for regression testing (ngfxe pattern) + golden LCD frames (bitplane pattern).
+
+## Lockup discovery (until real hardware arrives)
+
+Bring-up on an unsolved phone is a find-the-stall loop, formalized:
+
+1. **Run until quiescence**, dump PC trace, watchpoint log of MMIO reads returning garbage.
+2. **Hypothesis-driven stubbing**: at the spin-wait, study the code around it to see *what the firmware waits for* — a mailbox value, an IRQ flag, a magic ID read from a chip. Stub that with the value the code compares against (lori47's method for reaching RM-561's date/time screen).
+3. **MMIO fuzzing**: when expectations are unknown, fuzz the return values at watchpoints (mutation or symbolic ranges) until the state predicate advances.
+4. **State predicates over raw runs**: `ALIVE_ns` = taken IRQs within the last N cycles / PC histogram inside MCUSW / LCD-register touches — latency-triggered detect, no manual staring.
+5. Every settled stub becomes a component register with evidence, moving from `[I]`/`[M]` to `[H]` when the real phone arrives or a closer study confirms.
+
+## USB & host-tool interop goal
+
+North-star interaction (user's): plug nemu into a Windows VM running **Nokia PC Suite**, watch it connect to the emulated phone. Two layers:
+
+- **EMU TODAY / phase A (cheap)**: the DKU-2-era device presents CDC-ACM serial over USB; the OBEX/service protocols (PC Suite, Oxygen) run over that serial stream. So: emulate the phone-side serial protocol directly against a host pty or TCP socket long before USB exists. Same trick as djr's FBUS PTY (Gammu connects today on 3310).
+- **Phase B (full USB)**: emulate the phone-side USB device controller + descriptors (composite device: serial/modem/OBEX), expose to host as a virtual USB device via **USB/IP** (`vhci_hcd` on Linux; usbredir into QEMU/VMware for the Windows VM). The 3310's FBUS/MBUS service lines get the same treatment over a socket or pty trivially.
+- Unknown to research when we get there: which USB controller RM-561 has (likely MUSB/OTG-class or NXP ISP-derived).
 
 ## Validation plan
 
