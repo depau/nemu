@@ -1,151 +1,309 @@
-//! BB5 FPSX loader (Phoenix BB5 container, type 0xB2).
+//! BB5 FPSX container loader (type 0xB2: `mcusw`, `ppm_*`, `image_*`).
 //!
-//! Unencrypted [H]. Records: 9-byte header, tag 0x0B, 24-bit BE fields
-//! (see docs/research/2026-12-26-firmware-formats.md §3-§5). The data
-//! checksum is an XOR of big-endian 16-bit words over the payload [H],
-//! *not* CRC16. File types: `mcusw`, `ppm_*`, `image_*` share the container;
-//! their payloads carry their own headers inside the record data.
-
-use crate::FlashChunk;
+//! Structure per docs/research/2026-12-26-firmware-formats.md §5 [H sources]:
+//! - `+0`: type `0xB2`
+//! - `+1`: `L` (u32be), tokens end at `5+L`
+//! - `+5`: token count (u32be), tokens have variable length encodings
+//! - then records: `54 01 BT ad ad ad ck ck 01 len(4be) addr(4be) hck | data`
+//!   (19-byte NOR data header, block type 0x17 0x0E in practice)
+//! - header checksum: ones' complement of byte sum from +1 (over the 19 bytes)
+//! - data checksum: XOR of BE 16-bit words, stored at +7 (u16be)
+//!
+//! This parser is validated against the retail `rm561__09.98.mcusw`.
 
 #[derive(Debug, thiserror::Error)]
 pub enum FpsxError {
-    #[error("truncated: need {0} more bytes at offset {1}")]
+    #[error("not a BB5 0xB2 container: got type {0:#04x}")]
+    BadType(u8),
+    #[error("truncated at offset {0}: need {1} bytes")]
     Truncated(usize, usize),
-    #[error("bad magic or container type: got {0:#04x} ({1})")]
-    BadMagic(u8, &'static str),
-    #[error("record {0}: data checksum mismatch (xor16)")]
-    Checksum(usize),
+    #[error("record at +{0}: header checksum mismatch")]
+    HeaderChecksum(usize),
+    #[error("record at +{0}: data checksum mismatch (xor16)")]
+    DataChecksum(usize),
+    #[error("unknown record tag {0:#04x} at +{1}")]
+    UnknownRecord(u8, usize),
 }
 
-/// A parsed FPSX file: record type + the raw payload.
+/// A NOR data record as it appears in the container.
 #[derive(Debug, Clone)]
-pub struct FpsxImage {
-    pub partition_code: u8,
-    /// 24-bit BE length (big-endian in the container).
-    pub data_len: u32,
+pub struct FpsxRecord {
+    pub asic: u8,
+    pub device: u8,
+    pub index: u8,
+    /// Flash address for this chunk's data.
+    pub flash_addr: u32,
     pub data: Vec<u8>,
-    /// XOR of BE 16-bit words over the *unparsed* record data: the container
-    /// checksum covers the type/length prefix and the payload.
-    pub checksum: u32,
 }
 
-fn be24(b: &[u8], off: usize) -> u32 {
-    (u32::from(b[off]) << 16) | (u32::from(b[off + 1]) << 8) | u32::from(b[off + 2])
+/// A parsed FPSX file: useful tokens + NOR data records.
+#[derive(Debug, Clone, Default)]
+pub struct FpsxImage {
+    pub platform: Option<String>,
+    pub flash_algorithm: Option<String>,
+    pub builder: Option<String>,
+    /// Erase areas (u32be inclusive pairs) from the C8 token, if present.
+    pub erase_areas: Vec<(u32, u32)>,
+    pub records: Vec<FpsxRecord>,
+    pub certificates: Vec<Certificate>,
 }
 
+/// A certificate partition record (`5D/27`, `5D/28`).
+#[derive(Debug, Clone)]
+pub struct Certificate {
+    /// Partition name: `NOLO`, `KEYS`, `PRIMAPP`, `PAPUBKEYS`, `UPAP`…
+    pub name: String,
+    pub flash_addr: u32,
+    pub data: Vec<u8>,
+}
+
+fn trim_name(b: &[u8]) -> String {
+    let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
+    String::from_utf8_lossy(&b[..end]).to_string()
+}
+
+fn be16(b: &[u8], o: usize) -> u32 {
+    u32::from(b[o]) << 8 | u32::from(b[o + 1])
+}
+fn be32(b: &[u8], o: usize) -> u32 {
+    u32::from_be_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
+}
+/// XOR of big-endian 16-bit words.
 fn xor16(b: &[u8]) -> u32 {
-    b.chunks(2).fold(0u32, |acc, c| match c {
-        [x, y] => acc ^ (u32::from(*x) << 8 | u32::from(*y)),
-        [x] => acc ^ (u32::from(*x) << 8),
-        _ => acc,
+    b.chunks(2).fold(0u32, |a, c| match c {
+        [x, y] => a ^ (u32::from(*x) << 8 | u32::from(*y)),
+        [x] => a ^ (u32::from(*x) << 8),
+        _ => a,
     })
 }
 
-/// Parse one FPSX file image (already read from disk).
-pub fn load_fpsx(bytes: &[u8]) -> Result<FpsxImage, FpsxError> {
-    let need = |n: usize, off: usize| -> Result<(), FpsxError> {
-        if bytes.len() < off + n {
-            Err(FpsxError::Truncated(n, off))
-        } else {
-            Ok(())
+/// Token length decoding: 1 byte by default; `EE`/`F3` u16be; `FA` zero pad
+/// then u32be. [H, research §5.1]
+fn token_len(bytes: &[u8], id: u8) -> Option<usize> {
+    match id {
+        0xEE | 0xF3 => Some(be16(bytes, 0) as usize),
+        0xFA => {
+            // value length prefixed by a zero byte, then u32be
+            Some(be32(bytes, 1) as usize)
         }
-    };
-    // Container prefix: 4-byte "type/version" header, then records.
-    need(0x40, 0)?;
-    let container_type = bytes[1];
-    if container_type != 0xB2 {
-        // 0xB1 = "ADL" containers appear too; only reject what we know is wrong
-        if container_type != 0xB1 {
-            return Err(FpsxError::BadMagic(container_type, "not BB5 FPSX/ADL"));
-        }
+        _ => Some(bytes[0] as usize),
     }
-    // First record typically starts after a 0x40-byte prefix block
-    // whose format varies; find marker by structure: tag 0x0B, then
-    // partition, len, checksum as 24-bit BE.
-    let off = 0x40;
-    need(9, off)?;
-    let tag = bytes[off];
-    if tag != 0x0B {
-        return Err(FpsxError::BadMagic(tag, "record tag != 0x0B"));
-    }
-    let partition_code = bytes[off + 1];
-    let data_len = be24(bytes, off + 2);
-    let stored_checksum = be24(bytes, off + 5);
-    need(data_len as usize, off + 8)?;
-    let data_end = off + 8 + data_len as usize;
-    let data = bytes[off + 8..data_end].to_vec();
-    // Checksum scope is [INFERENCE] pending a real-corpus round trip:
-    // XOR of BE 16-bit words over tag+partition+len+payload (the 3
-    // checksum bytes themselves excluded). The XOR-16 algorithm itself
-    // is [H, S7]; only its coverage is guessed.
-    let mut covered = Vec::with_capacity(8 + data.len());
-    covered.extend_from_slice(&bytes[off..off + 5]);
-    covered.extend_from_slice(&data);
-    let computed = xor16(&covered);
-    if computed as u32 & 0xFFFFFF != stored_checksum {
-        return Err(FpsxError::Checksum(0));
-    }
-    Ok(FpsxImage { partition_code, data_len, data, checksum: stored_checksum })
 }
 
-/// Place a record's data into the 64 MB NOR at its partition offset.
-/// Offsets for RM-561: docs/research (TOC at 0x40000; MCU area follows).
-/// The mapping itself is model profile data, not this crate's business —
-/// this helper just returns the chunk with the offset the caller specifies.
-pub fn chunk_at(image: &FpsxImage, nor_offset: u32) -> FlashChunk {
-    FlashChunk { offset: nor_offset, data: image.data.clone() }
+/// Parse a 0xB2 FPSX container.
+pub fn load_fpsx(bytes: &[u8]) -> Result<FpsxImage, FpsxError> {
+    if bytes.is_empty() {
+        return Err(FpsxError::Truncated(0, 1));
+    }
+    if bytes[0] != 0xB2 {
+        return Err(FpsxError::BadType(bytes[0]));
+    }
+    if bytes.len() < 9 {
+        return Err(FpsxError::Truncated(0, 9));
+    }
+    let token_end = 5 + be32(bytes, 1) as usize;
+    let token_count = be32(bytes, 5) as usize;
+    if bytes.len() < token_end {
+        return Err(FpsxError::Truncated(bytes.len(), token_end));
+    }
+
+    let mut img = FpsxImage::default();
+    let mut p = 9;
+    for _ in 0..token_count {
+        let id = bytes[p];
+        p += 1;
+        let rest = &bytes[p..];
+        let Some(len) = token_len(rest, id) else {
+            return Err(FpsxError::Truncated(p, 4));
+        };
+        // data begins after the length encoding
+        let dstart = match id {
+            0xEE | 0xF3 => 2,
+            0xFA => 5,
+            _ => 1,
+        };
+        let data = &bytes[p + dstart..p + dstart + len];
+        match id {
+            0xC2 => img.platform = Some(String::from_utf8_lossy(data).trim_end_matches('\0').to_string()),
+            0xC3 => img.flash_algorithm = Some(String::from_utf8_lossy(data).trim_end_matches('\0').to_string()),
+            0xF4 => img.builder = Some(String::from_utf8_lossy(data).trim_end_matches('\0').to_string()),
+            0xC8 => parse_erase_areas(&mut img, data),
+            _ => {}
+        }
+        p += dstart + len;
+        if p > token_end {
+            return Err(FpsxError::Truncated(token_end, p));
+        }
+    }
+
+    // Records until EOF.
+    while p < bytes.len() {
+        // inter-record 0xFF padding runs (observed on retail mcusw between
+        // certificate records); skip them.
+        if bytes[p] == 0xFF {
+            while p < bytes.len() && bytes[p] == 0xFF {
+                p += 1;
+            }
+            continue;
+        }
+        let tag = bytes[p];
+        match tag {
+            0x54 => {
+                if p + 19 > bytes.len() {
+                    return Err(FpsxError::Truncated(p, 19));
+                }
+                let h = &bytes[p..p + 19];
+                // header checksum (+0x12) is ones' complement of sum from +1
+                let sum: u8 = h[1..18].iter().fold(0u8, |a, &b| a.wrapping_add(b));
+                if !sum != h[18] {
+                    return Err(FpsxError::HeaderChecksum(p));
+                }
+                let dlen = be32(h, 0xA) as usize;
+                let flash_addr = be32(h, 0xE);
+                if p + 19 + dlen > bytes.len() {
+                    return Err(FpsxError::Truncated(p, 19 + dlen));
+                }
+                let data = &bytes[p + 19..p + 19 + dlen];
+                if xor16(data) as u16 != be16(h, 7) as u16 {
+                    return Err(FpsxError::DataChecksum(p));
+                }
+                img.records.push(FpsxRecord {
+                    asic: h[4],
+                    device: h[5],
+                    index: h[6],
+                    flash_addr,
+                    data: data.to_vec(),
+                });
+                p += 19 + dlen;
+            }
+            0x5D => {
+                // Certificate records, block types 0x27 (NOLO/KEYS/PRIMAPP)
+                // and 0x28 (PAPUBKEYS; second 20-byte digest lands inside the
+                // data region, same header offsets): +4 digest(20),
+                // +0x18 name(12), +0x24 asic(3), +0x27 dchk(2), +0x29 dlen(4),
+                // +0x2D addr(4), data, then one trailing byte.
+                // Layout verified against retail rm561__09.98.mcusw.
+                if p + 0x31 > bytes.len() {
+                    return Err(FpsxError::Truncated(p, 0x31));
+                }
+                let dlen = be32(bytes, p + 0x29) as usize;
+                if p + 0x31 + dlen + 1 > bytes.len() {
+                    return Err(FpsxError::Truncated(p, 0x31 + dlen + 1));
+                }
+                img.certificates.push(Certificate {
+                    name: trim_name(&bytes[p + 0x18..p + 0x24]),
+                    flash_addr: be32(bytes, p + 0x2D),
+                    data: bytes[p + 0x31..p + 0x31 + dlen].to_vec(),
+                });
+                p += 0x31 + dlen + 1;
+            }
+            other => return Err(FpsxError::UnknownRecord(other, p)),
+        }
+    }
+    Ok(img)
+}
+
+/// C8 erase areas: count, then entries of `0x12 | len | asic | device | index |
+/// count | (u32be start, u32be end)*`. [H, research §5.1]
+fn parse_erase_areas(img: &mut FpsxImage, data: &[u8]) {
+    let mut p = 0;
+    let Some(&count) = data.first() else { return };
+    p += 1;
+    for _ in 0..count {
+        if p >= data.len() || data[p] != 0x12 {
+            break;
+        }
+        let len = data[p + 1] as usize;
+        let pairs = data[p + 5] as usize;
+        if pairs == 0 || len < 6 + pairs * 8 {
+            break;
+        }
+        for i in 0..pairs {
+            let o = p + 6 + i * 8;
+            if o + 8 > data.len() {
+                return;
+            }
+            img.erase_areas.push((be32(data, o), be32(data, o + 4)));
+        }
+        p += 2 + len;
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn build_image(partition: u8, payload: &[u8]) -> Vec<u8> {
-        let len = payload.len() as u32;
-        let mut v = vec![0u8; 0x48];
-        v[0] = 0x01;
-        v[1] = 0xB2;
-        let mut covered = vec![0x0Bu8, partition, (len >> 16) as u8, (len >> 8) as u8, len as u8];
-        covered.extend_from_slice(payload);
-        // pad to even length so every byte participates as a high byte
-        if covered.len() % 2 != 0 {
-            covered.push(0);
-        }
-        let ck = xor16(&covered) & 0xFFFFFF;
-        v[0x40] = 0x0B;
-        v[0x41] = partition;
-        v[0x42] = (len >> 16) as u8;
-        v[0x43] = (len >> 8) as u8;
-        v[0x44] = len as u8;
-        v[0x45] = (ck >> 16) as u8;
-        v[0x46] = (ck >> 8) as u8;
-        v[0x47] = ck as u8;
-        v.extend_from_slice(payload);
-        v
-    }
+    const REAL_MCUSW: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../firmware/rm561/files/Nokia 2700 (RM-561) 9.98/RM-561/rm561__09.98.mcusw"
+    );
 
     #[test]
-    fn parses_fpsx_record() {
-        let payload: &[u8] = &[0xAA, 0xBB, 0xCC, 0xDD, 0x11];
-        let bytes = build_image(0x05, payload);
+    fn parses_real_rm561_mcusw() {
+        let Ok(bytes) = std::fs::read(REAL_MCUSW) else {
+            eprintln!("skipping: retail mcusw not present");
+            return;
+        };
         let img = load_fpsx(&bytes).unwrap();
-        assert_eq!(img.partition_code, 0x05);
-        assert_eq!(img.data, payload);
+        assert_eq!(img.platform.as_deref(), Some("BB5"));
+        assert_eq!(img.flash_algorithm.as_deref(), Some("BB5 ALGORITHM"));
+        assert!(!img.records.is_empty());
+        // flash_addr is a NOR-relative offset; MCUSW entry (0xF01003D0) sits
+        // at offset 0x10003D0. Coverage sanity across the chip:
+        let max_addr = img.records.iter().map(|r| r.flash_addr).max().unwrap();
+        assert!(max_addr >= 0x1_000_000, "expected records spanning >16MB, max offset {max_addr:#x}");
+        // certificate partitions present (NOLO, PAPUBKEYS)
+        let names: Vec<&str> = img.certificates.iter().map(|c| c.name.as_str()).collect();
+        assert!(names.contains(&"NOLO"), "certificates: {names:?}");
+        assert!(names.contains(&"PAPUBKEYS"), "certificates: {names:?}");
+        // duplicate-address copies exist (research §5.3: partitions repeat
+        // per root-key hierarchy — on real files within certificate records)
+        let mut addrs: Vec<u32> = img.certificates.iter().map(|c| c.flash_addr).collect();
+        addrs.sort();
+        let dups = addrs.windows(2).any(|w| w[0] == w[1]);
+        assert!(dups, "expected repeated-partition copies at identical addresses");
+        // all header + XOR-16 data checksums verified by reaching here
+        let total: usize = img.records.iter().map(|r| r.data.len()).sum();
+        assert!(total > 19 * 1024 * 1024, "expected ~19.2MB of NOR data, got {total}");
     }
 
     #[test]
-    fn rejects_bad_type() {
-        let mut bytes = build_image(1, &[1, 2, 3, 4]);
-        bytes[1] = 0x77;
-        assert!(matches!(load_fpsx(&bytes), Err(FpsxError::BadMagic(..))));
+    fn rejects_non_b2() {
+        assert!(matches!(load_fpsx(&[0x01, 0xB2]), Err(FpsxError::BadType(0x01))));
     }
 
     #[test]
-    fn rejects_corrupt_payload() {
-        let mut bytes = build_image(1, &[1, 2, 3, 4]);
-        let n = bytes.len();
-        bytes[n - 1] ^= 0xFF;
-        assert!(matches!(load_fpsx(&bytes), Err(FpsxError::Checksum(0))));
+    fn catches_corrupt_data_checksum() {
+        // build minimal container: type, L=0, count=0, one record with data
+        let data = [0xAAu8, 0xBB];
+        let mut sum = 0u8;
+        let mut hdr = vec![0x54u8, 0x01, 0x17, 0x0E,
+            0, 0, 0,               // asic device index
+            (xor16(&data) >> 8) as u8, xor16(&data) as u8,
+            0x01,
+            0, 0, 0, data.len() as u8,      // len
+            0xF0, 0x01, 0x00, 0x00,         // addr
+            0];                             // hck placeholder
+        for &b in &hdr[1..18] {
+            sum = sum.wrapping_add(b);
+        }
+        hdr[18] = !sum;
+        let mut v = vec![0xB2, 0, 0, 0, 0, 0, 0, 0, 0];
+        v.extend_from_slice(&hdr);
+        v.extend_from_slice(&data);
+        assert!(load_fpsx(&v).is_ok());
+        let n = v.len() - 1;
+        v[n] ^= 0xFF;
+        assert!(matches!(load_fpsx(&v), Err(FpsxError::DataChecksum(_))));
+    }
+
+    #[test]
+    fn catches_corrupt_header_checksum() {
+        let data = [0xAAu8, 0xBB];
+        let mut v = vec![0xB2, 0, 0, 0, 0, 0, 0, 0, 0,
+            0x54, 0x01, 0x17, 0x0E, 0, 0, 0, 0x02, 0x03, 0x01,
+            0, 0, 0, 2, 0xF0, 0x01, 0x00, 0x00, 0xFF];
+        v.extend_from_slice(&data);
+        assert!(matches!(load_fpsx(&v), Err(FpsxError::HeaderChecksum(_))));
     }
 }

@@ -7,4 +7,3 @@ license.workspace = true
 
 [dependencies]
 thiserror = { workspace = true }
-flate2 = "1"

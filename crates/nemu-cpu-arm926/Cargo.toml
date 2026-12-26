@@ -1,0 +1,9 @@
+[package]
+name = "nemu-cpu-arm926"
+description = "ARM926EJ-S (ARMv5TE) interpreter core, lifted from c3emu"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
