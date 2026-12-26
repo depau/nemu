@@ -42,10 +42,18 @@ model "RM-561" family="rap" alias="2700c-2" {
         jazelle "bxj-as-bx"
     }
 
-    flash "nor-intel" base=0xF0000000 size=0x4000000 manid=0x0089 devid=0x8982 {  // [H] ATF log
+    // Flash offsets are NOR-relative; VAs come from the image table
+    // (VA = 0xC0000000 + (type8_base - type0_base) per the c3emu porting
+    // inventory): MCUSW 0x140000 XIPs at 0xF0100000 (entry 0xF01003D0),
+    // DSP0 0x1380000 -> 0xC1380000, NOR window itself at 0xC1000000 [M].
+    // The earlier base=0xF0000000 in this sketch was wrong (corrected
+    // 2026-12-26): 0xF0000000+0x140000 is NOT the MCUSW VA.
+    flash "nor-intel" size=0x4000000 manid=0x0089 devid=0x8982 {  // [H] manid/devid from ATF log
         area "NOLO"     offset=0x00000
         area "KEYS"     offset=0x01000
         // ... PASUBTOC/PAPUBKEYS/UPDAPP/DSP0/MCUSW per TOC @ 0x40000 [M]
+        image "MCUSW" offset=0x140000 va=0xF0100000  // [H] entry 0xF01003D0 = header+0x1C
+        image "DSP0"  offset=0x1380000 va=0xC1380000  // [M]
         toc 0x40000
     }
 
