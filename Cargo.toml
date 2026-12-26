@@ -5,6 +5,7 @@ members = [
     "crates/nemu-cpu-arm926",
     "crates/nemu-profile",
     "crates/nemu-firmware",
+    "crates/nemu-family-rap",
 ]
 
 [workspace.package]

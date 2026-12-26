@@ -32,6 +32,8 @@ BB5 blockers seen so far: secure boot ROM lives in silicon (not in firmware) →
 
 ### 2700 classic specifics (raw details: research/2026-12-26-2700-classic.md)
 
+Observed boot behaviour in nemu itself is logged in [bringup/rm561-boot-log.md](bringup/rm561-boot-log.md).
+
 - Flash: **64 MB Intel NOR** (ManID 0x0089, DevID 0x8982), 16-bit bus — verified by ATF flash log. Partitions NOLO/KEYS/PRIMAPP/PASUBTOC/PAPUBKEYS/UPDAPP/DSP0/MCUSW; TOC at 0x40000.
 - Firmware files: `rm561__09.98.mcusw` + `.ppm_mh` + `.image_mh_blac` (final: 09.98, 2010-06-09). `.mcusw` unencrypted.
 - MCUSW runs in place from NOR at 0xF0100000 (entry 0xF01003D0 per lori47).
