@@ -208,6 +208,47 @@ pub fn build_image_table(entries: &[ImageEntry]) -> Vec<u8> {
     buf
 }
 
+/// RM-561 tag list (r2 at entry) and image table addresses. The table must lie
+/// inside the tag-4 SDRAM region: only then does the mapper (check at
+/// 0xF0103AEC) identity-map the image span. Otherwise it identity-maps the
+/// NOR bank gaps instead, and the gap at PA 0 hits the static section at VA 0
+/// (assert at 0xF010368C) \[M, the firmware's code and runs with both layouts\].
+pub const RM561_TAGS: u32 = 0x1802_0000;
+pub const RM561_IMAGE_TABLE: u32 = 0x1801_0800;
+
+/// The boot info a stand-in boot loader hands the RM-561 firmware, as
+/// (address, bytes) blocks to place in SDRAM: tag list, image table, and RAM
+/// copies of the small images \[M, layout of lori47's default_cfg\].
+pub fn rm561_boot_info(nor: &[u8]) -> Vec<(u32, Vec<u8>)> {
+    // name, RAM address, flash source, size
+    const COPIES: [(&str, u32, usize, usize); 3] = [
+        ("PASUBTOC", 0x1800_1000, 0x492C0, 0xEA40),
+        ("PAPUBKEYS", 0x1800_FB00, 0x582C0, 0x600),
+        ("NOR_DATA_CF", 0x1801_0100, 0x592C0, 0x4C0),
+    ];
+    let entry = |name, addr: u32, size| ImageEntry::new(addr.wrapping_sub(RM561_IMAGE_TABLE), size, 0, 0, name);
+    let mut entries = vec![entry("MCUSW", crate::MCUSW_BASE, crate::MCUSW_SIZE)];
+    entries.extend(COPIES.map(|(name, ram, _, size)| entry(name, ram, size as u32)));
+    entries.push(entry("DSP0", 0xC138_0000, 0x18_B480)); // read in place from NOR
+    entries.push(ImageEntry::terminator());
+
+    let mut tags = BootInfoBuilder::new();
+    tags.power_on_reason(1);
+    tags.image_table(RM561_IMAGE_TABLE);
+    tags.iram(0x4000, 0x0800_0000);
+    tags.sdram(0x0200_0000, 0x1800_0000);
+    tags.reserved_sdram(0x10_0000, 0x19E0_0000);
+    tags.reserved_region(0x10_0000, 0x19F0_0000);
+    tags.nor_bank(0x4000_0000, 0, 0xEC, 0x220C);
+    tags.nor_subregion(crate::MCUSW_SIZE, crate::MCUSW_PA_BASE); // -> VA 0xF0100000
+    tags.nor_subregion(0x0300_0000, 0x0100_0000); // -> VA 0xC1000000
+    tags.end();
+
+    let mut blocks = vec![(RM561_TAGS, tags.build()), (RM561_IMAGE_TABLE, build_image_table(&entries))];
+    blocks.extend(COPIES.map(|(_, ram, flash, size)| (ram, nor[flash..flash + size].to_vec())));
+    blocks
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,6 +303,51 @@ mod tests {
         assert_eq!(&bytes[0..4], &0xFFFFFFFFu32.to_le_bytes());
         // The firmware's walk stops on a 0xFF name byte at +0x14 [M]
         assert_eq!(&bytes[20..24], &[0xFF; 4]);
+    }
+
+    #[test]
+    fn rm561_images_resolve_inside_sdram() {
+        // distinct bytes per flash offset, so a wrong copy source shows
+        let nor: Vec<u8> = (0..0x6_0000u32).map(|i| (i ^ (i >> 8)) as u8).collect();
+        let blocks = rm561_boot_info(&nor);
+        let word = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+
+        let tags = &blocks.iter().find(|b| b.0 == RM561_TAGS).unwrap().1;
+        let tag = |ty| {
+            let mut pos = 0;
+            while word(tags, pos) != ty {
+                pos += word(tags, pos + 4) as usize;
+            }
+            pos + 8
+        };
+        let table_addr = word(tags, tag(0x0A));
+        let (size, base) = (word(tags, tag(0x04)), word(tags, tag(0x04) + 4));
+        // the firmware's own test at 0xF0103AEC: strictly above the base
+        assert!(table_addr > base && table_addr < base + size);
+
+        // blocks lie in SDRAM and do not overlap
+        let mut spans: Vec<_> = blocks.iter().map(|(a, d)| (*a, a + d.len() as u32)).collect();
+        spans.sort();
+        assert!(spans[0].0 >= base && spans.last().unwrap().1 <= base + size);
+        assert!(spans.windows(2).all(|w| w[0].1 <= w[1].0), "{spans:X?}");
+
+        // look images up like the firmware: name at +0x14, table + offset
+        let table = &blocks.iter().find(|b| b.0 == table_addr).unwrap().1;
+        let find = |name: &str| {
+            let e = table
+                .chunks(32)
+                .take_while(|e| e[0x14] != 0xFF)
+                .find(|e| e[0x14..].starts_with(name.as_bytes()))
+                .unwrap();
+            table_addr.wrapping_add(word(e, 0))
+        };
+        assert_eq!(table[table.len() - 12], 0xFF, "terminator name byte");
+        assert_eq!(find("MCUSW"), crate::MCUSW_BASE);
+        assert_eq!(find("DSP0"), 0xC138_0000);
+        for (name, flash) in [("PASUBTOC", 0x492C0), ("PAPUBKEYS", 0x582C0), ("NOR_DATA_CF", 0x592C0)] {
+            let data = &blocks.iter().find(|b| b.0 == find(name)).unwrap().1;
+            assert_eq!(data[..], nor[flash..flash + data.len()], "{name}");
+        }
     }
 
     #[test]
