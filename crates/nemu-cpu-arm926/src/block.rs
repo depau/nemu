@@ -1,19 +1,23 @@
 //! Execution engine: decoded-block cache and the run loop.
 //!
+//! Lifted from androettop/c3emu (`crates/c3emu/src/cpu/block.rs`, commit
+//! 9b0d3ae2da326e109428f64d8760ea823ee1b648); GPL-3.0-or-later, same project.
+//!
 //! A block is the straight-line code from an address up to the first instruction
 //! that changes the flow (branch, write to pc, SWI, coprocessor access), the end of
-//! the 4 KB page, or the next address with a code hook. It is decoded once into a list
-//! of operations (handler + instruction word) and cached by virtual address, checked
-//! against the current translation (physical address) and a per-page generation.
+//! the 4 KB page, the end of the bus-backed memory window, or the next address with
+//! a code hook. It is decoded once into a list of operations (handler + instruction
+//! word) and cached by virtual address, checked against the current translation
+//! (physical address) and a per-page generation.
 //!
 //! Self-modifying code: every block marks the 256-byte physical lines it covers;
-//! a store into a marked line bumps that page's generation (its blocks are stale) and
-//! ends the current block after the storing instruction. So executing a block gives
-//! exactly what executing its instructions one by one from memory would.
+//! a store into a marked line bumps that page's generation (its blocks are stale)
+//! and ends the current block after the storing instruction. So executing a block
+//! gives exactly what executing its instructions one by one from memory would.
 
 use std::cell::Cell;
 
-use super::{uc_error, Cpu, Ex, R, PAGE_BITS};
+use super::{uc_error, Cpu, Ex, R, PAGE_BITS, MemType};
 
 /// An operation: the handler for one instruction and its encoding.
 pub(super) type OpFn = for<'a, 'c> fn(&'c mut Cpu<'a>, u32) -> R<()>;
@@ -51,7 +55,7 @@ fn slot(va: u32) -> usize {
 
 impl<'a> Cpu<'a> {
     /// A store hit physical address `pa`: if code was decoded from its line, the
-    /// page's blocks are stale. Called on every RAM store (fast and slow paths).
+    /// page's blocks are stale. Called on the store slow path.
     #[inline(always)]
     pub(super) fn smc_check(&mut self, pa: u32) {
         let line = (pa >> LINE_BITS) as usize;
@@ -83,6 +87,26 @@ impl<'a> Cpu<'a> {
         b.thumb == self.thumb && b.epoch == self.epoch && b.generation == self.page_gen[(b.pa >> PAGE_BITS) as usize]
     }
 
+    /// nemu: read one instruction word at `pa`, Err when its physical page is
+    /// unmapped at the bus (replaces the c3emu page_ptr fetch).
+    fn fetch_word(&mut self, pa: u32, thumb: bool) -> Result<u32, uc_error> {
+        if thumb {
+            Ok(self.bus_read8(pa)? as u32 | (self.bus_read8(pa.wrapping_add(1))? as u32) << 8)
+        } else {
+            self.bus_read32(pa)
+        }
+    }
+
+    /// nemu: barrier dirac delta helpers around bus byte accesses (keeps
+    /// fetch and instruction execution on the same slow-fast path).
+    fn bus_read8(&mut self, pa: u32) -> Result<u8, uc_error> {
+        self.bus_mut().read8(pa)
+    }
+
+    fn bus_read32(&mut self, pa: u32) -> Result<u32, uc_error> {
+        self.bus_mut().read32(pa)
+    }
+
     /// The block at pc (decoding it if needed), `prev` the block that ran before (its
     /// successor link is tried first and updated). Err: prefetch abort / unmapped.
     /// Blocks live in the arena until it is dropped as a whole (here, and only when
@@ -98,7 +122,7 @@ impl<'a> Cpu<'a> {
                 return Ok(sb);
             }
         }
-        let pa = self.fetch_pa(va)?;
+        let pa = self.translate_fetch(va)?;
         let s = slot(va);
         let mut b = self.blocks[s];
         if b.is_null() || unsafe { (*b).va != va || (*b).pa != pa } || !self.valid(unsafe { &*b }) {
@@ -119,25 +143,42 @@ impl<'a> Cpu<'a> {
         Ok(b)
     }
 
+    /// Translate the fetch of the instruction at `va` (MMU permissions for
+    /// execution follow the read permission), with unmapped hooks.
+    // nemu: lifted structure kept close to upstream c3emu for review fidelity;
+    // question_mark/collapsible lints are noise against that goal.
+    #[allow(clippy::question_mark)]
+    fn translate_fetch(&mut self, va: u32) -> R<u32> {
+        loop {
+            match self.translate(va, self.rd_perm, true) {
+                Ok(pa) => {
+                    if self.bus_mapped(pa) {
+                        return Ok(pa);
+                    }
+                    // try the unmapped hooks (they may map the page)
+                    if !self.unmapped(MemType::FETCH_UNMAPPED, pa as u64, 4, 0) {
+                        return Err(Ex::Err(uc_error::FETCH_UNMAPPED));
+                    }
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
     fn decode_block(&mut self, va: u32, pa: u32) -> Block {
         let thumb = self.thumb;
         let w = if thumb { 2 } else { 4 };
-        let page = pa & !0xFFF;
-        let ptr = self.page_ptr(page);
         let mut ops = Vec::with_capacity(16);
-        let mut off = pa & 0xFFF;
+        let mut off = 0u32;
         let first_va = va;
-        while (off as usize) + w as usize <= 4096 && ops.len() < MAX_OPS {
-            let a = first_va.wrapping_add(off - (pa & 0xFFF));
+        while off + w <= 4096 && ops.len() < MAX_OPS {
+            let a = first_va.wrapping_add(off);
             if !ops.is_empty() && self.has_addr_hook(a) {
                 break; // hooked addresses start their own block
             }
-            let raw = unsafe {
-                if thumb {
-                    u16::from_le((ptr.add(off as usize) as *const u16).read_unaligned()) as u32
-                } else {
-                    u32::from_le((ptr.add(off as usize) as *const u32).read_unaligned())
-                }
+            let raw = match self.fetch_word(pa.wrapping_add(off), thumb) {
+                Ok(r) => r,
+                Err(_) => break, // unmapped mid-page: the block ends here
             };
             let (f, ends): (OpFn, bool) = if thumb {
                 (super::thumb::decode(raw as u16), super::thumb::ends_block(raw as u16))
@@ -154,15 +195,9 @@ impl<'a> Cpu<'a> {
         let p = (pa >> PAGE_BITS) as usize;
         if self.code_page[p] == 0 {
             self.code_page[p] = 1;
-            for (e, f) in self.tlb.iter_mut().zip(self.tlbf.iter_mut()) {
-                if e.pa == page && e.vpn != u32::MAX {
-                    e.wtag = u32::MAX;
-                    f.wtag = u32::MAX;
-                }
-            }
         }
         // mark the code lines
-        let (lo, hi) = (pa >> LINE_BITS, (page + off - 1) >> LINE_BITS);
+        let (lo, hi) = (pa >> LINE_BITS, (pa + off).wrapping_sub(1) >> LINE_BITS);
         for line in lo..=hi {
             let l = line as usize;
             self.code_lines[l >> 6] |= 1 << (l & 63);
@@ -171,7 +206,7 @@ impl<'a> Cpu<'a> {
             va,
             pa,
             thumb,
-            generation: self.page_gen[(pa >> PAGE_BITS) as usize],
+            generation: self.page_gen[p],
             epoch: self.epoch,
             hooked: self.has_addr_hook(va),
             ops: ops.into_boxed_slice(),
@@ -179,17 +214,22 @@ impl<'a> Cpu<'a> {
         }
     }
 
-    /// Run from `begin` (bit 0 = Thumb) until `until`, `timeout` microseconds (0 = no
-    /// limit), `count` instructions (0 = no limit), WFI, or emu_stop.
-    pub fn emu_start(&mut self, begin: u64, until: u64, timeout: u64, count: usize) -> Result<(), uc_error> {
+    /// Run from `begin` (bit 0 = Thumb) until `until` (0 = forever), `timeout`
+    /// microseconds (c3emu-compat: ignored — nemu is icount-driven, see the
+    /// module doc), `count` instructions (0 = no limit), WFI, or emu_stop.
+    ///
+    /// nemu: `until` tolerates a 0x1 bit (the Thumb selector of `begin`) —
+    /// the comparison masks it, keeping c3emu behaviour (a Thumb `until` was
+    /// already masked).
+    #[allow(clippy::collapsible_if)] // lifted structure, kept for upstream fidelity
+    pub fn run(&mut self, begin: u64, until: u64, timeout: u64, count: usize) -> Result<(), uc_error> {
         self.stop = false;
         self.err = None;
         self.wfi = false;
         self.thumb = begin & 1 != 0;
         self.pc = begin as u32 & !1;
-        let deadline = (timeout > 0).then(|| crate::clock::Instant::now() + std::time::Duration::from_micros(timeout));
+        let _ = timeout; // nemu: wall-clock timeouts are the driver's job
         let limit = if count > 0 { self.insn_limit.min(self.icount + count as u64) } else { self.insn_limit };
-        let mut next_time_check = self.icount + 0x4000;
         let mut first = true;
         let until = until as u32 & !1;
         let trace_all = !self.all_code_hooks.is_empty();
@@ -197,14 +237,6 @@ impl<'a> Cpu<'a> {
         'run: loop {
             if self.stop || self.pc == until || self.icount >= limit {
                 break;
-            }
-            if let Some(d) = deadline {
-                if self.icount >= next_time_check {
-                    next_time_check = self.icount + 0x4000;
-                    if crate::clock::Instant::now() >= d {
-                        break;
-                    }
-                }
             }
             let blk = match self.block(&mut prev) {
                 // SAFETY: the arena is only dropped by self.block(), not while a block runs
@@ -316,13 +348,24 @@ impl<'a> Cpu<'a> {
             }
             Ex::Undef => {
                 let hs = self.invalid_hooks.clone();
+                let n = hs.len();
                 for h in hs {
                     if (h.borrow_mut())(self) {
                         return false;
                     }
                 }
-                self.err = Some(uc_error::INSN_INVALID);
-                true
+                if n > 0 {
+                    self.err = Some(uc_error::INSN_INVALID);
+                    true
+                } else {
+                    // nemu: fork lesson (rm561 uses CP14 trace config at
+                    // 0xF0DAB144 in a loop): with no invalid-instruction
+                    // hook, skip the undefined instruction instead of
+                    // failing the run, advancing pc past it.
+                    self.pc = self.pc.wrapping_add(if self.thumb { 2 } else { 4 });
+                    self.wfi = false;
+                    false
+                }
             }
             Ex::Err(e) => {
                 self.err = Some(e);

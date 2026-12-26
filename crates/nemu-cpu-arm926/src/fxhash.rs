@@ -61,4 +61,5 @@ impl Hasher for FxHasher {
 
 pub type FxBuild = BuildHasherDefault<FxHasher>;
 pub type FxHashMap<K, V> = std::collections::HashMap<K, V, FxBuild>;
+#[allow(dead_code)]
 pub type FxHashSet<K> = std::collections::HashSet<K, FxBuild>;

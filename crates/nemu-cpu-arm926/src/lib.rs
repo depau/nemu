@@ -2,22 +2,41 @@
 //!
 //! Lifted from androettop/c3emu (`crates/c3emu/src/cpu/mod.rs`, commit
 //! 9b0d3ae2da326e109428f64d8760ea823ee1b648) into nemu; GPL-3.0-or-later,
-//! same project. Adaptations for nemu are marked `// nemu:` in the code and
-//! listed in this crate's README: the physical memory store is behind the
-//! `Bus` trait instead of owned RAM pages, and the unaligned load rotation
-//! contract of the ARM926 (ARMv5TE) is implemented and pinned by tests.
+//! same project. Adaptations for nemu are marked `// nemu:` in the code:
+//! * physical memory lives behind the `Bus` trait (owned by the Cpu as
+//!   `Box<dyn Bus>`) instead of owned RAM pages — nemu-core plugs its own
+//!   bus later; the in-crate `RamBus` provides the c3emu behaviour for
+//!   tests and simple machines;
+//! * the TLB fast host-pointer paths are gone (the bus owns the memory),
+//!   replaced by the O(1) generation-tag flush from the lori47 fork
+//!   (`tlb_tag_base`, folded into the entry tags);
+//! * an UNDEF with no invalid-instruction hook skips the instruction
+//!   (pc advances past it) instead of failing the run — the lori47 fork
+//!   found S40 firmware configuring CP14 trace registers in a loop that
+//!   only terminates if pc advances;
+//! * unaligned LDR/LDRH rotate the loaded value per the ARMv5 contract
+//!   (see `ld32` / `ld16`).
+//!
+//! Execution contract (deterministic "icount clock"): every retired
+//! instruction increments `icount` by exactly one, in decode order,
+//! regardless of the memory behind the bus; there is no wall-clock model.
+//! Timers are therefore paused/advanced exactly by icount deltas: a machine
+//! layer runs `Ns` instructions, then services its devices for those `Ns`
+//! ticks. `run()` returns after `count` instructions when given, when pc
+//! reaches `until`, on WFI (pc at the next instruction), on `emu_stop`, or
+//! when an interrupt is pending and IRQs unmask.
 //!
 //! Where the code depends on Unicorn/QEMU behaviour, the same is done here:
-//! * the code hook of the instruction an emu_start begins at does not run (see
-//!   Machine::prehook); a code hook that moves pc or calls emu_stop prevents its
-//!   instruction from running;
-//! * UNDEF (incl. coprocessor registers the ARM926 model lacks) goes to the invalid-
-//!   instruction hooks, else emu_start fails with INSN_INVALID. SWI / BKPT / aborts go
-//!   to the interrupt hooks *without* the architectural exception entry (pc = next
-//!   instruction for SWI, the faulting one otherwise); execution continues at whatever
-//!   pc the hook left;
-//! * WFI (mcr p15,0,rd,c7,c0,4) ends emu_start with pc at the next instruction;
-//! * mem_read / mem_write take physical addresses; a write to pc selects Thumb by bit 0.
+//! * the code hook of the instruction a run begins at does not run; a code
+//!   hook that moves pc or calls emu_stop prevents its instruction from
+//!   running;
+//! * SWI / BKPT / aborts go to the interrupt hooks *without* the
+//!   architectural exception entry (pc = next instruction for SWI, the
+//!   faulting one otherwise); execution continues at whatever pc the hook
+//!   left;
+//! * WFI (mcr p15,0,rd,c7,c0,4) ends the run with pc at the next instruction;
+//! * mem_read / mem_write take physical addresses; a write to pc selects
+//!   Thumb by bit 0.
 
 use std::cell::RefCell;
 use crate::fxhash::FxHashMap as HashMap;
@@ -25,7 +44,11 @@ use std::rc::Rc;
 
 mod arm;
 mod block;
+mod fxhash;
 mod thumb;
+
+pub mod bus;
+pub use bus::{Bus, RamBus};
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +62,14 @@ pub enum uc_error {
     INSN_INVALID,
     EXCEPTION,
 }
+
+impl std::fmt::Display for uc_error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+impl std::error::Error for uc_error {}
 
 /// Register ids (same numbers as Unicorn's ARM ids).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,19 +105,6 @@ impl RegisterARM {
     pub const R13: Reg = Reg(12);
     pub const R14: Reg = Reg(10);
     pub const R15: Reg = Reg(11);
-}
-
-/// Coprocessor register (as Unicorn's uc_arm_cp_reg).
-#[derive(Debug, Clone, Copy, Default)]
-pub struct RegisterARMCP {
-    pub cp: u32,
-    pub is64: u32,
-    pub sec: u32,
-    pub crn: u32,
-    pub crm: u32,
-    pub opc1: u32,
-    pub opc2: u32,
-    pub val: u64,
 }
 
 #[allow(non_camel_case_types)]
@@ -131,8 +149,6 @@ type CodeCb<'a> = Rc<RefCell<dyn FnMut(&mut Cpu<'a>, u64, u32) + 'a>>;
 type IntrCb<'a> = Rc<RefCell<dyn FnMut(&mut Cpu<'a>, u32) + 'a>>;
 type InvalidCb<'a> = Rc<RefCell<dyn FnMut(&mut Cpu<'a>) -> bool + 'a>>;
 type MemCb<'a> = Rc<RefCell<dyn FnMut(&mut Cpu<'a>, MemType, u64, usize, i64) -> bool + 'a>>;
-type MmioRead<'a> = Rc<RefCell<dyn FnMut(&mut Cpu<'a>, u64, usize) -> u64 + 'a>>;
-type MmioWrite<'a> = Rc<RefCell<dyn FnMut(&mut Cpu<'a>, u64, usize, u64) + 'a>>;
 
 enum Hook<'a> {
     /// Code hook on [begin, end] (begin > end: every instruction).
@@ -142,12 +158,6 @@ enum Hook<'a> {
     Invalid(InvalidCb<'a>),
     /// Memory hook: (HookType bits, begin, end) — on virtual addresses.
     Mem(i32, u64, u64, MemCb<'a>),
-}
-
-struct Mmio<'a> {
-    base: u64,
-    read: Option<MmioRead<'a>>,
-    write: Option<MmioWrite<'a>>,
 }
 
 /// Why an instruction did not complete normally.
@@ -164,42 +174,25 @@ pub(crate) enum Ex {
 pub(crate) type R<T> = Result<T, Ex>;
 
 const PAGE_BITS: u32 = 12;
-const PAGES: usize = 1 << (32 - PAGE_BITS);
+pub(crate) const PAGES: usize = 1 << (32 - PAGE_BITS);
 const TLB_N: usize = 4096;
-/// Physical page kinds.
-const UNMAPPED: u8 = 0;
-const RAM: u8 = 1;
 /// TLB permission bits.
-const P_PR: u8 = 1;
-const P_PW: u8 = 2;
-const P_UR: u8 = 4;
-const P_UW: u8 = 8;
+pub(crate) const P_PR: u8 = 1;
+pub(crate) const P_PW: u8 = 2;
+pub(crate) const P_UR: u8 = 4;
+pub(crate) const P_UW: u8 = 8;
 
 #[derive(Clone, Copy)]
 struct Tlb {
+    /// Virtual page number of the entry, or-ed with the flush generation tag.
     vpn: u32,
-    /// = vpn when loads / stores in the current privilege may use `host` directly
-    /// (RAM, permitted, no memory hooks, no alignment checking; stores also: no code
-    /// decoded from the page), else NO_TAG.
-    wtag: u32,
-    /// Host pointer to the physical page (RAM only; null = slow path).
-    host: *mut u8,
     /// Physical page base.
     pa: u32,
     perm: u8,
 }
 
-/// The fast-path part of a TLB entry (16 bytes, kept apart for the cache).
-#[derive(Clone, Copy)]
-struct TlbFast {
-    rtag: u32,
-    wtag: u32,
-    host: *mut u8,
-}
-
 const NO_TAG: u32 = u32::MAX;
-const TLBF_INVALID: TlbFast = TlbFast { rtag: u32::MAX, wtag: u32::MAX, host: std::ptr::null_mut() };
-const TLB_INVALID: Tlb = Tlb { vpn: NO_TAG, wtag: NO_TAG, host: std::ptr::null_mut(), pa: 0, perm: 0 };
+const TLB_INVALID: Tlb = Tlb { vpn: NO_TAG, pa: 0, perm: 0 };
 
 /// Condition-code table: bit `nzcv` of COND[cond] is set when `cond` passes.
 const COND: [u16; 16] = {
@@ -222,7 +215,7 @@ const COND: [u16; 16] = {
 
 pub struct Cpu<'a> {
     /// r0-r14 of the current mode (index 15 unused: see `pc`).
-    regs: [u32; 16],
+    pub(crate) regs: [u32; 16],
     /// Address of the instruction being executed (or the next one, between runs).
     pc: u32,
     /// Where execution continues after the current instruction.
@@ -252,11 +245,14 @@ pub struct Cpu<'a> {
     c9: [u32; 2],
     c10: u32,
     // memory
-    kind: Vec<u8>,
-    pages: Vec<Option<Box<[u8; 4096]>>>,
-    mmio: Vec<Mmio<'a>>,
+    bus: Box<dyn Bus>,
+    // TLB
     tlb: Vec<Tlb>,
-    tlbf: Vec<TlbFast>,
+    /// nemu: flush generation folded into the entry tags (bits 20..32) so a
+    /// flush is O(1) instead of filling 2x4096 entries (lori47 fork: measured
+    /// ~41k flushes per 1B firmware insns).
+    tlb_tag_base: u32,
+    tlb_gen: u32,
     /// Permission bit checked for loads / stores in the current mode.
     rd_perm: u8,
     wr_perm: u8,
@@ -268,12 +264,16 @@ pub struct Cpu<'a> {
     hook_bits: Vec<[u64; 32]>,
     all_code_hooks: Vec<(u64, u64, CodeCb<'a>)>,
     block_hooks: Vec<CodeCb<'a>>,
-    intr_hooks: Vec<IntrCb<'a>>,
-    invalid_hooks: Vec<InvalidCb<'a>>,
-    unmapped_hooks: Vec<MemCb<'a>>,
+    pub(crate) intr_hooks: Vec<IntrCb<'a>>,
+    pub(crate) invalid_hooks: Vec<InvalidCb<'a>>,
+    pub(crate) unmapped_hooks: Vec<MemCb<'a>>,
     rw_hooks: Vec<(i32, u64, u64, MemCb<'a>)>,
     // decoded blocks (block.rs)
     blocks: Vec<*const block::Block>,
+    // clippy::vec_box: boxes are deliberate — raw successor pointers into blocks
+    // must stay valid even if the Vec reallocates, and blocks are arena-style
+    // (no per-item drop; the cache is cleared wholesale).
+    #[allow(clippy::vec_box)]
     arena: Vec<Box<block::Block>>,
     /// Bumped on every TLB flush, code overwrite or hook change: validates the
     /// blocks' successor links.
@@ -286,25 +286,24 @@ pub struct Cpu<'a> {
     page_gen: Vec<u32>,
     /// Bumped to drop every block (hooks changed).
     epoch: u32,
-    /// Per physical page: some block was decoded from it (its stores take the slow path).
+    /// Per physical page: some block was decoded from it (informational).
     code_page: Vec<u8>,
     // run control
-    /// Instructions retired (exact; the exact mode's clock).
+    /// Instructions retired (exact; the exact mode's clock — see the module doc).
     pub icount: u64,
     /// Statistics: blocks entered, blocks decoded.
     pub stat_blocks: u64,
     pub stat_decodes: u64,
     pub stat_slow: u64,
-    /// The last emu_start ended on WFI.
+    /// The last run ended on WFI.
     pub wfi: bool,
-    /// emu_start returns once icount reaches this.
+    /// A run returns once icount reaches this.
     pub insn_limit: u64,
-    /// An interrupt is pending: stop as soon as the CPU unmasks IRQs (exact mode).
+    /// An interrupt is pending: stop as soon as the CPU unmasks IRQs.
     irq_line: bool,
     // run control
     stop: bool,
     err: Option<uc_error>,
-    _life: PhantomData<&'a ()>,
 }
 
 fn mode_index(mode: u32) -> usize {
@@ -318,14 +317,8 @@ fn mode_index(mode: u32) -> usize {
     }
 }
 
-impl<'a> Default for Cpu<'a> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl<'a> Cpu<'a> {
-    pub fn new() -> Self {
+    pub fn new(bus: Box<dyn Bus>) -> Self {
         Cpu {
             regs: [0; 16],
             pc: 0,
@@ -349,11 +342,10 @@ impl<'a> Cpu<'a> {
             ctxid: 0,
             c9: [0; 2],
             c10: 0,
-            kind: vec![UNMAPPED; PAGES],
-            pages: (0..PAGES).map(|_| None).collect(),
-            mmio: Vec::new(),
+            bus,
             tlb: vec![TLB_INVALID; TLB_N],
-            tlbf: vec![TLBF_INVALID; TLB_N],
+            tlb_tag_base: 0,
+            tlb_gen: 0,
             rd_perm: P_PR,
             wr_perm: P_PW,
             hooks: Vec::new(),
@@ -384,8 +376,13 @@ impl<'a> Cpu<'a> {
             irq_line: false,
             stop: false,
             err: None,
-            _life: PhantomData,
         }
+    }
+
+    /// nemu: the physical bus the CPU talks to (replaced wholesale by
+    /// nemu-core once the machine layer exists).
+    pub fn bus_mut(&mut self) -> &mut dyn Bus {
+        self.bus.as_mut()
     }
 
     // ----- registers -------------------------------------------------------------
@@ -406,7 +403,7 @@ impl<'a> Cpu<'a> {
         if (old == 0x10) != user {
             self.rd_perm = if user { P_UR } else { P_PR };
             self.wr_perm = if user { P_UW } else { P_PW };
-            self.flush_tlb(); // the fast tags are per privilege
+            self.flush_tlb(); // the permissions are per privilege
         }
         if self.irq_line && v & 0x80 == 0 {
             self.stop = true; // IRQs unmasked with one pending: take it now
@@ -566,7 +563,6 @@ impl<'a> Cpu<'a> {
 
     // ----- CP15 ------------------------------------------------------------------
 
-    /// MRC p15. None: the ARM926 model has no such register (UNDEF).
     pub(crate) fn cp15_read(&self, opc1: u32, crn: u32, crm: u32, opc2: u32) -> Option<u32> {
         if crn == 15 {
             return Some(0); // implementation-defined test/debug registers
@@ -632,134 +628,40 @@ impl<'a> Cpu<'a> {
         Ok(false)
     }
 
-    pub fn reg_read_arm_coproc(&self, r: &mut RegisterARMCP) -> Result<(), uc_error> {
-        if r.cp != 15 {
-            return Err(uc_error::ARG);
-        }
-        r.val = self.cp15_read(r.opc1, r.crn, r.crm, r.opc2).ok_or(uc_error::ARG)? as u64;
-        Ok(())
+    /// A CP15 register value, by (crn, opc2 [, crm]) — for tests and
+    /// diagnostics. None = the ARM926 modelled here has no such register.
+    pub fn cp15(&self, crn: u32, crm: u32, opc2: u32) -> Option<u32> {
+        self.cp15_read(0, crn, crm, opc2)
     }
 
-    pub fn reg_write_arm_coproc(&mut self, r: &RegisterARMCP) -> Result<(), uc_error> {
-        if r.cp != 15 {
-            return Err(uc_error::ARG);
-        }
-        self.cp15_write(r.opc1, r.crn, r.crm, r.opc2, r.val as u32).map(|_| ()).map_err(|_| uc_error::ARG)
-    }
-
-    // ----- memory: physical ------------------------------------------------------
-
-    pub fn mem_map(&mut self, base: u64, size: u64, _prot: u32) -> Result<(), uc_error> {
-        if base & 0xFFF != 0 || size & 0xFFF != 0 || base + size > 1 << 32 {
-            return Err(uc_error::ARG);
-        }
-        for p in (base >> PAGE_BITS)..((base + size) >> PAGE_BITS) {
-            self.kind[p as usize] = RAM;
-        }
-        self.flush_tlb();
-        Ok(())
-    }
-
-    #[allow(clippy::type_complexity)]
-    pub fn mmio_map<RF, WF>(&mut self, base: u64, size: u64, read: Option<RF>, write: Option<WF>) -> Result<(), uc_error>
-    where
-        RF: FnMut(&mut Cpu<'a>, u64, usize) -> u64 + 'a,
-        WF: FnMut(&mut Cpu<'a>, u64, usize, u64) + 'a,
-    {
-        if base & 0xFFF != 0 || size & 0xFFF != 0 || self.mmio.len() >= 250 {
-            return Err(uc_error::ARG);
-        }
-        let idx = self.mmio.len() as u8 + 2;
-        self.mmio.push(Mmio {
-            base,
-            read: read.map(|f| Rc::new(RefCell::new(f)) as MmioRead<'a>),
-            write: write.map(|f| Rc::new(RefCell::new(f)) as MmioWrite<'a>),
-        });
-        for p in (base >> PAGE_BITS)..((base + size) >> PAGE_BITS) {
-            self.kind[p as usize] = idx;
-        }
-        self.flush_tlb();
-        Ok(())
-    }
-
-    fn page_ptr(&mut self, pa: u32) -> *mut u8 {
-        let p = (pa >> PAGE_BITS) as usize;
-        self.pages[p].get_or_insert_with(|| Box::new([0; 4096])).as_mut_ptr()
-    }
-
-    pub fn mem_read(&self, address: u64, buf: &mut [u8]) -> Result<(), uc_error> {
-        let mut done = 0usize;
-        while done < buf.len() {
-            let a = address + done as u64;
-            if a >= 1 << 32 {
-                return Err(uc_error::READ_UNMAPPED);
-            }
-            let p = (a >> PAGE_BITS) as usize;
-            let off = (a & 0xFFF) as usize;
-            let n = (4096 - off).min(buf.len() - done);
-            match self.kind[p] {
-                UNMAPPED => return Err(uc_error::READ_UNMAPPED),
-                RAM => match &self.pages[p] {
-                    Some(pg) => buf[done..done + n].copy_from_slice(&pg[off..off + n]),
-                    None => buf[done..done + n].fill(0),
-                },
-                _ => buf[done..done + n].fill(0),
-            }
-            done += n;
-        }
-        Ok(())
-    }
-
-    pub fn mem_read_as_vec(&self, address: u64, size: usize) -> Result<Vec<u8>, uc_error> {
-        let mut v = vec![0; size];
-        self.mem_read(address, &mut v)?;
-        Ok(v)
-    }
-
-    pub fn mem_write(&mut self, address: u64, bytes: &[u8]) -> Result<(), uc_error> {
-        let mut done = 0usize;
-        while done < bytes.len() {
-            let a = address + done as u64;
-            if a >= 1 << 32 {
-                return Err(uc_error::WRITE_UNMAPPED);
-            }
-            let p = (a >> PAGE_BITS) as usize;
-            let off = (a & 0xFFF) as usize;
-            let n = (4096 - off).min(bytes.len() - done);
-            match self.kind[p] {
-                RAM => {
-                    let ptr = self.page_ptr(a as u32);
-                    unsafe { std::ptr::copy_nonoverlapping(bytes[done..].as_ptr(), ptr.add(off), n) };
-                    let mut l = a as u32 & !0xFF;
-                    while (l as u64) < a + n as u64 {
-                        self.smc_check(l);
-                        l += 256;
-                    }
-                }
-                UNMAPPED => return Err(uc_error::WRITE_UNMAPPED),
-                _ => {}
-            }
-            done += n;
-        }
-        Ok(())
-    }
-
-    fn phys_word(&self, pa: u32) -> u32 {
-        let mut b = [0u8; 4];
-        let _ = self.mem_read(pa as u64, &mut b);
-        u32::from_le_bytes(b)
+    /// Read CP15 state; writes go through MCR (use `run` of an `mcr`).
+    pub fn cp15_write_reg(&mut self, opc1: u32, crn: u32, crm: u32, opc2: u32, v: u32) -> Result<bool, uc_error> {
+        self.cp15_write(opc1, crn, crm, opc2, v)
+            .map_err(|_| uc_error::ARG)
     }
 
     // ----- MMU -------------------------------------------------------------------
 
-    pub(crate) fn flush_tlb(&mut self) {
-        self.tlb.fill(TLB_INVALID);
-        self.tlbf.fill(TLBF_INVALID);
+    fn flush_tlb(&mut self) {
+        // nemu: O(1) flush (lori47 fork): fold a generation counter into the
+        // tag bits so a flush needs no fill pass. The full fill happens only
+        // when the 12-bit generation wraps (~every 4095 flushes).
+        self.tlb_gen += 1;
+        if self.tlb_gen >= 0xFFF {
+            self.tlb.fill(TLB_INVALID);
+            self.tlb_gen = 0;
+        }
+        self.tlb_tag_base = self.tlb_gen << 20;
         self.world += 1;
     }
 
-    /// Translate `va`. Ok((pa, perms, cacheable as a 4 KB TLB entry)) or Err(FSR).
-    fn walk(&self, va: u32) -> Result<(u32, u8, bool, bool), u32> {
+    #[inline(always)]
+    fn tag(&self, va: u32) -> u32 {
+        (va >> PAGE_BITS) | self.tlb_tag_base
+    }
+
+    /// Translate `va`. Ok((pa, perms, page, tlbable)) or Err(FSR).
+    fn walk(&mut self, va: u32) -> Result<(u32, u8, bool, bool), u32> {
         if self.sctlr & 1 == 0 {
             return Ok((va, P_PR | P_PW | P_UR | P_UW, false, true));
         }
@@ -814,18 +716,8 @@ impl<'a> Cpu<'a> {
                     return Err(self.fault(va, if page { 0xF } else { 0xD }, fetch));
                 }
                 if tlbable {
-                    let ppage = pa >> PAGE_BITS;
-                    let host = if self.kind[ppage as usize] == RAM && self.rw_hooks.is_empty() {
-                        self.page_ptr(pa & !0xFFF)
-                    } else {
-                        std::ptr::null_mut()
-                    };
-                    let vpn = va >> PAGE_BITS;
-                    let fast = !host.is_null() && self.sctlr & 2 == 0;
-                    let rtag = if fast && perm & self.rd_perm != 0 { vpn } else { NO_TAG };
-                    let wtag = if fast && perm & self.wr_perm != 0 && self.code_page[ppage as usize] == 0 { vpn } else { NO_TAG };
-                    self.tlb[vpn as usize & (TLB_N - 1)] = Tlb { vpn, wtag, host, pa: pa & !0xFFF, perm };
-                    self.tlbf[vpn as usize & (TLB_N - 1)] = TlbFast { rtag, wtag, host };
+                    let tag = self.tag(va);
+                    self.tlb[(va >> PAGE_BITS) as usize & (TLB_N - 1)] = Tlb { vpn: tag, pa: pa & !0xFFF, perm };
                 }
                 Ok(pa)
             }
@@ -844,91 +736,9 @@ impl<'a> Cpu<'a> {
         }
     }
 
-    /// Physical access of `size` bytes (RAM / MMIO / unmapped hooks).
-    fn phys_load(&mut self, va: u32, pa: u32, size: usize, fetch: bool) -> R<u32> {
-        loop {
-            let k = self.kind[(pa >> PAGE_BITS) as usize];
-            match k {
-                RAM => {
-                    let p = self.page_ptr(pa & !0xFFF);
-                    let off = (pa & 0xFFF) as usize;
-                    let mut v = 0u32;
-                    for i in 0..size {
-                        let b = if off + i < 4096 {
-                            unsafe { *p.add(off + i) }
-                        } else {
-                            let mut x = [0u8];
-                            let _ = self.mem_read(pa as u64 + i as u64, &mut x);
-                            x[0]
-                        };
-                        v |= (b as u32) << (8 * i);
-                    }
-                    return Ok(v);
-                }
-                UNMAPPED => {
-                    let t = if fetch { MemType::FETCH_UNMAPPED } else { MemType::READ_UNMAPPED };
-                    if !self.unmapped(t, pa as u64, size, 0) {
-                        return Err(Ex::Err(if fetch { uc_error::FETCH_UNMAPPED } else { uc_error::READ_UNMAPPED }));
-                    }
-                }
-                _ => {
-                    let m = &self.mmio[(k - 2) as usize];
-                    let (base, cb) = (m.base, m.read.clone());
-                    let _ = va;
-                    return Ok(match cb {
-                        Some(cb) => (cb.borrow_mut())(self, pa as u64 - base, size) as u32,
-                        None => 0,
-                    });
-                }
-            }
-        }
-    }
-
-    fn phys_store(&mut self, pa: u32, size: usize, v: u32) -> R<()> {
-        loop {
-            let k = self.kind[(pa >> PAGE_BITS) as usize];
-            match k {
-                RAM => {
-                    let bytes = v.to_le_bytes();
-                    let _ = self.mem_write(pa as u64, &bytes[..size]);
-                    return Ok(());
-                }
-                UNMAPPED => {
-                    if !self.unmapped(MemType::WRITE_UNMAPPED, pa as u64, size, v as i64) {
-                        return Err(Ex::Err(uc_error::WRITE_UNMAPPED));
-                    }
-                }
-                _ => {
-                    let m = &self.mmio[(k - 2) as usize];
-                    let (base, cb) = (m.base, m.write.clone());
-                    if let Some(cb) = cb {
-                        (cb.borrow_mut())(self, pa as u64 - base, size, v as u64);
-                    }
-                    return Ok(());
-                }
-            }
-        }
-    }
-
-    fn unmapped(&mut self, t: MemType, addr: u64, size: usize, v: i64) -> bool {
-        let hooks = self.unmapped_hooks.clone();
-        for h in hooks {
-            if (h.borrow_mut())(self, t, addr, size, v) {
-                self.flush_tlb();
-                return self.kind[(addr >> PAGE_BITS) as usize] != UNMAPPED;
-            }
-        }
-        false
-    }
-
-    fn rw_hook(&mut self, t: MemType, va: u32, size: usize, v: u32) {
-        let bit = if t == MemType::WRITE { HookType::MEM_WRITE.0 } else { HookType::MEM_READ.0 };
-        let hs: Vec<MemCb<'a>> = self.rw_hooks.iter()
-            .filter(|(ty, b, e, _)| ty & bit != 0 && (*b..=*e).contains(&(va as u64)))
-            .map(|h| h.3.clone()).collect();
-        for h in hs {
-            (h.borrow_mut())(self, t, va as u64, size, v as i64);
-        }
+    fn phys_word(&mut self, pa: u32) -> u32 {
+        // translation-table read from unmapped: 0 (upstream behaviour)
+        self.bus.read32(pa).unwrap_or_default()
     }
 
     fn check_align(&mut self, va: u32, size: u32) -> R<()> {
@@ -938,14 +748,23 @@ impl<'a> Cpu<'a> {
         Ok(())
     }
 
+    /// nemu: slow path — every load goes through the bus (no host pointer
+    /// fast path; the bus owns the memory).
     fn load_slow(&mut self, va: u32, size: usize, perm: u8) -> R<u32> {
         self.stat_slow += 1;
-        // translated before (MMIO pages, typically): no table walk
+        // translated before (a TLB hit needs no table walk) — as c3emu, minus
+        // the host-pointer fast path (the bus owns the memory)
         let e = self.tlb[(va >> PAGE_BITS) as usize & (TLB_N - 1)];
-        if e.vpn == va >> PAGE_BITS && e.perm & perm != 0 && self.sctlr & 2 == 0
+        if e.vpn == self.tag(va) && e.perm & perm != 0 && self.sctlr & 2 == 0
             && (va & 0xFFF) as usize + size <= 4096 && self.rw_hooks.is_empty()
         {
-            return self.phys_load(va, e.pa | (va & 0xFFF), size, false);
+            let pa = e.pa | (va & 0xFFF);
+            let v = match size {
+                1 => self.bus.read8(pa).map_err(|_| Ex::Err(uc_error::READ_UNMAPPED))? as u32,
+                2 => self.bus.read16(pa).map_err(|_| Ex::Err(uc_error::READ_UNMAPPED))? as u32,
+                _ => self.bus.read32(pa).map_err(|_| Ex::Err(uc_error::READ_UNMAPPED))?,
+            };
+            return Ok(v);
         }
         self.check_align(va, size as u32)?;
         if (va & 0xFFF) as usize + size > 4096 {
@@ -956,7 +775,11 @@ impl<'a> Cpu<'a> {
             return Ok(v);
         }
         let pa = self.translate(va, perm, false)?;
-        let v = self.phys_load(va, pa, size, false)?;
+        let v = match size {
+            1 => self.bus.read8(pa).map_err(|_| Ex::Err(uc_error::READ_UNMAPPED))? as u32,
+            2 => self.bus.read16(pa).map_err(|_| Ex::Err(uc_error::READ_UNMAPPED))? as u32,
+            _ => self.bus.read32(pa).map_err(|_| Ex::Err(uc_error::READ_UNMAPPED))?,
+        };
         if !self.rw_hooks.is_empty() {
             self.rw_hook(MemType::READ, va, size, v);
         }
@@ -964,23 +787,22 @@ impl<'a> Cpu<'a> {
     }
 
     fn store_slow(&mut self, va: u32, size: usize, v: u32, perm: u8) -> R<()> {
+        // TLB hit: no walk (see load_slow)
         let e = self.tlb[(va >> PAGE_BITS) as usize & (TLB_N - 1)];
-        if e.vpn == va >> PAGE_BITS && e.perm & perm != 0 && !e.host.is_null() && self.sctlr & 2 == 0
+        if e.vpn == self.tag(va) && e.perm & perm != 0 && self.sctlr & 2 == 0
             && (va & 0xFFF) as usize + size <= 4096 && self.rw_hooks.is_empty()
         {
             let pa = e.pa | (va & 0xFFF);
-            let b = v.to_le_bytes();
-            unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), e.host.add((va & 0xFFF) as usize), size) };
+            match size {
+                1 => self.bus.write8(pa, v as u8).map_err(|_| Ex::Err(uc_error::WRITE_UNMAPPED))?,
+                2 => self.bus.write16(pa, v as u16).map_err(|_| Ex::Err(uc_error::WRITE_UNMAPPED))?,
+                _ => self.bus.write32(pa, v).map_err(|_| Ex::Err(uc_error::WRITE_UNMAPPED))?,
+            }
             self.smc_check(pa);
             if size == 4 && (pa & 0xFF) > 252 {
                 self.smc_check(pa + 3);
             }
             return Ok(());
-        }
-        if e.vpn == va >> PAGE_BITS && e.perm & perm != 0 && self.sctlr & 2 == 0
-            && (va & 0xFFF) as usize + size <= 4096 && self.rw_hooks.is_empty()
-        {
-            return self.phys_store(e.pa | (va & 0xFFF), size, v);
         }
         self.check_align(va, size as u32)?;
         if (va & 0xFFF) as usize + size > 4096 {
@@ -993,84 +815,53 @@ impl<'a> Cpu<'a> {
         if !self.rw_hooks.is_empty() {
             self.rw_hook(MemType::WRITE, va, size, v);
         }
-        self.phys_store(pa, size, v)
-    }
-
-    #[inline(always)]
-    fn rd_fast(&self, va: u32, size: u32) -> Option<*mut u8> {
-        let e = unsafe { self.tlbf.get_unchecked((va >> PAGE_BITS) as usize & (TLB_N - 1)) };
-        if e.rtag == va >> PAGE_BITS && (va & 0xFFF) <= 4096 - size {
-            Some(unsafe { e.host.add((va & 0xFFF) as usize) })
-        } else {
-            None
+        match size {
+            1 => self.bus.write8(pa, v as u8).map_err(|_| Ex::Err(uc_error::WRITE_UNMAPPED))?,
+            2 => self.bus.write16(pa, v as u16).map_err(|_| Ex::Err(uc_error::WRITE_UNMAPPED))?,
+            _ => self.bus.write32(pa, v).map_err(|_| Ex::Err(uc_error::WRITE_UNMAPPED))?,
         }
-    }
-
-    #[inline(always)]
-    fn wr_fast(&self, va: u32, size: u32) -> Option<*mut u8> {
-        let e = unsafe { self.tlbf.get_unchecked((va >> PAGE_BITS) as usize & (TLB_N - 1)) };
-        if e.wtag == va >> PAGE_BITS && (va & 0xFFF) <= 4096 - size {
-            Some(unsafe { e.host.add((va & 0xFFF) as usize) })
-        } else {
-            None
+        self.smc_check(pa);
+        if size == 4 && (pa & 0xFF) > 252 {
+            self.smc_check(pa + 3);
         }
+        Ok(())
     }
 
+    /// nemu: unaligned LDR rotates the word right by 8*(addr&3) — the ARMv5TE
+    /// contract (c3emu kept QEMU's no-rotate model; on real ARM926 silicon the
+    /// rotated load is architecturally defined, so it is implemented here).
     #[inline(always)]
     pub(crate) fn ld32(&mut self, va: u32) -> R<u32> {
-        match self.rd_fast(va, 4) {
-            Some(p) => Ok(u32::from_le(unsafe { (p as *const u32).read_unaligned() })),
-            None => self.load_slow(va, 4, self.rd_perm),
-        }
+        let v = self.load_slow(va, 4, self.rd_perm)?;
+        Ok(v.rotate_right(8 * (va & 3)))
     }
 
+    /// nemu: unaligned LDRH (bit 0 set) rotates the halfword right by 8 — the
+    /// ARMv5TE contract.
     #[inline(always)]
     pub(crate) fn ld16(&mut self, va: u32) -> R<u32> {
-        match self.rd_fast(va, 2) {
-            Some(p) => Ok(u16::from_le(unsafe { (p as *const u16).read_unaligned() }) as u32),
-            None => self.load_slow(va, 2, self.rd_perm),
-        }
+        let v = self.load_slow(va, 2, self.rd_perm)?;
+        Ok(v.rotate_right(8 * (va & 1)))
     }
 
     #[inline(always)]
     pub(crate) fn ld8(&mut self, va: u32) -> R<u32> {
-        match self.rd_fast(va, 1) {
-            Some(p) => Ok(unsafe { *p } as u32),
-            None => self.load_slow(va, 1, self.rd_perm),
-        }
+        self.load_slow(va, 1, self.rd_perm)
     }
 
     #[inline(always)]
     pub(crate) fn st32(&mut self, va: u32, v: u32) -> R<()> {
-        match self.wr_fast(va, 4) {
-            Some(p) => {
-                unsafe { (p as *mut u32).write_unaligned(v.to_le()) };
-                Ok(())
-            }
-            None => self.store_slow(va, 4, v, self.wr_perm),
-        }
+        self.store_slow(va, 4, v, self.wr_perm)
     }
 
     #[inline(always)]
     pub(crate) fn st16(&mut self, va: u32, v: u32) -> R<()> {
-        match self.wr_fast(va, 2) {
-            Some(p) => {
-                unsafe { (p as *mut u16).write_unaligned((v as u16).to_le()) };
-                Ok(())
-            }
-            None => self.store_slow(va, 2, v, self.wr_perm),
-        }
+        self.store_slow(va, 2, v, self.wr_perm)
     }
 
     #[inline(always)]
     pub(crate) fn st8(&mut self, va: u32, v: u32) -> R<()> {
-        match self.wr_fast(va, 1) {
-            Some(p) => {
-                unsafe { *p = v as u8 };
-                Ok(())
-            }
-            None => self.store_slow(va, 1, v, self.wr_perm),
-        }
+        self.store_slow(va, 1, v, self.wr_perm)
     }
 
     /// Loads / stores with user permissions (LDRT / STRT).
@@ -1082,27 +873,6 @@ impl<'a> Cpu<'a> {
         self.store_slow(va, size, v, P_UW)
     }
 
-    /// Physical address of the instruction at `va` (RAM; unmapped memory goes to the
-    /// unmapped hooks first).
-    #[inline(always)]
-    pub(super) fn fetch_pa(&mut self, va: u32) -> R<u32> {
-        let i = (va >> PAGE_BITS) as usize & (TLB_N - 1);
-        if unsafe { self.tlbf.get_unchecked(i) }.rtag == va >> PAGE_BITS {
-            return Ok(self.tlb[i].pa | (va & 0xFFF));
-        }
-        let pa = self.translate(va, self.rd_perm, true)?;
-        loop {
-            match self.kind[(pa >> PAGE_BITS) as usize] {
-                RAM => return Ok(pa),
-                UNMAPPED => {
-                    if !self.unmapped(MemType::FETCH_UNMAPPED, pa as u64, 4, 0) {
-                        return Err(Ex::Err(uc_error::FETCH_UNMAPPED));
-                    }
-                }
-                _ => return Err(Ex::Err(uc_error::FETCH_UNMAPPED)),
-            }
-        }
-    }
 
     // ----- hooks -----------------------------------------------------------------
 
@@ -1160,7 +930,7 @@ impl<'a> Cpu<'a> {
             self.hook_bits[self.hook_l1[p] as usize][i >> 6] |= 1 << (i & 63);
         }
         self.addr_hooks = addr.into_iter().map(|(k, v)| (k, Rc::from(v))).collect();
-        self.flush_tlb(); // rw hooks force the slow path
+        self.flush_tlb();
         self.flush_blocks(); // hooked addresses start blocks
     }
 
@@ -1219,10 +989,32 @@ impl<'a> Cpu<'a> {
         }
     }
 
+    /// nemu: assert a (single) interrupt line; alias of `irq_request(true)`.
+    pub fn interrupt_assert(&mut self, _line: u32) {
+        self.irq_request(true);
+    }
+
+    /// nemu: clear the interrupt line; alias of `irq_request(false)`.
+    pub fn interrupt_clear(&mut self, _line: u32) {
+        self.irq_request(false);
+    }
+
+    /// nemu: is an interrupt pending?
+    pub fn interrupt_pending(&self) -> bool {
+        self.irq_line
+    }
+
     pub fn emu_stop(&mut self) -> Result<(), uc_error> {
         self.stop = true;
         self.brk = true; // ends the current block
         Ok(())
+    }
+
+    /// nemu: execute exactly one instruction at `pc` (bit 0 of begin selects
+    /// Thumb). Returns the new pc. Deterministic: icount advances by one.
+    pub fn step(&mut self, begin: u64) -> Result<u32, uc_error> {
+        self.run(begin, 0, 0, 1)?;
+        Ok(self.pc)
     }
 
     #[inline(always)]
@@ -1262,7 +1054,7 @@ impl<'a> Cpu<'a> {
         false
     }
 
-    fn intr(&mut self, n: u32) {
+    pub(crate) fn intr(&mut self, n: u32) {
         let hs = self.intr_hooks.clone();
         if hs.is_empty() {
             self.err = Some(uc_error::EXCEPTION);
@@ -1272,33 +1064,33 @@ impl<'a> Cpu<'a> {
             (h.borrow_mut())(self, n);
         }
     }
-}
 
-
-#[cfg(test)]
-mod bench {
-    use super::*;
-
-    fn run(code: &[u16], iters: u32) -> f64 {
-        let mut c = Cpu::new();
-        c.mem_map(0x1000_0000, 0x10_0000, Prot::ALL).unwrap();
-        let bytes: Vec<u8> = code.iter().flat_map(|h| h.to_le_bytes()).collect();
-        c.mem_write(0x1000_0000, &bytes).unwrap();
-        c.reg_write(RegisterARM::R0, iters as u64).unwrap();
-        c.reg_write(RegisterARM::R1, 0x1008_0000).unwrap();
-        let t = std::time::Instant::now();
-        // the loop ends with r0 == 0 at the `b .` after it: stop by count
-        c.insn_limit = u64::MAX;
-        let until = 0x1000_0000 + 2 * (code.len() as u64 - 1);
-        c.emu_start(0x1000_0001, until, 0, 0).unwrap();
-        let n = c.icount as f64;
-        n / t.elapsed().as_secs_f64() / 1e6
+    /// nemu: is the physical page of `pa` backed (mapped or an MMIO window)?
+    #[inline(always)]
+    pub(crate) fn bus_mapped(&self, pa: u32) -> bool {
+        self.bus.mapped(pa)
     }
 
-    #[test]
-    fn mips() {
-        // loop: adds r2,#1; ldr r3,[r1]; str r2,[r1,#4]; lsls r4,r2,#2; subs r0,#1; bne loop; b .
-        let code = [0x3201, 0x680B, 0x604A, 0x0094, 0x3801, 0xD1F9, 0xE7FE];
-        println!("thumb loop: {:.0} MIPS", run(&code, 20_000_000));
+    /// Raise the unmapped-memory hooks for an access at `addr` (physical).
+    /// True if a hook mapped the page and the access should be retried.
+    pub(crate) fn unmapped(&mut self, t: MemType, addr: u64, size: usize, v: i64) -> bool {
+        let hooks = self.unmapped_hooks.clone();
+        for h in hooks {
+            if (h.borrow_mut())(self, t, addr, size, v) {
+                self.flush_tlb();
+                return self.bus.mapped(addr as u32);
+            }
+        }
+        false
+    }
+
+    fn rw_hook(&mut self, t: MemType, va: u32, size: usize, v: u32) {
+        let bit = if t == MemType::WRITE { HookType::MEM_WRITE.0 } else { HookType::MEM_READ.0 };
+        let hs: Vec<MemCb<'a>> = self.rw_hooks.iter()
+            .filter(|(ty, b, e, _)| ty & bit != 0 && (*b..=*e).contains(&(va as u64)))
+            .map(|h| h.3.clone()).collect();
+        for h in hs {
+            (h.borrow_mut())(self, t, va as u64, size, v as i64);
+        }
     }
 }

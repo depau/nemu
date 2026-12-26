@@ -95,11 +95,11 @@ pub fn load(source: &str) -> Result<Profile, ProfileError> {
         let base = node
             .get("base")
             .and_then(|v| v.as_integer()).map(|v| v as u32)
-            .map(|v| Fact { value: v as u32, evidence });
+            .map(|v| Fact { value: v, evidence });
         let size = node
             .get("size")
             .and_then(|v| v.as_integer()).map(|v| v as u32)
-            .map(|v| Fact { value: v as u32, evidence });
+            .map(|v| Fact { value: v, evidence });
         let mut params = BTreeMap::new();
         for arg in node.entries() {
             let Some(prop_name) = arg.name() else { continue };
