@@ -137,7 +137,33 @@ North-star interaction (user's): plug nemu into a Windows VM running **Nokia PC 
 4. **M4 — 3310 usable.** Menu/Snake II/composer, buzzer+vibra events, FBUS PTY (Gammu harness), Android build. Haptics channels A+B live.
 5. **M5 — multi-model expansion.** 2–3 more profiles per family from profile data alone.
 
+## JIT strategy (recorded 2026-12-26, the user's idea)
+
+The interpreter-first plan must not lock out a later JIT. The user's idea
+for one: compile the *same*
+per-instruction handler code to LLVM IR, have the JIT emit calls to those
+handlers, mark every call inlineable, and run the optimizer — handlers all take
+a CPU-state struct pointer and a pointer to the start of physical memory.
+
+LLVM itself is probably too slow; a Cranelift-style backend would replace it. The
+architectural invariants to keep while interpreter-only:
+
+- Per-instruction semantics live in plain functions over a `CpuState`-style
+  struct + a memory accessor, not in closures, traits, or generics — a JIT
+  backend must be able to call (and inline) them as-is.
+- All memory access goes through a thin accessor layer (one `ld/st` family),
+  never through scattered `Box<dyn Bus>` calls, so a JIT can swap in a direct
+  host-memory pointer + MMU check.
+- The interpreter keeps an icount contract so a JIT block's exit conditions
+  (count, pc, interrupts) are expressible without interpreter-specific state.
+
+The current c3emu lift satisfies the first and third; the `dyn Bus` dispatch
+inside `Cpu` is the known gap to close at the nemu-family-rap layer (wrap the
+bus behind the accessor before boot work, not after).
+
 ## Deferred, not current decisions
 
 - Add more phones later (other S40 editions, DCT4) via ngfxe-style profile data.
 - Whether to upstream shared improvements (ARM926 core fixes, RM-561 register maps) back to c3emu/lori47/Taurus after they are proven here.
+- JIT backend choice (Cranelift vs other) and when interpreter throughput
+  stops being enough — see "JIT strategy" above.
