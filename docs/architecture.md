@@ -141,23 +141,50 @@ North-star interaction (user's): plug nemu into a Windows VM running **Nokia PC 
 
 Engine survey, measurements and proposed changes to this section: [JIT engine investigation](research/2026-12-26-jit-engine-investigation.md).
 
-The interpreter-first plan must not lock out a later JIT. The user's idea
-for one: compile the *same*
-per-instruction handler code to LLVM IR, have the JIT emit calls to those
-handlers, mark every call inlineable, and run the optimizer — handlers all take
-a CPU-state struct pointer and a pointer to the start of physical memory.
+**[decision 2026-12-26]** No JIT before M2 evidence. Two paths kept open,
+neither built yet:
 
-LLVM itself is probably too slow; a Cranelift-style backend would replace it. The
-architectural invariants to keep while interpreter-only:
+1. **Cranelift block JIT calling the existing handlers** (primary; one backend
+   for x86-64 and Android AArch64; hand-lift the hot few to CLIF only if
+   measurements demand it). Prior art: epilys/simulans.
+2. **AArch64-only fixed-chunk dynarec** (Rosetta-2 style: preset per-instruction
+   chunks, guest registers mapped to host registers, guest-VA→host-target
+   branch table). Prior art: lori47's memfd JIT, proven inside Android apps.
+
+LLVM ORC is **rejected** despite being the only engine that can inline
+rustc-compiled handlers: 1.0–3.6 ms/block measured, llvm-sys pins a system LLVM
+version, and the payload is a poor fit for an Android APK. Inlining alone is
+not the win anyway — speedup comes after constant propagation, DCE and
+register promotion of CPU state across a block (the user's idea, confirmed by
+the report's probes); a block JIT gets that without cross-engine inlining.
+Register budget: ARM926 needs ~17 live values (15 GPRs + PC + CPSR) vs ~13
+usable host GPRs on Android AArch64 → partial promotion, serialize at block
+boundaries.
+
+Self-modifying code: map executable RAM RX, catch the fault, invalidate,
+ban that page from JIT (sufficient
+here — v09.98 has one 7.9 KB RAM code region, NOR code is immutable while
+executing). A shadow bitmap (the user's idea, checked after every store)
+is explicitly rejected as overkill for this target; revisit only if a trace
+shows hot-path SMC.
+
+The architectural invariants to keep while interpreter-only:
 
 - Per-instruction semantics live in plain functions over a `CpuState`-style
   struct + a memory accessor, not in closures, traits, or generics — a JIT
-  backend must be able to call (and inline) them as-is.
+  backend must be able to call them as-is (inlining across rustc codegen is
+  off the table with LLVM rejected).
 - All memory access goes through a thin accessor layer (one `ld/st` family),
   never through scattered `Box<dyn Bus>` calls, so a JIT can swap in a direct
   host-memory pointer + MMU check.
 - The interpreter keeps an icount contract so a JIT block's exit conditions
   (count, pc, interrupts) are expressible without interpreter-specific state.
+- All writes to code memory are reported to the block cache — including ones
+  that do not come from the CPU (DMA, device stand-ins, flash programming). Known gap
+  today; fix at the bus/machine layer.
+- Handlers are the reference: any lifted instruction is tested against them.
+- TLB flushes are precise: each CP15 TLB operation bumps `world` and breaks
+  every block link (Taurus saw a TLB op about every 4,000 instructions).
 
 The current c3emu lift satisfies the first and third; the `dyn Bus` dispatch
 inside `Cpu` is the known gap to close at the nemu-family-rap layer (wrap the
@@ -167,5 +194,5 @@ bus behind the accessor before boot work, not after).
 
 - Add more phones later (other S40 editions, DCT4) via ngfxe-style profile data.
 - Whether to upstream shared improvements (ARM926 core fixes, RM-561 register maps) back to c3emu/lori47/Taurus after they are proven here.
-- JIT backend choice (Cranelift vs other) and when interpreter throughput
-  stops being enough — see "JIT strategy" above.
+- When to build the JIT (which of the two recorded paths, and only once a
+  firmware workload profile exists) — see "JIT strategy" above.
