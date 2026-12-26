@@ -37,7 +37,7 @@ Observed boot behaviour in nemu itself is logged in [bringup/rm561-boot-log.md](
 - Flash: **64 MB Intel NOR** (ManID 0x0089, DevID 0x8982), 16-bit bus — verified by ATF flash log. Partitions NOLO/KEYS/PRIMAPP/PASUBTOC/PAPUBKEYS/UPDAPP/DSP0/MCUSW; TOC at 0x40000.
 - Firmware files: `rm561__09.98.mcusw` + `.ppm_mh` + `.image_mh_blac` (final: 09.98, 2010-06-09). `.mcusw` unencrypted.
 - MCUSW runs in place from NOR at 0xF0100000 (entry 0xF01003D0 per lori47).
-- No JTAG route for BB5 S40. Dumping a dead one: Phoenix/JAF/ATF **dead-USB or FBUS** flashing (RM-561 not on the no-dead-flash list); last resort chip-off = TL866-class NOR programmer (NOR far easier than OneNAND).
+- No JTAG route for BB5 S40. Dumping a dead one: Phoenix/JAF/ATF **dead-USB or FBUS** flashing (RM-561 not on the no-dead-flash list); last resort chip-off, with a programmer and adapter to be chosen once the NOR's package is confirmed (probably BGA, not TSOP).
 - Firmware archived: archive.org `Nokia_BB5_firmwares` item has `2700c RM-561.zip` (2.6 GB, needs IA login).
 - Unresolved: exact RAP variant (service manual says RAPS v3.03 + AVILMA/BETTY; LPCwiki says RAPGSM; firmware strings name RETU/TAHVO too), CPU clock (203 vs 235 MHz), keypad matrix and vibra wiring (need the schematic PDFs).
 
