@@ -139,6 +139,8 @@ North-star interaction (user's): plug nemu into a Windows VM running **Nokia PC 
 
 ## JIT strategy (recorded 2026-12-26, the user's idea)
 
+Engine survey, measurements and proposed changes to this section: [JIT engine investigation](research/2026-12-26-jit-engine-investigation.md).
+
 The interpreter-first plan must not lock out a later JIT. The user's idea
 for one: compile the *same*
 per-instruction handler code to LLVM IR, have the JIT emit calls to those
