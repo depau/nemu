@@ -99,6 +99,8 @@ data class PhoneStatus(
     val lit: Boolean = false,
     /** The light of the display and the keys is on. */
     val light: Boolean = false,
+    /** Its camera is on. */
+    val wantsCamera: Boolean = false,
     /** It went off because it does not accept its IMEI. */
     val refusesImei: Boolean = false,
     /** Something was changed that it only reads at its start. */

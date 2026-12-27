@@ -1,11 +1,15 @@
 package eu.depau.nemu
 
+import android.Manifest
+import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Bundle
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -17,6 +21,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -24,16 +30,21 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.core.content.edit
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -103,8 +114,38 @@ class MainActivity : ComponentActivity() {
         return true
     }
 
+    private var allowed = CompletableDeferred<Boolean>()
+    private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowed.complete(it) }
+
+    /** The user was asked since the phone's camera went on, and has said no. */
+    private var refused = false
+
+    /** Give the phone the camera of this device while its own is on, and only while Nemu is on the screen. */
+    private suspend fun film() = snapshotFlow { app.current?.phone?.takeIf { it.status.wantsCamera } }.collectLatest { phone ->
+        if (phone == null) {
+            refused = false
+            return@collectLatest
+        }
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            if (refused) return@collectLatest
+            allowed.cancel()
+            allowed = CompletableDeferred()
+            permission.launch(Manifest.permission.CAMERA)
+            refused = !allowed.await()
+            if (refused) {
+                val answer = screen?.snackbar?.showSnackbar("Nemu may not use the camera.", "Settings", duration = SnackbarDuration.Long)
+                if (answer == SnackbarResult.ActionPerformed)
+                    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+                return@collectLatest
+            }
+        }
+        film(this, phone)
+        phone.tell("The camera of this device cannot be used now.")
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) { film() } }
         val clear = SystemBarStyle.dark(Color.Transparent.toArgb())
         enableEdgeToEdge(clear, clear)
         volumeControlStream = AudioManager.STREAM_MUSIC // also while the phone is quiet

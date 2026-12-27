@@ -111,6 +111,7 @@ class NativePhone internal constructor(
         status = PhoneStatus(
             state, numbers[Native.SPEED], numbers[Native.CLOCK], numbers[Native.TARGET], numbers[Native.MEGAHERTZ],
             pictures, flags and Native.LIT != 0, flags and Native.LIGHT != 0,
+            flags and Native.WANTS_CAMERA != 0,
             flags and Native.REFUSES_IMEI != 0, flags and Native.NEEDS_RESTART != 0,
             startError, error, numbers[Native.NOT_SAVED],
         )
@@ -167,6 +168,16 @@ class NativePhone internal constructor(
             }
         }
     }
+
+    /** Show this once. */
+    fun tell(text: String) {
+        notices.trySend(text)
+    }
+
+    /** See [Native.cameraFrame]. */
+    fun cameraFrame(
+        y: ByteBuffer, u: ByteBuffer, v: ByteBuffer, width: Int, height: Int, yStride: Int, uvStride: Int, uvPixelStride: Int, rotation: Int,
+    ) = Native.cameraFrame(handle, y, u, v, width, height, yStride, uvStride, uvPixelStride, rotation)
 
     /** Before the app may be ended. A failure shows in [status]. */
     fun save() {
