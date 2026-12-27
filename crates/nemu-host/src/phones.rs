@@ -88,6 +88,9 @@ const FIELDS: [(&str, &str); 11] = [
     ("cardFile", "card_file"),
 ];
 
+/// The phone's date is still that of the factory: see [`Owner::needs_date`].
+const NEEDS_DATE: &str = "needs_date";
+
 fn set_identity(d: &mut Description, settings: &Settings) {
     let mut set = |key: &str, value: Option<String>| d.insert(key.into(), value.unwrap_or_default().into());
     set("imei", settings.identity.imei.map(|v| v.to_string()));
@@ -455,6 +458,16 @@ impl Owner for Keeper {
         Some((range::key(&self.folder.data.join(range::FILE))?, names))
     }
 
+    fn needs_date(&self) -> bool {
+        self.folder.dir(&self.id).ok().and_then(|dir| read(&dir)).is_some_and(|d| flag(&d, NEEDS_DATE))
+    }
+
+    fn has_date(&self) {
+        if let Err(e) = self.folder.edit(&self.id, |d| drop(d.remove(NEEDS_DATE))) {
+            eprintln!("{}: {e}", self.id);
+        }
+    }
+
     fn names(&self) -> Vec<(String, String)> {
         self.folder.names(&self.id)
     }
@@ -535,6 +548,7 @@ impl Phones {
         folder.take_app_state(legacy)?;
         if first && folder.dirs().is_empty() && folder.bundled_state().is_some() {
             let mut d = describe(&model::first().model, &model::first().name, BUILT_IN, &Settings { identity: new_identity()?, fake_sim: true, fake_network: true, internet: false });
+            d.insert(NEEDS_DATE.into(), true.into());
             d.insert("packed".into(), true.into());
             folder.create(&d)?;
         }
@@ -695,6 +709,7 @@ impl Phones {
         }.unwrap_or_default();
         let model = self.folder.hardware(model, &hardware)?;
         let mut d = describe(&model.model, name, skin, &Settings { identity: new_identity()?, fake_sim: true, fake_network: true, internet: false });
+        d.insert(NEEDS_DATE.into(), true.into());
         d.insert("hardware".into(), hardware.into());
         let sets = self.folder.store().list(&model.model);
         let set = match firmware {
@@ -788,6 +803,7 @@ impl Phones {
                 for key in ["packed", "sim_used", "failed", "moving"] {
                     d.insert(key.into(), false.into());
                 }
+                d.insert(NEEDS_DATE.into(), true.into());
             })?;
             if let Some(code) = self.folder.code(id) {
                 code.delete();

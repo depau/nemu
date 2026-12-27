@@ -1493,14 +1493,19 @@ impl RapMachine {
         requests.clock.status()
     }
 
-    /// Set the phone's date and time if they are wrong by more than a day: seconds since 1970, in
-    /// the phone's time zone. It does that itself, once it has started and its user has filled in
-    /// the form of a new phone. An input like a key press.
-    pub fn correct_clock(&mut self, local: u64) {
+    /// Set the phone's date and time if they are wrong by more than `tolerance` seconds. `local` counts
+    /// from 1970, in the phone's time zone. It does that itself, once it has started and its user has
+    /// filled in the form of a new phone; see [`RapMachine::is_correcting`]. An input like a key press.
+    pub fn correct_clock(&mut self, local: u64, tolerance: u64) {
         let now = self.guest_time();
         let requests = &mut self.dsp.lock().unwrap().requests;
-        requests.clock.correct(now, local.saturating_sub(clock::EPOCH));
+        requests.clock.correct(now, local.saturating_sub(clock::EPOCH), tolerance);
         requests.ask_time(now);
+    }
+
+    /// Is [`RapMachine::correct_clock`] still to be done, or not yet in [`RapMachine::saved`]?
+    pub fn is_correcting(&self) -> bool {
+        self.dsp.lock().unwrap().requests.clock.is_correcting() || self.settling()
     }
 
     /// What became of the last [`RapMachine::advance_clock`].

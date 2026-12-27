@@ -151,8 +151,8 @@ pub(crate) struct Clock {
     alarms: Option<Vec<(AlarmKind, u64)>>,
     /// Somebody waits for `alarms`.
     asked: bool,
-    /// The right time, and when it was that, until the phone was asked for its own.
-    right: Option<(u64, u64)>,
+    /// The right time, when it was that, and how much the phone's may differ. Until the phone has it.
+    right: Option<(u64, u64, u64)>,
     /// AVILMA's register 5: hour << 8 | minute, 61 = no alarm.
     pub register: u16,
 }
@@ -161,6 +161,9 @@ impl Clock {
     /// When to ask for the time, if there is enough to move.
     pub fn advance(&mut self, now: u64, seconds: u64, on: bool) -> Option<u64> {
         self.owed += seconds;
+        if let Some(right) = &mut self.right {
+            right.0 += seconds;
+        }
         if self.owed == 0 {
             return None;
         }
@@ -173,8 +176,12 @@ impl Clock {
     }
 
     /// See [`crate::RapMachine::correct_clock`].
-    pub fn correct(&mut self, now: u64, seconds: u64) {
-        self.right = Some((seconds, now));
+    pub fn correct(&mut self, now: u64, seconds: u64, tolerance: u64) {
+        self.right = Some((seconds, now, tolerance));
+    }
+
+    pub fn is_correcting(&self) -> bool {
+        self.right.is_some()
     }
 
     /// Set the phone's clock.
@@ -221,12 +228,13 @@ impl Clock {
                     self.unset();
                     return again(now + self.hz.seconds(FORM));
                 }
-                if let Some((seconds, at)) = self.right.take_if(|_| time[14] == 1) {
+                if let Some((seconds, at, tolerance)) = self.right.filter(|_| time[14] == 1) {
                     let right = seconds + (now - at) / self.hz.0;
-                    if read(time).2.seconds().abs_diff(right) > DAY {
+                    if read(time).2.seconds().abs_diff(right) > tolerance {
                         self.setting = (self.owed, None);
                         return self.set(now, right);
                     }
+                    self.right = None;
                 }
                 match time[14] {
                     1 if now < self.rest_until => {} // nemu knows better
@@ -263,6 +271,7 @@ impl Clock {
                 self.set(now, to)
             }
             [2, 1, ..] => {
+                self.right = None;
                 let (seconds, skipped) = std::mem::take(&mut self.setting);
                 self.owed -= seconds;
                 self.paid += seconds;
@@ -359,15 +368,20 @@ mod tests {
         let right = DateTime { year: 2026, month: 12, day: 27, hour: 20, minute: 50, second: 0 }.seconds();
         let correct = |at, state| {
             let mut c = Clock { hz: Hz(S), ..Clock::default() };
-            c.correct(0, right);
+            c.correct(0, right, DAY);
             (c.hear(2 * S, &time(at, state)), c)
         };
         let set = Some((2 * S, set_to("2026-12-27 20:50:02")));
-        assert_eq!(correct("2010-10-01 09:00:00", 1).0, set);
+        let (next, mut c) = correct("2010-10-01 09:00:00", 1);
+        assert_eq!(next, set);
+        assert!(c.is_correcting());
+        c.hear(3 * S, &[2, 1, 0]);
+        assert!(!c.is_correcting(), "from now on, it is the user's");
         assert_eq!(correct("2027-10-01 09:00:00", 1).0, set, "backwards too");
         assert_eq!(correct("2000-01-01 00:00:00", 2).0, Some((7 * S, vec![0x0A])), "the user does it, and is asked again");
         let (next, mut c) = correct("2026-12-27 09:00:00", 1);
         assert_eq!(next, Some((2 * S, vec![0x19, 0, 8])));
+        assert!(!c.is_correcting());
         assert_eq!(c.hear(2 * S, &alarms(&[])), None);
         assert_eq!(EPOCH, 315_532_800);
     }

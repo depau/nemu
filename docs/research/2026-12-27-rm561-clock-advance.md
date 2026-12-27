@@ -176,3 +176,8 @@ The frontend goes on **2 minutes before the alarm** and calls `advance_clock` wi
 ## 8. How it was done
 
 The probe contains the sound answers of the [feature report](2026-12-27-rm561-feature-inventory.md), so that alarms ring; the alarm note and the crash were also seen without them. Each run started from a copy of the saved phone, pressed keys, and logged the server's variables at every change. Alarms and reminders were made through the phone's menus.
+
+## 7. The date of a new phone (2026-12-28)
+
+- The form "Date and time settings" does not ask the clock for what it shows first. 01-10-2010, 09:00 is in the firmware: pairs of a number and a value, 0x200 = year to 0x204 = minute, at 0xF0F7AD7C \[M\]. With other values there, the form showed those \[H, probe\]. Nemu does not change them, because it leaves the firmware as it is.
+- Instead, a new phone gets the right date and time within about 5 s after its user has saved the form \[H\]. That happens once (`needs_date` in `phone.json`), also for the phone that comes with the app and for an erased one. After that the clock is the user's; only a phone with the internet on is still corrected at each start, if it is wrong by more than a day.

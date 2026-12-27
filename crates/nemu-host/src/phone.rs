@@ -23,7 +23,7 @@ use crate::cable::{Cable, End, Plugged};
 use crate::device;
 use crate::files::{result, Job, Jobs, Part};
 use crate::firmware::newest_in;
-use crate::machine::Machine;
+use crate::machine::{local_time, Machine};
 use crate::phones::Mail;
 use crate::model::{self, Model};
 use crate::phones::described;
@@ -196,6 +196,12 @@ pub(crate) trait Owner: Send + Sync {
     }
     /// Did the start get to a phone that can be used?
     fn started(&self, _well: bool) {}
+    /// Has the phone still the date of the factory? Then it gets the right one, see [`Owner::has_date`].
+    fn needs_date(&self) -> bool {
+        false
+    }
+    /// It has the right date. From now on, its clock is the user's.
+    fn has_date(&self) {}
     /// The names and numbers of the other phones, for the phone book of a SIM card that is Nemu's.
     fn names(&self) -> Vec<(String, String)> {
         vec![]
@@ -900,6 +906,11 @@ impl Runner {
         drop(frame);
         let mut phone = Machine::new(&model, saved, || self.shared.owner.firmware(), &settings, self.shared.owner.jit(), self.storage.learned(), self.shared.owner.code().as_ref())?;
         phone.machine.update_names(&self.shared.owner.names());
+        if self.shared.owner.needs_date() {
+            if let Some(machine) = phone.machine.rap_mut() {
+                machine.correct_clock(local_time(), 60);
+            }
+        }
         // Switching it off and on again sends the settings again.
         if !settings.internet {
             self.storage.set_offered(false);
@@ -1090,6 +1101,7 @@ impl Runner {
         let mut heard = false;
         let mut mail = self.shared.owner.mail();
         let mut looks = false;
+        let mut dating = phone.machine.rap().is_some() && self.shared.owner.needs_date();
         let mut offering = phone.machine.rap().is_some_and(|m| m.is_sending_settings());
         // The start of the second over which the speeds are measured.
         let (mut second, mut time_then, mut work_then) = (wall, 0, 0);
@@ -1351,6 +1363,10 @@ impl Runner {
             if offering && !machine.rap().is_some_and(|m| m.is_sending_settings()) {
                 offering = false;
                 self.storage.set_offered(true);
+            }
+            if dating && !machine.rap().is_some_and(|m| m.is_correcting()) {
+                dating = false;
+                self.shared.owner.has_date();
             }
             let work = (machine.icount() - icount) - (machine.skipped() - skipped);
             let guest = machine.guest_time();

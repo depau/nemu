@@ -20,6 +20,12 @@ use crate::model::{Board, Model};
 use crate::storage::{Rest, Saved, Settings};
 use crate::{Key, State};
 
+/// Seconds since 1970 in the computer's time zone.
+pub(crate) fn local_time() -> u64 {
+    let now = Local::now();
+    (now.timestamp() + i64::from(now.offset().local_minus_utc())).max(0) as u64
+}
+
 /// The flash of a first boot.
 fn first_flash(board: &nemu_family_rap::Board, files: &[PathBuf]) -> Result<Rc<[u8]>, String> {
     let mut images = Vec::new();
@@ -345,9 +351,8 @@ impl Machine {
                 let (time, zone) = network_time();
                 machine.set_network_clock(time, zone);
                 if settings.internet {
-                    let now = Local::now();
                     // Certificates need the right date, and that setting is off in a new phone.
-                    machine.correct_clock((now.timestamp() + i64::from(now.offset().local_minus_utc())).max(0) as u64);
+                    machine.correct_clock(local_time(), 86400);
                 }
             }
         }
