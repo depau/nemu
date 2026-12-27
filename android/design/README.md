@@ -1,4 +1,4 @@
-# Skin: Nokia 2700 classic (RM-561), Onyx Black
+# Skin: 2700 classic Onyx Black (Nokia 2700 classic, RM-561)
 
 `rm561.svg` is the front of the phone and the only source of the skin's
 geometry and artwork. This file says how to read it.
@@ -21,7 +21,8 @@ app's private storage. `Skin.java` reads and checks both.
 |---|---|
 | `format` | Version of this format, 1. nemu refuses a higher one and ignores fields that it does not know. |
 | `id` | `a-z 0-9 . _ -`, a letter first. The same id again replaces an added skin; the id of a built-in one is refused. |
-| `version`, `name`, `author` | Shown as written. |
+| `version`, `author` | Shown as written. |
+| `name` | Shown as written, and the same everywhere. Begin with the phone, without "Nokia", then what is special about the skin: `2700 classic Onyx Black`. Skins of several phones can stand in one list. For a skin that fits several models, name the series. Up to about 25 characters stay on one line. |
 | `license` | SPDX identifier, for example `CC-BY-SA-4.0`. |
 | `models` | The phones that the skin fits, for example `["RM-561"]`. |
 | `size` | Width and height of the front, in skin units. |
