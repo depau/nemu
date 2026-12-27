@@ -439,6 +439,37 @@ of 880 Hz is itself 30 dB quieter than its fifth harmonic. With this curve the n
 deviation), which confirms it: the firmware's table was made for that. Rooms, microphones and phones differ by some 5 dB;
 one's own phone, recorded close by, would be better.
 
+**Language packs.** A firmware is a program and one pack (PPM). What each pack of 6.39 offers in "Phone settings",
+"Language", next to English \[H, seen here in all 22\]:
+
+| Pack | Languages |
+|---|---|
+| A | Danish, Swedish, Norwegian, Finnish |
+| B, O | German, French, Italian, Dutch, Turkish |
+| C | Italian, Spanish, Portuguese, Greek |
+| D | Croatian, Serbian, Slovenian, Turkish |
+| E | Russian, Bulgarian, Ukrainian |
+| F, R | Chinese (traditional), Filipino, Indonesian |
+| G | Chinese (traditional), Thai |
+| H | Chinese (simplified), Vietnamese, Malay |
+| I | Hebrew, Arabic, Russian |
+| J | German, French, Arabic |
+| K, Q | Spanish, French, Portuguese |
+| L | Lithuanian, Russian, German |
+| M | German, Czech, Slovak |
+| N | Polish, Hungarian, Romanian |
+| P | none |
+| S | Arabic, Persian, Urdu |
+| T | French, Afrikaans, Swahili, Sotho, Zulu, Xhosa |
+| W | Estonian, Russian, German |
+| Y | Latvian, Russian, German |
+
+Other versions may differ. B and O offer the same but are not the same files; neither are F and R, or K and Q.
+
+Nokia's files for it, such as `NHM5NY06.390` (program) and `NHM5NY06.39B` (pack B), are records to the end of the file: `0B`,
+address (3 bytes, big-endian, 0x200000 is the start of the flash), minus the sum of the data, length (3 bytes), the inverted
+sum of the 7 bytes before, data. The two in 0x1D0000 bytes of 0xFF are exactly the converted .fls \[H\].
+
 **Speed.** A step of Snake takes 635, 465, 364, 287, 217, 170, 131, 101 and 85 ms at the levels 1 to 9. The table of
 github.com/oddurs/3310, made after the original, has 658, 478, 378, 298, 228, 178, 138, 108 and 88.
 
