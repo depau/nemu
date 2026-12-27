@@ -88,7 +88,11 @@ internal object Native {
     const val NOT_SAVED = 8
     /** Bits, see below. */
     const val FLAGS = 9
-    const val STATUS_SIZE = 10
+    /** Where the USB cable is, one of the CABLE_ values. */
+    const val CABLE = 10
+    /** Changes when [results] has something new. */
+    const val RESULTS = 11
+    const val STATUS_SIZE = 12
 
     // Values of STATE.
     const val OFF = 0
@@ -116,10 +120,16 @@ internal object Native {
     const val REFUSES_IMEI = 16
     /** [playSound] is on, but there is no sound device. */
     const val NO_SOUND = 32
+    /** The memory card is in the phone, or will be when it starts. */
+    const val CARD = 64
 
     /**
      * Rare things, as JSON. Only the keys that there is something to say about:
      * - `startError`, `saveError`: why the last start or save failed.
+     * - `cardError`, `cableError`: why the card or the cable is not in the phone, though the user wanted it.
+     * - `cable`: while it goes to a computer, `{"address": "192.168.1.20", "usbip": 3240, "usbredir": 4000,
+     *   "computer": "192.168.1.5"}`: the address and the ports of this device for the texts to copy, and who
+     *   is connected, or null.
      * - `crash`: why the phone crashed, for a log.
      * - `notice`: a whole sentence to show once, such as "The alarm at 07:00 was missed." It stays
      *   until [dismissNotice].
@@ -185,6 +195,138 @@ internal object Native {
      */
     external fun key(phone: Long, key: Int, down: Boolean)
 
+    // ---- The USB cable. It can be moved only while the phone is on, and is out after that. ----
+
+    /**
+     * Plug the cable of a phone into something else, only when the user asks for it. It stays there during a
+     * restart. [CABLE] tells how it goes on, and `cableError` in [texts] if it did not work.
+     *
+     * With [END_COMPUTER] Nemu listens on [address], one of [addresses], or for null only on this device.
+     * **Everybody who reaches the address gets the phone; there is no password.** So any other address
+     * than that of this device is only for a user who has chosen it. Another address ends the connection of
+     * a computer; the same one changes nothing.
+     */
+    external fun plugCable(phone: Long, end: Int, address: String?)
+
+    const val END_NOTHING = 0
+    const val END_COMPUTER = 1
+    const val END_NEMU = 2
+
+    // Values of CABLE.
+    const val CABLE_OUT = 0
+    const val CABLE_WAITING = 1
+    const val CABLE_CONNECTED = 2
+    /**
+     * This device does not have the chosen address any more. When it comes back, so does the cable. Nemu
+     * never takes another address by itself.
+     */
+    const val CABLE_NO_NETWORK = 3
+    /** The others are with Nemu at the end of the cable. The phone is not ready yet. */
+    const val CABLE_CONNECTING = 4
+    /** The functions for files and contacts work. */
+    const val CABLE_FILES = 5
+    /** The user has chosen "Data storage" on the phone. */
+    const val CABLE_STORAGE = 6
+    /** The user has chosen "Printing & media" on the phone. */
+    const val CABLE_MEDIA = 7
+    const val CABLE_UNKNOWN = 8
+
+    /** USB/IP calls the phone this at each address and port. */
+    const val BUS_ID = "1-1"
+
+    /**
+     * The addresses of this device that the user can choose from, as JSON, the best first:
+     * ```
+     * [{"kind": "this", "interface": "", "address": "127.0.0.1"},
+     *  {"kind": "wifi", "interface": "wlan0", "address": "192.168.1.20"}, …]
+     * ```
+     * `this` is always there and always first: only programs on this device, and on Android a computer with
+     * adb. The other kinds are `wifi`, `ethernet`, `sharing` (hotspot, tethering), `vm` (virtual machines on
+     * this computer), `vpn` and `other`. Mobile data is left out. Takes less than a millisecond.
+     */
+    external fun addresses(): String
+
+    // ---- Files and contacts over the cable, with [CABLE_FILES] ----
+    //
+    // Each function returns the number of its request, from 1 on. Its result comes later, see [results]. The
+    // phone does one after the other, and nothing while it is paused. Requests end with the error `gone`
+    // when the phone goes off, or the cable goes elsewhere.
+    //
+    // A place on the phone is `card` or not, for its own memory, and a path: "" is the top, "predefgallery/Images"
+    // a folder. Files of this device are real files, not pipes or Android's documents: the phone would stand
+    // still while such a one makes Nemu wait. Copy those to the cache first.
+
+    /** The result has `entries`. */
+    external fun listFiles(phone: Long, card: Boolean, path: String): Long
+
+    /**
+     * Copy a file from the phone to the file [to]. That is there only when it is complete, and replaces one
+     * that was there. Throws if there can be no such file.
+     */
+    @Throws(IOException::class)
+    external fun copyFromPhone(phone: Long, card: Boolean, path: String, to: String): Long
+
+    /**
+     * Copy the file [from] to the phone, where [path] must not exist yet. If it fails, the part on the
+     * phone is deleted. Throws if [from] cannot be read.
+     */
+    @Throws(IOException::class)
+    external fun copyToPhone(phone: Long, from: String, card: Boolean, path: String): Long
+
+    external fun makeFolder(phone: Long, card: Boolean, path: String): Long
+
+    external fun deleteFile(phone: Long, card: Boolean, path: String): Long
+
+    /** The folder must be empty. */
+    external fun deleteFolder(phone: Long, card: Boolean, path: String): Long
+
+    /** Copy the phone's picture of itself to the file [to], a PNG with transparency. As [copyFromPhone]. */
+    @Throws(IOException::class)
+    external fun phonePicture(phone: Long, to: String): Long
+
+    /** The contacts in the phone's memory. The result has `contacts`. */
+    external fun listContacts(phone: Long): Long
+
+    /**
+     * Add the contact [new], or replace [old] by it, or delete [old] if [new] is null. Both are JSON as in
+     * [results]; [old] exactly as it came from there: if the phone has something else by now, nothing
+     * happens. In [new], what is left out is empty, and `place` does not count. One with `more` cannot be
+     * replaced. The result of adding has the `place`.
+     */
+    external fun writeContact(phone: Long, old: String?, new: String?): Long
+
+    /** Stop a request, or take it out of the queue. It still gets a result: `cancelled`, or what it became before. */
+    external fun cancelRequest(phone: Long, request: Long)
+
+    /**
+     * What is running now: its number, or 0, and how many bytes it has copied, or contacts read, into
+     * [out], which has room for 2. [waitForChange] returns up to five times a second for it.
+     */
+    external fun progress(phone: Long, out: LongArray)
+
+    /**
+     * The results since the last call, as JSON. Each is given only once, so one place must ask, whoever has
+     * made the request.
+     * ```
+     * [{"request": 1},
+     *  {"request": 2, "entries": [{"name": "holiday.jpg", "folder": false, "size": 81920,
+     *                              "changed": "2026-12-27T16:10:05", "readOnly": false, "system": false}, …]},
+     *  {"request": 3, "contacts": [{"place": 5, "name": "Ada Lovelace", "first": "Ada", "last": "Lovelace",
+     *                               "numbers": [{"kind": "mobile", "number": "+44…"}], "mails": [], "webs": [],
+     *                               "notes": [], "more": false}, …]},
+     *  {"request": 4, "place": 6},
+     *  {"request": 5, "error": "full", "reason": "the phone or its card is full"}]
+     * ```
+     * - `changed`: by the phone's clock, or null.
+     * - `system`: not the user's; without some of these files the phone does not start.
+     * - `kind`: `general`, `mobile`, `home`, `work` or `fax`.
+     * - `more`: the phone has details of this contact that Nemu does not know.
+     * - `error`: `notFound`, `exists`, `name` (the phone cannot store it), `full`, `noCard`, `notEmpty`,
+     *   `contact` (it cannot be written, see the reason), `refused`, `noAnswer`, `gone`, `cancelled`, or
+     *   `here` for a problem with the file on this device.
+     */
+    external fun results(phone: Long): String
+
     // ---- The list of phones ----
 
     /**
@@ -200,18 +342,31 @@ internal object Native {
      * {"id": "…", "name": "Snake phone", "model": "RM-561", "firmware": "9.98", "skin": "…",
      *  "open": true, "handle": 3, "used": 1798…, "started": 1798…, "savedAt": 1798…, "failed": false,
      *  "hasStorage": true, "canStart": true, "fakeSim": true, "simUsed": true,
-     *  "imei": "…", "bluetooth": "…", "serial": "…", "longSerial": "…"}
+     *  "imei": "…", "bluetooth": "…", "serial": "…", "longSerial": "…",
+     *  "card": true, "cardFile": "", "ownCard": true}
      * ```
      * - `handle`: 0 if it is not open in this process. With `open` it is in another one then.
      * - Times are milliseconds since 1970, 0 = never.
      * - `failed`: its last start did not get to a phone that can be used; do not open the app on it.
      * - `hasStorage`: it has contents that could be lost. Without them it needs the firmware to start.
      * - `simUsed`: it was on with the fake SIM, so its call log is gone already.
+     * - `card`: the memory card is in the phone. If that did not work, [CARD] is not set and there is a
+     *   `cardError`.
+     * - `cardFile`: the image that the user has chosen as the card, or "" for the phone's own.
+     * - `ownCard`: there is a card that is kept with the phone, and deleted with it. Name it in the question
+     *   before [delete].
      *
      * Slow.
      */
     @Throws(IOException::class)
     external fun phones(): String
+
+    /**
+     * Size and free space of a phone's memory card in bytes, into [out], which has room for 2. The size is 0
+     * if there is no card yet, and the free space -1 if it cannot be told. Slow.
+     */
+    @Throws(IOException::class)
+    external fun cardSpace(id: String, out: LongArray)
 
     /** Add a phone of this model, with the fake SIM and identifiers of its own. Returns its id. Slow. */
     @Throws(IOException::class)
@@ -219,14 +374,22 @@ internal object Native {
 
     /**
      * Change what [fields] names, a JSON object with some of `name`, `skin`, `fakeSim`, `imei`, `bluetooth`,
-     * `serial`, `longSerial`. The last five count from the phone's next start, see [NEEDS_RESTART]. Slow.
+     * `serial`, `longSerial`, `card`, `cardFile`. `fakeSim` and the identifiers count from the phone's next start,
+     * see [NEEDS_RESTART]. Slow.
+     *
+     * The card goes in or out at once, as with a real phone: what the phone is writing then is lost. If
+     * the phone has no card of its own, it gets an empty one with 1 GB, which takes only as much space as is
+     * written. `cardFile` is the path of a raw image, which the phone writes to; a new one is made if there
+     * is no such file. The phone needs about a second to see a new card; until then listing its files ends with
+     * `noCard` or `refused`. Two phones cannot have the same file at the same time.
      */
     @Throws(IOException::class)
     external fun change(id: String, fields: String)
 
     /**
      * Copy a phone, with identifiers of its own, without its memory card. One that is on is saved first, and
-     * goes on. Not if it is open in another process. Returns the id of the copy. Slow.
+     * goes on. Not if it is open in another process. Returns `{"id": "…", "withoutCard": true}`: the id of the
+     * copy, and whether there was a card that the copy does not have. Slow.
      */
     @Throws(IOException::class)
     external fun duplicate(id: String, name: String): String

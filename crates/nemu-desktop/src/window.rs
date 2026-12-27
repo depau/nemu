@@ -221,7 +221,8 @@ impl Window {
         match status.cable {
             Cable::Unplugged => {}
             Cable::Waiting(_) => drop(ui.label("USB: waiting for a computer")),
-            Cable::Connected(_) => drop(ui.label("USB: connected")),
+            Cable::NoNetwork(_) => drop(ui.label("USB: no network")),
+            Cable::Connected(..) | Cable::Nemu(_) => drop(ui.label("USB: connected")),
         }
         if let Err(e) = &self.sound {
             ui.label("No sound").on_hover_text(e);

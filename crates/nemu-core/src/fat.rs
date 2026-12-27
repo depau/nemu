@@ -96,6 +96,54 @@ pub fn format_fat32(device: &mut dyn BlockDevice, id: u32) -> io::Result<()> {
     Ok(())
 }
 
+/// Size and free space in bytes of the first file system on a card, if it is FAT. This reads the
+/// whole allocation table, some MB on a large card, because the count that FAT32 keeps may be wrong.
+pub fn space(device: &mut dyn BlockDevice) -> io::Result<Option<(u64, u64)>> {
+    let number = |block: &[u8; BLOCK], at: usize| u32::from_le_bytes(block[at..at + 4].try_into().expect("4 bytes"));
+    let short = |block: &[u8; BLOCK], at: usize| u32::from(u16::from_le_bytes([block[at], block[at + 1]]));
+    let mut boot = [0; BLOCK];
+    device.read(0, &mut boot)?;
+    let mut start = 0;
+    // a file system begins with a jump, a partition table hardly ever
+    if !matches!(boot[0], 0xEB | 0xE9) {
+        start = number(&boot, 0x1C6);
+        if start == 0 || u64::from(start) >= device.blocks()? {
+            return Ok(None);
+        }
+        device.read(start.into(), &mut boot)?;
+    }
+    let (cluster, reserved, fats) = (u32::from(boot[13]), short(&boot, 14), u32::from(boot[16]));
+    let either = |small: u32, large: u32| if small != 0 { small } else { large };
+    let (size, fat) = (either(short(&boot, 19), number(&boot, 32)), either(short(&boot, 22), number(&boot, 36)));
+    let root = (32 * short(&boot, 17)).div_ceil(BLOCK as u32);
+    let before = u64::from(reserved) + u64::from(fats) * u64::from(fat) + u64::from(root);
+    let known = boot[0x1FE..] == [0x55, 0xAA] && short(&boot, 11) == BLOCK as u32 && cluster != 0 && fats != 0;
+    let Some(clusters) = u64::from(size).checked_sub(before).filter(|_| known).map(|s| s / u64::from(cluster)) else {
+        return Ok(None);
+    };
+    let bits: u64 = match clusters {
+        0..4085 => 12,
+        4085..65525 => 16,
+        _ => 32,
+    };
+    let bytes = ((clusters + 2) * bits).div_ceil(8);
+    if bytes > u64::from(fat) * BLOCK as u64 {
+        return Ok(None);
+    }
+    let mut table = vec![0; (bytes as usize).next_multiple_of(BLOCK)];
+    device.read(u64::from(start) + u64::from(reserved), &mut table)?;
+    let free = (2..clusters as usize + 2).filter(|&n| match bits {
+        12 => {
+            let pair = u16::from_le_bytes([table[n * 3 / 2], table[n * 3 / 2 + 1]]);
+            (if n % 2 == 0 { pair & 0xFFF } else { pair >> 4 }) == 0
+        }
+        16 => table[2 * n..][..2] == [0; 2],
+        _ => table[4 * n..][..3] == [0; 3] && table[4 * n + 3] & 0x0F == 0,
+    });
+    let cluster = u64::from(cluster) * BLOCK as u64;
+    Ok(Some((clusters * cluster, free.count() as u64 * cluster)))
+}
+
 fn put(block: &mut [u8; BLOCK], at: usize, bytes: &[u8]) {
     block[at..at + bytes.len()].copy_from_slice(bytes);
 }

@@ -2,10 +2,10 @@
 //! phone at the same time, which asks for the USB mode.
 
 use eframe::egui::{self, CentralPanel, RichText, ScrollArea, ViewportBuilder, ViewportId};
-use nemu_host::{Cable, Phone, Ports, BUS_ID};
+use nemu_host::{Cable, End, Phone, Ports, BUS_ID};
 
 /// What the user copies, and for what (docs/research/2026-12-27-rm561-usb.md, section 12.2).
-fn texts(Ports { usbip, redir }: Ports) -> [(&'static str, &'static str, String); 4] {
+fn texts(Ports { usbip, redir, .. }: Ports) -> [(&'static str, &'static str, String); 4] {
     let port = if usbip == 3240 { String::new() } else { format!("--tcp-port {usbip} ") };
     [
         (
@@ -47,16 +47,16 @@ pub fn show(ctx: &egui::Context, phone: &Phone, cable: Cable) -> bool {
                 ui.radio_value(&mut plugged, false, "Unplugged");
                 ui.radio_value(&mut plugged, true, "Computer or virtual machine");
                 if plugged != (cable != Cable::Unplugged) {
-                    phone.plug_cable(plugged);
+                    phone.plug_cable(if plugged { End::THIS_COMPUTER } else { End::Nothing });
                 }
                 ui.add_space(8.0);
                 let ports = match cable {
-                    Cable::Unplugged => return,
+                    Cable::Unplugged | Cable::Nemu(_) | Cable::NoNetwork(_) => return,
                     Cable::Waiting(ports) => {
                         ui.label("Waiting for a computer. Only programs on this one can connect.");
                         ports
                     }
-                    Cable::Connected(ports) => {
+                    Cable::Connected(ports, _) => {
                         ui.label("Connected.");
                         ports
                     }

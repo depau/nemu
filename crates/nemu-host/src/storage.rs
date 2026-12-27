@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
+use nemu_core::block::BlockDevice;
 use nemu_core::fat::format_fat32;
 use nemu_family_rap::identity::{self, Identity};
 use nemu_family_rap::{nor::BLOCK_SIZE, NOR_SIZE};
@@ -228,6 +229,12 @@ pub(crate) fn open_card(path: &Path) -> Result<File, String> {
             let _ = file.set_len(0); // the next try makes it again
             return Err(failed(e));
         }
+    }
+    // The phone would write into any other file that the user has chosen by mistake.
+    let mut first = [0; 512];
+    let read = BlockDevice::read(&mut file, 0, &mut first);
+    if read.is_err() || first[510..] != [0x55, 0xAA] && first != [0; 512] {
+        return Err(format!("{}: this is not the image of a memory card", path.display()));
     }
     Ok(file)
 }

@@ -1,21 +1,28 @@
 //! The thread that runs a phone, and the frontend's handle to it.
 
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::fs::File;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
+use nemu_usb::files::{Error, Place, Request};
+use serde_json::Value;
+
 use nemu_family_rap::{clock::ClockAdvance, dsp::samples_at, identity::Oddity, CPU_HZ};
 
-use crate::cable::{Cable, Plugged};
+use crate::cable::{Cable, End, Plugged};
+use crate::files::{result, Job, Jobs, Part};
 use crate::phones::described;
 use crate::rm561::Rm561;
 use crate::saver::Saver;
 use crate::speed::{time, Governor, STARTING};
-use crate::storage::{open_card, Settings, Storage};
+use crate::storage::{open_card, reason, Settings, Storage};
 use crate::{Key, Mixer, SCREEN};
 
 /// How long the phone runs at a time, in cycles of its clock: 3.3 ms.
@@ -26,6 +33,10 @@ const BEHIND: Duration = Duration::from_millis(100);
 const KEY_HOLD: u64 = CPU_HZ as u64 / 10;
 /// If nothing ran for so long, the computer was asleep.
 const ASLEEP: Duration = Duration::from_secs(10);
+/// So long without a card, or the phone does not notice that another one is in. 0.5 s of its time.
+const NO_CARD: u64 = CPU_HZ as u64 / 2;
+/// At most so often, say how far copying is.
+const PROGRESS: Duration = Duration::from_millis(200);
 /// An alarm rings for 60 s.
 const RINGING: Duration = Duration::from_secs(70);
 
@@ -67,6 +78,11 @@ pub struct Status {
     /// The memory card is in the phone, or will be when it is switched on.
     pub card: bool,
     pub cable: Cable,
+    /// The request to the phone that is running, see [`Phone::request`], and how many bytes it has
+    /// copied, or contacts read.
+    pub progress: Option<(u64, u64)>,
+    /// Counts the results of requests.
+    pub results: u32,
     /// Million instructions in the last second.
     pub megahertz: u32,
     /// The drive of the vibra motor, 0x7FFF = 100 %, below 0 it brakes.
@@ -83,6 +99,9 @@ pub struct Status {
     pub start_error: Option<String>,
     pub save_error: Option<String>,
     pub crash: Option<String>,
+    /// Why there is no card or no cable, until the user tries again.
+    pub card_error: Option<String>,
+    pub cable_error: Option<String>,
     /// When it was saved, in milliseconds since 1970; 0 = never by Nemu.
     pub saved_at: u64,
     /// The serial of the frame.
@@ -100,7 +119,13 @@ pub struct Status {
 
 impl Status {
     fn texts(&self) -> impl PartialEq + '_ {
-        (&self.error, &self.notice, &self.start_error, &self.save_error, &self.crash, self.saved_at)
+        let ports = match self.cable {
+            Cable::Unplugged | Cable::Nemu(_) => None,
+            Cable::Waiting(ports) | Cable::NoNetwork(ports) => Some((ports, None)),
+            Cable::Connected(ports, computer) => Some((ports, Some(computer))),
+        };
+        let errors = (&self.start_error, &self.save_error, &self.crash, &self.card_error, &self.cable_error);
+        (&self.error, &self.notice, errors, self.saved_at, ports)
     }
 }
 
@@ -150,6 +175,10 @@ struct Shared {
     status: Mutex<Status>,
     frame: Mutex<Frame>,
     mixer: Arc<Mutex<Mixer>>,
+    /// Is a card wanted in the phone, and the file that it is in, if not the phone's own.
+    card: Mutex<(bool, Option<PathBuf>)>,
+    /// The results of requests that nobody has taken yet.
+    results: Mutex<Vec<Value>>,
     /// What the phone was booted with last.
     booted: Mutex<Option<Settings>>,
     owner: Box<dyn Owner>,
@@ -181,6 +210,14 @@ impl Shared {
         }
     }
 
+    fn answer(&self, results: Vec<Value>) {
+        if !results.is_empty() {
+            let count = results.len() as u32;
+            self.results.lock().unwrap().extend(results);
+            self.update(|s| s.results = s.results.wrapping_add(count));
+        }
+    }
+
     fn set(&self, state: State) {
         self.mixer.lock().unwrap().still = !state.awake() && state != State::Starting;
         self.update(|s| {
@@ -195,8 +232,11 @@ impl Shared {
 
 enum Order {
     Start,
-    Card(bool),
-    Cable(bool),
+    /// See [`Shared::card`].
+    Card,
+    Cable(End),
+    Request(Job),
+    Cancel(u64),
     Key(Key, bool),
     Pause(bool),
     Restart,
@@ -225,6 +265,8 @@ pub struct Phone {
     orders: Mutex<Option<Sender<Order>>>,
     thread: Mutex<Option<JoinHandle<()>>>,
     storage: Mutex<Option<Arc<Storage>>>,
+    /// The number of the last request.
+    requests: AtomicU64,
 }
 
 impl Phone {
@@ -244,14 +286,17 @@ impl Phone {
     }
 
     pub(crate) fn of(storage: Storage, files: Files, owner: Box<dyn Owner>) -> Result<Self, String> {
+        let card = files.card.is_some() || storage.card().exists();
         let status = Status {
             state: State::Off,
             speed: 0,
             clock: 0,
             target: 100,
             vibrating: false,
-            card: files.card.is_some() || storage.card().exists(),
+            card,
             cable: Cable::Unplugged,
+            progress: None,
+            results: 0,
             megahertz: 0,
             vibra: 0,
             sounds: false,
@@ -262,6 +307,8 @@ impl Phone {
             start_error: None,
             save_error: None,
             crash: None,
+            card_error: None,
+            cable_error: None,
             saved_at: storage.saved_at(),
             pictures: 0,
             texts: 0,
@@ -273,6 +320,8 @@ impl Phone {
             status: Mutex::new(status),
             frame: Mutex::new(Frame { size: SCREEN, pixels: vec![0; SCREEN[0] * SCREEN[1] * 3], serial: 0 }),
             mixer: Arc::new(Mutex::new(Mixer::new())),
+            card: Mutex::new((card, files.card)),
+            results: Mutex::default(),
             booted: Mutex::new(None),
             owner,
             changes: Mutex::new(Some(1)),
@@ -280,11 +329,18 @@ impl Phone {
         });
         let (orders, inbox) = mpsc::channel();
         let storage = Arc::new(storage);
-        let runner = Runner { shared: shared.clone(), storage: storage.clone(), files, inbox };
+        let runner = Runner {
+            shared: shared.clone(),
+            storage: storage.clone(),
+            firmware: files.firmware,
+            inbox,
+            end: Cell::new(End::Nothing),
+            jobs: RefCell::default(),
+        };
         let thread = thread::Builder::new().name("nemu-phone".into()).spawn(move || runner.run());
         let thread = Some(thread.map_err(|e| e.to_string())?);
         let (orders, storage) = (Mutex::new(Some(orders)), Mutex::new(Some(storage)));
-        Ok(Self { shared, orders, thread: Mutex::new(thread), storage })
+        Ok(Self { shared, orders, thread: Mutex::new(thread), storage, requests: AtomicU64::new(0) })
     }
 
     fn order(&self, order: Order) {
@@ -409,13 +465,73 @@ impl Phone {
     /// Put the memory card in, or take it out. As with a real phone, what it is writing then
     /// is lost.
     pub fn insert_card(&self, inside: bool) {
-        self.order(Order::Card(inside));
+        let file = self.shared.card.lock().unwrap().1.clone();
+        self.set_card(inside, file);
     }
 
-    /// Plug the USB cable in for programs on this computer, or pull it out. Only while the
-    /// phone is on.
-    pub fn plug_cable(&self, plugged: bool) {
-        self.order(Order::Cable(plugged));
+    /// The same with the card in this file, or with the phone's own. Nothing happens if that is
+    /// what was wanted last.
+    pub(crate) fn set_card(&self, inside: bool, file: Option<PathBuf>) {
+        let new = (inside, file);
+        let mut card = self.shared.card.lock().unwrap();
+        // Another file for a card that is not in the phone changes nothing there.
+        let order = card.0 != new.0 || new.0 && card.1 != new.1;
+        *card = new;
+        drop(card);
+        if order {
+            self.order(Order::Card);
+        }
+    }
+
+    /// Plug the USB cable into something else, or pull it out. Only while the phone is on; it
+    /// stays there during a restart.
+    pub fn plug_cable(&self, end: End) {
+        self.order(Order::Cable(end));
+    }
+
+    fn send(&self, request: Request, part: Option<Part>, id: u64) -> u64 {
+        self.order(Order::Request(Job { id, request, part }));
+        id
+    }
+
+    fn next_request(&self) -> u64 {
+        self.requests.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Ask the phone for something while its cable is in Nemu. [`Phone::results`] has the result
+    /// later, under this number. The phone does one thing after the other, and nothing while it is
+    /// paused.
+    pub fn request(&self, request: Request) -> u64 {
+        self.send(request, None, self.next_request())
+    }
+
+    /// Copy a file from the phone, or its picture of itself if there is no `place`. A file that is
+    /// already in `to` is replaced when the copy is complete.
+    pub fn copy_from(&self, place: Option<Place>, to: &Path) -> Result<u64, String> {
+        let id = self.next_request();
+        let (part, file) = Part::new(to, id).map_err(|e| reason(&e))?;
+        let file = Box::new(file);
+        let request = match place {
+            Some(place) => Request::Get(place, file),
+            None => Request::Picture(file),
+        };
+        Ok(self.send(request, Some(part), id))
+    }
+
+    /// Copy a file to the phone, where it must not exist.
+    pub fn copy_to(&self, from: &Path, place: Place) -> Result<u64, String> {
+        let file = File::open(from).map_err(|e| reason(&e))?;
+        Ok(self.request(Request::Put(place, Box::new(file))))
+    }
+
+    /// Stop a request, or take it out of the queue. It still has a result.
+    pub fn cancel(&self, request: u64) {
+        self.order(Order::Cancel(request));
+    }
+
+    /// The results since the last call, as `Native.kt` describes them.
+    pub fn results(&self) -> Vec<Value> {
+        std::mem::take(&mut self.shared.results.lock().unwrap())
     }
 
     /// The user has seen [`Status::notice`].
@@ -462,7 +578,7 @@ pub(crate) fn milliseconds(time: SystemTime) -> u64 {
 const FAULT: &str = "a fault in Nemu itself";
 
 /// How a phone ended.
-enum End {
+enum Ended {
     Off,
     OffByItself,
     Discarded(#[expect(dead_code, reason = "dropping it is the answer")] Sender<()>),
@@ -476,8 +592,12 @@ enum End {
 struct Runner {
     shared: Arc<Shared>,
     storage: Arc<Storage>,
-    files: Files,
+    firmware: Option<PathBuf>,
     inbox: Receiver<Order>,
+    /// Where the user has plugged in the cable.
+    end: Cell<End>,
+    /// What Nemu is doing at the other end.
+    jobs: RefCell<Jobs>,
 }
 
 impl Runner {
@@ -485,8 +605,14 @@ impl Runner {
         while let Ok(order) = self.inbox.recv() {
             match order {
                 Order::Start => {}
-                Order::Card(inside) => {
-                    self.shared.update(|s| s.card = inside);
+                Order::Card => {
+                    let inside = self.shared.card.lock().unwrap().0;
+                    self.shared.update(|s| (s.card, s.card_error) = (inside, None));
+                    continue;
+                }
+                Order::Request(Job { id, request, part }) => {
+                    drop(request);
+                    self.shared.answer(vec![result(id, part, Err(Error::Gone))]);
                     continue;
                 }
                 Order::Discard(_done) => {
@@ -496,40 +622,43 @@ impl Runner {
                 _ => continue, // a save that waits for an answer gets none
             }
             let end = loop {
-                match catch_unwind(AssertUnwindSafe(|| self.boot())) {
-                    Ok(Ok(End::Restart)) => {}
+                let end = catch_unwind(AssertUnwindSafe(|| self.boot()));
+                self.shared.answer(self.jobs.borrow_mut().give_up());
+                match end {
+                    Ok(Ok(Ended::Restart)) => {}
                     Ok(end) => break end,
-                    Err(_) => break Ok(End::Crashed(FAULT.into())),
+                    Err(_) => break Ok(Ended::Crashed(FAULT.into())),
                 }
             };
+            self.end.set(End::Nothing);
             let (state, error) = match &end {
-                Ok(End::Crashed(e)) => (State::Crashed, Some(e.clone())),
+                Ok(Ended::Crashed(e)) => (State::Crashed, Some(e.clone())),
                 Ok(_) => (State::Off, None),
                 Err(e) => (State::Off, Some(format!("Could not start: {e}"))),
             };
             let locks = |s: &Settings| s.identity.oddities().contains(&Oddity::ImeiLocks);
-            let refuses_imei = matches!(end, Ok(End::OffByItself))
+            let refuses_imei = matches!(end, Ok(Ended::OffByItself))
                 && self.shared.booted.lock().unwrap().as_ref().is_some_and(locks);
             if end.is_err() || refuses_imei {
                 self.shared.owner.started(false);
             }
             self.shared.update(|s| {
-                (s.error, s.cable, s.needs_restart) = (error, Cable::Unplugged, false);
-                (s.off_by_itself, s.refuses_imei) = (matches!(end, Ok(End::OffByItself)), refuses_imei);
+                (s.error, s.cable, s.progress, s.needs_restart) = (error, Cable::Unplugged, None, false);
+                (s.off_by_itself, s.refuses_imei) = (matches!(end, Ok(Ended::OffByItself)), refuses_imei);
                 match &end {
-                    Ok(End::Crashed(e)) => s.crash = Some(e.clone()),
+                    Ok(Ended::Crashed(e)) => s.crash = Some(e.clone()),
                     Err(e) => s.start_error = Some(e.clone()),
                     _ => {}
                 }
             });
             self.shared.set(state);
-            if let Ok(End::Dropped) = end {
+            if let Ok(Ended::Dropped) = end {
                 return;
             }
         }
     }
 
-    fn boot(&self) -> Result<End, String> {
+    fn boot(&self) -> Result<Ended, String> {
         self.shared.update(|s| {
             (s.error, s.start_error, s.save_error, s.crash) = (None, None, None, None);
             (s.off_by_itself, s.refuses_imei, s.needs_restart) = (false, false, false);
@@ -538,36 +667,50 @@ impl Runner {
         self.shared.set(State::Starting);
         let settings = self.shared.owner.boots()?;
         *self.shared.booted.lock().unwrap() = Some(settings.clone());
-        let phone = Rm561::new(self.storage.load()?, self.files.firmware.as_deref(), &settings, self.shared.owner.jit())?;
+        let phone = Rm561::new(self.storage.load()?, self.firmware.as_deref(), &settings, self.shared.owner.jit())?;
         Ok(self.drive(phone))
     }
 
-    /// Put the card in or take it out, as [`Status::card`] says.
+    /// Put the wanted card into the phone, which has none.
     fn card(&self, phone: &mut Rm561) {
-        phone.machine.remove_card();
-        if !self.shared.status.lock().unwrap().card {
+        let (inside, file) = self.shared.card.lock().unwrap().clone();
+        self.shared.update(|s| (s.card, s.card_error) = (inside, None));
+        if !inside {
             return;
         }
-        let own = self.storage.card();
-        let inserted = open_card(self.files.card.as_deref().unwrap_or(&own))
+        let inserted = open_card(&file.unwrap_or_else(|| self.storage.card()))
             .and_then(|file| phone.machine.insert_card(Box::new(file), false).map_err(|e| e.to_string()));
         if let Err(e) = inserted {
-            self.shared.update(|s| (s.card, s.error) = (false, Some(format!("No memory card: {e}"))));
+            self.shared.update(|s| {
+                (s.card, s.error, s.card_error) = (false, Some(format!("No memory card: {e}")), Some(e));
+            });
         }
     }
 
-    /// Plug the cable in or pull it out.
-    fn cable(&self, phone: &mut Rm561, plugged: bool) -> Option<Plugged> {
+    /// Plug the cable into something else or pull it out.
+    fn cable(&self, phone: &mut Rm561, cable: &mut Option<Plugged>, end: End) {
         phone.machine.unplug_usb();
-        let cable = plugged.then(|| Plugged::new(&mut phone.machine)).transpose();
-        let error = cable.as_ref().err().map(|e| format!("Could not plug in the cable: {e}"));
-        let mut cable = cable.ok().flatten();
+        self.collect(cable);
+        *cable = None;
+        self.shared.answer(self.jobs.borrow_mut().give_up());
+        let new = Plugged::new(&mut phone.machine, end);
+        self.end.set(if new.is_ok() { end } else { End::Nothing });
+        let error = new.as_ref().err().cloned();
+        *cable = new.ok().flatten();
         let state = cable.as_mut().map_or(Cable::Unplugged, Plugged::poll);
         self.shared.update(|s| {
-            s.cable = state;
-            s.error = error.or(s.error.take());
+            (s.cable, s.progress) = (state, None);
+            s.error = error.as_ref().map(|e| format!("Could not plug in the cable: {e}")).or(s.error.take());
+            s.cable_error = error;
         });
-        cable
+    }
+
+    /// Hand over what the phone has answered.
+    fn collect(&self, cable: &Option<Plugged>) {
+        let outcomes = cable.as_ref().map_or_else(Vec::new, Plugged::outcomes);
+        if !outcomes.is_empty() {
+            self.shared.answer(self.jobs.borrow_mut().finish(outcomes));
+        }
     }
 
     /// Save the phone. If that fails, say so.
@@ -612,7 +755,7 @@ impl Runner {
         self.shared.update(|s| s.notice = Some(notice));
     }
 
-    fn drive(&self, mut phone: Rm561) -> End {
+    fn drive(&self, mut phone: Rm561) -> Ended {
         // Presses and releases that the phone has not seen yet. A release waits until the key
         // was down for KEY_HOLD, and what comes after it waits behind it.
         let mut keys = VecDeque::new();
@@ -621,8 +764,11 @@ impl Runner {
         let mut pressed: Vec<(Key, u64)> = Vec::new();
         let mut governor = Governor::new();
         self.card(&mut phone);
-        let plugged = self.shared.status.lock().unwrap().cable != Cable::Unplugged; // before a restart
-        let mut cable = if plugged { self.cable(&mut phone, true) } else { None };
+        // The phone's time when a card goes in after another one.
+        let mut card_at = None;
+        let mut cable = None;
+        self.cable(&mut phone, &mut cable, self.end.get()); // as before a restart
+        let mut told = Instant::now();
         let mut saver = Saver::new(self.storage.clone());
         // The phone ran last at `seen`. Its clock is `behind` by so many seconds, since a pause
         // that ended at `resumed`.
@@ -650,7 +796,7 @@ impl Runner {
                 };
                 match order {
                     Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => return End::Dropped,
+                    Err(TryRecvError::Disconnected) => return Ended::Dropped,
                     Ok(Order::Key(key, true)) => {
                         if !paused && phone.state().awake() && !held.contains(&key) {
                             held.push(key);
@@ -679,20 +825,41 @@ impl Runner {
                         // What the phone cannot do any more is in the save.
                         phone.machine.advance_clock(std::mem::take(&mut behind));
                         if self.save(&phone, &mut saver) {
-                            return if matches!(order, Order::Restart) { End::Restart } else { End::Off };
+                            return if matches!(order, Order::Restart) { Ended::Restart } else { Ended::Off };
                         }
                         paced = false;
                     }
-                    Ok(Order::Card(inside)) => {
-                        self.shared.update(|s| s.card = inside);
-                        self.card(&mut phone);
-                    }
-                    Ok(Order::Cable(plugged)) => {
-                        if plugged != cable.is_some() {
-                            cable = self.cable(&mut phone, plugged);
+                    Ok(Order::Card) => {
+                        let inside = self.shared.card.lock().unwrap().0;
+                        self.shared.update(|s| (s.card, s.card_error) = (inside, None));
+                        if phone.machine.remove_card().is_some() {
+                            card_at = Some(phone.machine.guest_time() + NO_CARD);
+                        } else if card_at.is_none() {
+                            card_at = Some(0);
                         }
                     }
-                    Ok(Order::Discard(done)) => return End::Discarded(done),
+                    Ok(Order::Cable(end)) => {
+                        if end != self.end.get() || cable.is_none() {
+                            self.cable(&mut phone, &mut cable, end);
+                        }
+                    }
+                    Ok(Order::Request(Job { id, request, part })) => match cable.as_ref().and_then(Plugged::computer) {
+                        Some(mut computer) => {
+                            let theirs = computer.request(request);
+                            self.jobs.borrow_mut().add(theirs, id, part);
+                        }
+                        None => {
+                            drop(request);
+                            self.shared.answer(vec![result(id, part, Err(Error::Gone))]);
+                        }
+                    },
+                    Ok(Order::Cancel(id)) => {
+                        let theirs = self.jobs.borrow().theirs(id);
+                        if let (Some(mut computer), Some(theirs)) = (cable.as_ref().and_then(Plugged::computer), theirs) {
+                            computer.cancel(theirs);
+                        }
+                    }
+                    Ok(Order::Discard(done)) => return Ended::Discarded(done),
                     Ok(Order::Save(done)) => {
                         if !paused {
                             phone.machine.advance_clock(std::mem::take(&mut behind));
@@ -701,11 +868,14 @@ impl Runner {
                     }
                     Ok(Order::Start) => {}
                 }
+                self.collect(&cable); // some need nothing of the phone
                 self.shared.set(if paused { State::Paused } else { phone.state() });
             }
 
-            let machine = &mut phone.machine;
-            let before = machine.guest_time();
+            let before = phone.machine.guest_time();
+            if card_at.take_if(|at| *at <= before).is_some() {
+                self.card(&mut phone);
+            }
             while let Some(&(key, down)) = keys.front() {
                 if down {
                     pressed.push((key, before));
@@ -732,7 +902,7 @@ impl Runner {
                     if !started {
                         self.shared.owner.started(false);
                     }
-                    return End::Crashed(match failed {
+                    return Ended::Crashed(match failed {
                         Ok(Err(e)) => format!("{e} at 0x{:08X}", machine.pc()),
                         _ => FAULT.into(), // told on stderr
                     });
@@ -740,7 +910,7 @@ impl Runner {
             }
             if machine.powered_off() {
                 if self.save(&phone, &mut saver) {
-                    return End::OffByItself;
+                    return Ended::OffByItself;
                 }
                 paused = true; // going on tries again
                 self.shared.set(State::Paused);
@@ -791,13 +961,19 @@ impl Runner {
 
             let now = Instant::now();
             let state = phone.state();
-            let cable = cable.as_mut().map_or(Cable::Unplugged, Plugged::poll);
+            let end = cable.as_mut().map_or(Cable::Unplugged, Plugged::poll);
+            self.collect(&cable);
+            let running = cable.as_ref().and_then(Plugged::computer).and_then(|c| c.progress());
+            let progress = running.and_then(|(theirs, amount)| Some((self.jobs.borrow().id(theirs)?, amount)));
             let measured = now - second;
             self.shared.update(|s| {
                 s.state = state;
                 (s.vibra, s.sounds, s.music) = (vibra, sounds, music);
                 (s.vibrating, s.pictures) = (vibra > 0, pictures);
-                s.cable = cable;
+                s.cable = end;
+                if progress.map(|p| p.0) != s.progress.map(|p| p.0) || told.elapsed() > PROGRESS {
+                    (s.progress, told) = (progress, now);
+                }
                 if measured >= Duration::from_secs(1) {
                     let icount = phone.machine.cpu.icount;
                     let percent = |cycles| (time(cycles).as_secs_f64() / measured.as_secs_f64() * 100.0).round() as u32;

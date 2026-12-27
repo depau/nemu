@@ -10,11 +10,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use jni::objects::{JByteBuffer, JIntArray, JObject, JObjectArray, JShortArray, JString};
+use jni::objects::{JByteBuffer, JIntArray, JLongArray, JObject, JObjectArray, JShortArray, JString};
 use jni::sys::{jboolean, jint, jlong, jsize};
 use jni::JNIEnv;
-use nemu_host::{new_identity, Identity, Key, Legacy, Oddity, Phone, Phones, State};
-use serde_json::{Map, Value};
+use nemu_host::{
+    contact_request, contacts, new_identity, Cable, End, Identity, Key, Legacy, Oddity, Offer, Phone, Phones,
+    Place, Request, State, Store,
+};
+use serde_json::{json, Map, Value};
 
 /// Why a call failed.
 enum Fault {
@@ -88,6 +91,11 @@ fn text_or_null(env: &mut JNIEnv, string: &JString) -> Result<Option<String>, Fa
     text(env, string).map(Some)
 }
 
+fn place(env: &mut JNIEnv, card: jboolean, path: &JString) -> Result<Place, Fault> {
+    let store = if card != 0 { Store::Card } else { Store::Memory };
+    Ok(Place::new(store, text(env, path)?))
+}
+
 fn object(json: &str) -> Result<Map<String, Value>, Fault> {
     serde_json::from_str(json).map_err(|_| Fault::Caller("this is not a JSON object"))
 }
@@ -103,6 +111,7 @@ const OFF_BY_ITSELF: jint = 4;
 const NEEDS_RESTART: jint = 8;
 const REFUSES_IMEI: jint = 16;
 const NO_SOUND: jint = 32;
+const CARD: jint = 64;
 
 /// Those bits of `bits` that are true.
 fn flags(bits: &[(bool, jint)]) -> jint {
@@ -179,21 +188,50 @@ fn status(env, phone: jlong, out: JIntArray<'l>) -> () {
             (s.needs_restart, NEEDS_RESTART),
             (s.refuses_imei, REFUSES_IMEI),
             (no_sound, NO_SOUND),
+            (s.card, CARD),
         ]);
+        let cable = match s.cable {
+            Cable::Unplugged => 0,
+            Cable::Waiting(_) => 1,
+            Cable::Connected(..) => 2,
+            Cable::NoNetwork(_) => 3,
+            Cable::Nemu(Offer::Nothing) => 4,
+            Cable::Nemu(Offer::Files) => 5,
+            Cable::Nemu(Offer::Storage) => 6,
+            Cable::Nemu(Offer::Media) => 7,
+            Cable::Nemu(Offer::Unknown) => 8,
+        };
         let [speed, clock, target, megahertz] = [s.speed, s.clock, s.target, s.megahertz].map(|n| n as jint);
         let (picture, texts, not_saved) = (s.pictures as jint, s.texts as jint, s.failed_saves as jint);
-        [state, speed, clock, target, megahertz, s.vibra.into(), picture, texts, not_saved, flags]
+        [state, speed, clock, target, megahertz, s.vibra.into(), picture, texts, not_saved, flags, cable, s.results as jint]
     });
     Ok(env.set_int_array_region(&out, 0, &numbers)?)
 }
 
 fn texts(env, phone: jlong) -> JString<'l> {
     let texts = open(phone)?.with_status(|s| {
-        let texts = [("startError", &s.start_error), ("saveError", &s.save_error), ("crash", &s.crash), ("notice", &s.notice)];
+        let texts = [
+            ("startError", &s.start_error),
+            ("saveError", &s.save_error),
+            ("cardError", &s.card_error),
+            ("cableError", &s.cable_error),
+            ("crash", &s.crash),
+            ("notice", &s.notice),
+        ];
         let said = texts.into_iter().filter_map(|(key, text)| Some((key.into(), text.clone()?.into())));
         let mut texts: Map<String, Value> = said.collect();
         if s.saved_at != 0 {
             texts.insert("savedAt".into(), s.saved_at.into());
+        }
+        let ports = match s.cable {
+            Cable::Unplugged | Cable::Nemu(_) => None,
+            Cable::Waiting(ports) | Cable::NoNetwork(ports) => Some((ports, None)),
+            Cable::Connected(ports, computer) => Some((ports, Some(computer.to_string()))),
+        };
+        if let Some((ports, computer)) = ports {
+            let address = ports.address.to_string();
+            let shown = json!({"address": address, "usbip": ports.usbip, "usbredir": ports.redir, "computer": computer});
+            texts.insert("cable".into(), shown);
         }
         Value::from(texts).to_string()
     });
@@ -279,6 +317,90 @@ fn key(env, phone: jlong, key: jint, down: jboolean) -> () {
     Ok(())
 }
 
+fn addresses(env) -> JString<'l> {
+    Ok(env.new_string(nemu_host::addresses().to_string())?)
+}
+
+fn plugCable(env, phone: jlong, end: jint, address: JString<'l>) -> () {
+    let end = match end {
+        0 => End::Nothing,
+        1 => match text_or_null(env, &address)? {
+            None => End::THIS_COMPUTER,
+            Some(text) => End::Computer(text.parse().map_err(|_| Fault::Caller("this is not an address"))?),
+        },
+        2 => End::Nemu,
+        _ => return Err(Fault::Caller("the cable has no such end")),
+    };
+    open(phone)?.plug_cable(end);
+    Ok(())
+}
+
+fn listFiles(env, phone: jlong, card: jboolean, path: JString<'l>) -> jlong {
+    let place = place(env, card, &path)?;
+    Ok(open(phone)?.request(Request::List(place)) as jlong)
+}
+
+fn copyFromPhone(env, phone: jlong, card: jboolean, path: JString<'l>, to: JString<'l>) -> jlong {
+    let (place, to) = (place(env, card, &path)?, text(env, &to)?);
+    Ok(open(phone)?.copy_from(Some(place), Path::new(&to))? as jlong)
+}
+
+fn copyToPhone(env, phone: jlong, from: JString<'l>, card: jboolean, path: JString<'l>) -> jlong {
+    let (from, place) = (text(env, &from)?, place(env, card, &path)?);
+    Ok(open(phone)?.copy_to(Path::new(&from), place)? as jlong)
+}
+
+fn makeFolder(env, phone: jlong, card: jboolean, path: JString<'l>) -> jlong {
+    let place = place(env, card, &path)?;
+    Ok(open(phone)?.request(Request::MakeFolder(place)) as jlong)
+}
+
+fn deleteFile(env, phone: jlong, card: jboolean, path: JString<'l>) -> jlong {
+    let place = place(env, card, &path)?;
+    Ok(open(phone)?.request(Request::Delete(place)) as jlong)
+}
+
+fn deleteFolder(env, phone: jlong, card: jboolean, path: JString<'l>) -> jlong {
+    let place = place(env, card, &path)?;
+    Ok(open(phone)?.request(Request::DeleteFolder(place)) as jlong)
+}
+
+fn phonePicture(env, phone: jlong, to: JString<'l>) -> jlong {
+    let to = text(env, &to)?;
+    Ok(open(phone)?.copy_from(None, Path::new(&to))? as jlong)
+}
+
+fn listContacts(env, phone: jlong) -> jlong {
+    Ok(open(phone)?.request(Request::Contacts(contacts::Request::List)) as jlong)
+}
+
+fn writeContact(env, phone: jlong, old: JString<'l>, new: JString<'l>) -> jlong {
+    let old = text_or_null(env, &old)?.map(|json| object(&json)).transpose()?;
+    let new = text_or_null(env, &new)?.map(|json| object(&json)).transpose()?;
+    let request = contact_request(old.as_ref(), new.as_ref()).ok_or(Fault::Caller("this is not a contact"))?;
+    Ok(open(phone)?.request(request) as jlong)
+}
+
+fn cancelRequest(env, phone: jlong, request: jlong) -> () {
+    open(phone)?.cancel(request as u64);
+    Ok(())
+}
+
+fn progress(env, phone: jlong, out: JLongArray<'l>) -> () {
+    let (request, amount) = open(phone)?.with_status(|s| s.progress).unwrap_or_default();
+    Ok(env.set_long_array_region(&out, 0, &[request as jlong, amount as jlong])?)
+}
+
+fn results(env, phone: jlong) -> JString<'l> {
+    Ok(env.new_string(Value::from(open(phone)?.results()).to_string())?)
+}
+
+fn cardSpace(env, id: JString<'l>, out: JLongArray<'l>) -> () {
+    let id = text(env, &id)?;
+    let (size, free) = list()?.card_space(&id)?.unwrap_or((0, Some(0)));
+    Ok(env.set_long_array_region(&out, 0, &[size as jlong, free.map_or(-1, |f| f as jlong)])?)
+}
+
 fn waitForPhones(env, seen: jlong, millis: jint) -> jlong {
     Ok(list()?.wait(seen as u64, milliseconds(millis)) as jlong)
 }
@@ -299,7 +421,8 @@ fn change(env, id: JString<'l>, fields: JString<'l>) -> () {
 
 fn duplicate(env, id: JString<'l>, name: JString<'l>) -> JString<'l> {
     let (id, name) = (text(env, &id)?, text(env, &name)?);
-    Ok(env.new_string(list()?.duplicate(&id, &name)?)?)
+    let (id, without_card) = list()?.duplicate(&id, &name)?;
+    Ok(env.new_string(json!({"id": id, "withoutCard": without_card}).to_string())?)
 }
 
 fn erase(env, id: JString<'l>) -> () {

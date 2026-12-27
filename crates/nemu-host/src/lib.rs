@@ -6,6 +6,8 @@
 //! [`Phone::mixer`]. [`Phones`] is for an app with a list of them. What is special about the one model there is lies in `rm561.rs`.
 
 mod cable;
+mod files;
+mod network;
 mod phone;
 mod phones;
 mod rm561;
@@ -14,7 +16,11 @@ mod sound;
 mod speed;
 mod storage;
 
-pub use cable::{Cable, Ports, BUS_ID};
+pub use cable::{Cable, End, Ports, BUS_ID};
+pub use files::contact_request;
+pub use nemu_usb::files::{Place, Request, Store};
+pub use nemu_usb::{contacts, Offer};
+pub use network::addresses;
 pub use phone::{Files, Frame, Phone, State, Status};
 pub use phones::{taken_over, Legacy, Phones};
 pub use rm561::{find_firmware, MODEL, NAME, SCREEN};

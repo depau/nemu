@@ -59,7 +59,7 @@ fn number(d: &Description, key: &str) -> u64 {
 }
 
 /// The names in the file, by those in [`Phones::list`] and [`Phones::change`].
-const FIELDS: [(&str, &str); 7] = [
+const FIELDS: [(&str, &str); 9] = [
     ("name", "name"),
     ("skin", "skin"),
     ("fakeSim", "fake_sim"),
@@ -67,6 +67,8 @@ const FIELDS: [(&str, &str); 7] = [
     ("bluetooth", "bluetooth"),
     ("serial", "serial"),
     ("longSerial", "long_serial"),
+    ("card", "card"),
+    ("cardFile", "card_file"),
 ];
 
 fn set_identity(d: &mut Description, settings: &Settings) {
@@ -112,6 +114,19 @@ fn read(dir: &Path) -> Option<Description> {
 fn write(dir: &Path, d: &Description) -> Result<(), String> {
     let text = serde_json::to_vec_pretty(d).expect("it has only texts as keys");
     storage::replace(&dir.join(FILE), &text).map_err(failed)
+}
+
+/// The memory card that is kept with the phone.
+fn own_card(dir: &Path) -> PathBuf {
+    dir.join("card.img")
+}
+
+/// Is a card in the phone, and the file that the user has chosen for it, if it is not its own.
+fn card(dir: &Path, d: &Description) -> (bool, Option<PathBuf>) {
+    let file = Some(text(d, "card_file")).filter(|f| !f.is_empty()).map(PathBuf::from);
+    // The window before this app put in the card that was there.
+    let inside = d.get("card").and_then(Value::as_bool).unwrap_or_else(|| own_card(dir).exists());
+    (inside, file)
 }
 
 fn is_phone(dir: &Path) -> bool {
@@ -245,7 +260,7 @@ impl Folder {
         dirs.sort();
         for (id, dir) in dirs.iter().filter(|d| is_phone(&d.1)) {
             let time = |name| fs::metadata(dir.join(name)).and_then(|m| m.modified()).ok();
-            (id, time(FILE), time("state/rtc.bin"), is_open(dir)).hash(&mut h);
+            (id, time(FILE), time("state/rtc.bin"), is_open(dir), own_card(dir).exists()).hash(&mut h);
         }
         let now = h.finish();
         let mut seen = self.seen.lock().unwrap();
@@ -429,6 +444,8 @@ impl Phones {
         let files = Files { firmware: Some(self.folder.firmware()), ..Files::default() };
         let keeper = Keeper { folder: self.folder.clone(), id: id.into() };
         let phone = Arc::new(Phone::of(storage, files, Box::new(keeper))?);
+        let (inside, file) = card(&dir, &read(&dir).unwrap_or_default());
+        phone.set_card(inside, file);
         let mut open = self.open.lock().unwrap();
         open.last += 1;
         let handle = open.last;
@@ -481,12 +498,16 @@ impl Phones {
         }
     }
 
-    /// Tell the open phones whether they run with what their description says.
+    /// Tell the open phones what their description says: which card they have, and whether they
+    /// run with the rest.
     fn refresh(&self) {
         let open: Vec<_> = self.open.lock().unwrap().phones.values().cloned().collect();
         for (id, phone) in open {
-            if let Some(d) = self.folder.dir(&id).ok().and_then(|dir| read(&dir)) {
+            let Ok(dir) = self.folder.dir(&id) else { continue };
+            if let Some(d) = read(&dir) {
                 phone.compare(&settings(&d));
+                let (inside, file) = card(&dir, &d);
+                phone.set_card(inside, file);
             }
         }
     }
@@ -511,6 +532,10 @@ impl Phones {
             for (name, key) in FIELDS {
                 shown[name] = d.get(key).cloned().unwrap_or(Value::Null);
             }
+            let (inside, file) = card(&dir, &d);
+            shown["card"] = inside.into();
+            shown["cardFile"] = file.unwrap_or_default().to_string_lossy().into();
+            shown["ownCard"] = own_card(&dir).exists().into();
             shown
         };
         phones.into_iter().map(show).collect()
@@ -528,7 +553,7 @@ impl Phones {
     /// `fields` has some of the names in [`FIELDS`].
     pub fn change(&self, id: &str, fields: &Map<String, Value>) -> Result<(), String> {
         for (name, value) in fields {
-            let fits = if name == "fakeSim" { value.is_boolean() } else { value.is_string() };
+            let fits = if name == "fakeSim" || name == "card" { value.is_boolean() } else { value.is_string() };
             if !fits || !FIELDS.iter().any(|f| f.0 == name) {
                 return Err(format!("{name} cannot be {value}"));
             }
@@ -544,9 +569,28 @@ impl Phones {
         Ok(())
     }
 
-    /// Copy a phone, with identifiers of its own, without its memory card.
-    pub fn duplicate(&self, id: &str, name: &str) -> Result<String, String> {
+    /// Size and free space of the phone's memory card in bytes; the second is `None` if it cannot be
+    /// told. `None` if there is no card yet.
+    pub fn card_space(&self, id: &str) -> Result<Option<(u64, Option<u64>)>, String> {
         let dir = self.folder.dir(id)?;
+        let file = card(&dir, &read(&dir).unwrap_or_default()).1.unwrap_or_else(|| own_card(&dir));
+        let mut file = match File::open(file) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            file => file.map_err(failed)?,
+        };
+        let size = file.metadata().map_err(failed)?.len();
+        // A phone that has the card may be writing, or have it to itself.
+        Ok(match nemu_core::fat::space(&mut file) {
+            Ok(Some((size, free))) => Some((size, Some(free))),
+            _ => Some((size, None)),
+        })
+    }
+
+    /// Copy a phone, with identifiers of its own, without its memory card. Returns the id of the
+    /// copy, and whether there was a card that it does not have.
+    pub fn duplicate(&self, id: &str, name: &str) -> Result<(String, bool), String> {
+        let dir = self.folder.dir(id)?;
+        let had = own_card(&dir).exists() || card(&dir, &read(&dir).unwrap_or_default()).1.is_some();
         let copy = || self.folder.copy(&dir, name);
         let id = match self.phone(self.handle(id)) {
             Some(phone) => {
@@ -560,7 +604,7 @@ impl Phones {
             }
         }?;
         self.folder.look();
-        Ok(id)
+        Ok((id, had))
     }
 
     /// Delete the contents. The next start is one with the firmware files.
@@ -733,6 +777,8 @@ impl Folder {
         let settings = Settings { identity: new_identity()?, fake_sim: flag(&old, "fake_sim") };
         let mut d = old.clone();
         d.extend(describe(name, text(&old, "skin"), &settings));
+        d.remove("card");
+        d.remove("card_file");
         for key in ["sim_used", "packed"] {
             d.insert(key.into(), flag(&old, key).into());
         }
@@ -921,6 +967,37 @@ mod tests {
     }
 
     #[test]
+    fn a_card_stays_in_or_out_and_its_space_is_known() {
+        let temp = Temp::new("cards");
+        let phones = phones(&temp);
+        let id = phones.add(MODEL, "Work", "skin").unwrap();
+        let object = |value: Value| value.as_object().unwrap().clone();
+        assert_eq!((phones.list()[0]["card"].clone(), phones.card_space(&id).unwrap()), (json!(false), None));
+        drop(storage::open_card(&own_card(&dir(&temp, &id))).unwrap());
+        assert_eq!((all(&phones, "card"), all(&phones, "ownCard")), (vec![json!(true)], vec![json!(true)]));
+        let (size, free) = phones.card_space(&id).unwrap().unwrap();
+        assert!(size > 1_000_000_000 && free == Some(size - 4096), "{size} {free:?}");
+
+        let handle = phones.open(&id).unwrap();
+        let phone = phones.phone(handle).unwrap();
+        let until = |inside| while phone.status().card != inside { std::thread::sleep(Duration::from_millis(1)) };
+        phones.change(&id, &object(json!({"card": false}))).unwrap();
+        until(false);
+        // A file of another kind is not touched.
+        let photo = temp.0.join("photo.jpg");
+        fs::write(&photo, [7; 1000]).unwrap();
+        assert!(storage::open_card(&photo).unwrap_err().contains("not the image"));
+        phones.change(&id, &object(json!({"card": true, "cardFile": photo.to_str().unwrap()}))).unwrap();
+        until(true);
+        assert_eq!(phones.card_space(&id).unwrap(), Some((1000, None)));
+        assert_eq!(fs::read(&photo).unwrap(), [7; 1000]);
+        phones.close(handle, false).unwrap();
+        assert_eq!(all(&self::phones(&temp), "cardFile"), [photo.to_str().unwrap()]);
+        phones.delete(&id).unwrap();
+        assert!(photo.exists());
+    }
+
+    #[test]
     fn an_id_leads_nowhere_else() {
         let temp = Temp::new("id");
         let phones = phones(&temp);
@@ -957,7 +1034,8 @@ mod tests {
             if open {
                 phones.open(&id).unwrap();
             }
-            let copy = phones.duplicate(&id, "Copy").unwrap();
+            let (copy, without_card) = phones.duplicate(&id, "Copy").unwrap();
+            assert!(without_card);
             assert_eq!(first_byte(&dir(&temp, &copy).join("state")), 7);
             let time = fs::metadata(dir(&temp, &copy).join("state/rtc.bin")).unwrap().modified().unwrap();
             assert_eq!(time, then, "or its clock would be behind");
