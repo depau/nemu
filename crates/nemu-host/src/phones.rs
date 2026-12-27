@@ -337,10 +337,10 @@ impl Folder {
                 set_firmware(&mut d, newest);
             }
         } else if !d.contains_key("content") {
-            let flash = match saved_dir(dir) {
-                Some(saved) => fs::read(saved.join("nor.bin")).map_err(failed)?,
-                None => return Ok(()), // it is not unpacked or moved yet
-            };
+            // it may not be unpacked or moved yet
+            let packed = || flag(&d, "packed").then(|| self.bundled_state()).flatten();
+            let Some(saved) = saved_dir(dir).or_else(packed) else { return Ok(()) };
+            let flash = fs::read(saved.join("nor.bin")).map_err(failed)?;
             let [program, texts, content] = about_flash(&flash).map(|a| a.map(|a| (a.version, a.name)).unwrap_or_default());
             for (key, value) in [("firmware", program.0), ("languages", texts.1), ("content", content.1)] {
                 d.insert(key.into(), value.into());
@@ -1271,11 +1271,13 @@ mod tests {
     fn the_phone_in_the_app_is_made_once() {
         let (temp, app) = (Temp::new("packed"), Temp::new("packed-app"));
         fake(&app.0.join("state"), 8);
+        let mut flash = File::options().write(true).open(app.0.join("state/nor.bin")).unwrap();
+        io::Write::write_all(&mut flash, b"\x08 Content: red\nV 09.97\n06-09-10\nRM-561\n(c) Nokia ").unwrap();
         let new = || Phones::new(&temp.0, Some(&app.0), Legacy::default()).unwrap();
         let phones = new();
         let id = all(&phones, "id")[0].as_str().unwrap().to_owned();
         assert!(!dir(&temp, &id).join("state").exists(), "not before it is needed");
-        assert_eq!(phones.list()[0]["canStart"], true);
+        assert_eq!((&phones.list()[0]["canStart"], &phones.list()[0]["content"]), (&json!(true), &json!("red")));
         phones.folder.prepare(&dir(&temp, &id)).unwrap();
         assert_eq!(first_byte(&dir(&temp, &id).join("state")), 8);
         phones.delete(&id).unwrap();
