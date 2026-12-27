@@ -10,6 +10,7 @@ import java.nio.ByteBuffer
 import java.text.DateFormat
 import java.util.Calendar
 import java.util.Date
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
@@ -91,7 +92,7 @@ class NativePhone internal constructor(
         var pictures = status.pictures
         val now = System.nanoTime()
         if (now - second >= 900_000_000) {
-            pictures = ((shown - then) * 1e9 / (now - second)).toInt().coerceIn(0, 999)
+            pictures = ((shown - then) * 1e9 / (now - second)).roundToInt().coerceAtMost(999)
             second = now
             then = shown
         }
