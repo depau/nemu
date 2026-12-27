@@ -87,7 +87,8 @@ nemu/                    (workspace)
     nemu-family-rap/     # BB5/RAP bits: secure-ROM HLE, IRQ ctl, AVILMA/BETTY, DSP mailbox HLE, NOR
     nemu-family-dct3/    # MAD2, CCONT, COBBA-stub, PCD8544, DSP HLE, EEPROM-in-flash
     nemu-models/         # profiles: rm561.toml, nhm5.toml, … (+ evidence notes)
-    nemu-host-desktop/   # egui frontend + cpal + trace tools
+    nemu-host/           # what every frontend needs: storage, pace, keys, picture, sound; no UI
+    nemu-desktop/        # the binary `nemu`: egui window, cpal sound
     nemu-firmware/       # loaders/converters: FIASCO/DCT3 .fls, S40 mcusw/ppm/image
   android/               # Gradle project, Kotlin UI + JNI
   docs/                  # this documentation
