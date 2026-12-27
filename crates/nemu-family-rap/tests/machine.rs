@@ -9,7 +9,7 @@ fn record(flash_addr: u32, words: &[u32]) -> FpsxRecord {
 
 fn machine(records: Vec<FpsxRecord>, ram: &[(u32, u32)]) -> RapMachine {
     let img = FpsxImage { records, ..Default::default() };
-    RapMachine::new(nor_from_fpsx(&img).unwrap(), ram)
+    RapMachine::new(nor_from_fpsx(&[img]).unwrap(), ram)
 }
 
 const ENTRY_FLASH: u32 = ENTRY - MCUSW_BASE + MCUSW_FLASH;
@@ -29,28 +29,35 @@ fn nor_words_visible_in_both_windows() {
 #[test]
 fn record_outside_chip_is_rejected() {
     let img = FpsxImage { records: vec![record(0x03FF_FFFC, &[0, 0])], ..Default::default() };
-    assert!(nor_from_fpsx(&img).is_err());
+    assert!(nor_from_fpsx(&[img]).is_err());
 }
 
 #[test]
 fn retail_records_round_trip() {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../firmware/rm561/files/Nokia 2700 (RM-561) 9.98/RM-561/rm561__09.98.mcusw"
-    );
-    let Ok(bytes) = std::fs::read(path) else {
-        eprintln!("skipping: retail mcusw not present");
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../firmware/rm561/files/Nokia 2700 (RM-561) 9.98/RM-561");
+    let files = ["mcusw", "ppm_mh", "image_mh_blac"].map(|ext| std::fs::read(format!("{dir}/rm561__09.98.{ext}")));
+    let [Ok(mcusw), Ok(ppm), Ok(image)] = files else {
+        eprintln!("skipping: retail firmware not present");
         return;
     };
-    let img = load_fpsx(&bytes).unwrap();
-    let mut m = RapMachine::new(nor_from_fpsx(&img).unwrap(), &[]);
+    let files = [mcusw, ppm, image].map(|f| load_fpsx(&f).unwrap());
+    let mut m = RapMachine::new(nor_from_fpsx(&files).unwrap(), &[]);
     let bus = m.cpu.bus_mut();
-    for r in &img.records {
+    // no file overwrites another one's records
+    for r in files.iter().flat_map(|f| &f.records) {
         let word = u32::from_le_bytes(r.data[..4].try_into().unwrap());
         assert_eq!(bus.read32(NOR_BASE + r.flash_addr), Ok(word), "flash {:#x}", r.flash_addr);
     }
     // the code's own literal pool states its link address
     assert_eq!(bus.read32(ENTRY + 0x74), Ok(ENTRY));
+    // the chip's table of contents (offsets from 0x40000) places the PPM
+    let toc = NOR_BASE + 0x4_0000;
+    let ppm = (0..32).map(|i| toc + i * 32).find(|e| bus.read32(e + 0x14) == Ok(u32::from_le_bytes(*b"PPM\0")));
+    let ppm = ppm.expect("a PPM entry");
+    assert_eq!(bus.read32(ppm), Ok(PPM_FLASH - 0x4_0000));
+    assert_eq!(bus.read32(ppm + 4), Ok(PPM_SIZE));
+    // what 0xF061FD84 wants to see at the start of the PPM
+    assert_eq!(bus.read32(PPM_PA_BASE), Ok(0x5050_4D00));
 }
 
 #[test]

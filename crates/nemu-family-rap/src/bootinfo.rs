@@ -242,6 +242,7 @@ pub fn rm561_boot_info(nor: &[u8]) -> Vec<(u32, Vec<u8>)> {
     // for this chip (0xF01994CC) [H]. lori47's harness reports a Samsung part.
     tags.nor_bank(0x4000_0000, 0, 0x89, 0x8982);
     tags.nor_subregion(crate::MCUSW_SIZE, crate::MCUSW_PA_BASE); // -> VA 0xF0100000
+    tags.nor_subregion(crate::PPM_SIZE, crate::PPM_PA_BASE); // -> VA 0xF14E0000
     tags.nor_subregion(0x0300_0000, 0x0100_0000); // -> VA 0xC1000000
     tags.end();
 
@@ -349,6 +350,27 @@ mod tests {
             let data = &blocks.iter().find(|b| b.0 == find(name)).unwrap().1;
             assert_eq!(data[..], nor[flash..flash + data.len()], "{name}");
         }
+    }
+
+    #[test]
+    fn rm561_nor_subregions_map_to_the_addresses_the_firmware_uses() {
+        let tags = rm561_boot_info(&[0; 0x6_0000]).remove(0).1;
+        let mut words = tags.chunks(4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+        let (mut bank, mut regions) = (None, Vec::new());
+        while let (Some(ty), Some(size)) = (words.next(), words.next()) {
+            let payload: Vec<u32> = words.by_ref().take(size as usize / 4 - 2).collect();
+            match ty {
+                0 => bank = Some(payload[1]),
+                8 => regions.push((payload[1], payload[0])),
+                _ => {}
+            }
+        }
+        // the firmware's formula (0xF0103B6A)
+        let mapped = regions.iter().map(|(base, size)| (0xC000_0000 + (base - bank.unwrap()), *size));
+        assert_eq!(
+            mapped.collect::<Vec<_>>(),
+            [(0xF010_0000, 0x0115_2000), (0xF14E_0000, 0x008A_0000), (0xC100_0000, 0x0300_0000)]
+        );
     }
 
     #[test]

@@ -3,8 +3,136 @@
 What the retail v09.98 `mcusw` does in nemu, from observed runs. Newest attempt
 first. Evidence tags as in [phones-as-data.md](../phones-as-data.md).
 
-Reproduce with `cargo run --example nemu-boot-rm561` (needs your own
-`rm561__09.98.mcusw`; pass its path if it is not in `firmware/`).
+Reproduce with `cargo run --release --example nemu-boot-rm561` (needs your own
+`rm561__09.98.mcusw`, with the `.ppm_mh` and `.image_mh_blac` files beside it; pass
+the path of the `.mcusw` if it is not in `firmware/`).
+
+## 2026-12-27 (evening): PPM and content loaded; 17 of 24 service groups done
+
+**Result:** the data abort is gone. With all three flash files loaded and the PPM
+mapped, the firmware starts service groups 0 to 15 and 17, tries the camera, loads the
+Bluetooth patch and then sits in its idle loop. It waits for one service of group 19,
+NORMAL_ENTRY, which never reports "started". There is no fault and no reset up to
+6000 M instructions (25 s). The default run ends at its limit of 2000 M, after 40 s.
+
+### Iterations
+
+| Item | 1 | 2 |
+|---|---|---|
+| Change | PPM and content image in flash, boot tag 8 for the PPM | a missing I2C acknowledge takes 90 us |
+| End | reset with reason 13, pc 0xF029A26A (Thumb), icount 980475386 | idle, pc 0xF044B72A (Thumb), limit 2000 M |
+| Cause | the I2C bus stays busy after the camera's missing acknowledge | service 0x54 of resource 0x08 does not start |
+| IRQs delivered | 304 | 506 |
+| Service groups done | | 0 to 15, 17 |
+
+### What is in the flash
+
+Every record in the three files carries its own flash address \[H\], so the loader just
+puts them there. No address had to be chosen.
+
+| File | Records | Flash |
+|---|---|---|
+| `rm561__09.98.mcusw` | 1232 | boot loader, certificates, MCUSW at 0x140000, DSP0 at 0x1380000 |
+| `rm561__09.98.ppm_mh` | 399 | 0x1520000 to 0x1B592C0 |
+| `rm561__09.98.image_mh_blac` | 504 | 0x2160000 to 0x2940000 |
+
+- The table of contents at flash 0x40000 agrees \[H\]. Its last entry is "PPM", offset
+  0x14E0000 from the table and size 0x8A0000: 0x1520000 to 0x1DC0000. The erase range in
+  the PPM file is the same. The content image has no entry.
+- The package has three content images. This one goes with product code 0579811 \[H, its
+  .vpl\].
+- Not in any file, so erased in nemu: the per-phone data at 0x20000 to 0x3FFFF (NPC, HWC,
+  R&D, CCC), SUSD at 0xBF000, the user area at 0x1DC0000 to 0x215FFFF, and the chip from
+  0x3FC0000.
+
+### How the firmware finds the PPM
+
+It doesn't look. 0xF061FD80 loads the constant 0xF14E0000 \[M\], which is the PPM's place
+behind the MCUSW: 0xF0100000 + (0x1520000 - 0x140000). No image-table entry is read for
+it, so nemu adds none. The boot loader only has to have the range mapped.
+
+nemu adds a boot tag 8 with size 0x8A0000 and base 0x314E0000. By the firmware's formula
+(0xF0103B6A) that is VA 0xF14E0000. The base is constructed, like the MCUSW's 0x30100000,
+and whether the real loader uses one tag or two is unknown \[I\]. The tag covers just the
+partition, so a read of the gap behind the MCUSW still faults.
+
+**Correction to the entry below:** nothing shows that the content image is wanted at
+0xF2120000. That was the PPM's rule carried on; the MCUSW does not hold the address as an
+aligned constant. The window at 0xC1000000 already covers the content.
+
+### The camera and the I2C bus
+
+Group 5 (SIM) also starts the camera, which is at I2C address 0x10 and not modelled. The
+driver's routine for a missing acknowledge (0xF0481762) sends stop, clears the status bit
+and starts the retry. After it returns, the interrupt handler clears the same bit again
+(0xF0481840). nemu raised the second one at once, inside the routine, so that clear
+removed it. The driver waited forever and the bus stayed busy. At 980 M the headphone
+amplifier's driver had tried 30 times (0xF011CB56) and asserted.
+
+On a real bus the address takes 9 clocks. nemu now waits 90 us, for 100 kHz \[I\].
+The firmware then tries the camera 26 times between 470.8 M and 526.7 M and goes on
+without it.
+
+**Correction:** the entry on the I2C controller says that the firmware gives up after one
+retry when the LED driver does not answer, and boots on. It did boot on, but with the bus
+blocked.
+
+### Why it stops
+
+1. Task 52 sends "start" (0x82) to group 19 at 572.0 M and waits for the answers (0x83).
+2. Its group object at 0xD8AC2684 shows two owners. Resource 0x16 has answered for service
+   0xF0 (state 5). Resource 0x08 has not for service 0x54 (state 2) \[M\].
+3. Resource 0x08 is the security server: PN_SECURITY in oFono, "SIM Authentication" in
+   Wireshark \[H\]. It starts without trouble in group 5.
+4. So groups 20 to 25 (FLIGHT_CHECK, SECURITY, MINIMAL_UI, NORMAL_SERV, NORMAL_UI,
+   MTC_DEFAULT) never start. The names are in the table at 0xF0ED41D0 \[M\].
+
+What the server waits for is open. Two candidates \[I\]:
+
+- An answer from the SIM. nemu has no SIM card and no model of the reader.
+- A dialog on the display, such as "Insert SIM card" or the security code. Nobody could see or
+  answer it: the display DMA is not modelled and there is no keypad.
+
+### Next fix
+
+Read the handler of service 0x54 in resource 0x08 to see which of the two it is. The
+display DMA is worth having either way, since it would show a dialog.
+
+No decision by the user is needed.
+
+### Transcript
+
+From the default run. The camera's lines, the Bluetooth patch and the registers are left out.
+
+```text
+reset, entry 0xF01003D0, tags at 0x18020000, image table at 0x18010800
+  ...
+  icount 1999933873  pc 0xF044B7B2
+  icount 2000033873  pc 0xF044B72A
+  stop: clean run, icount limit reached
+  pc 0xF044B72A (Thumb, Flash), icount 2000033873
+  r0-r12: 1 D80AABA4 D800D108 D8D19A00 1D F0EE4D0E F0EE4D2B 0 0 0 0 0 D80AD29C
+  sp D8D19A28 lr F044B7BB cpsr A000013F sctlr 0009317F
+  IRQs delivered 506, INTC pending None, timer-44 load 0x2CB
+  secure-ROM calls (HLE): 13
+  I2C transfers: 81
+  Bluetooth packets: 106
+  DSP messages: 40
+    to DSP  : resource 0xE6: 12 7C 00 E6 00 06 06 86 1E 10 00 02, no answer, icount 528071047
+    to DSP  : resource 0xF0: 12 7C 00 F0 00 06 01 03 00 0E 00 00, no answer, icount 528279181
+    to DSP  : resource 0xF0: 12 7C 00 F0 00 06 01 03 00 13 C0 01, no answer, icount 528286353
+    to DSP  : resource 0xFD: 12 7C 00 FD 00 04 0A 26 00 06, no answer, icount 528322228
+    to DSP  : resource 0xFD: 12 7C 00 FD 00 04 0A 25 00 05, no answer, icount 528329402
+  CBUS registers used: 52
+  recent blocks: F044B7BA F044B7B2 F044BEA6 F044B7B6 F044B728
+  Flash 0xF0100000+0x1152000: 7228 loads, 0 stores
+  Flash 0x00000000+0x4000000: 7985274 loads, 469786 stores
+  Flash 0x30100000+0x1152000: 161277098 loads, 0 stores
+  Flash 0x314E0000+0x8A0000: 357687 loads, 0 stores
+  Ram 0x08000000+0x100000: 30885 loads, 10905 stores
+  Ram 0x18000000+0x2000000: 1055828643 loads, 265593751 stores
+  registers touched: 255
+```
 
 ## 2026-12-27 (afternoon): self-tests pass, normal mode; stops at the missing PPM image
 

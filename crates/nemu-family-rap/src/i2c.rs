@@ -20,7 +20,10 @@
 //!
 //! Transfers are interrupt-driven. The handler (0xF0481814) reads the status
 //! once, then for each bit runs its routine and *afterwards* clears the bit. So
-//! the next event is raised by the clear, not by the data access.
+//! the next event is raised by the clear, not by the data access. The routine for
+//! a missing acknowledge (0xF0481762) starts the retry itself, before that clear.
+//! So the acknowledge must take its time on the bus: an instant one is cleared
+//! with the first, and the driver waits for it forever.
 //!
 //! A target is a file of byte registers. The first byte of a write selects a
 //! register, and the pointer moves on with every byte after it, in both
@@ -76,6 +79,9 @@ const BUSY: u32 = 0x1000;
 /// Status: the waiting receive data is a single byte (0xF04815D6).
 const SINGLE: u32 = 0x8000;
 const EVENTS: u32 = 0x3F;
+/// From a start to a missing acknowledge: 9 bits at 100 kHz, or 90 us, in
+/// instructions at 235 MHz \[I\]. The driver also has a faster mode (0xF0481026).
+const NACK_INSNS: u64 = 21_150;
 
 /// Control: start and stop conditions; both clear themselves. The driver spins
 /// on the stop bit.
@@ -152,6 +158,8 @@ pub struct I2cState {
     stat: u32,
     /// Bytes of the current transfer still to move.
     left: u32,
+    /// When the target will have failed to acknowledge.
+    nack_at: Option<u64>,
     targets: Vec<Target>,
     /// Every transfer so far, in order.
     pub transfers: Vec<Transfer>,
@@ -177,7 +185,15 @@ impl I2cState {
         if acked {
             self.next();
         } else {
+            self.nack_at = Some(icount + NACK_INSNS);
+        }
+    }
+
+    /// Raise a missing acknowledge when it is due.
+    pub(crate) fn poll(&mut self, now: u64, intc: &mut IntcState) {
+        if self.nack_at.take_if(|t| *t <= now).is_some() {
             self.stat |= NACK;
+            intc.set_line(IRQ, self.irq());
         }
     }
 
@@ -241,12 +257,13 @@ impl I2cState {
                 self.data(value);
             }
             SYSC if value & 2 != 0 => {
-                (self.regs, self.stat, self.left) = Default::default();
+                (self.regs, self.stat, self.left, self.nack_at) = Default::default();
             }
             CON => {
                 self.regs[CON as usize / 4] = value & !(START | STOP);
                 if value & STOP != 0 {
                     self.stat &= !BUSY;
+                    self.nack_at = None;
                 }
                 if value & START != 0 {
                     self.start(icount, value);
@@ -405,15 +422,29 @@ mod tests {
     }
 
     #[test]
-    fn absent_target_is_not_acknowledged() {
+    fn missing_acknowledge_of_a_retry_survives_the_clear_of_the_first() {
         let (mut c, intc) = controller();
         init(&mut c);
+        let wait = |c: &RapI2c, now| c.state.lock().unwrap().poll(now, &mut intc.lock().unwrap());
         begin(&mut c, 0x10, 2, 0x601);
+        assert!(!intc.lock().unwrap().irq_level(), "the address takes time");
+        wait(&c, NACK_INSNS);
         assert_eq!(service(&mut c, &intc, &mut vec![]), NACK);
+        // 0xF0481762: stop, clear, start again; then the handler clears once more
         let con = c.read(CON);
         c.write(CON, con | STOP);
         c.write(STAT, NACK);
+        c.write(CON, con | 0x601);
+        c.write(STAT, NACK);
         assert!(!intc.lock().unwrap().irq_level());
-        assert!(!c.state.lock().unwrap().transfers[0].acked);
+        wait(&c, 2 * NACK_INSNS);
+        assert_eq!(service(&mut c, &intc, &mut vec![]), NACK);
+
+        c.write(CON, con | STOP);
+        c.write(STAT, NACK);
+        assert_eq!(c.read(STAT) & 0x103F, 0, "idle again");
+        assert!(!intc.lock().unwrap().irq_level());
+        let t = c.state.lock().unwrap().transfers.clone();
+        assert_eq!(t.iter().map(|t| t.acked).collect::<Vec<_>>(), [false, false]);
     }
 }

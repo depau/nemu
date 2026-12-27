@@ -34,8 +34,16 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
         mcusw-size 0x1151B00
         dsp0-offset 0x1380000
         dsp0-va 0xC1380000 evidence="M"     // lori47 image table
+        // Partition from the table of contents at toc-offset, entry "PPM"; the erase
+        // range in rm561__09.98.ppm_mh agrees. 399 records, 0x1520000..0x1B592C0.
         ppm-offset 0x1520000
-        ppm-va 0xC1520000 evidence="I"      // from the linear window
+        ppm-size 0x8A0000
+        // Constant in mcusw 09.98 (0xF061FEB8): as far from mcusw-va as in flash.
+        // Mapped by a type-8 boot tag of its own; its base PA is constructed.
+        ppm-va 0xF14E0000 evidence="M"
+        ppm-pa 0x314E0000 evidence="I"
+        // Addresses of the 504 records in rm561__09.98.image_mh_blac, which end at
+        // 0x2940000. Not in the table of contents. The erase range runs to 0x3FBFFFF.
         content-offset 0x2160000
         content-va 0xC2160000 evidence="M"  // lori47: erase buffer address
         // ATF flashing log of one phone, and mcusw 09.98 has a driver for this
@@ -195,6 +203,8 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
         revision 0x32 evidence="I"         // +0x00; the driver also takes 0x21, 0x22, 0x31, 0x36, 0x38
         // Status, write 1 to clear: 0x02 no acknowledge, 0x04 done, 0x08 receive,
         // 0x10 transmit, 0x1000 busy, 0x8000 single byte (handlers at 0xF0ED812C).
+        // 0x02 must not follow a start at once: the handler starts the retry
+        // before it clears the first one (0xF0481762, 0xF0481840).
         status-offset 0x08 evidence="M"
         reset-done-offset 0x10 evidence="M"  // bit 0, polled at 0xF0480F42
         data-offset 0x1C evidence="M"      // two bytes per access, first byte low
@@ -298,6 +308,9 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
         version-register 4 evidence="H"
         version 2 evidence="I"  // Linux knows 1 and 2; the firmware checks bits 4..7 only
     }
+    // Camera, not modelled. Group 5 of the services tries this address 26 times and
+    // goes on without an answer. That it is the camera is from lori47.
+    component "camera" evidence="M" bus="i2c0" addr=0x10
     // Bluetooth/FM. The patch the firmware loads into it says "BCM2048A1". If it
     // stays silent for 2.5 s, the firmware resets (docs/bringup/rm561-boot-log.md).
     // Pins in GPIO bank 2: 0x40 = reset (low), 0x43 = holds the host awake, 0x45 =

@@ -26,8 +26,9 @@
 //!   type-0 boot tag's bank base, where the MMU-on maps point \[M, lori47
 //!   harness\]), and the MCUSW partition (flash `0x140000`) at its link
 //!   address `0xF0100000` and at the constructed PA `0x30100000` \[M,
-//!   lori47\]. The boot loader that sets up the real physical layout is not
-//!   emulated, so these are mapped on the bus directly.
+//!   lori47\]. The PPM partition is seen through the same shift, at
+//!   [`PPM_PA_BASE`]. The boot loader that sets up the real physical layout is
+//!   not emulated, so these are mapped on the bus directly.
 //! * Peripheral windows: physical bases from the firmware's static MMU table
 //!   \[M\]. `0xFFDxxxxx` addresses (such as the USB controller `0xFFD36600`) are
 //!   the virtual aliases of `0x200xxxxx` and are therefore not mapped here.
@@ -85,6 +86,14 @@ pub const NOR_PA_BASE: u32 = 0x0000_0000;
 /// MCUSW duplicate at PA 0x30100000, the constructed type-8 physical base
 /// that gives VA 0xF0100000 through the VA formula \[M, lori47 harness\].
 pub const MCUSW_PA_BASE: u32 = 0x3010_0000;
+/// PPM partition (texts and fonts): flash offset and size, from the chip's own
+/// table of contents at flash 0x40000 (entry "PPM") \[H\].
+pub const PPM_FLASH: u32 = 0x0152_0000;
+pub const PPM_SIZE: u32 = 0x008A_0000;
+/// The firmware reads the PPM at the fixed VA 0xF14E0000 (0xF061FEB8 \[M\]), as
+/// far from the MCUSW as in flash. This PA gives that VA like
+/// [`MCUSW_PA_BASE`], and is constructed in the same way \[I\].
+pub const PPM_PA_BASE: u32 = MCUSW_PA_BASE + (PPM_FLASH - MCUSW_FLASH);
 /// MCUSW entry point \[M\].
 pub const ENTRY: u32 = 0xF010_03D0;
 /// The architectural IRQ vector (high vectors).
@@ -156,14 +165,15 @@ pub struct OutsideNor {
     pub len: usize,
 }
 
-/// Build the chip contents: erased (0xFF), then data records and certificates.
+/// Build the chip contents from the files of a firmware package: erased (0xFF),
+/// then data records and certificates, each at the flash address it carries.
 ///
 /// Each certificate exists once per root key; the copies differ in their
 /// signature bytes and the last one wins.
-pub fn nor_from_fpsx(img: &FpsxImage) -> Result<Rc<[u8]>, OutsideNor> {
+pub fn nor_from_fpsx(files: &[FpsxImage]) -> Result<Rc<[u8]>, OutsideNor> {
     let mut nor = vec![0xFF; NOR_SIZE];
-    let records = img.records.iter().map(|r| (r.flash_addr, &r.data));
-    let certs = img.certificates.iter().map(|c| (c.flash_addr, &c.data));
+    let records = files.iter().flat_map(|f| &f.records).map(|r| (r.flash_addr, &r.data));
+    let certs = files.iter().flat_map(|f| &f.certificates).map(|c| (c.flash_addr, &c.data));
     for (addr, data) in records.chain(certs) {
         let start = addr as usize;
         nor.get_mut(start..start.saturating_add(data.len()))
@@ -539,6 +549,7 @@ impl PhysBus {
             nor_window(NOR_BASE, NOR_SIZE as u32, 0),
             nor_window(NOR_PA_BASE, NOR_SIZE as u32, 0),
             nor_window(MCUSW_PA_BASE, MCUSW_SIZE, MCUSW_FLASH),
+            nor_window(PPM_PA_BASE, PPM_SIZE, PPM_FLASH),
         ];
         PhysBus { nor: Nor::new(nor), code_changes: Vec::new(), windows, regs, last_fault: None }
     }
@@ -720,7 +731,7 @@ impl RapMachine {
 
         let trail = Rc::new(RefCell::new(VecDeque::with_capacity(TRAIL)));
         let (t, clock, lines) = (trail.clone(), timers.clone(), intc.clone());
-        let (chip, coprocessor, memory) = (bt, dsp.clone(), bus.clone());
+        let (chip, coprocessor, i2c_bus, memory) = (bt, dsp.clone(), i2c.clone(), bus.clone());
         let mut poll_at = 0;
         cpu.add_block_hook(1, 0, move |cpu, pc, _| {
             // Counter reads need the time inside a run; interrupts are only
@@ -729,6 +740,7 @@ impl RapMachine {
             if cpu.icount >= poll_at {
                 poll_at = cpu.icount + COUNTER_TICK_INSNS;
                 chip.poll(cpu.icount, &mut memory.borrow_mut());
+                i2c_bus.lock().unwrap().poll(cpu.icount, &mut lines.lock().unwrap());
                 coprocessor.lock().unwrap().poll(cpu.icount, &mut memory.borrow_mut(), &mut lines.lock().unwrap());
                 cpu.irq_request(irq_level(&clock, &lines, cpu.icount));
             }

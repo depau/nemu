@@ -3,21 +3,26 @@
 //! the state there; the next model change comes from that report.
 //!
 //! `cargo run --release --example nemu-boot-rm561 [path/to/rm561__09.98.mcusw [icount limit]]`
+//!
+//! The other flash files of the package ([`OTHER_FILES`]) must lie beside it.
 
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::rc::Rc;
 
 use nemu_cpu_arm926::{uc_error, Reg, RegisterARM};
 use nemu_family_rap::{
     bootinfo::{rm561_boot_info, RM561_IMAGE_TABLE, RM561_TAGS},
     nor_from_fpsx, RapMachine, COUNTER_TICK_INSNS, ENTRY,
 };
-use nemu_firmware::load_fpsx;
+use nemu_firmware::{load_fpsx, FpsxImage};
 
 const FIRMWARE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../firmware/rm561/files/Nokia 2700 (RM-561) 9.98/RM-561/rm561__09.98.mcusw"
 );
+/// Extensions of the PPM (texts and fonts) and the content image. The package has
+/// three content images; this one belongs to product code 0579811 (its .vpl).
+const OTHER_FILES: [&str; 2] = ["ppm_mh", "image_mh_blac"];
 const CHUNK: usize = 100_000;
 /// Default limit. The first timeout of timer 44 is 4 s, or 940 M instructions.
 const CLEAN_ICOUNT: u64 = 2_000_000_000;
@@ -173,8 +178,19 @@ fn report(m: &RapMachine, stop: &Stop) {
     }
 }
 
+fn load(path: &Path) -> Result<FpsxImage, String> {
+    let bytes = std::fs::read(path).map_err(|e| {
+        format!(
+            "cannot read firmware {}: {e}\nnemu ships no firmware; pass the path to rm561__09.98.mcusw, \
+             with the .ppm_mh and .image_mh_blac files beside it",
+            path.display()
+        )
+    })?;
+    load_fpsx(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+}
+
 fn main() -> ExitCode {
-    let path = std::env::args().nth(1).unwrap_or_else(|| FIRMWARE.into());
+    let path = PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| FIRMWARE.into()));
     let limit = match std::env::args().nth(2).map(|n| n.parse()).transpose() {
         Ok(n) => n.unwrap_or(CLEAN_ICOUNT),
         Err(e) => {
@@ -182,20 +198,12 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let bytes = match std::fs::read(&path) {
-        Ok(b) => b,
-        Err(e) => {
-            eprintln!("error: cannot read firmware {path}: {e}\nnemu ships no firmware; pass the path to rm561__09.98.mcusw");
-            return ExitCode::FAILURE;
-        }
-    };
-    let nor: Rc<[u8]> = match load_fpsx(&bytes)
-        .map_err(|e| e.to_string())
-        .and_then(|i| nor_from_fpsx(&i).map_err(|e| e.to_string()))
-    {
+    let paths = [path.clone()].into_iter().chain(OTHER_FILES.map(|ext| path.with_extension(ext)));
+    let files: Result<Vec<_>, _> = paths.map(|p| load(&p)).collect();
+    let nor = match files.and_then(|f| nor_from_fpsx(&f).map_err(|e| e.to_string())) {
         Ok(nor) => nor,
         Err(e) => {
-            eprintln!("error: {path}: {e}");
+            eprintln!("error: {e}");
             return ExitCode::FAILURE;
         }
     };
