@@ -23,8 +23,8 @@ about 150 of 2.2 million pixels differ by more than 6 %, in all three states.
   for the power key, which sits on the top edge of the real phone and would
   not be seen from the front; here it stands out above the shell.
 - `body` fills the viewBox from 0,0. Outside the shell it is transparent.
-- No element with an id has a transform on it or above it, except `nokia`.
-  The tilted ovals of the keypad are written out as curves for that reason.
+- No element with an id has a transform on it or above it. The tilted ovals
+  of the keypad are written out as curves for that reason.
 
 ## Elements
 
@@ -32,7 +32,7 @@ about 150 of 2.2 million pixels differ by more than 6 %, in all three states.
 |---|---|
 | `body` | Shell, the light grey band with its bowl, the cover inside the band, and the foot of the power key. Fills the viewBox. |
 | `earpiece` | The groove with five holes. |
-| `logo`, `nokia` | The plate and the logotype, a `<text>` stretched 1.46× horizontally. |
+| `logo`, `nokia` | The plate, 150 × 32, and the logotype: five letters **drawn here** from straight lines and arcs, no longer text. |
 | `screen` | The glass of the display, a plain `<rect>`, 336 × 234. |
 | `screen_frame` | The edge of the glass. It lies over `screen` and gives it its shape. |
 | `navi` | The artwork of the three keys below the display. Not a touch area. |
@@ -140,12 +140,25 @@ touch area, so the edge of the area never shows. The power key gets lower.
 The elements of the pressed look are the groups with `opacity="0"` inside the
 `key_*` groups, after the artwork. None of them is in `lit`.
 
-**Lit.** On the real phone yellow-green light shines through digits, letters
-and signs and a little around the keys. The legends in `lit` are `#5fb800`,
-darker than the light itself, so that they can be read on the silver of a key
-in daylight; the glow around the keys is `#c6ee3a`. `lit` holds no ground and
-no shell. The light of the display is not in it: that is the ground colour
-above.
+**Lit.** Two photographs with the light on show what it does, and `lit` does
+no more:
+
+- The keys stay as they are. There is no outline and no glow around them.
+- Only digits, letters and signs are lit, green, `#35a51d`, and unevenly: the
+  light comes from the middle of the phone. It is full on the middle column
+  and on the letters beside it and gone at the outer digits, which stay in
+  their dark print. In the lowest row only the "0" is lit. Two gradients
+  across the keypad do that, `#light` and `#light_low`.
+- The marks of `C` and of the double key are not lit, and the blue stroke
+  stays.
+- The light escapes in two places, as a thin broken line, `#a9e23c`: at the
+  outer end of `C` and at the tips of the menu key.
+- A hint of light lies in the gap below each oval, at a fifth of its
+  strength. The photographs, taken in daylight, do not show it; it is what
+  remains in the dark.
+
+`lit` holds no ground and no shell. The light of the display is not in it:
+that is the ground colour above, and it is much stronger than the keys.
 
 ## Colours and materials
 
@@ -158,7 +171,7 @@ above.
 | `C` key, double key | Grey | gradient `#e2e3dc` … `#a9aba3` (`#grey_key`) |
 | Stroke on the menu key | Blue print | `#2c9dc6` |
 | Legends | Dark green print | `#1d4a38`. `C` is an open arc, thick in the middle, and not a letter; the marks of the double key are thick rounded angles |
-| Logotype | Silver on a dark plate | `#d8dad4` on `#15181f` |
+| Logotype | Matt silver on a dark grey plate | `#c6c8c2` on `#25272b`; the rim of the plate `#363940`, hardly seen |
 | Power key | Black rubber | `#2a2d35`, lighter than the real one so that it shows on black |
 
 The photographs show a blue that is greyer than this, `#3c4048` to `#464e58`,
@@ -168,8 +181,8 @@ blue in it.
 
 ## Fonts
 
-Legends and logotype are live text in Liberation Sans, falling back to Arimo,
-Arial and Helvetica, as in `rm561.svg`. The digits have an outline of 0.9
+The legends are live text in Liberation Sans, falling back to Arimo, Arial
+and Helvetica, as in `rm561.svg`. The digits have an outline of 0.9
 units in their own colour, which makes them heavier. Render the sheets at
 build time; do not depend on fonts on the device.
 
@@ -197,10 +210,20 @@ of them is traced, embedded or copied.
 | Nokia 3310 in hand.jpg | Asimzb | CC BY-SA 3.0 | The double key. |
 | Nokia 3310 grey front.jpg | Multicherry | CC BY-SA 4.0 | Shapes, the dots. |
 | Nokia 3310 grey top.jpg | Multicherry | CC BY-SA 4.0 | The power key: about half as wide as the phone, in the middle. |
+| Nokia3310.jpg | Rtz | public domain | The light of the keys, and where it escapes. |
+| European Nokia 3310.jpg | BosnaIHercegovinaYT | CC BY-SA 4.0 | The light of the keys: which marks are lit. The logotype. |
 
 The size of the real phone, 48 × 113 mm, is from Nokia's own page of 2000.
 The outline, the band, the display and the keys lie within about 5 units of
 the first photograph when the drawing is laid over it.
+
+The logotype was measured in three photographs (Smial, Multicherry,
+BosnaIHercegovinaYT). The plate is 4.6 to 5.0 times as wide as high there and
+4.7 here: 150 units wide and in the middle, its upper edge 209 units below the
+top of the shell.
+The letters fill it to 5.5 units at the sides and 4.5 above and below. They
+are heavy and square-shouldered, with stems of 7.8 units, and stand 1.6 to 2.9
+units apart; the "O" is a rounded rectangle.
 
 ## Where it leaves the real phone
 
@@ -218,4 +241,5 @@ the first photograph when the drawing is laid over it.
 
 Drawn from scratch for nemu from the proportions of the real phone
 (GPL-3.0-or-later, like the rest of the repository). It contains no traced
-or embedded third-party artwork; the logotype is plain text.
+or embedded third-party artwork; the logotype is drawn from straight lines
+and arcs after the measurements above.
