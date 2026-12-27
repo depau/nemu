@@ -121,6 +121,9 @@ North-star interaction (user's): plug nemu into a Windows VM running **Nokia PC 
 - **EMU TODAY / phase A (cheap)**: the DKU-2-era device presents CDC-ACM serial over USB; the OBEX/service protocols (PC Suite, Oxygen) run over that serial stream. So: emulate the phone-side serial protocol directly against a host pty or TCP socket long before USB exists. Same trick as djr's FBUS PTY (Gammu connects today on 3310).
 - **Phase B (full USB)**: emulate the phone-side USB device controller + descriptors (composite device: serial/modem/OBEX), expose to host as a virtual USB device via **USB/IP** (`vhci_hcd` on Linux; usbredir into QEMU/VMware for the Windows VM). The 3310's FBUS/MBUS service lines get the same treatment over a socket or pty trivially.
 - Unknown to research when we get there: which USB controller RM-561 has (likely MUSB/OTG-class or NXP ISP-derived).
+- **Corrected 2026-12-27 by live-phone probe** ([live 2700 probe](research/2026-12-27-live-2700-probe.md)): the phone does NOT multiplex services over one serial stream. It exposes a CDC-WHCM composite with **seven separate channels**: AT modem, three OBEX, vendor serial, Phonet, and one unidentified (15 USB interfaces; VID `0421:028f`, bcdDevice 9.97). Phase A therefore means emulating each service protocol *on its own channel*, each mapped to a host pty or TCP socket. Same trick as djr's FBUS PTY (Gammu connects today on 3310), just per-channel.
+- Phase A note: the DKU-2-era single-stream description above is kept for history; it was wrong for RM-561.
+- **USB controller still unidentified, constrained**: needs 9 IN + 7 OUT endpoints, which makes ISP1362 unlikely; MUSB/OTG-class or TI's OMAP full-speed controller remain candidates. Cheap next probe: find the descriptor strings in the MCUSW image and trace the code that sends them.
 
 ## Validation plan
 
