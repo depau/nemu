@@ -17,7 +17,7 @@ use jni::sys::{jboolean, jint, jlong, jsize};
 use jni::JNIEnv;
 use nemu_host::{
     contact_request, contacts, new_identity, Added, Cable, End, Firmware, Identity, Key, Legacy,
-    Oddity, Offer, Phone, Phones, Place, Progress, RangeProblem, Request, State, Stopped, Store,
+    Oddity, Offer, Phone, Phones, Place, Progress, Plane, RangeProblem, Request, State, Stopped, Store,
 };
 use serde_json::{json, Map, Value};
 
@@ -148,6 +148,7 @@ const BLUETOOTH: jint = 128;
 const WAITS: jint = 256;
 const LIT: jint = 512;
 const LIGHT: jint = 1024;
+const WANTS_CAMERA: jint = 2048;
 
 /// Those bits of `bits` that are true.
 fn flags(bits: &[(bool, jint)]) -> jint {
@@ -239,6 +240,7 @@ fn status(env, phone: jlong, out: JIntArray<'l>) -> () {
             (s.waiting.is_some(), WAITS),
             (s.lit, LIT),
             (s.light, LIGHT),
+            (s.wants_camera, WANTS_CAMERA),
         ]);
         let cable = match s.cable {
             Cable::Unplugged => 0,
@@ -329,6 +331,26 @@ fn picture(env, phone: jlong, out: JByteBuffer<'l>, seen: jint) -> jint {
         }
     }
     Ok(serial)
+}
+
+fn cameraFrame(
+    env, phone: jlong, y: JByteBuffer<'l>, u: JByteBuffer<'l>, v: JByteBuffer<'l>, width: jint, height: jint,
+    yStride: jint, uvStride: jint, uvPixelStride: jint, rotation: jint,
+) -> () {
+    // It comes from the camera's thread, which hears late that a phone is closed.
+    let Some(phone) = list()?.phone(phone) else { return Ok(()) };
+    let plane = |buffer, row: jint, step: jint| -> Result<Plane, Fault> {
+        let (at, size) = (env.get_direct_buffer_address(buffer)?, env.get_direct_buffer_capacity(buffer)?);
+        // SAFETY: the buffer has this size, and Java keeps it until the call returns.
+        let data = unsafe { std::slice::from_raw_parts(at, size) };
+        Ok(Plane { data, row: row.max(0) as usize, step: step.max(0) as usize })
+    };
+    let planes = [plane(&y, yStride, 1)?, plane(&u, uvStride, uvPixelStride)?, plane(&v, uvStride, uvPixelStride)?];
+    if phone.camera_frame([width, height].map(|n| n.max(0) as usize), rotation.max(0) as u32, planes) {
+        Ok(())
+    } else {
+        Err(Fault::Caller("the planes do not fit the size of the picture"))
+    }
 }
 
 fn sound(env, phone: jlong, out: JShortArray<'l>) -> jint {

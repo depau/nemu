@@ -12,6 +12,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
 use chrono::Local;
+use nemu_core::{CameraFrame, Plane};
 use nemu_family_rap::{clock::ClockAdvance, identity::Oddity, RapMachine, Restart};
 use nemu_group::Names;
 use nemu_usb::files::{Error, Place, Request};
@@ -93,6 +94,8 @@ pub struct Status {
     pub cable: Cable,
     /// The phone's Bluetooth is on.
     pub bluetooth: bool,
+    /// The phone wants to know what the camera of this device sees, see [`Phone::camera_frame`].
+    pub wants_camera: bool,
     /// The other phones in Bluetooth range.
     pub in_range: Arc<[InRange]>,
     /// It is [`State::Paused`] because of this phone, not because the user paused it.
@@ -230,6 +233,8 @@ struct Shared {
     status: Mutex<Status>,
     frame: Mutex<Frame>,
     mixer: Arc<Mutex<Mixer>>,
+    /// What the camera sees, if the phone has not taken it yet.
+    camera: Mutex<CameraFrame>,
     /// Is a card wanted in the phone, and the file that it is in, if not the phone's own.
     card: Mutex<(bool, Option<PathBuf>)>,
     /// The results of requests that nobody has taken yet.
@@ -280,6 +285,7 @@ impl Shared {
             s.lit &= state.awake();
             s.light &= state.awake();
             s.vibrating &= state.awake();
+            s.wants_camera &= state.awake();
             if !state.awake() {
                 (s.vibra, s.sounds, s.music) = (0, false, false);
             }
@@ -372,6 +378,7 @@ impl Phone {
             card,
             cable: Cable::Unplugged,
             bluetooth: false,
+            wants_camera: false,
             in_range: Arc::new([]),
             waiting: None,
             range_problem: None,
@@ -401,6 +408,7 @@ impl Phone {
             status: Mutex::new(status),
             frame: Mutex::new(Frame { size: [width, height], pixels: vec![0; width * height * 3], serial: 0 }),
             mixer: Arc::new(Mutex::new(Mixer::new())),
+            camera: Mutex::default(),
             card: Mutex::new((card, files.card)),
             results: Mutex::default(),
             booted: Mutex::new(None),
@@ -557,6 +565,13 @@ impl Phone {
     /// Press or release a key. The phone sees every press for at least 100 ms.
     pub fn key(&self, key: Key, down: bool) {
         self.order(Order::Key(key, down));
+    }
+
+    /// What the camera of this device sees now, while [`Status::wants_camera`]: size, by how many degrees to turn it
+    /// clockwise so that it stands upright, and the planes Y, U and V. They are copied. The phone looks 15 times a
+    /// second; until the first picture it sees only darkness. False if the planes do not fit the size.
+    pub fn camera_frame(&self, size: [usize; 2], rotation: u32, planes: [Plane; 3]) -> bool {
+        !self.with_status(|s| s.wants_camera) || self.shared.camera.lock().unwrap().fill(size, rotation, planes)
     }
 
     /// Put the memory card in, or take it out. As with a real phone, what it is writing then
@@ -940,6 +955,7 @@ impl Runner {
         // The phone's time at `wall` was `base`. Its clock runs like ours from there.
         let (mut wall, mut base, mut paced) = (Instant::now(), 0, false);
         let mut heard = false;
+        let mut looks = false;
         // The start of the second over which the speeds are measured.
         let (mut second, mut time_then, mut work_then) = (wall, 0, 0);
         loop {
@@ -1162,6 +1178,19 @@ impl Runner {
                 phone.machine.set_cpu_speed(governor.percent);
             }
 
+            let looked = std::mem::replace(&mut looks, phone.machine.rap().is_some_and(RapMachine::wants_camera));
+            if looks || looked {
+                let mut sees = self.shared.camera.lock().unwrap();
+                // Android has a camera. ponytail: elsewhere a test picture, until there is code for webcams.
+                if looks && !looked && cfg!(not(target_os = "android")) {
+                    *sees = CameraFrame::test_picture();
+                }
+                if let Some(machine) = phone.machine.rap_mut().filter(|_| looks && sees.size[0] != 0) {
+                    machine.set_camera_frame(&mut sees);
+                }
+                sees.clear();
+            }
+
             let outputs = phone.machine.take_outputs();
             let mut mixer = self.shared.mixer.lock().unwrap();
             mixer.push(model.hz.samples(guest), outputs);
@@ -1211,7 +1240,7 @@ impl Runner {
                 s.state = state;
                 (s.vibra, s.sounds, s.music) = (vibra, sounds, music);
                 (s.lit, s.light, s.vibrating, s.pictures) = (phone.lit(), phone.light(), vibra > 0, pictures);
-                s.cable = end;
+                (s.cable, s.wants_camera) = (end, looks);
                 if progress.map(|p| p.0) != s.progress.map(|p| p.0) || told.elapsed() > PROGRESS {
                     (s.progress, told) = (progress, now);
                 }

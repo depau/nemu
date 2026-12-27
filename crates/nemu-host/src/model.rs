@@ -102,6 +102,10 @@ impl Model {
         matches!(&self.board, Board::Rap(b) if b.bluetooth())
     }
 
+    pub fn camera(&self) -> bool {
+        matches!(&self.board, Board::Rap(b) if b.camera())
+    }
+
     /// The files of a firmware, in the order of [`nemu_firmware::Part::ALL`]: what each has, and how its name ends.
     pub fn firmware_parts(&self) -> &'static [(&'static str, &'static str)] {
         match self.board {
@@ -160,6 +164,7 @@ pub(crate) fn can(model: &Model) -> Vec<&'static str> {
         ("card", model.card_slot()),
         ("cable", model.usb),
         ("bluetooth", model.bluetooth()),
+        ("camera", model.camera()),
         ("fakeSim", model.fake_sim),
         // a phone without a SIM does not look for one
         ("fakeNetwork", model.fake_sim && matches!(model.board, Board::Rap(_))),
@@ -189,6 +194,7 @@ mod tests {
             assert_eq!(keys(model).count(), model.keys().count(), "{}", model.model);
         }
         assert_eq!((&first().model[..], can(&known("NHM-5").unwrap())), ("RM-561", vec!["fakeSim"]));
+        assert!(can(&first()).contains(&"camera"));
         assert!(Key::ALL.iter().map(|k| k.name()).eq(nemu_profile::KEYS));
     }
 }

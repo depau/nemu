@@ -149,6 +149,12 @@ internal object Native {
     const val LIT = 512
     /** The light of the display and the keys is on. A display like that of the 3310 can be read without it, too. */
     const val LIGHT = 1024
+    /**
+     * The phone's camera is on: give it what the camera of this device sees, with [cameraFrame]. It goes off about a second
+     * after the phone has switched the camera off, and while the phone is paused. Never without "camera" in `can`,
+     * see [models].
+     */
+    const val WANTS_CAMERA = 2048
 
     /**
      * Rare things, as JSON. Only the keys that there is something to say about:
@@ -183,6 +189,23 @@ internal object Native {
      * the picture is black.
      */
     external fun picture(phone: Long, out: ByteBuffer, seen: Int): Int
+
+    /**
+     * What the camera sees now, while [WANTS_CAMERA]. The planes are those of Android's `YUV_420_888`, as direct buffers with
+     * the strides in bytes; the last row of each may end with its last pixel. They are copied, in about a millisecond, from
+     * whatever thread this is.
+     *
+     * [rotation] is how far to turn the picture clockwise so that it stands upright, 0, 90, 180 or 270, and [width] and
+     * [height] are those before that. The phone takes the middle in its own shape, 3 to 4 upright. Its photos have
+     * 1200 x 1600 pixels and it looks 15 times a second, so more than that is of no use. Until the first call
+     * it shows a dark picture, also if there never is one; on a computer a test picture.
+     *
+     * Ignored if the phone wants none, or is closed.
+     */
+    external fun cameraFrame(
+        phone: Long, y: ByteBuffer, u: ByteBuffer, v: ByteBuffer, width: Int, height: Int,
+        yStride: Int, uvStride: Int, uvPixelStride: Int, rotation: Int,
+    )
 
     /**
      * Fill [out] with the next sound, 48 kHz, left and right in turn, for a thread that plays it. Returns
@@ -568,7 +591,7 @@ internal object Native {
      * [{"model": "RM-561", "name": "Nokia 2700 classic", "width": 240, "height": 320, "pixelShape": [1, 1],
      *   "keys": {"0": 0, …, "9": 9, "star": 10, "hash": 11, "up": 12, "down": 13, "left": 14, "right": 15,
      *            "centre": 16, "soft_left": 17, "soft_right": 18, "call": 19, "end": 20},
-     *   "can": ["card", "cable", "bluetooth", "fakeSim", "fakeNetwork"],
+     *   "can": ["card", "cable", "bluetooth", "camera", "fakeSim", "fakeNetwork"],
      *   "identifiers": ["imei", "bluetooth", "serial", "longSerial"],
      *   "firmwares": [{"id": "5f0c13aa", "version": "9.98", "date": "2010-09-06", "languages": "MH",
      *                  "content": "mh_black", "products": ["0579811"], "bundled": true, "phones": ["…"]}, …],
