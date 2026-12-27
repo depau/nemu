@@ -1,0 +1,281 @@
+//! A SIM card made by Nemu: enough of GSM 11.11 for a phone to start and to keep names and
+//! messages on it. It belongs to the test network 001 01, has no PIN and no secret key.
+//!
+//! It speaks the protocol T=0 in bytes. The phone sends five: class, command, two parameters and
+//! a length. The card repeats the command, then the data follows, from whoever has it, and at the
+//! end the card says in two bytes how it went.
+
+const MF: u16 = 0x3F00;
+const TELECOM: u16 = 0x7F10;
+const GSM: u16 = 0x7F20;
+/// Phones for 1800 MHz can ask for the directory under this name. It is the same.
+const DCS: u16 = 0x7F21;
+
+const OK: [u8; 2] = [0x90, 0x00];
+const NO_FILE_SELECTED: [u8; 2] = [0x94, 0x00];
+const OUT_OF_RANGE: [u8; 2] = [0x94, 0x02];
+const NOT_FOUND: [u8; 2] = [0x94, 0x04];
+const WRONG_KIND: [u8; 2] = [0x94, 0x08];
+const WRONG_LENGTH: [u8; 2] = [0x67, 0x00];
+const UNKNOWN_COMMAND: [u8; 2] = [0x6D, 0x00];
+const UNKNOWN_CLASS: [u8; 2] = [0x6E, 0x00];
+
+struct File {
+    directory: u16,
+    id: u16,
+    /// Length of a record, or 0 if the file is one piece.
+    record: usize,
+    /// May the phone write to it?
+    writable: bool,
+    data: Vec<u8>,
+}
+
+pub(crate) struct Card {
+    files: Vec<File>,
+    directory: u16,
+    file: Option<usize>,
+    /// The record that "next", "previous" and "current" refer to, from 1; 0 at first.
+    record: usize,
+    /// What the phone sent of a command.
+    received: Vec<u8>,
+    /// What GET RESPONSE will get.
+    response: Vec<u8>,
+}
+
+/// Two digits in a byte, the first one in the low half.
+fn digits(text: &str) -> Vec<u8> {
+    let digit = |c: u8| if c == b'F' { 0xF } else { c - b'0' };
+    text.as_bytes().chunks_exact(2).map(|pair| digit(pair[1]) << 4 | digit(pair[0])).collect()
+}
+
+impl Card {
+    pub(crate) fn new() -> Self {
+        let mut files = Vec::new();
+        let mut add = |directory, id, record, writable, data: Vec<u8>| files.push(File { directory, id, record, writable, data });
+        // the number of the card
+        add(MF, 0x2FE2, 0, false, digits("8900101000000000000F"));
+        // language: no preference
+        add(GSM, 0x6F05, 0, true, vec![0xFF; 4]);
+        // IMSI 001 01 0000000001, with its length and a digit that says it is odd
+        add(GSM, 0x6F07, 0, false, [vec![8], digits("9001010000000001")].concat());
+        add(GSM, 0x6F20, 0, true, [vec![0xFF; 8], vec![7]].concat()); // no key for encryption
+        add(GSM, 0x6F30, 0, true, vec![0xFF; 24]); // preferred networks
+        add(GSM, 0x6F31, 0, false, vec![0]); // do not look for the home network
+        // what the card can: names (service 2), messages (4), preferred networks (7), message
+        // centres (12)
+        add(GSM, 0x6F38, 0, false, vec![0xCC, 0x30, 0xC0, 0, 0]);
+        add(GSM, 0x6F74, 0, true, vec![0; 16]); // frequencies seen last
+        add(GSM, 0x6F78, 0, false, vec![0, 2]); // access class 1
+        add(GSM, 0x6F7B, 0, true, vec![0xFF; 12]); // forbidden networks
+        // no place known, not registered
+        add(GSM, 0x6F7E, 0, true, vec![0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFE, 0, 1]);
+        add(GSM, 0x6FAD, 0, false, vec![0, 0, 0]); // for normal use
+        add(GSM, 0x6FAE, 0, false, vec![2]); // phase 2
+        add(GSM, 0x6FB7, 0, false, digits("112FFF")); // emergency number
+        add(TELECOM, 0x6F3A, 32, true, vec![0xFF; 32 * 100]); // names
+        let message = [vec![0], vec![0xFF; 175]].concat();
+        add(TELECOM, 0x6F3C, 176, true, message.repeat(15));
+        add(TELECOM, 0x6F42, 40, true, vec![0xFF; 40]); // message centre
+        add(TELECOM, 0x6F43, 0, true, vec![0xFF; 2]); // number of the last message
+        Card { files, directory: MF, file: None, record: 0, received: Vec::new(), response: Vec::new() }
+    }
+
+    /// Switched on. It says that it could go faster, which phones do not take up.
+    pub(crate) fn reset(&mut self) -> Vec<u8> {
+        (self.directory, self.file, self.record) = (MF, None, 0);
+        self.received.clear();
+        self.response.clear();
+        vec![0x3B, 0x10, 0x05]
+    }
+
+    /// The phone sent a byte: what the card answers, often nothing yet.
+    pub(crate) fn byte(&mut self, byte: u8) -> Vec<u8> {
+        self.received.push(byte);
+        // Agreeing on the speed: the answer is the usual one, whatever the phone asks for.
+        if self.received[0] == 0xFF {
+            let parts = self.received.get(1).map_or(0, |p| (p >> 4 & 7).count_ones() as usize);
+            if self.received.len() < 3 + parts {
+                return Vec::new();
+            }
+            self.received.clear();
+            return vec![0xFF, 0x00, 0xFF];
+        }
+        let [class, command, p1, p2, length, ..] = self.received[..] else { return Vec::new() };
+        // The commands that come with data: write, select, and those with a PIN or a tool kit
+        let has_data = matches!(command, 0xA4 | 0xD6 | 0xDC | 0x20 | 0x24 | 0x26 | 0x28 | 0x2C | 0xA2 | 0x32 | 0x88 | 0x10 | 0x14 | 0xC2);
+        if class == 0xA0 && has_data && self.received.len() < 5 + usize::from(length) {
+            return if self.received.len() == 5 { vec![command] } else { Vec::new() };
+        }
+        let data = self.received.split_off(5);
+        self.received.clear();
+        if class != 0xA0 {
+            return UNKNOWN_CLASS.into();
+        }
+        let wanted = if length == 0 { 256 } else { usize::from(length) };
+        let result = match command {
+            0xA4 => self.select(&data),
+            0xD6 => self.write_binary(p1, p2, &data),
+            0xDC => self.write_record(p1, p2, &data),
+            0xB0 => self.read_binary(p1, p2, wanted),
+            0xB2 => self.read_record(p1, p2, wanted),
+            0xC0 if self.response.len() >= wanted => Ok(self.response[..wanted].to_vec()),
+            0xC0 => Err(WRONG_LENGTH),
+            0xF2 => {
+                let about = self.about_directory();
+                about.get(..wanted).map(<[u8]>::to_vec).ok_or(WRONG_LENGTH)
+            }
+            _ => Err(UNKNOWN_COMMAND),
+        };
+        if command != 0xA4 {
+            self.response.clear();
+        }
+        match result {
+            // the command was repeated before the data came
+            Ok(answer) if has_data => [answer, OK.into()].concat(),
+            Ok(answer) => [vec![command], answer, OK.into()].concat(),
+            Err(status) => status.into(),
+        }
+    }
+
+    /// The answer says how long the description is that GET RESPONSE can get.
+    fn select(&mut self, id: &[u8]) -> Result<Vec<u8>, [u8; 2]> {
+        let &[high, low] = id else { return Err(WRONG_LENGTH) };
+        let id = u16::from_be_bytes([high, low]);
+        if matches!(id, MF | TELECOM | GSM | DCS) {
+            (self.directory, self.file) = (id, None);
+            self.response = self.about_directory();
+        } else {
+            let directory = if self.directory == DCS { GSM } else { self.directory };
+            let i = self.files.iter().position(|f| f.id == id && f.directory == directory).ok_or(NOT_FOUND)?;
+            self.file = Some(i);
+            self.response = self.files[i].about();
+        }
+        self.record = 0;
+        Err([0x9F, self.response.len() as u8])
+    }
+
+    /// GSM 11.11, 9.2.1.
+    fn about_directory(&self) -> Vec<u8> {
+        let [high, low] = self.directory.to_be_bytes();
+        let kind = if self.directory == MF { 1 } else { 2 };
+        let inside = |directory| self.files.iter().filter(|f| f.directory == directory).count() as u8;
+        let (directories, files) = match self.directory {
+            MF => (2, inside(MF)),
+            DCS => (0, inside(GSM)),
+            directory => (0, inside(directory)),
+        };
+        // no PIN is asked for; three tries for each PIN and ten for its key
+        [&[0, 0, 0x20, 0, high, low, kind, 0, 0, 0, 0, 0, 9][..], &[0x80, directories, files, 4, 0, 0x83, 0x8A, 0x83, 0x8A]].concat()
+    }
+
+    fn selected(&mut self, records: bool) -> Result<&mut File, [u8; 2]> {
+        let file = &mut self.files[self.file.ok_or(NO_FILE_SELECTED)?];
+        if (file.record != 0) == records { Ok(file) } else { Err(WRONG_KIND) }
+    }
+
+    fn read_binary(&mut self, high: u8, low: u8, length: usize) -> Result<Vec<u8>, [u8; 2]> {
+        let at = usize::from(u16::from_be_bytes([high, low]));
+        self.selected(false)?.data.get(at..at + length).map(<[u8]>::to_vec).ok_or(OUT_OF_RANGE)
+    }
+
+    fn write_binary(&mut self, high: u8, low: u8, data: &[u8]) -> Result<Vec<u8>, [u8; 2]> {
+        let at = usize::from(u16::from_be_bytes([high, low]));
+        let file = self.selected(false)?;
+        file.write(at, data)
+    }
+
+    /// The bytes of the record that the parameters mean. 2: next, 3: previous, 4: this number, or
+    /// the current one for 0.
+    fn find_record(&mut self, number: u8, mode: u8, length: usize) -> Result<usize, [u8; 2]> {
+        let current = self.record;
+        let file = self.selected(true)?;
+        let (size, count) = (file.record, file.data.len() / file.record);
+        let record = match mode {
+            2 => current + 1,
+            3 if current == 0 => count,
+            3 => current - 1,
+            4 if number == 0 => current,
+            4 => number.into(),
+            _ => return Err([0x6B, 0x00]),
+        };
+        if !(1..=count).contains(&record) {
+            return Err(OUT_OF_RANGE);
+        }
+        if length != size {
+            return Err(WRONG_LENGTH);
+        }
+        if mode != 4 {
+            self.record = record;
+        }
+        Ok((record - 1) * size)
+    }
+
+    fn read_record(&mut self, number: u8, mode: u8, length: usize) -> Result<Vec<u8>, [u8; 2]> {
+        let at = self.find_record(number, mode, length)?;
+        Ok(self.selected(true)?.data[at..at + length].to_vec())
+    }
+
+    fn write_record(&mut self, number: u8, mode: u8, data: &[u8]) -> Result<Vec<u8>, [u8; 2]> {
+        let at = self.find_record(number, mode, data.len())?;
+        self.selected(true)?.write(at, data)
+    }
+}
+
+impl File {
+    /// GSM 11.11, 9.2.1.
+    fn about(&self) -> Vec<u8> {
+        let ([high, low], [id_high, id_low]) = ((self.data.len() as u16).to_be_bytes(), self.id.to_be_bytes());
+        // reading needs PIN 1, writing the same or the maker of the card
+        let access = if self.writable { 0x11 } else { 0x14 };
+        let structure = u8::from(self.record != 0);
+        vec![0, 0, high, low, id_high, id_low, 4, 0, access, 0xFF, 0x44, 1, 2, structure, self.record as u8]
+    }
+
+    fn write(&mut self, at: usize, data: &[u8]) -> Result<Vec<u8>, [u8; 2]> {
+        if !self.writable {
+            return Err([0x98, 0x04]);
+        }
+        self.data.get_mut(at..at + data.len()).ok_or(OUT_OF_RANGE)?.copy_from_slice(data);
+        Ok(Vec::new())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn send(card: &mut Card, bytes: &[u8]) -> Vec<u8> {
+        bytes.iter().flat_map(|&b| card.byte(b)).collect()
+    }
+
+    #[test]
+    fn files_and_records() {
+        let mut card = Card::new();
+        assert_eq!(card.reset(), [0x3B, 0x10, 0x05]);
+        assert_eq!(send(&mut card, &[0xFF, 0x00, 0xFF]), [0xFF, 0x00, 0xFF]);
+        // the IMSI is in the directory GSM, not in the first one
+        let imsi = [0xA0, 0xA4, 0, 0, 2, 0x6F, 0x07];
+        assert_eq!(send(&mut card, &imsi), [0xA4, 0x94, 0x04]);
+        assert_eq!(send(&mut card, &[0xA0, 0xA4, 0, 0, 2, 0x7F, 0x20]), [0xA4, 0x9F, 22]);
+        assert_eq!(send(&mut card, &[0xA0, 0xC0, 0, 0, 22]).len(), 1 + 22 + 2);
+        assert_eq!(send(&mut card, &imsi), [0xA4, 0x9F, 15]);
+        assert_eq!(send(&mut card, &[0xA0, 0xB0, 0, 0, 9]), [0xB0, 8, 0x09, 0x10, 0x10, 0, 0, 0, 0, 0x10, 0x90, 0]);
+        assert_eq!(send(&mut card, &[0xA0, 0xB0, 0, 1, 9]), OUT_OF_RANGE);
+        assert_eq!(send(&mut card, &[0xA0, 0xD6, 0, 0, 1, 5]), [0xD6, 0x98, 0x04]);
+
+        send(&mut card, &[0xA0, 0xA4, 0, 0, 2, 0x7F, 0x10]);
+        send(&mut card, &[0xA0, 0xA4, 0, 0, 2, 0x6F, 0x3A]);
+        let write = [&[0xA0, 0xDC, 2, 4, 32][..], &[7; 32]].concat();
+        assert_eq!(send(&mut card, &write), [0xDC, 0x90, 0]);
+        for value in [0xFF, 7, 0xFF] {
+            let answer = send(&mut card, &[0xA0, 0xB2, 0, 2, 32]);
+            assert_eq!(answer, [&[0xB2][..], &[value; 32], &OK].concat());
+        }
+        assert_eq!(send(&mut card, &[0xA0, 0xB2, 101, 4, 32]), OUT_OF_RANGE);
+        assert_eq!(send(&mut card, &[0xA0, 0xB2, 1, 4, 31]), WRONG_LENGTH);
+        // nothing that the phone sends may stop the card
+        assert_eq!(send(&mut card, &[0, 0xA4, 0, 0, 2]), UNKNOWN_CLASS);
+        assert_eq!(send(&mut card, &[0xA0, 0x77, 0, 0, 0]), UNKNOWN_COMMAND);
+        assert_eq!(send(&mut card, &[0xA0, 0xB0, 0xFF, 0xFF, 0]), WRONG_KIND);
+    }
+}

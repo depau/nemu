@@ -65,7 +65,9 @@ impl Flash {
     pub(crate) fn write16(&mut self, offset: usize, value: u16) -> Option<Range<usize>> {
         let mut changed = 0..0;
         self.reads = Reads::Status;
-        self.next = match (self.next, value) {
+        // the chip looks only at the low byte of a command
+        let command = value & 0xFF;
+        self.next = match (self.next, command) {
             // 0xF0 is for chips of AMD. Nokia's firmware writes it after 0xFF, to be sure.
             (Next::Command, 0xFF | 0xF0) => {
                 self.reads = Reads::Array;
@@ -102,7 +104,13 @@ impl Flash {
                     _ => Next::Command,
                 }
             }
-            _ => return None,
+            // the table of what it can do, and the memory for a serial number
+            (Next::Command, 0x98 | 0xC0) => return None,
+            // No command. RetroHack writes over its own program by mistake, and gets away with it.
+            _ => {
+                self.reads = Reads::Array;
+                Next::Command
+            }
         };
         Some(changed)
     }
@@ -145,5 +153,8 @@ mod tests {
         write(&mut f, &[(0, 0xFF)]);
         assert_eq!([0x1F_2000, 0x1F_4000].map(|o| f.read16(o)), [0xFFFF, 1]);
         assert_eq!(f.write16(0, 0x98), None);
+        // a stray write does nothing
+        write(&mut f, &[(0x1F_4000, 0x1234)]);
+        assert_eq!(f.read16(0x1F_4000), 1);
     }
 }

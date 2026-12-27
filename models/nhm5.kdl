@@ -89,7 +89,6 @@ model "NHM-5" format=1 family="dct3" name="Nokia 3310" {
     // Not used yet:
     // - Chargers ACP-7, ACP-8 and LCH-9. With one connected at power-on, the phone only charges.
     // - Pads under the battery. FBUS runs at 115200 baud 8N1, MBUS at 9600 baud 8O1.
-    // - The reader of SIM cards.
     // - The buzzer's type is disputed: the 3210 has a dynamic one, bitplane cites a piezo for the
     //   3310. The motor is a KHN5NB1L (small print on the schematic).
 }

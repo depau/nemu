@@ -367,14 +367,23 @@ Only the synthesized template ships.
 
 ## 7. The machine, 2026-12-27
 
-`crates/nemu-family-dct3` runs MADos to its menu, takes keys, reboots and switches off. Nokia's 5.13, 5.79, 6.07 and
-6.39 and RetroHack 1.00 start up to "Insert SIM card" and take keys, as a phone without a card does. That took what
-bitplane's documents say about the DSP's answers and the CCONT (its code is BSD-3-Clause, contrary to djr's). Three older
-mods (6.07 Mod4, 6.33 Mod3, 8.1 ShadoW) stay blank; not looked into.
+`crates/nemu-family-dct3` runs, all without the radio:
 
-5.13 and 6.39 come without the settings area and were tried with the public empty one (CRC 8393b1f7) behind them. Without
-any settings the display stays blank. Not there yet: settings of our own, the SIM reader, the radio and sound of the DSP, the
-charger, the serial port. The apps cannot start it yet.
+| Firmware | How far |
+|---|---|
+| MADos | menu, keys, reboot, off |
+| 5.79 with the settings in MAME's image | with Nemu's SIM card: asks for time and date, standby, menus |
+| RetroHack 1.00 | the same |
+| 5.79 with the public empty settings (CRC 8393b1f7) | asks for the security code and refuses 12345: "Code error" |
+| 5.13, 6.39 (with the empty settings), 6.07 | "Insert SIM card"; not tried with a card |
+| any of them without settings | nothing on the display |
+| 6.07 Mod4, 6.33 Mod3, 8.1 ShadoW | nothing on the display; not looked into |
+
+What the DSP answers, the CCONT and the SIM reader are from bitplane's documents; its code is BSD-3-Clause, contrary to
+djr's. The card is ours (`card.rs`, GSM 11.11): network 001 01, no PIN, 100 names, 15 messages, no secret key.
+
+Not there yet: settings of our own, the radio and sound of the DSP, saving flash and card, the charger, the serial port.
+The apps cannot start it yet.
 
 What Nokia's firmware 5.79 says about the hardware \[M\]: it switches off at the start if the ADC reads the battery's
 type as something other than 0 to 140, 205 to 292 or 490 to 999 (0x2E0B26). A resistor of 75 kOhm falls in there only with

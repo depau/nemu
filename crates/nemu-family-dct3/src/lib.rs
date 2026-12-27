@@ -29,11 +29,13 @@
 //! 2.7 of them on average \[M, measured by djr-747 on an emulator with exact timing\].
 
 pub mod board;
+mod card;
 pub mod ccont;
 mod dsp;
 mod flash;
 pub mod lcd;
 pub mod mad2;
+mod simi;
 
 use std::{cell::RefCell, collections::VecDeque, ops::Range, rc::Rc, time::Duration};
 
@@ -41,6 +43,7 @@ use nemu_core::Event;
 use nemu_cpu_arm926::{uc_error, Arm7tdmiBe, Bus, Cpu, RegisterARM};
 
 pub use board::Board;
+use card::Card;
 use dsp::Dsp;
 use flash::Flash;
 use lcd::Lcd;
@@ -145,16 +148,16 @@ impl Hardware {
             }
             return Ok(());
         }
-        if let (FLASH..=FLASH_END, &[low, high]) = (at, bytes) {
-            let (offset, size) = ((at - FLASH) as usize % self.flash.array.len(), self.flash.array.len() as u32);
-            let read = self.flash.reads_array();
-            let changed = self.flash.write16(offset, u16::from_le_bytes([low, high])).ok_or(uc_error::WRITE_UNMAPPED)?;
-            self.remap |= read != self.flash.reads_array();
-            if !changed.is_empty() {
-                let mirrors = (FLASH..=FLASH_END).step_by(size as usize);
-                self.changes.extend(mirrors.map(|base| base + changed.start as u32..base + changed.end as u32));
-            }
-            return Ok(());
+        if (FLASH..=FLASH_END).contains(&at) {
+            return match *bytes {
+                [low, high] => self.write_flash(at, u16::from_le_bytes([low, high])),
+                // the chip has 16 lines: the halfword with the lower address comes first
+                [a, b, c, d] => self
+                    .write_flash(at + 2, u16::from_le_bytes([c, d]))
+                    .and_then(|()| self.write_flash(at, u16::from_le_bytes([a, b]))),
+                // [I] that a byte is on all lines
+                _ => self.write_flash(at & !1, u16::from_le_bytes([bytes[0]; 2])),
+            };
         }
         let Some((memory, true)) = self.memory(at) else { return Err(uc_error::WRITE_UNMAPPED) };
         memory[..bytes.len()].copy_from_slice(bytes);
@@ -171,6 +174,18 @@ impl Hardware {
         let other = if at < LOW { at + RAM } else { at.wrapping_sub(RAM) };
         if at < LOW || other < LOW {
             self.changes.push(other..other + size);
+        }
+        Ok(())
+    }
+
+    fn write_flash(&mut self, at: u32, value: u16) -> Result<(), uc_error> {
+        let size = self.flash.array.len();
+        let read = self.flash.reads_array();
+        let changed = self.flash.write16((at - FLASH) as usize % size, value).ok_or(uc_error::WRITE_UNMAPPED)?;
+        self.remap |= read != self.flash.reads_array();
+        if !changed.is_empty() {
+            let mirrors = (FLASH..=FLASH_END).step_by(size);
+            self.changes.extend(mirrors.map(|base| base + changed.start as u32..base + changed.end as u32));
         }
         Ok(())
     }
@@ -276,6 +291,12 @@ impl Dct3Machine {
 
     pub fn board(&self) -> &Board {
         &self.board
+    }
+
+    /// Put a SIM card into it that Nemu makes, before the first [`Dct3Machine::run`]. It belongs
+    /// to a test network, has no PIN, and forgets names and messages with the machine.
+    pub fn insert_fake_sim(&mut self) {
+        self.hardware.borrow_mut().mad2.simi.card = Some(Card::new());
     }
 
     /// Run this many instructions, or until the phone switches itself off.

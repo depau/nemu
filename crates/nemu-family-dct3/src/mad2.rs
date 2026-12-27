@@ -6,13 +6,13 @@
 //!
 //! Interrupts 0 to 7 have a bit in the pending and mask registers; FIQ 8 has a register of its
 //! own. FIQ 0 and IRQ 4 come from the DSP, FIQ 4 is the timer with a target, FIQ 5 the slow
-//! timer, IRQ 0 the keypad, IRQ 2 the power chip, IRQ 3 the end of a sleep.
+//! timer, FIQ 6 the reader of the SIM card ([`Simi`]), IRQ 0 the keypad, IRQ 2 the power chip, IRQ 3 the end of a sleep.
 
 use std::collections::VecDeque;
 
 use nemu_core::{Event, Output, SAMPLE_RATE};
 
-use crate::{board::Board, ccont::Ccont, dsp::Lines, lcd::Lcd};
+use crate::{board::Board, ccont::Ccont, dsp::Lines, lcd::Lcd, simi::Simi};
 
 /// Cycles per second.
 pub const CLOCK: u64 = 13_000_000;
@@ -30,6 +30,7 @@ const PERIODIC: (u64, u64) = (100, CLOCK);
 const FIQ_DSP: u8 = 1 << 0;
 const FIQ_FAST: u8 = 1 << 4;
 const FIQ_SLOW: u8 = 1 << 5;
+const FIQ_SIM: u8 = 1 << 6;
 const IRQ_KEYPAD: u8 = 1 << 0;
 const IRQ_CCONT: u8 = 1 << 2;
 const IRQ_AWAKE: u8 = 1 << 3;
@@ -66,6 +67,7 @@ pub(crate) struct Mad2 {
     pub(crate) reboot: bool,
     pub(crate) ccont: Ccont,
     pub(crate) lcd: Lcd,
+    pub(crate) simi: Simi,
     pub(crate) outputs: Option<VecDeque<Event>>,
     tone: Output,
     vibra: Output,
@@ -89,6 +91,7 @@ impl Mad2 {
             reboot: false,
             ccont: Ccont::new(board),
             lcd: Lcd::default(),
+            simi: Simi::new(),
             outputs: None,
             tone: Output::Tone { level: 0, quarter_hz: [0; 4] },
             vibra: Output::Vibra { level: 0 },
@@ -100,6 +103,7 @@ impl Mad2 {
 
     /// What a reset does to the registers. The values are MAME's.
     pub(crate) fn reset(&mut self) {
+        self.simi.reset();
         self.fast = (0, count(self.polled, FAST).max(self.fast.1));
         self.regs[1..].fill(0);
         self.regs[0x01] = 0x01;
@@ -133,6 +137,7 @@ impl Mad2 {
             0x11 => self.fast(now) as u8,
             0x16 => self.regs[0x16] | (self.periodic as u8) << 1,
             0x2A => !self.columns(),
+            0x36..=0x3F => self.simi.read(r),
             0x6C => self.ccont.answer(),
             // the line is never busy
             0x6D => 0x03 | (self.ccont.ready() as u8) << 2,
@@ -160,6 +165,7 @@ impl Mad2 {
             0x18 => keep = value & 0x7F,
             0x2C => self.ccont.write(value, now),
             0x2E => self.lcd.data(value),
+            0x36..=0x3F => self.simi.write(r, value, now),
             0x6E => self.lcd.command(value),
             _ => {}
         }
@@ -191,6 +197,7 @@ impl Mad2 {
         let (start, end) = steps(PERIODIC);
         self.periodic |= start != end && self.regs[0x16] & 1 != 0;
         self.ccont.poll(now);
+        self.fiq |= u8::from(self.simi.poll(now)) * FIQ_SIM;
         if self.asleep && self.wakes() {
             self.asleep = false;
             self.irq |= IRQ_AWAKE;
