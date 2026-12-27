@@ -10,9 +10,10 @@ use std::time::{Duration, Instant};
 
 use nemu_family_rap::{dsp::samples_at, CPU_HZ};
 
+use crate::cable::{Cable, Plugged};
 use crate::rm561::Rm561;
 use crate::speed::{time, Governor, STARTING};
-use crate::storage::{Settings, Storage};
+use crate::storage::{open_card, Settings, Storage};
 use crate::{Key, Mixer, SCREEN};
 
 /// How long the phone runs at a time, in cycles of its clock: 3.3 ms.
@@ -57,10 +58,13 @@ pub struct Status {
     /// What the user chose for the processor, [`crate::NO_LIMIT`] = as fast as possible.
     pub target: u32,
     pub vibrating: bool,
+    /// The memory card is in the phone, or will be when it is switched on.
+    pub card: bool,
+    pub cable: Cable,
     /// How often a save has failed since [`Phone::open`]. A frontend that waits for a phone to
     /// turn off sees here that it does not.
     pub failed_saves: u32,
-    /// Why the phone could not be started or saved, or how it crashed, until that works.
+    /// What went wrong last, for the user, until it works or the phone starts again.
     pub error: Option<String>,
 }
 
@@ -103,10 +107,22 @@ impl Shared {
 
 enum Order {
     Start,
+    Card(bool),
+    Cable(bool),
     Key(Key, bool),
     Pause(bool),
     Restart,
     TurnOff,
+}
+
+/// Files outside the folder of the phone.
+#[derive(Default)]
+pub struct Files {
+    /// The folder with the firmware, for a new phone.
+    pub firmware: Option<PathBuf>,
+    /// The image of the memory card, made if it does not exist. Without it, a phone has the
+    /// one in its folder.
+    pub card: Option<PathBuf>,
 }
 
 /// A saved phone, on or off. Dropping it ends the phone without saving it.
@@ -117,19 +133,29 @@ pub struct Phone {
 }
 
 impl Phone {
-    /// Open the phone in `folder`, and make one from `firmware` if there is none. `changed`
+    /// Open the phone in `folder`, and make one if there is none. `changed`
     /// is called from another thread when [`Phone::status`] or [`Phone::frame`] have changed.
     pub fn open(
         folder: &Path,
-        firmware: Option<PathBuf>,
+        files: Files,
         changed: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self, String> {
         let storage = Storage::open(folder)?;
-        if storage.is_new() && firmware.is_none() {
+        if storage.is_new() && files.firmware.is_none() {
             return Err("found no firmware for a new phone".into());
         }
         let settings = storage.settings()?;
-        let status = Status { state: State::Off, speed: 0, clock: 0, target: 100, vibrating: false, failed_saves: 0, error: None };
+        let status = Status {
+            state: State::Off,
+            speed: 0,
+            clock: 0,
+            target: 100,
+            vibrating: false,
+            card: files.card.is_some() || storage.card().exists(),
+            cable: Cable::Unplugged,
+            failed_saves: 0,
+            error: None,
+        };
         let shared = Arc::new(Shared {
             status: Mutex::new(status),
             frame: Mutex::new(Frame { size: SCREEN, pixels: vec![0; SCREEN[0] * SCREEN[1] * 3], serial: 0 }),
@@ -137,7 +163,7 @@ impl Phone {
             changed: Box::new(changed),
         });
         let (orders, inbox) = mpsc::channel();
-        let runner = Runner { shared: shared.clone(), storage, settings, firmware, inbox };
+        let runner = Runner { shared: shared.clone(), storage, settings, files, inbox };
         let thread = thread::Builder::new().name("nemu-phone".into()).spawn(move || runner.run());
         let thread = Some(thread.map_err(|e| e.to_string())?);
         Ok(Self { shared, orders: Some(orders), thread })
@@ -171,6 +197,18 @@ impl Phone {
     /// Press or release a key. The phone sees every press for at least 100 ms.
     pub fn key(&self, key: Key, down: bool) {
         self.order(Order::Key(key, down));
+    }
+
+    /// Put the memory card in, or take it out. As with a real phone, what it is writing then
+    /// is lost.
+    pub fn insert_card(&self, inside: bool) {
+        self.order(Order::Card(inside));
+    }
+
+    /// Plug the USB cable in for programs on this computer, or pull it out. Only while the
+    /// phone is on.
+    pub fn plug_cable(&self, plugged: bool) {
+        self.order(Order::Cable(plugged));
     }
 
     /// The speed of the processor in percent, see [`Status::target`].
@@ -215,15 +253,20 @@ struct Runner {
     shared: Arc<Shared>,
     storage: Storage,
     settings: Settings,
-    firmware: Option<PathBuf>,
+    files: Files,
     inbox: Receiver<Order>,
 }
 
 impl Runner {
     fn run(self) {
         while let Ok(order) = self.inbox.recv() {
-            if !matches!(order, Order::Start) {
-                continue;
+            match order {
+                Order::Start => {}
+                Order::Card(inside) => {
+                    self.shared.update(|s| s.card = inside);
+                    continue;
+                }
+                _ => continue,
             }
             let end = loop {
                 match self.boot() {
@@ -237,7 +280,7 @@ impl Runner {
                 Ok(_) => (State::Off, None),
                 Err(e) => (State::Off, Some(format!("Could not start: {e}"))),
             };
-            self.shared.update(|s| s.error = error);
+            self.shared.update(|s| (s.error, s.cable) = (error, Cable::Unplugged));
             self.shared.set(state);
         }
     }
@@ -246,8 +289,36 @@ impl Runner {
         self.shared.update(|s| s.error = None);
         *self.shared.mixer.lock().unwrap() = Mixer::new(); // its clock starts again too
         self.shared.set(State::Starting);
-        let phone = Rm561::new(self.storage.load()?, self.firmware.as_deref(), &self.settings)?;
+        let phone = Rm561::new(self.storage.load()?, self.files.firmware.as_deref(), &self.settings)?;
         Ok(self.drive(phone))
+    }
+
+    /// Put the card in or take it out, as [`Status::card`] says.
+    fn card(&self, phone: &mut Rm561) {
+        phone.machine.remove_card();
+        if !self.shared.status.lock().unwrap().card {
+            return;
+        }
+        let own = self.storage.card();
+        let inserted = open_card(self.files.card.as_deref().unwrap_or(&own))
+            .and_then(|file| phone.machine.insert_card(Box::new(file), false).map_err(|e| e.to_string()));
+        if let Err(e) = inserted {
+            self.shared.update(|s| (s.card, s.error) = (false, Some(format!("No memory card: {e}"))));
+        }
+    }
+
+    /// Plug the cable in or pull it out.
+    fn cable(&self, phone: &mut Rm561, plugged: bool) -> Option<Plugged> {
+        phone.machine.unplug_usb();
+        let cable = plugged.then(|| Plugged::new(&mut phone.machine)).transpose();
+        let error = cable.as_ref().err().map(|e| format!("Could not plug in the cable: {e}"));
+        let mut cable = cable.ok().flatten();
+        let state = cable.as_mut().map_or(Cable::Unplugged, Plugged::poll);
+        self.shared.update(|s| {
+            s.cable = state;
+            s.error = error.or(s.error.take());
+        });
+        cable
     }
 
     /// Save the phone. If that fails, say so.
@@ -271,6 +342,9 @@ impl Runner {
         let mut held: Vec<Key> = Vec::new();
         let mut pressed: Vec<(Key, u64)> = Vec::new();
         let mut governor = Governor::new();
+        self.card(&mut phone);
+        let plugged = self.shared.status.lock().unwrap().cable != Cable::Unplugged; // before a restart
+        let mut cable = if plugged { self.cable(&mut phone, true) } else { None };
         let mut paused = false;
         // The phone's time at `wall` was `base`. Its clock runs like ours from there.
         let (mut wall, mut base, mut paced) = (Instant::now(), 0, false);
@@ -310,6 +384,15 @@ impl Runner {
                             return if matches!(order, Order::Restart) { End::Restart } else { End::Off };
                         }
                         paced = false;
+                    }
+                    Ok(Order::Card(inside)) => {
+                        self.shared.update(|s| s.card = inside);
+                        self.card(&mut phone);
+                    }
+                    Ok(Order::Cable(plugged)) => {
+                        if plugged != cable.is_some() {
+                            cable = self.cable(&mut phone, plugged);
+                        }
                     }
                     Ok(Order::Start) => {}
                 }
@@ -376,10 +459,12 @@ impl Runner {
 
             let now = Instant::now();
             let state = phone.state();
+            let cable = cable.as_mut().map_or(Cable::Unplugged, Plugged::poll);
             let measured = now - second;
             self.shared.update(|s| {
                 s.state = state;
                 s.vibrating = vibrating;
+                s.cable = cable;
                 if measured >= Duration::from_secs(1) {
                     let icount = phone.machine.cpu.icount;
                     let percent = |cycles| (time(cycles).as_secs_f64() / measured.as_secs_f64() * 100.0).round() as u32;

@@ -7,7 +7,9 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+nemu-core = { path = "../nemu-core" }
 nemu-cpu-arm926 = { path = "../nemu-cpu-arm926" }
 nemu-family-rap = { path = "../nemu-family-rap" }
 nemu-firmware = { path = "../nemu-firmware" }
+nemu-usb = { path = "../nemu-usb" }
 getrandom = "0.4"

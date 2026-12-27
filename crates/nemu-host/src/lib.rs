@@ -5,13 +5,15 @@
 //! frontend sends orders and reads [`Phone::status`], [`Phone::frame`] and
 //! [`Phone::mixer`]. What is special about the one model there is lies in `rm561.rs`.
 
+mod cable;
 mod phone;
 mod rm561;
 mod sound;
 mod speed;
 mod storage;
 
-pub use phone::{Frame, Phone, State, Status};
+pub use cable::{Cable, Ports, BUS_ID};
+pub use phone::{Files, Frame, Phone, State, Status};
 pub use rm561::{find_firmware, MODEL, NAME, SCREEN};
 pub use sound::Mixer;
 pub use speed::NO_LIMIT;

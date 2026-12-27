@@ -4,6 +4,7 @@
 //! |---|---|
 //! | `state/nor.bin`, `state/rtc.bin` | the flash and the clock, as the Android app saves them |
 //! | `state/nor.hashes` | tells the next save whether the flash has changed |
+//! | `card.img` | the memory card, if the phone has one |
 //! | `phone.txt` | the identity and the fake SIM, see [`Settings`] |
 //! | `lock` | locked while a Nemu uses the folder |
 //!
@@ -15,10 +16,13 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use nemu_core::fat::format_fat32;
 use nemu_family_rap::identity::{self, Identity};
 use nemu_family_rap::{nor::BLOCK_SIZE, NOR_SIZE};
 
 const RTC_SIZE: usize = 8;
+/// Of a new memory card. The file takes only the space that is used.
+const CARD_SIZE: u64 = 1 << 30;
 
 pub(crate) struct Saved {
     pub flash: Vec<u8>,
@@ -92,6 +96,10 @@ impl Storage {
         Ok(Self { folder: folder.into(), _lock: lock })
     }
 
+    pub fn card(&self) -> PathBuf {
+        self.folder.join("card.img")
+    }
+
     /// Where the saved phone is, if there is one.
     fn saved(&self) -> Option<PathBuf> {
         [self.folder.join("state"), self.folder.clone()].into_iter().find(|dir| complete(dir))
@@ -137,6 +145,27 @@ impl Storage {
             Err(e) => Err(failed(&e)),
         }
     }
+}
+
+/// Open the image of a memory card for one phone, and make a formatted one if there is none.
+pub(crate) fn open_card(path: &Path) -> Result<File, String> {
+    let failed = |e: io::Error| format!("{}: {e}", path.display());
+    let mut file =
+        File::options().read(true).write(true).create(true).truncate(false).open(path).map_err(failed)?;
+    file.try_lock().map_err(|e| match e {
+        TryLockError::WouldBlock => format!("{}: another phone has this memory card", path.display()),
+        TryLockError::Error(e) => failed(e),
+    })?;
+    if file.metadata().map_err(failed)?.len() == 0 {
+        let mut id = [0; 4];
+        getrandom::fill(&mut id).map_err(|e| e.to_string())?;
+        let made = file.set_len(CARD_SIZE).and_then(|()| format_fat32(&mut file, u32::from_le_bytes(id)));
+        if let Err(e) = made {
+            let _ = file.set_len(0); // the next try makes it again
+            return Err(failed(e));
+        }
+    }
+    Ok(file)
 }
 
 fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -321,6 +350,20 @@ mod tests {
         assert!(Storage::open(&temp.0).err().unwrap().contains("already open"));
         drop(first);
         Storage::open(&temp.0).unwrap();
+    }
+
+    #[test]
+    fn a_card_is_made_once_and_used_by_one_phone() {
+        let temp = Temp::new("card");
+        fs::create_dir_all(&temp.0).unwrap();
+        let path = temp.0.join("card.img");
+        let first = open_card(&path).unwrap();
+        assert_eq!(first.metadata().unwrap().len(), CARD_SIZE);
+        assert!(open_card(&path).unwrap_err().contains("another phone"));
+        drop(first);
+        let made = fs::read(&path).unwrap();
+        open_card(&path).unwrap();
+        assert!(fs::read(&path).unwrap() == made, "it is not formatted again");
     }
 
     #[test]
