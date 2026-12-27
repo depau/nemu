@@ -6,10 +6,12 @@
 mod about;
 mod dct3;
 mod fpsx;
+mod service;
 
 pub use about::{about_file, about_flash, About, Part};
 pub use dct3::{about_fls, is_fls, load_fls, Dct3Error};
 pub use fpsx::{load_fpsx, Certificate, FpsxError, FpsxImage, FpsxRecord};
+pub use service::{about_service, is_service, join_service};
 
 /// Raw flash contents: offset into the chip + bytes.
 #[derive(Debug, Clone)]
