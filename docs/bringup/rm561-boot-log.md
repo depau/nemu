@@ -6,6 +6,212 @@ first. Evidence tags as in [phones-as-data.md](../phones-as-data.md).
 Reproduce with `cargo run --example nemu-boot-rm561` (needs your own
 `rm561__09.98.mcusw`; pass its path if it is not in `firmware/`).
 
+## 2026-12-27 (noon): the DSP registers; boots to a stable idle in self-test-fail mode
+
+**Result:** device 0x7C registers at icount 123.79 M and the reset at 1353.9 M is
+gone. The firmware reaches its idle loop (0xF044B728 to 0xF044BEAE) and stays there
+for as long as I ran it, 12000 M instructions or 51 s. It goes no further because it
+starts in mode 8, which its own hardware self-test chose.
+
+### Is 0x7C the DSP?
+
+Yes; lori47 is right about that. The code says so without its report \[M\]:
+
+- 0xF04535B8 sends an alive poll to device 0x7C on medium 0x12, and waits for the
+  answer on the same medium.
+- Medium 0x12 is the link that strings in the firmware call MDI ("MCU MDI ERROR!").
+- The setup of that link looks up the image DSP0, has the secure ROM check it, copies
+  its first code and starts a processor (0xF0453C30).
+
+A device counts as registered once **any** message with its number as the sender has
+come in (0xF04568FA, called for each received message). There is no registration
+request. 0xF0456CBC, which the mode server (MTC) asks, reads the table that this fills.
+
+### Iterations
+
+| Item | 1 | 2 | 3 |
+|---|---|---|---|
+| Change | DSP link: start bit, doorbell, two rings, alive message | none, limit 12000 M | experiment, not kept: finish the LCD DMA |
+| End | icount limit 2000 M, idle | icount limit, idle | icount limit 3500 M, idle |
+| 0x7C registers at | 123.79 M | same | same |
+| IRQs delivered | 238 | 833 | 329 |
+| DSP messages | 8 | 10, with one alive poll | not recorded |
+
+### Which registers?
+
+With the DSP model in place, I compared the register counts at 404 M, just after the
+Bluetooth init, with those at 2000 M. Only known blocks change: LCD, pins, semaphores, timers 44 and 36, LCD DMA,
+trace port, interrupt controller and 0x20036914 (NOR driver). **The DSP is not touched
+in that window.** Its setup is at 123.1 M, before Bluetooth, and with a silent DSP
+the firmware just waits for line 23.
+
+### The link
+
+All of it is \[M\], from the driver at 0xF0453A02 to 0xF04546D8.
+
+| PA | Meaning |
+|---|---|
+| 0x20032D18 | write 1: start the DSP |
+| 0x20040284 | doorbell to the DSP: 0x01 message sent, 0x04 message taken, 0x10 link line seen |
+| 0x20040288 | clear a line: 0x02 = 19, 0x08 = 21, 0x20 = 23 |
+| 0x08003800, 0x08003C00 | ring to the DSP, ring from the DSP: a header word and 16 cells of 16 bytes |
+| 0x20040304 | written 1 during the setup; meaning unknown |
+
+The low half of a header counts the cells written to that ring, the high half the
+cells its owner has read from the other one. Both run from 0 to 31.
+
+1. Secure-ROM service 0x14 checks DSP0. Any result but 1 is a reset, also with
+   reason 0x18 (0xF0453D00).
+2. The firmware copies 256 bytes from DSP0 + 0x400 to 0x08003F00, halfwords swapped,
+   and starts the DSP. The rest of DSP0 is not copied: the DSP must load it itself.
+3. Line 23, first time: the firmware rings 0x10.
+4. Line 23, second time: it clears the rings and sends the size and the address of the
+   shared memory (cell kind 1, 0x18).
+5. From then on both sides send ISI messages. Up to 14 bytes fit in a cell. For a
+   longer one the cell holds its address, 0x10000000 below the CPU's, and the
+   receiver gives the buffer back with a cell of kind 2, 0x19.
+
+nemu runs no DSP code. It plays the DSP's part of these steps, reads both kinds of
+message and returns the buffers.
+
+### What the DSP says
+
+| Message | Basis |
+|---|---|
+| first, without a request: 12 00 7C DA 00 04 00 00 00 00 | that it must speak first \[M\]; the content \[I\] |
+| the same, as the answer to an alive poll | medium and resource checked at 0xF04536AE \[M\], objects swapped \[I\] |
+
+- **The DSP must speak first.** The MTC allows 5 s from 177.6 M. The firmware's first
+  poll comes at 7703 M, 33 s after the start, and messages to a device that has not
+  registered are refused (0xF0456A14). What a real DSP says first is unknown. The
+  alive message is the only one whose meaning the code gives.
+- Without an answer to the poll the firmware resets with reason 9 (0xF04537E4). The
+  poll at 7703 M was answered and nothing followed.
+- The delay for each step is 1 ms \[I\].
+- Seven other messages get no answer and are marked in the log: resource 0xF2 (0C), 0xE6
+  (1B, 0D, 48, F0/15) and 0x15 (7C, 7A). No timeout, error or reset follows in the 51 s.
+
+Early registration also changes the I2C log: at 178.0 M a new client reads address 0x60
+twice and gets no acknowledge. It gives up and the boot goes on.
+
+### Corrections to lori47's report
+
+- **0x20036600 is not the DSP mailbox but the USB device controller.** Its registers
+  are those of TI's OMAP UDC (Linux's `omap_udc.h`), offset by offset. The interrupt
+  handler at 0xF01A7966 confirms the bits: for "setup" (0x04) it selects endpoint 0x40
+  and reads 8 bytes, the size of a USB setup packet. Lines 153 and 154 are its
+  interrupts. So the ready bit at 0x20036704, added two entries below as "DSP
+  mailbox", belongs to USB as well. This also answers the open question about the USB
+  controller in the [live probe](../research/2026-12-27-live-2700-probe.md).
+- **The ring header need not be 0x55555555.** The loop at 0xF04545BC reads it until two
+  reads agree; the constant is only the start value of the comparison.
+- Long messages to the DSP are not missing from the ring. They are the cells of
+  kind 0, 0x06.
+
+### Why it stops here
+
+1. At 48.1 M the firmware runs its self-tests (table at 0xF0ED6594, loop at
+   0xF047675E). The combined verdict at 121.79 M is 0xC, and 0xF044BA6C then sets
+   the start mode to 8 \[M\]. lori47 knows this value as "self-test failed" from oFono's
+   `mtc.h`.
+2. The MTC starts with mode 0 and target 8 (0xD80AAAC3 and next). With that target it
+   does not start the normal services \[M, lori47\].
+3. After 404 M only periodic work is left: the watchdog kick every 4 s, the DSP poll
+   and one white frame for the LCD.
+
+| Self-test | Result | Weight |
+|---|---|---|
+| ST_EAR_DATA_LOOP, ST_SIM_CLK_LOOP, ST_SIM_IO_CTRL_LOOP | 6 = failed | 0xC, each is enough for mode 8 |
+| ST_SLEEP_X_LOOP | 1 = failed | 0xC |
+| ST_UEM_CBUS_IF | passed, thanks to the chip IDs of AVILMA and BETTY | 0xC |
+| ST_BACKLIGHT | passed | 0xA |
+| ST_TAHVOINT | 1 = failed, after waiting 73 M instructions | 0xA, harmless |
+
+**The display DMA is not the blocker.** As before, the frame of 1124.21 M runs into the
+driver's 80 ms timeout ("QVGA LCD DMA TIMEOUT!!!"). In iteration 3 I let the transfer
+finish. The firmware then sent a second frame 6 s later, both starting with the same white
+pixels, and nothing else changed. Without it the first frame is the last one, so the display will need the DMA
+once there is something to draw.
+
+### Next fix
+
+The four loopback tests. They set a pin of GPIO bank 2 at 0x20031CD4 and expect another
+one at 0x20031DC8 to follow, as long as AVILMA connects the two (0xF04796F2, table at
+0xF0ED6770):
+
+| Table entry | Register | Mask |
+|---|---|---|
+| 0, 3, 7 | input 0x20031DC8 | 0x10000, 0x20000, 0x40000 |
+| 1, 2, 4, 5, 6, 8 | output 0x20031CD4 | 0x8000, 0x10000, 0x20000, 0x40000, 0x80000, 0x100000 |
+
+lori47 gives AVILMA registers 0x0E and 0x19, bit 13, as the switches; check that in the
+code first. Then the LCD DMA.
+
+No decision by the user is needed. Two things stay open: what a real DSP says first, and
+what it answers to the seven messages above.
+
+### How this maps onto the proposed bus schema
+
+`component "dsp"` is a normal component with a base address, plus three lines and two RAM
+addresses. The schema has one `irq` per component, so the lines are named parameters
+here. The start bit lies in another component's block (the reset and clock registers),
+as the pins of the Bluetooth chip do in the GPIO bank.
+
+### Transcript
+
+Bluetooth packets, CBUS and register lists shortened, identical parts left out.
+
+```text
+reset, entry 0xF01003D0, tags at 0x18020000, image table at 0x18010800
+  icount     100000  pc 0xF01034C0
+  ...
+  icount 1999972064  pc 0xF044BEA6
+  icount 2000072064  pc 0xF044B72E
+  stop: clean run, icount limit reached
+  pc 0xF044B72E (Thumb, Flash), icount 2000072064
+  r0-r12: 1 D80AABA4 D800D108 D8D19A00 D80AABA0 F0EE4D0E F0EE4D2B 0 0 0 0 0 D80ADCBC
+  sp D8D19A28 lr F044B7BB cpsr A000013F sctlr 0009317F
+  IRQs delivered 238, INTC pending None, timer-44 load 0x266
+  secure-ROM calls (HLE): 11
+    ... as in the entry below
+  I2C transfers: 11
+    ... the 9 writes to 0x32
+    0x60 read not acknowledged, icount 177988696
+    0x60 read not acknowledged, icount 177989939
+  Bluetooth packets: 106
+  DSP messages: 8
+    from DSP: resource 0xDA: 12 00 7C DA 00 04 00 00 00 00, icount 123772389
+    to DSP  : resource 0xF2: 12 7C 00 F2 00 06 01 30 01 0C 00 00, no answer, icount 129748787
+    to DSP  : resource 0xE6: 12 7C 00 E6 00 3E 06 30 00 1B 00 07 20 08 00 01 00 00 00 00 20 08 01 01 ... 68 bytes, no answer, icount 129755959
+    to DSP  : resource 0xE6: 12 7C 00 E6 00 06 00 33 01 0D 00 00, no answer, icount 176755596
+    to DSP  : resource 0xE6: 12 7C 00 E6 00 06 00 3A 00 48 00 18, no answer, icount 177587854
+    to DSP  : resource 0x15: 12 7C 00 15 00 0A 06 3A 01 7C 10 00 00 00 00 00, no answer, icount 177595051
+    to DSP  : resource 0x15: 12 7C 00 15 00 8E 06 3A 01 7A 55 01 F0 00 88 55 00 00 00 01 00 00 00 0F ... 148 bytes, no answer, icount 177630927
+    to DSP  : resource 0xE6: 12 7C 00 E6 00 06 06 3A 00 F0 15 01, no answer, icount 177638100
+  CBUS registers used: 48
+  recent blocks: F044B7BA F044B7B2 F044BEA6 F044B7B6 F044B728
+  Flash 0xF0100000+0x1152000: 6718 loads, 0 stores
+  Flash 0x00000000+0x4000000: 1027206 loads, 12510 stores
+  Flash 0x30100000+0x1152000: 202456248 loads, 0 stores
+  Ram 0x08000000+0x100000: 27992 loads, 9716 stores
+  Ram 0x18000000+0x2000000: 1125820152 loads, 307889302 stores
+  registers touched: 232
+    0x20032D18 write x1, last 0x1
+    0x20036620 read  x1, last 0x0
+    0x20036628 write x2, last 0x8
+    0x20036630 read  x2, last 0x0
+    0x20036630 write x1, last 0x0
+    0x20036704 read  x1, last 0x4
+    0x20036704 write x2, last 0x3E000
+    0x20036708 write x1, last 0x40000000
+    0x2003670C read  x1, last 0x0
+    0x2003670C write x1, last 0x0
+    0x20040284 write x13, last 0x4
+    0x20040288 write x12, last 0x2
+    0x20040304 write x1, last 0x1
+    0x20040C20 write x1, last 0x20022210
+```
+
 ## 2026-12-27 (morning): Bluetooth chip answers; stops when the DSP stays silent
 
 **Result:** the Bluetooth init completes at icount 403.8 M, 0.19 s after it started.

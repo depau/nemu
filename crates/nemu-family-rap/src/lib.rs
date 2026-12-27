@@ -29,7 +29,7 @@
 //!   lori47\]. The boot loader that sets up the real physical layout is not
 //!   emulated, so these are mapped on the bus directly.
 //! * Peripheral windows: physical bases from the firmware's static MMU table
-//!   \[M\]. `0xFFDxxxxx` addresses (such as the DSP mailbox `0xFFD36600`) are
+//!   \[M\]. `0xFFDxxxxx` addresses (such as the USB controller `0xFFD36600`) are
 //!   the virtual aliases of `0x200xxxxx` and are therefore not mapped here.
 //! * RAM: nothing by default, so its first use is reported as a fault.
 //! * Secure ROM `0xFFFF0000`: not mapped; calls through its gateway are
@@ -41,6 +41,7 @@ pub mod bluetooth;
 pub mod bootinfo;
 pub mod cbus;
 pub mod dma;
+pub mod dsp;
 pub mod i2c;
 pub mod intc;
 pub mod nor;
@@ -59,6 +60,7 @@ use nemu_firmware::FpsxImage;
 use bluetooth::{Bluetooth, BtState, Gpio};
 use cbus::{Cbus, CbusState};
 use dma::{Dma, DmaState};
+use dsp::{Dsp, DspState};
 use i2c::{I2cState, RapI2c};
 use intc::{IntcState, RapIntc};
 use nor::Nor;
@@ -112,9 +114,10 @@ const CPU_HZ: u128 = 235_000_000;
 
 /// Peripheral windows (name, physical base, size), from the static MMU table
 /// at MCUSW+0x5500 \[M\]. Names say what is known to live inside. The table's
-/// 0x20030000 window is split around the CBUS and I2C controllers and GPIO bank
-/// 2, the 0x20040000 window around the semaphore block and the DMA controller.
-pub const PERIPHERALS: [(&str, u32, u32); 20] = [
+/// 0x20030000 window is split around the CBUS and I2C controllers, GPIO bank 2
+/// and the DSP's start bit, the 0x20040000 window around the semaphore block,
+/// the DSP's doorbell and the DMA controller.
+pub const PERIPHERALS: [(&str, u32, u32); 24] = [
     ("block-14000000", 0x1400_0000, 0x1000),
     ("block-20010000", 0x2001_0000, 0x1000),
     ("lcd (0x20022200)", 0x2002_0000, 0x3000),
@@ -126,10 +129,14 @@ pub const PERIPHERALS: [(&str, u32, u32); 20] = [
     ("gpio-2", bluetooth::INPUT_BASE, 0x40),
     ("pin-mux (0x20031C00)", 0x2003_1E00, 0x400),
     ("i2c", i2c::BASE, 0x40),
-    ("clock/dsp-mailbox (0x20036704)", 0x2003_2240, 0x4DC0),
+    ("clock", 0x2003_2240, 0xAD8),
+    ("dsp", dsp::START, 4),
+    ("clock/usb (0x20036600)", 0x2003_2D1C, 0x42E4),
     ("timers", TIMERS_BASE, 0x200),
     ("rap-semaphores", 0x2004_0200, 0x20),
-    ("timers", 0x2004_0220, 0x560),
+    ("timers", 0x2004_0220, 0x60),
+    ("dsp", dsp::MDI_BASE, 0x10),
+    ("timers", 0x2004_0290, 0x4F0),
     ("dma", dma::BASE, dma::SIZE),
     ("timers", 0x2004_2800, 0x1800),
     ("block-20050000", 0x2005_0000, 0x3000),
@@ -423,12 +430,13 @@ impl PhysBus {
     fn new(
         nor: Rc<[u8]>,
         log: &MmioLog,
-        intc: &Arc<Mutex<IntcState>>,
         timers: &Arc<Mutex<TimersState>>,
         i2c: &Arc<Mutex<I2cState>>,
         cbus: &Arc<Mutex<CbusState>>,
         bt: &Bluetooth,
+        dsp: &Arc<Mutex<DspState>>,
     ) -> Self {
+        let intc = &bt.intc;
         let mut regs = nemu_core::Bus::new();
         for (name, base, size) in PERIPHERALS {
             let comp: Box<dyn Component> = match name {
@@ -462,6 +470,13 @@ impl PhysBus {
                 }),
                 "gpio-2" => Box::new(Gpio { base, chip: bt.clone(), timers: timers.clone(), log: log.clone() }),
                 "dma" => Box::new(Dma { state: bt.dma.clone(), intc: intc.clone(), log: log.clone() }),
+                "dsp" => Box::new(Dsp {
+                    base,
+                    state: dsp.clone(),
+                    timers: timers.clone(),
+                    intc: intc.clone(),
+                    log: log.clone(),
+                }),
                 "cbus" => Box::new(Cbus { state: cbus.clone(), log: log.clone() }),
                 "i2c" => Box::new(RapI2c {
                     state: i2c.clone(),
@@ -470,13 +485,13 @@ impl PhysBus {
                     log: log.clone(),
                 }),
                 // Clock control: bit 0 of 0x20032D80 = ready [M, lori47 models it].
-                // DSP mailbox: bit 2 of 0x20036704, polled at 0xF01A7C9E after
-                // a write of 2 [M, lori47 returns 4]. No DSP answers behind it.
-                "clock/dsp-mailbox (0x20036704)" => Box::new(ReadyRegs {
+                // USB: bit 2 of 0x20036704, polled at 0xF01A7C9E after a write
+                // of 2, before the controller is set up [M].
+                "clock/usb (0x20036600)" => Box::new(ReadyRegs {
                     log: log.clone(),
                     base,
                     name,
-                    ready: &[(0xB40, 0x1), (0x44C4, 0x4)],
+                    ready: &[(0x64, 0x1), (0x39E8, 0x4)],
                 }),
                 // Unknown block: the boot polls bit 1 of 0x20050014 in a
                 // bounded loop and dead-loops on timeout [M, observed];
@@ -653,6 +668,8 @@ pub struct RapMachine {
     pub cbus: Arc<Mutex<CbusState>>,
     /// Bluetooth chip, with its packet log.
     pub bluetooth: Arc<Mutex<BtState>>,
+    /// The DSP's end of the message link, with its message log.
+    pub dsp: Arc<Mutex<DspState>>,
     /// IRQ exception entries performed by [`RapMachine::run`].
     pub irq_count: u64,
     /// Every secure-ROM call so far, in order.
@@ -672,7 +689,8 @@ impl RapMachine {
         let bluetooth = Arc::new(Mutex::new(BtState::default()));
         let dma = Arc::new(Mutex::new(DmaState::default()));
         let bt = Bluetooth { state: bluetooth.clone(), dma, intc: intc.clone() };
-        let mut phys = PhysBus::new(nor, &mmio, &intc, &timers, &i2c, &cbus, &bt);
+        let dsp = Arc::new(Mutex::new(DspState::default()));
+        let mut phys = PhysBus::new(nor, &mmio, &timers, &i2c, &cbus, &bt, &dsp);
         for &(base, size) in ram {
             let backing = Backing::Ram(vec![0; size as usize]);
             phys.windows.push(Window { base, size, loads: 0, stores: 0, backing });
@@ -682,7 +700,7 @@ impl RapMachine {
 
         let trail = Rc::new(RefCell::new(VecDeque::with_capacity(TRAIL)));
         let (t, clock, lines) = (trail.clone(), timers.clone(), intc.clone());
-        let (chip, memory) = (bt, bus.clone());
+        let (chip, coprocessor, memory) = (bt, dsp.clone(), bus.clone());
         let mut poll_at = 0;
         cpu.add_block_hook(1, 0, move |cpu, pc, _| {
             // Counter reads need the time inside a run; interrupts are only
@@ -691,6 +709,7 @@ impl RapMachine {
             if cpu.icount >= poll_at {
                 poll_at = cpu.icount + COUNTER_TICK_INSNS;
                 chip.poll(cpu.icount, &mut memory.borrow_mut());
+                coprocessor.lock().unwrap().poll(cpu.icount, &mut memory.borrow_mut(), &mut lines.lock().unwrap());
                 cpu.irq_request(irq_level(&clock, &lines, cpu.icount));
             }
             let mut t = t.borrow_mut();
@@ -721,7 +740,7 @@ impl RapMachine {
         })
         .unwrap();
         cpu.set_pc(ENTRY.into()).unwrap();
-        RapMachine { cpu, mmio, intc, timers, i2c, cbus, bluetooth, irq_count: 0, secure_calls: Vec::new(), bus, trail }
+        RapMachine { cpu, mmio, intc, timers, i2c, cbus, bluetooth, dsp, irq_count: 0, secure_calls: Vec::new(), bus, trail }
     }
 
     fn pc_of(cpu: &Cpu) -> u32 {

@@ -133,10 +133,29 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
         // Panel ID unknown.
     }
 
-    // Must answer before the handshake timeout or the firmware resets.
-    component "dsp-mailbox" evidence="H" base=0x20036600 va=0xFFD36600 {
-        irq-status-offset 0x30 evidence="M"  // write 1 to clear
-        ready-addr 0x20036704 evidence="M"   // bit 2 polled (0xF01A7C9E), answered as set
+    // Message link to the DSP, "MDI" in the firmware's own strings. The base is a
+    // doorbell block (0xF03D34E0): +0x04 rings the DSP, 0x01 = message sent,
+    // 0x04 = message taken, 0x10 = link line seen; +0x08 clears lines. Two rings of
+    // 16 cells of 16 bytes lie at the top of the IRAM (0xF04542DE), long messages in
+    // SDRAM, which the DSP sees 0x10000000 lower. If device 0x7C is not there after
+    // 5 s, the firmware resets with reason 0x18 (docs/bringup/rm561-boot-log.md).
+    component "dsp" evidence="M" base=0x20040280 va=0xFFD40280 {
+        image "DSP0"
+        // Write 1: start (0xF0454404). The firmware has then put the first 256
+        // bytes of code, DSP0 + 0x400, at PA 0x08003F00, halfwords swapped.
+        start-addr 0x20032D18 evidence="M"
+        link-irq 23 evidence="M"      // twice after the start (0xF0453C04, 0xF0453B80)
+        message-irq 19 evidence="M"   // a message from the DSP (0xF0453AB0)
+        room-irq 21 evidence="M"      // room again in the ring to the DSP (0xF0453B5C)
+        ring-to-dsp 0x08003800 evidence="M"
+        ring-from-dsp 0x08003C00 evidence="M"
+        // Device and medium of its ISI messages (0xF04535CA). The firmware sends
+        // resource 0xDA every 32 s and resets with reason 9 if none comes back.
+        device-id 0x7C evidence="M"
+        medium 0x12 evidence="M"
+        alive-resource 0xDA evidence="M"
+        // No DSP code runs. The first message (alive) and all delays are guesses.
+        hle "link-and-alive" evidence="I"
     }
 
     // Countdown timer of the OS: +0x28 loads it and reads the ticks left, 0
@@ -280,9 +299,18 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
     }
     // USB in PC Suite mode, read from a real 2700 classic running 09.97, not 09.98
     // (docs/research/2026-12-27-live-2700-probe.md). H here means observed on that
-    // phone. The controller, its address and its IRQ are unknown. It must offer
-    // 9 IN and 7 OUT endpoints besides endpoint 0.
-    component "usb" evidence="H" {
+    // phone. It must offer 9 IN and 7 OUT endpoints besides endpoint 0.
+    //
+    // The controller has the registers of TI's OMAP UDC (Linux omap_udc.h), offset
+    // by offset and bit by bit in the handler at 0xF01A7966: +0x04 endpoint (0x40 =
+    // setup, 0x20 = select, 0x10 = in), +0x08 data, +0x0C control, +0x10 flags, +0x14
+    // receive count, +0x20 device status, +0x28 interrupt enable, +0x30 interrupt
+    // source (write 1 to clear), +0x34 and +0x38 endpoint numbers. lori47 calls this
+    // block the DSP mailbox. Lines 153 and 154 share the handler.
+    component "usb" evidence="H" base=0x20036600 va=0xFFD36600 irq=153 {
+        irq-2 154 evidence="M"
+        // Bit 2 polled before the setup (0xF01A7C9E), answered as set.
+        ready-addr 0x20036704 evidence="M"
         vendor-id 0x0421
         product-id 0x028F           // other modes: 0x028E mass storage, 0x0290 unidentified
         bcd-device 0x0997           // equals the firmware version, so 09.98 may differ

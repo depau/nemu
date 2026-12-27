@@ -143,6 +143,11 @@ fn report(m: &RapMachine, stop: &Stop) {
     for p in &bluetooth.packets {
         println!("    {p}");
     }
+    let dsp = m.dsp.lock().unwrap();
+    println!("  DSP messages: {}", dsp.messages.len());
+    for d in &dsp.messages {
+        println!("    {d}");
+    }
     let cbus = m.cbus.lock().unwrap();
     println!("  CBUS registers used: {}", cbus.log.len());
     for ((device, register, write), (count, last)) in &cbus.log {

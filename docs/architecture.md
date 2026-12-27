@@ -41,7 +41,7 @@ Event-sourced boundary: the core emits timestamped events (LCD frame, audio, vib
 
 **[decision]** Rust, and reuse proven cores (below) — we are not writing a CPU core from scratch.
 
-**[decision]** Architecture = Taurus model: full-system LLE with HLE at three pain points. Evidence: Taurus boots X3-00 S40 to home screen + Java + sound with (1) secure-ROM gateway stubbed, (2) DSP/modem HLE (firmware decodes/mixes audio on ARM; DSP just plays PCM from a ring buffer), (3) SIM/network stubbed. lori47's RM-561 boot report gives a starting map (entry 0xF01003D0, IRQ controller 0x40000000, LCD 0x20022200, DSP mailbox 0x20036600).
+**[decision]** Architecture = Taurus model: full-system LLE with HLE at three pain points. Evidence: Taurus boots X3-00 S40 to home screen + Java + sound with (1) secure-ROM gateway stubbed, (2) DSP/modem HLE (firmware decodes/mixes audio on ARM; DSP just plays PCM from a ring buffer), (3) SIM/network stubbed. lori47's RM-561 boot report gives a starting map (entry 0xF01003D0, IRQ controller 0x40000000, LCD 0x20022200; its "DSP mailbox" 0x20036600 turned out to be the USB controller).
 
 Scope (RM-561), ordered:
 1. ARM926EJ-S interpreter + MMU/CP15 (c3emu-derived, differential-fuzzed against reference until clean).
@@ -49,7 +49,7 @@ Scope (RM-561), ordered:
 3. Machine bus + linear 64 MB Intel NOR model (clear-bits-only programming semantics).
 4. AVILMA + BETTY power/ADC/RTC (register encodings unknown — to be learned from the firmware, cross-check Taurus/lori47) reporting sane battery/temperature; wrong values make firmware power itself off.
 5. Interrupt controller 0x40000000: per-source + global mask semantics (lori47 found the +0x88/+0x8C/+0x90 global-mask twist the hard way).
-6. Timers + watchdog; DSP mailbox HLE 0x20036600 — answer before the handshake timeout resets the phone.
+6. Timers + watchdog; DSP message-link HLE (doorbell 0x20040280; 0x20036600 is USB) — answer before the handshake timeout resets the phone.
 7. LCD at 0x20022200 (240×320, panel ID unknown — study the firmware's init sequence).
 8. Keypad matrix (schematic or a study of the firmware needed), vibra via AVILMA.
 9. Peripheral stubs: BCM2048 BT/FM must answer HCI init or boot blocks; SIM/network stubs.

@@ -91,8 +91,8 @@ model "RM-561" family="rap" alias="2700c-2" {
         // controller type TBD from the firmware's init
     }
 
-    component "dsp-mailbox" base=0x20036704 ack-addr=0xFFD36600 {  // [M] lori47
-        handshake-timeout-ms 3000
+    component "dsp" base=0x20040280 {  // [M] doorbell of the message link
+        device-id 0x7C
     }
 
     component "avilma" bus="i2c" {  // power/ADC/RTC/vibra [M] encodings unknown

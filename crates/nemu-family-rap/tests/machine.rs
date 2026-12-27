@@ -477,3 +477,99 @@ fn bluetooth_answers_only_packets_seen_in_the_boot() {
     );
     assert!(bt.packets[0].to_string().contains("NOT ANSWERED"));
 }
+
+const TO_DSP: u32 = 0x0800_3800;
+const FROM_DSP: u32 = 0x0800_3C00;
+const DSP_BELL: u32 = 0x2004_0284;
+const DSP_CLEAR: u32 = 0x2004_0288;
+
+/// Send cell `n` to the DSP; the CPU has taken `taken` of its cells.
+fn dsp_send(m: &mut RapMachine, n: u32, taken: u32, cell: &[u8; 16]) {
+    m.write_ram(TO_DSP + 4 + n % 16 * 16, cell);
+    let bus = m.cpu.bus_mut();
+    bus.write32(TO_DSP, ((n + 1) % 32) | (taken << 16)).unwrap();
+    bus.write32(DSP_BELL, 1).unwrap();
+}
+
+/// Start the DSP and set the link up as the firmware does.
+fn dsp_machine() -> RapMachine {
+    let ram = [(0x0800_0000, 0x4000), (0x1800_0000, 0x1000)];
+    let mut m = machine(vec![record(ENTRY_FLASH, &[0xEAFF_FFFE])], &ram);
+    for line in [19, 23] {
+        m.cpu.bus_mut().write32(0x4000_000C, line).unwrap();
+    }
+    m.run(3 * MS).unwrap();
+    assert_eq!(pending(&mut m), u32::MAX, "silent until it is started");
+    for (reg, value) in [(0x2003_2D18, 1), (DSP_BELL, 0x10)] {
+        m.cpu.bus_mut().write32(reg, value).unwrap();
+        assert_eq!(pending(&mut m), u32::MAX);
+        m.run(3 * MS).unwrap();
+        assert_eq!(pending(&mut m), 23);
+        m.cpu.bus_mut().write32(DSP_CLEAR, 0x20).unwrap();
+        assert_eq!(pending(&mut m), u32::MAX);
+    }
+    m
+}
+
+const DSP_HELLO: [u8; 16] = [0, 0, 0x10, 0, 4, 3, 2, 1, 0, 0, 1, 0x18, 0, 0, 0xF0, 9];
+
+#[test]
+fn dsp_speaks_first_and_answers_the_alive_poll() {
+    let mut m = dsp_machine();
+    m.run(3 * MS).unwrap();
+    assert_eq!(pending(&mut m), u32::MAX, "no message before the shared memory is known");
+
+    dsp_send(&mut m, 0, 0, &DSP_HELLO);
+    m.run(3 * MS).unwrap();
+    assert_eq!(pending(&mut m), 19);
+    let bus = m.cpu.bus_mut();
+    assert_eq!(bus.read32(FROM_DSP), Ok(0x0001_0001), "one sent, one read");
+    assert_eq!(bus.read32(FROM_DSP + 4), Ok(0xDA7C_0012));
+    assert_eq!(bus.read32(FROM_DSP + 12), Ok(0x0400_0000), "a short ISI message");
+    bus.write32(DSP_CLEAR, 2).unwrap();
+    assert_eq!(pending(&mut m), u32::MAX);
+
+    // the poll of 0xF0456050, from object 5 with transaction 9
+    dsp_send(&mut m, 1, 1, &[0x12, 0x7C, 0, 0xDA, 0, 4, 0, 5, 9, 0, 0, 4, 0, 0, 0, 0]);
+    // one that nemu does not answer
+    dsp_send(&mut m, 2, 1, &[0x12, 0x7C, 0, 0xF2, 0, 6, 1, 0x30, 1, 0x0C, 0, 4, 0, 0, 0, 0]);
+    m.run(3 * MS).unwrap();
+    assert_eq!(pending(&mut m), 19);
+    assert_eq!(m.cpu.bus_mut().read32(FROM_DSP), Ok(0x0003_0002));
+    let dsp = m.dsp.lock().unwrap();
+    let last = dsp.messages.last().unwrap();
+    assert_eq!((last.to_dsp, &last.bytes[..]), (false, &[0x12, 0, 0x7C, 0xDA, 0, 4, 5, 0, 9, 0][..]));
+    assert!(dsp.messages.iter().any(|d| d.bytes[3] == 0xF2 && d.to_string().contains("no answer")));
+}
+
+#[test]
+fn dsp_reads_long_messages_from_memory_and_gives_the_buffer_back() {
+    let mut m = dsp_machine();
+    let message: Vec<u8> = [0x12, 0x7C, 0, 0x15, 0, 0x10].into_iter().chain(1..=16).collect();
+    m.write_ram(0x1800_0100, &message);
+    // the DSP address of 0x18000100
+    let cell = [0x12, 0x7C, 0, 0x15, 0, 0x10, 1, 2, 3, 4, 0, 6, 0, 1, 0, 8];
+    // counters wrap at 32, cells at 16
+    m.cpu.bus_mut().write32(FROM_DSP, (31 << 16) | 31).unwrap();
+    dsp_send(&mut m, 31, 31, &cell);
+    m.run(3 * MS).unwrap();
+    assert_eq!(m.dsp.lock().unwrap().messages[0].bytes, message);
+    let bus = m.cpu.bus_mut();
+    assert_eq!(bus.read32(FROM_DSP), Ok(0), "both counters wrapped");
+    assert_eq!(bus.read32(FROM_DSP + 4 + 15 * 16), Ok(0x0800_0100));
+    assert_eq!(bus.read32(FROM_DSP + 4 + 15 * 16 + 8), Ok(0x1902_0001), "free the first address");
+}
+
+#[test]
+fn dsp_waits_while_its_ring_is_full() {
+    let mut m = dsp_machine();
+    m.cpu.bus_mut().write32(FROM_DSP, 16).unwrap(); // 16 sent, none taken
+    dsp_send(&mut m, 0, 0, &DSP_HELLO);
+    m.run(3 * MS).unwrap();
+    assert_eq!(pending(&mut m), u32::MAX);
+    assert_eq!(m.cpu.bus_mut().read32(FROM_DSP), Ok(0x0001_0010));
+    m.cpu.bus_mut().write32(TO_DSP, (1 << 16) | 1).unwrap(); // the CPU takes one
+    m.run(MS).unwrap();
+    assert_eq!(pending(&mut m), 19);
+    assert_eq!(m.cpu.bus_mut().read32(FROM_DSP), Ok(0x0001_0011));
+}
