@@ -11,6 +11,25 @@ Initial targets:
 
 Core idea: **one emulator, phones as data** (memory maps, LCD geometry, keypad matrices, ADC defaults, firmware entry points per model profile), Rust implementation, high-fidelity Android haptics (physical-feeling button clicks; firmware-driven vibration rendered faithfully).
 
+## Running the Nokia 2700 classic on a computer
+
+Put the firmware package of the RM-561, version 9.98, anywhere under `firmware/` in this folder. Nemu needs three files, side by side: `rm561__09.98.mcusw`, `rm561__09.98.ppm_mh` and `rm561__09.98.image_mh_blac`. Then:
+
+```sh
+cargo run --release -p nemu-desktop
+```
+
+On Linux, building needs the ALSA headers (`alsa-lib` on Arch, `libasound2-dev` on Debian and Ubuntu).
+
+- **Keys:** digits, arrows, Enter for the centre key, Q and E for the selection keys, C to call, Esc for the end key. F1 shows them all.
+- **Saving:** the phone is saved when it is restarted, when it is turned off, also in its own menu, and when the window closes. What happened since then is lost if Nemu is killed.
+- **Where it is saved:** in `RM-561` in Nemu's data folder, on Linux `~/.local/share/nemu`. `--phone <folder>` opens another phone, or makes a new one there. Each window needs its own.
+- **Memory card:** *Phone > Memory card* puts one in, 1 GB, kept as `card.img` with the phone. `--card <file>` uses another image.
+- **USB cable:** *Phone > USB cable…* connects the phone to a virtual machine or to this computer, for example for Nokia PC Suite in a Windows guest. The window shows the text to copy for QEMU, libvirt and Linux. Only programs on this computer can connect.
+- **From the Android app:** give `--phone` a copy of the app's folder with `nor.bin` and `rtc.bin`. Nemu reads those two and saves to `state` beside them. To go back, copy the two files out of `state`.
+
+`nemu --help` has the rest. Tested on Linux; the window and sound libraries also support Windows and macOS.
+
 ## Docs
 
 - docs/scope.md — which phones are in (DCT3 → BB5/S40 → Asha), which are out (Symbian/S60 = EKA2L1's turf, Linux experiments, Android era) and why

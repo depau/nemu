@@ -1,0 +1,17 @@
+[package]
+name = "nemu-desktop"
+description = "Nemu in a window: the phone's display, the keyboard as its keypad, and sound"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "nemu"
+path = "src/main.rs"
+
+[dependencies]
+nemu-host = { path = "../nemu-host" }
+cpal = "0.18"
+ctrlc = { version = "3", features = ["termination"] }
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "wayland", "x11"] }
