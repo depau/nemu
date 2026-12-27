@@ -213,6 +213,7 @@ impl<'a> Cpu<'a> {
     fn translate_fetch(&mut self, va: u32) -> R<u32> {
         let e = self.tlb[(va >> PAGE_BITS) as usize & (TLB_N - 1)];
         if e.vpn == self.tag(va) && e.perm & self.rd_perm != 0 && !e.read.is_null() {
+            self.note_fetch(va, e.domain);
             return Ok(e.pa | (va & 0xFFF));
         }
         loop {

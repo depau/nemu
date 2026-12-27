@@ -192,6 +192,7 @@ struct Tlb {
     /// Physical page base.
     pa: u32,
     perm: u8,
+    domain: u8,
     /// The page in host memory, or null: loads take the bus.
     read: *const u8,
     /// The same for stores. Also null if code was decoded from the page.
@@ -199,7 +200,55 @@ struct Tlb {
 }
 
 const NO_TAG: u32 = u32::MAX;
-const TLB_INVALID: Tlb = Tlb { vpn: NO_TAG, pa: 0, perm: 0, read: std::ptr::null(), write: std::ptr::null_mut() };
+const TLB_INVALID: Tlb =
+    Tlb { vpn: NO_TAG, pa: 0, perm: 0, domain: 0, read: std::ptr::null(), write: std::ptr::null_mut() };
+
+/// Where one TLB entry's translation came from.
+#[derive(Clone, Copy, Default)]
+struct Source {
+    domain: u8,
+    /// A section or large page: more than one TLB entry can come from it.
+    big: bool,
+}
+
+/// What the TLB may hold since the last flush, so that a change of one address or
+/// domain drops only what it affects. May name more than is there, never less.
+#[derive(Default)]
+struct Cached {
+    /// By domain: the slots filled. [`MANY_SLOTS`] long means there may be others.
+    slots: [Vec<u16>; 16],
+    /// By domain, a bit: code was fetched through it.
+    code_domains: u16,
+    /// By virtual megabyte, a bit: entries from sections or large pages.
+    big: Megabytes,
+    /// By virtual megabyte, a bit: code was fetched from it.
+    code: Megabytes,
+}
+
+const MANY_SLOTS: usize = 64;
+
+/// A set of virtual megabytes.
+struct Megabytes([u64; 64]);
+
+impl Default for Megabytes {
+    fn default() -> Self {
+        Self([0; 64])
+    }
+}
+
+impl Megabytes {
+    fn insert(&mut self, va: u32) {
+        self.0[(va >> 26) as usize] |= 1 << (va >> 20 & 63);
+    }
+
+    fn contains(&self, va: u32) -> bool {
+        self.0[(va >> 26) as usize] >> (va >> 20 & 63) & 1 != 0
+    }
+
+    fn remove(&mut self, va: u32) {
+        self.0[(va >> 26) as usize] &= !(1 << (va >> 20 & 63));
+    }
+}
 
 /// Bits of [`Cpu::flow`]: the current instruction changed the flow (a new block starts).
 const JUMPED: u8 = 1;
@@ -263,6 +312,7 @@ pub struct Cpu<'a> {
     /// ~41k flushes per 1B firmware insns).
     tlb_tag_base: u32,
     tlb_gen: u32,
+    cached: Cached,
     /// Permission bit checked for loads / stores in the current mode.
     rd_perm: u8,
     wr_perm: u8,
@@ -285,8 +335,8 @@ pub struct Cpu<'a> {
     // (no per-item drop; the cache is cleared wholesale).
     #[allow(clippy::vec_box)]
     arena: Vec<Box<block::Block>>,
-    /// Bumped on every TLB flush, code overwrite or hook change: validates the
-    /// blocks' successor links.
+    /// Bumped when the translation of code may have changed, on code overwrite and hook
+    /// change: validates the blocks' successor links.
     world: u64,
     pub stat_smc: u64,
     pub stat_chained: u64,
@@ -370,6 +420,7 @@ impl<'a> Cpu<'a> {
             tlb: vec![TLB_INVALID; TLB_N],
             tlb_tag_base: 0,
             tlb_gen: 0,
+            cached: Cached::default(),
             rd_perm: P_PR,
             wr_perm: P_PW,
             hooks: Vec::new(),
@@ -638,14 +689,16 @@ impl<'a> Cpu<'a> {
                 self.flush_tlb();
             }
             (3, 0, 0) => {
+                let changed = self.dacr ^ v;
                 self.dacr = v;
-                self.flush_tlb();
+                self.domains_changed(changed);
             }
             (5, 0, 0) => self.dfsr = v,
             (5, 0, 1) => self.ifsr = v,
             (6, 0, 0) => self.far = v,
             (7, 0, 4) => return Ok(true),
             (7, _, _) => {} // cache maintenance
+            (8, 5..=7, 1) => self.invalidate_address(v),
             (8, _, _) => self.flush_tlb(),
             (9, 0, n @ 0..=1) => self.c9[n as usize] = v,
             (10, 0, 0) => self.c10 = v,
@@ -683,7 +736,55 @@ impl<'a> Cpu<'a> {
             self.tlb_gen = 0;
         }
         self.tlb_tag_base = self.tlb_gen << 20;
+        self.cached.slots.iter_mut().for_each(Vec::clear);
+        self.cached.big = Megabytes::default();
+        self.break_links();
+    }
+
+    /// The translation of code may have changed: look blocks up again.
+    fn break_links(&mut self) {
         self.world += 1;
+        self.cached.code_domains = 0;
+        self.cached.code = Megabytes::default();
+    }
+
+    /// The access rights of some domains changed; `changed` has two bits for each.
+    fn domains_changed(&mut self, changed: u32) {
+        for d in (0..16).filter(|d| changed >> (2 * d) & 3 != 0) {
+            if self.cached.slots[d].len() == MANY_SLOTS {
+                return self.flush_tlb();
+            }
+            for slot in self.cached.slots[d].drain(..) {
+                self.tlb[slot as usize] = TLB_INVALID;
+            }
+            if self.cached.code_domains >> d & 1 != 0 {
+                self.break_links();
+            }
+        }
+    }
+
+    /// The translation of `va` changed, and that of its whole section or large page.
+    fn invalidate_address(&mut self, va: u32) {
+        if self.fcse != 0 {
+            return self.flush_tlb(); // `va` is a modified address, the TLB holds plain ones
+        }
+        if self.cached.big.contains(va) {
+            let first = (va >> 20 << 8) as usize & (TLB_N - 1);
+            let megabyte = self.tag(va) >> 8;
+            for e in self.tlb[first..first + 256].iter_mut().filter(|e| e.vpn >> 8 == megabyte) {
+                *e = TLB_INVALID;
+            }
+            self.cached.big.remove(va);
+        } else {
+            let tag = self.tag(va);
+            let e = &mut self.tlb[(va >> PAGE_BITS) as usize & (TLB_N - 1)];
+            if e.vpn == tag {
+                *e = TLB_INVALID;
+            }
+        }
+        if self.cached.code.contains(va) {
+            self.break_links();
+        }
     }
 
     #[inline(always)]
@@ -691,17 +792,18 @@ impl<'a> Cpu<'a> {
         (va >> PAGE_BITS) | self.tlb_tag_base
     }
 
-    /// Translate `va`. Ok((pa, perms, page, tlbable)) or Err(FSR).
-    fn walk(&mut self, va: u32) -> Result<(u32, u8, bool, bool), u32> {
+    /// Translate `va`. Ok((pa, perms, page, source)) or Err(FSR). The source is None if
+    /// the page's rights differ inside 4 KB, so that no TLB entry can hold them.
+    fn walk(&mut self, va: u32) -> Result<(u32, u8, bool, Option<Source>), u32> {
         if self.sctlr & 1 == 0 {
-            return Ok((va, P_PR | P_PW | P_UR | P_UW, false, true));
+            return Ok((va, P_PR | P_PW | P_UR | P_UW, false, Some(Source::default())));
         }
         let mva = if va < 0x0200_0000 { va | self.fcse } else { va };
         let l1 = self.phys_word((self.ttbr & 0xFFFF_C000) | ((mva >> 20) << 2));
         let domain = (l1 >> 5) & 0xF;
-        let (pa, ap, page, tlbable) = match l1 & 3 {
+        let (pa, ap, page, big, tlbable) = match l1 & 3 {
             0 => return Err(0x5),
-            2 => ((l1 & 0xFFF0_0000) | (mva & 0x000F_FFFF), (l1 >> 10) & 3, false, true),
+            2 => ((l1 & 0xFFF0_0000) | (mva & 0x000F_FFFF), (l1 >> 10) & 3, false, true, true),
             t => {
                 let l2a = if t == 1 {
                     (l1 & 0xFFFF_FC00) | (((mva >> 12) & 0xFF) << 2)
@@ -711,13 +813,13 @@ impl<'a> Cpu<'a> {
                 let l2 = self.phys_word(l2a);
                 match l2 & 3 {
                     0 => return Err(0x7 | domain << 4),
-                    1 => ((l2 & 0xFFFF_0000) | (mva & 0xFFFF), (l2 >> (4 + 2 * ((mva >> 14) & 3))) & 3, true, true),
+                    1 => ((l2 & 0xFFFF_0000) | (mva & 0xFFFF), (l2 >> (4 + 2 * ((mva >> 14) & 3))) & 3, true, true, true),
                     2 => {
                         let aps = (l2 >> 4) & 0xFF;
                         let same = aps == (aps & 3) * 0x55;
-                        ((l2 & 0xFFFF_F000) | (mva & 0xFFF), (l2 >> (4 + 2 * ((mva >> 10) & 3))) & 3, true, same)
+                        ((l2 & 0xFFFF_F000) | (mva & 0xFFF), (l2 >> (4 + 2 * ((mva >> 10) & 3))) & 3, true, false, same)
                     }
-                    _ => ((l2 & 0xFFFF_FC00) | (mva & 0x3FF), (l2 >> 4) & 3, true, false),
+                    _ => ((l2 & 0xFFFF_FC00) | (mva & 0x3FF), (l2 >> 4) & 3, true, false, false),
                 }
             }
         };
@@ -735,7 +837,7 @@ impl<'a> Cpu<'a> {
                 _ => P_PR | P_PW | P_UR | P_UW,
             },
         };
-        Ok((pa, perm, page, tlbable))
+        Ok((pa, perm, page, tlbable.then_some(Source { domain: domain as u8, big })))
     }
 
     /// The physical address of `va` in the current translation, if it is mapped.
@@ -747,11 +849,11 @@ impl<'a> Cpu<'a> {
     /// Err: the access faulted (abort recorded) or failed.
     fn translate(&mut self, va: u32, need: u8, fetch: bool) -> R<u32> {
         match self.walk(va) {
-            Ok((pa, perm, page, tlbable)) => {
+            Ok((pa, perm, page, source)) => {
                 if perm & need == 0 {
                     return Err(self.fault(va, if page { 0xF } else { 0xD }, fetch));
                 }
-                if tlbable {
+                if let Some(Source { domain, big }) = source {
                     let tag = self.tag(va);
                     let pa = pa & !0xFFF;
                     let (mut read, mut write) = (std::ptr::null(), std::ptr::null_mut());
@@ -761,12 +863,32 @@ impl<'a> Cpu<'a> {
                             write = self.bus.host_page(pa, true);
                         }
                     }
-                    self.tlb[(va >> PAGE_BITS) as usize & (TLB_N - 1)] = Tlb { vpn: tag, pa, perm, read, write };
+                    let slot = (va >> PAGE_BITS) as usize & (TLB_N - 1);
+                    self.tlb[slot] = Tlb { vpn: tag, pa, perm, domain, read, write };
+                    let slots = &mut self.cached.slots[domain as usize];
+                    if slots.len() < MANY_SLOTS {
+                        slots.push(slot as u16);
+                    }
+                    if big {
+                        self.cached.big.insert(va);
+                    }
+                    if fetch {
+                        self.note_fetch(va, domain);
+                    }
+                } else if fetch {
+                    self.cached.code_domains = u16::MAX; // not worth telling apart
+                    self.cached.code.insert(va);
                 }
                 Ok(pa)
             }
             Err(fsr) => Err(self.fault(va, fsr, fetch)),
         }
+    }
+
+    /// Blocks may be linked through the translation of `va` from now on.
+    fn note_fetch(&mut self, va: u32, domain: u8) {
+        self.cached.code_domains |= 1 << domain;
+        self.cached.code.insert(va);
     }
 
     fn fault(&mut self, va: u32, fsr: u32, fetch: bool) -> Ex {
