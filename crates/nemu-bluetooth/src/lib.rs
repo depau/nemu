@@ -73,8 +73,8 @@ const LINKS: usize = 7;
 /// the phone has room for, and a phone takes its events at once, so more come from one that
 /// means harm.
 const WAITING: usize = 200;
-/// So long may the other phone take while the phones prove who they are. Its user may have to
-/// type a PIN.
+/// So long may each step take while the phones prove who they are. A user may have to type a
+/// PIN.
 const PROVE: Time = 60_000_000;
 /// An ACL packet that begins a message. The other value for that is only used by the phone.
 const BEGINS: u8 = 0b10;
@@ -194,7 +194,7 @@ struct Link {
     handle: u16,
     stage: Stage,
     proving: Option<Proving>,
-    /// The other phone, or its user, has until then for the next step of proving who it is.
+    /// Whoever's turn it is has until then for the next step of proving who the phones are.
     patience: Time,
     /// The phone that was called has gone, so nobody can answer.
     lost: bool,
@@ -580,12 +580,16 @@ impl Controller {
             }
             self.connected(at, i, status);
         }
-        let silent = |l: &Link| l.stage == Stage::Securing || l.proving == Some(Proving::Sent);
-        while let Some(i) = self.links.iter().position(|l| silent(l) && l.patience <= now) {
-            if self.links[i].stage == Stage::Securing {
-                self.air.push_back((self.links[i].peer, Air::Hangup { reason: NO_RESPONSE }));
+        let proves = |l: &Link| l.stage == Stage::Securing || l.proving.is_some();
+        while let Some(i) = self.links.iter().position(|l| proves(l) && l.patience <= now) {
+            let Link { peer, stage, ref proving, .. } = self.links[i];
+            let asked = !matches!(proving, Some(Proving::Proof(_) | Proving::Pin(_)));
+            if stage == Stage::Securing {
+                self.air.push_back((peer, Air::Hangup { reason: NO_RESPONSE }));
+            } else if !asked {
+                self.air.push_back((peer, Air::Authenticated { status: NO_RESPONSE }));
             }
-            self.settled(now, i, NO_RESPONSE, true);
+            self.settled(now, i, NO_RESPONSE, asked);
         }
     }
 
@@ -679,6 +683,7 @@ impl Controller {
                     return started(self, DISALLOWED);
                 }
                 link.proving = Some(Proving::OwnKey);
+                link.patience = at + PROVE;
                 started(self, 0);
                 return self.event(at, LINK_KEY_REQUEST, &peer);
             }

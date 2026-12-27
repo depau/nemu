@@ -17,6 +17,8 @@ mod invitation;
 mod member;
 mod network;
 mod wire;
+#[cfg(test)]
+mod tests;
 
 use std::io::{self, Read, Write};
 use std::path::Path;

@@ -19,12 +19,24 @@ pub struct Network {
 const UNPROVED_EACH: usize = 8;
 const UNPROVED_HERE: usize = 64;
 const UNPROVED: usize = 64;
-/// So many are taken at once at most: about as many as the system lets wait. If strangers could
-/// keep that queue full, members would not get into it.
-const AT_ONCE: usize = 128;
+/// So many are taken at once at most. If it were only a few, strangers could keep the queue of
+/// the system full, and members would not get into it.
+const AT_ONCE: usize = 32;
 
 impl Network {
-    pub(crate) const HERE: Network = Network { address: Ipv4Addr::LOCALHOST, prefix: 8 };
+    /// This computer alone.
+    pub(crate) fn here() -> Self {
+        #[cfg(not(all(test, target_os = "linux")))]
+        let address = Ipv4Addr::LOCALHOST;
+        // Tests that run at the same time must not meet, also not those of another process. On
+        // other systems, only 127.0.0.1 can be used, so there: --test-threads=1.
+        #[cfg(all(test, target_os = "linux"))]
+        let address = {
+            thread_local!(static ADDRESS: Ipv4Addr = random_here());
+            ADDRESS.with(|a| *a)
+        };
+        Network { address, prefix: 8 }
+    }
 
     /// Only addresses that the Internet does not reach: private ones, and those that devices
     /// give themselves without a router.
@@ -43,6 +55,13 @@ impl Network {
     pub(crate) fn broadcast(&self) -> Ipv4Addr {
         Ipv4Addr::from_bits(self.address.to_bits() | !self.mask())
     }
+}
+
+/// Any address of this computer.
+#[cfg(test)]
+pub(crate) fn random_here() -> Ipv4Addr {
+    let [a, b, c] = crate::random();
+    Ipv4Addr::new(127, a, b, c.clamp(1, 254))
 }
 
 /// Not reachable from the Internet.

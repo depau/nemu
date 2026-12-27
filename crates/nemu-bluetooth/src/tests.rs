@@ -363,6 +363,31 @@ fn nobody_waits_for_ever_for_a_proof() {
     assert!(pair.run(5000)[0].contains(&[&[4, LINK_KEY_REQUEST, 6], &B[..]].concat()), "it may ask again");
 }
 
+/// The same on an open link, when the phone's own firmware or user does not answer.
+#[test]
+fn an_open_link_does_not_wait_for_ever_either() {
+    let minute = 60_000_000;
+    for asks in [true, false] {
+        let mut pair = Pair::new();
+        pair.connect();
+        if asks {
+            pair.send(0, 0x0411, &[1, 0]);
+        } else {
+            pair.0[0].from_air(pair.1, B, Air::Proof([5; 16]));
+        }
+        let now = pair.1;
+        let got = packets(&mut pair.0[0], now, now + minute + 2_000_000);
+        assert!(got.iter().any(|(_, p)| p[1] == LINK_KEY_REQUEST));
+        let told = got.iter().any(|(_, p)| p[..] == [4, AUTHENTICATION_COMPLETE, 3, NO_RESPONSE, 1, 0]);
+        assert_eq!(told, asks);
+        let answer = (B, Air::Authenticated { status: NO_RESPONSE });
+        assert_eq!(std::iter::from_fn(|| pair.0[0].to_air()).any(|m| m == answer), !asks);
+        // then it can be asked again
+        pair.0[0].from_air(now + 2 * minute, B, Air::Pin(vec![1]));
+        assert!(packets(&mut pair.0[0], now + 2 * minute, now + 2 * minute + 5000).iter().any(|(_, p)| p[1] == PIN_REQUEST));
+    }
+}
+
 /// Its call never got to somebody who came later, so that one cannot answer it.
 #[test]
 fn nobody_else_answers_a_call() {

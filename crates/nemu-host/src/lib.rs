@@ -29,7 +29,7 @@ pub use nemu_usb::{contacts, Offer};
 pub use network::addresses;
 pub use phone::{Files, Frame, Phone, State, Status};
 pub use phones::{taken_over, Legacy, Phones, Progress, Stopped};
-pub use range::{InRange, Waiting, FILE as RANGE_FILE};
+pub use range::{InRange, RangeProblem, Waiting, FILE as RANGE_FILE};
 pub use nemu_family_rap::FIRMWARE_PARTS;
 pub use firmware::{has_firmware, Added, Firmware, Incomplete};
 pub use model::{first as first_model, models, Model};

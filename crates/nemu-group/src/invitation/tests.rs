@@ -1,8 +1,9 @@
 //! What a device can do that has the link and means harm.
 
-use std::net::{Ipv4Addr, TcpListener};
+use std::net::TcpListener;
 
 use super::*;
+use crate::network::random_here;
 
 /// Poll until this is `Some`.
 fn until<T>(mut poll: impl FnMut() -> Option<T>) -> T {
@@ -46,7 +47,7 @@ fn dial(invitation: &mut Invitation) -> Wire {
 
 /// A device that joins through a stranger: with its link changed to the stranger's address.
 fn intercept(invitation: &Invitation, group: Option<Key>) -> (Joining, TcpListener) {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let listener = TcpListener::bind((random_here(), 0)).unwrap();
     let std::net::SocketAddr::V4(address) = listener.local_addr().unwrap() else { unreachable!() };
     let link = Link { addresses: vec![address], ..invitation.link.clone() };
     (Joining::new(&link.to_string(), group, "guest").unwrap(), listener)
@@ -180,7 +181,7 @@ fn everything_unexpected_ends_joining() {
 #[test]
 fn a_stranger_in_the_middle_cannot_make_the_numbers_equal() {
     /// Few, so that the search ends before the guest loses its patience. It showed a million.
-    const NUMBERS: u32 = 32;
+    const NUMBERS: u32 = 8;
     let old = |hash: &[u8]| u32::from_be_bytes(*hash.first_chunk().unwrap()) % NUMBERS;
     let mut invitation = Invitation::new(&[], Some(Key::random()), "host").unwrap();
     let mut to_host = dial(&mut invitation);

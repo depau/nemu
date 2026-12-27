@@ -6,7 +6,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use nemu_bluetooth::{Address, Air, Controller};
-use nemu_group::{Invitation, Joining, Key, Names, Network, Participant, Progress, Reach};
+
+use crate::network::random_here;
+use crate::wire::{Budget, Purpose, Wire};
+use crate::{Invitation, Joining, Key, Names, Network, Participant, Progress, Reach, PORTS};
 
 struct Phone {
     bluetooth: Controller,
@@ -40,12 +43,8 @@ fn members(p: &Phone) -> Vec<&str> {
     names
 }
 
-/// The tests use the same few ports, so one at a time.
-static PORTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 #[test]
 fn members_find_each_other_and_strangers_do_not() {
-    let _ports = PORTS.lock().unwrap_or_else(|e| e.into_inner());
     let (key, other) = (Key::random(), Key::random());
     let (mut a, mut b, mut c) = (phone(&key, "a", 1), phone(&key, "b", 2), phone(&key, "c", 3));
     let mut stranger = phone(&other, "stranger", 4);
@@ -72,11 +71,10 @@ fn members_find_each_other_and_strangers_do_not() {
 
 #[test]
 fn who_does_not_know_the_key_gets_no_answer() {
-    let _ports = PORTS.lock().unwrap_or_else(|e| e.into_inner());
     let mut a = phone(&Key::random(), "a", 1);
     let port = a.group.port().unwrap();
     let mut answer_to = |bytes: &[u8]| {
-        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let mut stream = TcpStream::connect((Network::here().address, port)).unwrap();
         stream.write_all(bytes).unwrap();
         stream.set_nonblocking(true).unwrap();
         let mut answer = Vec::new();
@@ -88,66 +86,77 @@ fn who_does_not_know_the_key_gets_no_answer() {
     assert_eq!(answer_to(&[]), [], "it does not wait for ever");
 }
 
-/// Strangers knock at every port as fast as they can, and hold what they get.
 #[test]
 fn strangers_cannot_keep_members_out() {
-    let _ports = PORTS.lock().unwrap_or_else(|e| e.into_inner());
-    // what a member sent at the time, and somebody has recorded
-    let (key, first) = {
-        let mut a = phone(&Key::random(), "a", 1);
-        let listener = nemu_group::PORTS.clone().find_map(|p| TcpListener::bind((Ipv4Addr::LOCALHOST, p)).ok()).unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let (key, mut first) = (Key::random(), [0; 51]);
-        a.group = Participant::new(key.clone(), Names::default());
-        let mut stream = None;
-        until(&mut [&mut a], |_| {
-            stream = listener.accept().ok();
-            stream.is_some()
-        });
-        let mut stream = stream.unwrap().0;
-        stream.set_nonblocking(false).unwrap();
-        a.group.step(&mut a.bluetooth, 0);
-        stream.read_exact(&mut first).unwrap();
-        (key, first)
+    // four times 250 each second, and never more than 1800 in all
+    flood(Duration::from_millis(4), 450);
+}
+
+/// As fast as it goes. That is tens of thousands of connections, and the system remembers each
+/// for two minutes in a table of limited size. When it is full, every program on this computer
+/// loses packets. So run it only in a network of its own, which has its own table:
+/// `unshare -rn sh -c 'ip link set lo up; cargo test --offline -p nemu-group -- --ignored'`
+#[test]
+#[ignore = "can stop the network of the whole computer, see its description"]
+fn a_heavy_flood_cannot_either() {
+    flood(Duration::ZERO, usize::MAX);
+}
+
+/// Strangers knock again and again, and hold what they get, while a member wants to get in.
+fn flood(pause: Duration, most: usize) {
+    let key = Key::random();
+    let here = Network::here().address;
+    // what a member sent at some time, and somebody has recorded
+    let mut recorded = [0; 51];
+    let listener = TcpListener::bind((here, 0)).unwrap();
+    let connect = |to| {
+        let stream = TcpStream::connect_timeout(&to, Duration::from_millis(20)).ok()?;
+        let mut wire = Wire::new(stream, true, Purpose::Group, &key.0).ok()?;
+        wire.flush().ok()?;
+        Some(wire)
     };
-    for says in [&[][..], &[1, 0, 48], &first] {
-        let stop = AtomicBool::new(false);
+    connect(listener.local_addr().unwrap()).unwrap();
+    listener.accept().unwrap().0.read_exact(&mut recorded).unwrap();
+    let garbage = [&[1, 0, 48], &[7; 48][..]].concat();
+    for says in [&[][..], &[1, 0, 48], &garbage, &recorded] {
+        let mut a = phone(&key, "a", 1);
+        let to = (here, a.group.port().unwrap()).into();
+        let (stop, over) = (AtomicBool::new(false), AtomicBool::new(false));
         std::thread::scope(|scope| {
-            for _ in 0..2 {
-                scope.spawn(|| {
-                    let mut held = std::collections::VecDeque::new();
-                    while !stop.load(Ordering::Relaxed) {
-                        for port in nemu_group::PORTS {
-                            let to = (Ipv4Addr::LOCALHOST, port).into();
-                            if let Ok(mut stream) = TcpStream::connect_timeout(&to, Duration::from_millis(5)) {
-                                let _ = stream.write_all(says);
-                                held.push_back(stream);
-                            }
-                        }
-                        held.drain(..held.len().saturating_sub(200));
+            scope.spawn(|| {
+                let mut held = std::collections::VecDeque::new();
+                for _ in (0..most).take_while(|_| !stop.load(Ordering::Relaxed)) {
+                    if let Ok(mut stream) = TcpStream::connect_timeout(&to, Duration::from_millis(5)) {
+                        let _ = stream.write_all(says);
+                        held.push_back(stream);
                     }
-                });
-            }
-            let mut a = phone(&key, "a", 1);
+                    held.drain(..held.len().saturating_sub(450));
+                    std::thread::sleep(pause);
+                }
+                over.store(true, Ordering::Relaxed);
+            });
             let begin = Instant::now();
-            until(&mut [&mut a], |_| begin.elapsed() > Duration::from_secs(1));
-            let (begin, mut b) = (Instant::now(), phone(&key, "b", 2));
-            let there = |p: &mut [&mut Phone]| p.iter().all(|p| p.group.members(&p.bluetooth).count() == 1);
-            let both = &mut [&mut a, &mut b];
-            while !there(both) && begin.elapsed() < Duration::from_secs(30) {
-                both.iter_mut().for_each(|p| p.group.step(&mut p.bluetooth, 0));
+            until(&mut [&mut a], |_| begin.elapsed() > Duration::from_millis(600));
+            let begin = Instant::now();
+            let (mut member, mut longest) = (connect(to), Duration::ZERO);
+            while !member.as_ref().is_some_and(Wire::is_open) && !over.load(Ordering::Relaxed) {
+                if member.as_mut().is_none_or(|m| m.poll(&mut Budget::new()).is_err()) {
+                    member = connect(to);
+                }
+                let before = Instant::now();
+                a.group.step(&mut a.bluetooth, 0);
+                longest = longest.max(before.elapsed());
                 std::thread::sleep(Duration::from_millis(5));
             }
             stop.store(true, Ordering::Relaxed);
-            println!("{} bytes: {:?}", says.len(), begin.elapsed());
-            assert!(begin.elapsed() < Duration::from_secs(30), "{} bytes", says.len());
+            println!("{} bytes: {:?}, longest step {longest:?}", says.len(), begin.elapsed());
+            assert!(member.is_some_and(|m| m.is_open()), "{} bytes", says.len());
         });
     }
 }
 
 #[test]
 fn a_copy_of_a_phone_stays_out_of_range() {
-    let _ports = PORTS.lock().unwrap_or_else(|e| e.into_inner());
     let key = Key::random();
     let own: Address = [1, 0, 0, 0, 0, 2];
     let mut a = phone(&key, "a", 1);
@@ -187,7 +196,6 @@ fn waits(p: &Phone) -> Option<(&str, bool)> {
 
 #[test]
 fn a_pause_stops_the_linked_phones_and_no_others() {
-    let _ports = PORTS.lock().unwrap_or_else(|e| e.into_inner());
     let key = Key::random();
     let [mut a, mut b, mut c, mut d] = [("a", 1), ("b", 2), ("c", 3), ("d", 4)].map(|(name, n)| phone(&key, name, n));
     let phones = &mut [&mut a, &mut b, &mut c, &mut d];
@@ -231,7 +239,6 @@ fn a_pause_stops_the_linked_phones_and_no_others() {
 
 #[test]
 fn a_silent_phone_stops_the_other_one() {
-    let _ports = PORTS.lock().unwrap_or_else(|e| e.into_inner());
     let key = Key::random();
     let (mut a, mut b) = (phone(&key, "a", 1), phone(&key, "b", 2));
     let phones = &mut [&mut a, &mut b];
@@ -304,7 +311,7 @@ fn an_invitation_is_for_one_device() {
     let parts: Vec<&str> = link.split('/').collect();
     assert_eq!(parts[..4], ["nemu:", "", "join", "1"]);
     assert!(parts[5].parse::<SocketAddrV4>().is_ok());
-    for bad in ["", "https://example.com", &link[..60], &format!("{link}/x"), &link.replace("127", "é"), &link.replace("127.0.0.1", "8.8.8.8")] {
+    for bad in ["", "https://example.com", &link[..60], &format!("{link}/x"), &link.replace("127", "é"), &format!("nemu://join/1/{}/8.8.8.8:1", parts[4])] {
         assert!(Joining::new(bad, None, "x").is_err(), "{bad}");
     }
 }
@@ -333,14 +340,12 @@ fn a_key_file_is_private() {
 
 #[test]
 fn a_phone_is_open_only_where_it_should_be() {
-    let _ports = PORTS.lock().unwrap_or_else(|e| e.into_inner());
     // stands for a real network, which a test should not open anything in
-    let network = Network { address: [127, 0, 0, 2].into(), prefix: 24 };
+    let network = Network { address: random_here(), prefix: 24 };
     let mut a = phone(&Key::random(), "a", 1);
     let port = a.group.port().unwrap();
-    let open = |address: Ipv4Addr| nemu_group::PORTS.filter(|p| TcpStream::connect((address, *p)).is_ok()).count();
-    // other phones may run on this computer
-    let here = || TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_ok();
+    let open = |address: Ipv4Addr| PORTS.filter(|p| TcpStream::connect((address, *p)).is_ok()).count();
+    let here = || TcpStream::connect((Network::here().address, port)).is_ok();
     assert_eq!((here(), open(network.address)), (true, 0));
     // the Internet, or everything, is no local network
     let bad = [Network { address: [8, 8, 8, 8].into(), prefix: 24 }, Network { address: Ipv4Addr::UNSPECIFIED, prefix: 0 }];
@@ -355,4 +360,15 @@ fn a_phone_is_open_only_where_it_should_be() {
     a.group.set_reach(Reach::default());
     a.group.step(&mut a.bluetooth, 0);
     assert_eq!((here(), open(network.address)), (true, 0));
+}
+
+#[test]
+fn the_ninth_phone_waits_for_a_place() {
+    let key = Key::random();
+    let mut phones: Vec<_> = (1..=9).map(|n| phone(&key, "x", n)).collect();
+    assert!(phones[..8].iter().all(|p| p.group.port().is_some()));
+    assert_eq!(phones[8].group.port(), None);
+    phones.remove(0);
+    let ninth = &mut phones[7];
+    until(&mut [ninth], |p| p[0].group.port().is_some());
 }

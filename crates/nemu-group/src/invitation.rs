@@ -171,7 +171,7 @@ impl Invitation {
     /// device shows.
     pub fn new(networks: &[Network], group: Option<Key>, name: &str) -> std::io::Result<Self> {
         let networks: Vec<_> = networks.iter().copied().filter(Network::is_local).take(ADDRESSES).collect();
-        let networks = if networks.is_empty() { vec![Network::HERE] } else { networks };
+        let networks = if networks.is_empty() { vec![Network::here()] } else { networks };
         let doors = networks.into_iter().map(|n| Door::open(n, [0])).collect::<Result<Vec<_>, _>>()?;
         let link = Link {
             secret: random(),
@@ -237,8 +237,13 @@ impl Invitation {
                 self.unproved.extend(wire.map(|w| w.only_new(&self.seen)));
             }
         }
+        let mut budget = Budget::new();
         for mut wire in std::mem::take(&mut self.unproved) {
-            let messages = match wire.poll(&mut Budget::new()) {
+            if budget.is_empty() {
+                self.unproved.push(wire); // next time
+                continue;
+            }
+            let messages = match budget.share(|share| wire.poll(share)) {
                 Ok(messages) => messages,
                 Err(_) => continue,
             };

@@ -36,6 +36,8 @@ pub struct Budget(usize);
 impl Budget {
     /// Small messages cost time too: 1 µs each, as much as some hundred bytes.
     const MESSAGE: usize = 200;
+    /// To look at a first message, about 0.02 ms.
+    const BEGIN: usize = 2_000;
     /// The mathematics of a handshake, about 0.1 ms.
     const HANDSHAKE: usize = 10_000;
 
@@ -142,6 +144,9 @@ pub enum Broken {
 }
 
 enum Stage {
+    /// The other side has connected and has to begin. What the handshake needs is made when its
+    /// message is there, so that somebody who only connects costs little.
+    Waiting(Purpose, [u8; 32]),
     Handshake(Box<HandshakeState>),
     Open(Box<TransportState>),
     /// Only inside [`Wire::finish_handshake`].
@@ -176,7 +181,11 @@ impl Wire {
         let mut wire = Wire {
             ends,
             stream,
-            stage: Stage::Handshake(Box::new(noise(purpose, secret, dialled))),
+            stage: if dialled {
+                Stage::Handshake(Box::new(noise(purpose, secret, true)))
+            } else {
+                Stage::Waiting(purpose, *secret)
+            },
             hash: [0; 32],
             dialled,
             seen: Seen::default(),
@@ -201,6 +210,12 @@ impl Wire {
         self
     }
 
+    /// Pretend that the other side has this address.
+    #[cfg(test)]
+    pub fn pretend_from(&mut self, address: std::net::Ipv4Addr) {
+        self.ends.1.set_ip(address);
+    }
+
     /// How many messages have been taken from this connection.
     #[cfg(test)]
     pub fn taken(&self) -> usize {
@@ -218,8 +233,9 @@ impl Wire {
         stream.read_exact(&mut first).unwrap();
         loop {
             let mut wire = Wire::new(stream.try_clone().unwrap(), false, Purpose::Invitation, secret).unwrap();
-            let Stage::Handshake(noise) = &mut wire.stage else { unreachable!() };
+            let mut noise = noise(Purpose::Invitation, secret, false);
             noise.read_message(&first, &mut [0; 128]).unwrap();
+            wire.stage = Stage::Handshake(Box::new(noise));
             wire.version_seen = true;
             wire.shake_hands();
             wire.finish_handshake();
@@ -321,6 +337,10 @@ impl Wire {
             let Some(sealed) = rest.get(..len).filter(|_| !budget.is_empty()) else { break };
             budget.take(len + Budget::MESSAGE);
             let mut message = vec![0; len];
+            if let Stage::Waiting(purpose, secret) = &self.stage {
+                budget.take(Budget::BEGIN);
+                self.stage = Stage::Handshake(Box::new(noise(*purpose, secret, false)));
+            }
             match &mut self.stage {
                 Stage::Handshake(noise) => {
                     noise.read_message(sealed, &mut message).map_err(|_| Broken::Stranger)?;
@@ -329,7 +349,7 @@ impl Wire {
                     }
                     budget.take(Budget::HANDSHAKE);
                 }
-                Stage::Changing => unreachable!(),
+                Stage::Waiting(..) | Stage::Changing => unreachable!(),
                 Stage::Open(noise) => {
                     let len = noise.read_message(sealed, &mut message).map_err(|_| Broken::Stranger)?;
                     message.truncate(len);
@@ -367,10 +387,11 @@ impl Wire {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::network::random_here;
 
     /// Both ends of an open connection.
     fn pair() -> [Wire; 2] {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = std::net::TcpListener::bind((random_here(), 0)).unwrap();
         let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let mut a = Wire::new(stream, true, Purpose::Group, &[1; 32]).unwrap();
         let mut b = Wire::new(listener.accept().unwrap().0, false, Purpose::Group, &[1; 32]).unwrap();
@@ -396,7 +417,7 @@ mod tests {
         assert_eq!(a.flush(), Err(Broken::Closed));
         assert!(seal(&[0; 65536], &[1; 32]).is_none());
 
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = std::net::TcpListener::bind((random_here(), 0)).unwrap();
         let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let mut early = Wire::new(stream, true, Purpose::Group, &[1; 32]).unwrap();
         early.send(b"x");
@@ -437,7 +458,7 @@ mod tests {
 
     #[test]
     fn a_recorded_first_message_is_worth_nothing() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = std::net::TcpListener::bind((random_here(), 0)).unwrap();
         let connect = || TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let member = Wire::new(connect(), true, Purpose::Group, &[1; 32]).unwrap();
         listener.accept().unwrap();

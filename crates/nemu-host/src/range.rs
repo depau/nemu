@@ -50,17 +50,30 @@ pub struct Waiting {
     pub paused: bool,
 }
 
+/// Why this phone does not see others that should be there, although its Bluetooth is on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RangeProblem {
+    /// Eight others run on this device already, so it is out of range.
+    Full,
+    /// This other phone on this device has the same Bluetooth address and was there first, so
+    /// this one is out of range.
+    SameAddress { phone: String },
+    /// The same on another device. The two cannot see each other, and others see only one.
+    SameAddressElsewhere { phone: String, device: String },
+}
+
 /// What the user sees of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct View {
     pub bluetooth: bool,
     pub in_range: Arc<[InRange]>,
     pub waiting: Option<Waiting>,
+    pub problem: Option<RangeProblem>,
 }
 
 impl Default for View {
     fn default() -> Self {
-        View { bluetooth: false, in_range: Arc::new([]), waiting: None }
+        View { bluetooth: false, in_range: Arc::new([]), waiting: None, problem: None }
     }
 }
 
@@ -102,7 +115,7 @@ impl Range {
     }
 
     fn look(&mut self, machine: &RapMachine) {
-        let (bluetooth, mut others) = machine.with_bluetooth(|bluetooth, _| {
+        let (bluetooth, mut others, same) = machine.with_bluetooth(|bluetooth, _| {
             let others = self.group.members(bluetooth).map(|m| InRange {
                 phone: m.names.phone.clone(),
                 model: m.names.model.clone(),
@@ -110,8 +123,16 @@ impl Range {
                 paused: m.paused,
                 connected: m.linked,
             });
-            (bluetooth.is_on(), others.collect::<Vec<_>>())
+            let own = bluetooth.state().address;
+            let here = self.group.same_address(own).map(|n| RangeProblem::SameAddress { phone: n.phone.clone() });
+            let same = here.or_else(|| {
+                let Names { phone, device, .. } = self.group.same_address_elsewhere(own)?.clone();
+                Some(RangeProblem::SameAddressElsewhere { phone, device })
+            });
+            (bluetooth.is_on(), others.collect::<Vec<_>>(), same)
         });
+        let full = bluetooth && self.group.port().is_none();
+        self.view.problem = if full { Some(RangeProblem::Full) } else { same };
         others.sort_by(|a, b| (&a.device, &a.phone).cmp(&(&b.device, &b.phone)));
         self.view.bluetooth = bluetooth;
         if *others != *self.view.in_range {

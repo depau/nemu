@@ -194,7 +194,7 @@ impl Participant {
     /// Where other phones on this computer reach this one. `None` while its Bluetooth is off,
     /// or if eight others already run here.
     pub fn port(&self) -> Option<u16> {
-        self.doors.iter().find(|d| d.0.network == Network::HERE).map(|d| d.0.port)
+        self.doors.iter().find(|d| d.0.network == Network::here()).map(|d| d.0.port)
     }
 
     /// The user has paused the phone, or lets it go on. A paused phone keeps its links, and
@@ -238,17 +238,31 @@ impl Participant {
     pub fn members<'a>(&'a self, bluetooth: &'a Controller) -> impl Iterator<Item = Member<'a>> {
         self.peers.iter().filter_map(|p| {
             let address = p.state.as_ref()?.address;
+            if address == bluetooth.state().address {
+                return None; // it cannot reach this phone
+            }
             let linked = bluetooth.links().any(|a| a == address);
             Some(Member { names: &p.hello.as_ref()?.names, paused: p.status.paused, linked })
         })
     }
 
-    /// A phone that has the same Bluetooth address and started earlier. Until that is changed,
-    /// this phone is out of everybody's range.
+    /// A phone on this device that has the same Bluetooth address and started earlier. Until
+    /// that is changed, this phone is out of everybody's range.
     pub fn same_address(&self, own: Address) -> Option<&Names> {
         let earlier = |h: &&Hello| (h.started, h.id) < (self.started, self.id);
-        let same = self.peers.iter().filter(|p| p.state.as_ref().is_some_and(|s| s.address == own));
-        same.filter_map(|p| p.hello.as_ref()).find(earlier).map(|h| &h.names)
+        self.with_address(own, true).find(earlier).map(|h| &h.names)
+    }
+
+    /// The same on another device. The two cannot see each other, and others only see one of
+    /// them. This phone stays in range, or any member could send it away with this address.
+    pub fn same_address_elsewhere(&self, own: Address) -> Option<&Names> {
+        self.with_address(own, false).next().map(|h| &h.names)
+    }
+
+    fn with_address(&self, address: Address, here: bool) -> impl Iterator<Item = &Hello> + '_ {
+        let peers = self.peers.iter().filter(move |p| p.wire.remote().ip().is_loopback() == here);
+        let same = peers.filter(move |p| p.state.as_ref().is_some_and(|s| s.address == address));
+        same.filter_map(|p| p.hello.as_ref())
     }
 
     /// Find the others and exchange messages with them. Call it after every slice of the
@@ -319,18 +333,18 @@ impl Participant {
 
     /// Listen on this computer and in the networks of `reach`, and nowhere else.
     fn open_doors(&mut self) {
-        let wanted = |n: &Network| *n == Network::HERE || self.reach.networks.contains(n);
+        let wanted = |n: &Network| *n == Network::here() || self.reach.networks.contains(n);
         self.doors.retain(|d| wanted(&d.0.network));
         if self.looked.is_some_and(|t| t.elapsed() < LOOK) {
             return;
         }
-        for network in [Network::HERE].iter().chain(&self.reach.networks) {
+        for network in [Network::here()].iter().chain(&self.reach.networks) {
             if self.doors.iter().any(|d| d.0.network == *network) {
                 continue;
             }
             // An address that is gone fails, until the owner names the networks again.
             let Ok(door) = Door::open(*network, PORTS) else { continue };
-            let voice = if *network == Network::HERE { None } else { Voice::new(&door).ok() };
+            let voice = if *network == Network::here() { None } else { Voice::new(&door).ok() };
             self.doors.push((door, voice));
         }
     }
@@ -386,7 +400,7 @@ impl Participant {
         let here = self.peers.iter().filter(|p| p.wire.remote().ip().is_loopback());
         let known: HashSet<u16> = here.filter_map(Peer::port).chain(self.port()).collect();
         for port in PORTS.filter(|p| !known.contains(p)) {
-            if let Ok(stream) = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), DIAL_HERE) {
+            if let Ok(stream) = TcpStream::connect_timeout(&(Network::here().address, port).into(), DIAL_HERE) {
                 self.add(stream, true);
             }
         }
@@ -396,7 +410,7 @@ impl Participant {
     /// send an old call again, under another address. So a phone only knocks at the ports of
     /// other phones in its network, and whoever answers must know the key.
     fn heard_of(&mut self, id: Id, at: SocketAddrV4) {
-        let near = self.doors.iter().any(|d| d.0.network != Network::HERE && d.0.network.contains(*at.ip()));
+        let near = self.doors.iter().any(|d| d.0.network != Network::here() && d.0.network.contains(*at.ip()));
         // the phones on this computer are found without the network
         let here = self.doors.iter().any(|d| d.0.network.address == *at.ip());
         let known = id == self.id || self.peers.iter().any(|p| p.hello.as_ref().is_some_and(|h| h.id == id));
@@ -471,11 +485,9 @@ impl Participant {
         let peer = &mut self.peers[i];
         // the network that this connection goes through, if it is still there
         let local = *peer.wire.local().ip();
-        let port = self.doors.iter().find(|d| match d.0.network {
-            Network::HERE => local.is_loopback(),
-            network => network.address == local,
-        });
-        let port = port?.0.port;
+        let here = Network::here();
+        let through = |n: Network| if n == here { local.is_loopback() } else { n.address == local };
+        let port = self.doors.iter().find(|d| through(d.0.network))?.0.port;
         // who connects must also say something
         if peer.replaced || peer.hello.is_none() && peer.since.elapsed() > 2 * PATIENCE {
             return None;
@@ -699,7 +711,7 @@ mod tests {
     /// A member that says what it likes. It listens on a port in the network 127.0.0.0/8 that
     /// nobody dials.
     fn member(a: &mut Participant, bluetooth: &mut Controller, id: Id, address: Address) -> Wire {
-        let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, a.port().unwrap())).unwrap();
+        let stream = TcpStream::connect((Network::here().address, a.port().unwrap())).unwrap();
         let mut wire = Wire::new(stream, true, Purpose::Group, &a.key.0).unwrap();
         while !wire.is_open() {
             a.step(bluetooth, 0);
@@ -754,6 +766,29 @@ mod tests {
         own.flush().unwrap();
         heard(&mut own, &mut a, &mut bluetooth);
         assert_eq!(bluetooth.links().collect::<Vec<_>>(), [B]);
+    }
+
+    /// A member on another device says that it has this phone's own address, and was there first.
+    #[test]
+    fn nobody_elsewhere_sends_this_phone_away() {
+        let own = [1, 0, 0, 0, 0, 2];
+        for here in [true, false] {
+            let mut bluetooth = phone(own);
+            let mut a = Participant::new(Key::random(), Names::default());
+            a.step(&mut bluetooth, 0);
+            let mut b = member(&mut a, &mut bluetooth, [2; 8], B);
+            let _other = member(&mut a, &mut bluetooth, [0; 8], own);
+            let other = a.peers.iter_mut().find(|p| p.hello.as_ref().is_some_and(|h| h.id == [0; 8])).unwrap();
+            other.hello.as_mut().unwrap().started -= Duration::from_secs(1000);
+            if !here {
+                other.wire.pretend_from([192, 168, 1, 7].into());
+            }
+            let told = heard(&mut b, &mut a, &mut bluetooth).0;
+            assert_eq!(told.contains(&Message::State(State::default())), here);
+            let seen = (a.same_address(own).is_some(), a.same_address_elsewhere(own).is_some());
+            assert_eq!(seen, (here, !here));
+            assert_eq!(a.members(&bluetooth).count(), 1, "only b");
+        }
     }
 
     /// A connection with a link is not replaced, whoever has the same id.

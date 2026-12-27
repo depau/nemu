@@ -24,7 +24,7 @@ use crate::firmware::newest_in;
 use crate::machine::Machine;
 use crate::model::{self, Model};
 use crate::phones::described;
-use crate::range::{self, InRange, Range, View, Waiting};
+use crate::range::{self, InRange, RangeProblem, Range, View, Waiting};
 use crate::saver::Saver;
 use crate::speed::{Governor, STARTING};
 use crate::storage::{open_card, reason, Settings, Storage};
@@ -95,6 +95,8 @@ pub struct Status {
     pub in_range: Arc<[InRange]>,
     /// It is [`State::Paused`] because of this phone, not because the user paused it.
     pub waiting: Option<Waiting>,
+    /// Why it does not see others that should be in range.
+    pub range_problem: Option<RangeProblem>,
     /// The request to the phone that is running, see [`Phone::request`], and how many bytes it has
     /// copied, or contacts read.
     pub progress: Option<(u64, u64)>,
@@ -142,7 +144,7 @@ impl Status {
             Cable::Connected(ports, computer) => Some((ports, Some(computer))),
         };
         let errors = (&self.start_error, &self.save_error, &self.crash, &self.card_error, &self.cable_error);
-        let range = (self.bluetooth, &self.in_range, &self.waiting);
+        let range = (self.bluetooth, &self.in_range, &self.waiting, &self.range_problem);
         (&self.error, &self.notice, errors, self.saved_at, ports, range)
     }
 }
@@ -360,6 +362,7 @@ impl Phone {
             bluetooth: false,
             in_range: Arc::new([]),
             waiting: None,
+            range_problem: None,
             progress: None,
             results: 0,
             megahertz: 0,
@@ -738,7 +741,7 @@ impl Runner {
             self.shared.update(|s| {
                 (s.error, s.cable, s.progress, s.needs_restart) = (error, Cable::Unplugged, None, false);
                 (s.off_by_itself, s.refuses_imei) = (matches!(end, Ok(Ended::OffByItself)), refuses_imei);
-                (s.bluetooth, s.in_range, s.waiting) = (false, Arc::new([]), None);
+                (s.bluetooth, s.in_range, s.waiting, s.range_problem) = (false, Arc::new([]), None, None);
                 match &end {
                     Ok(Ended::Crashed(e)) => s.crash = Some(e.clone()),
                     Err(e) => s.start_error = Some(e.clone()),
@@ -856,17 +859,19 @@ impl Runner {
     fn range(&self, range: &mut Option<Range>, phone: &mut Machine, paused: bool) -> bool {
         let Some(range) = range else { return false };
         let waits = range.step(&phone.machine, paused);
-        let View { bluetooth, in_range, waiting } = range.view();
+        let View { bluetooth, in_range, waiting, problem } = range.view();
         // the user's own pause comes first
         let waiting = waiting.as_ref().filter(|_| !paused);
         let shown = self.shared.status.lock().unwrap();
-        if shown.bluetooth == *bluetooth && shown.in_range == *in_range && shown.waiting.as_ref() == waiting {
+        let same = shown.waiting.as_ref() == waiting && shown.range_problem == *problem;
+        if same && shown.bluetooth == *bluetooth && shown.in_range == *in_range {
             return waits;
         }
         let before = shown.waiting.is_some();
         drop(shown);
         self.shared.update(|s| {
             (s.bluetooth, s.in_range, s.waiting) = (*bluetooth, in_range.clone(), waiting.cloned());
+            s.range_problem = problem.clone();
         });
         if waiting.is_some() != before && !paused {
             self.shared.set(if waiting.is_some() { State::Paused } else { phone.state() });

@@ -11,7 +11,7 @@ use eframe::egui::{
     KeyboardShortcut, Layout, MenuBar, Modal, Modifiers, Panel, Popup, Rect, RichText, TextureHandle, TextureOptions,
     Ui, ViewportBuilder, ViewportCommand,
 };
-use nemu_host::{Cable, Phone, State, Status, NO_LIMIT};
+use nemu_host::{Cable, RangeProblem, Phone, State, Status, NO_LIMIT};
 
 use crate::cable;
 use crate::keys::{Keyboard, KEYS, OTHER_KEYS};
@@ -238,6 +238,15 @@ impl Window {
             };
             let (connected, all) = (names(true), names(false));
             let text = match (&*connected, &*all) {
+                _ if let Some(problem) = &status.range_problem => match problem {
+                    RangeProblem::Full => "Out of Bluetooth range: eight phones are on already".into(),
+                    RangeProblem::SameAddress { phone } => {
+                        format!("Out of range: {phone} has the same Bluetooth address")
+                    }
+                    RangeProblem::SameAddressElsewhere { phone, device } => format!(
+                        "{phone} on {device} has the same Bluetooth address, so the two cannot see each other"
+                    ),
+                },
                 (_, "") => "Bluetooth: nobody in range".into(),
                 ("", all) => format!("In Bluetooth range: {all}"),
                 (connected, _) => format!("Connected with {connected}"),
