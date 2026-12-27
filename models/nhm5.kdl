@@ -24,9 +24,15 @@ model "NHM-5" format=1 family="dct3" name="Nokia 3310" {
         device-id 0x0090
         // Number and size, from the start of the chip.
         erase-blocks 31 0x10000 8 0x2000
-        // Not used yet: from 0x1D0000 to the end are the phone's settings, which other phones
-        // keep in an EEPROM. A real phone has its IMEI and phonebook there. All versions that
-        // MAME knows have them at this offset.
+    }
+
+    // From here to the end of the flash are the phone's settings, which other phones keep in an
+    // EEPROM. A real phone has its IMEI and phonebook there. All versions that MAME knows have them
+    // at this offset. The second block has the EEPROM's journal (5.79 puts it there itself).
+    component "settings" evidence="H" {
+        offset 0x1D0000
+        journal-offset 0x1E0000 evidence="M"
+        eeprom-size 0x4800 evidence="M"
     }
 
     component "sram" size=0x20000 evidence="H"

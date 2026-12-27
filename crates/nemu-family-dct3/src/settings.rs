@@ -1,0 +1,38 @@
+//! The settings of a new phone. Nokia's firmware keeps them in the flash, in place of an EEPROM.
+//! If the area is erased the firmware formats it, but then says "contact service", because the
+//! factory's part is missing. This is that part, with values of our own; everything else stays
+//! erased, and the firmware makes its defaults from it.
+//!
+//! The flash has a journal: a header, one record with all of the EEPROM, then later changes
+//! \[M, bitplane's nse5_pmm_journal.py\]. The meaning of the values was found with firmware 5.79,
+//! by trying and in its program \[M\]; 5.13, 6.07, 6.39 and RetroHack 1.00 take them, too.
+
+use std::ops::Range;
+
+/// As the firmware writes it, with version 3.
+const HEADER: [u8; 0x20] = [
+    0xF0, 0xF0, 0xFF, 0xF8, 0x00, 0x01, b'E', b'E', b'P', b'R', b'O', b'M', 0x00, 0x00, 0x00, 0x01, //
+    0xFF, 0xFF, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+];
+
+/// Start of the journal for an EEPROM of this size, which must have room for the values.
+pub(crate) fn new_phone(size: usize) -> Vec<u8> {
+    let mut eeprom = vec![0xFF; size];
+    // Net Monitor, a display for technicians, is off.
+    eeprom[0x57C] = 0;
+    // Wrong security codes so far. The code itself is 12345 if there is none.
+    eeprom[0x670] = 0;
+    // The phone is not locked: 17 and the sum of the IMEI as text, which is this without one.
+    let not_locked: u16 = 17 + b"??????????????4".iter().map(|&c| u16::from(c)).sum::<u16>();
+    eeprom[0x672..0x674].copy_from_slice(&not_locked.to_be_bytes());
+    // Two sums without which it says "contact service": identity, and tuning but for a word.
+    let sum = |eeprom: &[u8], range: Range<usize>| eeprom[range].iter().fold(0u16, |sum, &b| sum.wrapping_add(b.into()));
+    let identity = sum(&eeprom, 0..0x11C);
+    eeprom[0x11C..0x120].copy_from_slice(&u32::from(identity).to_be_bytes());
+    let tuning = sum(&eeprom, 0x120..0x154).wrapping_add(sum(&eeprom, 0x156..0x256));
+    eeprom[0x256..0x258].copy_from_slice(&tuning.to_be_bytes());
+
+    let check = sum(&eeprom, 0..size) as u8;
+    let record = [&[0, check][..], &(size as u16).to_be_bytes(), &[0, 0]].concat();
+    [&HEADER[..], &record, &eeprom].concat()
+}

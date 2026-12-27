@@ -1,5 +1,5 @@
 //! What the DSP answers, without running its program: as much as Nokia's firmware needs to start.
-//! It has no radio and no sound: key tones and speech would come from here.
+//! It hears no network, and it has no sound: key tones and speech would come from here.
 //!
 //! The two processors share 4 KB of memory. The layout is from bitplane's documents
 //! (dsp_service_transport_contract.md, dsp_shared_memory_transitions.md in nokia-dct3-re) \[M\];
@@ -17,6 +17,8 @@
 //!
 //! A packet starts with its length in bytes and its type.
 
+use std::collections::VecDeque;
+
 use crate::mad2::CLOCK;
 
 const TO_DSP: u32 = 0x0A4;
@@ -24,6 +26,7 @@ const TO_DSP_READ: u32 = 0x0A6;
 const BUSY: u32 = 0x0E0;
 const WORK: u32 = 0x0E4;
 const FROM_DSP: u32 = 0x1C8;
+const FROM_DSP_READ: u32 = 0x1CA;
 /// Halfwords in the rings; the second starts at halfword 0x80.
 const TO_DSP_SIZE: u16 = 0x52;
 const FROM_DSP_SIZE: u16 = 0x64;
@@ -31,6 +34,8 @@ const FROM_DSP_START: u16 = 0x80;
 
 /// The time that the DSP takes for an answer. Not measured.
 const DELAY: u64 = CLOCK / 10_000;
+/// The time for listening to all channels. Not measured either.
+const SEARCH: u64 = CLOCK / 2;
 
 /// Interrupts of the phone that the DSP raises.
 #[derive(Default, Clone, Copy, PartialEq, Debug)]
@@ -46,11 +51,15 @@ pub(crate) struct Dsp {
     pub(crate) memory: Vec<u8>,
     /// When it looks at the memory next.
     due: u64,
+    /// Packets that did not go into the ring yet, in halfwords.
+    waiting: VecDeque<Vec<u16>>,
+    /// The result of a search, and when it is there.
+    search: Option<(u64, Vec<Vec<u16>>)>,
 }
 
 impl Dsp {
     pub(crate) fn new() -> Self {
-        Dsp { memory: vec![0; 0x1000], due: u64::MAX }
+        Dsp { memory: vec![0; 0x1000], due: u64::MAX, waiting: VecDeque::new(), search: None }
     }
 
     fn word(&self, at: u32) -> u16 {
@@ -106,27 +115,60 @@ impl Dsp {
                 start = end;
                 break;
             }
-            // "Are you there?" All other packets set something up and want no answer.
-            if kind == 0x70 && self.word(at(1)) == 0x0D00 {
-                self.send(0x74, 0x0D00);
-                lines.packet = true;
+            match kind {
+                // "Are you there?"
+                0x70 if self.word(at(1)) == 0x0D00 => self.waiting.push_back(vec![0x0274, 0x0D00]),
+                // How strong is every channel?
+                0x55 | 0x57 => self.search = Some((now + SEARCH, vec![nothing_measured()])),
+                // Is there a network on these channels? Without an answer for each the firmware
+                // waits, and restarts the phone after a minute (found by trying, with 5.79).
+                0x56 => {
+                    let channels = (1..size).map(|i| self.word(at(i))).filter(|&c| c != 0xFFFF);
+                    let answers = channels.map(|channel| vec![0x088A, channel, 0, 0, 0]).collect();
+                    self.search = Some((now + SEARCH, answers));
+                }
+                // the others set something up and want no answer
+                _ => {}
             }
             start = (start + size) % TO_DSP_SIZE;
         }
         self.set(TO_DSP_READ, start);
+        if let Some((_, result)) = self.search.take_if(|(at, _)| now >= *at) {
+            self.waiting.extend(result);
+        }
+        lines.packet = self.send();
+        if !self.waiting.is_empty() {
+            self.due = now + DELAY;
+        } else if let Some((at, _)) = self.search {
+            self.due = at;
+        }
         lines
     }
 
-    /// A packet with two bytes.
-    fn send(&mut self, kind: u8, body: u16) {
-        let mut at = self.word(FROM_DSP);
-        for word in [u16::from_be_bytes([2, kind]), body] {
-            at = FROM_DSP_START + at.wrapping_sub(FROM_DSP_START) % FROM_DSP_SIZE;
-            self.set(u32::from(at) * 2, word);
-            at += 1;
+    /// Put the packets that wait into the ring, as far as there is room. True if there was one.
+    fn send(&mut self) -> bool {
+        // the firmware can write anything here, too
+        let place = |word: u16| word.wrapping_sub(FROM_DSP_START) % FROM_DSP_SIZE;
+        let mut at = place(self.word(FROM_DSP));
+        let read = place(self.word(FROM_DSP_READ));
+        let mut sent = false;
+        // a full ring would look like an empty one
+        while let Some(packet) = self.waiting.pop_front_if(|p| p.len() as u16 <= (read + FROM_DSP_SIZE - at - 1) % FROM_DSP_SIZE) {
+            for word in packet {
+                self.set(u32::from(FROM_DSP_START + at) * 2, word);
+                at = (at + 1) % FROM_DSP_SIZE;
+            }
+            sent = true;
         }
-        self.set(FROM_DSP, FROM_DSP_START + (at - FROM_DSP_START) % FROM_DSP_SIZE);
+        self.set(FROM_DSP, FROM_DSP_START + at);
+        sent
     }
+}
+
+/// What the receiver measured without a network: 40 times a channel, 0xFFFF for none, and how
+/// strong it is. These are the weakest \[M, bitplane's nokia_radio_peer.cpp\].
+fn nothing_measured() -> Vec<u16> {
+    [0xA68B, 0x0010].into_iter().chain([0xFFFF, 0x0081].repeat(40)).collect()
 }
 
 #[cfg(test)]
@@ -142,11 +184,49 @@ mod tests {
             dsp.set(at * 2, word);
         }
         dsp.set(FROM_DSP, 0xE3);
+        dsp.set(FROM_DSP_READ, 0xE3);
         dsp.set(TO_DSP, 2);
         dsp.written(TO_DSP, 1000);
         assert_eq!(dsp.poll(1000 + DELAY - 1), Lines::default());
         assert_eq!(dsp.poll(1000 + DELAY), Lines { packet: true, done: false });
         assert_eq!([TO_DSP_READ, 0xE3 * 2, 0x80 * 2, FROM_DSP].map(|at| dsp.word(at)), [2, 0x0274, 0x0D00, 0x81]);
+    }
+
+    #[test]
+    fn finds_no_network() {
+        let mut dsp = Dsp::new();
+        dsp.set(FROM_DSP, 0x80);
+        dsp.set(FROM_DSP_READ, 0x80);
+        // measure everything, twice: there is only room for one answer
+        for (at, word) in [(0, 0x0455), (1, 0x0305), (2, 0)] {
+            dsp.set(at * 2, word);
+        }
+        for i in 1..=2 {
+            let now = i * CLOCK;
+            dsp.set(TO_DSP_READ, 0);
+            dsp.set(TO_DSP, 3);
+            dsp.written(TO_DSP, now);
+            assert!(!dsp.poll(now + DELAY).packet);
+            assert_eq!(dsp.poll(now + DELAY + SEARCH).packet, i == 1);
+            assert_eq!([dsp.word(0x100), dsp.word(0x102), dsp.word(FROM_DSP)], [0xA68B, 0x0010, 0x80 + 82]);
+        }
+        // the firmware read the first
+        dsp.set(FROM_DSP_READ, 0x80 + 82);
+        assert!(dsp.poll(3 * CLOCK).packet);
+        dsp.set(FROM_DSP_READ, dsp.word(FROM_DSP));
+
+        // two channels
+        let start = u32::from(dsp.word(FROM_DSP));
+        for (at, word) in [(0, 0x0656), (1, 0x024A), (2, 0xFFFF), (3, 0x0010)] {
+            dsp.set(at * 2, word);
+        }
+        dsp.set(TO_DSP_READ, 0);
+        dsp.set(TO_DSP, 4);
+        dsp.written(TO_DSP, 4 * CLOCK);
+        dsp.poll(4 * CLOCK + DELAY);
+        assert!(dsp.poll(5 * CLOCK).packet);
+        let word = |i| dsp.word((0x80 + (start - 0x80 + i) % 100) * 2);
+        assert_eq!([0, 1, 5, 6].map(word), [0x088A, 0x024A, 0x088A, 0x0010]);
     }
 
     #[test]

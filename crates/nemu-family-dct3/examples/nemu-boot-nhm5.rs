@@ -54,5 +54,5 @@ fn main() {
             seen = picture;
         }
     }
-    println!("{:?} of the phone's time, {} instructions", phone.guest_time(), phone.cpu.icount);
+    println!("{:?} of the phone's time, {} instructions, {} reboots", phone.guest_time(), phone.cpu.icount, phone.reboots());
 }

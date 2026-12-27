@@ -4,7 +4,16 @@ use nemu_profile::{Link, Profile, ProfileError, KEYS};
 
 use crate::lcd::{HEIGHT, WIDTH};
 
-const COMPONENTS: [&str; 7] = ["soc", "nor-flash", "sram", "lcd", "keypad", "ccont", "battery"];
+const COMPONENTS: [&str; 8] = ["soc", "nor-flash", "settings", "sram", "lcd", "keypad", "ccont", "battery"];
+
+/// Where the firmware keeps what other phones have in an EEPROM, as offsets in the flash.
+#[derive(Debug, Clone)]
+pub(crate) struct Settings {
+    pub(crate) start: usize,
+    /// The part with the EEPROM's journal, and the size of the EEPROM.
+    pub(crate) journal: usize,
+    pub(crate) size: usize,
+}
 
 #[derive(Debug, Clone)]
 pub struct Board {
@@ -18,6 +27,7 @@ pub struct Board {
     pub(crate) flash_ids: [u16; 2],
     /// Number and size of the blocks to erase, from the start of the chip.
     pub(crate) flash_blocks: Vec<(u32, u32)>,
+    pub(crate) settings: Settings,
     pub(crate) ram: u32,
     /// Bits of register 0x28, and of 0x2A.
     pub(crate) row_lines: Vec<u32>,
@@ -67,6 +77,20 @@ impl Board {
         let covered = flash_blocks.iter().map(|&(count, size)| u64::from(count) * u64::from(size)).sum::<u64>();
         if blocks.len() % 2 != 0 || covered != u64::from(flash) || flash_blocks.iter().any(|b| b.1 % 0x1000 != 0) {
             return error(blocks_line, "`erase-blocks` needs pairs of a number and a size, which make up the whole chip");
+        }
+
+        let mut c = p.take("settings")?;
+        let line = c.line;
+        let mut offset = |name, range| c.number(name, range).map(|n| n as usize);
+        let settings = Settings {
+            start: offset("offset", 0..=flash - 1)?,
+            journal: offset("journal-offset", 0..=flash - 1)?,
+            size: offset("eeprom-size", 0x1000..=0x8000)?,
+        };
+        c.finish()?;
+        // the journal needs as much again for changes
+        if settings.journal < settings.start || settings.journal + 2 * settings.size > flash as usize {
+            return error(line, "the settings do not fit into the flash");
         }
 
         let mut c = p.take("sram")?;
@@ -129,7 +153,7 @@ impl Board {
         let (model, name) = (p.model.clone(), p.name.clone());
         let firmware_links = std::mem::take(&mut p.firmware_links);
         p.finish(&COMPONENTS)?;
-        Ok(Board { model, name, firmware_links, version, flash, flash_ids, flash_blocks, ram, row_lines, column_lines, keys, power_key, adc })
+        Ok(Board { model, name, firmware_links, version, flash, flash_ids, flash_blocks, settings, ram, row_lines, column_lines, keys, power_key, adc })
     }
 
     /// Width and height of the display.

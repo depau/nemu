@@ -6,7 +6,7 @@
 //!
 //! Interrupts 0 to 7 have a bit in the pending and mask registers; FIQ 8 has a register of its
 //! own. FIQ 0 and IRQ 4 come from the DSP, FIQ 4 is the timer with a target, FIQ 5 the slow
-//! timer, FIQ 6 the reader of the SIM card ([`Simi`]), IRQ 0 the keypad, IRQ 2 the power chip, IRQ 3 the end of a sleep.
+//! timer, FIQ 6 the reader of the SIM card (`simi.rs`), IRQ 0 the keypad, IRQ 2 the power chip, IRQ 3 the end of a sleep.
 
 use std::collections::VecDeque;
 

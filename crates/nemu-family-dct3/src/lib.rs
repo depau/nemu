@@ -35,6 +35,7 @@ mod dsp;
 mod flash;
 pub mod lcd;
 pub mod mad2;
+mod settings;
 mod simi;
 
 use std::{cell::RefCell, collections::VecDeque, ops::Range, rc::Rc, time::Duration};
@@ -62,6 +63,8 @@ const LOW: u32 = 0x1_0000;
 
 /// Cycles per instruction, as a fraction.
 const CYCLES: (u64, u64) = (27, 10);
+/// Undefined instructions that the firmware may handle itself.
+const MAX_UNDEFINED: u32 = 16;
 /// Instructions between two looks at the timers, about one step of the fastest.
 const POLL: u64 = 146;
 
@@ -79,6 +82,7 @@ struct Hardware {
     changes: Vec<Range<u32>>,
     /// The flash started or stopped to answer with its array.
     remap: bool,
+    reboots: u32,
     /// The exception to enter: its vector and mode.
     interrupt: Option<(u32, u32)>,
 }
@@ -250,11 +254,15 @@ pub struct Dct3Machine {
 
 impl Dct3Machine {
     /// A phone that is switched off, with this in its flash from the start of the chip on.
-    /// It starts with the first [`Dct3Machine::run`]. Panics if the image is longer than the
-    /// chip.
+    /// It starts with the first [`Dct3Machine::run`]. If there is nothing where the settings
+    /// belong, it gets those of a new phone. Panics if the image is longer than the chip.
     pub fn new(board: Board, image: &[u8]) -> Self {
         let mut flash = vec![0xFF; board.flash as usize];
         flash[..image.len()].copy_from_slice(image);
+        if flash[board.settings.start..].iter().all(|&byte| byte == 0xFF) {
+            let journal = settings::new_phone(board.settings.size);
+            flash[board.settings.journal..][..journal.len()].copy_from_slice(&journal);
+        }
         for word in flash.chunks_exact_mut(4) {
             word.reverse();
         }
@@ -267,6 +275,7 @@ impl Dct3Machine {
             now: 0,
             changes: Vec::new(),
             remap: false,
+            reboots: 0,
             interrupt: None,
         }));
         let mut cpu = Cpu::with_variant(Box::new(Shared(hardware.clone())));
@@ -283,6 +292,16 @@ impl Dct3Machine {
             // without an MMU only SWI comes here
             let next = cpu.reg_read(RegisterARM::PC).unwrap() as u32;
             enter(cpu, 0x08, 0x13, next);
+        })
+        .unwrap();
+        let mut undefined = 0;
+        cpu.add_insn_invalid_hook(move |cpu: &mut Cpu<'static, Arm7tdmiBe>| {
+            let pc = cpu.reg_read(RegisterARM::PC).unwrap() as u32;
+            let size = if cpu.reg_read(RegisterARM::CPSR).unwrap() & 0x20 != 0 { 2 } else { 4 };
+            enter(cpu, 0x04, 0x1B, pc + size);
+            // then the handler is broken, too: end the run with an error
+            undefined += 1;
+            undefined <= MAX_UNDEFINED
         })
         .unwrap();
         cpu.set_pc(ENTRY).unwrap();
@@ -306,6 +325,7 @@ impl Dct3Machine {
             let mut h = self.hardware.borrow_mut();
             if h.mad2.reboot {
                 h.mad2.reset();
+                h.reboots += 1;
                 h.interrupt = None;
                 self.cpu.reg_write(RegisterARM::CPSR, 0xD3).unwrap();
                 self.cpu.set_pc(ENTRY).unwrap();
@@ -330,6 +350,11 @@ impl Dct3Machine {
             self.cpu.run(pc | thumb, u32::MAX.into(), 0, (end - self.cpu.icount) as usize)?;
         }
         Ok(())
+    }
+
+    /// How often the firmware started the phone again.
+    pub fn reboots(&self) -> u32 {
+        self.hardware.borrow().reboots
     }
 
     /// How long the phone has been on.
@@ -379,4 +404,32 @@ fn enter(cpu: &mut Cpu<'static, Arm7tdmiBe>, vector: u32, mode: u32, lr: u32) {
     cpu.reg_write(RegisterARM::SPSR, old.into()).unwrap();
     cpu.reg_write(RegisterARM::LR, lr.into()).unwrap();
     cpu.set_pc(vector.into()).unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A phone that starts with these instructions.
+    fn phone(program: &[u32]) -> Dct3Machine {
+        let mut image = vec![0xFF; 0x40];
+        image.extend(program.iter().flat_map(|word| word.to_be_bytes()));
+        Dct3Machine::new(Board::nhm5(), &image)
+    }
+
+    #[test]
+    fn undefined_instructions_go_to_the_firmware() {
+        // in Thumb state: add r0, pc, #1; bx r0; two undefined ones
+        let mut phone = phone(&[0xE28F_0001, 0xE12F_FF10, 0xDE00_DE00]);
+        phone.run(3).unwrap();
+        let read = |register| phone.cpu.reg_read(register).unwrap() as u32;
+        assert_eq!([read(RegisterARM::LR), read(RegisterARM::CPSR) & 0xBF, read(RegisterARM::SPSR) & 0x20], [0x20_004A, 0x9B, 0x20]);
+    }
+
+    #[test]
+    fn a_broken_handler_ends_the_run() {
+        // mov r1, #4; ldr r0, [pc]; str r0, [r1]; an undefined one, which it stored in the vector
+        let mut phone = phone(&[0xE3A0_1004, 0xE59F_0000, 0xE581_0000, 0xE7FF_FFFF]);
+        assert_eq!(phone.run(1000), Err(uc_error::INSN_INVALID));
+    }
 }

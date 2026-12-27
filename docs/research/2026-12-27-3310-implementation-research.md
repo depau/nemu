@@ -367,23 +367,39 @@ Only the synthesized template ships.
 
 ## 7. The machine, 2026-12-27
 
-`crates/nemu-family-dct3` runs, all without the radio:
+`crates/nemu-family-dct3` runs, all without a network:
 
-| Firmware | How far |
+| Firmware | How far, with Nemu's SIM card |
 |---|---|
-| MADos | menu, keys, reboot, off |
-| 5.79 with the settings in MAME's image | with Nemu's SIM card: asks for time and date, standby, menus |
-| RetroHack 1.00 | the same |
-| 5.79 with the public empty settings (CRC 8393b1f7) | asks for the security code and refuses 12345: "Code error" |
-| 5.13, 6.39 (with the empty settings), 6.07 | "Insert SIM card"; not tried with a card |
-| any of them without settings | nothing on the display |
+| MADos (without a card) | menu, keys, reboot, off |
+| 5.13, 5.79, 6.07, 6.39, RetroHack 1.00, with Nemu's settings | standby after 10 s, in English |
+| 5.79 with the settings in MAME's image | asks for time and date, then standby |
+| the same with the public empty settings (CRC 8393b1f7) | asks for the security code and refuses 12345: they are locked to another IMEI |
 | 6.07 Mod4, 6.33 Mod3, 8.1 ShadoW | nothing on the display; not looked into |
+
+**Settings of our own.** On an erased area the firmware formats the journal and the rest itself. It then only misses what
+the factory writes. Five values over erased memory are enough (`settings.rs`), offsets in the EEPROM:
+
+| Offset | What |
+|---|---|
+| 0x11C, 32 bits | sum of the bytes 0 to 0x11B; else "contact service" |
+| 0x256, 16 bits | sum of 0x120 to 0x255 without 0x154 and 0x155; else "contact service" |
+| 0x57C | 0 = Net Monitor off; 0xFF is on, with test 1 |
+| 0x670 | wrong security codes so far; from 5 on every code is wrong |
+| 0x672, 16 bits | sum of the IMEI as text, and 17 if the phone is not locked (0x2E7DEA in 5.79; 36 and 57 are kinds of lock); else it asks for the security code at each start |
+
+The code is stored at 0x66C, mixed with the last four digits of the IMEI, as bitplane found; the firmware makes 12345 if there
+is none. The phone has no IMEI: `*#06#` shows question marks and the check digit 4. 0x67C and 0x68E are the language.
+
+**A search for a network must be answered**, else the firmware starts the phone again on its check every 31 s: 0x55 with the
+measurements (0x8B, 40 empty places), 0x56 with "not found" (0x8A) and the number of each channel asked for. The second was
+found by trying.
 
 What the DSP answers, the CCONT and the SIM reader are from bitplane's documents; its code is BSD-3-Clause, contrary to
 djr's. The card is ours (`card.rs`, GSM 11.11): network 001 01, no PIN, 100 names, 15 messages, no secret key.
 
-Not there yet: settings of our own, the radio and sound of the DSP, saving flash and card, the charger, the serial port.
-The apps cannot start it yet.
+Not there yet: an IMEI, a network and sound of the DSP, saving flash and card, the charger, the serial port. The apps cannot
+start it yet.
 
 What Nokia's firmware 5.79 says about the hardware \[M\]: it switches off at the start if the ADC reads the battery's
 type as something other than 0 to 140, 205 to 292 or 490 to 999 (0x2E0B26). A resistor of 75 kOhm falls in there only with
