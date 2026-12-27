@@ -195,8 +195,9 @@ Other documents refer to these numbers.
     - Order: sound and vibration, memory card, Bluetooth between emulators,
       then SIM and network. This approves work on the network, which item 7
       had put behind a checkpoint.
-    - A test SIM is on by default, for every phone, with a switch: it avoids
-      the question at the start, and the 3310 needs a card.
+    - A fake SIM is on by default, for every phone, with a switch: it avoids
+      the question at the start, and the 3310 needs a card. Phones saved before
+      it existed keep it off, because its first start deletes the call log.
     - Bluetooth between two nemus runs over the network. The proxy on
       Android's own Bluetooth is dropped for now, not forbidden; the report
       keeps what was found, in case it is explored later. A real Nokia is
@@ -219,6 +220,26 @@ Other documents refer to these numbers.
       picture-in-picture and the phone goes on: a setting, on by default.
     - Emulators form groups over Wi-Fi or on one computer: after joining once,
       the members see each other as if in Bluetooth range.
+    - The link between emulators is encrypted, with keys exchanged through the
+      QR code or link. Tests against the user's real 2700 are allowed.
+    - Risks that a real phone has as well, such as open access over the USB
+      cable, are not to be overstated in the app.
+    - Order: USB comes right after the memory card, before Bluetooth.
+
+11. **Same date, user — several phones, and the structure of the app.**
+    - A user can have any number of phones, also several of the same model. Each
+      has a name, and its own storage, skin, identifiers and settings. If it is
+      easy, the name is also the phone's Bluetooth name.
+    - The skin is chosen per phone, in that phone's settings. Installing and
+      removing skins is separate from choosing one.
+    - The start page is called Home. The side panel leads to Home and to Phone
+      settings; global settings are reached from Home.
+    - No Cable tab until there is a use for it.
+    - Identifiers can be typed in freely. Invalid values are allowed after a
+      warning, and values known to trigger reactions of the firmware, such as
+      "Phone restricted", are offered for trying out.
+    - Words: "fake SIM", and Android's own term "picture-in-picture". The
+      notification can also pause and resume.
 
 ## Validation plan
 
