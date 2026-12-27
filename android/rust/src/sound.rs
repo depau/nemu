@@ -8,10 +8,10 @@
 use std::collections::VecDeque;
 use std::f64::consts::TAU;
 
-use nemu_family_rap::dsp::{Event, Output};
+use nemu_core::{Event, Output, SAMPLE_RATE};
 
 /// Samples in a second, of the device and of the phone's clock.
-const RATE: f64 = nemu_family_rap::dsp::SAMPLE_RATE as f64;
+const RATE: f64 = SAMPLE_RATE as f64;
 
 /// Distances behind the phone, in samples: the least, the one to start with,
 /// the greatest, and the one from which the rest is skipped.
