@@ -40,7 +40,11 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
         content-va 0xC2160000 evidence="M"  // lori47: erase buffer address
         // ATF flashing log of one phone, and mcusw 09.98 has a driver for this
         // part (0xF01994CC). The IDs go into boot tag 0 and pick the driver.
-        // lori47's harness reports a Samsung part (0xEC/0x220C) instead.
+        // lori47's harness reports a Samsung part (0xEC/0x220C); that is its
+        // harness's own boot-info choice, not from this phone. User has no
+        // chip preference (2026-12-27); evidence stands: ATF log + the boot
+        // driver are Intel, so Intel IDs stay. A dump of the user's own
+        // unit can still revise this for that hardware.
         manid 0x0089 evidence="H"
         devid 0x8982 evidence="H"
         // The log says 128K, and the boot steps through the chip in 0x20000.

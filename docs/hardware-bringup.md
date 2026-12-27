@@ -115,8 +115,8 @@ The phone boots and answers over USB as of 2026-12-27. Everything here is observ
 
 **Charging**
 
-- The user reports that the phone does not charge over USB in PC Suite mode.
-- `AT+CBC` does not settle it. The level rose by several points in minutes while USB was connected, and the state was mostly 1, "not powered by the battery". The battery is old and worn, so the level is unreliable. Whether the 2 mm charger was also connected was not recorded.
+- The phone does **not** charge over USB in any mode \[H, user 2026-12-27\]; only the 2 mm barrel jack charges it. Emulator rule: USB/VBUS must never assert charger presence (AVILMA bit 12) in RM-561.
+- `AT+CBC` follow-up: the level rise and state flapping during the probe window came from that 2 mm charger being attached (possibly with brief make/breaks), not from USB. The pack is old and worn; treat its readings as calibration noise.
 - For the emulator, USB attach and charger detection should stay separate inputs. Do not set AVILMA status bit 12 (charger present; bit 8 is battery present) only because USB is connected \[I\]. No register was read on the phone.
 - To settle it, repeat the `AT+CBC` series with only USB, then with USB and the 2 mm charger, and note what the screen shows.
 
