@@ -11,6 +11,14 @@
 //! without gamma, 16 = black. The bytes of every word come in the other order. All of that is \[H\].
 //! The camera sits in the phone turned by 90 degrees, as is usual.
 //!
+//! **The viewfinder is a quick one of Nokia's**, and videos use it too (loop at 0xF031DE34 \[M\]): for each dot of the display it takes one
+//! two by two of the nearest pixels, without looking at others, and makes the colours strong with a fixed matrix,
+//! 2 for the colour itself and -0.5 for each other one. That fits a sensor whose filters let through a good part of
+//! the other colours, as real ones do. With clean colours everything was far too colourful. So for these small pictures, which
+//! the sensor scales itself, nemu's sensor mixes its colours by the opposite of that matrix, and
+//! gives the two by two the mean colour of their place. It does not do that for photos: they go through all
+//! of the picture code, which takes the matrix from the lines before the picture.
+//!
 //! **The interface**, from the driver in mcusw 09.98 and its use in runs \[H\]:
 //!
 //! | Offset | Meaning |
@@ -26,6 +34,7 @@
 //! and starts the channel anew while it works on the picture. What comes in between is lost, as with a real
 //! camera. Without pictures for 2 s it starts the camera again.
 
+use std::ops::Range;
 use std::sync::{Arc, Mutex};
 
 use nemu_core::{CameraFrame, Component, Width};
@@ -71,6 +80,8 @@ const WIDTH: usize = 0x034C;
 const HEIGHT: usize = 0x034E;
 const SCALING: usize = 0x0400;
 const SCALE: usize = 0x0404;
+/// The matrix that makes clean colours of the sensor's: red in red, green in red, … in 1/256.
+const MATRIX: usize = 0x1400;
 const REGISTERS: usize = 0x2000;
 
 /// The registers after a reset that say what the sensor can do, besides those with its size.
@@ -101,7 +112,7 @@ const VALUES: [(usize, u16); 55] = [
     // it can make pictures smaller, in both directions by the same 16/16 to 16/128
     (0x1200, 2), (0x1204, 0x10), (0x1206, 0x80), (0x1208, 1),
     // its colours are those of the picture already
-    (0x1400, 0x100), (0x1408, 0x100), (0x1410, 0x100),
+    (MATRIX, 0x100), (MATRIX + 8, 0x100), (MATRIX + 16, 0x100),
     // nothing of these yet
     (STREAM, 0), (EXPOSURE, 0), (GAIN, 0), (SCALING, 0),
 ];
@@ -184,6 +195,11 @@ impl Sensor {
         usize::from(u16::from_be_bytes([self.regs[at], self.regs[at + 1]]))
     }
 
+    /// It makes the picture smaller, for the viewfinder or a video.
+    fn scales(&self) -> bool {
+        self.get(SCALING) != 0
+    }
+
     fn streams(&self) -> bool {
         self.regs[STREAM] & 1 != 0
     }
@@ -201,6 +217,10 @@ impl Sensor {
                 let value = match at {
                     0x42 | 0x43 => of(size[0]),
                     0x46 | 0x47 => of(size[1]),
+                    MATRIX.. if self.scales() => {
+                        let own = (at - MATRIX) / 2 % 4 == 0;
+                        (if own { 0x200 } else { -0x80i16 }).to_be_bytes()[at & 1]
+                    }
                     _ => self.regs[at],
                 };
                 put(0x5A);
@@ -227,6 +247,9 @@ pub(crate) struct CameraState {
     raw: Vec<u8>,
     columns: Vec<[usize; 2]>,
     rows: Vec<[usize; 2]>,
+    // For small pictures: the host's columns and rows of each two by two, and sums of rows.
+    spans: [Vec<Range<usize>>; 2],
+    sums: [Vec<u16>; 2],
 }
 
 impl CameraState {
@@ -243,6 +266,8 @@ impl CameraState {
             raw: Vec::new(),
             columns: Vec::new(),
             rows: Vec::new(),
+            spans: Default::default(),
+            sums: Default::default(),
         }
     }
 
@@ -301,7 +326,6 @@ impl CameraState {
             }
             at += 1;
         });
-        let scale = if sensor.get(SCALING) != 0 { sensor.get(SCALE) } else { 16 };
         let [left, top] = [LEFT, TOP].map(|at| sensor.get(at));
         if self.frame.size[0] == 0 {
             return;
@@ -315,42 +339,100 @@ impl CameraState {
         let [sw, sh] = self.size;
         let part = if lying[0] * sh > lying[1] * sw { [lying[1] * sw / sh, lying[1]] } else { [lying[0], lying[0] * sh / sw] };
         let half = w.div_ceil(2);
+        let upright = turn % 180 == 0;
+        // from which end the host's columns or rows go along a direction of the sensor
+        let back = |axis: usize| match turn {
+            0 => false,
+            90 => axis == 0,
+            180 => true,
+            _ => axis == 1,
+        };
+
+        // brightness of the screen to that of the scene: x to the power of 2.2, in whole numbers so that it is the
+        // same everywhere, times the exposure, in 1/64
+        let light = (sensor.get(EXPOSURE) * sensor.get(GAIN)) as u64;
+        let levels: [u32; 256] = std::array::from_fn(|i| {
+            let i = i as u64;
+            let linear = 64 * i * i * (4 * 255 + i) * (255 - u64::from(BLACK)) * light / (5 * 255 * 255 * 255 * NOMINAL);
+            linear.min(1 << 16) as u32
+        });
+        let rgb = |y: i32, u: i32, v: i32| {
+            let (u, v) = (u - 128, v - 128);
+            [y + ((359 * v) >> 8), y - ((88 * u + 183 * v) >> 8), y + ((454 * u) >> 8)].map(|c| c.clamp(0, 255) as usize)
+        };
+        let value = |level: u32| (level / 64 + u32::from(BLACK)).min(255) as u8;
+        let (luma, chroma) = (&self.frame.luma[..], &self.frame.chroma[..]);
+
+        if sensor.scales() {
+            let scale = sensor.get(SCALE);
+            for (axis, (count, first)) in [(width / 2, left), (height / 2, top)].into_iter().enumerate() {
+                let edge = |n: usize| (lying[axis] - part[axis]) / 2 + (first + n * scale / 8).min(self.size[axis]) * part[axis] / self.size[axis];
+                let spans = &mut self.spans[axis ^ usize::from(!upright)];
+                spans.clear();
+                spans.extend((0..count).map(|n| {
+                    let end = edge(n + 1).max(1);
+                    let start = edge(n).min(end - 1);
+                    if back(axis) { lying[axis] - end..lying[axis] - start } else { start..end }
+                }));
+            }
+            let [across, down] = &self.spans;
+            let [y_sums, uv_sums] = &mut self.sums;
+            for (j, rows) in down.iter().enumerate() {
+                let rows = rows.start..rows.end.min(rows.start + 256); // more do not fit into a sum
+                // rows first, which the compiler makes fast
+                let add = |sums: &mut Vec<u16>, from: &[u8], row: usize, rows: &Range<usize>| {
+                    sums.clear();
+                    sums.resize(row, 0);
+                    for values in from[rows.start * row..rows.end * row].chunks_exact(row) {
+                        sums.iter_mut().zip(values).for_each(|(sum, &value)| *sum += u16::from(value));
+                    }
+                };
+                let half_rows = rows.start / 2..rows.end.div_ceil(2);
+                add(y_sums, luma, w, &rows);
+                add(uv_sums, chroma, 2 * half, &half_rows);
+                for (i, columns) in across.iter().enumerate() {
+                    let y = y_sums[columns.clone()].iter().map(|&n| u32::from(n)).sum::<u32>() / (columns.len() * rows.len()) as u32;
+                    let half_columns = columns.start / 2..columns.end.div_ceil(2);
+                    let count = (half_columns.len() * half_rows.len()) as u32;
+                    let [mut u, mut v] = [0; 2];
+                    for uv in uv_sums[2 * half_columns.start..2 * half_columns.end].chunks_exact(2) {
+                        u += u32::from(uv[0]);
+                        v += u32::from(uv[1]);
+                    }
+                    let clean = rgb(y as i32, (u / count) as i32, (v / count) as i32);
+                    let all = clean.iter().sum::<usize>();
+                    let [red, green, blue] = clean.map(|c| value(levels[(2 * c + all) / 5]));
+                    let [x, y] = if upright { [i, j] } else { [j, i] };
+                    let at = (2 + 2 * y) * width + 2 * x;
+                    self.raw[at ^ 3] = green;
+                    self.raw[(at + 1) ^ 3] = red;
+                    self.raw[(at + width) ^ 3] = blue;
+                    self.raw[(at + width + 1) ^ 3] = green;
+                }
+            }
+            return;
+        }
+
         // Where pixel `n` in this direction is, in the brightness and in the colours. The sum of a column's
         // and a row's place is that of a pixel.
         let place = |n: usize, first: usize, axis: usize| {
-            let on_sensor = (first + n * scale / 16).min(self.size[axis] - 1);
+            let on_sensor = (first + n).min(self.size[axis] - 1);
             let at = (lying[axis] - part[axis]) / 2 + on_sensor * part[axis] / self.size[axis];
-            // along the host's rows or its columns, and from which end
-            let along_x = (axis == 0) == (turn % 180 == 0);
-            let back = match turn {
-                0 => false,
-                90 => axis == 0,
-                180 => true,
-                _ => axis == 1,
-            };
-            let at = if back { lying[axis] - 1 - at } else { at };
-            if along_x { [at, at / 2 * 2] } else { [at * w, at / 2 * half * 2] }
+            let at = if back(axis) { lying[axis] - 1 - at } else { at };
+            // along the host's rows or its columns
+            if (axis == 0) == upright { [at, at / 2 * 2] } else { [at * w, at / 2 * half * 2] }
         };
         self.columns.clear();
         self.columns.extend((0..width).map(|x| place(x, left, 0)));
         self.rows.clear();
         self.rows.extend((0..height).map(|y| place(y, top, 1)));
 
-        // brightness of the screen to that of the scene: x to the power of 2.2, in whole numbers so that it is the
-        // same everywhere, times the exposure
-        let light = (sensor.get(EXPOSURE) * sensor.get(GAIN)) as u64;
-        let levels: [u8; 256] = std::array::from_fn(|i| {
-            let i = i as u64;
-            let linear = i * i * (4 * 255 + i) * (255 - u64::from(BLACK)) * light / (5 * 255 * 255 * 255 * NOMINAL);
-            (linear + u64::from(BLACK)).min(255) as u8
-        });
-        let (luma, chroma) = (&self.frame.luma[..], &self.frame.chroma[..]);
         for (y, (row, out)) in self.rows.iter().zip(self.raw[2 * width..].chunks_exact_mut(width.max(1))).enumerate() {
             let pixel = |column: &[usize; 2]| {
                 let at = column[1] + row[1];
                 (i32::from(luma[column[0] + row[0]]), i32::from(chroma[at]) - 128, i32::from(chroma[at + 1]) - 128)
             };
-            let level = |v: i32| levels[v.clamp(0, 255) as usize];
+            let level = |v: i32| value(levels[v.clamp(0, 255) as usize]);
             let green = |(y, u, v): (i32, i32, i32)| level(y - ((88 * u + 183 * v) >> 8));
             let red = |(y, _, v): (i32, i32, i32)| level(y + ((359 * v) >> 8));
             let blue = |(y, u, _): (i32, i32, i32)| level(y + ((454 * u) >> 8));
@@ -435,7 +517,36 @@ mod tests {
                 let corner = i % 8 < 2 && i / 8 >= 2;
                 assert!(r > 250 && (g < 20) == corner && (b < 20) == corner, "{rotation}, {i}: {r} {g} {b}");
             }
+            // the same as a viewfinder gets it: half as large, and red has some of the others
+            let mut sensor = Sensor::new(SIZE);
+            for (at, value) in [(EXPOSURE, 6000 / 16), (GAIN, 16), (SCALING, 2), (SCALE, 32), (WIDTH, 8), (HEIGHT, 4)] {
+                set(&mut sensor, at, value);
+            }
+            camera.expose(&sensor);
+            let small = pixels(&camera.raw, 8);
+            assert_eq!(small.len(), 8);
+            for (i, [r, g, b]) in small.into_iter().enumerate() {
+                let expected = if i == 4 { r > 2 * g && g > 20 && g == b } else { r > 250 && g > 250 && b > 250 };
+                assert!(expected, "{rotation}, {i}: {r} {g} {b}");
+            }
         }
+    }
+
+    /// Fine patterns of the host's picture must not come back as coarse ones, or as colours.
+    #[test]
+    fn a_small_picture_has_the_mean_of_what_it_leaves_out() {
+        let mut sensor = Sensor::new([1600, 1200]);
+        for (at, value) in [(EXPOSURE, 6000 / 16), (GAIN, 16), (SCALING, 2), (SCALE, 39), (WIDTH, 648), (HEIGHT, 488)] {
+            set(&mut sensor, at, value);
+        }
+        let mut camera = CameraState::new([1600, 1200], Hz(235_000_000));
+        let luma = (0..1600 * 1200).map(|i| if (i % 1600 + i / 1600) % 2 == 0 { 255 } else { 0 }).collect();
+        camera.frame = CameraFrame { size: [1600, 1200], rotation: 90, luma, chroma: vec![128; 1600 * 600] };
+        camera.expose(&sensor);
+        let inside: Vec<_> = pixels(&camera.raw, 648).into_iter().enumerate().filter(|(i, _)| i % 324 < 320 && i / 324 < 240).collect();
+        let [least, most] = [inside.iter().map(|p| p.1[0]).min().unwrap(), inside.iter().map(|p| p.1[0]).max().unwrap()];
+        assert!(inside.iter().all(|(_, [r, g, b])| r == g && g == b));
+        assert!(most - least < 12 && (50..90).contains(&least), "{least} to {most}");
     }
 
     #[test]
