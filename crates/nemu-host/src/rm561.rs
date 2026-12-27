@@ -14,13 +14,14 @@ use nemu_firmware::load_fpsx;
 use crate::storage::{Saved, Settings};
 use crate::{Key, State};
 
+pub(crate) const VERSION: &str = "9.98";
 pub const NAME: &str = "Nokia 2700 classic";
 pub const MODEL: &str = "RM-561";
 /// Width and height of the display.
 pub const SCREEN: [usize; 2] = [lcd::WIDTH, lcd::HEIGHT];
 
 /// The program, the texts and fonts, and the content.
-const FIRMWARE: [&str; 3] = ["rm561__09.98.mcusw", "rm561__09.98.ppm_mh", "rm561__09.98.image_mh_blac"];
+pub(crate) const FIRMWARE: [&str; 3] = ["rm561__09.98.mcusw", "rm561__09.98.ppm_mh", "rm561__09.98.image_mh_blac"];
 
 /// Where mcusw 09.98 sends a command (r0) to the panel \[M\].
 // ponytail: an address of this one firmware; goes once LcdState keeps whether the display is
@@ -122,13 +123,16 @@ impl Rm561 {
         self.machine.set_key(key, down);
     }
 
-    /// Copy the picture into `frame` if the display has received something since the last call.
+    /// Copy the picture into `frame` if it is another one.
     pub fn new_picture(&mut self, frame: &mut Vec<u8>) -> bool {
         let lcd = self.machine.lcd.lock().unwrap();
         if lcd.received == self.received {
             return false;
         }
         self.received = lcd.received;
+        if *frame == lcd.frame {
+            return false;
+        }
         frame.clone_from(&lcd.frame);
         self.started |= is_picture(frame);
         true

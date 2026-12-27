@@ -4,11 +4,11 @@ use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
-use nemu_family_rap::{clock::ClockAdvance, dsp::samples_at, CPU_HZ};
+use nemu_family_rap::{clock::ClockAdvance, dsp::samples_at, identity::Oddity, CPU_HZ};
 
 use crate::cable::{Cable, Plugged};
 use crate::rm561::Rm561;
@@ -66,6 +66,26 @@ pub struct Status {
     /// The memory card is in the phone, or will be when it is switched on.
     pub card: bool,
     pub cable: Cable,
+    /// Million instructions in the last second.
+    pub megahertz: u32,
+    /// The drive of the vibra motor, 0x7FFF = 100 %, below 0 it brakes.
+    pub vibra: i16,
+    /// It makes a sound, and that is music or voice.
+    pub sounds: bool,
+    pub music: bool,
+    /// Its firmware switched it off, and perhaps because it does not accept its IMEI.
+    pub off_by_itself: bool,
+    pub refuses_imei: bool,
+    /// [`crate::Phones`] has changed something that the phone reads at its start.
+    pub needs_restart: bool,
+    /// Why the last start or save failed, and why it crashed, each until that works.
+    pub start_error: Option<String>,
+    pub save_error: Option<String>,
+    pub crash: Option<String>,
+    /// When it was saved, in milliseconds since 1970; 0 = never by Nemu.
+    pub saved_at: u64,
+    /// Counts the changes of the texts and of `saved_at`.
+    pub texts: u32,
     /// How often a save has failed since [`Phone::open`]. A frontend that waits for a phone to
     /// turn off sees here that it does not.
     pub failed_saves: u32,
@@ -73,6 +93,39 @@ pub struct Status {
     pub error: Option<String>,
     /// Something the user should know once, until [`Phone::dismiss_notice`].
     pub notice: Option<String>,
+}
+
+impl Status {
+    fn texts(&self) -> impl PartialEq + '_ {
+        (&self.error, &self.notice, &self.start_error, &self.save_error, &self.crash, self.saved_at)
+    }
+}
+
+/// Who has a phone. Called in the phone's thread, `changed` also for changes that the frontend
+/// made itself.
+pub(crate) trait Owner: Send + Sync {
+    /// The status or the frame has changed.
+    fn changed(&self) {}
+    /// The phone is about to boot: with what?
+    fn boots(&self) -> Result<Settings, String>;
+    /// Did the start get to a phone that can be used?
+    fn started(&self, _well: bool) {}
+}
+
+/// The owner of a phone that is alone.
+struct Alone<F> {
+    settings: Settings,
+    changed: F,
+}
+
+impl<F: Fn() + Send + Sync> Owner for Alone<F> {
+    fn changed(&self) {
+        (self.changed)();
+    }
+
+    fn boots(&self) -> Result<Settings, String> {
+        Ok(self.settings.clone())
+    }
 }
 
 /// The display as rows of RGB, one byte each.
@@ -87,19 +140,34 @@ struct Shared {
     status: Mutex<Status>,
     frame: Mutex<Frame>,
     mixer: Arc<Mutex<Mixer>>,
-    /// Tells the frontend that status or frame have changed.
-    changed: Box<dyn Fn() + Send + Sync>,
+    /// What the phone was booted with last.
+    booted: Mutex<Option<Settings>>,
+    owner: Box<dyn Owner>,
+    /// Counts the changes of status and frame. `None` = closed.
+    changes: Mutex<Option<u64>>,
+    bell: Condvar,
 }
 
 impl Shared {
+    fn changed(&self) {
+        if let Some(count) = &mut *self.changes.lock().unwrap() {
+            *count += 1;
+        }
+        self.bell.notify_all();
+        self.owner.changed();
+    }
+
     fn update(&self, change: impl FnOnce(&mut Status)) {
         let mut status = self.status.lock().unwrap();
         let before = status.clone();
         change(&mut status);
+        if status.texts() != before.texts() {
+            status.texts = status.texts.wrapping_add(1);
+        }
         let same = *status == before;
         drop(status);
         if !same {
-            (self.changed)();
+            self.changed();
         }
     }
 
@@ -108,6 +176,9 @@ impl Shared {
         self.update(|s| {
             s.state = state;
             s.vibrating &= state.awake();
+            if !state.awake() {
+                (s.vibra, s.sounds, s.music) = (0, false, false);
+            }
         });
     }
 }
@@ -120,6 +191,10 @@ enum Order {
     Pause(bool),
     Restart,
     TurnOff,
+    /// Save now and go on.
+    Save(Sender<Result<(), String>>),
+    /// End without saving; the sender is dropped when that is done.
+    Discard(Sender<()>),
 }
 
 /// Files outside the folder of the phone.
@@ -135,8 +210,9 @@ pub struct Files {
 /// A saved phone, on or off. Dropping it ends the phone without saving it.
 pub struct Phone {
     shared: Arc<Shared>,
-    orders: Option<Sender<Order>>,
-    thread: Option<JoinHandle<()>>,
+    orders: Mutex<Option<Sender<Order>>>,
+    thread: Mutex<Option<JoinHandle<()>>>,
+    storage: Mutex<Option<Arc<Storage>>>,
 }
 
 impl Phone {
@@ -152,6 +228,10 @@ impl Phone {
             return Err("found no firmware for a new phone".into());
         }
         let settings = storage.settings()?;
+        Self::of(storage, files, Box::new(Alone { settings, changed }))
+    }
+
+    pub(crate) fn of(storage: Storage, files: Files, owner: Box<dyn Owner>) -> Result<Self, String> {
         let status = Status {
             state: State::Off,
             speed: 0,
@@ -160,6 +240,18 @@ impl Phone {
             vibrating: false,
             card: files.card.is_some() || storage.card().exists(),
             cable: Cable::Unplugged,
+            megahertz: 0,
+            vibra: 0,
+            sounds: false,
+            music: false,
+            off_by_itself: false,
+            refuses_imei: false,
+            needs_restart: false,
+            start_error: None,
+            save_error: None,
+            crash: None,
+            saved_at: storage.saved_at(),
+            texts: 0,
             failed_saves: 0,
             error: None,
             notice: None,
@@ -168,18 +260,107 @@ impl Phone {
             status: Mutex::new(status),
             frame: Mutex::new(Frame { size: SCREEN, pixels: vec![0; SCREEN[0] * SCREEN[1] * 3], serial: 0 }),
             mixer: Arc::new(Mutex::new(Mixer::new())),
-            changed: Box::new(changed),
+            booted: Mutex::new(None),
+            owner,
+            changes: Mutex::new(Some(1)),
+            bell: Condvar::new(),
         });
         let (orders, inbox) = mpsc::channel();
-        let runner = Runner { shared: shared.clone(), storage: Arc::new(storage), settings, files, inbox };
+        let storage = Arc::new(storage);
+        let runner = Runner { shared: shared.clone(), storage: storage.clone(), files, inbox };
         let thread = thread::Builder::new().name("nemu-phone".into()).spawn(move || runner.run());
         let thread = Some(thread.map_err(|e| e.to_string())?);
-        Ok(Self { shared, orders: Some(orders), thread })
+        let (orders, storage) = (Mutex::new(Some(orders)), Mutex::new(Some(storage)));
+        Ok(Self { shared, orders, thread: Mutex::new(thread), storage })
     }
 
     fn order(&self, order: Order) {
-        // The thread ends only with this handle.
-        let _ = self.orders.as_ref().unwrap().send(order);
+        if let Some(orders) = &*self.orders.lock().unwrap() {
+            let _ = orders.send(order);
+        }
+    }
+
+    /// End the phone without saving it, and let go of its folder. Only the last status and
+    /// picture stay.
+    pub fn close(&self) {
+        *self.orders.lock().unwrap() = None;
+        if let Some(thread) = self.thread.lock().unwrap().take() {
+            let _ = thread.join();
+        }
+        *self.storage.lock().unwrap() = None;
+        *self.shared.changes.lock().unwrap() = None;
+        self.shared.bell.notify_all();
+    }
+
+    /// Wait until status or frame have changed since `seen`, at most this long. Returns the new
+    /// count, or `None` if the phone is closed.
+    pub fn wait_for_change(&self, seen: u64, most: Duration) -> Option<u64> {
+        let changes = self.shared.changes.lock().unwrap();
+        let same = |count: &mut Option<u64>| *count == Some(seen);
+        *self.shared.bell.wait_timeout_while(changes, most, same).unwrap().0
+    }
+
+    /// Save the phone and turn it off, if it is on. An error means that it stays on.
+    pub(crate) fn turn_off_and_wait(&self) -> Result<(), String> {
+        let failed = self.with_status(|s| s.failed_saves);
+        self.turn_off();
+        let mut seen = 0;
+        while self.with_status(|s| s.state.on()) {
+            if self.with_status(|s| s.failed_saves) != failed {
+                return Err(self.with_status(|s| s.save_error.clone()).unwrap_or_default());
+            }
+            let Some(count) = self.wait_for_change(seen, Duration::from_secs(1)) else { break };
+            seen = count;
+        }
+        Ok(())
+    }
+
+    /// End the phone without saving it, and wait for that.
+    pub(crate) fn discard(&self) {
+        let (done, ended) = mpsc::channel();
+        self.order(Order::Discard(done));
+        let _ = ended.recv(); // there is only silence at the end
+    }
+
+    /// Its contents are gone.
+    pub(crate) fn was_erased(&self) {
+        self.shared.update(|s| {
+            s.saved_at = 0;
+            (s.error, s.start_error, s.save_error, s.crash) = (None, None, None, None);
+            (s.off_by_itself, s.refuses_imei) = (false, false);
+        });
+    }
+
+    /// Save the phone now, while it goes on, and wait for it.
+    pub fn save(&self) -> Result<(), String> {
+        if !self.with_status(|s| s.state.on()) {
+            return Ok(());
+        }
+        let (done, result) = mpsc::channel();
+        self.order(Order::Save(done));
+        // No answer: it has ended since, and was saved then, or crashed.
+        result.recv().unwrap_or_else(|_| match self.with_status(|s| s.state) {
+            State::Crashed => Err("the phone has crashed".into()),
+            _ => Ok(()),
+        })
+    }
+
+    /// Read the saved phone while nothing can write it.
+    pub(crate) fn hold_storage<T>(&self, read: impl FnOnce() -> T) -> T {
+        let storage = self.storage.lock().unwrap();
+        let _held = storage.as_ref().map(|s| s.hold());
+        read()
+    }
+
+    /// Does it run with these settings?
+    pub(crate) fn compare(&self, settings: &Settings) {
+        let other = self.shared.booted.lock().unwrap().as_ref().is_some_and(|b| b != settings);
+        self.shared.update(|s| s.needs_restart = other && s.state.on());
+    }
+
+    /// Without a copy.
+    pub fn with_status<T>(&self, read: impl FnOnce(&Status) -> T) -> T {
+        read(&self.shared.status.lock().unwrap())
     }
 
     /// Switch the phone on. After a crash it goes on from the last save.
@@ -245,10 +426,7 @@ impl Phone {
 
 impl Drop for Phone {
     fn drop(&mut self) {
-        self.orders = None;
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+        self.close();
     }
 }
 
@@ -259,9 +437,17 @@ fn passed(seen: &mut SystemTime) -> u64 {
     time.as_secs_f64().round() as u64
 }
 
+pub(crate) fn milliseconds(time: SystemTime) -> u64 {
+    time.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_millis() as u64
+}
+
+const FAULT: &str = "a fault in Nemu itself";
+
 /// How a phone ended.
 enum End {
     Off,
+    OffByItself,
+    Discarded(#[expect(dead_code, reason = "dropping it is the answer")] Sender<()>),
     Restart,
     Crashed(String),
     /// The frontend has dropped the phone.
@@ -272,7 +458,6 @@ enum End {
 struct Runner {
     shared: Arc<Shared>,
     storage: Arc<Storage>,
-    settings: Settings,
     files: Files,
     inbox: Receiver<Order>,
 }
@@ -286,30 +471,56 @@ impl Runner {
                     self.shared.update(|s| s.card = inside);
                     continue;
                 }
-                _ => continue,
+                Order::Discard(_done) => {
+                    self.shared.set(State::Off); // it may have crashed
+                    continue;
+                }
+                _ => continue, // a save that waits for an answer gets none
             }
             let end = loop {
-                match self.boot() {
-                    Ok(End::Restart) => {}
-                    end => break end,
+                match catch_unwind(AssertUnwindSafe(|| self.boot())) {
+                    Ok(Ok(End::Restart)) => {}
+                    Ok(end) => break end,
+                    Err(_) => break Ok(End::Crashed(FAULT.into())),
                 }
             };
-            let (state, error) = match end {
-                Ok(End::Dropped) => return,
-                Ok(End::Crashed(e)) => (State::Crashed, Some(e)),
+            let (state, error) = match &end {
+                Ok(End::Crashed(e)) => (State::Crashed, Some(e.clone())),
                 Ok(_) => (State::Off, None),
                 Err(e) => (State::Off, Some(format!("Could not start: {e}"))),
             };
-            self.shared.update(|s| (s.error, s.cable) = (error, Cable::Unplugged));
+            let locks = |s: &Settings| s.identity.oddities().contains(&Oddity::ImeiLocks);
+            let refuses_imei = matches!(end, Ok(End::OffByItself))
+                && self.shared.booted.lock().unwrap().as_ref().is_some_and(locks);
+            if end.is_err() || refuses_imei {
+                self.shared.owner.started(false);
+            }
+            self.shared.update(|s| {
+                (s.error, s.cable, s.needs_restart) = (error, Cable::Unplugged, false);
+                (s.off_by_itself, s.refuses_imei) = (matches!(end, Ok(End::OffByItself)), refuses_imei);
+                match &end {
+                    Ok(End::Crashed(e)) => s.crash = Some(e.clone()),
+                    Err(e) => s.start_error = Some(e.clone()),
+                    _ => {}
+                }
+            });
             self.shared.set(state);
+            if let Ok(End::Dropped) = end {
+                return;
+            }
         }
     }
 
     fn boot(&self) -> Result<End, String> {
-        self.shared.update(|s| s.error = None);
+        self.shared.update(|s| {
+            (s.error, s.start_error, s.save_error, s.crash) = (None, None, None, None);
+            (s.off_by_itself, s.refuses_imei, s.needs_restart) = (false, false, false);
+        });
         *self.shared.mixer.lock().unwrap() = Mixer::new(); // its clock starts again too
         self.shared.set(State::Starting);
-        let phone = Rm561::new(self.storage.load()?, self.files.firmware.as_deref(), &self.settings)?;
+        let settings = self.shared.owner.boots()?;
+        *self.shared.booted.lock().unwrap() = Some(settings.clone());
+        let phone = Rm561::new(self.storage.load()?, self.files.firmware.as_deref(), &settings)?;
         Ok(self.drive(phone))
     }
 
@@ -346,24 +557,28 @@ impl Runner {
         self.shared.set(State::Saving);
         saver.finish();
         let (flash, rtc) = phone.machine.saved();
-        let error = self.storage.save(&flash, rtc, SystemTime::now()).err();
-        let saved = error.is_none();
-        self.shared.update(|s| {
-            s.failed_saves += u32::from(!saved);
-            s.error = error.map(|e| format!("Could not save: {e}"));
-        });
+        let result = self.storage.save(&flash, rtc, SystemTime::now());
+        let saved = result.is_ok();
+        self.shared.update(|s| s.failed_saves += u32::from(!saved));
+        self.saved(result);
         saved
+    }
+
+    fn saved(&self, result: Result<(), String>) {
+        const FAILED: &str = "Could not save: ";
+        self.shared.update(|s| match result {
+            Ok(()) => {
+                s.error.take_if(|e| e.starts_with(FAILED));
+                (s.save_error, s.saved_at) = (None, milliseconds(SystemTime::now()));
+            }
+            Err(e) => (s.error, s.save_error) = (Some(format!("{FAILED}{e}")), Some(e)),
+        });
     }
 
     /// Go on with a save that does not hold up the phone.
     fn background_save(&self, saver: &mut Saver, phone: &Rm561) {
-        const FAILED: &str = "Could not save: ";
-        match saver.step(&phone.machine) {
-            None => {}
-            Some(Ok(())) => self.shared.update(|s| {
-                s.error.take_if(|e| e.starts_with(FAILED));
-            }),
-            Some(Err(e)) => self.shared.update(|s| s.error = Some(format!("{FAILED}{e}"))),
+        if let Some(result) = saver.step(&phone.machine) {
+            self.saved(result);
         }
     }
 
@@ -395,7 +610,7 @@ impl Runner {
         // that ended at `resumed`.
         let (mut seen, mut behind, mut resumed) = (SystemTime::now(), 0, Instant::now());
         let mut advance = phone.machine.clock_advance();
-        let mut paused = false;
+        let (mut paused, mut started) = (false, false);
         // The phone's time at `wall` was `base`. Its clock runs like ours from there.
         let (mut wall, mut base, mut paced) = (Instant::now(), 0, false);
         // The start of the second over which the speeds are measured.
@@ -458,6 +673,13 @@ impl Runner {
                             cable = self.cable(&mut phone, plugged);
                         }
                     }
+                    Ok(Order::Discard(done)) => return End::Discarded(done),
+                    Ok(Order::Save(done)) => {
+                        if !paused {
+                            phone.machine.advance_clock(std::mem::take(&mut behind));
+                        }
+                        saver.ask(done);
+                    }
                     Ok(Order::Start) => {}
                 }
                 self.shared.set(if paused { State::Paused } else { phone.state() });
@@ -487,12 +709,19 @@ impl Runner {
             let took = began.elapsed();
             match ran {
                 Ok(Ok(())) => {}
-                Ok(Err(e)) => return End::Crashed(format!("{e} at 0x{:08X}", machine.pc())),
-                Err(_) => return End::Crashed("a fault in Nemu itself".into()), // told on stderr
+                failed => {
+                    if !started {
+                        self.shared.owner.started(false);
+                    }
+                    return End::Crashed(match failed {
+                        Ok(Err(e)) => format!("{e} at 0x{:08X}", machine.pc()),
+                        _ => FAULT.into(), // told on stderr
+                    });
+                }
             }
             if machine.powered_off() {
                 if self.save(&phone, &mut saver) {
-                    return End::Off;
+                    return End::OffByItself;
                 }
                 paused = true; // going on tries again
                 self.shared.set(State::Paused);
@@ -511,15 +740,18 @@ impl Runner {
             let outputs = phone.machine.take_outputs();
             let mut mixer = self.shared.mixer.lock().unwrap();
             mixer.push(samples_at(guest), outputs);
-            let vibrating = mixer.vibra > 0;
-            let quiet = !mixer.sounds() && mixer.vibra == 0;
+            let (vibra, sounds, music) = (mixer.vibra, mixer.sounds(), mixer.streams());
             drop(mixer);
             let mut frame = self.shared.frame.lock().unwrap();
             let new = phone.new_picture(&mut frame.pixels);
             frame.serial += u64::from(new);
             drop(frame);
             if new {
-                (self.shared.changed)();
+                self.shared.changed();
+            }
+            if !started && phone.state().awake() {
+                started = true;
+                self.shared.owner.started(true);
             }
 
             if seen.elapsed().is_ok_and(|t| t > ASLEEP) {
@@ -528,7 +760,7 @@ impl Runner {
             }
             seen = SystemTime::now();
             // A new time would stop an alarm that rings.
-            if behind > 0 && (quiet || resumed.elapsed() > RINGING) {
+            if behind > 0 && (!sounds && vibra == 0 || resumed.elapsed() > RINGING) {
                 phone.machine.advance_clock(std::mem::take(&mut behind));
             }
             let progress = phone.machine.clock_advance();
@@ -536,7 +768,7 @@ impl Runner {
                 advance = progress;
                 self.tell(progress);
             }
-            if behind == 0 && phone.state().awake() {
+            if saver.asked() || behind == 0 && phone.state().awake() {
                 self.background_save(&mut saver, &phone);
             }
 
@@ -546,12 +778,14 @@ impl Runner {
             let measured = now - second;
             self.shared.update(|s| {
                 s.state = state;
-                s.vibrating = vibrating;
+                (s.vibra, s.sounds, s.music) = (vibra, sounds, music);
+                s.vibrating = vibra > 0;
                 s.cable = cable;
                 if measured >= Duration::from_secs(1) {
                     let icount = phone.machine.cpu.icount;
                     let percent = |cycles| (time(cycles).as_secs_f64() / measured.as_secs_f64() * 100.0).round() as u32;
                     (s.speed, s.clock) = (percent(icount - work_then), percent(guest - time_then));
+                    s.megahertz = ((icount - work_then) as f64 / measured.as_secs_f64() / 1e6).round() as u32;
                     (second, time_then, work_then) = (now, guest, icount);
                 }
             });

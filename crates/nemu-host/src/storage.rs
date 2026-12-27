@@ -15,11 +15,14 @@ use std::fs::{self, File, TryLockError};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime};
 
 use nemu_core::fat::format_fat32;
 use nemu_family_rap::identity::{self, Identity};
 use nemu_family_rap::{nor::BLOCK_SIZE, NOR_SIZE};
+
+use crate::phone::milliseconds;
 
 const RTC_SIZE: usize = 8;
 /// Of a new memory card. The file takes only the space that is used.
@@ -33,13 +36,26 @@ pub(crate) struct Saved {
 }
 
 /// What belongs to one phone and is not in its flash.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Settings {
     pub identity: Identity,
     pub fake_sim: bool,
 }
 
+const SETTINGS: &str = "phone.txt";
+
 impl Settings {
+    /// `None` if the folder has none.
+    pub fn read(folder: &Path) -> Result<Option<Self>, String> {
+        let path = folder.join(SETTINGS);
+        let settings = match fs::read_to_string(&path) {
+            Ok(text) => Self::from_text(&text),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => Err(e.to_string()),
+        };
+        settings.map(Some).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
     fn to_text(&self) -> String {
         let mut text = String::new();
         let mut line = |name: &str, value: Option<String>| {
@@ -78,6 +94,28 @@ pub(crate) struct Storage {
     folder: PathBuf,
     /// The system lets go of it when the process ends, however that happens.
     _lock: File,
+    /// Held while the saved phone is written, or read by somebody else.
+    busy: Mutex<()>,
+}
+
+/// Lock the folder of a phone. An error that is `None` says that another Nemu has it.
+pub(crate) fn lock(folder: &Path) -> Result<File, Option<io::Error>> {
+    let lock = File::options().create(true).truncate(false).write(true).open(folder.join("lock")).map_err(Some)?;
+    let until = Instant::now() + Duration::from_millis(200);
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return Ok(lock),
+            // A list may be looking whether it is locked, which takes a moment.
+            Err(TryLockError::WouldBlock) if Instant::now() < until => std::thread::sleep(Duration::from_millis(5)),
+            Err(TryLockError::WouldBlock) => return Err(None),
+            Err(TryLockError::Error(e)) => return Err(Some(e)),
+        }
+    }
+}
+
+/// Where the saved phone in this folder is, if there is one.
+pub(crate) fn saved_dir(folder: &Path) -> Option<PathBuf> {
+    [folder.join("state"), folder.into()].into_iter().find(|dir| complete(dir))
 }
 
 impl Storage {
@@ -85,35 +123,38 @@ impl Storage {
     pub fn open(folder: &Path) -> Result<Self, String> {
         let failed = |e: io::Error| format!("{}: {e}", folder.display());
         fs::create_dir_all(folder).map_err(failed)?;
-        let lock = File::options().create(true).truncate(false).write(true).open(folder.join("lock")).map_err(failed)?;
-        lock.try_lock().map_err(|e| match e {
-            TryLockError::WouldBlock => format!("{}: this phone is already open in another Nemu", folder.display()),
-            TryLockError::Error(e) => failed(e),
+        let lock = lock(folder).map_err(|e| match e {
+            None => format!("{}: this phone is already open in another Nemu", folder.display()),
+            Some(e) => failed(e),
         })?;
         let state = folder.join("state");
         recover(&state).map_err(failed)?;
         // A save would replace it.
-        if !complete(&state) && fs::read_dir(&state).is_ok_and(|mut files| files.next().is_some()) {
+        if !complete(&state) && state.join("nor.bin").exists() {
             return Err(format!("{}: this is not a complete saved phone", state.display()));
         }
-        Ok(Self { folder: folder.into(), _lock: lock })
+        Ok(Self { folder: folder.into(), _lock: lock, busy: Mutex::new(()) })
+    }
+
+    pub fn hold(&self) -> MutexGuard<'_, ()> {
+        self.busy.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// In milliseconds since 1970, 0 if Nemu has not saved it yet.
+    pub fn saved_at(&self) -> u64 {
+        saved_at(&self.folder.join("state"))
     }
 
     pub fn card(&self) -> PathBuf {
         self.folder.join("card.img")
     }
 
-    /// Where the saved phone is, if there is one.
-    fn saved(&self) -> Option<PathBuf> {
-        [self.folder.join("state"), self.folder.clone()].into_iter().find(|dir| complete(dir))
-    }
-
     pub fn is_new(&self) -> bool {
-        self.saved().is_none()
+        saved_dir(&self.folder).is_none()
     }
 
     pub fn load(&self) -> Result<Option<Saved>, String> {
-        let Some(dir) = self.saved() else { return Ok(None) };
+        let Some(dir) = saved_dir(&self.folder) else { return Ok(None) };
         let read = |name| fs::read(dir.join(name)).map_err(|e| format!("{}: {e}", dir.join(name).display()));
         let (flash, rtc) = (read("nor.bin")?, read("rtc.bin")?);
         let time = fs::metadata(dir.join("rtc.bin")).and_then(|m| m.modified());
@@ -123,34 +164,51 @@ impl Storage {
 
     /// `at` is when `rtc` was read.
     pub fn save(&self, flash: &[u8], rtc: [u16; 4], at: SystemTime) -> Result<(), String> {
-        save(flash, rtc, at, &self.folder.join("state")).map_err(|e| match e.kind() {
-            io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => "not enough space on this device".into(),
-            io::ErrorKind::PermissionDenied => "Nemu may not write to its storage".into(),
-            _ => e.to_string(),
-        })
+        let _held = self.hold();
+        save(flash, rtc, at, &self.folder.join("state")).map_err(|e| reason(&e))
     }
 
     /// Made at the first start. A new phone gets the fake SIM; one that was used without it
     /// does not, because its call log would be deleted.
     pub fn settings(&self) -> Result<Settings, String> {
-        let path = self.folder.join("phone.txt");
-        let failed = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
-        match fs::read_to_string(&path) {
-            Ok(text) => Settings::from_text(&text).map_err(|e| failed(&e)),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                let mut random = [0; identity::RANDOM];
-                getrandom::fill(&mut random).map_err(|e| failed(&e))?;
-                let settings = Settings { identity: Identity::from_random(random), fake_sim: self.is_new() };
-                let part = self.folder.join("phone.part");
-                write(&part, settings.to_text().as_bytes())
-                    .and_then(|()| fs::rename(&part, &path))
-                    .and_then(|()| sync_folder(&self.folder))
-                    .map_err(|e| failed(&e))?;
-                Ok(settings)
-            }
-            Err(e) => Err(failed(&e)),
+        if let Some(settings) = Settings::read(&self.folder)? {
+            return Ok(settings);
         }
+        let settings = Settings { identity: new_identity()?, fake_sim: self.is_new() };
+        let path = self.folder.join(SETTINGS);
+        replace(&path, settings.to_text().as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(settings)
     }
+}
+
+/// A new one from the system's random numbers.
+pub fn new_identity() -> Result<Identity, String> {
+    let mut random = [0; identity::RANDOM];
+    getrandom::fill(&mut random).map_err(|e| format!("random numbers: {e}"))?;
+    Ok(Identity::from_random(random))
+}
+
+/// In words that fit behind "Could not save: ".
+pub fn reason(e: &io::Error) -> String {
+    match e.kind() {
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => "not enough space on this device".into(),
+        io::ErrorKind::PermissionDenied => "Nemu may not write to its storage".into(),
+        _ => e.to_string(),
+    }
+}
+
+/// See [`Storage::saved_at`]. Only Nemu's own saves have the hashes.
+pub(crate) fn saved_at(state: &Path) -> u64 {
+    let time = fs::metadata(state.join("rtc.bin")).and_then(|m| m.modified());
+    time.ok().filter(|_| state.join("nor.hashes").exists()).map_or(0, milliseconds)
+}
+
+/// Write a small file so that a kill leaves the old one or the new one.
+pub(crate) fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let part = path.with_extension("part");
+    write(&part, bytes)?;
+    fs::rename(&part, path)?;
+    path.parent().map_or(Ok(()), sync_folder)
 }
 
 /// Open the image of a memory card for one phone, and make a formatted one if there is none.
@@ -186,7 +244,7 @@ fn write_as_of(path: &Path, bytes: &[u8], time: SystemTime) -> io::Result<()> {
 }
 
 /// Windows cannot open a folder like this, and has no need to.
-fn sync_folder(folder: &Path) -> io::Result<()> {
+pub(crate) fn sync_folder(folder: &Path) -> io::Result<()> {
     if cfg!(unix) {
         File::open(folder)?.sync_all()?;
     }
@@ -246,13 +304,13 @@ fn save(flash: &[u8], rtc: [u16; 4], at: SystemTime, dir: &Path) -> io::Result<(
     Ok(())
 }
 
-fn complete(dir: &Path) -> bool {
+pub(crate) fn complete(dir: &Path) -> bool {
     let size = |name| fs::metadata(dir.join(name)).map_or(0, |m| m.len());
     size("nor.bin") == NOR_SIZE as u64 && size("rtc.bin") == RTC_SIZE as u64
 }
 
 /// Finish or undo a save that was killed while it swapped the directories.
-fn recover(dir: &Path) -> io::Result<()> {
+pub(crate) fn recover(dir: &Path) -> io::Result<()> {
     let (new, old) = (dir.with_extension("new"), dir.with_extension("old"));
     if !complete(dir) {
         // The old one was moved away only after the new one was complete.
@@ -272,14 +330,14 @@ fn recover(dir: &Path) -> io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod testing {
     use super::*;
 
     /// A folder that is deleted at the end.
-    struct Temp(PathBuf);
+    pub struct Temp(pub PathBuf);
 
     impl Temp {
-        fn new(name: &str) -> Self {
+        pub fn new(name: &str) -> Self {
             let dir = std::env::temp_dir().join(format!("nemu-{name}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
             Temp(dir)
@@ -293,13 +351,19 @@ mod tests {
     }
 
     /// A complete save whose flash is all `byte`, without using the disk for it.
-    fn fake(dir: &Path, byte: u8) {
+    pub fn fake(dir: &Path, byte: u8) {
         fs::create_dir_all(dir).unwrap();
         let mut nor = File::create(dir.join("nor.bin")).unwrap();
         nor.write_all(&[byte]).unwrap();
         nor.set_len(NOR_SIZE as u64).unwrap();
         fs::write(dir.join("rtc.bin"), [byte; RTC_SIZE]).unwrap();
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::*;
+    use super::*;
 
     #[test]
     fn a_save_replaces_the_old_one_or_leaves_it() {

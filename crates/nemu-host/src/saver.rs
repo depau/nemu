@@ -1,6 +1,7 @@
 //! Saves a phone while it goes on running, without holding it up: the flash is copied in
 //! pieces, one for each slice, and another thread hashes and writes the copy.
 
+use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
@@ -25,17 +26,29 @@ pub(crate) struct Saver {
     wait: Instant,
     copy: Vec<u8>,
     thread: Option<JoinHandle<Result<(), String>>>,
+    /// They wait for the next save, and for the one under way.
+    asked: Vec<Sender<Result<(), String>>>,
+    waiting: Vec<Sender<Result<(), String>>>,
 }
 
 impl Saver {
     /// For a machine that has just been made from the storage.
     pub fn new(storage: Arc<Storage>) -> Self {
-        Self { storage, saved: Some(0), changes: 0, wait: Instant::now(), copy: Vec::new(), thread: None }
+        Self { storage, saved: Some(0), changes: 0, wait: Instant::now(), copy: Vec::new(), thread: None, asked: Vec::new(), waiting: Vec::new() }
+    }
+
+    /// Save as soon as possible, also a phone whose flash changes just now, and answer then.
+    pub fn ask(&mut self, done: Sender<Result<(), String>>) {
+        self.asked.push(done);
+    }
+
+    pub fn asked(&self) -> bool {
+        !self.asked.is_empty()
     }
 
     /// Is something not on the disk yet?
     pub fn busy(&self, machine: &RapMachine) -> bool {
-        self.thread.is_some() || self.saved != Some(machine.bus().flash_changes) && !machine.settling()
+        self.thread.is_some() || self.asked() || self.saved != Some(machine.bus().flash_changes) && !machine.settling()
     }
 
     /// Between two runs of the machine. Returns the result of a save that has just ended.
@@ -47,6 +60,7 @@ impl Saver {
                 self.saved = None;
                 self.wait = now + RETRY;
             }
+            self.waiting.drain(..).for_each(|w| drop(w.send(result.clone())));
             return Some(result);
         }
         let changes = machine.bus().flash_changes;
@@ -55,7 +69,22 @@ impl Saver {
             self.wait = self.wait.max(now + STILL);
             self.copy = Vec::new();
         }
-        if self.thread.is_some() || self.saved == Some(changes) || now < self.wait || machine.settling() {
+        if self.thread.is_some() {
+            return None;
+        }
+        if self.asked() {
+            self.waiting.append(&mut self.asked);
+            if self.saved == Some(changes) {
+                self.waiting.drain(..).for_each(|w| drop(w.send(Ok(()))));
+                return None;
+            }
+            // In one piece, 64 MB in about 25 ms. With `settling` it is an earlier state.
+            let (flash, rtc) = machine.saved();
+            self.copy = Vec::new();
+            self.write(flash.to_vec(), rtc, (!machine.settling()).then_some(changes));
+            return None;
+        }
+        if self.saved == Some(changes) || now < self.wait || machine.settling() {
             return None;
         }
         let flash = machine.flash();
@@ -63,18 +92,23 @@ impl Saver {
         self.copy.reserve_exact(flash.len() - done);
         self.copy.extend_from_slice(&flash[done..flash.len().min(done + PIECE)]);
         if self.copy.len() == flash.len() {
-            let (storage, copy, rtc) = (self.storage.clone(), std::mem::take(&mut self.copy), machine.saved().1);
-            let at = SystemTime::now();
-            self.saved = Some(changes);
-            self.thread = Some(thread::spawn(move || storage.save(&copy, rtc, at)));
+            let copy = std::mem::take(&mut self.copy);
+            self.write(copy, machine.saved().1, Some(changes));
         }
         None
+    }
+
+    fn write(&mut self, copy: Vec<u8>, rtc: [u16; 4], changes: Option<u64>) {
+        let (storage, at) = (self.storage.clone(), SystemTime::now());
+        self.saved = changes;
+        self.thread = Some(thread::spawn(move || storage.save(&copy, rtc, at)));
     }
 
     /// Wait until nothing is being written any more.
     pub fn finish(&mut self) {
         if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+            let result = thread.join().unwrap_or_else(|_| Err("a fault in Nemu itself".into()));
+            self.waiting.drain(..).for_each(|w| drop(w.send(result.clone())));
         }
     }
 }
