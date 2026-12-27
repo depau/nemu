@@ -775,6 +775,21 @@ impl nemu_cpu_arm926::Bus for CpuPort {
             Backing::Nor(_) => std::ptr::null_mut(),
         }
     }
+    fn host_range(&mut self, pa: u32, size: u32, write: bool) -> *mut u8 {
+        let bus = &mut *self.0.borrow_mut();
+        let Some(i) = bus.window(pa) else { return std::ptr::null_mut() };
+        let w = &mut bus.windows[i];
+        let range = (pa - w.base) as usize..(pa - w.base) as usize + size as usize;
+        match &mut w.backing {
+            Backing::Ram(ram) => ram.get_mut(range).map_or(std::ptr::null_mut(), <[u8]>::as_mut_ptr),
+            Backing::Nor(flash) if !write && range.end <= w.size as usize => {
+                let flash = *flash as usize + range.start;
+                let readable = (flash..flash + size as usize).step_by(nor::BLOCK_SIZE).chain([flash + size as usize - 1]).all(|at| bus.nor.reads_array(at));
+                if readable { bus.nor.array()[flash..].as_ptr().cast_mut() } else { std::ptr::null_mut() }
+            }
+            Backing::Nor(_) => std::ptr::null_mut(),
+        }
+    }
     fn take_remap(&mut self) -> bool {
         std::mem::take(&mut self.0.borrow_mut().remap)
     }
@@ -1143,8 +1158,8 @@ impl RapMachine {
     pub fn write_ram(&mut self, addr: u32, data: &[u8]) {
         let mut bus = self.bus.borrow_mut();
         for (i, &byte) in data.iter().enumerate() {
-            bus.store::<1>(addr + i as u32, [byte])
-                .unwrap_or_else(|e| panic!("write_ram failed at 0x{:08X}: {e:?}", addr + i as u32));
+            // the CPU hears of it like of a device's write, in case it is code
+            assert!(bus.store_ram(addr + i as u32, byte), "write_ram failed at 0x{:08X}", addr + i as u32);
         }
     }
 
