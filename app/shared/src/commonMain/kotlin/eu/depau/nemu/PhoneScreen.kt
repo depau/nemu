@@ -153,12 +153,19 @@ class PhoneScreenState(val phone: Phone, val preferences: Preferences, haptics: 
 }
 
 @Composable
-fun PhoneScreen(screen: PhoneScreenState, skins: Skins, docks: (DpSize) -> Boolean, modifier: Modifier = Modifier) {
+fun PhoneScreen(
+    screen: PhoneScreenState, skins: Skins, docks: (DpSize) -> Boolean, home: () -> Unit, settings: () -> Unit, modifier: Modifier = Modifier,
+) {
     val phone = screen.phone
     val preferences = screen.preferences
     val scope = rememberCoroutineScope()
-    var all by remember { mutableStateOf(emptyList<Skin>()) }
-    LaunchedEffect(skins) { all = skins.all() }
+    val all = allSkins(skins)
+    // On a smartphone the panel does not wait for the user when he comes back.
+    fun leaving(go: () -> Unit) = {
+        screen.keypad.releaseAll()
+        if (!screen.docked) scope.launch { screen.openPanel(false) }
+        go()
+    }
 
     BoxWithConstraints(modifier.fillMaxSize().background(Color.Black)) {
         val docked = docks(DpSize(maxWidth, maxHeight))
@@ -190,7 +197,7 @@ fun PhoneScreen(screen: PhoneScreenState, skins: Skins, docks: (DpSize) -> Boole
             val state = phone.status.state
             if (screen.overlay && (state.awake || state == PhoneState.STARTING)) Overlay(phone.status, preferences)
         }
-        PanelLayer(screen, all, skins) { scope.launch(block = it) }
+        PanelLayer(screen, all, skins, leaving(home), leaving(settings)) { scope.launch(block = it) }
         SnackbarHost(
             screen.snackbar,
             // It leaves the handle free.
@@ -199,21 +206,11 @@ fun PhoneScreen(screen: PhoneScreenState, skins: Skins, docks: (DpSize) -> Boole
     }
 
     screen.question?.let { question ->
-        val close = { screen.question = null }
-        AlertDialog(
-            close,
-            confirmButton = {
-                TextButton({
-                    close()
-                    screen.keypad.releaseAll()
-                    if (!screen.docked) scope.launch { screen.openPanel(false) }
-                    if (question == Question.RESTART) phone.restart() else phone.turnOff()
-                }) { Text(question.yes) }
-            },
-            dismissButton = { TextButton(close) { Text("Cancel") } },
-            title = { Text(question.title) },
-            text = { Text(question.text) },
-        )
+        Ask(question.title, question.text, question.yes, { screen.question = null }) {
+            screen.keypad.releaseAll()
+            if (!screen.docked) scope.launch { screen.openPanel(false) }
+            if (question == Question.RESTART) phone.restart() else phone.turnOff()
+        }
     }
 
     // It was to restart or turn off, and stayed on.
@@ -333,7 +330,10 @@ private fun Notice(icon: ImageVector, colour: Color, title: String, text: String
 // ---- The panel and its handle ----
 
 @Composable
-private fun BoxScope.PanelLayer(screen: PhoneScreenState, all: List<Skin>, skins: Skins, launch: (suspend CoroutineScope.() -> Unit) -> Unit) {
+private fun BoxScope.PanelLayer(
+    screen: PhoneScreenState, all: List<Skin>, skins: Skins, home: () -> Unit, settings: () -> Unit,
+    launch: (suspend CoroutineScope.() -> Unit) -> Unit,
+) {
     val panel = screen.panel
     val phone = screen.phone
     val docked = screen.docked
@@ -358,7 +358,7 @@ private fun BoxScope.PanelLayer(screen: PhoneScreenState, all: List<Skin>, skins
                     if (!screen.docked) open(false)
                     phone.start()
                 },
-                phone::wear, screen::showOverlay,
+                phone::wear, screen::showOverlay, home, settings,
             )
         },
         docked,

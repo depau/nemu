@@ -3,7 +3,6 @@ package eu.depau.nemu
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
@@ -11,19 +10,12 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.v2.runComposeUiTest
 import androidx.compose.ui.test.swipeRight
+import androidx.compose.ui.test.v2.runComposeUiTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
-
-/** Only the large keys. */
-private object NoSkins : Skins {
-    override suspend fun all() = emptyList<Skin>()
-    override suspend fun load(id: String): LoadedSkin? = null
-    override suspend fun preview(skin: Skin, width: Int): ImageBitmap = throw AssertionError()
-}
 
 @OptIn(ExperimentalTestApi::class)
 class PhoneScreenTest {
@@ -33,7 +25,7 @@ class PhoneScreenTest {
 
     private fun show(docked: Boolean = false, test: ComposeUiTest.() -> Unit) = runComposeUiTest {
         screen = PhoneScreenState(phone, preferences, Haptics.None)
-        setContent { NemuTheme { PhoneScreen(screen, NoSkins, { docked }) } }
+        setContent { NemuTheme { PhoneScreen(screen, NoSkins, { docked }, {}, {}) } }
         waitForIdle()
         test()
     }
@@ -77,7 +69,7 @@ class PhoneScreenTest {
     @Test fun aNarrowWindowHasThePanelClosedAndAWideOneAsItWas() = runComposeUiTest {
         screen = PhoneScreenState(phone, preferences, Haptics.None)
         var docked by mutableStateOf(true)
-        setContent { NemuTheme { PhoneScreen(screen, NoSkins, { docked }) } }
+        setContent { NemuTheme { PhoneScreen(screen, NoSkins, { docked }, {}, {}) } }
         onNodeWithText("Model RM-561").assertIsDisplayed()
         docked = false
         waitForIdle()

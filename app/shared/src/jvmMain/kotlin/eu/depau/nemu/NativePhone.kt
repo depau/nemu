@@ -39,13 +39,11 @@ class NativePhone internal constructor(
     private val device: PhoneDevice,
 ) : Phone {
     val id = entry.id
-    private fun entry() = phones.all.find { it.id == id } ?: entry
+    private fun entry() = phones.find(id) ?: entry
     override val name get() = entry().name
     override val model = entry.model
 
-    /** Until the list has it. */
-    private var chosen by mutableStateOf<String?>(null)
-    override val skin get() = chosen ?: entry().skin
+    override val skin get() = entry().skin
     override var status by mutableStateOf(PhoneStatus())
         private set
     override var serial by mutableLongStateOf(0)
@@ -97,12 +95,13 @@ class NativePhone internal constructor(
             then = shown
         }
         var error = status.saveError
+        var startError = status.startError
         if (numbers[Native.TEXTS] != texts) {
             texts = numbers[Native.TEXTS]
             val new = Json.parseToJsonElement(Native.texts(handle)).jsonObject
             error = new.textOrNull("saveError")
             savedAt = new.long("savedAt")
-            new.textOrNull("startError")?.let { notices.trySend("The phone could not start: $it.") }
+            startError = new.textOrNull("startError")?.also { notices.trySend("The phone could not start: $it.") }
             new.textOrNull("crash")?.let { println("${entry.id}: $it") }
             new.textOrNull("notice")?.let {
                 notices.trySend(it)
@@ -111,7 +110,8 @@ class NativePhone internal constructor(
         }
         status = PhoneStatus(
             state, numbers[Native.SPEED], numbers[Native.CLOCK], numbers[Native.TARGET], numbers[Native.MEGAHERTZ],
-            pictures, flags and Native.LIT != 0, flags and Native.REFUSES_IMEI != 0, error, numbers[Native.NOT_SAVED],
+            pictures, flags and Native.LIT != 0, flags and Native.REFUSES_IMEI != 0, flags and Native.NEEDS_RESTART != 0,
+            startError, error, numbers[Native.NOT_SAVED],
         )
     }
 
@@ -158,8 +158,13 @@ class NativePhone internal constructor(
     override fun turnOff() = Native.turnOff(handle)
     override fun setTarget(percent: Int) = Native.setTarget(handle, percent)
     override fun wear(skin: String) {
-        chosen = skin
-        slowly { Native.change(id, buildJsonObject { put("skin", skin) }.toString()) }
+        scope.launch {
+            try {
+                phones.change(entry().copy(skin = skin))
+            } catch (e: Refused) {
+                notices.trySend("That did not work: ${e.reason}.")
+            }
+        }
     }
 
     /** Before the app may be ended. A failure shows in [status]. */

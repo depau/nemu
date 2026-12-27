@@ -1,0 +1,101 @@
+package eu.depau.nemu
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.min
+
+/** The phones, one card for each, those that are on first. */
+@Composable
+fun Home(pages: Pages, store: Store, ways: Ways) {
+    val phones = store.all
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val wide = maxWidth >= 600.dp
+        val side = if (wide) 24.dp else 16.dp
+        val columns = GridCells.Adaptive(min(360.dp, maxWidth - side * 2))
+        Column {
+            Row(Modifier.padding(start = side - 16.dp)) { PageBar("Nemu", null) {} }
+            if (phones.isEmpty()) Box(Modifier.fillMaxSize(), Alignment.Center) {
+                Text("No phones yet", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
+            }
+            val gap = Arrangement.spacedBy(if (wide) 16.dp else 12.dp)
+            LazyVerticalGrid(
+                columns, horizontalArrangement = gap, verticalArrangement = gap,
+                contentPadding = PaddingValues(side, 8.dp, side, 16.dp),
+            ) {
+                items(phones, { it.id }) { PhoneCard(it, pages, store, ways, Modifier.animateItem()) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PhoneCard(entry: Entry, pages: Pages, store: Store, ways: Ways, modifier: Modifier) {
+    val scheme = MaterialTheme.colorScheme
+    val phone = store.running(entry.id)
+    val status = phone?.status ?: PhoneStatus()
+    val on = status.state.on
+    val skins = store.skins(entry.model)
+    Surface(
+        modifier.fillMaxWidth(), RoundedCornerShape(12.dp), if (on) scheme.secondaryContainer else scheme.surfaceContainer,
+        contentColor = scheme.onSurface,
+    ) {
+        Row(Modifier.padding(16.dp, 16.dp, 12.dp, 12.dp), Arrangement.spacedBy(16.dp)) {
+            Box(Modifier.heightIn(min = 152.dp)) {
+                SmallPhone(allSkins(skins).find { it.id == entry.skin }, skins::preview, 64.dp, phone.takeIf { on })
+            }
+            Column(Modifier.weight(1f).heightIn(min = 156.dp)) {
+                Text(
+                    entry.name, Modifier.semantics { heading() }, overflow = TextOverflow.Ellipsis, maxLines = 3,
+                    style = MaterialTheme.typography.titleLarge,
+                )
+                Text(entry.model.id, color = scheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                Condition(status.state, Modifier.padding(top = 12.dp))
+                val problem = status.startError?.let { "The phone could not start: $it." } ?: status.saveError?.let { "Could not save: $it." }
+                if (problem != null) SignLine(
+                    Icons.Error, scheme.error, AnnotatedString(problem), MaterialTheme.typography.bodyMedium, Modifier.padding(top = 8.dp),
+                )
+                Spacer(Modifier.weight(1f).heightIn(min = 16.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+                    // The same words stand on each card.
+                    if (on) Button({ ways.open(entry) }, Modifier.semantics { contentDescription = "Open ${entry.name}" }) { Text("Open") }
+                    else FilledTonalButton(
+                        { ways.start(entry) }, Modifier.semantics { contentDescription = "Start ${entry.name}" }, entry.canStart,
+                    ) { Text("Start") }
+                    TextButton(
+                        { pages.go(Page.PhoneSettings(entry.id)) },
+                        Modifier.semantics { contentDescription = "Phone settings of ${entry.name}" },
+                    ) { Text("Phone settings") }
+                }
+            }
+        }
+    }
+}

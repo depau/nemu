@@ -34,8 +34,8 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
@@ -68,17 +68,22 @@ import kotlin.math.sign
 private val Dim = Color(0xA0000000)
 
 /** The phone's display fills the whole of `this`. A new picture only draws it again. */
-private fun DrawScope.lcd(phone: Phone) {
+private fun DrawScope.lcd(phone: Phone) = display(phone, Rect(Offset.Zero, size))
+
+/** What the display of the phone shows now. */
+fun DrawScope.display(phone: Phone, at: Rect) {
     val state = phone.status.state
     val still = state == PhoneState.PAUSED || state == PhoneState.CRASHED
     val starts = state == PhoneState.STARTING && phone.status.lit // with the hands
     if (!still && !starts && state != PhoneState.RUNNING) {
-        drawRect(Unlit)
+        drawRect(Unlit, at.topLeft, at.size)
         return
     }
     phone.serial // draw again when it changes
-    drawImage(phone.picture, dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()))
-    if (still) drawRect(Dim)
+    val left = at.left.roundToInt()
+    val top = at.top.roundToInt()
+    drawImage(phone.picture, dstOffset = IntOffset(left, top), dstSize = IntSize(at.right.roundToInt() - left, at.bottom.roundToInt() - top))
+    if (still) drawRect(Dim, at.topLeft, at.size)
 }
 
 /** Each finger holds the key below it when it came down, until it leaves; `keyAt` gets pixels. */

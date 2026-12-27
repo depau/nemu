@@ -15,7 +15,6 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -32,13 +31,21 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.FrameWindowScope
 import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.WindowState
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import java.awt.Dimension
+import java.awt.Frame
 import java.io.File
 import java.io.IOException
+import java.net.StandardProtocolFamily
+import java.net.UnixDomainSocketAddress
+import java.nio.channels.ServerSocketChannel
+import java.nio.channels.SocketChannel
 import javax.swing.JOptionPane
+import kotlin.concurrent.thread
 import kotlin.system.exitProcess
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -64,46 +71,161 @@ private fun dataFolder(): File {
 
 /** The only argument is a folder with the firmware files, or one above it. */
 fun main(arguments: Array<String>) {
+    val data = dataFolder().apply { mkdirs() }
+    val desk = Desk(data)
+    if (!onlyOne(File(data, "nemu.socket")) { desk.scope.launch { desk.front() } }) return
+
     val resources = System.getProperty("compose.application.resources.dir")
     System.load(File(resources, System.mapLibraryName("nemu_jni")).path)
-    val data = dataFolder()
     val bundled = arguments.firstOrNull()?.let(::File) ?: File(resources, "firmware").takeIf { it.exists() }
-    val phones = Phones(CoroutineScope(SupervisorJob() + MainUIDispatcher))
-    val windows = mutableStateListOf<PhoneWindow>()
-    val preferences = FilePreferences(File(data, "app.properties"))
-
-    suspend fun show(entry: Entry): PhoneWindow {
-        windows.find { it.phone.id == entry.id }?.let { return it }
-        val phone = phones.open(entry, ::NativeSound)
-        return PhoneWindow(phone, FileSkins(File(data, "skins"), phone.model), preferences).also(windows::add)
-    }
     try {
-        runBlocking(MainUIDispatcher) {
-            phones.setUp(data, bundled, null)
-            val last = phones.last()
-            show(last)
-            if (last.ready) windows[0].phone.start()
-        }
-    } catch (e: IOException) {
-        JOptionPane.showMessageDialog(null, "Nemu cannot start: ${e.message}.", "Nemu", JOptionPane.ERROR_MESSAGE)
+        runBlocking(MainUIDispatcher) { desk.open(bundled) }
+    } catch (e: Refused) {
+        JOptionPane.showMessageDialog(null, "Nemu cannot start: ${e.reason}.", "Nemu", JOptionPane.ERROR_MESSAGE)
         exitProcess(1)
     }
     // The end of the session, or a signal.
-    Runtime.getRuntime().addShutdownHook(Thread(phones::closeAll))
-
+    Runtime.getRuntime().addShutdownHook(Thread(desk.phones::closeAll))
     application {
-        for (window in windows) key(window) {
-            PhoneWindow(window, phones, { windows.forEach { it.screen.closing = true } }) {
-                windows -= window
-                if (windows.isEmpty()) exitApplication()
+        for (window in desk.windows) key(window) { PhoneWindow(window, desk) }
+        desk.nemu?.let { NemuWindow(it, desk) }
+        if (desk.windows.isEmpty() && desk.nemu == null) LaunchedEffect(Unit) { exitApplication() }
+    }
+}
+
+/** False if Nemu runs already: that one is told to come to the front. [again] is called when it is this one. */
+private fun onlyOne(socket: File, again: () -> Unit): Boolean {
+    val address = UnixDomainSocketAddress.of(socket.path)
+    try {
+        SocketChannel.open(address).close()
+        return false
+    } catch (_: IOException) {
+        socket.delete() // of one that is gone
+    }
+    try {
+        val server = ServerSocketChannel.open(StandardProtocolFamily.UNIX).bind(address)
+        thread(isDaemon = true, name = "nemu-again") {
+            while (true) {
+                server.accept().close()
+                again()
             }
+        }
+    } catch (e: IOException) {
+        System.err.println("nemu: a second start will not find this one: ${e.message}")
+    }
+    return true
+}
+
+/** All windows of Nemu: one for each phone that is open, and at most one for the pages. */
+private class Desk(private val data: File) {
+    val scope = CoroutineScope(SupervisorJob() + MainUIDispatcher)
+    val phones = Phones(scope)
+    val preferences = FilePreferences(File(data, "app.properties"))
+    val windows = mutableStateListOf<PhoneWindow>()
+
+    /** The window with Home and the other pages, or null. */
+    var nemu by mutableStateOf<NemuWindow?>(null)
+
+    /** Set up the phones, and open the window of the one that ran last, or Home. */
+    suspend fun open(bundled: File?) {
+        phones.setUp(data, bundled, File(data, "skins"), null)
+        val last = phones.last()
+        if (last.canStart && !last.failed) show(last, start = true) else home()
+    }
+
+    fun home() {
+        nemu?.apply { pages.go(Page.Home) }?.front() ?: run { nemu = NemuWindow(Pages(Page.Home, scope)) }
+    }
+
+    /** The window that was used last. */
+    fun front() {
+        (nemu ?: windows.lastOrNull())?.front()
+    }
+
+    /** Show the window of a phone, and [start] the phone if it is off. */
+    suspend fun show(entry: Entry, start: Boolean) {
+        val window = windows.find { it.phone.id == entry.id }?.also { it.front() }
+            ?: PhoneWindow(phones.open(entry, ::NativeSound), this).also(windows::add)
+        if (start && !window.phone.status.state.on) window.phone.start()
+    }
+
+    fun closeAll() {
+        nemu = null
+        windows.forEach { it.screen.closing = true }
+    }
+
+    /** What the pages of a window can ask for. */
+    fun ways(pages: Pages) = Ways(
+        start = { pages.work(null, "The phone was not opened") { show(it, start = true) } },
+        open = { pages.work(null, "The phone was not opened") { show(it, start = false) } },
+        home = ::home,
+        restart = { entry ->
+            windows.find { it.phone.id == entry.id }?.apply {
+                front()
+                this.pages.go(Page.Running)
+                screen.question = Question.RESTART
+            }
+        },
+    )
+}
+
+/** A window of the system. */
+private abstract class Front {
+    var awt: java.awt.Window? = null
+
+    fun front() {
+        (awt as? Frame)?.apply { extendedState = extendedState and Frame.ICONIFIED.inv() }
+        awt?.toFront()
+    }
+}
+
+private class NemuWindow(val pages: Pages) : Front()
+
+/** Its size, as it was left. */
+@Composable
+private fun rememberSize(preferences: Preferences, name: String): WindowState {
+    val state = rememberWindowState(
+        size = remember { DpSize(preferences.float("width_$name", 1280f).dp, preferences.float("height_$name", 800f).dp) },
+    )
+    LaunchedEffect(state.size) {
+        delay(300) // until the edge stands still
+        preferences.set("width_$name", state.size.width.value)
+        preferences.set("height_$name", state.size.height.value)
+    }
+    return state
+}
+
+/** What all windows have in common. */
+@Composable
+private fun FrameWindowScope.Nemu(window: Front, content: @Composable () -> Unit) {
+    LaunchedEffect(Unit) {
+        window.awt = this@Nemu.window
+        this@Nemu.window.minimumSize = Dimension(360, 560)
+    }
+    CompositionLocalProvider(LocalShortcuts provides COMMAND) { NemuTheme(content) }
+}
+
+private val KeyEvent.command get() = if (mac) isMetaPressed else isCtrlPressed
+
+@Composable
+private fun NemuWindow(window: NemuWindow, desk: Desk) {
+    var showKeys by remember { mutableStateOf(false) }
+    Window({ desk.nemu = null }, rememberSize(desk.preferences, "nemu"), title = "Nemu", onPreviewKeyEvent = {
+        val quit = it.command && it.key == Key.Q
+        if (it.type == KeyEventType.KeyDown) if (quit) desk.closeAll() else if (it.key == Key.F1) showKeys = true
+        quit || it.key == Key.F1
+    }) {
+        Nemu(window) {
+            PagesScreen(window.pages, desk.phones, remember { desk.ways(window.pages) }, null) {}
+            if (showKeys) KeyboardDialog { showKeys = false }
         }
     }
 }
 
 /** The window of one phone. */
-private class PhoneWindow(val phone: NativePhone, val skins: Skins, val preferences: Preferences) {
-    val screen = PhoneScreenState(phone, preferences, Haptics.None)
+private class PhoneWindow(val phone: NativePhone, desk: Desk) : Front() {
+    val screen = PhoneScreenState(phone, desk.preferences, Haptics.None)
+    val pages = Pages(Page.Running, desk.scope)
     val keyboard = Keyboard(screen.keypad)
 
     /** Why it could not be saved then. */
@@ -118,9 +240,8 @@ private class PhoneWindow(val phone: NativePhone, val skins: Skins, val preferen
     fun key(event: KeyEvent, closeAll: () -> Unit): Boolean {
         val pressed = event.type == KeyEventType.KeyDown
         if (pressed && (showKeys || error != null || screen.asks)) return false
-        val command = if (mac) event.isMetaPressed else event.isCtrlPressed
         val state = phone.status.state
-        if (command) {
+        if (event.command) {
             if (pressed) when (event.key) {
                 Key.P -> if (state.awake || state == PhoneState.PAUSED) screen.pauseOrResume()
                 Key.R -> if (state.on && state != PhoneState.SAVING) screen.question = Question.RESTART
@@ -136,7 +257,7 @@ private class PhoneWindow(val phone: NativePhone, val skins: Skins, val preferen
         }
         // Letting go is always for the phone, wherever the focus went meanwhile.
         if (!pressed) return keyboard.handle(event)
-        if (screen.covered) return false
+        if (screen.covered || pages.page != Page.Running) return false
         if (event.key == Key.Tab) {
             inPanel = true
             return false
@@ -155,27 +276,23 @@ private class PhoneWindow(val phone: NativePhone, val skins: Skins, val preferen
 }
 
 @Composable
-private fun PhoneWindow(window: PhoneWindow, phones: Phones, closeAll: () -> Unit, gone: () -> Unit) {
+private fun PhoneWindow(window: PhoneWindow, desk: Desk) {
+    val phones = desk.phones
     val phone = window.phone
     val screen = window.screen
-    val preferences = window.preferences
-    val width = "width_${phone.id}"
-    val height = "height_${phone.id}"
-    val state = rememberWindowState(size = remember { DpSize(preferences.float(width, 1280f).dp, preferences.float(height, 800f).dp) })
-    LaunchedEffect(state.size) {
-        delay(300) // until the edge stands still
-        preferences.set(width, state.size.width.value)
-        preferences.set(height, state.size.height.value)
-    }
-    val scope = rememberCoroutineScope()
-
+    val preferences = desk.preferences
+    val gone = { desk.windows -= window }
+    val state = rememberSize(preferences, phone.id)
     Window(
-        { screen.closing = true }, state, title = "${phone.name} – Nemu",
-        onPreviewKeyEvent = { window.key(it, closeAll) },
+        { screen.closing = true }, state, title = "${phone.name} – Nemu", onPreviewKeyEvent = { window.key(it, desk::closeAll) },
     ) {
-        LaunchedEffect(Unit) { this@Window.window.minimumSize = Dimension(360, 560) }
-        CompositionLocalProvider(LocalShortcuts provides COMMAND) {
-            NemuTheme {
+        Nemu(window) {
+            val pages = window.pages
+            val ways = remember {
+                val ways = desk.ways(pages)
+                Ways(ways.start, ways.open, { pages.go(Page.Running); ways.home() }, ways.restart)
+            }
+            PagesScreen(pages, phones, ways, phone) {
                 Box(
                     Modifier.pointerInput(Unit) {
                         // A click on the phone, before anyone else takes it.
@@ -187,49 +304,56 @@ private fun PhoneWindow(window: PhoneWindow, phones: Phones, closeAll: () -> Uni
                             }
                         }
                     }.focusRequester(window.focus).focusable(),
-                ) { PhoneScreen(screen, window.skins, { it.width >= 720.dp }) }
-                if (window.showKeys) KeyboardDialog { window.showKeys = false }
-
-                window.error?.let { error ->
-                    val cancel = {
-                        window.error = null
-                        screen.read()
-                        screen.closing = false
-                    }
-                    AlertDialog(
-                        cancel,
-                        confirmButton = {
-                            TextButton({ scope.launch { phones.close(phone, save = false); gone() } }) { Text("Close anyway") }
-                        },
-                        dismissButton = { TextButton(cancel) { Text("Cancel") } },
-                        title = { Text("The phone could not be saved") },
-                        text = {
-                            val lost = phone.lost().replaceFirstChar { it.lowercase() }
-                            Text("${reason(error)} If you close ${if (phones.others(phone)) "it" else "Nemu"} now, $lost")
-                        },
+                ) {
+                    PhoneScreen(
+                        screen, phones.skins(phone.model), { it.width >= 720.dp }, desk::home, { pages.go(Page.PhoneSettings(phone.id)) },
                     )
                 }
+                val running = phone.status.state == PhoneState.RUNNING
+                LaunchedEffect(running) {
+                    window.toPhone()
+                    if (!running || preferences.boolean(KEYBOARD_KNOWN, false)) return@LaunchedEffect
+                    preferences.set(KEYBOARD_KNOWN, true)
+                    val answer = screen.snackbar.showSnackbar(
+                        "Your keyboard works as the phone's keys.", "Show keys", duration = SnackbarDuration.Long,
+                    )
+                    if (answer == SnackbarResult.ActionPerformed) window.showKeys = true
+                }
+            }
+            if (window.showKeys) KeyboardDialog { window.showKeys = false }
+
+            window.error?.let { error ->
+                val cancel = {
+                    window.error = null
+                    screen.read()
+                    screen.closing = false
+                }
+                AlertDialog(
+                    cancel,
+                    confirmButton = {
+                        TextButton({ desk.scope.launch { phones.close(phone, save = false); gone() } }) { Text("Close anyway") }
+                    },
+                    dismissButton = { TextButton(cancel) { Text("Cancel") } },
+                    title = { Text("The phone could not be saved") },
+                    text = {
+                        val lost = phone.lost().replaceFirstChar { it.lowercase() }
+                        Text("${reason(error)} If you close ${if (phones.others(phone)) "it" else "Nemu"} now, $lost")
+                    },
+                )
             }
         }
         LaunchedEffect(screen.closing) {
             if (!screen.closing) return@LaunchedEffect
             window.keyboard.releaseAll()
+            window.pages.go(Page.Running)
             try {
                 phones.close(phone)
                 gone()
-            } catch (e: IOException) {
-                window.error = e.message
+            } catch (e: Refused) {
+                window.error = e.reason
             }
         }
-        val running = phone.status.state == PhoneState.RUNNING
-        LaunchedEffect(running) {
-            window.focus.requestFocus()
-            if (!running || preferences.boolean(KEYBOARD_KNOWN, false)) return@LaunchedEffect
-            preferences.set(KEYBOARD_KNOWN, true)
-            val answer = screen.snackbar.showSnackbar(
-                "Your keyboard works as the phone's keys.", "Show keys", duration = SnackbarDuration.Long,
-            )
-            if (answer == SnackbarResult.ActionPerformed) window.showKeys = true
-        }
+        // It was deleted, here or in the other window.
+        if (phones.find(phone.id) == null) LaunchedEffect(Unit) { gone() }
     }
 }

@@ -1,19 +1,13 @@
 package eu.depau.nemu
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,31 +16,27 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberSliderState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -72,7 +62,6 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.min
@@ -88,6 +77,8 @@ class PanelActions(
     val start: () -> Unit,
     val wear: (String) -> Unit,
     val overlay: (Boolean) -> Unit,
+    val home: () -> Unit,
+    val settings: () -> Unit,
 )
 
 @Composable
@@ -99,13 +90,21 @@ fun Panel(phone: Phone, skins: List<Skin>, preview: suspend (Skin, Int) -> Image
         shape = if (docked) RoundedCornerShape(0.dp) else RoundedCornerShape(topStart = left, bottomStart = left),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
-        Column(
-            Modifier.verticalScroll(rememberScrollState()).animateContentSize(tween(250, easing = Motion.Standard)).padding(8.dp),
-            Arrangement.spacedBy(8.dp),
-        ) {
-            PhoneCard(phone, status, actions)
-            SkinCard(phone, skins, preview, actions.wear)
-            if (status.state.awake || status.state == PhoneState.STARTING) SpeedCard(phone, status, overlay, actions.overlay)
+        Column {
+            Column(
+                Modifier.weight(1f).verticalScroll(rememberScrollState())
+                    .animateContentSize(tween(250, easing = Motion.Standard)).padding(8.dp),
+                Arrangement.spacedBy(8.dp),
+            ) {
+                PhoneCard(phone, status, actions)
+                SkinCard(phone, skins, preview, actions.wear)
+                if (status.state.awake || status.state == PhoneState.STARTING) SpeedCard(phone, status, overlay, actions.overlay)
+            }
+            HorizontalDivider()
+            FlowRow(Modifier.padding(horizontal = 8.dp, vertical = 12.dp)) {
+                Way(Icons.Home, "Home", actions.home)
+                Way(Icons.Settings, "Phone settings", actions.settings)
+            }
         }
     }
 }
@@ -119,6 +118,14 @@ private fun Card(padding: Dp = 16.dp, content: @Composable ColumnScope.() -> Uni
 @Composable
 private fun Title(text: String, modifier: Modifier = Modifier) =
     Text(text, modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+
+/** A way out of the panel. */
+@Composable
+private fun Way(icon: ImageVector, label: String, go: () -> Unit) = TextButton(go, contentPadding = PaddingValues(12.dp)) {
+    val colour = MaterialTheme.colorScheme.onSurface
+    Icon(icon, null, Modifier.size(20.dp), colour)
+    Text(label, Modifier.padding(start = 10.dp), colour)
+}
 
 /** The sign and the word for what the phone is doing. */
 @Composable
@@ -138,7 +145,7 @@ fun Condition(state: PhoneState, modifier: Modifier = Modifier) {
 
 /** Without an icon it turns. Both grow with the text. */
 @Composable
-private fun SignLine(icon: ImageVector?, colour: Color, text: AnnotatedString, style: TextStyle, modifier: Modifier = Modifier) {
+fun SignLine(icon: ImageVector?, colour: Color, text: AnnotatedString, style: TextStyle, modifier: Modifier = Modifier) {
     val size = with(LocalDensity.current) { 18.sp.toDp() }
     Row(modifier, Arrangement.spacedBy(9.dp)) {
         if (icon != null) Icon(icon, null, Modifier.size(size), colour)
@@ -223,62 +230,10 @@ private fun Control(icon: ImageVector, label: String, enabled: Boolean, modifier
 
 @Composable
 private fun SkinCard(phone: Phone, skins: List<Skin>, preview: suspend (Skin, Int) -> ImageBitmap, wear: (String) -> Unit) = Card(0.dp) {
-    var open by remember { mutableStateOf(false) }
-    val turn by animateFloatAsState(if (open) 180f else 0f, tween(250, easing = Motion.Standard))
-    val name = skins.find { it.id == phone.skin }?.name ?: "Large keys"
-    Row(
-        Modifier.fillMaxWidth().clickable(role = Role.Button) { open = !open }
-            .semantics { stateDescription = if (open) "Expanded" else "Collapsed" }.padding(16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f), Arrangement.spacedBy(4.dp)) {
-            Title("Skin")
-            Text(name, style = MaterialTheme.typography.bodyMedium)
-        }
-        Icon(Icons.Expand, null, Modifier.rotate(turn), MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-    val time = tween<IntSize>(250, easing = Motion.Standard)
-    AnimatedVisibility(open, enter = expandVertically(time) + fadeIn(), exit = shrinkVertically(time) + fadeOut()) {
-        Column(Modifier.selectableGroup().padding(bottom = 8.dp)) {
-            // The large keys stand between the built-in skins and those of the user.
-            for (skin in skins) SkinRow(skin.name, phone.skin == skin.id, { wear(skin.id) }) { width -> preview(skin, width) }
-            SkinRow("Large keys", phone.skin == LARGE_KEYS, { wear(LARGE_KEYS) }, null)
-        }
-    }
-}
-
-@Composable
-private fun SkinRow(name: String, chosen: Boolean, choose: () -> Unit, picture: (suspend (Int) -> ImageBitmap)?) {
-    val width = with(LocalDensity.current) { 20.dp.roundToPx() }
-    val image by produceState<ImageBitmap?>(null, name) { value = picture?.invoke(width) }
-    Row(
-        Modifier.fillMaxWidth().selectable(chosen, role = Role.RadioButton, onClick = choose)
-            .heightIn(min = 56.dp).padding(horizontal = 16.dp),
-        Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
-    ) {
-        Box(Modifier.size(28.dp, 48.dp), Alignment.Center) {
-            if (picture == null) SmallLargeKeys() else image?.let { Image(it, null) }
-        }
-        Text(name, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-        RadioButton(chosen, null)
-    }
-}
-
-/** A small drawing of [LargeKeys]. */
-@Composable
-private fun SmallLargeKeys() {
-    val edge = MaterialTheme.colorScheme.outlineVariant
-    Spacer(Modifier.size(20.dp, 47.dp).drawBehind {
-        val unit = size.width / 56
-        drawRect(Color.Black)
-        drawRect(Unlit, Offset(5 * unit, 7 * unit), Size(46 * unit, 62 * unit))
-        drawRect(edge, style = Stroke(1.5f * unit))
-        drawRect(Color(0xFFB8B8BC), Offset(20.5f * unit, 74 * unit), Size(15 * unit, 15 * unit), style = Stroke(2 * unit))
-        for (row in 0..3) for (column in 0..2) {
-            val at = Offset((8 + 17 * column) * unit, (101 + 8 * row) * unit)
-            drawLine(Color(0xFFE8E8EA), at, at + Offset(6 * unit, 0f), 2 * unit)
-        }
-    })
+    Unfolding(Modifier.padding(16.dp), {
+        Title("Skin")
+        Text(skinName(skins, phone.skin), Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodyMedium)
+    }) { SkinChoice(phone.skin, skins, preview, wear) }
 }
 
 // ---- The speed ----

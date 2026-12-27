@@ -1,7 +1,7 @@
 package eu.depau.nemu
 
-import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.io.File
@@ -13,49 +13,65 @@ import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+
+private fun JsonObject.list(name: String) = (this[name] as? JsonArray).orEmpty()
 
 /** From what the native side says about it. */
 private fun model(json: JsonObject) = Model(
     json.text("model"), json.text("name"), json.long("width").toInt(), json.long("height").toInt(),
     // A key that this app does not know yet cannot be pressed.
     json.getValue("keys").jsonObject.entries.mapNotNull { (id, number) -> Key.of(id)?.let { it to number.jsonPrimitive.int } }.toMap(),
+    json.list("firmwares").map {
+        val firmware = it.jsonObject
+        Firmware(firmware.text("id"), firmware.text("version"), firmware.text("content"), firmware.boolean("bundled"))
+    },
+    json.list("identifiers").map { it.jsonPrimitive.content }.toSet(),
 )
 
-/** What the native side knows about one of the user's phones, on or off. */
-@Immutable
-class Entry internal constructor(json: JsonObject, models: List<Model>) {
-    val id = json.text("id")
-    val name = json.text("name")
-    val model = models.first { it.id == json.text("model") }
-    val skin = json.text("skin")
-    val savedAt = json.long("savedAt")
-    val hasStorage = json.boolean("hasStorage")
+private fun entry(json: JsonObject, models: List<Model>) = Entry(
+    json.text("id"), json.text("name"), models.first { it.id == json.text("model") }, json.text("skin"),
+    firmwareName(json.text("firmware"), json.text("content")), json.text("firmwareId"), json.long("savedAt"),
+    json.boolean("hasStorage"), json.boolean("canStart"), json.boolean("failed"),
+    json.boolean("fakeSim"), json.boolean("simUsed"), json.boolean("fakeNetwork"), json.boolean("ownCard"),
+    Identity(json.text("imei"), json.text("bluetooth"), json.text("serial"), json.text("longSerial")),
+)
 
-    /** The app may open with it: its last start got somewhere, and it has what it needs. */
-    val ready = !json.boolean("failed") && json.boolean("canStart")
+/** What the native side does with files, or while it waits for a phone. */
+private suspend fun <T> slowly(work: () -> T): T = withContext(Dispatchers.IO) {
+    try {
+        work()
+    } catch (e: IOException) {
+        throw Refused(e.message.orEmpty())
+    }
 }
 
-/** All the user's phones, and those that are open in this process. There is one for the process.
+/** The phones of the native side, and those that are open in this process. There is one for the process.
  *  Everything here is for the UI thread, which [scope] must use. */
-class Phones(private val scope: CoroutineScope) {
-    /** The one used last is the first. */
-    var all by mutableStateOf(emptyList<Entry>())
+class Phones(private val scope: CoroutineScope) : Store {
+    private var entries by mutableStateOf(emptyList<Entry>())
+    override var models by mutableStateOf(emptyList<Model>())
         private set
-    private var models = emptyList<Model>()
-    private val open = mutableMapOf<String, NativePhone>()
+    private val open = mutableStateMapOf<String, NativePhone>()
+    private val skins = mutableMapOf<String, Skins>()
+    private lateinit var addedSkins: File
 
-    suspend fun setUp(data: File, bundled: File?, legacy: String?) {
-        withContext(Dispatchers.IO) { Native.setUp(data.path, bundled?.path, legacy) }
-        models = withContext(Dispatchers.IO) { Json.parseToJsonElement(Native.models()).jsonArray }.map { model(it.jsonObject) }
+    override val all get() = entries.sortedBy { open[it.id]?.status?.state?.on != true }
+
+    suspend fun setUp(data: File, bundled: File?, addedSkins: File, legacy: String?) {
+        this.addedSkins = addedSkins
+        slowly { Native.setUp(data.path, bundled?.path, legacy) }
         read()
         scope.launch {
             for (change in changes("nemu-phones") { Native.waitForPhones(it, 60_000) }) read()
@@ -66,33 +82,38 @@ class Phones(private val scope: CoroutineScope) {
     fun translate(on: Boolean) = Native.setJit(on)
 
     private suspend fun read() {
-        val list = withContext(Dispatchers.IO) { Json.parseToJsonElement(Native.phones()).jsonArray }
-        all = list.map { Entry(it.jsonObject, models) }
+        val (models, phones) = slowly { Native.models() to Native.phones() }
+        this.models = Json.parseToJsonElement(models).jsonArray.map { model(it.jsonObject) }
+        entries = Json.parseToJsonElement(phones).jsonArray.map { entry(it.jsonObject, this.models) }
     }
+
+    fun find(id: String) = entries.find { it.id == id }
+    override fun running(id: String): NativePhone? = open[id]
+    override fun skins(model: Model) = skins.getOrPut(model.id) { FileSkins(addedSkins, model) }
 
     /** The phone that the app shows first. Makes one if there is none, until there is a page to add one. */
     suspend fun last(): Entry {
-        if (all.isEmpty()) {
-            withContext(Dispatchers.IO) { models[0].let { Native.add(it.id, null, it.name, BUILT_IN_SKIN) } }
+        if (entries.isEmpty()) {
+            slowly { models[0].let { Native.add(it.id, null, it.name, BUILT_IN_SKIN) } }
             read()
         }
-        return all.first()
+        return entries.first()
     }
 
     /** To start it, or to show that it is off. The same one if it is open already.
      *  [device] gets the sound and the vibration. */
     suspend fun open(entry: Entry, device: (Long) -> PhoneDevice): NativePhone {
         open[entry.id]?.let { return it }
-        val handle = withContext(Dispatchers.IO) { Native.openPhone(entry.id) }
+        val handle = slowly { Native.openPhone(entry.id) }
         return NativePhone(handle, entry, this, scope, device(handle)).also { open[entry.id] = it }
     }
 
+    /** Whether another phone than this one is on. */
     fun others(phone: NativePhone) = open.values.any { it !== phone && it.status.state.on }
 
     /** If it is on it is saved, and stays open if that fails. */
-    @Throws(IOException::class)
     suspend fun close(phone: NativePhone, save: Boolean = true) {
-        withContext(Dispatchers.IO) { Native.closePhone(phone.handle, save) }
+        slowly { Native.closePhone(phone.handle, save) }
         open -= phone.id
     }
 
@@ -103,6 +124,59 @@ class Phones(private val scope: CoroutineScope) {
         } catch (e: IOException) {
             System.err.println("nemu: ${it.name} is not saved: ${e.message}")
         }
+    }
+
+    override suspend fun change(entry: Entry) {
+        val before = find(entry.id) ?: return
+        val fields = buildJsonObject {
+            if (entry.name != before.name) put("name", entry.name)
+            if (entry.skin != before.skin) put("skin", entry.skin)
+            if (entry.fakeSim != before.fakeSim) put("fakeSim", entry.fakeSim)
+            if (entry.fakeNetwork != before.fakeNetwork) put("fakeNetwork", entry.fakeNetwork)
+            val (new, old) = entry.identity to before.identity
+            if (new.imei != old.imei) put("imei", new.imei)
+            if (new.bluetooth != old.bluetooth) put("bluetooth", new.bluetooth)
+            if (new.serial != old.serial) put("serial", new.serial)
+            if (new.longSerial != old.longSerial) put("longSerial", new.longSerial)
+        }
+        if (fields.isEmpty()) return
+        entries = entries.map { if (it.id == entry.id) entry else it } // at once on the screen
+        try {
+            slowly { Native.change(entry.id, fields.toString()) }
+        } finally {
+            read()
+        }
+    }
+
+    override suspend fun duplicate(entry: Entry, name: String): Boolean {
+        val copy = slowly { Native.duplicate(entry.id, name) }
+        read()
+        return Json.parseToJsonElement(copy).jsonObject.boolean("withoutCard")
+    }
+
+    override suspend fun erase(entry: Entry, firmware: Firmware?) {
+        slowly {
+            Native.erase(entry.id)
+            if (firmware != null && firmware.id != entry.firmwareId) Native.setFirmware(entry.id, firmware.id)
+        }
+        read()
+    }
+
+    override suspend fun delete(entry: Entry) {
+        slowly { Native.delete(entry.id) }
+        open -= entry.id
+        read()
+    }
+
+    override suspend fun freeName(wanted: String) = slowly { Native.freeName(wanted) }
+    override suspend fun newIdentity(model: Model): Identity {
+        val (imei, bluetooth, serial, longSerial) = slowly { Native.newIdentity(model.id) }
+        return Identity(imei, bluetooth, serial, longSerial)
+    }
+
+    override fun oddities(identity: Identity): Oddities {
+        val odd = Native.oddities(identity.imei, identity.bluetooth, identity.serial, identity.longSerial)
+        return Oddities(odd and Native.IMEI_LOCKS != 0, odd and Native.IMEI_ODD != 0, odd and Native.BLUETOOTH_ODD != 0)
     }
 }
 

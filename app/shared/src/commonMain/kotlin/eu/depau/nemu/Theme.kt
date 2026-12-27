@@ -13,6 +13,9 @@ import eu.depau.nemu.resources.fira_sans_medium
 import eu.depau.nemu.resources.fira_sans_regular
 import org.jetbrains.compose.resources.Font
 
+/** For a warning that stops nothing. */
+val Warning = Color(0xFFEBC05B)
+
 /** The unlit display of the phone. */
 val Unlit = Color(0xFF0A0E13)
 

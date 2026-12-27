@@ -58,6 +58,10 @@ class Model(
     val height: Int,
     /** The keys that it has, with the numbers of the native side. */
     val keys: Map<Key, Int>,
+    /** Those that phones of this model can be made from, the newest version first. */
+    val firmwares: List<Firmware> = emptyList(),
+    /** "imei", "bluetooth", "serial", "longSerial". */
+    val identifiers: Set<String> = emptySet(),
 )
 
 /** No limit: as fast as the device can. */
@@ -83,6 +87,10 @@ data class PhoneStatus(
     val lit: Boolean = false,
     /** It went off because it does not accept its IMEI. */
     val refusesImei: Boolean = false,
+    /** Something was changed that it only reads at its start. */
+    val needsRestart: Boolean = false,
+    /** Why the last start failed. */
+    val startError: String? = null,
     /** Why the last save failed. */
     val saveError: String? = null,
     /** How often it stayed on because it could not be saved. */
