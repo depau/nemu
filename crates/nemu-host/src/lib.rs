@@ -41,3 +41,49 @@ pub enum Key {
     /// Also the power key.
     End,
 }
+
+impl Key {
+    /// All of them, at the number that they have outside.
+    pub const ALL: [Key; 21] = [
+        Key::Digit(0),
+        Key::Digit(1),
+        Key::Digit(2),
+        Key::Digit(3),
+        Key::Digit(4),
+        Key::Digit(5),
+        Key::Digit(6),
+        Key::Digit(7),
+        Key::Digit(8),
+        Key::Digit(9),
+        Key::Star,
+        Key::Hash,
+        Key::Up,
+        Key::Down,
+        Key::Left,
+        Key::Right,
+        Key::Centre,
+        Key::SoftLeft,
+        Key::SoftRight,
+        Key::Call,
+        Key::End,
+    ];
+
+    /// As skins call it.
+    pub fn name(self) -> String {
+        match self {
+            Key::Digit(n) => return n.to_string(),
+            Key::Star => "star",
+            Key::Hash => "hash",
+            Key::Up => "up",
+            Key::Down => "down",
+            Key::Left => "left",
+            Key::Right => "right",
+            Key::Centre => "centre",
+            Key::SoftLeft => "soft_left",
+            Key::SoftRight => "soft_right",
+            Key::Call => "call",
+            Key::End => "end",
+        }
+        .into()
+    }
+}

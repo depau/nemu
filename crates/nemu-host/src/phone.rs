@@ -110,6 +110,8 @@ pub(crate) trait Owner: Send + Sync {
     fn changed(&self) {}
     /// The phone is about to boot: with what?
     fn boots(&self) -> Result<Settings, String>;
+    /// Translate hot code of the phone, where the computer can?
+    fn jit(&self) -> bool;
     /// Did the start get to a phone that can be used?
     fn started(&self, _well: bool) {}
 }
@@ -117,6 +119,7 @@ pub(crate) trait Owner: Send + Sync {
 /// The owner of a phone that is alone.
 struct Alone<F> {
     settings: Settings,
+    jit: bool,
     changed: F,
 }
 
@@ -127,6 +130,10 @@ impl<F: Fn() + Send + Sync> Owner for Alone<F> {
 
     fn boots(&self) -> Result<Settings, String> {
         Ok(self.settings.clone())
+    }
+
+    fn jit(&self) -> bool {
+        self.jit
     }
 }
 
@@ -199,7 +206,7 @@ enum Order {
     Discard(Sender<()>),
 }
 
-/// Files outside the folder of the phone.
+/// What the phone needs besides its folder.
 #[derive(Default)]
 pub struct Files {
     /// The folder with the firmware, for a new phone.
@@ -207,6 +214,8 @@ pub struct Files {
     /// The image of the memory card, made if it does not exist. Without it, a phone has the
     /// one in its folder.
     pub card: Option<PathBuf>,
+    /// Never translate code, which is slower and needs nothing special of the computer.
+    pub no_jit: bool,
 }
 
 /// A saved phone, on or off. Dropping it ends the phone without saving it.
@@ -229,8 +238,8 @@ impl Phone {
         if storage.is_new() && files.firmware.is_none() {
             return Err("found no firmware for a new phone".into());
         }
-        let settings = storage.settings()?;
-        Self::of(storage, files, Box::new(Alone { settings, changed }))
+        let (settings, jit) = (storage.settings()?, !files.no_jit);
+        Self::of(storage, files, Box::new(Alone { settings, jit, changed }))
     }
 
     pub(crate) fn of(storage: Storage, files: Files, owner: Box<dyn Owner>) -> Result<Self, String> {
@@ -528,7 +537,7 @@ impl Runner {
         self.shared.set(State::Starting);
         let settings = self.shared.owner.boots()?;
         *self.shared.booted.lock().unwrap() = Some(settings.clone());
-        let phone = Rm561::new(self.storage.load()?, self.files.firmware.as_deref(), &settings)?;
+        let phone = Rm561::new(self.storage.load()?, self.files.firmware.as_deref(), &settings, self.shared.owner.jit())?;
         Ok(self.drive(phone))
     }
 

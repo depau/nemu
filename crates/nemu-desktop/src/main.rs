@@ -14,7 +14,7 @@ use eframe::egui;
 use nemu_host::{find_firmware, Files, Phone, MODEL};
 
 const HELP: &str = "\
-Usage: nemu [FIRMWARE] [--phone FOLDER] [--card FILE]
+Usage: nemu [FIRMWARE] [--phone FOLDER] [--card FILE] [--no-jit]
 
   FIRMWARE        folder with the firmware files of the Nokia 2700 classic (RM-561) 9.98,
                   or one above it. Without it, Nemu looks for a folder \"firmware\" here, next
@@ -22,6 +22,7 @@ Usage: nemu [FIRMWARE] [--phone FOLDER] [--card FILE]
   --phone FOLDER  the saved phone, made if it does not exist. Give a second window another one.
   --card FILE     the image of a memory card, made with 1 GB if it does not exist. Without
                   it, the menu Phone can put one in, which is kept with the phone.
+  --no-jit        run the phone slowly, without translating its code; to try if it misbehaves
   --help          this text
 
 Without --phone, the phone is in RM-561 in Nemu's data folder: ~/.local/share/nemu on Linux,
@@ -51,16 +52,18 @@ struct Arguments {
     firmware: Option<PathBuf>,
     phone: Option<PathBuf>,
     card: Option<PathBuf>,
+    no_jit: bool,
 }
 
 /// `None` if the user wants the help.
 fn arguments(mut given: impl Iterator<Item = std::ffi::OsString>) -> Result<Option<Arguments>, String> {
-    let mut arguments = Arguments { firmware: None, phone: None, card: None };
+    let mut arguments = Arguments { firmware: None, phone: None, card: None, no_jit: false };
     while let Some(argument) = given.next() {
         match argument.to_str() {
             Some("--help" | "-h") => return Ok(None),
             Some("--phone") => arguments.phone = Some(given.next().ok_or("--phone needs a folder")?.into()),
             Some("--card") => arguments.card = Some(given.next().ok_or("--card needs a file")?.into()),
+            Some("--no-jit") => arguments.no_jit = true,
             Some(option) if option.starts_with('-') => return Err(format!("unknown option {option}, see --help")),
             _ if arguments.firmware.is_some() => return Err("more than one firmware folder, see --help".into()),
             _ => arguments.firmware = Some(argument.into()),
@@ -101,7 +104,7 @@ fn run() -> Result<(), String> {
     let context = egui::Context::default();
     context.set_embed_viewports(false); // eframe does this only for a context of its own
     let repaint = context.clone();
-    let phone = Arc::new(Phone::open(&folder, Files { firmware, card: arguments.card }, move || repaint.request_repaint())?);
+    let phone = Arc::new(Phone::open(&folder, Files { firmware, card: arguments.card, no_jit: arguments.no_jit }, move || repaint.request_repaint())?);
     phone.start();
     let _save = SaveAtEnd(phone.clone());
     window::show(context, phone, &folder).map_err(|e| e.to_string())

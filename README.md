@@ -29,6 +29,8 @@ On Linux, building needs the ALSA headers (`alsa-lib` on Arch, `libasound2-dev` 
 - **USB cable:** *Phone > USB cable…* connects the phone to a virtual machine or to this computer, for example for Nokia PC Suite in a Windows guest. The window shows the text to copy for QEMU, libvirt and Linux. Only programs on this computer can connect.
 - **From the Android app:** give `--phone` a copy of the app's folder with `nor.bin` and `rtc.bin`. Nemu reads those two and saves to `state` beside them. To go back, copy the two files out of `state`.
 
+On x86-64 Linux, Nemu translates the phone's code while it runs, which makes games about twice as fast. If a phone misbehaves, try `--no-jit`.
+
 `nemu --help` has the rest. Tested on Linux; the window and sound libraries also support Windows and macOS.
 
 ## Docs

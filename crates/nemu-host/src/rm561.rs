@@ -33,6 +33,12 @@ const DISPLAY_ON: u64 = 0x29;
 /// The phone has started by then, 9 s of its time, whatever it shows.
 const STARTED_BY: u64 = 2_100_000_000;
 
+/// What the phone can do, and which identifiers it has, by the names of `Native.kt`.
+pub(crate) const CAN: [&str; 4] = ["card", "cable", "bluetooth", "fakeSim"];
+pub(crate) const IDENTIFIERS: [&str; 4] = ["imei", "bluetooth", "serial", "longSerial"];
+/// All that [`Rm561::set_key`] knows.
+pub(crate) const KEYS: [Key; 21] = Key::ALL;
+
 /// The folder with the firmware files: `folder` itself or one inside it.
 pub fn find_firmware(folder: &Path) -> Option<PathBuf> {
     if FIRMWARE.iter().all(|name| folder.join(name).is_file()) {
@@ -69,7 +75,7 @@ pub(crate) struct Rm561 {
 
 impl Rm561 {
     /// From the saved phone, or as a new one from the firmware files.
-    pub fn new(saved: Option<Saved>, firmware: Option<&Path>, settings: &Settings) -> Result<Self, String> {
+    pub fn new(saved: Option<Saved>, firmware: Option<&Path>, settings: &Settings, jit: bool) -> Result<Self, String> {
         let (flash, clock) = match saved {
             Some(saved) => (saved.flash.into(), Some((saved.rtc, saved.at))),
             None => (first_flash(firmware.ok_or("there is no firmware")?)?, None),
@@ -83,6 +89,12 @@ impl Rm561 {
         // The boot needs a DRM key; this is Nemu's own (docs/architecture.md, decision 5).
         machine.synthetic_drm_key = true;
         machine.cpu.idle_skip = true;
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if jit {
+            machine.cpu.jit = nemu_jit::Translator::new().map(|t| Box::new(t) as _);
+        }
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        let _ = jit;
         machine.set_outputs(true);
         machine.set_identity(settings.identity.clone());
         let mut seed = [0; 32];

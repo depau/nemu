@@ -17,6 +17,7 @@ use std::fs::{self, File};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -25,6 +26,7 @@ use serde_json::{json, Map, Value};
 
 use crate::phone::{milliseconds, Files, Owner, Phone};
 use crate::rm561::{self, FIRMWARE, MODEL, NAME, VERSION};
+use crate::Key;
 use crate::storage::{self, complete, new_identity, reason, saved_dir, Settings, Storage};
 
 const FILE: &str = "phone.json";
@@ -187,6 +189,7 @@ struct Folder {
     /// What the list looked like, and how often that has changed.
     seen: Mutex<(u64, u64)>,
     bell: Condvar,
+    jit: AtomicBool,
 }
 
 impl Folder {
@@ -329,6 +332,10 @@ impl Owner for Keeper {
         Ok(settings(&d))
     }
 
+    fn jit(&self) -> bool {
+        self.folder.jit.load(Ordering::Relaxed)
+    }
+
     fn started(&self, well: bool) {
         let before = self.folder.dir(&self.id).ok().and_then(|dir| read(&dir)).map(|d| flag(&d, "failed"));
         if before != Some(!well) {
@@ -362,6 +369,7 @@ impl Phones {
             bundled: bundled.map(Into::into),
             seen: Mutex::new((0, 0)),
             bell: Condvar::new(),
+            jit: AtomicBool::new(true),
         };
         let lock = folder.lock()?;
         let (firmware, before) = (folder.firmware(), data.join("app_firmware"));
@@ -389,17 +397,24 @@ impl Phones {
         Ok(Self { folder: Arc::new(folder), open: Mutex::default() })
     }
 
+    /// Translate hot code of the phones, where the computer can. It counts from the next start of
+    /// each phone; on at first.
+    pub fn set_jit(&self, on: bool) {
+        self.folder.jit.store(on, Ordering::Relaxed);
+    }
+
     // ---- Open phones ----
 
     /// Returns a handle, a number that is never used again.
     pub fn open(&self, id: &str) -> Result<i64, String> {
         let dir = self.folder.dir(id)?;
+        known(&model(&read(&dir).ok_or("its description is damaged")?))?;
         if self.handle(id) != 0 {
             return Err("this phone is open already".into());
         }
         drop(lock(&dir)?); // says it in a word
         let storage = Storage::open(&dir)?;
-        let files = Files { firmware: Some(self.folder.firmware()), card: None };
+        let files = Files { firmware: Some(self.folder.firmware()), ..Files::default() };
         let keeper = Keeper { folder: self.folder.clone(), id: id.into() };
         let phone = Arc::new(Phone::of(storage, files, Box::new(keeper))?);
         let mut open = self.open.lock().unwrap();
@@ -467,17 +482,19 @@ impl Phones {
     /// The one used last first.
     pub fn list(&self) -> Value {
         let can_start = self.folder.missing().is_empty();
-        let known = self.folder.dirs().into_iter().filter(|(_, dir)| is_phone(dir));
-        let mut phones: Vec<_> = known.filter_map(|(id, dir)| Some((read(&dir)?, id, dir))).collect();
+        let dirs = self.folder.dirs().into_iter().filter(|(_, dir)| is_phone(dir));
+        let mut phones: Vec<_> = dirs.filter_map(|(id, dir)| Some((read(&dir)?, id, dir))).collect();
         phones.sort_by_key(|p| std::cmp::Reverse(number(&p.0, "used")));
         let show = |(d, id, dir): (Description, String, PathBuf)| {
             let (handle, storage) = (self.handle(&id), Folder::has_storage(&dir, &d));
+            let model = model(&d);
+            let can_start = known(&model).is_ok() && (storage || can_start);
             let mut shown = json!({
-                "id": id, "model": MODEL, "firmware": VERSION,
+                "id": id, "model": model, "firmware": VERSION,
                 "open": handle != 0 || is_open(&dir), "handle": handle,
                 "used": number(&d, "used"), "started": number(&d, "started"),
                 "savedAt": storage::saved_at(&dir.join("state")), "failed": flag(&d, "failed"),
-                "hasStorage": storage, "canStart": storage || can_start, "simUsed": flag(&d, "sim_used"),
+                "hasStorage": storage, "canStart": can_start, "simUsed": flag(&d, "sim_used"),
             });
             for (name, key) in FIELDS {
                 shown[name] = d.get(key).cloned().unwrap_or(Value::Null);
@@ -487,7 +504,8 @@ impl Phones {
         phones.into_iter().map(show).collect()
     }
 
-    pub fn add(&self, name: &str, skin: &str) -> Result<String, String> {
+    pub fn add(&self, model: &str, name: &str, skin: &str) -> Result<String, String> {
+        known(model)?;
         let _lock = self.folder.lock()?;
         let d = describe(name, skin, &Settings { identity: new_identity()?, fake_sim: true });
         let id = self.folder.create(&d)?;
@@ -596,9 +614,20 @@ impl Phones {
         names.find(|name| !taken(name)).expect("there is always another number")
     }
 
-    // ---- The firmware ----
+    // ---- Models and their firmware ----
 
-    pub fn firmware(&self) -> Value {
+    /// The models that there are, with all that an app has to know about them.
+    pub fn models(&self) -> Value {
+        let number = |key: Key| Key::ALL.iter().position(|k| *k == key);
+        let keys: Map<_, _> = rm561::KEYS.iter().map(|&key| (key.name(), number(key).into())).collect();
+        let [width, height] = rm561::SCREEN;
+        json!([{
+            "model": MODEL, "name": NAME, "width": width, "height": height, "keys": keys,
+            "can": rm561::CAN, "identifiers": rm561::IDENTIFIERS, "firmware": self.firmware(),
+        }])
+    }
+
+    fn firmware(&self) -> Value {
         let missing = self.folder.missing();
         let bundled = self.folder.bundled_firmware();
         // The copy that was made of a bundled file is not the user's.
@@ -608,12 +637,13 @@ impl Phones {
             own.is_some() && own != bundled.as_ref().and_then(|b| size(b.join(name)))
         });
         let files: Vec<_> = FIRMWARE.iter().map(|n| json!({"name": n, "there": !missing.contains(n)})).collect();
-        json!({"model": MODEL, "name": NAME, "version": VERSION, "added": added, "files": files})
+        json!({"version": VERSION, "added": added, "files": files})
     }
 
     /// Check these files and install the good ones; to `replace`, all or none. Returns what was
     /// wrong, one sentence in each line.
-    pub fn install_firmware(&self, paths: &[PathBuf], replace: bool) -> Result<String, String> {
+    pub fn install_firmware(&self, model: &str, paths: &[PathBuf], replace: bool) -> Result<String, String> {
+        known(model)?;
         let _lock = self.folder.lock()?;
         let staging = self.folder.data.join("firmware/new");
         delete_all(&staging).and_then(|()| fs::create_dir_all(&staging)).map_err(failed)?;
@@ -647,6 +677,18 @@ impl Phones {
         }
         delete_all(&staging).map_err(failed)?;
         Ok(problems.join("\n"))
+    }
+}
+
+/// The model of a phone. The first descriptions had none.
+fn model(d: &Description) -> String {
+    d.get("model").and_then(Value::as_str).unwrap_or(MODEL).into()
+}
+
+fn known(model: &str) -> Result<(), String> {
+    match model {
+        MODEL => Ok(()),
+        _ => Err(format!("this Nemu does not know the model {model}")),
     }
 }
 
@@ -839,7 +881,7 @@ mod tests {
     fn a_change_keeps_what_it_does_not_know() {
         let temp = Temp::new("change");
         let phones = phones(&temp);
-        let id = phones.add("Work", "skin").unwrap();
+        let id = phones.add(MODEL, "Work", "skin").unwrap();
         let file = dir(&temp, &id).join(FILE);
         let mut d = read(&dir(&temp, &id)).unwrap();
         d.insert("from_the_future".into(), json!([1]));
@@ -855,10 +897,22 @@ mod tests {
     }
 
     #[test]
+    fn a_phone_of_a_later_nemu_is_left_alone() {
+        let temp = Temp::new("model");
+        let phones = phones(&temp);
+        assert!(phones.add("NHM-5", "Old", "skin").is_err());
+        fake(&dir(&temp, "x").join("state"), 1);
+        fs::write(dir(&temp, "x").join(FILE), "{\"model\": \"NHM-5\", \"name\": \"Old\"}").unwrap();
+        assert_eq!((all(&phones, "model"), all(&phones, "canStart")), (vec![json!("NHM-5")], vec![json!(false)]));
+        assert!(phones.open("x").unwrap_err().contains("NHM-5"));
+        assert_eq!(all(&self::phones(&temp), "name"), ["Old"]);
+    }
+
+    #[test]
     fn an_id_leads_nowhere_else() {
         let temp = Temp::new("id");
         let phones = phones(&temp);
-        let id = phones.add("Work", "skin").unwrap();
+        let id = phones.add(MODEL, "Work", "skin").unwrap();
         for bad in ["..", "", ".", "../phones", &format!("../phones/{id}"), "nothing"] {
             assert!(phones.delete(bad).is_err() && phones.open(bad).is_err(), "{bad}");
         }
@@ -870,7 +924,7 @@ mod tests {
         let temp = Temp::new("names");
         let phones = phones(&temp);
         for name in ["Snake", "Snake 2", "Nokia 3310"] {
-            phones.add(name, "skin").unwrap();
+            phones.add(MODEL, name, "skin").unwrap();
         }
         for (wanted, free) in [("Work", "Work"), ("Snake", "Snake 3"), ("Snake 2", "Snake 3"), ("Nokia 3310", "Nokia 3310 2")] {
             assert_eq!(phones.free_name(wanted), free);
@@ -881,7 +935,7 @@ mod tests {
     fn a_copy_is_another_phone_with_the_same_contents() {
         let temp = Temp::new("copy");
         let phones = phones(&temp);
-        let id = phones.add("Work", "skin").unwrap();
+        let id = phones.add(MODEL, "Work", "skin").unwrap();
         fake(&dir(&temp, &id).join("state"), 7);
         let then = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
         File::options().write(true).open(dir(&temp, &id).join("state/rtc.bin")).unwrap().set_modified(then).unwrap();
@@ -992,7 +1046,7 @@ mod tests {
     fn erasing_keeps_the_card_and_deleting_leaves_nothing() {
         let temp = Temp::new("erase");
         let phones = phones(&temp);
-        let id = phones.add("Work", "skin").unwrap();
+        let id = phones.add(MODEL, "Work", "skin").unwrap();
         let dir = dir(&temp, &id);
         for open in [false, true] {
             fake(&dir.join("state"), 1);
@@ -1015,7 +1069,7 @@ mod tests {
         let temp = Temp::new("two");
         let (one, other) = (phones(&temp), phones(&temp));
         let seen = other.wait(0, Duration::ZERO);
-        let id = one.add("Work", "skin").unwrap();
+        let id = one.add(MODEL, "Work", "skin").unwrap();
         let now = other.wait(seen, Duration::from_secs(5));
         assert_ne!(now, seen);
         assert_eq!(other.wait(now, Duration::ZERO), now, "nothing new");
@@ -1066,7 +1120,7 @@ mod tests {
                 folder.join(name)
             })
             .into();
-        let problems = phones.install_firmware(&paths, true).unwrap();
+        let problems = phones.install_firmware(MODEL, &paths, true).unwrap();
         let expected = [
             "RM561__09.98.mcusw was not added: it is damaged.",
             "rm561__09.97.mcusw was not added: Nemu needs the .mcusw, .ppm_mh and .image_mh_blac of version 9.98.",
