@@ -274,5 +274,43 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
         host-wake-pin 0x43 evidence="M"
         cts-pin 0x45 evidence="M"
     }
+    // USB in PC Suite mode, read from a real 2700 classic running 09.97, not 09.98
+    // (docs/research/2026-12-27-live-2700-probe.md). H here means observed on that
+    // phone. The controller, its address and its IRQ are unknown. It must offer
+    // 9 IN and 7 OUT endpoints besides endpoint 0.
+    component "usb" evidence="H" {
+        vendor-id 0x0421
+        product-id 0x028F           // other modes: 0x028E mass storage, 0x0290 unidentified
+        bcd-device 0x0997           // equals the firmware version, so 09.98 may differ
+        bcd-usb 0x0200
+        speed "full"
+        device-class 0x02
+        ep0-max-packet 64
+        max-packet 64               // every other endpoint
+        manufacturer "Nokia"
+        product "Nokia 2700 classic"
+        serial-index 0              // no serial string in this mode
+        configuration-size 0x1DE
+        attributes 0xC0             // self-powered, no remote wakeup
+        max-power-ma 100
+        interface-count 15
+        // class/subclass/protocol, then endpoints (hex address, type). "alt1" = the
+        // endpoints exist only in alternate setting 1; setting 0 has none.
+        if0 "02/08/00 WHCM, union of 1 to 14"
+        if1 "02/02/01 ACM, AT commands; 81 interrupt"
+        if2 "0A/00/00 data of 1; 82 bulk, 02 bulk"
+        if3 "02/0B/00 OBEX"
+        if4 "0A/00/00 data of 3; alt1 83 bulk, 03 bulk"
+        if5 "02/0B/00 OBEX"
+        if6 "0A/00/00 data of 5; alt1 84 bulk, 04 bulk"
+        if7 "02/0B/00 OBEX"
+        if8 "0A/00/00 data of 7; alt1 85 bulk, 05 bulk"
+        if9 "02/02/FF ACM, vendor protocol; 86 interrupt"
+        if10 "0A/00/00 data of 9; 87 bulk, 07 bulk"
+        if11 "02/FE/00 Phonet"
+        if12 "0A/00/00 data of 11; alt1 88 bulk, 08 bulk"
+        if13 "02/FD/00 vendor, purpose unknown"
+        if14 "0A/00/00 data of 13; alt1 89 interrupt, 09 bulk"
+    }
     component "keypad" evidence="M" matrix="5x4"  // key positions unknown
 }

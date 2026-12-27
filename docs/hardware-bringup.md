@@ -95,7 +95,32 @@ Check the port first, since other USB serial devices can take `/dev/ttyUSB0`. On
 ./dct3 audit --base 3310-original
 ```
 
-## Nokia 2700 classic — "won't turn on"
+## Nokia 2700 classic
+
+### Live over USB
+
+The phone boots and answers over USB as of 2026-12-27. Everything here is observed on it \[H\] unless tagged otherwise. Transcripts and descriptors: [research/2026-12-27-live-2700-probe.md](research/2026-12-27-live-2700-probe.md).
+
+**Ports in PC Suite mode**
+
+| Host device | Phone interface | Use |
+|---|---|---|
+| `/dev/serial/by-id/usb-Nokia_Nokia_2700_classic-if01` | 1 + 2, CDC-ACM | AT commands. The only serial port Linux creates |
+| `usbpn0` | 11 + 12, Phonet | Left down and unused. Nokia's own protocol can change the phone's state |
+| none | 3 to 8, three OBEX pairs | No driver bound |
+| none | 9 + 10, vendor ACM; 13 + 14, vendor | No driver bound |
+
+- **Use the `by-id` path.** `ttyACM` numbers depend on what else is plugged in. With another device on `ttyACM0`, the phone is `ttyACM1`.
+- **Keep logs private.** Outside PC Suite mode the phone sends a 15-digit USB serial number, which is probably the IMEI. `dmesg` and `lsusb -v` then show it.
+
+**Charging**
+
+- The user reports that the phone does not charge over USB in PC Suite mode.
+- `AT+CBC` does not settle it. The level rose by several points in minutes while USB was connected, and the state was mostly 1, "not powered by the battery". The battery is old and worn, so the level is unreliable. Whether the 2 mm charger was also connected was not recorded.
+- For the emulator, USB attach and charger detection should stay separate inputs. Do not set AVILMA status bit 12 (charger present; bit 8 is battery present) only because USB is connected \[I\]. No register was read on the phone.
+- To settle it, repeat the `AT+CBC` series with only USB, then with USB and the 2 mm charger, and note what the screen shows.
+
+### If it won't turn on
 
 Most common, in rough order: dead battery, corroded/loose battery contacts, dead charger IC, or genuinely bricked firmware (was common after interrupted flashing). Revival ladder:
 1. Fresh battery (**BL-5C**, 1020 mAh per the RM-561 service manual — still everywhere) or bench supply on battery contacts; check for 3.7–4 V on the rail, clean the contacts. The micro-USB port is data-only, so charge through the 2 mm plug.
