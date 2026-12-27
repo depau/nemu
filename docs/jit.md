@@ -740,10 +740,10 @@ table behind one name so that it can be done.
 The instruction count is the machine's clock, so the JIT must be exact, not only
 correct.
 
-**One deliberate timing change** comes before the JIT, with new reference hashes
-**[decision, 2026-12-27]**. It makes the rules ones that generated code can follow cheaply:
+**One deliberate timing change** came before the JIT, with new reference hashes
+**[decision, 2026-12-27]**. It made the rules ones that generated code can follow cheaply:
 
-| | Today | After |
+| | Before | Now |
 |---|---|---|
 | Devices are polled at the first ... after the deadline | block head, also after 64 instructions in a row and at hooked addresses | **backward branch taken, call, return or jump through a register** |
 | A device register sees the time of | the head of the current block | **the instruction itself** |
@@ -754,14 +754,24 @@ correct.
 - With the third, one counter covers the deadline and the limit, and the result no
   longer depends on how a frontend slices its runs.
 - The time between two polls stays bounded, because every loop has a backward branch.
-- The same change fixes a bug: a decoded block can run past the end of its 4 KB
+- The same change fixed a bug: a decoded block could run past the end of its 4 KB
   page, although the next virtual page may map to other memory.
+
+**Guest time is separate from the instruction count** **[decision, 2026-12-27]**.
+`RapMachine::set_cpu_speed` says how many percent of its normal instructions the CPU runs
+in the same guest time. Timers, clocks, sound and the display follow guest time. At 200%
+the firmware's own work is done twice as fast and Snake keeps its pace. A slow host can
+lower it, down to about 50%, and sound stays in pitch. It only changes between two runs
+and is an input like a key press. For generated code nothing changes: it knows the
+instruction count and the deadline, and only polls and device accesses convert.
+
+A CPU that waits for an interrupt lets time pass until the next poll, and that counts as
+instructions, like skipped idle loops.
 
 Further rules:
 
 - When the interpreter takes over in the middle of a block, it goes on without a poll.
-  The same holds after a store that hits translated code. Today such a store starts a
-  new block and may poll. The JIT marks more words than the interpreter, so what is
+  The same holds after a store that hits translated code. The JIT marks more words than the interpreter, so what is
   marked must never influence time.
 - Whenever compiled code ran, the run loop tells the idle skip that something may have
   changed. Otherwise a loop that calls a compiled function would look idle, and what
@@ -815,12 +825,11 @@ Tested with the spike on 2026-12-27:
    Snake run takes 27 s instead of 199 s on a desktop, with the same state.
 2. Two short tests that could have removed a backend: Cranelift code inside an Android
    app, and the wasm backend on the main thread of a browser page. **Done:** both work.
-3. The timing change, the layout of the CPU state and `trait Jit`, no backend. Fewer
-   TLB flushes: a change of domain access that affects no cached entry needs none, and
-   invalidating one address can drop one entry, unless it lies in a section or large
-   page.
-4. Function tracking and profiles in the interpreter.
-5. Cache and lifter with Cranelift on the desktop, **with host calls and entries at
+3. The timing change, and fewer TLB flushes. **Done.**
+4. Function tracking and profiles in the interpreter. **Done:** it names hot functions
+   that cover 99.4 to 99.8% of the execution. It slows the interpreter by 10 to 20% in
+   menus and gameplay and by a third early in boot, while the JIT is on.
+5. The layout of the CPU state, cache and lifter with Cranelift on the desktop, **with host calls and entries at
    loops**. It uses `cranelift-codegen` and an arena of our own: `cranelift-jit` can
    neither free single functions nor load saved code. **Go on only if gameplay is
    clearly faster than the interpreter.** An earlier plan put this gate before host

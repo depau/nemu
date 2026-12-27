@@ -201,7 +201,6 @@ const RAM: [(u32, u32); 2] = [(0x0800_0000, 0x10_0000), (0x1800_0000, 0x0200_000
 enum Stop {
     Clean,
     Stall,
-    Idle,
     Off,
     Fault(uc_error),
 }
@@ -218,7 +217,7 @@ fn loops(m: &mut RapMachine, limit: u64) -> bool {
     // IRQs on, the loop may wait for the handler of the next timer (0xF01777A2).
     let irqs_on = m.cpu.reg_read(RegisterARM::CPSR).unwrap() & 0x80 == 0;
     let expiry = m.timers.lock().unwrap().next_expiry().filter(|_| irqs_on);
-    let wait = expiry.map_or(0, |t| t.saturating_sub(m.cpu.icount)) + 2 * COUNTER_TICK_INSNS;
+    let wait = expiry.map_or(0, |t| t.saturating_sub(m.guest_time())) + 2 * COUNTER_TICK_INSNS;
     let left = limit.saturating_sub(m.cpu.icount);
     if wait >= left || m.run(wait as usize).is_err() {
         return false;
@@ -264,9 +263,6 @@ fn run(m: &mut RapMachine, limit: u64, keys: &[(u64, Key, &str)], prefix: &str, 
         played.add(m.take_outputs());
         if m.powered_off() {
             return Stop::Off;
-        }
-        if m.cpu.wfi {
-            return Stop::Idle;
         }
         println!("  icount {:>10}  pc 0x{:08X}", m.cpu.icount, m.pc());
         // ponytail: a poll that stores to memory is not detected and runs to
@@ -339,7 +335,6 @@ fn report(m: &RapMachine, stop: &Stop, played: &Played) {
     let what = match stop {
         Stop::Clean => "clean run, icount limit reached".into(),
         Stop::Stall => "stall: a full chunk in a tight loop".into(),
-        Stop::Idle => "wait for interrupt".into(),
         Stop::Off => "the firmware switched the phone off".into(),
         Stop::Fault(e) => format!("fault {e}"),
     };

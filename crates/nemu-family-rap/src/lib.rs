@@ -53,7 +53,7 @@ pub mod nor;
 mod requests;
 pub mod secure_rom;
 
-use std::cell::{Ref, RefCell};
+use std::cell::{Cell, Ref, RefCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
 use std::rc::Rc;
@@ -110,12 +110,11 @@ const IRQ_VECTOR: u32 = 0xFFFF_0018;
 pub const TIMER_IRQ: u32 = 44;
 /// Base of the timers block \[M\]; [`RapTimers`] offsets count from here.
 const TIMERS_BASE: u32 = 0x2004_0000;
-/// Retired instructions per tick of the free-running counter. The counter
-/// runs at 32768 Hz: the firmware's clock (0xF0482BA8) computes
-/// milliseconds as `(ticks * 1000000 >> 15) / 1000` \[M\]. At 235 MHz and one
-/// instruction per clock \[I\] a tick is 7172 instructions.
-// ponytail: the instruction count is the only clock; tune this if guest time
-// has to match real time.
+/// Guest time per tick of the free-running counter, and the period of the device polls.
+/// The counter runs at 32768 Hz: the firmware's clock (0xF0482BA8) computes
+/// milliseconds as `(ticks * 1000000 >> 15) / 1000` \[M\]. At 235 MHz a tick is 7172
+/// cycles. All `_INSNS` are cycles of guest time: that many instructions at normal speed,
+/// see [`RapMachine::set_cpu_speed`].
 pub const COUNTER_TICK_INSNS: u64 = 7172;
 /// Timer 44 runs at 8192 Hz: the OS converts its 5 ms units with a factor of
 /// 8.192 * 5 for this timer and 32.768 * 5 for the counter \[M, lori47\].
@@ -128,8 +127,29 @@ pub const TIMER36_IRQ: u32 = 36;
 /// 1 us \[I\]. The LED client passes 1000 after the enable write and 500 after the
 /// mode write; the chip needs 488 us and 153 us (Linux's leds-lp5521 driver).
 const TIMER36_HZ: u128 = 9_600_000;
-/// CPU clock \[M\], at one instruction per clock \[I\].
-const CPU_HZ: u128 = 235_000_000;
+/// CPU clock \[M\], at one instruction per clock \[I\]. Guest time is counted in its cycles.
+pub const CPU_HZ: u128 = 235_000_000;
+
+/// How guest time follows from the instruction count.
+#[derive(Clone, Copy)]
+struct Pace {
+    /// Guest time was `time` at `icount`, and advances by 100 for each `percent`
+    /// instructions since.
+    icount: u64,
+    time: u64,
+    percent: u32,
+}
+
+impl Pace {
+    fn time(&self, icount: u64) -> u64 {
+        self.time + (icount - self.icount) * 100 / u64::from(self.percent)
+    }
+
+    /// Instructions until at least `time` has passed.
+    fn instructions(&self, time: u64) -> u64 {
+        (time * u64::from(self.percent)).div_ceil(100)
+    }
+}
 
 /// Peripheral windows (name, physical base, size), from the static MMU table
 /// at MCUSW+0x5500 \[M\]. Names say what is known to live inside. The table's
@@ -297,10 +317,10 @@ fn note(log: &MmioLog, addr: u32, write: bool, value: u32, name: &str) {
 /// The timer block at PA 0x20040000: the one-shot countdown timers that raise
 /// IRQ 44 (`+0x128` \[M\]) and IRQ 36 (`+0x1A8`, `+0x1C8` \[M\]), and the
 /// free-running counter the firmware calibrates its delay loops with (`+0x490`,
-/// latch `+0x494` \[M\]). Its clock is the retired-instruction count.
+/// latch `+0x494` \[M\]). Its clock is the guest time.
 #[derive(Default)]
 pub struct TimersState {
-    /// Current time, in retired instructions.
+    /// Current guest time, in cycles.
     now: u64,
     /// Last value loaded into timer 44; 0 = never armed.
     pub load: u32,
@@ -335,7 +355,7 @@ impl TimersState {
         }
     }
 
-    /// When the next running timer expires, in retired instructions.
+    /// The guest time at which the next running timer expires.
     pub fn next_expiry(&self) -> Option<u64> {
         let timer44 = self.armed.then(|| self.loaded_at + u64::from(self.load) * TIMER44_TICK_INSNS);
         let timer36 = self.timer36_zero.map(|zero| (zero.max(0) as u128 * CPU_HZ).div_ceil(TIMER36_HZ) as u64);
@@ -687,7 +707,7 @@ impl PhysBus {
 }
 
 /// The CPU's end of the bus; the machine keeps the other reference.
-struct CpuPort(Rc<RefCell<PhysBus>>);
+struct CpuPort(Rc<RefCell<PhysBus>>, Rc<Cell<Pace>>);
 
 impl nemu_cpu_arm926::Bus for CpuPort {
     fn read8(&mut self, addr: u32) -> Result<u8, uc_error> {
@@ -731,7 +751,7 @@ impl nemu_cpu_arm926::Bus for CpuPort {
         std::mem::take(&mut self.0.borrow_mut().remap)
     }
     fn set_time(&mut self, icount: u64) {
-        self.0.borrow().timers.lock().unwrap().now = icount;
+        self.0.borrow().timers.lock().unwrap().now = self.1.get().time(icount);
     }
     /// Only memory is executable: a jump into registers is a fetch fault.
     fn mapped(&self, addr: u32) -> bool {
@@ -748,7 +768,7 @@ pub struct RapMachine {
     pub mmio: MmioLog,
     /// Shared interrupt-controller state (also drives [`TIMER_IRQ`]).
     pub intc: Arc<Mutex<IntcState>>,
-    /// Shared timer state; its clock follows `cpu.icount`.
+    /// Shared timer state; its clock follows [`RapMachine::guest_time`].
     pub timers: Arc<Mutex<TimersState>>,
     /// I2C controller state, with its transfer log.
     pub i2c: Arc<Mutex<I2cState>>,
@@ -770,6 +790,9 @@ pub struct RapMachine {
     identity: Identity,
     random: Option<ChaCha20Rng>,
     bus: Rc<RefCell<PhysBus>>,
+    pace: Rc<Cell<Pace>>,
+    /// Lets the devices act and sets the next `poll_at`.
+    poll: Rc<dyn Fn(&mut Cpu<'static>)>,
 }
 
 impl RapMachine {
@@ -802,34 +825,38 @@ impl RapMachine {
             phys.windows.push(Window { base, size, backing });
         }
         let bus = Rc::new(RefCell::new(phys));
-        let mut cpu = Cpu::new(Box::new(CpuPort(bus.clone())));
+        let pace = Rc::new(Cell::new(Pace { icount: 0, time: 0, percent: 100 }));
+        let mut cpu = Cpu::new(Box::new(CpuPort(bus.clone(), pace.clone())));
 
         let (clock, lines) = (timers.clone(), intc.clone());
         let (chip, coprocessor, display) = (bt, dsp.clone(), lcd.clone());
         let (i2c_bus, power, memory) = (i2c.clone(), cbus.clone(), bus.clone());
         // Devices act and interrupts are checked once per counter tick. Register accesses in
         // between get the time from `Bus::set_time`.
-        cpu.add_block_hook(1, 0, move |cpu, _, _| {
-            cpu.poll_at = cpu.icount + COUNTER_TICK_INSNS;
-            clock.lock().unwrap().now = cpu.icount;
-            chip.poll(cpu.icount, &mut memory.borrow_mut());
+        let speed = pace.clone();
+        let poll = Rc::new(move |cpu: &mut Cpu<'static>| {
+            cpu.poll_at = cpu.icount + speed.get().instructions(COUNTER_TICK_INSNS);
+            let now = speed.get().time(cpu.icount);
+            clock.lock().unwrap().now = now;
+            chip.poll(now, &mut memory.borrow_mut());
             display.lock().unwrap().poll(
-                cpu.icount,
+                now,
                 &mut chip.dma.lock().unwrap(),
                 &mut memory.borrow_mut(),
                 &mut lines.lock().unwrap(),
             );
             let mut avilma = power.lock().unwrap();
-            avilma.poll(cpu.icount, &mut lines.lock().unwrap());
+            avilma.poll(now, &mut lines.lock().unwrap());
             if avilma.powered_off {
                 cpu.emu_stop().unwrap();
             }
             drop(avilma);
-            i2c_bus.lock().unwrap().poll(cpu.icount, &mut lines.lock().unwrap());
-            coprocessor.lock().unwrap().poll(cpu.icount, &mut memory.borrow_mut(), &mut lines.lock().unwrap());
-            cpu.irq_request(irq_level(&clock, &lines, cpu.icount));
-        })
-        .unwrap();
+            i2c_bus.lock().unwrap().poll(now, &mut lines.lock().unwrap());
+            coprocessor.lock().unwrap().poll(now, &mut memory.borrow_mut(), &mut lines.lock().unwrap());
+            cpu.irq_request(irq_level(&clock, &lines, now));
+        });
+        let hook = poll.clone();
+        cpu.add_block_hook(1, 0, move |cpu, _, _| hook(cpu)).unwrap();
         // Without a hook the CPU silently skips every undefined instruction,
         // so runaway execution would look like progress. Skip only CP14
         // (trace configuration, which the firmware expects to work [M]).
@@ -848,7 +875,7 @@ impl RapMachine {
         })
         .unwrap();
         cpu.set_pc(ENTRY.into()).unwrap();
-        RapMachine { cpu, mmio, intc, timers, i2c, cbus, bluetooth, dsp, lcd, keypad, irq_count: 0, secure_calls: Vec::new(), synthetic_drm_key: false, identity: Identity::default(), random: None, bus }
+        RapMachine { cpu, mmio, intc, timers, i2c, cbus, bluetooth, dsp, lcd, keypad, irq_count: 0, secure_calls: Vec::new(), synthetic_drm_key: false, identity: Identity::default(), random: None, bus, pace, poll }
     }
 
     fn pc_of(cpu: &Cpu) -> u32 {
@@ -967,9 +994,27 @@ impl RapMachine {
         self.cpu.recent_blocks(TRAIL)
     }
 
-    /// Continue from the current pc for up to `count` instructions, entering
-    /// the IRQ exception whenever the interrupt controller asks for it. Returns
-    /// early on a WFI and when the phone is off, see [`RapMachine::powered_off`].
+    /// The phone's time in cycles of [`CPU_HZ`]. Everything but the CPU follows it.
+    pub fn guest_time(&self) -> u64 {
+        self.pace.get().time(self.cpu.icount)
+    }
+
+    /// Let the CPU run this many percent of its normal instructions in the same guest time.
+    /// 200 makes the firmware's own work twice as fast, while clocks, timers, sound and the
+    /// display keep their pace. 100 in a new machine. An input like a key press: the same
+    /// calls at the same instruction counts give the same state.
+    pub fn set_cpu_speed(&mut self, percent: u32) {
+        assert!(percent > 0, "time would stand still");
+        let icount = self.cpu.icount;
+        let pace = Pace { icount, time: self.guest_time(), percent };
+        self.pace.set(pace);
+        self.cpu.poll_at = self.cpu.poll_at.min(icount + pace.instructions(COUNTER_TICK_INSNS));
+    }
+
+    /// Continue from the current pc for `count` instructions, and on to the next poll point
+    /// (see [`Cpu::poll_at`]), entering the IRQ exception whenever the interrupt controller
+    /// asks for it. While the CPU waits for an interrupt, time passes and counts as
+    /// instructions. Returns early when the phone is off, see [`RapMachine::powered_off`].
     pub fn run(&mut self, count: usize) -> Result<(), uc_error> {
         self.cpu.clear_recent_blocks();
         let end = self.cpu.icount + count as u64;
@@ -978,9 +1023,23 @@ impl RapMachine {
                 return Ok(());
             }
             // The CPU also stops when it unmasks IRQs with the line high. The
-            // line may have dropped since, so look again.
-            let irq = irq_level(&self.timers, &self.intc, self.cpu.icount);
+            // line may have dropped since, so look again. This also leaves the time for
+            // whoever reads the registers between runs.
+            let irq = irq_level(&self.timers, &self.intc, self.guest_time());
             self.cpu.irq_request(irq);
+            if self.cpu.icount >= end {
+                return Ok(());
+            }
+            // an interrupt ends a WFI even if it is masked
+            if self.cpu.wfi && !irq {
+                let to = self.cpu.poll_at.clamp(self.cpu.icount, end);
+                self.cpu.skipped += to - self.cpu.icount;
+                self.cpu.icount = to;
+                if to >= self.cpu.poll_at {
+                    (self.poll)(&mut self.cpu);
+                }
+                continue;
+            }
             if irq {
                 self.enter_irq();
             }
@@ -992,11 +1051,6 @@ impl RapMachine {
                     self.secure_rom_call()
                 }
                 r => r?,
-            }
-            if self.cpu.wfi || self.cpu.icount >= end {
-                // for whoever reads the registers between runs
-                self.timers.lock().unwrap().now = self.cpu.icount;
-                return Ok(());
             }
         }
     }

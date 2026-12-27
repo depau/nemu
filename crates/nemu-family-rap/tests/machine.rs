@@ -233,6 +233,59 @@ fn assert_resumed_after_one_irq(m: &RapMachine, thumb: bool) {
     assert_eq!(regs, [done.div_ceil(4), (done + 2) / 4, (done + 1) / 4]);
 }
 
+/// Twice the instructions in the same guest time, also when the speed changes on the way.
+#[test]
+fn cpu_speed_changes_the_work_and_not_the_time() {
+    let mut m = machine(vec![record(ENTRY_FLASH, &[0xEAFF_FFFE])], &[]);
+    let line = |m: &mut RapMachine| m.cpu.bus_mut().read32(0x4000_0008).unwrap() == 44;
+    let tick = TIMER44_TICK_INSNS as usize;
+    m.cpu.bus_mut().write32(0x4000_000C, 44).unwrap();
+    m.cpu.bus_mut().write32(0x2004_0128, 10).unwrap();
+    m.run(2 * tick).unwrap();
+    m.set_cpu_speed(200);
+    assert_eq!(m.guest_time(), 2 * tick as u64, "the change itself takes no time");
+    m.run(8 * tick).unwrap();
+    assert_eq!(m.guest_time(), 6 * tick as u64);
+    assert_eq!(m.cpu.bus_mut().read32(0x2004_0128), Ok(4), "ticks left");
+    m.set_cpu_speed(50);
+    m.run(2 * tick - 100).unwrap();
+    assert!(!line(&mut m));
+    m.run(100 + COUNTER_TICK_INSNS as usize / 2).unwrap();
+    assert!(line(&mut m), "after 2 + 4 + 4 ticks, within one poll");
+}
+
+/// Time passes in a WFI until an interrupt comes, masked or not. Slices do not matter.
+#[test]
+fn a_wait_for_interrupt_lets_time_pass() {
+    // mcr p15,0,r0,c7,c0,4 ; add r5,r5,#1 ; b .
+    let code = [0xEE07_0F90, 0xE285_5001, 0xEAFF_FFFE];
+    for cpsr in [0x13, 0x93] {
+        let run = |slice: usize| {
+            let mut m = machine(vec![record(ENTRY_FLASH, &code)], &[(0xFFFF_0000, 0x1000)]);
+            m.write_ram(0xFFFF_0018, &[0xE582_3000u32, 0xE25E_F004].map(u32::to_le_bytes).concat());
+            m.reg_write(68, 0x2004_0128).unwrap();
+            m.reg_write(3, cpsr).unwrap();
+            m.cpu.bus_mut().write32(0x4000_000C, 44).unwrap();
+            m.cpu.bus_mut().write32(0x2004_0128, 3).unwrap();
+            let r5 = |m: &RapMachine| m.cpu.reg_read(nemu_cpu_arm926::Reg(71)).unwrap();
+            let (before, end) = (3 * TIMER44_TICK_INSNS - 10, 4 * TIMER44_TICK_INSNS);
+            while m.cpu.icount < before {
+                m.run(slice.min((before - m.cpu.icount) as usize)).unwrap();
+            }
+            assert_eq!((r5(&m), m.irq_count), (0, 0), "still waiting");
+            while m.cpu.icount < end {
+                m.run(slice.min((end - m.cpu.icount) as usize)).unwrap();
+            }
+            assert_eq!(r5(&m), 1);
+            assert_eq!(m.irq_count, (cpsr == 0x13).into());
+            assert!(m.cpu.skipped >= 3 * TIMER44_TICK_INSNS - 10);
+            (m.cpu.icount, m.cpu.skipped, m.pc())
+        };
+        let whole = run(usize::MAX);
+        assert_eq!([1000, 7171, 7173].map(run), [whole; 3]);
+    }
+}
+
 #[test]
 fn irq_enters_the_vector_and_resumes() {
     for thumb in [false, true] {
@@ -352,8 +405,8 @@ fn the_secure_rom_gives_out_the_identity() {
     let imei = |identity: Option<Identity>| {
         let mut m = gateway_caller(true);
         m.write_ram(0x1800_010E, &0x1Bu16.to_le_bytes());
-        // Thumb: blx r12, since r3 is an argument
-        m.cpu.bus_mut().write16(0x1800_0600, 0x47E0).unwrap();
+        // Thumb: blx r12, since r3 is an argument; b .
+        m.cpu.bus_mut().write32(0x1800_0600, 0xE7FE_47E0).unwrap();
         m.cpu.set_pc(0x1800_0601).unwrap();
         for (reg, value) in [(68, 1), (69, 0x1800_0200), (78, secure_rom::GATEWAY)] {
             m.reg_write(reg, value).unwrap();
@@ -395,7 +448,7 @@ fn random_numbers_come_from_the_seed_alone() {
         let mut m = gateway_caller(true);
         seed.into_iter().for_each(|s| m.set_random_seed(s));
         m.write_ram(0x1800_010E, &0x0Au16.to_le_bytes());
-        m.cpu.bus_mut().write16(0x1800_0600, 0x47E0).unwrap(); // blx r12
+        m.cpu.bus_mut().write32(0x1800_0600, 0xE7FE_47E0).unwrap(); // blx r12; b .
         m.reg_write(69, count).unwrap();
         m.reg_write(78, secure_rom::GATEWAY).unwrap();
         let mut answers = Vec::new();
