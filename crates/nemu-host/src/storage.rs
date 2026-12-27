@@ -24,6 +24,7 @@ use nemu_core::block::BlockDevice;
 use nemu_core::fat::format_fat32;
 use nemu_family_rap::identity::{self, Identity};
 
+use crate::complain::complain;
 use crate::phone::milliseconds;
 
 const RTC_SIZE: usize = 8;
@@ -250,7 +251,7 @@ pub(crate) fn learned(folder: &Path) -> Option<Vec<u8>> {
 pub(crate) fn keep_learned(folder: &Path, bytes: &[u8]) {
     if !bytes.is_empty() {
         if let Err(e) = replace(&folder.join(LEARNED), bytes) {
-            eprintln!("{}: {e}", folder.join(LEARNED).display());
+            complain(format_args!("{}: {e}", folder.join(LEARNED).display()));
         }
     }
 }

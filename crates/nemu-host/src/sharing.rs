@@ -16,6 +16,7 @@ use std::time::{Duration, Instant, SystemTime};
 use nemu_group::{Invitation, Joining, Key, Network, Progress, Reach};
 use serde_json::{json, Map, Value};
 
+use crate::complain::complain;
 use crate::network::{Finder, Net};
 use crate::storage::{reason, replace};
 
@@ -308,7 +309,7 @@ impl Sharing {
 
     /// Where the phones are now. Cheap enough to ask every second.
     pub(crate) fn place(self: &Arc<Self>) -> Option<Membership> {
-        let (settings, key) = self.read().inspect_err(|e| eprintln!("Bluetooth range: {e}")).ok()?;
+        let (settings, key) = self.read().inspect_err(|e| complain(format_args!("Bluetooth range: {e}"))).ok()?;
         let reach = if settings.shared && settings.on {
             let mut networks: Vec<_> = self.networks();
             networks.retain(|n| self.allowed(&settings, n) == Some(true));
@@ -340,7 +341,7 @@ impl Sharing {
                 let more = s.met.len().saturating_sub(MET);
                 s.met.drain(..more);
             });
-            let _ = done.inspect_err(|e| eprintln!("Bluetooth range: {e}"));
+            let _ = done.inspect_err(|e| complain(format_args!("Bluetooth range: {e}")));
         }
     }
 
@@ -517,7 +518,7 @@ impl Sharing {
             self.met(&[other]);
             Ok(())
         }));
-        done.inspect_err(|e| eprintln!("Bluetooth range: {e}")).map_or("notSaved", |()| "added")
+        done.inspect_err(|e| complain(format_args!("Bluetooth range: {e}"))).map_or("notSaved", |()| "added")
     }
 
     /// The user's answer to the state `met`, whether the numbers match, or to `leave`, whether to

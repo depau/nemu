@@ -5,12 +5,12 @@
 #[cfg(not(target_os = "android"))]
 mod player;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{catch_unwind, AssertUnwindSafe, Location};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 use jni::objects::{JByteBuffer, JIntArray, JLongArray, JObject, JObjectArray, JShortArray, JString};
@@ -204,8 +204,7 @@ fn setUp(env, data: JString<'l>, cache: JString<'l>, bundled: JString<'l>, legac
     if PHONES.get().is_some() {
         return Ok(());
     }
-    #[cfg(target_os = "android")]
-    log_panics();
+    listen();
     let (data, cache, bundled) = (text(env, &data)?, text_or_null(env, &cache)?, text_or_null(env, &bundled)?);
     let old = text_or_null(env, &legacy)?.map(|json| object(&json)).transpose()?.unwrap_or_default();
     let is = |key| old.get(key) == Some(&Value::Bool(true));
@@ -214,6 +213,14 @@ fn setUp(env, data: JString<'l>, cache: JString<'l>, bundled: JString<'l>, legac
     let phones = Phones::new(Path::new(&data), cache.as_deref().map(Path::new), bundled.as_deref().map(Path::new), legacy)?;
     let _ = PHONES.set(phones);
     Ok(())
+}
+
+fn waitForFault(env) -> JString<'l> {
+    let faults = FAULTS.0.lock().unwrap_or_else(|e| e.into_inner());
+    let mut faults = FAULTS.1.wait_while(faults, |faults| faults.is_empty()).unwrap_or_else(|e| e.into_inner());
+    let next = faults.pop_front().unwrap_or_default();
+    drop(faults);
+    Ok(env.new_string(next)?)
 }
 
 fn setJit(env, on: jboolean) -> () {
@@ -882,20 +889,46 @@ fn setFirmware(env, id: JString<'l>, firmware: JString<'l>) -> () {
 
 }
 
+/// The faults of the native side that the app has not fetched yet.
+static FAULTS: (Mutex<VecDeque<String>>, Condvar) = (Mutex::new(VecDeque::new()), Condvar::new());
+
+fn fault(kind: &str, text: &str, place: Option<&Location>) {
+    #[cfg(target_os = "android")]
+    log(&place.map_or(text.into(), |place| format!("{text} ({place})")));
+    let thread = std::thread::current();
+    let place = place.map(|place| (place.file(), place.line())).unzip();
+    let json = json!({ "kind": kind, "text": text, "file": place.0, "line": place.1, "thread": thread.name() });
+    // No panic in here: it may be told about one already.
+    let mut faults = FAULTS.0.lock().unwrap_or_else(|e| e.into_inner());
+    if faults.len() < 20 {
+        faults.push_back(json.to_string());
+        FAULTS.1.notify_one();
+    }
+}
+
+/// Hear of all panics, in whatever thread, and of what goes wrong where nobody waits for the answer.
+fn listen() {
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        before(panic);
+        let text = panic.payload_as_str().unwrap_or("not a text");
+        fault("panic", text, panic.location());
+    }));
+    nemu_host::hear_complaints(|text, place| fault("complaint", text, Some(place)));
+}
+
 /// Android drops what goes to stderr.
 #[cfg(target_os = "android")]
-fn log_panics() {
+fn log(text: &str) {
     use std::ffi::{c_char, c_int, CString};
     #[link(name = "log")]
     unsafe extern "C" {
         fn __android_log_write(priority: c_int, tag: *const c_char, text: *const c_char) -> c_int;
     }
     const ERROR: c_int = 6;
-    std::panic::set_hook(Box::new(|panic| {
-        let text = CString::new(panic.to_string()).unwrap_or_default();
-        // SAFETY: both texts end with 0 and live until the call returns.
-        unsafe { __android_log_write(ERROR, c"nemu".as_ptr(), text.as_ptr()) };
-    }));
+    let text = CString::new(text).unwrap_or_default();
+    // SAFETY: both texts end with 0 and live until the call returns.
+    unsafe { __android_log_write(ERROR, c"nemu".as_ptr(), text.as_ptr()) };
 }
 
 #[cfg(all(test, unix))]
@@ -904,6 +937,17 @@ mod tests {
     use std::os::fd::AsRawFd;
 
     use super::*;
+
+    #[test]
+    fn a_panic_is_told_with_its_place_and_thread() {
+        listen();
+        let line = line!() + 1;
+        let work = || drop([0; 3][std::hint::black_box(4)..].to_vec());
+        let _ = std::thread::Builder::new().name("nemu-job".into()).spawn(work).unwrap().join();
+        let faults: Vec<Value> = FAULTS.0.lock().unwrap().iter().map(|json| serde_json::from_str(json).unwrap()).collect();
+        let told = faults.iter().find(|fault| fault["thread"] == "nemu-job").unwrap();
+        assert_eq!((&told["kind"], &told["file"], &told["line"]), (&json!("panic"), &json!(file!()), &json!(line)), "{told}");
+    }
 
     #[test]
     fn a_file_that_the_app_has_open_stays_open() {

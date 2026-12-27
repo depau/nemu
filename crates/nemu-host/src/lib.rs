@@ -9,6 +9,7 @@
 mod adapter;
 mod apps;
 mod cable;
+mod complain;
 #[cfg(all(any(target_os = "linux", target_os = "android"), any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod code;
 #[cfg(not(all(any(target_os = "linux", target_os = "android"), any(target_arch = "x86_64", target_arch = "aarch64"))))]
@@ -40,6 +41,7 @@ mod storage;
 pub use adapter::{adapter_plugged, adapter_unplugged};
 pub use adapter::{adapters, AdapterState, FoundAdapter, Problem as AdapterProblem};
 pub use apps::{copy_apps, list_apps};
+pub use complain::hear_complaints;
 pub use cable::{Cable, End, Ports, BUS_ID};
 pub use device::set_device;
 pub use files::contact_request;

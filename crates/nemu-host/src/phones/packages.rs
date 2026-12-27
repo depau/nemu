@@ -374,7 +374,7 @@ pub fn list_installers(archive: &Path, model: &str) -> Result<String, Stopped> {
             Ok(())
         });
         if let Err(Stopped::Failed(why)) = done {
-            eprintln!("{name} is left out: {why}");
+            complain(format_args!("{name} is left out: {why}"));
             continue;
         }
         let mut lines = Vec::new();

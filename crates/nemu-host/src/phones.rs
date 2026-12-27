@@ -28,6 +28,7 @@ use serde_json::{json, Map, Value};
 use crate::downloads;
 use crate::sharing::{Membership, Sharing};
 use crate::code;
+use crate::complain::complain;
 use crate::phone::{milliseconds, Files, Owner, Phone};
 use crate::firmware::{Added, Firmware, From, Store};
 use crate::model::{self, known, models, Model};
@@ -354,7 +355,7 @@ impl Folder {
         for (id, dir) in self.dirs() {
             let Ok(_lock) = storage::lock(&dir) else { continue }; // it is on
             if let Err(e) = self.recognise(&dir) {
-                eprintln!("phone {id}: {e}");
+                complain(format_args!("phone {id}: {e}"));
             }
         }
     }
@@ -473,7 +474,7 @@ impl Owner for Keeper {
 
     fn has_date(&self) {
         if let Err(e) = self.folder.edit(&self.id, |d| drop(d.remove(NEEDS_DATE))) {
-            eprintln!("{}: {e}", self.id);
+            complain(format_args!("{}: {e}", self.id));
         }
     }
 
@@ -498,7 +499,7 @@ impl Owner for Keeper {
         if before != Some(!well) {
             let done = self.folder.edit(&self.id, |d| drop(d.insert("failed".into(), (!well).into())));
             if let Err(e) = done {
-                eprintln!("{}: {e}", self.id);
+                complain(format_args!("{}: {e}", self.id));
             }
         }
     }
@@ -542,7 +543,7 @@ impl Phones {
         // Without its firmware an app is still of use, and its phones with contents run.
         for model in models() {
             if let Err(e) = folder.store().take_files_from_before(&model.model).and_then(|()| folder.store().read_again(&model.model)) {
-                eprintln!("firmware: {e}");
+                complain(format_args!("firmware: {e}"));
             }
         }
         packages::tidy(data);
@@ -552,7 +553,7 @@ impl Phones {
             // Whoever has the lock is copying, deleting or running it.
             let Ok(lock) = storage::lock(&dir) else { continue };
             if let Err(e) = folder.tidy(&dir, lock) {
-                eprintln!("phone {id}: {e}");
+                complain(format_args!("phone {id}: {e}"));
             }
         }
         folder.take_app_state(legacy)?;
@@ -569,7 +570,7 @@ impl Phones {
         // A phone that never started gets the firmware from before, not one that comes only now.
         folder.recognise_all();
         if let Some(Err(e)) = folder.bundled.as_deref().map(|b| folder.store().take_bundled(b)) {
-            eprintln!("firmware: {e}");
+            complain(format_args!("firmware: {e}"));
         }
         folder.recognise_all();
         drop(lock);
@@ -1133,7 +1134,7 @@ impl Folder {
             }
         };
         if let Err(e) = self.move_before(&dir, &mut d) {
-            eprintln!("the phone in app_state was not moved: {e}");
+            complain(format_args!("the phone in app_state was not moved: {e}"));
         }
         Ok(())
     }

@@ -17,6 +17,8 @@ use rustix::fs::{fstat, mkdir, open, openat, renameat, unlinkat, AtFlags, Dir, F
 use rustix::io::Errno;
 use rustix::process::geteuid;
 
+use crate::complain::complain;
+
 /// The code of a phone after much use takes about 14 MB.
 const LARGEST: u64 = 24 << 20;
 const FOLDER: &str = "code";
@@ -54,7 +56,7 @@ impl Cache {
         }
         let folder = open(&path, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty()).ok()?;
         if !fstat(&folder).is_ok_and(|s| is_private(&s)) {
-            eprintln!("{}: others can write here, so no compiled code is kept", path.display());
+            complain(format_args!("{}: others can write here, so no compiled code is kept", path.display()));
             return None;
         }
         Some(Self(folder.into()))
@@ -115,7 +117,7 @@ impl Place {
         let written = file.map_err(Into::into).and_then(|mut file| file.write_all(code));
         let done = written.and_then(|()| Ok(renameat(&self.cache.0, &part[..], &self.cache.0, &self.id[..])?));
         if let Err(e) = done {
-            eprintln!("no compiled code is kept: {e}");
+            complain(format_args!("no compiled code is kept: {e}"));
             self.cache.delete(&part);
         }
     }

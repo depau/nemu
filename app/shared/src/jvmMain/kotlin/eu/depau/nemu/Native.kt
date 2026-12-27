@@ -41,6 +41,14 @@ internal object Native {
     external fun setUp(data: String, cache: String?, bundled: String?, legacy: String?)
 
     /**
+     * Wait for the next fault of the native side and return it, for a report or a log:
+     * `{"kind": "panic", "text": "…", "file": "crates/nemu-host/src/phone.rs", "line": 812, "thread": "nemu-job"}`.
+     * `panic`: a mistake in Nemu, whatever became of it. `complaint`: something went wrong that no answer
+     * tells. The text can hold paths and names of the user. For a thread of its own, after [setUp].
+     */
+    external fun waitForFault(): String
+
+    /**
      * Translate the phones' code into the computer's own, which makes them faster. It counts from the next
      * start of each phone. On at first; where the computer cannot do it, this changes nothing. For a
      * switch in the settings, in case a phone misbehaves.

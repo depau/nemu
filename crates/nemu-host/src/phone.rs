@@ -21,6 +21,7 @@ use serde_json::Value;
 use crate::adapter::{AdapterState, Radio};
 use crate::code;
 use crate::cable::{Cable, End, Plugged};
+use crate::complain::complain;
 use crate::device;
 use crate::files::{answer, Job, Jobs, Part};
 use crate::firmware::newest_in;
@@ -1404,7 +1405,7 @@ impl Runner {
                 let why = fault.map_or_else(|| format!("reason 0x{reason:X} from 0x{from:08X}"), |fault| fault.to_string());
                 let lived = model.hz.duration(machine.guest_time());
                 let after = lived.as_secs_f64();
-                eprintln!("{}: the phone restarted itself: {why}, {after:.3} s after its start", Local::now().format("%F %T"));
+                complain(format_args!("{}: the phone restarted itself: {why}, {after:.3} s after its start", Local::now().format("%F %T")));
                 if self.restarted.get() && lived < AGAIN {
                     if !started {
                         self.shared.owner.started(false);

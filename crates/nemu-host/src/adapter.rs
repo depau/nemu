@@ -645,7 +645,7 @@ impl Radio {
             usb.step(adapter).inspect_err(|_| adapter.fail())
         });
         if let Some(Err(why)) = done {
-            eprintln!("Bluetooth adapter {}: {why}", self.id);
+            crate::complain::complain(format_args!("Bluetooth adapter {}: {why}", self.id));
             self.usb = None;
             let there = adapters().iter().any(|a| a.id == self.id);
             self.problem = Some(if there { Problem::Failed(why) } else { Problem::Missing });

@@ -176,7 +176,7 @@ fn put(folder: &Path, message: &Message, (most, from_one): (usize, usize)) -> bo
     }
     let name = format!("{:011}-{:010}{from}.json", message.at.0, COUNT.fetch_add(1, Ordering::Relaxed));
     let written = fs::create_dir_all(folder).and_then(|()| storage::replace(&folder.join(name), message.to_json().to_string().as_bytes()));
-    written.inspect_err(|e| eprintln!("a message was not kept: {e}")).is_ok()
+    written.inspect_err(|e| complain(format_args!("a message was not kept: {e}"))).is_ok()
 }
 
 /// What a running phone has to do with it.
@@ -249,7 +249,7 @@ impl Mail {
 
     fn arrived(&mut self, result: Result<(), u8>, file: &Path, message: &Message) {
         if let Err(cause) = result {
-            eprintln!("the phone refused a text message, cause {cause}");
+            complain(format_args!("the phone refused a text message, cause {cause}"));
         }
         if result == Err(FULL) {
             self.look = Instant::now() + TRY_AGAIN;
