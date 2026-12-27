@@ -65,7 +65,7 @@ pub struct Place {
     pub pc: u32,
     /// The instruction there, if it is to be interpreted.
     pub raw: u32,
-    /// Is `pc` a poll point?
+    /// Is `pc` a poll point? Of an instruction to interpret: does compiled code end behind it?
     pub poll: bool,
 }
 
@@ -741,7 +741,7 @@ unsafe extern "C" fn interpret_one(state: *mut u8, id: u32, va: u32) -> u32 {
 impl Cpu<'_> {
     fn interpret_one(&mut self, id: u32, va: u32) -> u32 {
         self.take_back();
-        let Place { pc, raw, .. } = self.jit.as_mut().expect("compiled code runs").place(id, va);
+        let Place { pc, raw, poll: ends } = self.jit.as_mut().expect("compiled code runs").place(id, va);
         self.go(pc);
         self.flow = 0;
         let (f, w): (block::OpFn, u32) =
@@ -764,7 +764,7 @@ impl Cpu<'_> {
         let odd_jump = flow & JUMPED != 0 && (flow & POLL == 0 || next & !1 == (pc & !1).wrapping_add(w));
         let deadline = self.code.deadline;
         self.hand_over();
-        if flow & LEAVE != 0 || self.stop || self.code.unwind || odd_jump || self.code.deadline != deadline {
+        if ends || flow & LEAVE != 0 || self.stop || self.code.unwind || odd_jump || self.code.deadline != deadline {
             return UNWIND;
         }
         next
@@ -783,7 +783,8 @@ impl Cpu<'_> {
         self.go(pc);
         (self.at_poll_point, self.polled) = (true, false);
         self.code.polls += 1;
-        if self.trouble_is_due() || self.icount >= self.limit {
+        // with no frame left for a call, the run loop goes on at the callee
+        if self.trouble_is_due() || self.icount >= self.limit || self.code.depth as usize >= DEPTH {
             return UNWIND;
         }
         let (regs, cpsr) = (self.regs, self.cpsr);

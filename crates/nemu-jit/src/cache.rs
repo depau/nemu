@@ -9,7 +9,7 @@ use nemu_cpu_arm926::{Cpu, Jit, Ran};
 
 use crate::cranelift::{Compiler, Finished};
 use crate::function::{shape, Hints, Op, COST_FUNCTION};
-use crate::lift::{lift, Access, Context, Kind};
+use crate::lift::{lift, Access, Context, Kind, Trust};
 use crate::profile::{Block, Jump, Profile};
 
 /// What the interpreter needs for an instruction more than compiled code, in ns, with
@@ -119,6 +119,8 @@ pub struct Translator {
     interpreter: usize,
     targets: Box<[Target]>,
     accesses: FxHashMap<u32, Missed>,
+    /// Entries of units where an access failed that others relied on.
+    left: FxHashMap<u32, ()>,
     /// Page table words that say where code and windows are.
     tables: FxHashMap<u32, ()>,
     /// Entries that were looked at in vain: the function, and its work until the next look.
@@ -157,6 +159,7 @@ impl Translator {
             interpreter: 0,
             targets: vec![NO_TARGET; TARGETS].into(),
             accesses: FxHashMap::default(),
+            left: FxHashMap::default(),
             tables: FxHashMap::default(),
             vain: vec![(0, 0, 0); TARGETS].into(),
             idle: FxHashMap::default(),
@@ -391,6 +394,15 @@ impl Context for Lift<'_, '_, '_> {
         self.cache.access(pc)
     }
 
+    fn trust(&self, pc: u32) -> Trust {
+        match self.cache.accesses.get(&pc) {
+            None if self.cache.left.contains_key(&self.unit) => Trust::Alone,
+            None => Trust::Guess,
+            Some(missed) if missed.ram => Trust::Alone,
+            Some(_) => Trust::Known,
+        }
+    }
+
     fn constant(&mut self, va: u32) -> Option<u32> {
         // a literal in RAM may be a variable
         let page = self.cpu.code_page(va).filter(|p| va & 3 == 0 && !p.writable)?;
@@ -468,7 +480,10 @@ impl Jit for Translator {
                     _ if inside(flash) => missed.flash = true,
                     _ => missed.other = true,
                 }
-                if self.access(site.place.pc) != tried {
+                if site.place.poll {
+                    self.left.insert(site.unit, ());
+                    self.lose(site.unit, COST_EXIT); // it ends there, for the sake of others
+                } else if self.access(site.place.pc) != tried {
                     self.lose(site.unit, COST_ONE);
                 }
             }

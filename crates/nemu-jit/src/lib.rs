@@ -5,6 +5,8 @@
 mod cache;
 #[cfg(feature = "cranelift")]
 mod cranelift;
+#[cfg(feature = "cranelift")]
+mod facts;
 #[cfg(any(feature = "cranelift", test))]
 mod function;
 #[cfg(feature = "cranelift")]

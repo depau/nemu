@@ -11,8 +11,7 @@ use std::mem::offset_of;
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
-use crate::function::SLOTS;
-use crate::lift::{Bin, Cc, Emit};
+use crate::lift::{Bin, Cc, Emit, VARIABLES};
 
 pub struct Compiler {
     isa: OwnedTargetIsa,
@@ -185,7 +184,7 @@ impl Compiler {
 pub struct Clif<'a> {
     b: FunctionBuilder<'a>,
     state: Value,
-    vars: [Variable; SLOTS + 1],
+    vars: [Variable; VARIABLES],
     guest: MemFlagsData,
     code: SigRef,
     helper: SigRef,
@@ -331,20 +330,20 @@ impl Emit for Clif<'_> {
         self.b.ins().return_(&[v]);
     }
 
-    fn in_window(&mut self, window: usize, at: Value, shift: u32) -> Value {
+    fn in_window(&mut self, window: usize, offset: Value) -> Value {
         let host = self.window_pointer(window, offset_of!(Window, host));
-        self.element(host, at, 1 << shift)
+        self.element(host, offset, 1)
     }
 
-    fn code_bits(&mut self, window: usize, word: Value, words: u32) -> Value {
+    fn code_bits(&mut self, window: usize, word: Value, mask: u32) -> Value {
         let bits = self.window_pointer(window, offset_of!(Window, bits));
-        // at most 16 bits from any of the 8 in a byte
+        // at most 25 bits from any of the 8 in a byte
         let byte = self.b.ins().ushr_imm_u(word, 3);
         let at = self.element(bits, byte, 1);
         let near = self.b.ins().load(I32, STATE.with_aligned(false), at, 0);
         let first = self.b.ins().band_imm_u(word, 7);
         let near = self.b.ins().ushr(near, first);
-        self.b.ins().band_imm_u(near, (1 << words) - 1)
+        self.b.ins().band_imm_u(near, i64::from(mask))
     }
 
     fn tlb(&mut self, va: Value, write: bool) -> (Value, Value) {
@@ -373,8 +372,8 @@ impl Emit for Clif<'_> {
         (ok, self.element(page, offset, 1))
     }
 
-    fn load(&mut self, p: Value, offset: u32, size: u32, signed: bool) -> Value {
-        let (f, o) = (self.guest, offset as i32);
+    fn load(&mut self, p: Value, o: i32, size: u32, signed: bool) -> Value {
+        let f = self.guest;
         let i = self.b.ins();
         match (size, signed) {
             (1, false) => i.uload8(I32, f, p, o),
@@ -385,8 +384,8 @@ impl Emit for Clif<'_> {
         }
     }
 
-    fn store(&mut self, p: Value, offset: u32, size: u32, v: Value) {
-        let (f, o) = (self.guest, offset as i32);
+    fn store(&mut self, p: Value, o: i32, size: u32, v: Value) {
+        let f = self.guest;
         let i = self.b.ins();
         match size {
             1 => i.istore8(f, v, p, o),

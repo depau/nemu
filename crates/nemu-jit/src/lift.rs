@@ -3,8 +3,10 @@
 //! Registers and flags are variables of the host function. What they hold in the CPU state
 //! is out of date where they are `dirty`: every way out writes those back.
 
+use nemu_cpu_arm926::fxhash::FxHashMap;
 use nemu_cpu_arm926::jit::{layout, Place, Window, DEPTH};
 
+use crate::facts::{Analysis, Bits, Check, Name, Plan};
 use crate::function::{is_bx, Block, Flow, Hints, Op, Shape, ALL, C, N, NZCV, SLOTS, V, Z};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -46,7 +48,7 @@ pub trait Emit {
     type B: Copy;
 
     fn imm(&mut self, v: u32) -> Self::V;
-    /// The variable of a slot, or, at [`SLOTS`], the instructions left.
+    /// One of the [`VARIABLES`]. The slots of the guest state come first.
     fn get(&mut self, slot: usize) -> Self::V;
     fn set(&mut self, slot: usize, v: Self::V);
     fn bin(&mut self, op: Bin, a: Self::V, b: Self::V) -> Self::V;
@@ -68,14 +70,14 @@ pub trait Emit {
     fn switch(&mut self, v: Self::V, targets: &[(u32, Self::B)], otherwise: Self::B);
     fn ret(&mut self, v: Self::V);
 
-    /// Where offset `at` << `shift` of a window is.
-    fn in_window(&mut self, window: usize, at: Self::V, shift: u32) -> Self::P;
-    /// Not 0 if code lies in one of `words` words from `word` on.
-    fn code_bits(&mut self, window: usize, word: Self::V, words: u32) -> Self::V;
+    /// Where the byte at `offset` in a window is.
+    fn in_window(&mut self, window: usize, offset: Self::V) -> Self::P;
+    /// Not 0 if code lies in one of the words that `mask` selects, up to 25 from `word` on.
+    fn code_bits(&mut self, window: usize, word: Self::V, mask: u32) -> Self::V;
     /// Look up a TLB entry: is it there with the rights, and where is the address?
     fn tlb(&mut self, va: Self::V, write: bool) -> (Self::V, Self::P);
-    fn load(&mut self, p: Self::P, offset: u32, size: u32, signed: bool) -> Self::V;
-    fn store(&mut self, p: Self::P, offset: u32, size: u32, v: Self::V);
+    fn load(&mut self, p: Self::P, offset: i32, size: u32, signed: bool) -> Self::V;
+    fn store(&mut self, p: Self::P, offset: i32, size: u32, v: Self::V);
 
     /// Call the function at `offset` in the state.
     fn helper(&mut self, offset: usize, a: Self::V, b: Self::V) -> Self::V;
@@ -110,12 +112,26 @@ pub enum Kind {
     Exit,
 }
 
+/// What is known of how a memory instruction gets at its data.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Trust {
+    /// It never failed, or never ran.
+    Guess,
+    /// It failed, and this is what it met.
+    Known,
+    /// It failed although its address was right: near code, misaligned, or because of what it
+    /// did for others. None should rely on it again.
+    Alone,
+}
+
 /// What the lifter needs from the code cache.
 pub trait Context {
     /// A number for a place that calls back into Rust.
     fn place(&mut self, place: Place, kind: Kind) -> u32;
     fn cell(&mut self, callee: u32) -> u32;
     fn access(&self, pc: u32) -> Access;
+    /// What is behind it.
+    fn trust(&self, pc: u32) -> Trust;
     /// The word at a constant address, if it can only change like code does.
     fn constant(&mut self, va: u32) -> Option<u32>;
 }
@@ -160,7 +176,12 @@ pub struct Lifter<'a, E: Emit, X> {
     windows: &'a [Window; 2],
     function: u32,
     blocks: Vec<E::B>,
+    /// Returns [`RESULT`], which is not for this function.
+    pass_on: E::B,
     dirty_at: Vec<u32>,
+    plans: FxHashMap<u32, Plan>,
+    /// Host addresses of values plus a constant, known to be in their window, in this block.
+    pointers: Vec<(Name, E::P, i32)>,
     flags: Flags<E::V>,
     /// Slots that differ from the state.
     dirty: u32,
@@ -169,6 +190,10 @@ pub struct Lifter<'a, E: Emit, X> {
 }
 
 const LEFT: usize = SLOTS;
+/// What a call or helper returned.
+const RESULT: usize = SLOTS + 1;
+/// Variables that a code generator must have.
+pub const VARIABLES: usize = SLOTS + 2;
 
 /// Is it a plain `ldr pc,[..]`?
 fn loads_pc(op: Op) -> bool {
@@ -241,8 +266,11 @@ pub fn lift<E: Emit, X: Context>(
     windows: &[Window; 2],
     function: u32,
 ) -> E {
+    let plans = Analysis::plan(shape, hints, windows, &|pc| x.access(pc), &|pc| x.trust(pc));
+    let mut e = e;
+    let pass_on = e.block();
     let mut l =
-        Lifter { e, x, shape, hints, windows, function, blocks: Vec::new(), dirty_at: dirty_at_start(shape, hints), flags: Flags::KNOWN, dirty: 0, done: 0 };
+        Lifter { pass_on, e, x, shape, hints, windows, function, blocks: Vec::new(), dirty_at: dirty_at_start(shape, hints), plans, pointers: Vec::new(), flags: Flags::KNOWN, dirty: 0, done: 0 };
     l.reload(ALL);
     let left = l.e.field(layout::LEFT);
     l.e.set(LEFT, left);
@@ -253,8 +281,13 @@ pub fn lift<E: Emit, X: Context>(
         l.flags = Flags::KNOWN;
         l.dirty = l.dirty_at[i];
         l.done = 0;
+        l.pointers.clear();
         l.lift_block(block);
     }
+    l.e.start(pass_on, true);
+    l.e.cold();
+    let r = l.e.get(RESULT);
+    l.e.ret(r);
     l.e
 }
 
@@ -451,10 +484,10 @@ impl<E: Emit, X: Context> Lifter<'_, E, X> {
         self.e.imm(id)
     }
 
-    /// A place to interpret `op`.
-    fn one(&mut self, op: Op) -> E::V {
-        let kind = Kind::One(self.x.access(op.pc));
-        self.place(op.pc, op.raw, false, kind)
+    /// A place to interpret `op`, and to leave compiled code behind it if `leaves`.
+    fn one(&mut self, op: Op, leaves: bool) -> E::V {
+        let kind = Kind::One(self.tries(op));
+        self.place(op.pc, op.raw, leaves, kind)
     }
 
     /// The place of a call that returns to `ret`.
@@ -473,20 +506,22 @@ impl<E: Emit, X: Context> Lifter<'_, E, X> {
 
     /// Return `r` if it is not `next`, and go on otherwise.
     fn expect(&mut self, r: E::V, next: E::V) {
-        let (other, same) = (self.e.block(), self.e.block());
+        let same = self.e.block();
         let differs = self.e.cmp(Cc::Ne, r, next);
-        self.e.branch(differs, other, same);
-        self.e.start(other, true);
-        self.e.cold();
-        self.e.ret(r);
+        self.e.set(RESULT, r);
+        self.e.branch(differs, self.pass_on, same);
         self.e.start(same, true);
     }
 
     /// At the poll point `pc`, after [`Lifter::count`]: poll if it is due. If `saved`, the
     /// state is up to date.
     fn poll(&mut self, left: E::V, place: impl FnOnce(&mut Self) -> E::V, pc: E::V, saved: bool) {
-        let (due, go) = (self.e.block(), self.e.block());
         let c = self.cmp_imm(Cc::Les, left, 0);
+        self.poll_if(c, place, pc, saved);
+    }
+
+    fn poll_if(&mut self, c: E::V, place: impl FnOnce(&mut Self) -> E::V, pc: E::V, saved: bool) {
+        let (due, go) = (self.e.block(), self.e.block());
         self.e.branch(c, due, go);
         self.e.start(due, true);
         self.e.cold();
@@ -527,7 +562,7 @@ impl<E: Emit, X: Context> Lifter<'_, E, X> {
 
     /// Let the interpreter do `op`. The state must be saved. Goes on if it runs through.
     fn interpret(&mut self, op: Op, va: E::V) {
-        let id = self.one(op);
+        let id = self.one(op, false);
         let r = self.e.helper(layout::INTERPRET_ONE, id, va);
         let next = self.e.imm(op.next());
         self.expect(r, next);
@@ -560,19 +595,12 @@ impl<E: Emit, X: Context> Lifter<'_, E, X> {
         let left = self.count();
         self.save();
         let ret = op.next();
-        self.poll(left, |l| l.call_place(ret), pc, true);
-
+        // a poll also unwinds if the call would be too deep
         let depth = self.e.field(layout::DEPTH);
-        let (deep, go) = (self.e.block(), self.e.block());
-        let c = self.cmp_imm(Cc::Geu, depth, DEPTH as u32);
-        self.e.branch(c, deep, go);
-        self.e.start(deep, true);
-        self.e.cold();
-        // the run loop goes on at the callee
-        let id = self.call_place(ret);
-        let r = self.e.helper(layout::LEAVE, id, pc);
-        self.e.ret(r);
-        self.e.start(go, true);
+        let deep = self.cmp_imm(Cc::Geu, depth, DEPTH as u32);
+        let due = self.cmp_imm(Cc::Les, left, 0);
+        let due = self.e.bin(Bin::Or, deep, due);
+        self.poll_if(due, |l| l.call_place(ret), pc, true);
 
         self.e.open_call(depth, self.function, ret);
         let deeper = self.bin_imm(Bin::Add, depth, 1);
@@ -589,16 +617,16 @@ impl<E: Emit, X: Context> Lifter<'_, E, X> {
                 self.e.branch(hit, known, unknown);
                 self.e.start(known, true);
                 let r = self.e.call(code, pc);
-                self.e.set(C, r); // all variables are free here
+                self.e.set(RESULT, r);
                 self.e.goto(after);
                 self.e.start(unknown, true);
                 self.e.cold();
                 let code = self.e.interpreter();
                 let r = self.e.call(code, pc);
-                self.e.set(C, r);
+                self.e.set(RESULT, r);
                 self.e.goto(after);
                 self.e.start(after, true);
-                self.e.get(C)
+                self.e.get(RESULT)
             }
         };
         self.dirty = 0;
@@ -611,11 +639,8 @@ impl<E: Emit, X: Context> Lifter<'_, E, X> {
         for &to in others.iter().filter(|&&to| to != ret && self.shape.index.contains_key(&to)) {
             places.push((to, self.e.block()));
         }
-        let elsewhere = self.e.block();
-        self.e.switch(r, &places, elsewhere);
-        self.e.start(elsewhere, true);
-        self.e.cold();
-        self.e.ret(r);
+        self.e.set(RESULT, r);
+        self.e.switch(r, &places, self.pass_on);
         for (pc, block) in places {
             self.e.start(block, true);
             self.e.set_field(layout::DEPTH, depth);
@@ -666,59 +691,116 @@ impl<E: Emit, X: Context> Lifter<'_, E, X> {
 
     // ----- memory -------------------------------------------------------------------------
 
-    /// Do the access `op` with `fast`, which gets the host address of `va`. Where that cannot
-    /// be done directly, the interpreter does the whole instruction.
-    /// `va` must hold `words` of `size` bytes; `fast` may only do things that cannot fail.
-    fn access(&mut self, op: Op, va: E::V, words: u32, size: u32, write: bool, fast: impl FnOnce(&mut Self, E::P)) {
-        let kind = self.x.access(op.pc);
-        let shift = size.trailing_zeros();
-        let (slow, after) = (self.e.block(), self.e.block());
-        let pointer = match kind {
-            Access::Window(w) if self.windows[w].size >> shift >= words && (!write || !self.windows[w].bits.is_null()) => {
-                let Window { va: base, size: bytes, .. } = self.windows[w];
-                let offset = self.bin_imm(Bin::Sub, va, base);
-                // bits that say it is misaligned become the highest
-                let at = if shift == 0 { offset } else { self.bin_imm(Bin::Ror, offset, shift) };
-                let ok = self.cmp_imm(Cc::Ltu, at, (bytes >> shift) - (words - 1));
-                let inside = self.e.block();
-                self.e.branch(ok, inside, slow);
-                self.e.start(inside, true);
-                if write {
-                    let word = if shift == 2 { at } else { self.bin_imm(Bin::Shr, at, 2 - shift) };
-                    let code = self.e.code_bits(w, word, words);
-                    let clear = self.e.block();
-                    self.e.branch(code, slow, clear);
-                    self.e.start(clear, true);
-                }
-                Some(self.e.in_window(w, at, shift))
+    /// Make sure that the access is inside window `w` and writes no code. Goes on where it is, and
+    /// returns the host address. Where it is not, `op` is left to the interpreter: on a side path
+    /// that ends if `ends` or others rely on this, else in the block returned.
+    fn enter_window(&mut self, op: Op, w: usize, va: E::V, bytes: u32, size: u32, write: bool, ends: bool) -> (E::P, i32, Option<E::B>) {
+        let base = self.windows[w].va;
+        let known = self.plans.get(&op.pc).copied();
+        let (check, bits, leaves) = match known {
+            Some(plan) => (plan.check, plan.bits, [plan.check_leaves, plan.bits_leave]),
+            None => {
+                let check = Check { first: 0, bytes, shift: size.trailing_zeros() };
+                let bits = Bits { first: 0, mask: (1 << bytes.div_ceil(4)) - 1 };
+                (Some(check), write.then_some(bits), [false; 2])
             }
-            Access::Tlb => {
-                let low = self.bin_imm(Bin::And, va, size - 1);
-                let in_page = self.bin_imm(Bin::And, va, 0xFFF);
-                let last = self.cmp_imm(Cc::Gtu, in_page, 4096 - words * size);
-                let bad = self.e.bin(Bin::Or, low, last);
-                let fits = self.e.block();
-                self.e.branch(bad, slow, fits);
-                self.e.start(fits, true);
-                let (hit, p) = self.e.tlb(va, write);
-                let there = self.e.block();
-                self.e.branch(hit, there, slow);
-                self.e.start(there, true);
-                Some(p)
-            }
-            _ => None,
         };
-        match pointer {
-            Some(p) => {
-                self.aside(|l| fast(l, p));
-                self.e.goto(after);
+        let shared = known.and_then(|p| Some((*self.pointers.iter().find(|q| q.0 == p.value.0)?, p.value.1)));
+        let (p, o) = match shared {
+            Some(((_, p, at), offset)) if check.is_none() => (p, offset - at),
+            _ => {
+                let offset = self.bin_imm(Bin::Sub, va, base);
+                (self.e.in_window(w, offset), 0)
             }
-            None => self.e.goto(slow),
+        };
+        // the side path that comes back, and the one that does not
+        let mut slow = [None, None];
+        let same = check.is_some() && bits.is_some() && leaves[0] == leaves[1];
+        let mut step = |l: &mut Self, c: E::V, leaves: bool, slow_if: bool, last: bool| {
+            let side = *slow[usize::from(leaves)].get_or_insert_with(|| l.e.block());
+            let go = l.e.block();
+            l.e.branch(c, if slow_if { side } else { go }, if slow_if { go } else { side });
+            if last && (leaves || ends) {
+                let slow = side;
+                l.e.start(slow, true);
+                l.e.cold();
+                l.save();
+                let id = l.one(op, leaves);
+                let r = l.e.helper(layout::INTERPRET_ONE, id, va);
+                l.e.ret(r);
+            }
+            l.e.start(go, true);
+        };
+        if let Some(Check { first, bytes, shift }) = check {
+            let offset = self.bin_imm(Bin::Sub, va, base.wrapping_sub(first as u32));
+            // bits that say it is misaligned become the highest
+            let at = if shift == 0 { offset } else { self.bin_imm(Bin::Ror, offset, shift) };
+            let ok = self.cmp_imm(Cc::Leu, at, (self.windows[w].size - bytes) >> shift);
+            step(self, ok, leaves[0], false, !same);
         }
+        if let Some(Bits { first, mask }) = bits {
+            let offset = self.bin_imm(Bin::Sub, va, base.wrapping_sub(first as u32));
+            let word = self.bin_imm(Bin::Shr, offset, 2);
+            let code = self.e.code_bits(w, word, mask);
+            step(self, code, leaves[1], true, true);
+        }
+        if let Some(plan) = known.filter(|p| p.always && (p.check.is_none() || p.check_leaves)) {
+            if shared.is_none() {
+                self.pointers.push((plan.value.0, p, plan.value.1));
+            }
+        }
+        (p, o, slow[0].filter(|_| !ends))
+    }
+
+    fn tries(&self, op: Op) -> Access {
+        match self.plans.get(&op.pc) {
+            Some(plan) => Access::Window(plan.window),
+            None => self.x.access(op.pc),
+        }
+    }
+
+    /// Can `op` go through a window?
+    fn window(&self, op: Op, bytes: u32, write: bool) -> Option<usize> {
+        if let Some(plan) = self.plans.get(&op.pc) {
+            return Some(plan.window);
+        }
+        let Access::Window(w) = self.x.access(op.pc) else { return None };
+        (self.windows[w].size >= bytes && (!write || !self.windows[w].bits.is_null())).then_some(w)
+    }
+
+    /// Do the access `op` with `fast`, which gets the host address of `va` as a pointer and an
+    /// offset. Where that cannot be done directly, the interpreter does the whole instruction.
+    /// `va` must hold `words` of `size` bytes; `fast` may only do things that cannot fail.
+    fn access(&mut self, op: Op, va: E::V, words: u32, size: u32, write: bool, fast: impl FnOnce(&mut Self, E::P, i32)) {
+        let (p, o, slow) = if let Some(w) = self.window(op, words * size, write) {
+            self.enter_window(op, w, va, words * size, size, write, false)
+        } else if self.tries(op) == Access::Tlb {
+            let low = self.bin_imm(Bin::And, va, size - 1);
+            let in_page = self.bin_imm(Bin::And, va, 0xFFF);
+            let last = self.cmp_imm(Cc::Gtu, in_page, 4096 - words * size);
+            let bad = self.e.bin(Bin::Or, low, last);
+            let (slow, fits, there) = (self.e.block(), self.e.block(), self.e.block());
+            self.e.branch(bad, slow, fits);
+            self.e.start(fits, true);
+            let (hit, p) = self.e.tlb(va, write);
+            self.e.branch(hit, there, slow);
+            self.e.start(there, true);
+            (p, 0, Some(slow))
+        } else {
+            self.save();
+            self.interpret(op, va);
+            self.dirty |= op.writes();
+            return;
+        };
+        let Some(slow) = slow else { return fast(self, p, o) };
+        let after = self.e.block();
+        self.aside(|l| {
+            fast(l, p, o);
+            l.settle();
+        });
+        self.e.goto(after);
         self.e.start(slow, true);
-        if pointer.is_some() {
-            self.e.cold();
-        }
+        self.e.cold();
         self.save();
         self.interpret(op, va);
         self.e.goto(after);
@@ -728,8 +810,8 @@ impl<E: Emit, X: Context> Lifter<'_, E, X> {
 
     /// Load `size` bytes at `va` into `rd`; `base` is written back before.
     fn load(&mut self, op: Op, va: E::V, size: u32, signed: bool, rd: usize, base: Option<(usize, E::V)>) {
-        self.access(op, va, 1, size, false, |l, p| {
-            let v = l.e.load(p, 0, size, signed);
+        self.access(op, va, 1, size, false, |l, p, o| {
+            let v = l.e.load(p, o, size, signed);
             if let Some((rn, v)) = base {
                 l.write(rn, v);
             }
@@ -738,8 +820,8 @@ impl<E: Emit, X: Context> Lifter<'_, E, X> {
     }
 
     fn store(&mut self, op: Op, va: E::V, size: u32, v: E::V, base: Option<(usize, E::V)>) {
-        self.access(op, va, 1, size, true, |l, p| {
-            l.e.store(p, 0, size, v);
+        self.access(op, va, 1, size, true, |l, p, o| {
+            l.e.store(p, o, size, v);
             if let Some((rn, v)) = base {
                 l.write(rn, v);
             }
@@ -747,9 +829,9 @@ impl<E: Emit, X: Context> Lifter<'_, E, X> {
     }
 
     fn store_list(&mut self, op: Op, va: E::V, values: Vec<E::V>, base: Option<(usize, E::V)>) {
-        self.access(op, va, values.len() as u32, 4, true, |l, p| {
+        self.access(op, va, values.len() as u32, 4, true, |l, p, o| {
             for (i, v) in values.into_iter().enumerate() {
-                l.e.store(p, 4 * i as u32, 4, v);
+                l.e.store(p, o + 4 * i as i32, 4, v);
             }
             if let Some((rn, v)) = base {
                 l.write(rn, v);
@@ -759,9 +841,9 @@ impl<E: Emit, X: Context> Lifter<'_, E, X> {
 
     /// Load the registers in `list` from `va` on; `base` is written back before.
     fn load_list(&mut self, op: Op, va: E::V, list: u32, base: Option<(usize, E::V)>) {
-        self.access(op, va, list.count_ones(), 4, false, |l, p| {
+        self.access(op, va, list.count_ones(), 4, false, |l, p, o| {
             let regs: Vec<usize> = (0..15).filter(|r| list >> r & 1 != 0).collect();
-            let values: Vec<E::V> = (0..regs.len()).map(|i| l.e.load(p, 4 * i as u32, 4, false)).collect();
+            let values: Vec<E::V> = (0..regs.len()).map(|i| l.e.load(p, o + 4 * i as i32, 4, false)).collect();
             if let Some((rn, v)) = base {
                 l.write(rn, v);
             }
@@ -774,32 +856,14 @@ impl<E: Emit, X: Context> Lifter<'_, E, X> {
     /// The same if pc is loaded too, which ends the block. pc is the last word. The slow path
     /// has its own end: where the interpreter jumped.
     fn load_list_and_jump(&mut self, op: Op, va: E::V, list: u32, base: Option<(usize, E::V)>, calls: bool) {
-        let n = list.count_ones();
-        let slow = self.e.block();
-        let Access::Window(w) = self.x.access(op.pc) else {
+        let bytes = 4 * list.count_ones();
+        let Some(w) = self.window(op, bytes, false) else {
             self.save();
-            self.finish(op, va);
-            return;
+            return self.finish(op, va);
         };
-        let Window { va: start, size, .. } = self.windows[w];
-        if size >> 2 < n {
-            self.save();
-            self.finish(op, va);
-            return;
-        }
-        let offset = self.bin_imm(Bin::Sub, va, start);
-        let at = self.bin_imm(Bin::Ror, offset, 2);
-        let ok = self.cmp_imm(Cc::Ltu, at, (size >> 2) - (n - 1));
-        let inside = self.e.block();
-        self.e.branch(ok, inside, slow);
-        self.e.start(slow, true);
-        self.e.cold();
-        self.save();
-        self.finish(op, va);
-        self.e.start(inside, true);
-        let p = self.e.in_window(w, at, 2);
+        let (p, o, _) = self.enter_window(op, w, va, bytes, 4, false, true);
         let regs: Vec<usize> = (0..15).filter(|r| list >> r & 1 != 0).collect();
-        let values: Vec<E::V> = (0..=regs.len()).map(|i| self.e.load(p, 4 * i as u32, 4, false)).collect();
+        let values: Vec<E::V> = (0..=regs.len()).map(|i| self.e.load(p, o + 4 * i as i32, 4, false)).collect();
         if let Some((rn, v)) = base {
             self.write(rn, v);
         }
@@ -814,7 +878,7 @@ impl<E: Emit, X: Context> Lifter<'_, E, X> {
     /// Let the interpreter do `op`, which ends the block, and return where it went. The state
     /// must be saved.
     fn finish(&mut self, op: Op, va: E::V) {
-        let id = self.one(op);
+        let id = self.one(op, false);
         let r = self.e.helper(layout::INTERPRET_ONE, id, va);
         self.e.ret(r);
     }
@@ -841,13 +905,24 @@ impl<E: Emit, X: Context> Lifter<'_, E, X> {
                         return;
                     }
                     let c = self.holds(op.condition());
-                    let (taken, not) = (self.e.block(), self.e.block());
-                    self.e.branch(c, taken, not);
-                    self.e.start(taken, true);
-                    self.aside(|l| {
-                        l.settle();
-                        l.follow(to, poll);
-                    });
+                    let not = self.e.block();
+                    match self.shape.index.get(&to) {
+                        Some(&block) if !poll => {
+                            // both ways count here, so that the taken one needs no block of its own
+                            self.count();
+                            self.aside(Self::settle);
+                            self.e.branch(c, self.blocks[block], not);
+                        }
+                        _ => {
+                            let taken = self.e.block();
+                            self.e.branch(c, taken, not);
+                            self.e.start(taken, true);
+                            self.aside(|l| {
+                                l.settle();
+                                l.follow(to, poll);
+                            });
+                        }
+                    }
                     self.e.start(not, true);
                 }
                 Flow::Leave => {
