@@ -406,6 +406,10 @@ Wishes of the user that nobody works on yet, in no order.
   Nemu's number is 6368. Each phone's number may come from its key or the like,
   so that phones of different devices do not clash. With this it is no longer
   called "Bluetooth range".
+  The phone book of the SIM card comes with Nemu's number, the other phones and
+  those of linked devices. Each phone has an inbox and history of its own; the
+  messages to 6368 do not go onto the SIM card ("i'd prefer each phone to have
+  its own inbox/history").
   **Real messages of the device's SIM, decided 2026-12-27, for later:** they come
   in and go out by themselves, "with toggles for allowing it in the settings,
   maybe an optional confirmation message before actually allowing anything
