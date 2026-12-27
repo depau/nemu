@@ -161,14 +161,13 @@ pub fn single_entries(blocks: &mut impl Blocks, cold: &[bool]) {
             entries.sort_unstable();
             entries.dedup();
             let [entry] = entries[..] else {
-                let count = blocks.next().len();
                 let head = blocks.select(&entries);
                 knot.extend(head + 1..blocks.next().len() as u32); // what else it is made of
                 for (n, &entry) in entries.iter().enumerate() {
                     // apart, since only one of them is in the loop
                     let (outer, inner) = (blocks.note(n as u32, head), blocks.note(n as u32, head));
-                    for from in 0..count {
-                        blocks.redirect(from as u32, entry, if inside[from] { inner } else { outer });
+                    for (from, &inside) in (0..).zip(&inside) {
+                        blocks.redirect(from, entry, if inside { inner } else { outer });
                     }
                     knot.push(inner);
                 }

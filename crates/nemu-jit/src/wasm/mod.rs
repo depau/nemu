@@ -27,6 +27,11 @@ pub const SAVED: u64 = 12;
 pub const SAVED_ASIDE: u64 = 12;
 /// Functions that wait for others while more are chosen.
 pub const AT_ONCE: u32 = BATCH as u32;
+/// Functions that an earlier session knew are compiled for that many ns each time the interpreter
+/// looks for code, which it does after a few instructions: ahead of their use, and when they are
+/// needed.
+pub const SPREAD: u64 = 10;
+pub const URGENT: u64 = 800;
 
 /// A module is made of that many functions, or bytes of them.
 const BATCH: usize = 16;
@@ -37,7 +42,7 @@ const PATIENCE: u32 = 2_000;
 /// Bytes of modules, from where on all are dropped. An engine needs several times as much.
 const MOST_BYTES: usize = 16 << 20;
 /// Slots that the function table grows by.
-const GROWTH: u32 = 64;
+const GROWTH: u32 = 256;
 
 /// The type of 32-bit numbers.
 const I32: u8 = 0x7F;

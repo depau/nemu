@@ -306,8 +306,8 @@ impl Emit for Builder {
                     Bin::Sar => (x as i32 >> (y & 31)) as u32,
                     Bin::Ror => x.rotate_right(y & 31),
                     Bin::Mul => x.wrapping_mul(y),
-                    Bin::MulHiU => (u64::from(x) * u64::from(y) >> 32) as u32,
-                    Bin::MulHiS => (i64::from(x as i32) * i64::from(y as i32) >> 32) as u32,
+                    Bin::MulHiU => ((u64::from(x) * u64::from(y)) >> 32) as u32,
+                    Bin::MulHiS => ((i64::from(x as i32) * i64::from(y as i32)) >> 32) as u32,
                 };
                 return self.imm(v);
             }
@@ -323,9 +323,11 @@ impl Emit for Builder {
                 }
                 (Bin::Add, y) => {
                     let Inst { kind, a: x, b: z, .. } = self.insts[a as usize];
-                    if let Some(z) = Some(z).filter(|_| kind == Kind::Binary(op::ADD)).and_then(|z| self.constant(z)) {
-                        let sum = self.imm(y.wrapping_add(z));
-                        return self.bin(Bin::Add, x, sum);
+                    if kind == Kind::Binary(op::ADD) {
+                        if let Some(z) = self.constant(z) {
+                            let sum = self.imm(y.wrapping_add(z));
+                            return self.bin(Bin::Add, x, sum);
+                        }
                     }
                 }
                 _ => {}

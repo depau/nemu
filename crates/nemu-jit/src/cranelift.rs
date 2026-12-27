@@ -23,6 +23,9 @@ pub const SAVED_ASIDE: u64 = 32;
 /// Functions that the other thread has at most while more are chosen for it. A new choice
 /// takes the most urgent one, so this is what an urgent one has to wait for.
 pub const AT_ONCE: u32 = 2;
+/// There is no need to spread the work: the guest does not wait.
+pub const SPREAD: u64 = u64::MAX;
+pub const URGENT: u64 = u64::MAX;
 
 pub struct Compiler {
     isa: OwnedTargetIsa,

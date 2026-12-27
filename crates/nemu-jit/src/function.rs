@@ -250,13 +250,14 @@ pub struct Shape {
     pub cost: u64,
 }
 
-/// Estimated time to compile, in ns, see "Compile time" in docs/jit.md.
-pub const COST_FUNCTION: u64 = 110_000;
-const COST_BLOCK: u64 = 46_000;
-const COST_ACCESS: u64 = 38_000;
-const COST_OP: u64 = 6_000;
+/// Estimated time to compile, in ns, see "Compile time" in docs/jit.md: with Cranelift, and to
+/// wasm with an engine's simplest compiler.
+pub const COST_FUNCTION: u64 = if cfg!(target_arch = "wasm32") { 100_000 } else { 110_000 };
+const COST_BLOCK: u64 = if cfg!(target_arch = "wasm32") { 12_000 } else { 46_000 };
+const COST_ACCESS: u64 = if cfg!(target_arch = "wasm32") { 10_000 } else { 38_000 };
+const COST_OP: u64 = if cfg!(target_arch = "wasm32") { 1_500 } else { 6_000 };
 /// A function that would cost more ends at its jumps through registers.
-const COST_MOST: u64 = 5_000_000;
+const COST_MOST: u64 = if cfg!(target_arch = "wasm32") { 1_250_000 } else { 5_000_000 };
 
 fn cost(op: Op) -> u64 {
     let ends = !matches!(op.flow(None), Flow::Next);

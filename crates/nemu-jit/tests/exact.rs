@@ -19,6 +19,8 @@ mod node {
     extern "C" {
         fn print(at: *const u8, bytes: usize);
         fn effort() -> u32;
+        /// From now on the engine refuses every n-th module, or none if that is 0.
+        pub fn refuse(every: u32);
     }
 
     pub fn say(text: &str) {
@@ -734,6 +736,19 @@ fn random_programs_compiled_aside() {
     programs(6_000_000, 10, Some(200_003), false, SOON, false, true);
 }
 
+/// The interpreter goes on with functions that the engine does not take.
+#[cfg(target_arch = "wasm32")]
+#[test]
+#[no_mangle]
+fn random_programs_when_modules_are_refused() {
+    for (every, first) in [(2, 12_000_000), (7, 13_000_000)] {
+        // SAFETY: it only sets a number
+        unsafe { node::refuse(every) };
+        programs(first, 20, None, false, SOON, true, false);
+        programs(first + 500_000, 3, Some(200_003), false, SOON, true, true);
+    }
+}
+
 // ----- what an earlier session learned --------------------------------------------------
 
 /// Change what was learned at random, in some of the numbers it consists of. What is refused
@@ -801,7 +816,10 @@ fn learned_programs(first: u32, n: u32, trouble: Option<u64>, scattered: bool, a
         other = saved;
     }
     println!("{}% ran in compiled code, {}% before", 100 - 100 * interpreted / all, 100 - 100 * interpreted_first / all);
-    assert!(trouble.is_some() || interpreted < all / 4);
+    // where compiling is cheap it is done earlier, and functions reach the limit of versions with
+    // less known of them
+    let most = if cfg!(target_arch = "wasm32") { all / 2 } else { all / 4 };
+    assert!(trouble.is_some() || interpreted < most);
 }
 
 /// Damaged host code is not used, wherever the damage is. There is none to save on wasm32.

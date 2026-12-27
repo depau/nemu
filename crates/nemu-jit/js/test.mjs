@@ -3,13 +3,13 @@
 //   node crates/nemu-jit/js/test.mjs [part of a test's name]
 //
 // NEMU_JIT_EFFORT=n tries n times as much random code. NO_TAIL_CALLS=1 is an engine that does not
-// have them, and REFUSE=n one that refuses every n-th module. CARGO_TARGET_DIR works as always.
+// have them. CARGO_TARGET_DIR works as always.
 
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import * as nemu_jit from "./nemu_jit.js";
 
-const { NEMU_JIT_EFFORT: effort = 1, NO_TAIL_CALLS: noTailCalls, REFUSE: refuse } = process.env;
+const { NEMU_JIT_EFFORT: effort = 1, NO_TAIL_CALLS: noTailCalls } = process.env;
 const wanted = process.argv[2] ?? "";
 
 const cargo = spawnSync(
@@ -36,11 +36,11 @@ for (const file of files) {
   const exports = WebAssembly.Module.exports(module).filter((e) => e.kind === "function").map((e) => e.name);
   const tests = exports.includes("begin") ? exports.filter((n) => !["begin", "main", "__main_void"].includes(n)) : ["main"];
   for (const test of tests.filter((name) => name.includes(wanted))) {
-    let exported, modules = 0, refused = 0;
+    let exported, modules = 0, refused = 0, every = 0;
     const instantiate = (at, bytes) => {
       const code = new Uint8Array(exported.memory.buffer, at, bytes);
       modules++;
-      if (noTailCalls && isProbe(code) || refuse && modules > 1 && modules % refuse === 0) {
+      if (isProbe(code) ? noTailCalls : every && modules % every === 0) {
         refused++;
         return 0;
       }
@@ -48,7 +48,7 @@ for (const file of files) {
       throw new Error("the generated module is wrong");
     };
     const print = (at, bytes) => console.log("  " + new TextDecoder().decode(new Uint8Array(exported.memory.buffer, at, bytes)));
-    const imports = { nemu_jit: { ...nemu_jit, instantiate }, test: { print, effort: () => Number(effort) } };
+    const imports = { nemu_jit: { ...nemu_jit, instantiate }, test: { print, effort: () => Number(effort), refuse: (n) => (every = noTailCalls ? 0 : n) } };
     exported = new WebAssembly.Instance(module, imports).exports;
     nemu_jit.connect(exported);
     const begin = performance.now();

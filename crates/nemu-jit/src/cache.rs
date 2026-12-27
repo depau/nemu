@@ -7,7 +7,7 @@ use nemu_cpu_arm926::fxhash::{FxHashMap, FxHasher};
 use nemu_cpu_arm926::jit::{target_slot, Change, Code, CodePage, Frame, Place, Target, Window, FLASH, NO_TARGET, RAM, TARGETS};
 use nemu_cpu_arm926::{Cpu, Jit, Ran};
 
-use crate::backend::{Compiler, Finished, Instant, No, Slot, AT_ONCE, SAVED, SAVED_ASIDE};
+use crate::backend::{Compiler, Finished, Instant, No, Slot, AT_ONCE, SAVED, SAVED_ASIDE, SPREAD, URGENT};
 use crate::function::{shape, Hints, COST_FUNCTION};
 use crate::lift::{lift, Access, Context, Kind, Trust};
 use crate::profile::{Block, Jump, Profile};
@@ -233,6 +233,8 @@ pub struct Translator {
     saved_index: FxHashMap<u32, u32>,
     /// Up to here in `saved`, functions were compiled or passed over, and may be.
     ahead: Range<usize>,
+    /// Calls of [`Translator::choose`] until the next of these.
+    rest: u64,
     /// Entries that are worth compiling without waiting, with their functions: an earlier
     /// session did, and their code is the same.
     worthy: FxHashMap<u32, u32>,
@@ -285,6 +287,7 @@ impl Translator {
             saved: Vec::new(),
             saved_index: FxHashMap::default(),
             ahead: 0..0,
+            rest: 0,
             worthy: FxHashMap::default(),
             wanted: FxHashMap::default(),
             used: Vec::new(),
@@ -630,7 +633,12 @@ impl Translator {
         if !self.wanted.is_empty() {
             self.profile.note_work();
         }
-        while !self.full && self.compiler.as_ref().is_some_and(|c| c.waiting < AT_ONCE) {
+        // where compiling stops the guest, it runs in between
+        if self.rest > 0 {
+            self.rest -= 1;
+            return;
+        }
+        while self.rest == 0 && !self.full && self.compiler.as_ref().is_some_and(|c| c.waiting < AT_ONCE) {
             // those that the interpreter has to run now
             let work = |w: &(&u32, &u32)| (self.profile.work_in(*w.1), *w.0);
             if let Some((&entry, &function)) = self.wanted.iter().max_by_key(work) {
@@ -638,6 +646,7 @@ impl Translator {
                 if !self.units.contains_key(&entry) {
                     if self.compile(cpu, function, entry, true) {
                         self.first_use(function, entry);
+                        self.spread(entry, URGENT);
                     } else {
                         self.worthy.remove(&entry);
                     }
@@ -655,10 +664,17 @@ impl Translator {
             let entry = saved.function;
             if *recall == Recall::Right && self.worthy.contains_key(&entry) && !self.units.contains_key(&entry) && self.only.contains(&entry)
                 && !self.store.units.contains_key(&entry)
+                && self.compile(cpu, entry, entry, true)
             {
-                self.compile(cpu, entry, entry, true);
+                self.spread(entry, SPREAD);
             }
         }
+    }
+
+    /// Compile no more known functions until the guest had time to run too.
+    fn spread(&mut self, entry: u32, share: u64) {
+        let cost = self.units.get(&entry).and_then(|u| u.next.as_ref()).map_or(0, |n| n.origin.cost);
+        self.rest = cost / share;
     }
 
     /// The guest comes to compiled code for `entry` for the first time.
@@ -954,10 +970,13 @@ impl Jit for Translator {
             return cpu.forget_marks();
         }
         self.drop_written(&written);
-        for page in written.start >> 12..=(written.end - 1) >> 12 {
-            let words = self.units.values().flat_map(Unit::all_words).chain(self.tables.keys());
-            let words: Vec<u32> = words.copied().filter(|w| w >> 12 == page).collect();
-            cpu.mark_again(page, words);
+        let pages = written.start >> 12..=(written.end - 1) >> 12;
+        let words = self.units.values().flat_map(Unit::all_words).chain(self.tables.keys());
+        let mut words: Vec<u32> = words.copied().filter(|w| pages.contains(&(w >> 12))).collect();
+        words.sort_unstable();
+        for page in pages {
+            let from = words.partition_point(|w| w >> 12 < page);
+            cpu.mark_again(page, words[from..].iter().copied().take_while(|w| w >> 12 == page));
         }
     }
 
