@@ -491,6 +491,7 @@ pub struct PhysBus {
     /// Part of the flash started or stopped reading as the array.
     remap: bool,
     timers: Arc<Mutex<TimersState>>,
+    cbus: Arc<Mutex<CbusState>>,
     pub windows: Vec<Window>,
     regs: nemu_core::Bus,
     /// The most recent access nothing answered.
@@ -609,6 +610,7 @@ impl PhysBus {
             code_changes: Vec::new(),
             remap: false,
             timers: timers.clone(),
+            cbus: cbus.clone(),
             windows,
             regs,
             last_fault: None,
@@ -671,7 +673,7 @@ impl PhysBus {
                     Backing::Nor(flash) if N == 2 => {
                         let offset = (addr - w.base + *flash) as usize;
                         let read_array = self.nor.reads_array(offset);
-                        let changed = self.nor.write(offset, value as u16);
+                        let changed = self.nor.write(offset, value as u16, self.cbus.lock().unwrap().undo());
                         self.remap |= self.nor.reads_array(offset) != read_array;
                         if let Some(r) = changed.clone().filter(|r| !r.is_empty()) {
                             self.flash_changes += 1;
@@ -988,7 +990,7 @@ impl RapMachine {
 
     /// Has the firmware switched the phone off? Then [`RapMachine::run`] stops within one
     /// counter tick and does nothing more. To switch the phone on again, make a new machine
-    /// from [`RapMachine::flash`] and the clock.
+    /// from [`RapMachine::saved`].
     pub fn powered_off(&self) -> bool {
         self.cbus.lock().unwrap().powered_off
     }
@@ -1027,10 +1029,27 @@ impl RapMachine {
         self.bus.borrow()
     }
 
-    /// What the NOR chip holds now. A machine made from it starts with everything the
-    /// firmware saved, see also [`CbusState::rtc`].
+    /// What the NOR chip holds now, to look at. To keep the phone, use [`RapMachine::saved`].
     pub fn flash(&self) -> Ref<'_, [u8]> {
-        Ref::map(self.bus.borrow(), |bus| bus.nor.array())
+        Ref::map(self.bus.borrow(), |bus| &bus.nor.array()[..])
+    }
+
+    /// The phone as it is without power: the flash, and the registers of its clock for
+    /// [`CbusState::set_rtc`]. A machine made from both goes on with everything the firmware
+    /// saved. Always take the two from the same call.
+    ///
+    /// It can be called at any moment. While the firmware changes the clock, which it does at
+    /// midnight, when the time or an alarm is set, and at the start, a real phone that loses
+    /// its power forgets the date. Then this returns the phone as it was before the change,
+    /// at most some seconds ago.
+    ///
+    /// Drop the flash before the next [`RapMachine::run`], or the chip is copied at the next
+    /// write to it.
+    pub fn saved(&self) -> (Rc<[u8]>, [u16; 4]) {
+        let mut flash = self.bus.borrow().nor.array().clone();
+        let cbus = self.cbus.lock().unwrap();
+        cbus.settle_flash(&mut flash);
+        (flash, cbus.rtc())
     }
 
     /// Most recent distinct block addresses of the last run, oldest first.

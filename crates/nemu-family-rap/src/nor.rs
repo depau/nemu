@@ -30,6 +30,9 @@ pub const BLOCK_SIZE: usize = 0x2_0000;
 /// Status register: ready.
 const READY: u16 = 0x80;
 
+/// Parts of the array as they were, oldest first.
+pub(crate) type Undo = Vec<(usize, Vec<u8>)>;
+
 /// What the next write means.
 enum Cycle {
     Command,
@@ -60,7 +63,7 @@ impl Nor {
     }
 
     /// What the chip holds.
-    pub fn array(&self) -> &[u8] {
+    pub fn array(&self) -> &Rc<[u8]> {
         &self.array
     }
 
@@ -81,8 +84,8 @@ impl Nor {
     }
 
     /// One write cycle. Returns the part of the array it changed, or `None` if
-    /// the command is not modelled.
-    pub fn write(&mut self, offset: usize, value: u16) -> Option<Range<usize>> {
+    /// the command is not modelled. What was there before goes to `undo`.
+    pub fn write(&mut self, offset: usize, value: u16, undo: Option<&mut Undo>) -> Option<Range<usize>> {
         let block = offset / BLOCK_SIZE;
         let mut status = true;
         let mut changed = 0..0;
@@ -107,17 +110,18 @@ impl Nor {
             (Cycle::Lock, 0x01 | 0xD0) => Cycle::Command,
             (Cycle::Erase, 0xD0) => {
                 changed = block * BLOCK_SIZE..(block + 1) * BLOCK_SIZE;
+                self.keep(&changed, undo);
                 Rc::make_mut(&mut self.array)[changed.clone()].fill(0xFF);
                 self.erasing = true;
                 Cycle::Command
             }
             (Cycle::Word, _) => {
-                changed = self.program(&[(offset, value)]);
+                changed = self.program(&[(offset, value)], undo);
                 Cycle::Command
             }
             (Cycle::Count, n) => Cycle::Data(usize::from(n) + 1, Vec::new()),
             (Cycle::Data(0, words), 0xD0) => {
-                changed = self.program(&words);
+                changed = self.program(&words, undo);
                 Cycle::Command
             }
             (Cycle::Data(left @ 1.., mut words), _) => {
@@ -130,15 +134,23 @@ impl Nor {
         Some(changed)
     }
 
+    fn keep(&self, range: &Range<usize>, undo: Option<&mut Undo>) {
+        if let Some(undo) = undo {
+            undo.push((range.start, self.array[range.clone()].to_vec()));
+        }
+    }
+
     /// Programming only clears bits. Returns the span of the halfwords.
-    fn program(&mut self, words: &[(usize, u16)]) -> Range<usize> {
+    fn program(&mut self, words: &[(usize, u16)], undo: Option<&mut Undo>) -> Range<usize> {
+        let offsets = || words.iter().map(|w| w.0);
+        let span = offsets().min().unwrap()..offsets().max().unwrap() + 2;
+        self.keep(&span, undo);
         let array = Rc::make_mut(&mut self.array);
         for &(offset, value) in words {
             for (byte, v) in array[offset..offset + 2].iter_mut().zip(value.to_le_bytes()) {
                 *byte &= v;
             }
         }
-        let offsets = || words.iter().map(|w| w.0);
-        offsets().min().unwrap()..offsets().max().unwrap() + 2
+        span
     }
 }

@@ -31,11 +31,12 @@
 //! | AVILMA 0x17 | watchdog in bits 0 to 5: 0x20 = kick (0xF03D298C), 0 = switch off (0xF029A27E) |
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use nemu_core::{Component, Width};
 
-use crate::{intc::IntcState, note, MmioLog, TimersState, CPU_HZ};
+use crate::{intc::IntcState, nor::Undo, note, MmioLog, TimersState, CPU_HZ};
 
 pub(crate) const BASE: u32 = 0x2003_0700;
 
@@ -95,6 +96,25 @@ const MINUTE: u16 = 1 << 3;
 /// The clock has reached the time in register 5, as in Retu \[H\].
 const ALARM: u16 = 1 << 5;
 
+/// How long the flash may disagree with the clock after a write to registers 3, 5 and 6.
+///
+/// The firmware keeps the date twice, and the alarm, in flash. A program follows the
+/// register by up to 340 ms. The second copy of the date comes 1.25 s after midnight, or
+/// 2.25 s after a new time, then together with another write to register 5 \[H\]. A start
+/// that finds the copies different, or another alarm than in register 5, takes the clock as
+/// unset and asks for date and time (0xF016CE36, 0xF016CEDC) \[M\].
+const SETTLE: u64 = 3 * CPU_HZ as u64;
+
+/// Clock and flash as they were before the firmware began to change both.
+struct Unsettled {
+    until: u64,
+    since: u64,
+    /// The clock at `since`, and registers 5 and 6.
+    seconds: u64,
+    regs: [u16; 2],
+    undo: Undo,
+}
+
 #[derive(Default)]
 pub struct CbusState {
     /// Last value written, by (device, register).
@@ -113,6 +133,7 @@ pub struct CbusState {
     power_key_used: bool,
     /// The firmware has switched the phone off.
     pub(crate) powered_off: bool,
+    unsettled: Option<Unsettled>,
     /// Transactions by (device, register, is-write): count and last value.
     pub log: BTreeMap<(u32, u32, bool), (u64, u16)>,
 }
@@ -127,8 +148,8 @@ impl CbusState {
             (BETTY, 0) => BETTY_ID,
             (AVILMA, 1) => self.interrupts,
             (BETTY, 1) => 0,
-            (AVILMA, 3) => (((seconds / 86400) << 8) | (seconds % 60)) as u16,
-            (AVILMA, 4) => (((seconds / 3600 % 24) << 8) | (seconds / 60 % 60)) as u16,
+            (AVILMA, 3) => clock_registers(seconds)[0],
+            (AVILMA, 4) => clock_registers(seconds)[1],
             (AVILMA, 8) => stored & !0x3FF | adc(stored >> 10 & 0xF),
             (AVILMA, 0x16) if self.power_key_up => AVILMA_STATUS | POWER_KEY_UP,
             (AVILMA, 0x16) => AVILMA_STATUS,
@@ -139,11 +160,39 @@ impl CbusState {
     /// AVILMA's clock block, registers 3 to 6. In a phone it runs on the battery while
     /// the phone is off \[I\]. The firmware relies on that: if the alarm or register 6 is
     /// not as it left them in flash, it asks for the date and time again (0xF016CE36) \[M\].
-    pub fn rtc(&self) -> [u16; 4] {
-        [3, 4, 5, 6].map(|register| self.chip_read(AVILMA, register))
+    ///
+    /// This is the state that goes with [`CbusState::settle_flash`], see [`SETTLE`].
+    pub(crate) fn rtc(&self) -> [u16; 4] {
+        let (seconds, [alarm, calibration]) = match &self.unsettled {
+            Some(u) => (u.seconds + (self.now - u.since) / CPU_HZ as u64, u.regs),
+            None => (self.seconds(), [5, 6].map(|register| self.chip_read(AVILMA, register))),
+        };
+        let [day_second, hour_minute] = clock_registers(seconds);
+        [day_second, hour_minute, alarm, calibration]
     }
 
-    /// Go on from an earlier [`CbusState::rtc`]. The time in between is not added \[I\].
+    /// Bring a copy of the flash to the state that goes with [`CbusState::rtc`]. The copy is
+    /// made only if there is something to undo.
+    pub(crate) fn settle_flash(&self, flash: &mut Rc<[u8]>) {
+        for (at, old) in self.unsettled.iter().flat_map(|u| u.undo.iter().rev()) {
+            Rc::make_mut(flash)[*at..at + old.len()].copy_from_slice(old);
+        }
+    }
+
+    /// Where a flash write puts what it replaces, if that may be needed.
+    pub(crate) fn undo(&mut self) -> Option<&mut Undo> {
+        self.unsettled.as_mut().map(|u| &mut u.undo)
+    }
+
+    /// The firmware is about to change the clock or the alarm.
+    fn unsettle(&mut self) {
+        let (since, seconds) = (self.now, self.seconds());
+        let regs = [5, 6].map(|register| self.chip_read(AVILMA, register));
+        let new = || Unsettled { until: 0, since, seconds, regs, undo: Undo::new() };
+        self.unsettled.get_or_insert_with(new).until = since + SETTLE;
+    }
+
+    /// Go on from an earlier [`crate::RapMachine::saved`]. The time in between is not added \[I\].
     pub fn set_rtc(&mut self, [day_second, hour_minute, alarm, calibration]: [u16; 4]) {
         let [day, second, hour, minute] =
             [day_second >> 8, day_second & 0x3F, hour_minute >> 8 & 0x1F, hour_minute & 0x3F].map(u64::from);
@@ -200,6 +249,7 @@ impl CbusState {
     pub(crate) fn poll(&mut self, now: u64, intc: &mut IntcState) {
         let minute = self.seconds() / 60;
         self.now = now;
+        self.unsettled.take_if(|u| u.until <= now);
         if self.seconds() / 60 != minute {
             self.interrupts |= MINUTE;
             // hours, minutes and bit 15, which would make it a time to set
@@ -218,6 +268,9 @@ impl CbusState {
         if write && (device, register) == (AVILMA, 1) {
             self.interrupts &= !(self.data as u16);
         } else if write {
+            if device == AVILMA && [3, 5, 6].contains(&register) {
+                self.unsettle();
+            }
             self.regs.insert((device, register), self.data as u16);
             if (device, register) == (AVILMA, 3) {
                 self.set_day(self.data as u16);
@@ -227,6 +280,8 @@ impl CbusState {
             }
             if (device, register) == (AVILMA, 0x17) && self.data & 0x3F == 0 {
                 self.powered_off = true;
+                // it waits for its writes first (0xF016CFFE) [M]
+                self.unsettled = None;
             }
         } else {
             self.data = self.chip_read(device, register).into();
@@ -234,6 +289,11 @@ impl CbusState {
         let e = self.log.entry((device, register, write)).or_default();
         *e = (e.0 + 1, self.data as u16);
     }
+}
+
+/// Registers 3 and 4.
+fn clock_registers(seconds: u64) -> [u16; 2] {
+    [((seconds / 86400) << 8) | (seconds % 60), ((seconds / 3600 % 24) << 8) | (seconds / 60 % 60)].map(|r| r as u16)
 }
 
 /// Host side of the bus.
@@ -375,9 +435,10 @@ mod tests {
 
         // another machine goes on from there
         write(&mut c, AVILMA, 6, 0x12);
+        at(&mut c, 86400 + 3600 + 61 + 245);
         let mut next = CbusState::default();
         next.set_rtc(c.state.lock().unwrap().rtc());
-        assert_eq!(next.rtc(), [1, 0x922, 0x093D, 0x12]);
+        assert_eq!(next.rtc(), [5, 0x922, 0x093D, 0x12]);
     }
 
     #[test]

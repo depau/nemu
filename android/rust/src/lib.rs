@@ -322,8 +322,8 @@ fn machine_loop(
                 let _ = reply.send(result);
             }
             Order::Save(reply) => {
-                let rtc = machine.cbus.lock().unwrap().rtc();
-                let _ = reply.send(save(&machine.flash(), rtc, &state).map_err(|e| {
+                let (nor, rtc) = machine.saved();
+                let _ = reply.send(save(&nor, rtc, &state).map_err(|e| {
                     rust_log(&format!("save: {e}"));
                     reason(&e)
                 }));

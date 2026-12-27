@@ -333,6 +333,44 @@ fn a_zero_in_the_watchdog_switches_the_phone_off() {
     assert_eq!(m.cpu.icount, 1000);
 }
 
+/// The firmware at midnight: the day goes from register 3 to the flash, twice.
+#[test]
+fn a_phone_saved_while_its_clock_changes_is_the_one_from_before() {
+    let mut m = machine(vec![record(ENTRY_FLASH, &[0xEAFF_FFFE])], &[]); // b .
+    m.set_cpu_speed(1);
+    let avilma = |m: &mut RapMachine, register: u32, value| {
+        let bus = m.cpu.bus_mut();
+        bus.write32(0x2003_0720, value).unwrap();
+        bus.write32(0x2003_071C, 1 << 6 | register).unwrap();
+    };
+    let second = CPU_HZ as usize / 100;
+    let program = |m: &mut RapMachine, offset, value| {
+        nor_write(m, &[(offset, 0x40), (offset, value), (offset, 0xFF)]);
+    };
+    let date = |flash: &[u8]| [flash[0x16_0000], flash[0x16_0002], flash[0x18_0000]];
+    m.cbus.lock().unwrap().set_rtc([0x100, 0, 0x7D, 0x12]);
+    program(&mut m, 0x16_0000, 0x0F);
+    assert_eq!((date(&m.saved().0), m.saved().1), ([0x0F, 0xFF, 0xFF], [0x100, 0, 0x7D, 0x12]));
+
+    let before = m.flash().to_vec();
+    avilma(&mut m, 3, 0);
+    program(&mut m, 0x16_0000, 0x07);
+    program(&mut m, 0x16_0000, 0x03);
+    m.run(5 * second / 2).unwrap();
+    avilma(&mut m, 5, 0x91E);
+    nor_write(&mut m, &[(0x18_0000, 0x20), (0x18_0000, 0xD0), (0x18_0000, 0xFF)]);
+    program(&mut m, 0x16_0002, 0x01);
+    assert_eq!(date(&m.flash()), [0x03, 0x01, 0xFF]);
+    let (flash, rtc) = m.saved();
+    assert_eq!((date(&flash), rtc), ([0x0F, 0xFF, 0xFF], [0x102, 0, 0x7D, 0x12]), "with the day");
+    assert!(*flash == before[..]);
+
+    m.run(2 * second).unwrap();
+    assert_eq!(m.saved().1, [0x104, 0, 0x7D, 0x12], "the second write counts");
+    m.run(2 * second).unwrap();
+    assert_eq!((date(&m.saved().0), m.saved().1), ([0x03, 0x01, 0xFF], [0x006, 0, 0x91E, 0x12]));
+}
+
 /// Calls the secure-ROM gateway once from ARM or Thumb code in flash.
 fn gateway_caller(thumb: bool) -> RapMachine {
     // blx r3; b .

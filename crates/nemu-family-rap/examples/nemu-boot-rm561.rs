@@ -54,7 +54,7 @@ const OTHER_FILES: [&str; 2] = ["ppm_mh", "image_mh_blac"];
 const FRAMES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target");
 /// The saved chip: a plain dump, the byte at flash offset n at file offset n.
 const NOR_FILE: &str = "nor.bin";
-/// The registers of the clock ([`nemu_family_rap::cbus::CbusState::rtc`]), 16 bits each,
+/// The registers of the clock ([`RapMachine::saved`]), 16 bits each,
 /// little endian. nemu's own format \[I\].
 const RTC_FILE: &str = "rtc.bin";
 /// Stands for the random bytes of a real host, so that every run is the same.
@@ -521,8 +521,9 @@ fn load_state(dir: &Path) -> Result<Option<State>, String> {
 fn save_state(m: &RapMachine, dir: &Path) -> std::io::Result<()> {
     let new = PathBuf::from(format!("{}.new", dir.display()));
     std::fs::create_dir_all(&new)?;
-    std::fs::write(new.join(NOR_FILE), &*m.flash())?;
-    std::fs::write(new.join(RTC_FILE), m.cbus.lock().unwrap().rtc().map(u16::to_le_bytes).concat())?;
+    let (nor, rtc) = m.saved();
+    std::fs::write(new.join(NOR_FILE), &nor)?;
+    std::fs::write(new.join(RTC_FILE), rtc.map(u16::to_le_bytes).concat())?;
     if dir.exists() {
         std::fs::remove_dir_all(dir)?;
     }
