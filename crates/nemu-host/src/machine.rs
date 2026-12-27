@@ -13,6 +13,7 @@ use nemu_family_rap::clock::ClockAdvance;
 use nemu_family_rap::{nor_from_fpsx, Network, RapMachine, Restart};
 use nemu_firmware::load_fpsx;
 
+use crate::code;
 use crate::internet::Internet;
 use crate::model::{Board, Model};
 use crate::storage::{Rest, Saved, Settings};
@@ -186,6 +187,11 @@ impl AnyMachine {
     pub fn learned(&mut self) -> Vec<u8> {
         self.rap_mut().map_or_else(Vec::new, |m| m.cpu.learned())
     }
+
+    /// The code that the JIT has compiled, see `code.rs`.
+    pub fn compiled_code(&mut self) -> Vec<u8> {
+        self.rap_mut().map_or_else(Vec::new, |m| m.cpu.compiled_code())
+    }
 }
 
 /// A clock that only counts seconds, in the place of the other family's four registers.
@@ -217,13 +223,14 @@ impl Machine {
         settings: &Settings,
         jit: bool,
         learned: Option<Vec<u8>>,
+        code: Option<&code::Place>,
     ) -> Result<Self, String> {
         // 0 if the computer's clock went back
         let since = |at: SystemTime| SystemTime::now().duration_since(at).unwrap_or_default().as_secs();
         let board = match &model.board {
             Board::Rap(board) => board,
             Board::Dct3(board) => {
-                let _ = (jit, learned); // it is fast enough, see `AnyMachine::learned`
+                let _ = (jit, learned, code); // it is fast enough, see `AnyMachine::learned`
                 let (flash, rest) = match saved {
                     Some(saved) if saved.flash.len() != board.flash_size() => return Err("the saved flash has the wrong size".into()),
                     Some(saved) => (saved.flash, Some((saved.rest, saved.at))),
@@ -266,12 +273,15 @@ impl Machine {
         if jit {
             machine.cpu.jit = nemu_jit::Translator::new().map(|mut translator| {
                 // If it is of no use, the phone learns again.
-                let _ = learned.is_some_and(|bytes| translator.learn(&bytes));
+                // The code is only good together with what was learned.
+                let knows = learned.is_some_and(|bytes| translator.learn(&bytes));
+                let code = code.and_then(code::Place::take).filter(|_| knows);
+                code.map(|code| translator.take_code(code));
                 Box::new(translator) as _
             });
         }
         #[cfg(not(all(any(target_os = "linux", target_os = "android"), any(target_arch = "x86_64", target_arch = "aarch64"))))]
-        let _ = (jit, learned);
+        let _ = (jit, learned, code);
         machine.set_outputs(true);
         machine.set_identity(settings.identity.clone());
         let mut seed = [0; 32];

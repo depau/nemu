@@ -167,7 +167,7 @@ fn silent(phone: jlong) -> bool {
 
 native! { 'l
 
-fn setUp(env, data: JString<'l>, bundled: JString<'l>, legacy: JString<'l>) -> () {
+fn setUp(env, data: JString<'l>, cache: JString<'l>, bundled: JString<'l>, legacy: JString<'l>) -> () {
     static ONCE: Mutex<()> = Mutex::new(());
     let _once = ONCE.lock().unwrap_or_else(|e| e.into_inner());
     if PHONES.get().is_some() {
@@ -175,12 +175,12 @@ fn setUp(env, data: JString<'l>, bundled: JString<'l>, legacy: JString<'l>) -> (
     }
     #[cfg(target_os = "android")]
     log_panics();
-    let (data, bundled) = (text(env, &data)?, text_or_null(env, &bundled)?);
+    let (data, cache, bundled) = (text(env, &data)?, text_or_null(env, &cache)?, text_or_null(env, &bundled)?);
     let old = text_or_null(env, &legacy)?.map(|json| object(&json)).transpose()?.unwrap_or_default();
     let is = |key| old.get(key) == Some(&Value::Bool(true));
     let skin = old.get("skin").and_then(Value::as_str).map(Into::into);
     let legacy = Legacy { skin, started: is("started"), failed: is("failed") };
-    let phones = Phones::new(Path::new(&data), bundled.as_deref().map(Path::new), legacy)?;
+    let phones = Phones::new(Path::new(&data), cache.as_deref().map(Path::new), bundled.as_deref().map(Path::new), legacy)?;
     let _ = PHONES.set(phones);
     Ok(())
 }

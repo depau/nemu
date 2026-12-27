@@ -70,6 +70,13 @@ private fun dataFolder(): File {
     return File(base, "nemu")
 }
 
+/** Where programs keep what they can make again, on Linux. Nemu needs one only there. */
+private fun cacheFolder(): File? {
+    if (System.getProperty("os.name") != "Linux") return null
+    val base = System.getenv("XDG_CACHE_HOME")?.takeIf { it.startsWith("/") } ?: "${System.getProperty("user.home")}/.cache"
+    return File(base, "nemu")
+}
+
 /** The only argument is a folder with the firmware files, or one above it. */
 fun main(arguments: Array<String>) {
     val data = dataFolder().apply { mkdirs() }
@@ -129,7 +136,7 @@ private class Desk(private val data: File) {
 
     /** Set up the phones, and open the window of the one that ran last, or Home. */
     suspend fun open(bundled: File?) {
-        phones.setUp(data, bundled, File(data, "skins"), null)
+        phones.setUp(data, cacheFolder(), bundled, File(data, "skins"), null)
         phones.quickStart(preferences.boolean(QUICK_START, false))
         phones.last?.let { show(it, start = true) } ?: home()
     }

@@ -117,7 +117,7 @@ fn main() -> Result<(), String> {
     let data = PathBuf::from(args.next().expect("a data folder"));
     let firmware = PathBuf::from(args.next().expect("a firmware folder"));
     let only = args.next();
-    let phones = Phones::new(&data, None, Legacy::default())?;
+    let phones = Phones::new(&data, None, None, Legacy::default())?;
     let added = phones.add_firmware(&[firmware])?;
     added.problems.iter().for_each(|p| println!("{p}"));
     let mut threads = Vec::new();

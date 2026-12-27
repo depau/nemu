@@ -109,9 +109,9 @@ class Phones(private val scope: CoroutineScope) : Store {
 
     override val all get() = entries.sortedBy { open[it.id]?.status?.state?.on != true }
 
-    suspend fun setUp(data: File, bundled: File?, addedSkins: File, legacy: String?) {
+    suspend fun setUp(data: File, cache: File?, bundled: File?, addedSkins: File, legacy: String?) {
         this.addedSkins = addedSkins
-        slowly { Native.setUp(data.path, bundled?.path, legacy) }
+        slowly { Native.setUp(data.path, cache?.path, bundled?.path, legacy) }
         read()
         scope.launch {
             for (change in changes("nemu-phones") { Native.waitForPhones(it, 60_000) }) read()

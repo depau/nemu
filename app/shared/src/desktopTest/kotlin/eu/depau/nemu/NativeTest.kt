@@ -77,9 +77,9 @@ class NativeTest {
         val data = File(System.getProperty("nemu.data") ?: "build/native-test")
         data.deleteRecursively()
         try {
-            Native.setUp(data.path, firmware, null)
-            Native.setUp(data.path, firmware, null)
-            val model = Json.parseToJsonElement(Native.models()).jsonArray.first()
+            Native.setUp(data.path, File(data, "cache").path, firmware, null)
+            Native.setUp(data.path, File(data, "cache").path, firmware, null)
+            val model = Json.parseToJsonElement(Native.models()).jsonArray.first { it.text("model") == "RM-561" }
             val keys = model.jsonObject.getValue("keys").jsonObject.mapValues { it.value.jsonPrimitive.int }
             assertEquals(21, keys.size)
 
@@ -328,6 +328,11 @@ class NativeTest {
         assertEquals(Native.JOB_DONE, jobIsOver(import))
         println("exported and imported after ${(System.nanoTime() - began) / 1_000_000} ms")
         val copy = Native.jobResult(import)
+        // The compiled code belongs to the phone here and goes nowhere.
+        val code = File(folder.parentFile, "cache/code")
+        Native.save(this.phone)
+        println("compiled code: ${code.list()?.toList()}, ${File(code, id).length()} bytes")
+        assertTrue(code.list().orEmpty().all { it == id })
         // What the JIT learned comes along, and nobody minds if it is damaged.
         val learned = File(folder.parentFile, "phones/$copy/learned.bin")
         if (learned.exists()) learned.writeBytes(learned.readBytes().also { it[it.size / 2]++ })
@@ -343,7 +348,10 @@ class NativeTest {
         other.cableIs(Native.CABLE_FILES)
         other.cardIsThere()
         assertTrue("first.jpg" in other.names(true, ""))
+        Native.save(other.phone)
+        val both = code.list().orEmpty().size
         Native.delete(copy)
+        assertTrue(!File(code, copy).exists() && both == 2 * code.list().orEmpty().size)
         assertTrue(state() in listOf(Native.RUNNING, Native.SLEEPING))
         assertTrue(file.delete())
     }

@@ -27,6 +27,10 @@ internal object Native {
      *
      * @param data where the phones and the firmware are: Android's data directory, or `nemu` in the
      *   user's data folder on a computer.
+     * @param cache a folder for the code that is compiled for the phones, which makes the next start faster, or
+     *   null to keep none. **Nemu runs what is in there,** so it must be private to this app, such as
+     *   Android's `codeCacheDir`. On a computer: `nemu` in the user's cache folder. Nemu makes a folder in it
+     *   that only the user can enter, and refuses files that others can write.
      * @param bundled a folder with the firmware files that came with the app, or null. It may be a
      *   folder above them. They are added once, so the user can remove them. If it has `state/nor.bin` and `state/rtc.bin`, the very first start makes
      *   a phone from these.
@@ -34,7 +38,7 @@ internal object Native {
      *   `{"skin": "…", "started": true, "failed": false}`. Used only if there still is an `app_state`.
      */
     @Throws(IOException::class)
-    external fun setUp(data: String, bundled: String?, legacy: String?)
+    external fun setUp(data: String, cache: String?, bundled: String?, legacy: String?)
 
     /**
      * Translate the phones' code into the computer's own, which makes them faster. It counts from the next
@@ -242,7 +246,7 @@ internal object Native {
 
     /**
      * Save the phone now, while it goes on: before the app may be ended. The phone also saves itself some
-     * seconds after each change. Returns when it is on the disk. Slow.
+     * seconds after each change. This also keeps the compiled code, see [setUp]. Returns when all is written. Slow.
      */
     @Throws(IOException::class)
     external fun save(phone: Long)

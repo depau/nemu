@@ -7,6 +7,12 @@
 //! a model comes from its profile, see [`Model`].
 
 mod cable;
+#[cfg(all(any(target_os = "linux", target_os = "android"), any(target_arch = "x86_64", target_arch = "aarch64")))]
+mod code;
+#[cfg(not(all(any(target_os = "linux", target_os = "android"), any(target_arch = "x86_64", target_arch = "aarch64"))))]
+mod no_code;
+#[cfg(not(all(any(target_os = "linux", target_os = "android"), any(target_arch = "x86_64", target_arch = "aarch64"))))]
+use no_code as code;
 mod device;
 mod files;
 mod network;

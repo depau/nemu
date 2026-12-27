@@ -25,6 +25,7 @@ use nemu_group::Names;
 use serde_json::{json, Map, Value};
 
 use crate::range;
+use crate::code;
 use crate::phone::{milliseconds, Files, Owner, Phone};
 use crate::firmware::{Added, Firmware, From, Store};
 use crate::model::{self, known, models, Model};
@@ -252,6 +253,8 @@ struct Folder {
     bell: Condvar,
     jit: AtomicBool,
     quick_start: AtomicBool,
+    /// For compiled code, if the app gave a private folder.
+    code: Option<Arc<code::Cache>>,
 }
 
 impl Folder {
@@ -307,6 +310,10 @@ impl Folder {
             *seen = (now, seen.1 + 1);
             self.bell.notify_all();
         }
+    }
+
+    fn code(&self, id: &str) -> Option<code::Place> {
+        code::Place::new(self.code.as_ref()?, id)
     }
 
     fn before(&self) -> PathBuf {
@@ -444,6 +451,10 @@ impl Owner for Keeper {
         self.folder.quick_start.load(Ordering::Relaxed)
     }
 
+    fn code(&self) -> Option<code::Place> {
+        self.folder.code(&self.id)
+    }
+
     fn started(&self, well: bool) {
         let before = self.folder.dir(&self.id).ok().and_then(|dir| read(&dir)).map(|d| flag(&d, "failed"));
         if before != Some(!well) {
@@ -470,7 +481,9 @@ struct Open {
 impl Phones {
     /// Finish or undo what an earlier Nemu was doing when it was killed, and take over the phones
     /// of the versions before.
-    pub fn new(data: &Path, bundled: Option<&Path>, legacy: Legacy) -> Result<Self, String> {
+    ///
+    /// `cache` is a folder of this user alone for compiled code, or `None` to keep none.
+    pub fn new(data: &Path, cache: Option<&Path>, bundled: Option<&Path>, legacy: Legacy) -> Result<Self, String> {
         fs::create_dir_all(data).map_err(failed)?;
         let folder = Folder {
             data: data.into(),
@@ -479,6 +492,7 @@ impl Phones {
             bell: Condvar::new(),
             jit: AtomicBool::new(true),
             quick_start: AtomicBool::new(false),
+            code: cache.and_then(code::Cache::new).map(Arc::new),
         };
         let lock = folder.lock()?;
         let (firmware, before) = (data.join("firmware").join(&model::first().model), data.join("app_firmware"));
@@ -507,6 +521,9 @@ impl Phones {
             folder.create(&d)?;
         }
         fs::create_dir_all(folder.root()).map_err(failed)?;
+        if let Some(code) = &folder.code {
+            code.tidy(&folder.dirs().into_iter().map(|(id, _)| id).collect::<Vec<_>>());
+        }
         // A phone that never started gets the firmware from before, not one that comes only now.
         folder.recognise_all();
         if let Some(Err(e)) = folder.bundled.as_deref().map(|b| folder.store().take_bundled(b)) {
@@ -717,7 +734,7 @@ impl Phones {
         let copy = || self.folder.copy(&dir, name);
         let id = match self.phone(self.handle(id)) {
             Some(phone) => {
-                phone.save()?;
+                phone.save_state()?;
                 phone.hold_storage(copy)
             }
             None => {
@@ -752,6 +769,9 @@ impl Phones {
                     d.insert(key.into(), false.into());
                 }
             })?;
+            if let Some(code) = self.folder.code(id) {
+                code.delete();
+            }
             delete_all(&dir.join(ERASED)).map_err(failed)
         };
         match self.phone(self.handle(id)) {
@@ -776,6 +796,9 @@ impl Phones {
         let lock = lock(&dir)?;
         if read(&dir).is_some_and(|d| flag(&d, "moving")) {
             delete_all(&self.folder.before()).map_err(failed)?;
+        }
+        if let Some(code) = self.folder.code(id) {
+            code.delete();
         }
         let done = remove(&dir, lock).map_err(failed);
         self.folder.look();
@@ -1057,7 +1080,7 @@ mod tests {
     use crate::storage::testing::*;
 
     pub fn phones(temp: &Temp) -> Phones {
-        Phones::new(&temp.0, None, Legacy::default()).unwrap()
+        Phones::new(&temp.0, None, None, Legacy::default()).unwrap()
     }
 
     /// The names, or something else.
@@ -1242,7 +1265,7 @@ mod tests {
                 fs::rename(&before, dir(&temp, "x").join("state")).unwrap();
             }
             for _ in 0..2 {
-                let phones = Phones::new(&temp.0, None, legacy()).unwrap();
+                let phones = Phones::new(&temp.0, None, None, legacy()).unwrap();
                 let list = phones.list();
                 assert_eq!(list.as_array().unwrap().len(), 1, "{killed}");
                 assert_eq!((&list[0]["skin"], &list[0]["fakeSim"] == &json!(true)), (&json!("mine"), false), "{killed}");
@@ -1336,7 +1359,7 @@ mod tests {
         fake(&app.0.join("state"), 8);
         let mut flash = File::options().write(true).open(app.0.join("state/nor.bin")).unwrap();
         io::Write::write_all(&mut flash, b"\x08 Content: red\nV 09.97\n06-09-10\nRM-561\n(c) Nokia ").unwrap();
-        let new = || Phones::new(&temp.0, Some(&app.0), Legacy::default()).unwrap();
+        let new = || Phones::new(&temp.0, None, Some(&app.0), Legacy::default()).unwrap();
         let phones = new();
         let id = all(&phones, "id")[0].as_str().unwrap().to_owned();
         assert!(!dir(&temp, &id).join("state").exists(), "not before it is needed");

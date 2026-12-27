@@ -549,6 +549,15 @@ session and for every phone with that firmware.
   whoever can change the file can run code as nemu. The user accepts this on the
   condition that it stays in the app's private cache directory, and is never part
   of a phone that is exported, imported or shared.
+  Built in `nemu-host`, `code.rs`: one file for each phone, named by its id, in a folder with
+  mode 0700 that the frontend gives (Android's `codeCacheDir`, `~/.cache/nemu`). It is read
+  through a handle of that folder and without following links, and refused if it is somebody
+  else's, if others may write it, or if it has a second name. It is deleted when it is read and
+  written again when the phone is closed or the app leaves the screen, so code that ends the
+  process does so once. Phones of `nemu-desktop` have none.
+- **Start of a saved phone** until it is awake, quick start on the desktop, 8 runs in turns,
+  medians: 2.4 s with nothing, 1.9 s with the profile, 1.6 s with the code. CPU time of all threads: 3.9,
+  3.6 and 1.5 s.
 
 Code the phone generates on its heap is not saved. If a game generates the same
 code again within a session, or at other addresses, it can be keyed by contents

@@ -18,6 +18,7 @@ use nemu_group::Names;
 use nemu_usb::files::{Error, Place, Request};
 use serde_json::Value;
 
+use crate::code;
 use crate::cable::{Cable, End, Plugged};
 use crate::device;
 use crate::files::{result, Job, Jobs, Part};
@@ -169,6 +170,10 @@ pub(crate) trait Owner: Send + Sync {
     fn jit(&self) -> bool;
     /// Start as fast as possible, in silence?
     fn quick_start(&self) -> bool;
+    /// Where the compiled code is kept, if it is.
+    fn code(&self) -> Option<code::Place> {
+        None
+    }
     /// Did the start get to a phone that can be used?
     fn started(&self, _well: bool) {}
     /// Whose Bluetooth range is it in, and as what? `None`: nobody's.
@@ -306,7 +311,8 @@ enum Order {
     Restart,
     TurnOff,
     /// Save now and go on.
-    Save(Sender<Result<(), String>>),
+    /// The second one is dropped when the compiled code is saved as well, if that is wanted.
+    Save(Sender<Result<(), String>>, Option<Sender<()>>),
     /// Save, say so, and stand still until the other sender is dropped.
     Hold(Sender<Result<(), String>>, Receiver<()>),
     /// End without saving; the sender is dropped when that is done.
@@ -500,13 +506,26 @@ impl Phone {
         });
     }
 
-    /// Save the phone now, while it goes on, and wait for it.
+    /// Save the phone now, while it goes on, and wait for it: before the process may be ended. This
+    /// also keeps the code that was compiled for it.
     pub fn save(&self) -> Result<(), String> {
+        let (code, kept) = mpsc::channel();
+        self.save_with(Some(code))?;
+        let _ = kept.recv(); // there is only silence at the end
+        Ok(())
+    }
+
+    /// The same without the code.
+    pub(crate) fn save_state(&self) -> Result<(), String> {
+        self.save_with(None)
+    }
+
+    fn save_with(&self, code: Option<Sender<()>>) -> Result<(), String> {
         if !self.with_status(|s| s.state.on()) {
             return Ok(());
         }
         let (done, result) = mpsc::channel();
-        self.order(Order::Save(done));
+        self.order(Order::Save(done, code));
         // No answer: it has ended since, and was saved then, or crashed.
         result.recv().unwrap_or_else(|_| match self.with_status(|s| s.state) {
             State::Crashed => Err("the phone has crashed".into()),
@@ -809,7 +828,7 @@ impl Runner {
             *frame = Frame { size: [width, height], pixels: vec![0; width * height * 3], serial: frame.serial + 1 };
         }
         drop(frame);
-        let mut phone = Machine::new(&model, saved, || self.shared.owner.firmware(), &settings, self.shared.owner.jit(), self.storage.learned())?;
+        let mut phone = Machine::new(&model, saved, || self.shared.owner.firmware(), &settings, self.shared.owner.jit(), self.storage.learned(), self.shared.owner.code().as_ref())?;
         // Switching it off and on again sends the settings again.
         if !settings.internet {
             self.storage.set_offered(false);
@@ -871,6 +890,10 @@ impl Runner {
         self.shared.set(State::Saving);
         saver.finish();
         let learned = phone.machine.learned();
+        if let Some(place) = self.shared.owner.code() {
+            // Nobody waits for the phone now.
+            place.write(&phone.machine.compiled_code());
+        }
         let (flash, rest) = phone.machine.saved();
         let result = self.storage.save(&flash, &rest, SystemTime::now(), &learned);
         let saved = result.is_ok();
@@ -1068,7 +1091,14 @@ impl Runner {
                         }
                     }
                     Ok(Order::Discard(done)) => return Ended::Discarded(done),
-                    Ok(Order::Save(done)) => {
+                    Ok(Order::Save(done, code)) => {
+                        if let Some((kept, place)) = code.zip(self.shared.owner.code()) {
+                            let code = phone.machine.compiled_code();
+                            thread::spawn(move || {
+                                place.write(&code);
+                                drop(kept);
+                            });
+                        }
                         if !paused {
                             phone.machine.advance_clock(std::mem::take(&mut behind));
                         }

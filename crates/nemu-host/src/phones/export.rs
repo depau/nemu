@@ -296,7 +296,7 @@ impl Phones {
             Some(phone) => {
                 let held = match &card {
                     Some(_) => Some(phone.hold()?),
-                    None => phone.save().map(|()| None)?,
+                    None => phone.save_state().map(|()| None)?,
                 };
                 phone.hold_storage(|| self.write_file(&dir, to, card, held, progress))
             }
@@ -552,7 +552,7 @@ mod tests {
     use crate::storage::{open_card, testing::{fake, Temp}};
 
     fn phones(temp: &Temp) -> Phones {
-        Phones::new(&temp.0.join("data"), None, Legacy::default()).unwrap()
+        Phones::new(&temp.0.join("data"), Some(&temp.0.join("data/cache")), None, Legacy::default()).unwrap()
     }
 
     fn dir(temp: &Temp, id: &str) -> PathBuf {
@@ -657,6 +657,58 @@ mod tests {
         phones.change(&new, json!({"cardFile": image.to_str().unwrap()}).as_object().unwrap()).unwrap();
         phones.import(&to, "Snake phone", false, Some(&new), false, &Progress::default()).unwrap();
         assert!(image.exists() && phones.list()[0]["cardFile"] == image.to_str().unwrap());
+    }
+
+    /// Whoever can bring compiled code runs it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn compiled_code_stays_with_its_phone_and_nothing_brings_any() {
+        let temp = Temp::new("export-code");
+        let phones = phones(&temp);
+        let id = phone(&phones, &temp);
+        let code = temp.0.join("data/cache/code");
+        let there = || {
+            let mut names: Vec<_> = fs::read_dir(&code).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
+            names.sort();
+            names
+        };
+        // On the way out it is in no file and no copy.
+        phones.folder.code(&id).unwrap().write(b"compiled code");
+        let to = temp.0.join("x.nemu");
+        phones.export(&id, &to, true, &Progress::default()).unwrap();
+        let names: Vec<_> = ZipArchive::new(File::open(&to).unwrap()).unwrap().file_names().map(|n| n.unwrap().into_owned()).collect();
+        assert!(names.iter().all(|n| [JSON, CLOCK, FLASH].contains(&&n[..]) || n.starts_with("card/")), "{names:?}");
+        let copy = phones.duplicate(&id, "Copy").unwrap().0;
+        assert_eq!(there(), [&id[..]]);
+
+        // On the way in, neither names nor texts put anything there.
+        let mut json = json!({"nemu": 1, "model": "RM-561", "name": id, "id": id, "set": id, "skin": "../../cache/code/x", "code": "code/x"});
+        json["firmware"] = "../cache/code/x".into();
+        let flash = vec![0; 64 << 20];
+        let theirs = format!("cache/code/{id}");
+        write_zip(&to, &[
+            (JSON, json.to_string().as_bytes()), (CLOCK, &[0; 8]), (FLASH, &flash), (LEARNED, b"theirs"),
+            ("code", b"evil"), (&id, b"evil"), (&theirs, b"evil"), (&format!("../../{theirs}"), b"evil"),
+        ]);
+        let new = phones.import(&to, &id, false, None, false, &Progress::default()).unwrap();
+        assert_eq!(there(), [&id[..]]);
+        assert!(phones.folder.code(&new).unwrap().take().is_none() && phones.folder.code(&copy).unwrap().take().is_none());
+        let mut files: Vec<_> = fs::read_dir(dir(&temp, &new)).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
+        files.sort();
+        assert_eq!(files, ["learned.bin", "lock", "phone.json", "state"]);
+
+        // It goes with the phone, also when that is replaced.
+        phones.import(&to, "x", false, Some(&id), false, &Progress::default()).unwrap();
+        assert_eq!(there(), [""; 0]);
+        phones.folder.code(&new).unwrap().write(b"compiled code");
+        phones.delete(&new).unwrap();
+        phones.folder.code(&copy).unwrap().write(b"compiled code");
+        phones.erase(&copy).unwrap();
+        assert_eq!(there(), [""; 0]);
+        // What a phone left that is gone is cleaned up at the next start.
+        fs::write(code.join("0123"), "old").unwrap();
+        let _again = self::phones(&temp);
+        assert_eq!(there(), [""; 0]);
     }
 
     #[test]
