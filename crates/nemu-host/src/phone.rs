@@ -11,11 +11,11 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
+use chrono::Local;
+use nemu_family_rap::{clock::ClockAdvance, identity::Oddity, Restart};
+use nemu_group::Names;
 use nemu_usb::files::{Error, Place, Request};
 use serde_json::Value;
-
-use nemu_family_rap::{clock::ClockAdvance, identity::Oddity};
-use nemu_group::Names;
 
 use crate::cable::{Cable, End, Plugged};
 use crate::files::{result, Job, Jobs, Part};
@@ -43,6 +43,8 @@ const NO_CARD: u64 = 500;
 const PROGRESS: Duration = Duration::from_millis(200);
 /// An alarm rings for 60 s.
 const RINGING: Duration = Duration::from_secs(70);
+/// A phone that restarts itself so soon after it did that before would do it for ever. Of its time.
+const AGAIN: Duration = Duration::from_secs(60);
 /// While the phone stands still, look so often whether others say something over Bluetooth.
 const LISTEN: Duration = Duration::from_millis(10);
 
@@ -397,6 +399,7 @@ impl Phone {
             inbox,
             end: Cell::new(End::Nothing),
             jobs: RefCell::default(),
+            restarted: Cell::new(false),
         };
         let thread = thread::Builder::new().name("nemu-phone".into()).spawn(move || runner.run());
         let thread = Some(thread.map_err(|e| e.to_string())?);
@@ -668,6 +671,8 @@ struct Runner {
     end: Cell<End>,
     /// What Nemu is doing at the other end.
     jobs: RefCell<Jobs>,
+    /// The phone started last because it restarted itself.
+    restarted: Cell<bool>,
 }
 
 impl Runner {
@@ -701,6 +706,7 @@ impl Runner {
                 }
             };
             self.end.set(End::Nothing);
+            self.restarted.set(false);
             let (state, error) = match &end {
                 Ok(Ended::Crashed(e)) => (State::Crashed, Some(e.clone())),
                 Ok(_) => (State::Off, None),
@@ -1038,6 +1044,28 @@ impl Runner {
             if machine.powered_off() {
                 if self.save(&phone, &mut saver) {
                     return Ended::OffByItself;
+                }
+                paused = true; // going on tries again
+                self.shared.set(State::Paused);
+                continue;
+            }
+            if let Some(Restart { reason, from }) = machine.restart() {
+                let lived = machine.duration(machine.guest_time());
+                let after = lived.as_secs_f64();
+                eprintln!("{}: the phone restarted itself: reason 0x{reason:X} from 0x{from:08X}, {after:.3} s after its start", Local::now().format("%F %T"));
+                if self.restarted.get() && lived < AGAIN {
+                    if !started {
+                        self.shared.owner.started(false);
+                    }
+                    self.shared.update(|s| s.notice = None); // it did not help
+                    return Ended::Crashed(format!("it restarts itself again and again, reason 0x{reason:X}"));
+                }
+                behind += passed(&mut seen);
+                phone.machine.advance_clock(std::mem::take(&mut behind));
+                if self.save(&phone, &mut saver) {
+                    self.shared.update(|s| s.notice = Some("The phone restarted itself.".into()));
+                    self.restarted.set(true);
+                    return Ended::Restart;
                 }
                 paused = true; // going on tries again
                 self.shared.set(State::Paused);

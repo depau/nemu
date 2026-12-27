@@ -65,6 +65,7 @@ use std::cell::{Cell, Ref, RefCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -147,7 +148,7 @@ impl Pace {
 /// window around the CBUS and I2C controllers, GPIO banks 1 and 2 and the DSP's
 /// start bit, the 0x20040000 window around the semaphore block, the DSP's
 /// doorbell and the DMA controller.
-pub const PERIPHERALS: [(&str, u32, u32); 37] = [
+pub const PERIPHERALS: [(&str, u32, u32); 38] = [
     ("block-14000000", 0x1400_0000, 0x1000),
     ("block-20010000", 0x2001_0000, 0x1000),
     ("block-20020000", 0x2002_0000, 0x2200),
@@ -170,7 +171,8 @@ pub const PERIPHERALS: [(&str, u32, u32); 37] = [
     ("i2c", i2c::BASE, 0x40),
     ("clock", 0x2003_2240, 0x4C0),
     ("mmc", mmc::BASE, mmc::SIZE),
-    ("clock", 0x2003_2780, 0x598),
+    ("clock", 0x2003_2780, 0x594),
+    ("reset", RESET, 4),
     ("dsp", dsp::START, 4),
     ("clock-control", 0x2003_2D1C, 0x38E4),
     ("usb", udc::BASE, udc::SIZE),
@@ -186,6 +188,18 @@ pub const PERIPHERALS: [(&str, u32, u32); 37] = [
     ("trace-port", 0x2010_0000, 0x10_0000),
     ("intc", 0x4000_0000, 0x1000),
 ];
+
+/// The firmware restarts the phone with a write here (0xF029A268) \[M\]: 4 for reason 12, else 2.
+const RESET: u32 = 0x2003_2D14;
+
+/// See [`RapMachine::restart`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Restart {
+    /// The firmware's number for it, for example 0x16 = its memory manager found damage.
+    pub reason: u32,
+    /// Where it was decided.
+    pub from: u32,
+}
 
 /// A flash record lies outside the chip.
 #[derive(Debug, thiserror::Error)]
@@ -264,6 +278,22 @@ impl Component for MmioLogger {
     }
     fn name(&self) -> &str {
         self.name
+    }
+}
+
+struct ResetRegister {
+    written: Arc<AtomicBool>,
+}
+
+impl Component for ResetRegister {
+    fn read(&mut self, _: u32, _: Width) -> u32 {
+        0
+    }
+    fn write(&mut self, _: u32, value: u32, _: Width) {
+        self.written.store(value != 0, Relaxed);
+    }
+    fn name(&self) -> &str {
+        "reset"
     }
 }
 
@@ -508,11 +538,12 @@ struct Devices<'a> {
     keypad: &'a Arc<Mutex<KeypadState>>,
     mmc: &'a Arc<Mutex<MmcState>>,
     udc: &'a Arc<Mutex<UdcState>>,
+    reset: &'a Arc<AtomicBool>,
 }
 
 impl PhysBus {
     fn new(board: &Board, nor: Rc<[u8]>, layout: &Layout, devices: Devices) -> Self {
-        let Devices { log, timers, i2c, cbus, bt, dsp, lcd, keypad, mmc, udc } = devices;
+        let Devices { log, timers, i2c, cbus, bt, dsp, lcd, keypad, mmc, udc, reset } = devices;
         let intc = &bt.intc;
         let pins = Arc::new(Mutex::new(GpioState::default()));
         let mut regs = nemu_core::Bus::new();
@@ -548,6 +579,7 @@ impl PhysBus {
                     log: log.clone(),
                 }),
                 "mmc" => Box::new(Mmc { state: mmc.clone(), intc: intc.clone(), log: log.clone() }),
+                "reset" => Box::new(ResetRegister { written: reset.clone() }),
                 "usb" => Box::new(Udc { state: udc.clone(), intc: intc.clone() }),
                 "gpio-2" => Box::new(Gpio {
                     base,
@@ -839,6 +871,8 @@ pub struct RapMachine {
     random: Option<ChaCha20Rng>,
     bus: Rc<RefCell<PhysBus>>,
     pace: Rc<Cell<Pace>>,
+    /// The firmware has restarted the phone.
+    reset: Arc<AtomicBool>,
     /// Lets the devices act and sets the next `poll_at`.
     poll: Rc<dyn Fn(&mut Cpu<'static>)>,
 }
@@ -902,6 +936,7 @@ impl RapMachine {
         let mmc = Arc::new(Mutex::new(MmcState::default()));
         let udc = Arc::new(Mutex::new(UdcState::default()));
         let usb: Rc<RefCell<Option<Arc<Mutex<dyn UsbHost>>>>> = Default::default();
+        let reset: Arc<AtomicBool> = Default::default();
         let devices = Devices {
             log: &mmio,
             timers: &timers,
@@ -913,6 +948,7 @@ impl RapMachine {
             keypad: &keypad,
             mmc: &mmc,
             udc: &udc,
+            reset: &reset,
         };
         let mut phys = PhysBus::new(board, nor, layout, devices);
         for &(base, size) in ram {
@@ -929,7 +965,7 @@ impl RapMachine {
         let (controller, cable) = (udc, usb.clone());
         // Devices act and interrupts are checked once per counter tick. Register accesses in
         // between get the time from `Bus::set_time`.
-        let speed = pace.clone();
+        let (speed, stops) = (pace.clone(), reset.clone());
         let (hz, tick) = (board.hz, board.hz.counter_tick());
         let poll = Rc::new(move |cpu: &mut Cpu<'static>| {
             cpu.poll_at = cpu.icount + speed.get().instructions(tick);
@@ -959,7 +995,7 @@ impl RapMachine {
             }
             let mut avilma = power.lock().unwrap();
             avilma.poll(now, &mut lines.lock().unwrap());
-            if avilma.powered_off {
+            if avilma.powered_off || stops.load(Relaxed) {
                 cpu.emu_stop().unwrap();
             }
             let alarm = avilma.chip_read(cbus::AVILMA, 5);
@@ -996,7 +1032,7 @@ impl RapMachine {
         .unwrap();
         cpu.set_pc((board.program_va + layout.entry).into()).unwrap();
         let applications = secure_rom::Applications { crypt: layout.pa_crypt, esn: layout.pa_esn };
-        RapMachine { board: board.clone(), applications, cpu, mmio, intc, timers, i2c, cbus, bluetooth, dsp, lcd, keypad, mmc, usb, irq_count: 0, secure_calls: Vec::new(), synthetic_drm_key: board.synthetic_drm_key, identity: Identity::default(), random: None, bus, pace, poll }
+        RapMachine { board: board.clone(), applications, cpu, mmio, intc, timers, i2c, cbus, bluetooth, dsp, lcd, keypad, mmc, usb, irq_count: 0, secure_calls: Vec::new(), synthetic_drm_key: board.synthetic_drm_key, identity: Identity::default(), random: None, bus, pace, reset, poll }
     }
 
     /// What it was made from.
@@ -1181,6 +1217,18 @@ impl RapMachine {
         self.cbus.lock().unwrap().powered_off
     }
 
+    /// Has the firmware restarted the phone? It does that when it finds a fault in itself, and
+    /// when it wants to start anew. Then [`RapMachine::run`] stops as for
+    /// [`RapMachine::powered_off`], and the new machine is made in the same way.
+    pub fn restart(&mut self) -> Option<Restart> {
+        if !self.reset.load(Relaxed) {
+            return None;
+        }
+        // 0xF029A214 keeps the reason in r4, and pushed its own r4 and return address [M]
+        let [reason, stack] = [RegisterARM::R4, RegisterARM::SP].map(|r| self.cpu.reg_read(r).unwrap() as u32);
+        Some(Restart { reason, from: self.cpu.peek(stack.wrapping_add(4)).unwrap_or(0) & !1 })
+    }
+
     /// Move the phone's clock forward by this many seconds, for example after a pause in which
     /// [`RapMachine::run`] was not called. The firmware does it itself, as when the user sets
     /// the time, within some milliseconds of the phone's time after it has started.
@@ -1321,12 +1369,13 @@ impl RapMachine {
     /// Continue from the current pc for `count` instructions, and on to the next poll point
     /// (see [`Cpu::poll_at`]), entering the IRQ exception whenever the interrupt controller
     /// asks for it. While the CPU waits for an interrupt, time passes and counts as
-    /// instructions. Returns early when the phone is off, see [`RapMachine::powered_off`].
+    /// instructions. Returns early when the phone is off, see [`RapMachine::powered_off`]
+    /// and [`RapMachine::restart`].
     pub fn run(&mut self, count: usize) -> Result<(), uc_error> {
         self.cpu.clear_recent_blocks();
         let end = self.cpu.icount + count as u64;
         loop {
-            if self.powered_off() {
+            if self.powered_off() || self.reset.load(Relaxed) {
                 return Ok(());
             }
             if self.cpu.icount >= end {

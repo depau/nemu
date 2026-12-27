@@ -386,6 +386,18 @@ fn a_zero_in_the_watchdog_switches_the_phone_off() {
     assert_eq!(m.cpu.icount, 1000);
 }
 
+#[test]
+fn a_write_to_the_reset_register_ends_the_run_and_tells_why() {
+    let mut m = machine(vec![record(ENTRY_FLASH, &[0xEAFF_FFFE])], &[]); // b .
+    m.run(1000).unwrap();
+    assert_eq!(m.restart(), None);
+    m.cpu.reg_write(RegisterARM::R4, 0x16).unwrap();
+    m.cpu.bus_mut().write32(0x2003_2D14, 2).unwrap();
+    m.run(1000).unwrap();
+    assert_eq!((m.cpu.icount, m.powered_off()), (1000, false));
+    assert_eq!(m.restart().map(|r| r.reason), Some(0x16));
+}
+
 /// The firmware at midnight: the day goes from register 3 to the flash, twice.
 #[test]
 fn a_phone_saved_while_its_clock_changes_is_the_one_from_before() {

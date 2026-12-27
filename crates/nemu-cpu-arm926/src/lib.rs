@@ -976,6 +976,12 @@ impl<'a, V: Variant> Cpu<'a, V> {
         }
     }
 
+    /// The word at `va`, as the guest would read it now. `None` if nothing is mapped there.
+    pub fn peek(&mut self, va: u32) -> Option<u32> {
+        let (pa, ..) = self.walk(va).ok()?;
+        self.bus.read32(pa).ok()
+    }
+
     fn phys_word(&mut self, pa: u32) -> u32 {
         // translation-table read from unmapped: 0 (upstream behaviour)
         self.bus.read32(pa).unwrap_or_default()

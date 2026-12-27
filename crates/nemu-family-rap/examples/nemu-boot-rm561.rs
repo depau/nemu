@@ -396,6 +396,10 @@ fn run(m: &mut RapMachine, limit: u64, keys: &[(u64, &str, &str)], prefix: &str,
         if m.powered_off() {
             return Stop::Off;
         }
+        if let Some(restart) = m.restart() {
+            println!("the phone restarts itself: {restart:X?}");
+            return Stop::Off;
+        }
         println!("  icount {:>10}  pc 0x{:08X}", m.cpu.icount, m.pc());
         // ponytail: a poll that stores to memory is not detected and runs to
         // the instruction limit; a loop waiting for an interrupt
