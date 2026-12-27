@@ -22,7 +22,11 @@
 //! | host | [`NAME`], whether it has a group, its random value, its name |
 //! | guest | [`REVEAL`], its random value. Only now both sides know the number |
 //! | host | [`AGREED`] with the key, or without if only the guest has a group; or [`REFUSED`] or [`EXPIRED`] |
-//! | guest | [`KEY`], if it was asked for |
+//! | guest | [`KEY`], if it was asked for; or [`REFUSED`] |
+//!
+//! Both users have to agree. The host's user protects the key of the host. The guest's user
+//! protects the guest from joining a stranger, who would say yes to any number, and from giving
+//! its key to one.
 //!
 //! Whatever else comes, or comes at another time, ends the invitation too.
 
@@ -31,7 +35,7 @@ use std::str::FromStr;
 use std::time::{Duration, Instant};
 
 use crate::network::{local, make_room, Door, Network};
-use crate::wire::{hash, Broken, Purpose, Wire};
+use crate::wire::{hash, Broken, Budget, Purpose, Seen, Wire};
 use crate::{random, tidy, Key};
 
 const VALID: Duration = Duration::from_secs(300);
@@ -54,8 +58,8 @@ pub enum Progress {
     /// Nobody has come yet, or nobody answers yet: a used invitation, a blocked network, or nemu
     /// is closed on the other device.
     Waiting,
-    /// The device with this name is there. The one that shows the invitation must agree, if
-    /// the other device shows the same number: six digits, with zeros in front.
+    /// The device with this name is there. The users of both must say, with `answer`, whether
+    /// both show the same number: six digits, with zeros in front.
     Met { name: String, check: u32 },
     /// Done. Before a device replaces its own group's key, it should ask its user.
     Joined(Key),
@@ -134,6 +138,7 @@ pub struct Invitation {
     until: Instant,
     doors: Vec<Door>,
     unproved: Vec<Wire>,
+    seen: Seen,
     /// The first device that knew the secret.
     guest: Option<Guest>,
     end: Option<Progress>,
@@ -156,7 +161,7 @@ enum Stage {
     Reveal([u8; 32]),
     /// Wait for this device's user, who sees this number.
     Wait(u32),
-    /// Send its key: the user has agreed, and there is no other one.
+    /// Send its key, when its user agrees too: this device's user has, and there is no other one.
     Key,
 }
 
@@ -173,7 +178,7 @@ impl Invitation {
             addresses: doors.iter().map(|d| SocketAddrV4::new(d.network.address, d.port)).collect(),
         };
         let until = Instant::now() + VALID;
-        Ok(Invitation { name: name.into(), group, link, until, doors, unproved: vec![], guest: None, end: None })
+        Ok(Invitation { name: name.into(), group, link, until, doors, unproved: vec![], seen: Seen::default(), guest: None, end: None })
     }
 
     /// For the QR code and to send.
@@ -228,11 +233,12 @@ impl Invitation {
                 if let Some(i) = make_room(from, &there) {
                     self.unproved.remove(i);
                 }
-                self.unproved.extend(Wire::new(stream, false, Purpose::Invitation, &self.link.secret));
+                let wire = Wire::new(stream, false, Purpose::Invitation, &self.link.secret);
+                self.unproved.extend(wire.map(|w| w.only_new(&self.seen)));
             }
         }
         for mut wire in std::mem::take(&mut self.unproved) {
-            let messages = match wire.poll() {
+            let messages = match wire.poll(&mut Budget::new()) {
                 Ok(messages) => messages,
                 Err(_) => continue,
             };
@@ -257,14 +263,13 @@ impl Invitation {
         }
         let expired = self.time_left().is_zero();
         let Some(guest) = &mut self.guest else { return expired.then_some(Progress::Expired) };
-        let end = match guest.wire.poll() {
+        let end = match guest.wire.poll(&mut Budget::new()) {
             Ok(messages) => guest.take(&messages),
             Err(_) => Some(Progress::Lost),
         };
         let late = match guest.stage {
             Stage::Reveal(_) => expired || guest.since.elapsed() > PATIENCE,
-            Stage::Wait(_) => guest.since.elapsed() > DECIDE,
-            Stage::Key => guest.since.elapsed() > PATIENCE,
+            Stage::Wait(_) | Stage::Key => guest.since.elapsed() > DECIDE,
         };
         if end.is_none() && late {
             guest.say(&[EXPIRED]);
@@ -298,6 +303,7 @@ impl Guest {
                     self.since = Instant::now();
                 }
                 (KEY, Ok(key), Stage::Key) => return Some(Progress::Joined(Key(key))),
+                (REFUSED, _, Stage::Wait(_) | Stage::Key) if value.is_empty() => return Some(Progress::Refused),
                 _ => return Some(Progress::Lost),
             }
         }
@@ -331,6 +337,10 @@ struct Host {
     has_group: bool,
     check: u32,
     since: Instant,
+    /// This device's user agrees.
+    agreed: bool,
+    /// The user of the host agrees: with its key, or without if this device's counts.
+    agrees: Option<Option<Key>>,
 }
 
 impl Joining {
@@ -359,7 +369,7 @@ impl Joining {
     /// Call it often until the end.
     pub fn poll(&mut self) -> Progress {
         if self.end.is_none() {
-            self.end = self.advance();
+            self.end = self.advance().or_else(|| self.both_agree());
         }
         match (&self.end, &self.host) {
             (Some(end), _) => end.clone(),
@@ -368,11 +378,44 @@ impl Joining {
         }
     }
 
+    /// The user's answer to [`Progress::Met`]. The other device's user has to agree too, before
+    /// or after this.
+    pub fn answer(&mut self, agree: bool) {
+        let (None, Some(host)) = (&self.end, &mut self.host) else { return };
+        host.agreed = agree;
+        if !agree {
+            if let Some(wire) = &mut self.wire {
+                wire.send(&[REFUSED]);
+                let _ = wire.flush();
+            }
+            self.end = Some(Progress::Refused);
+        }
+    }
+
+    fn both_agree(&mut self) -> Option<Progress> {
+        let key = self.host.as_mut()?;
+        let key = if key.agreed { key.agrees.take()? } else { return None };
+        let key = match (key, &self.group, &mut self.wire) {
+            (Some(key), ..) => key,
+            (None, Some(own), Some(wire)) => {
+                wire.send(&[&[KEY], &own.0[..]].concat());
+                if wire.flush().is_err() {
+                    return Some(Progress::Lost);
+                }
+                own.clone()
+            }
+            _ => return Some(Progress::Lost),
+        };
+        Some(Progress::Joined(key))
+    }
+
     fn advance(&mut self) -> Option<Progress> {
         match &self.host {
             // no answer, for as long as an invitation can be valid
             None if Instant::now() > self.until => return Some(Progress::Expired),
             Some(host) if host.since.elapsed() > DECIDE + PATIENCE => return Some(Progress::Lost),
+            // The other device is done, and may be gone.
+            Some(Host { agrees: Some(Some(_)), .. }) => return None,
             _ => {}
         }
         let Some(wire) = &mut self.wire else {
@@ -380,7 +423,7 @@ impl Joining {
             return None;
         };
         let was_open = wire.is_open();
-        let messages = match wire.poll() {
+        let messages = match wire.poll(&mut Budget::new()) {
             Ok(messages) => messages,
             Err(_) if self.host.is_some() => return Some(Progress::Lost),
             // Not the right one, or not ready. Go on with the next address.
@@ -408,23 +451,27 @@ impl Joining {
         let (kind, value) = message.split_first().unwrap_or((&u8::MAX, &[]));
         // whose key counts when both agree
         let theirs = self.host.as_ref().map(|h| h.has_group || self.group.is_none());
+        let agrees = match (*kind, theirs) {
+            (AGREED, Some(true)) => <[u8; 32]>::try_from(value).ok().map(|k| Some(Key(k))),
+            (AGREED, Some(false)) => value.is_empty().then_some(None),
+            _ => None,
+        };
+        if let (Some(agrees), Some(host @ Host { agrees: None, .. })) = (agrees, &mut self.host) {
+            host.agrees = Some(agrees);
+            return None;
+        }
         Some(match (*kind, value, theirs) {
             (NAME, [has_group, rest @ ..], None) if rest.len() >= 32 => {
                 let (random, name) = rest.split_first_chunk().expect("just checked");
                 wire.send(&[&[REVEAL], &self.random[..]].concat());
                 let check = check(wire, &self.random, random);
                 let (name, since) = (tidy(name), Instant::now());
-                self.host = Some(Host { name, has_group: *has_group != 0, check, since });
+                self.host =
+                    Some(Host { name, has_group: *has_group != 0, check, since, agreed: false, agrees: None });
                 return None;
             }
-            (REFUSED, [], _) => Progress::Refused,
-            (EXPIRED, [], _) => Progress::Expired,
-            (AGREED, key, Some(true)) => key.try_into().map_or(Progress::Lost, |k| Progress::Joined(Key(k))),
-            (AGREED, [], Some(false)) => {
-                let own = self.group.clone().expect("then it is this device's");
-                wire.send(&[&[KEY], &own.0[..]].concat());
-                Progress::Joined(own)
-            }
+            (REFUSED, [], Some(_)) => Progress::Refused,
+            (EXPIRED, [], Some(_)) => Progress::Expired,
             _ => Progress::Lost,
         })
     }

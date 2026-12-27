@@ -17,11 +17,11 @@ pub struct Network {
 /// all. A computer may have eight phones, which all begin at once. On this one, all others have
 /// the same address, and a program that means harm too.
 const UNPROVED_EACH: usize = 8;
-const UNPROVED_HERE: usize = 32;
+const UNPROVED_HERE: usize = 64;
 const UNPROVED: usize = 64;
-/// So many are taken at once at most. Then the new ones have time to prove themselves before
-/// others push them out.
-const AT_ONCE: usize = 4;
+/// So many are taken at once at most: about as many as the system lets wait. If strangers could
+/// keep that queue full, members would not get into it.
+const AT_ONCE: usize = 128;
 
 impl Network {
     pub(crate) const HERE: Network = Network { address: Ipv4Addr::LOCALHOST, prefix: 8 };
@@ -89,19 +89,20 @@ impl Door {
 }
 
 /// Which connection has to go so that a new one from this address gets a place? `unproved` are
-/// the addresses of those that have not proved themselves, the oldest first. A good first message
-/// is no proof: somebody may have recorded it.
+/// the addresses of those that have not proved themselves, the oldest first.
 ///
 /// There is always a place for a new one, so nobody can keep others out by taking all. It is the
-/// place of the oldest one from the address that has most.
+/// place of the oldest one from the address that has most. A member says its first message as
+/// soon as it is connected, so it has proved itself before others push it out.
 pub(crate) fn make_room(from: Ipv4Addr, unproved: &[Ipv4Addr]) -> Option<usize> {
     let count = |address| unproved.iter().filter(|&&a| a == address).count();
-    let own = count(from) >= if from.is_loopback() { UNPROVED_HERE } else { UNPROVED_EACH };
-    if !own && unproved.len() < UNPROVED {
+    if count(from) >= if from.is_loopback() { UNPROVED_HERE } else { UNPROVED_EACH } {
+        return unproved.iter().position(|a| *a == from);
+    }
+    if unproved.len() < UNPROVED {
         return None;
     }
-    let places = unproved.iter().enumerate().filter(|(_, a)| !own || **a == from);
-    places.min_by_key(|(i, a)| (Reverse(count(**a)), *i)).map(|(i, _)| i)
+    unproved.iter().enumerate().min_by_key(|(i, a)| (Reverse(count(**a)), *i)).map(|(i, _)| i)
 }
 
 /// Shouts into a network that a phone is here, and hears others do so. Broadcasts, because

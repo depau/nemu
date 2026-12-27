@@ -20,7 +20,7 @@ fn until<T>(mut poll: impl FnMut() -> Option<T>) -> T {
 fn hear(wire: &mut Wire, mut others: impl FnMut()) -> Option<Vec<u8>> {
     until(|| {
         others();
-        match wire.poll() {
+        match wire.poll(&mut Budget::new()) {
             Ok(messages) => messages.into_iter().next().map(Some),
             Err(_) => Some(None),
         }
@@ -38,7 +38,7 @@ fn dial(invitation: &mut Invitation) -> Wire {
     let mut wire = Wire::new(stream, true, Purpose::Invitation, &invitation.link.secret).unwrap();
     until(|| {
         invitation.poll();
-        wire.poll().unwrap();
+        wire.poll(&mut Budget::new()).unwrap();
         wire.is_open().then_some(())
     });
     wire
@@ -61,7 +61,7 @@ fn accept(joining: &mut Joining, listener: &TcpListener) -> Wire {
     let mut wire = Wire::new(stream.0, false, Purpose::Invitation, &joining.link.secret).unwrap();
     until(|| {
         joining.poll();
-        wire.poll().unwrap();
+        wire.poll(&mut Budget::new()).unwrap();
         wire.is_open().then_some(())
     });
     wire
@@ -149,6 +149,9 @@ fn everything_unexpected_ends_joining() {
     for (group, messages) in [
         (None, vec![host(1), host(1)]),
         (None, vec![key.clone()]),
+        (None, vec![vec![REFUSED]]),
+        (None, vec![vec![EXPIRED]]),
+        (None, vec![host(1), key.clone(), key.clone()]),
         (None, vec![vec![NAME, 1]]),
         (None, vec![host(0), vec![AGREED]]),
         (None, vec![host(1), vec![AGREED, 7]]),
@@ -191,6 +194,8 @@ fn a_stranger_in_the_middle_cannot_make_the_numbers_equal() {
         listener.accept().ok()
     })
     .0;
+    // or `peek` waits, and `joining` never gets to send
+    stream.set_nonblocking(true).unwrap();
     until(|| {
         joining.poll();
         (stream.peek(&mut [0; 200]).ok()? >= 51).then_some(())
@@ -271,7 +276,7 @@ fn an_invitation_does_not_stay_open() {
     joining.host.as_mut().unwrap().since = before(DECIDE + PATIENCE);
     assert_eq!(joining.poll(), Progress::Lost);
     invitation.answer(true);
-    invitation.guest.as_mut().unwrap().since = before(PATIENCE);
+    invitation.guest.as_mut().unwrap().since = before(DECIDE);
     assert_eq!(invitation.poll(), Progress::Expired);
 }
 
@@ -327,4 +332,61 @@ fn one_forged_byte_does_not_end_joining() {
         until(|| (joining.poll() == Progress::OtherVersion || joining.other_version == i).then_some(()));
     }
     assert_eq!(joining.poll(), Progress::OtherVersion);
+}
+
+/// The second review: a host that says yes at once, to any number.
+#[test]
+fn nobody_joins_without_the_yes_of_its_own_user() {
+    let (own, theirs) = (Key([9; 32]), Key([7; 32]));
+    let agreed = [&[AGREED], &theirs.0[..]].concat();
+    for (group, has_group, agreed, joined) in
+        [(None, 1, &agreed, &theirs), (Some(own.clone()), 1, &agreed, &theirs), (Some(own.clone()), 0, &vec![AGREED], &own)]
+    {
+        for agree in [false, true] {
+            let invitation = Invitation::new(&[], None, "host").unwrap();
+            let (mut joining, listener) = intercept(&invitation, group.clone());
+            let mut wire = accept(&mut joining, &listener);
+            // both in one packet
+            wire.send(&[&[NAME, has_group], &[3; 32][..], b"x"].concat());
+            wire.send(agreed);
+            wire.flush().unwrap();
+            let mut kinds = Vec::new();
+            until(|| {
+                joining.poll();
+                kinds.extend(wire.poll(&mut Budget::new()).unwrap().iter().map(|m| m[0]));
+                (kinds == [NAME, REVEAL]).then_some(())
+            });
+            let begin = Instant::now();
+            while begin.elapsed() < Duration::from_millis(100) {
+                assert!(met(&joining.poll()).is_some(), "its user has not seen the number yet");
+                assert!(wire.poll(&mut Budget::new()).unwrap().is_empty(), "no key");
+            }
+            joining.answer(agree);
+            if agree {
+                assert_eq!(joining.poll(), Progress::Joined(joined.clone()));
+            } else {
+                assert_eq!(joining.poll(), Progress::Refused);
+                assert_eq!(hear(&mut wire, || ()), Some(vec![REFUSED]));
+            }
+        }
+    }
+}
+
+/// The guest's user says no after the host's has said yes.
+#[test]
+fn the_guest_can_refuse() {
+    let mut invitation = Invitation::new(&[], None, "host").unwrap();
+    let mut joining = Joining::new(&invitation.link(), Some(Key::random()), "guest").unwrap();
+    until(|| {
+        joining.poll();
+        met(&invitation.poll())
+    });
+    invitation.answer(true);
+    until(|| {
+        joining.poll();
+        invitation.poll();
+        joining.host.as_ref()?.agrees.as_ref().map(drop)
+    });
+    joining.answer(false);
+    assert_eq!(until(|| end(invitation.poll())), Progress::Refused);
 }

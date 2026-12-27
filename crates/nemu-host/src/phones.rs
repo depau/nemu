@@ -418,8 +418,6 @@ impl Owner for Keeper {
         let d = read(&self.folder.dir(&self.id).ok()?)?;
         let phone = d.get("name").and_then(Value::as_str).unwrap_or_default().into();
         let names = Names { phone, model: known(&code(&d)).ok()?.name.clone(), device: range::HERE.into() };
-        // Two processes may start at once.
-        let _lock = self.folder.lock().inspect_err(|e| eprintln!("{e}")).ok()?;
         Some((range::key(&self.folder.data.join(range::FILE))?, names))
     }
 

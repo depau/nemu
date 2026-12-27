@@ -19,7 +19,7 @@ mod network;
 mod wire;
 
 use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub use invitation::{Invitation, Joining, LinkError, Progress};
 pub use member::{Member, Names, Participant, Reach, Waiting, PORTS};
@@ -49,35 +49,32 @@ impl Key {
     /// Write the key to a file that only its owner can read. It replaces an older one as a
     /// whole.
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        let new = self.write_beside(path)?;
-        std::fs::rename(new, path)
-    }
-
-    /// The key in a file, or that of a new group, which is then in the file. Two programs that
-    /// do this at the same time get the same key.
-    pub fn load_or_create(path: &Path) -> io::Result<Self> {
-        if let Some(key) = Key::load(path)? {
-            return Ok(key);
-        }
-        let key = Key::random();
-        let new = key.write_beside(path)?;
-        // unlike a rename, this fails if the other program was faster
-        let linked = std::fs::hard_link(&new, path);
-        std::fs::remove_file(new)?;
-        match linked {
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Key::load(path)?.ok_or(e),
-            linked => linked.map(|()| key),
-        }
-    }
-
-    fn write_beside(&self, path: &Path) -> io::Result<PathBuf> {
         let new = path.with_extension(format!("{:x}", u64::from_ne_bytes(random())));
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        options.open(&new)?.write_all(&self.0)?;
-        Ok(new)
+        let mut file = options.open(&new)?;
+        let written = file.write_all(&self.0).and_then(|()| file.sync_all());
+        written.and_then(|()| std::fs::rename(&new, path)).inspect_err(|_| drop(std::fs::remove_file(&new)))
+    }
+
+    /// The key in a file, or that of a new group, which is then in the file. Two programs that
+    /// do this at the same time get the same key: a file beside it, with the ending "lock",
+    /// is locked meanwhile.
+    pub fn load_or_create(path: &Path) -> io::Result<Self> {
+        if let Some(key) = Key::load(path)? {
+            return Ok(key);
+        }
+        // (a hard link would do without a lock, but Android forbids them)
+        let lock = std::fs::File::options().create(true).truncate(false).write(true).open(path.with_extension("lock"))?;
+        lock.lock()?;
+        if let Some(key) = Key::load(path)? {
+            return Ok(key);
+        }
+        let key = Key::random();
+        key.save(path)?;
+        Ok(key)
     }
 }
 

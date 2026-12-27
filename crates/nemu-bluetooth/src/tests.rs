@@ -325,3 +325,55 @@ fn a_connection_that_must_be_secure_waits_for_the_pin() {
     pair.send(0, 0x040E, &B);
     assert_eq!(pair.run(5000), [vec![complete(KEY_MISSING, B)], vec![complete(KEY_MISSING, A)]]);
 }
+
+/// The other phone, or its user, stops in the middle of it.
+#[test]
+fn nobody_waits_for_ever_for_a_proof() {
+    let minute = 60_000_000;
+    // every link is taken by somebody who calls and never proves who it is
+    let mut c = Controller::default();
+    c.set_address(A);
+    c.from_phone(0, &[1, 0x1A, 0x0C, 1, 3]);
+    for n in 0..LINKS as u8 {
+        let peer = [n, 7, 7, 7, 7, 7];
+        c.from_air(0, peer, Air::Page { secure: true });
+        c.from_phone(0, &[&[1, 0x09, 0x04, 7], &peer[..], &[1]].concat());
+    }
+    packets(&mut c, 0, minute / 2);
+    assert_eq!(c.links().count(), LINKS);
+    let last = packets(&mut c, minute, minute + 2_000_000);
+    assert_eq!(last.iter().filter(|(_, p)| p[1] == CONNECTION_COMPLETE && p[3] == NO_RESPONSE).count(), LINKS);
+    assert_eq!(c.links().count(), 0);
+    let hangups = std::iter::from_fn(|| c.to_air()).filter(|(_, m)| *m == Air::Hangup { reason: NO_RESPONSE });
+    assert_eq!(hangups.count(), LINKS);
+
+    // on an open link, only the proof ends
+    let mut pair = Pair::new();
+    pair.connect();
+    pair.send(0, 0x0411, &[1, 0]);
+    pair.run(5000);
+    pair.send(0, 0x040B, &[&B[..], &[5; 16]].concat());
+    let now = pair.1;
+    pair.0[0].to_phone(now); // the other phone never hears of it
+    pair.0[0].to_air();
+    let got = packets(&mut pair.0[0], now, now + minute + 2_000_000);
+    assert_eq!(got.last().unwrap().1, [4, AUTHENTICATION_COMPLETE, 3, NO_RESPONSE, 1, 0]);
+    assert_eq!(pair.0[0].links().count(), 1);
+    pair.send(0, 0x0411, &[1, 0]);
+    assert!(pair.run(5000)[0].contains(&[&[4, LINK_KEY_REQUEST, 6], &B[..]].concat()), "it may ask again");
+}
+
+/// Its call never got to somebody who came later, so that one cannot answer it.
+#[test]
+fn nobody_else_answers_a_call() {
+    let mut c = Controller::default();
+    c.set_address(A);
+    c.in_range(State { address: B, connectable: true, ..State::default() });
+    c.from_phone(0, &[&[1, 0x05, 0x04, 13], &B[..], &[0x18, 0xCC, 1, 0, 0, 0, 1]].concat());
+    assert_eq!(c.to_air(), Some((B, Air::Page { secure: false })));
+    c.out_of_range(1000, B);
+    c.in_range(State { address: B, connectable: true, ..State::default() });
+    c.from_air(2000, B, Air::Answer { status: 0, secure: false });
+    let got = packets(&mut c, 0, 10_000_000);
+    assert!(got.iter().any(|(_, p)| p[1] == CONNECTION_COMPLETE && p[3] == PAGE_TIMEOUT), "{got:?}");
+}

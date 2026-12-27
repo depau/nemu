@@ -39,6 +39,7 @@ const AUTHENTICATION_FAILED: u8 = 0x05;
 const KEY_MISSING: u8 = 0x06;
 const LINK_LOST: u8 = 0x08;
 const TOO_MANY_LINKS: u8 = 0x09;
+const NO_RESPONSE: u8 = 0x22;
 const LINK_EXISTS: u8 = 0x0B;
 const DISALLOWED: u8 = 0x0C;
 const ACCEPT_TIMEOUT: u8 = 0x10;
@@ -72,6 +73,9 @@ const LINKS: usize = 7;
 /// the phone has room for, and a phone takes its events at once, so more come from one that
 /// means harm.
 const WAITING: usize = 200;
+/// So long may the other phone take while the phones prove who they are. Its user may have to
+/// type a PIN.
+const PROVE: Time = 60_000_000;
 /// An ACL packet that begins a message. The other value for that is only used by the phone.
 const BEGINS: u8 = 0b10;
 
@@ -190,6 +194,10 @@ struct Link {
     handle: u16,
     stage: Stage,
     proving: Option<Proving>,
+    /// The other phone, or its user, has until then for the next step of proving who it is.
+    patience: Time,
+    /// The phone that was called has gone, so nobody can answer.
+    lost: bool,
 }
 
 #[derive(Debug)]
@@ -304,6 +312,7 @@ impl Controller {
     /// Another phone is no longer in range.
     pub fn out_of_range(&mut self, now: Time, peer: Address) {
         self.peers.remove(&peer);
+        self.links.iter_mut().filter(|l| l.peer == peer).for_each(|l| l.lost = true);
         self.air.retain(|(to, _)| *to != peer);
         // one that is being called does not answer, as if it had never been there
         if self.links.iter().any(|l| l.peer == peer && !matches!(l.stage, Stage::Calling(_))) {
@@ -348,6 +357,7 @@ impl Controller {
                     self.air.push_back((peer, Air::Answer { status: TOO_MANY_LINKS, secure: false }));
                 }
             }
+            (Air::Answer { .. }, Some(Stage::Calling(_))) if self.links[link.unwrap()].lost => {}
             (Air::Answer { status, secure }, Some(Stage::Calling(_))) => {
                 self.agreed(now, link.unwrap(), status, self.settings.secure, secure);
             }
@@ -392,12 +402,14 @@ impl Controller {
             _ => return,
         };
         self.links[link].proving = own;
+        self.links[link].patience = now + PROVE;
         self.event(now, event, &peer);
     }
 
     /// The firmware has answered a request for a key or a PIN. `None`: it has none.
     fn proved(&mut self, now: Time, peer: Address, key: Option<LinkKey>, pin: Option<&[u8]>) {
         let Some(i) = self.links.iter().position(|l| l.peer == peer) else { return };
+        self.links[i].patience = now + PROVE;
         // for the other phone, and what this one is told: a status, and whether it asked
         let (answer, settled) = match (self.links[i].proving.take(), key, pin) {
             (Some(Proving::OwnKey), Some(key), _) => {
@@ -451,7 +463,7 @@ impl Controller {
     /// Room for a link to `peer`? Then begin one.
     fn add_link(&mut self, peer: Address, stage: Stage) -> bool {
         let handle = (1..=LINKS as u16).find(|h| self.links.iter().all(|l| l.handle != *h));
-        self.links.extend(handle.map(|handle| Link { peer, handle, stage, proving: None }));
+        self.links.extend(handle.map(|handle| Link { peer, handle, stage, proving: None, patience: 0, lost: false }));
         handle.is_some()
     }
 
@@ -463,6 +475,7 @@ impl Controller {
         }
         let l = &mut self.links[link];
         l.stage = Stage::Securing;
+        l.patience = at + PROVE;
         if begin {
             l.proving = Some(Proving::OwnKey);
             let peer = l.peer;
@@ -554,7 +567,7 @@ impl Controller {
         }
     }
 
-    /// End the calls that took too long.
+    /// End what took too long: calls, and waiting for the other phone to prove who it is.
     fn give_up(&mut self, now: Time) {
         let late = |l: &Link| match l.stage {
             Stage::Calling(until) if until <= now => Some((until, PAGE_TIMEOUT)),
@@ -566,6 +579,13 @@ impl Controller {
                 self.air.push_back((self.links[i].peer, Air::Answer { status, secure: false }));
             }
             self.connected(at, i, status);
+        }
+        let silent = |l: &Link| l.stage == Stage::Securing || l.proving == Some(Proving::Sent);
+        while let Some(i) = self.links.iter().position(|l| silent(l) && l.patience <= now) {
+            if self.links[i].stage == Stage::Securing {
+                self.air.push_back((self.links[i].peer, Air::Hangup { reason: NO_RESPONSE }));
+            }
+            self.settled(now, i, NO_RESPONSE, true);
         }
     }
 
