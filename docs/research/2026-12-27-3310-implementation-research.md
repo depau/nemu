@@ -400,6 +400,10 @@ With only these it runs, but shows what a new phone does not have, or reads past
 | 0x1534 | names of the profiles from "Silent" on, 5 of 0x14 bytes |
 | 0x1670 | picture messages, 8 of 0x190 bytes and, from 0x22F0 on, 6 of 0x100: length of the number, number, type, length of the text (2 bytes), text, then 0, width, height, 1, picture. A new phone from Nokia has some |
 
+At 0x3B4C, 12 bytes for each of the 6 profiles say how they sound: volume 6 to 10, alert (1 ringing, 2 one beep, 4 none,
+5 ring once, 6 ascending), tune (0x3A Nokia's, 0x19 "Ring ring"), tones of the keys (0 to 2, 0xFF off), of warnings and games (4,
+0xFF off), vibration, alert for messages (0 to 4). Without them there is no tune, and nothing sounds.
+
 All menus of 5.79 were tried that way, 1327 pictures. The profile in use is 0x682. The reading routine of 5.79 is
 0x2EF2C4 (offset, address, size), the writing one 0x2EF294.
 
@@ -416,11 +420,15 @@ djr's. The card is ours (`card.rs`, GSM 11.11): network 001 01, no PIN, 100 name
 **The light** \[H, MADos' lights.c\]: bit 1 of register 0x33 for the display, bit 3 of 0x20 for the keys if the same bit of 0x24
 is set. 5.79 switches both off 30 s after the last key.
 
+**Sound.** Tunes and games play on the buzzer. For a rest its divider goes far above what one hears. The keys click in the
+earpiece, through the DSP: the halfwords 0xAE and 0xB0 of the shared memory are two tones in quarters of a hertz, 0xB6 how
+loud, taken over with the next command at 0x30000. The digits have the tones of any telephone, 5 is 770 and 1336 Hz; the
+other keys 900 Hz \[H\].
+
 **The battery's bars** follow the voltage only at the start: 3.5 to 4.1 V are 1 to 4 bars. While the phone runs, 5.79 did not
 take a change within 15 minutes.
 
-The host runs it, saves it (flash, clock, SIM card) and imports its firmware. Not there yet: an IMEI, a network and sound of
-the DSP, the charger, the serial port, and the settings of the user's own phone.
+The host runs it, saves it (flash, clock, SIM card) and imports its firmware. Not there yet: an IMEI, a network and speech, the charger, the serial port, and the settings of the user's own phone.
 
 What Nokia's firmware 5.79 says about the hardware \[M\]: it switches off at the start if the ADC reads the battery's
 type as something other than 0 to 140, 205 to 292 or 490 to 999 (0x2E0B26). A resistor of 75 kOhm falls in there only with

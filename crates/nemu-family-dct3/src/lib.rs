@@ -184,7 +184,10 @@ impl Hardware {
                 self.dsp.written(at & 0xFFC | 2, self.now);
             }
             1 => self.dsp.written((at ^ 2) & 0xFFE, self.now),
-            3 => self.dsp.command(u16::from_be_bytes([self.control[0][3], self.control[0][2]])),
+            3 => {
+                self.dsp.command(u16::from_be_bytes([self.control[0][3], self.control[0][2]]));
+                self.mad2.set_earpiece(self.dsp.earpiece(), self.now);
+            }
             _ => {}
         }
         let other = if at < LOW { at + RAM } else { at.wrapping_sub(RAM) };

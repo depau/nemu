@@ -15,6 +15,17 @@ const HEADER: [u8; 0x20] = [
     0xFF, 0xFF, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
 ];
 
+/// General, Silent, Discreet, Loud and two of the user's own: volume, alert, tune, keys, warnings,
+/// vibration, message, and two that two used phones have like this \[M\].
+const PROFILES: [[u8; 9]; 6] = [
+    [9, 1, 0x3A, 1, 4, 0, 1, 0x19, 0],
+    [6, 4, 0x3A, 0xFF, 0xFF, 0, 0, 0x19, 0],
+    [6, 2, 0x3A, 0, 0xFF, 1, 3, 0x19, 0],
+    [10, 1, 0x3A, 2, 4, 1, 2, 0x19, 0],
+    [8, 1, 0x3A, 1, 4, 0, 1, 0x19, 0],
+    [8, 1, 0x3A, 1, 4, 0, 1, 0x19, 0],
+];
+
 /// Start of the journal for an EEPROM of this size, which must have room for the values.
 pub(crate) fn new_phone(size: usize) -> Vec<u8> {
     let mut eeprom = vec![0xFF; size];
@@ -37,6 +48,12 @@ pub(crate) fn new_phone(size: usize) -> Vec<u8> {
     // 1: the hands. 2 is for Orange, 3 for Itineris; 0 is none.
     (eeprom[0x7A0], eeprom[0x7C5], eeprom[0x687]) = (0, 0, 1);
     eeprom[0x7EA..][..504].fill(0);
+    // How each profile sounds. The volume is 6 to 10, the alert 1 = ringing, 2 = one beep, 4 = none; the
+    // tones of the keys 0 to 2 for the levels, of warnings and games 4, both 0xFF for off; vibration
+    // 0 or 1; the alert for messages 0 to 4. Tune 0x3A is Nokia's, 0x19 "Ring ring".
+    for (i, sound) in PROFILES.into_iter().enumerate() {
+        eeprom[0x3B4C + 12 * i..][..9].copy_from_slice(&sound);
+    }
     // Two sums without which it says "contact service": identity, and tuning but for a word.
     let sum = |eeprom: &[u8], range: Range<usize>| eeprom[range].iter().fold(0u16, |sum, &b| sum.wrapping_add(b.into()));
     let identity = sum(&eeprom, 0..0x11C);

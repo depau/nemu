@@ -1,5 +1,5 @@
 //! What the DSP answers, without running its program: as much as Nokia's firmware needs to start.
-//! It hears no network, and it has no sound: key tones and speech would come from here.
+//! It hears no network and knows no speech, but it makes the tones of the keys.
 //!
 //! The two processors share 4 KB of memory. The layout is from bitplane's documents
 //! (dsp_service_transport_contract.md, dsp_shared_memory_transitions.md in nokia-dct3-re) \[M\];
@@ -9,6 +9,8 @@
 //! |---|---|
 //! | 0x000 to 0x0A3 | packets for the DSP, in a ring |
 //! | 0x0A4, 0x0A6 | where the phone writes the next one, and where the DSP reads; in halfwords |
+//! | 0x0AE, 0x0B0 | two tones for the earpiece, in quarters of a hertz: a 5 has 770 and 1336 Hz, as in any telephone \[H, 5.79\] |
+//! | 0x0B6 | how loud they are, up to 0x7FFF |
 //! | 0x0E0 | a command waits, until the DSP makes it 0 |
 //! | 0x0E4 | pieces of work for the DSP. It makes it 0, with IRQ 4 |
 //! | 0x0FE, 0x100 | at the start: a block of program lies ready. The DSP makes it 1 |
@@ -92,6 +94,11 @@ impl Dsp {
         if value & 4 != 0 {
             self.set(BUSY, 0);
         }
+    }
+
+    /// What the earpiece plays: how loud, and the two tones.
+    pub(crate) fn earpiece(&self) -> (u16, [u16; 2]) {
+        (self.word(0x0B6), [self.word(0x0AE), self.word(0x0B0)])
     }
 
     pub(crate) fn poll(&mut self, now: u64) -> Lines {

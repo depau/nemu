@@ -22,7 +22,7 @@ import kotlinx.serialization.json.jsonPrimitive
 /**
  * The library in a JVM, with phones that really run. It needs the firmware, which is not in the repository:
  * without the system properties `nemu.library` (the file of nemu-jni) and `nemu.firmware` (a folder above the
- * firmware) nothing is tested. Takes about two minutes.
+ * firmware) nothing is tested. `nemu.firmware3310`, a file, adds a Nokia 3310. Takes about two minutes.
  */
 class NativeTest {
     private val library = System.getProperty("nemu.library")
@@ -79,7 +79,7 @@ class NativeTest {
         try {
             Native.setUp(data.path, firmware, null)
             Native.setUp(data.path, firmware, null)
-            val model = Json.parseToJsonElement(Native.models()).jsonArray.single()
+            val model = Json.parseToJsonElement(Native.models()).jsonArray.first()
             val keys = model.jsonObject.getValue("keys").jsonObject.mapValues { it.value.jsonPrimitive.int }
             assertEquals(21, keys.size)
 
@@ -98,11 +98,46 @@ class NativeTest {
             Native.closePhone(phone, true)
             assertEquals(-1, Native.waitForChange(phone, 0, 10_000))
             assertTrue(list().first { it.text("id") == id }.let { it.flag("hasStorage") && !it.flag("open") })
+            System.getProperty("nemu.firmware3310")?.let { a3310(it, File(data, "files")) }
             for (one in list()) Native.delete(one.text("id"))
             assertEquals(0, list().size)
         } finally {
             data.deleteRecursively()
         }
+    }
+
+    private fun a3310(firmware: String, folder: File) {
+        val added = Json.parseToJsonElement(Native.addFirmware(arrayOf(firmware))).jsonObject
+        assertEquals("NHM-5", added.getValue("added").jsonArray.single().text("model"))
+        val model = Json.parseToJsonElement(Native.models()).jsonArray.first { it.text("model") == "NHM-5" }.jsonObject
+        assertEquals(listOf("fakeSim"), model.getValue("can").jsonArray.map { it.jsonPrimitive.content })
+        val menu = model.getValue("keys").jsonObject.getValue("menu").jsonPrimitive.int
+
+        val id = Native.add("NHM-5", null, "Old phone", "skin")
+        val first = Running(Native.openPhone(id))
+        Native.start(first.phone)
+        first.until("a picture", 10) { first.state() == Native.RUNNING }
+        Thread.sleep(12_000)
+        assertTrue(first.status[Native.FLAGS] and Native.LIGHT != 0, "the light is on after the start")
+        val standby = first.still()
+        first.press(menu)
+        first.until("the click of the key", 2) { first.state() == Native.RUNNING && first.status[Native.FLAGS] and Native.SOUNDS != 0 }
+        Thread.sleep(500)
+        Native.picture(first.phone, first.picture, 0)
+        val size = model.getValue("width").jsonPrimitive.int * model.getValue("height").jsonPrimitive.int * 4
+        assertTrue((0 until size).count { standby[it] != first.picture[it] } > size / 20, "the menu opens")
+        Native.closePhone(first.phone, true)
+
+        val file = File(folder, "Old phone.nemu")
+        assertEquals(Native.JOB_DONE, jobIsOver(Native.exportPhone(id, file.path, true)))
+        val import = Native.importPhone(file.path, "Older phone", false, null)
+        assertEquals(Native.JOB_DONE, jobIsOver(import))
+        val again = Running(Native.openPhone(Native.jobResult(import)))
+        Native.start(again.phone)
+        again.until("a picture", 10) { again.state() == Native.RUNNING }
+        Thread.sleep(12_000)
+        assertTrue(standby.contentEquals(again.still()), "the same phone")
+        Native.closePhone(again.phone, true)
     }
 
     private fun aPhoneReachesItsHomeScreen(phone: Running, keys: Map<String, Int>) = with(phone) {

@@ -2,6 +2,7 @@
 //! firmware/nhm5/README.md says where it is from. Without it the tests pass and do
 //! nothing.
 
+use nemu_core::Output;
 use nemu_family_dct3::{Board, Dct3Machine};
 
 /// Instructions in 1 ms.
@@ -115,4 +116,41 @@ fn a_saved_phone_goes_on() {
     again.run(60_000 * MS).unwrap();
     assert_eq!((again.lcd().to_string(), again.clock()), (silent, clock + 3660));
     assert_eq!(slowly(&mut again, &search), added);
+}
+
+#[test]
+fn keys_click_and_the_nokia_tune_plays() {
+    let Some(mut phone) = phone(true) else { return };
+    phone.insert_fake_sim(None);
+    phone.set_outputs(true);
+    phone.run(15_000 * MS).unwrap();
+    let mut tones = |keys: &[&str], ms: u64| {
+        phone.take_outputs();
+        for key in keys {
+            for (down, ms) in [(true, 200), (false, ms)] {
+                assert!(phone.set_key(key, down));
+                phone.run(ms * MS).unwrap();
+            }
+        }
+        let heard = phone.take_outputs().into_iter().filter_map(|event| match event.output {
+            Output::Tone { level: 1.., quarter_hz } => Some((event.at, quarter_hz.map(|q| q / 4))),
+            _ => None,
+        });
+        // the firmware writes a new frequency in two steps
+        let heard: Vec<_> = heard.collect();
+        let kept = heard.iter().enumerate().filter(|&(i, tone)| heard.get(i + 1).is_none_or(|next| next.0 > tone.0 + 10));
+        let mut tones: Vec<_> = kept.map(|(_, tone)| tone.1).collect();
+        tones.dedup();
+        tones
+    };
+    // as in every telephone
+    assert_eq!(tones(&["5"], 500), [[1336, 770, 0, 0]]);
+    assert_eq!(tones(&["clear"], 500), [[900, 0, 0, 0]]);
+    // Tones, Ringing tone: down to the next one and up again
+    tones(&["menu", "5", "menu", "down"], 1500);
+    let mut tune = tones(&["up"], 5000);
+    tune.retain(|tone| tone[0] != 900); // of the key
+    // E D F# G#, C# B D E, B A C# E, A
+    let notes = [1318, 1174, 739, 830, 1109, 987, 586, 658, 987, 879, 553, 658, 879];
+    assert_eq!(tune, notes.map(|hz| [hz, 0, 0, 0]));
 }
