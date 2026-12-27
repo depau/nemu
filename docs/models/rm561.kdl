@@ -415,7 +415,8 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
     }
     // On GPIO bank 1 (0x20031CC4..0x20031DBC). Rows are pins 0x20..0x24, driven low
     // one at a time, columns 0x27..0x2A, low = pressed (0xF0E17F20, scan 0xF017749E).
-    // Key = column * 5 + row, codes in the table at 0xF0E17F96.
+    // Key = column * 5 + row. 0xF0177C40 looks its code up in the table at 0xF0E17F96;
+    // the AT+CKPD table at 0xF0EE0562 says which code is which key (3GPP TS 27.007).
     component "keypad" evidence="M" matrix="5x4" irq=200 {
         row-pins "0x20 0x21 0x22 0x23 0x24" evidence="M"
         column-pins "0x27 0x28 0x29 0x2A" evidence="M"
@@ -423,7 +424,12 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
         keys-star-0-hash "17 18 19" evidence="M"
         key-centre 11 evidence="M"           // answered "Accept" in a run
         key-right-selection 10 evidence="M"  // answered "Reject" in a run
-        // The others (0, 1, 5, 6, 15, 16) are not identified.
+        key-left-selection 0 evidence="M"    // code 0xE003, "["; opened "Options" in a run
+        key-call 1 evidence="M"              // code 0xE005, "S"; opened the call list in a run
+        key-up 6 evidence="M"                // code 0xE007, "^"
+        key-down 16 evidence="M"             // code 0xE008, "V"
+        key-left 5 evidence="M"              // code 0xE00D, "<"
+        key-right 15 evidence="M"            // code 0xE00E, ">"
     }
     // SIM card reader, not modelled: nemu has no card. Driver 0xF0420394..0xF04217B4,
     // lines 0x8F..0x93. It waits 2 s for the ATR, tries twice, then reports "no SIM".

@@ -51,9 +51,33 @@ const COLUMN_SHIFT: u32 = 7;
 const COLUMNS: u32 = 4;
 
 /// A key by its place in the matrix, column * 5 + row, which is the index the
-/// firmware uses. The digits follow from its key table at 0xF0E17F96 \[M\].
+/// firmware uses.
+///
+/// 0xF0177C40 turns the index into a key code: the first halfword of entry
+/// `index` in the table at 0xF0E17F96, 20 bytes each \[M\]. What a code means follows
+/// from the firmware's AT+CKPD handler (0xF0548170). Its table at 0xF0EE0562 has a code
+/// for each keypad character \[M\], and 3GPP TS 27.007 names the characters \[H\].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Key(pub u8);
+
+impl Key {
+    /// Left selection key: code 0xE003, `[`.
+    pub const SOFT_LEFT: Key = Key(0);
+    /// Call key: code 0xE005, `S`.
+    pub const SEND: Key = Key(1);
+    /// Code 0xE00D, `<`.
+    pub const LEFT: Key = Key(5);
+    /// Code 0xE007, `^`.
+    pub const UP: Key = Key(6);
+    /// Right selection key: code 0xE004, `]`.
+    pub const SOFT_RIGHT: Key = Key(10);
+    /// Middle selection key: code 0xE00C, `M`.
+    pub const CENTRE: Key = Key(11);
+    /// Code 0xE00E, `>`.
+    pub const RIGHT: Key = Key(15);
+    /// Code 0xE008, `V`.
+    pub const DOWN: Key = Key(16);
+}
 
 #[derive(Default)]
 pub struct KeypadState {

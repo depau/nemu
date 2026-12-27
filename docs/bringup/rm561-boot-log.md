@@ -7,6 +7,104 @@ Reproduce with `cargo run --release --example nemu-boot-rm561` (needs your own
 `rm561__09.98.mcusw`, with the `.ppm_mh` and `.image_mh_blac` files beside it; pass
 the path of the `.mcusw` if it is not in `firmware/`).
 
+## 2026-12-27 (morning): main menu and settings navigated with the arrow keys
+
+**Result:** from the home screen the example opens the main menu, moves through the grid with
+all four arrow keys, opens "Settings", goes down to "Date and time" and opens that. Each step
+changes the display as it should. The run ends idle at its new limit of 8800 M, after about
+165 s, with no fault and no reset. No model changed; the keys only got names. As before, it
+runs with the synthetic DRM key, and the frames say so.
+
+### Which key is which
+
+The matrix was known, the meaning of six keys was not. The firmware has it in two tables:
+
+1. 0xF0177C40 turns a key's index into a code: the first halfword of entry `index` in the
+   table at 0xF0E17F96, 20 bytes each \[M\].
+2. The handler of AT+CKPD turns a character into the same kind of code (0xF0548170). Its table
+   at 0xF0EE0562 has 26 pairs of character and code \[M\]. 3GPP TS 27.007 says which key each
+   character stands for \[H\].
+
+| Key | Code | CKPD | Meaning | Seen in a run |
+|---|---|---|---|---|
+| 0 | 0xE003 | `[` | left selection key | opens "Options" in the menu |
+| 1 | 0xE005 | `S` | call key | "No numbers" on the home screen |
+| 5 | 0xE00D | `<` | left | menu 9 to 8, 5 to 4 |
+| 6 | 0xE007 | `^` | up | menu 8 to 5 |
+| 10 | 0xE004 | `]` | right selection key | "Back" and "Exit" |
+| 11 | 0xE00C | `M` | middle selection key | "Select", "Menu", "Save" |
+| 15 | 0xE00E | `>` | right | menu 5 to 6 |
+| 16 | 0xE008 | `V` | down | menu 6 to 9, 4 to 7; lists |
+
+With the twelve digits that is all 20. The end key is not in the matrix; no key has its code,
+0xE006.
+
+### The example lost a key
+
+In the first run one "down" had no effect. The fault was in the example, not in the keypad
+model: its stall check ran on to the next timer, past the times of both the press and the
+release, and then did the two at once at 7259.8 M. The firmware never saw the key. The check
+now stops short of the next key. This also explains the press at 4000 M in the entry below:
+with the fix, "Save" works there too.
+
+### Frames
+
+The example saves the display before each key as `target/rm561-<screen>.ppm`, and at the end as
+`target/rm561-frame.ppm`. All 17 differ.
+
+| Key at | Screen, saved before the key | Key |
+|---|---|---|
+| 1500 M | `no-sim` | centre |
+| 4800 M | `first-date-time` | centre |
+| 5600 M | `home` | centre |
+| 6000 M | `menu`, on Messaging | right |
+| 6200 M | `menu-gallery` | down |
+| 6400 M | `menu-media` | left |
+| 6600 M | `menu-life-tools` | up |
+| 6800 M | `menu-messaging` | left |
+| 7000 M | `menu-web` | down |
+| 7200 M | `menu-settings` | centre |
+| 7500 M | `submenu`, Settings on Profiles | down |
+| 7700 M to 8300 M | `submenu-themes`, `-tones`, `-lights`, `-display` | down |
+| 8500 M | `submenu-date-time` | centre |
+| end | `frame`, Settings > Date and time | |
+
+For the home screen alone, give 5500000000 as the limit. In other runs, from the same state,
+these worked too: Settings > Profiles > Silent, the form "Date and time settings", and "Back"
+from there to the main menu.
+
+### Open
+
+- The position in the menu's title reads "..." in the first frame and is a number after the
+  first arrow key. Without one it was not followed further.
+- Long presses and key repeat are not tried.
+
+### Transcript
+
+From the default run, 8800 M instructions. Program counters, frame paths, the keys between and
+the logs of calls and packets are left out.
+
+```text
+reset, entry 0xF01003D0, tags at 0x18020000, image table at 0x18010800
+  icount 5600032700  Key(11) down
+  icount 5623532700  Key(11) up
+  icount 6000059186  Key(15) down
+  icount 6023519146  Key(15) up
+  ...
+  icount 8500077307  Key(11) down
+  icount 8523577307  Key(11) up
+  stop: clean run, icount limit reached
+  pc 0xF044BEAA (Thumb, Flash), icount 8800047162
+  r0-r12: 1 D80AABA8 D800D108 D8D19A00 1D F0EE4D0E F0EE4D2B 0 0 0 0 0 D80AD29C
+  sp D8D19A30 lr F044B7B7 cpsr 2000013F sctlr 0009317F
+  IRQs delivered 946, INTC pending None, timer-44 load 0x1DF0
+  secure-ROM calls (HLE): 351
+  I2C transfers: 81
+  DSP messages: 84
+  LCD: 20220480 bytes of pixels
+  registers touched: 245
+```
+
 ## 2026-12-27 (third night): all 24 service groups done, date and time screen, home screen
 
 > **To confirm or revert (user):** this boot runs with a **synthetic DRM key** that nemu made
@@ -84,6 +182,7 @@ Without bit 15 register 5 is the alarm. It is not modelled.
 
 - "Date and time settings" is up before 3300 M, first in a plain theme; the final theme
   follows between 3900 M and 4400 M. A press at 4000 M had no effect, one at 4800 M works.
+  (Corrected in the entry above: the example had lost the press at 4000 M.)
 - In a run with a third press, at 5600 M, the main menu opened, with all its icons.
 - About 20 s after the last key the firmware saves power: it sends a white frame and turns
   the display off (0x28 and 0x10, at 9514 M). nemu goes on showing that white frame.

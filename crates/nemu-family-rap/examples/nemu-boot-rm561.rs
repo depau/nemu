@@ -26,11 +26,12 @@ const PROFILE: &str = include_str!("../../../docs/models/rm561.kdl");
 /// Extensions of the PPM (texts and fonts) and the content image. The package has
 /// three content images; this one belongs to product code 0579811 (its .vpl).
 const OTHER_FILES: [&str; 2] = ["ppm_mh", "image_mh_blac"];
-/// Where the last frame goes.
-const FRAME: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/rm561-frame.ppm");
+/// Where the frames go, as `rm561-<name>.ppm`; the last one is `rm561-frame.ppm`.
+const FRAMES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target");
 const CHUNK: usize = 100_000;
-/// Default limit, 23 s of the phone's time. By then the home screen is up.
-const CLEAN_ICOUNT: u64 = 5_500_000_000;
+/// Default limit, 37 s of the phone's time. By then Settings > Date and time is open; the
+/// home screen is up at 5500 M.
+const CLEAN_ICOUNT: u64 = 8_800_000_000;
 /// A whole chunk inside this few distinct blocks, without a store to memory
 /// (a memset or memcpy makes progress), may be a stall.
 const STALL_BLOCKS: usize = 8;
@@ -38,11 +39,32 @@ const STALL_BLOCKS: usize = 8;
 /// instructions (a delay loop counts down).
 const STALL_PERIOD: usize = 1000;
 
-/// Keys to press, in order, and when: the centre key twice. nemu has no SIM card,
-/// so the firmware asks "Start up phone without SIM card?" at 1373 M; the first press
-/// is "Accept". The second is "Save" in "Date and time settings". That is on the
-/// display before 3300 M but takes no key at 4000 M, while the theme loads.
-const KEYS: [(u64, Key); 2] = [(1_500_000_000, Key(11)), (4_800_000_000, Key(11))];
+/// Keys to press, in order: when, which, and the name of the screen each goes to. That
+/// screen is saved first, so there is a frame of every step.
+///
+/// nemu has no SIM card, so the firmware asks "Start up phone without SIM card?" at 1373 M;
+/// the first press is "Accept". The second is "Save" in "Date and time settings". That is
+/// on the display before 3300 M, but gets its final theme only by 4400 M. The third opens
+/// the main menu, on "Messaging" (5). The arrows then go to 6, 9, 8, 5, 4 and 7, which is
+/// "Settings", and in there down to the sixth entry, "Date and time".
+const KEYS: [(u64, Key, &str); 16] = [
+    (1_500_000_000, Key::CENTRE, "no-sim"),
+    (4_800_000_000, Key::CENTRE, "first-date-time"),
+    (5_600_000_000, Key::CENTRE, "home"),
+    (6_000_000_000, Key::RIGHT, "menu"),
+    (6_200_000_000, Key::DOWN, "menu-gallery"),
+    (6_400_000_000, Key::LEFT, "menu-media"),
+    (6_600_000_000, Key::UP, "menu-life-tools"),
+    (6_800_000_000, Key::LEFT, "menu-messaging"),
+    (7_000_000_000, Key::DOWN, "menu-web"),
+    (7_200_000_000, Key::CENTRE, "menu-settings"),
+    (7_500_000_000, Key::DOWN, "submenu"),
+    (7_700_000_000, Key::DOWN, "submenu-themes"),
+    (7_900_000_000, Key::DOWN, "submenu-tones"),
+    (8_100_000_000, Key::DOWN, "submenu-lights"),
+    (8_300_000_000, Key::DOWN, "submenu-display"),
+    (8_500_000_000, Key::CENTRE, "submenu-date-time"),
+];
 /// A press of 100 ms.
 const KEY_HOLD: u64 = 23_500_000;
 
@@ -58,7 +80,8 @@ enum Stop {
     Fault(uc_error),
 }
 
-/// Do pc, CPSR and all registers come back to their current values?
+/// Do pc, CPSR and all registers come back to their current values? If finding out would
+/// take until `limit`, the answer is no.
 fn loops(m: &mut RapMachine, limit: u64) -> bool {
     let state = |m: &RapMachine| {
         let regs = (66..=78).map(Reg).chain([RegisterARM::SP, RegisterARM::LR, RegisterARM::CPSR]);
@@ -71,7 +94,7 @@ fn loops(m: &mut RapMachine, limit: u64) -> bool {
     let expiry = m.timers.lock().unwrap().next_expiry().filter(|_| irqs_on);
     let wait = expiry.map_or(0, |t| t.saturating_sub(m.cpu.icount)) + 2 * COUNTER_TICK_INSNS;
     let left = limit.saturating_sub(m.cpu.icount);
-    if m.run(wait.min(left) as usize).is_err() || wait >= left {
+    if wait >= left || m.run(wait as usize).is_err() {
         return false;
     }
     // an error here comes back in the next chunk
@@ -82,12 +105,15 @@ fn loops(m: &mut RapMachine, limit: u64) -> bool {
 
 fn run(m: &mut RapMachine, limit: u64) -> Stop {
     let stores = |m: &RapMachine| m.bus().windows.iter().map(|w| w.stores).sum::<u64>();
-    let mut keys = KEYS.iter().flat_map(|&(at, key)| [(at, key, true), (at + KEY_HOLD, key, false)]).peekable();
+    let mut keys = KEYS.iter().flat_map(|&(at, key, screen)| [(at, key, Some(screen)), (at + KEY_HOLD, key, None)]).peekable();
     while m.cpu.icount < limit {
         let before = m.cpu.icount;
-        while let Some((_, key, down)) = keys.next_if(|k| k.0 <= before) {
-            println!("  icount {before:>10}  {key:?} {}", if down { "down" } else { "up" });
-            m.set_key(key, down);
+        while let Some((_, key, screen)) = keys.next_if(|k| k.0 <= before) {
+            println!("  icount {before:>10}  {key:?} {}", if screen.is_some() { "down" } else { "up" });
+            if let Some(screen) = screen {
+                save_frame(m, screen);
+            }
+            m.set_key(key, screen.is_some());
         }
         let stores_before = stores(m);
         if let Err(e) = m.run(CHUNK) {
@@ -103,12 +129,25 @@ fn run(m: &mut RapMachine, limit: u64) -> Stop {
         if m.cpu.icount - before == CHUNK as u64
             && m.trail().len() <= STALL_BLOCKS
             && stores(m) == stores_before
-            && loops(m, limit)
+            // a key that waits for this would go down late, or down and up at once
+            && loops(m, keys.peek().map_or(limit, |k| k.0.min(limit)))
         {
             return Stop::Stall;
         }
     }
     Stop::Clean
+}
+
+/// Write what the panel shows now.
+fn save_frame(m: &RapMachine, name: &str) {
+    // The DRM key's origin stays with the picture (docs/architecture.md, decision 5).
+    let origin = if m.synthetic_drm_key { "# synthetic DRM key\n" } else { "" };
+    let header = format!("P6\n{origin}{} {}\n255\n", lcd::WIDTH, lcd::HEIGHT);
+    let path = format!("{FRAMES}/rm561-{name}.ppm");
+    match std::fs::write(&path, [header.as_bytes(), &m.lcd.lock().unwrap().frame].concat()) {
+        Ok(()) => println!("  frame: {path}"),
+        Err(e) => eprintln!("warning: cannot write {path}: {e}"),
+    }
 }
 
 /// Print the state at the stop.
@@ -242,12 +281,6 @@ fn main() -> ExitCode {
 
     let stop = run(&mut m, limit);
     report(&m, &stop);
-    // The key's origin stays with the picture (docs/architecture.md, decision 5).
-    let origin = if m.synthetic_drm_key { "# synthetic DRM key\n" } else { "" };
-    let image = [format!("P6\n{origin}{} {}\n255\n", lcd::WIDTH, lcd::HEIGHT).as_bytes(), &m.lcd.lock().unwrap().frame].concat();
-    match std::fs::write(FRAME, image) {
-        Ok(()) => println!("  last frame: {FRAME}"),
-        Err(e) => eprintln!("warning: cannot write {FRAME}: {e}"),
-    }
+    save_frame(&m, "frame");
     ExitCode::SUCCESS
 }
