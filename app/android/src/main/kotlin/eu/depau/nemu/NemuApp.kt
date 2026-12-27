@@ -1,16 +1,27 @@
 package eu.depau.nemu
 
 import android.app.Application
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.res.AssetManager
+import android.os.BatteryManager
 import android.os.Build
+import android.telephony.TelephonyManager
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** A phone that is open, and the device that plays its sound. */
 class OpenPhone(val phone: NativePhone, val device: AndroidDevice)
@@ -38,12 +49,37 @@ class NemuApp : Application() {
         isSetUp = true
         val bundled = withContext(Dispatchers.IO) { bundled() }
         phones.setUp(dataDir, bundled, File(filesDir, "skins"), null)
+        // It is in the phones' own folder now. The empty one says that this was done.
+        withContext(Dispatchers.IO) { bundled?.walk()?.filter { it.isFile }?.forEach(File::delete) }
+        scope.launch { followDevice() }
         // Where Android has to translate this app itself, on a computer with an x86 processor, code that is
         // made while it runs is very slow.
         val foreign = applicationInfo.nativeLibraryDir.endsWith("arm64") && Build.SUPPORTED_ABIS[0] != "arm64-v8a"
         phones.translate(jit && !foreign)
         val last = phones.last()
         if (last.canStart && !last.failed) start(last)
+    }
+
+    /** The phones show the battery and the signal of this device. */
+    private suspend fun followDevice() {
+        val battery = MutableStateFlow(-1)
+        registerReceiver(object : BroadcastReceiver() {
+            override fun onReceive(c: Context, i: Intent) {
+                val scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, 0)
+                battery.value = if (scale > 0) i.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) * 100 / scale else -1
+            }
+        }, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val radio = getSystemService(TelephonyManager::class.java)
+        while (true) {
+            val signal = try {
+                radio?.signalStrength?.level ?: -1
+            } catch (_: UnsupportedOperationException) {
+                -1 // a tablet
+            }
+            // Until the battery changes, or for a minute.
+            withTimeoutOrNull(60_000) { battery.collect { phones.setDevice(it, signal) } }
+            snapshotFlow { current?.phone?.status?.state?.on }.first { it == true }
+        }
     }
 
     /** Start a phone and show it. Another one that is on is saved and turned off before; if that fails, it

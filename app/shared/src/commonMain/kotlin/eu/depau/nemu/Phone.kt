@@ -38,7 +38,8 @@ enum class Key(val id: String, val label: String) {
     CALL("call", "Call key"),
 
     /** Also the power key. */
-    END("end", "End key");
+    END("end", "End key"),
+    MENU("menu", "Menu key"), CLEAR("clear", "Clear key");
 
     companion object {
         private val byId = entries.associateBy { it.id }

@@ -8,7 +8,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import kotlinx.coroutines.flow.emptyFlow
 
-val RM561 = Model("RM-561", "Nokia 2700 classic", 240, 320, Key.entries.associateWith { it.ordinal },
+val RM561 = Model("RM-561", "Nokia 2700 classic", 240, 320, (Key.entries - Key.MENU - Key.CLEAR).associateWith { it.ordinal },
     listOf(Firmware("a", "9.98", "mh_black")), setOf("imei", "bluetooth", "serial", "longSerial"))
 
 /** A phone without the native side. What it is told to do is in [log]. */

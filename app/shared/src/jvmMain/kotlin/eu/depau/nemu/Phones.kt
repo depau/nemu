@@ -81,6 +81,9 @@ class Phones(private val scope: CoroutineScope) : Store {
     /** Translate the phones' code into the device's own. For phones that start afterwards. */
     fun translate(on: Boolean) = Native.setJit(on)
 
+    /** What the phones show as their battery, in percent, and as their signal, from 0 to 4; -1 = not known. */
+    fun setDevice(battery: Int, signal: Int) = Native.setDevice(battery, signal)
+
     private suspend fun read() {
         val (models, phones) = slowly { Native.models() to Native.phones() }
         this.models = Json.parseToJsonElement(models).jsonArray.map { model(it.jsonObject) }
