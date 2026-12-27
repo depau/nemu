@@ -2,21 +2,19 @@ package eu.depau.nemu;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
-import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
-import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.graphics.drawable.ShapeDrawable;
 import android.graphics.drawable.shapes.PathShape;
 import android.os.Bundle;
-import android.os.VibrationEffect;
-import android.os.Vibrator;
 import android.text.SpannableString;
 import android.text.style.RelativeSizeSpan;
 import android.util.Log;
@@ -28,6 +26,7 @@ import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.Toast;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -35,9 +34,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 
-/** The phone: a screen on top, the keypad below it. A background thread runs
- *  the machine in slices and posts frames; touch on the screen is the
- *  d-pad, the buttons are the rest. */
+/** The phone, with one of two faces: the whole phone (SkinView), or a large
+ *  screen and keypad that fill the display. Holding the end key changes the
+ *  face. A background thread runs the machine in slices and posts frames. */
 public class MainActivity extends Activity {
     private static final String TAG = "nemu";
 
@@ -47,11 +46,14 @@ public class MainActivity extends Activity {
         SELECT = 11, ZERO = 12, SEVEN = 13, EIGHT = 14, DOWN = 15, NINE = 16,
         STAR = 17, TWO = 18, HASH = 19;
 
-    private static final int W = 240, H = 320;
+    /** The preference for the face. */
+    private static final String WHOLE_PHONE = "whole_phone";
 
     private static final int SILVER = 0xFFB8B8BC, PRESSED = 0x60FFFFFF;
 
-    private Screen screen;
+    /** What shows the frames: the view to redraw after a slice. */
+    private volatile View screen;
+    private Keypad keypad;
     private Thread runner;
     private volatile boolean running;
 
@@ -64,23 +66,45 @@ public class MainActivity extends Activity {
         File dir = ensureAssets("state", "state/", "rtc.bin", "nor.bin");
         Nemu.start(files.getAbsolutePath(), dir.getAbsolutePath());
 
-        screen = new Screen(this);
+        keypad = new Keypad(this);
+        showFace();
         startRunner();
-        setContentView(phone());
+        Toast.makeText(this, "Hold the red key to change the skin", Toast.LENGTH_LONG).show();
         // A boot takes minutes, and Android would slow the app down behind a dark screen.
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
 
-    /** The front of the phone, after photos of the real one: the screen; the
+    /** Show the face that the user chose last; at first it is the whole phone. */
+    private void showFace() {
+        if (getPreferences(MODE_PRIVATE).getBoolean(WHOLE_PHONE, true)) {
+            screen = new SkinView(this, keypad);
+            screen.setOnLongClickListener(this::changeFace);
+            setContentView(screen);
+        } else {
+            screen = new Screen(this);
+            setContentView(fullScreen());
+        }
+    }
+
+    private boolean changeFace(View v) {
+        SharedPreferences p = getPreferences(MODE_PRIVATE);
+        p.edit().putBoolean(WHOLE_PHONE, !p.getBoolean(WHOLE_PHONE, true)).apply();
+        showFace();
+        return true;
+    }
+
+    /** The face that fills the display, after photos of the real phone: the screen; the
      *  function keys, with the call key below the left selection key, the end
      *  key below the right one and the square scroll key between them; a
-     *  silver line; the number keys. The end key is only a picture, because
+     *  silver line; the number keys. The end key only changes the face, because
      *  the keypad matrix has no place for it. */
-    private View phone() {
+    private View fullScreen() {
         ImageView end = new ImageView(this);
         end.setImageDrawable(handset(0xFFE53040, true));
         end.setScaleType(ImageView.ScaleType.CENTER);
         end.setAlpha(0.4f);
+        end.setContentDescription("Change the skin");
+        end.setOnLongClickListener(this::changeFace);
 
         LinearLayout ring = line(LinearLayout.VERTICAL);
         ring.setBackground(box(0xFF202022, SILVER, 6, 22));
@@ -228,11 +252,14 @@ public class MainActivity extends Activity {
         b.setBackground(new RippleDrawable(ColorStateList.valueOf(PRESSED),
             null, new ColorDrawable(Color.WHITE)));
         b.setOnTouchListener((v, e) -> {
-            boolean down = e.getAction() != MotionEvent.ACTION_UP
-                && e.getAction() != MotionEvent.ACTION_CANCEL;
-            Nemu.key(code, down);
-            v.setPressed(down);
-            v.performClick();
+            int action = e.getAction();
+            if (action == MotionEvent.ACTION_DOWN) {
+                keypad.press(code);
+                v.setPressed(true);
+            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                keypad.release(code);
+                v.setPressed(false);
+            }
             return true;
         });
         return b;
@@ -299,37 +326,20 @@ public class MainActivity extends Activity {
      *  half is left/right/up/down, like a joystick), taps on the very top
      *  center are Select. */
     private final class Screen extends View {
-        private final Bitmap bitmap = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888);
-        private final byte[] rgb = new byte[W * H * 3];
-        private final int[] px = new int[W * H];
-        private final Paint paint = new Paint();
-        private final Vibrator vibrator;
+        private final Lcd lcd = new Lcd();
 
         Screen(Context c) {
             super(c);
-            paint.setFilterBitmap(true);
-            vibrator = (Vibrator) c.getSystemService(Context.VIBRATOR_SERVICE);
         }
 
         /** The largest size with the shape of the display. */
         @Override protected void onMeasure(int width, int height) {
             int w = MeasureSpec.getSize(width), h = MeasureSpec.getSize(height);
-            setMeasuredDimension(Math.min(w, h * W / H), Math.min(h, w * H / W));
+            setMeasuredDimension(Math.min(w, h * Lcd.W / Lcd.H), Math.min(h, w * Lcd.H / Lcd.W));
         }
 
         @Override protected void onDraw(Canvas canvas) {
-            Nemu.frame(rgb);
-            for (int i = 0; i < W * H; i++) {
-                // & 0xFF: the bytes are signed and would sign-fill otherwise.
-                px[i] = 0xFF000000
-                    | ((rgb[3 * i] & 0xFF) << 16)
-                    | ((rgb[3 * i + 1] & 0xFF) << 8)
-                    | (rgb[3 * i + 2] & 0xFF);
-            }
-            bitmap.setPixels(px, 0, W, 0, 0, W, H);
-            Rect src = new Rect(0, 0, W, H);
-            Rect dst = new Rect(0, 0, getWidth(), getHeight());
-            canvas.drawBitmap(bitmap, src, dst, paint);
+            lcd.draw(canvas, new RectF(0, 0, getWidth(), getHeight()));
         }
 
         private int held;
@@ -337,7 +347,7 @@ public class MainActivity extends Activity {
         @Override public boolean onTouchEvent(MotionEvent e) {
             int action = e.getAction();
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)
-                Nemu.key(held, false);
+                keypad.release(held);
             if (action != MotionEvent.ACTION_DOWN) return true;
             float x = e.getX() / getWidth(), y = e.getY() / getHeight();
             int code;
@@ -346,10 +356,8 @@ public class MainActivity extends Activity {
             else if (x >= 0.65f) code = RIGHT;
             else if (y < 0.6f) code = UP;
             else code = DOWN;
-            if (vibrator != null)
-                vibrator.vibrate(VibrationEffect.createOneShot(10, 128));
             held = code;
-            Nemu.key(code, true);
+            keypad.press(code);
             return true;
         }
     }

@@ -1,0 +1,151 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Nokia 2700 classic (RM-561), Onyx Black: front skin for nemu. See README.md.
+     10 units = 1 mm on the real phone (46 x 109.2 mm). -->
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     viewBox="0 0 460 1092" width="460" height="1092"
+     font-family="'Liberation Sans', Arimo, Arial, Helvetica, sans-serif">
+  <defs>
+    <linearGradient id="chrome" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="460" y2="1092">
+      <stop offset="0" stop-color="#f3f5f7"/>
+      <stop offset=".16" stop-color="#8a9098"/>
+      <stop offset=".34" stop-color="#f8fafb"/>
+      <stop offset=".56" stop-color="#7b8189"/>
+      <stop offset=".78" stop-color="#e3e6ea"/>
+      <stop offset="1" stop-color="#969ca4"/>
+    </linearGradient>
+    <linearGradient id="chrome_pad" xlink:href="#chrome" x1="154" y1="659" x2="306" y2="811"/>
+    <linearGradient id="glare" gradientUnits="userSpaceOnUse" x1="68" y1="184" x2="250" y2="520">
+      <stop offset="0" stop-color="#fff" stop-opacity=".14"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+    <!-- Glossy panel (earpiece, screen, navigation keys) and matte keypad panel. -->
+    <path id="panel_face" d="M84 14H376C419 14 446 41 446 84V800C446 815 438 822 424 823Q230 838 36 823C22 822 14 815 14 800V84C14 41 41 14 84 14Z"/>
+    <path id="panel_keypad" d="M14 872C14 857 22 849 36 848Q230 834 424 848C438 849 446 857 446 872V950C446 1031 394 1078 310 1078H150C66 1078 14 1031 14 950Z"/>
+    <clipPath id="clip_face"><use xlink:href="#panel_face"/></clipPath>
+    <clipPath id="clip_keypad"><use xlink:href="#panel_keypad"/></clipPath>
+    <clipPath id="clip_dpad"><rect x="154" y="659" width="152" height="152" rx="44"/></clipPath>
+  </defs>
+
+  <g id="body">
+    <path fill="#17181b" d="M80 0H380C428 0 460 32 460 80V952C460 1040 402 1092 312 1092H148C58 1092 0 1040 0 952V80C0 32 32 0 80 0Z"/>
+    <path fill="url(#chrome)" d="M82 6H378C424 6 454 36 454 82V951C454 1036 399 1086 311 1086H149C61 1086 6 1036 6 951V82C6 36 36 6 82 6Z"/>
+    <use xlink:href="#panel_face" fill="#0b0c0e" stroke="#000" stroke-opacity=".55" stroke-width="1.5"/>
+    <use xlink:href="#panel_keypad" fill="#1c1e22" stroke="#000" stroke-opacity=".55" stroke-width="1.5"/>
+    <!-- seam between the screen window and the navigation keys -->
+    <path d="M14 648H446" stroke="#000" stroke-width="2"/>
+    <path d="M14 650H446" stroke="#fff" stroke-opacity=".07"/>
+    <!-- keypad row ridges and microphone hole -->
+    <path d="M62 904H398M62 960H398M62 1016H398" stroke="#08090a" stroke-width="4" stroke-linecap="round"/>
+    <path d="M64 907H396M64 963H396M64 1019H396" stroke="#fff" stroke-opacity=".1" stroke-width="1.2" stroke-linecap="round"/>
+    <circle cx="421" cy="904" r="2.6" fill="#050506" stroke="#3a3d42" stroke-width=".8"/>
+    <!-- LCD window bezel -->
+    <rect x="65" y="181" width="330" height="438" rx="3" fill="#000"/>
+  </g>
+
+  <path id="body_shine" clip-path="url(#clip_face)" fill="#fff" fill-opacity=".045" d="M0 0H300L120 648H0Z"/>
+
+  <g id="earpiece">
+    <rect x="166" y="48" width="128" height="13" rx="6.5" fill="#030304" stroke="#2b2d31" stroke-width="1.2"/>
+    <path d="M175 54.5H285" stroke="#3d4046" stroke-width="2.4" stroke-linecap="round" stroke-dasharray="0 5.5"/>
+  </g>
+
+  <text id="nokia" transform="translate(230 134) scale(1.38 1)" text-anchor="middle" font-size="32" font-weight="700" fill="#c9ced6">NOKIA</text>
+
+  <rect id="screen" x="68" y="184" width="324" height="432" fill="#0a0e13"/>
+  <path id="screen_glare" fill="url(#glare)" d="M68 184H252L129 616H68Z"/>
+
+  <!-- Keys. In every key_* group (not key_dpad) the first child <rect> is the
+       touch region and, where its clip lets it show, the pressed-state tile
+       (opacity 0 = idle). -->
+  <g clip-path="url(#clip_face)" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <g id="key_soft_left">
+      <rect x="16" y="652" width="114" height="82" rx="12" fill="#cfe4ff" fill-opacity=".22" opacity="0"/>
+      <path d="M60 681H108" stroke="#dbe6f5" stroke-width="5"/>
+    </g>
+    <g id="key_soft_right">
+      <rect x="330" y="652" width="114" height="82" rx="12" fill="#cfe4ff" fill-opacity=".22" opacity="0"/>
+      <path d="M352 681H400" stroke="#dbe6f5" stroke-width="5"/>
+    </g>
+    <g id="key_call">
+      <rect x="16" y="738" width="114" height="90" rx="12" fill="#cfe4ff" fill-opacity=".22" opacity="0"/>
+      <path d="M61 781V773Q61 763 71 763H97Q107 763 107 773V781" stroke="#35d44f" stroke-width="6"/>
+    </g>
+    <g id="key_end">
+      <rect x="330" y="738" width="114" height="90" rx="12" fill="#cfe4ff" fill-opacity=".22" opacity="0"/>
+      <path d="M353 781V773Q353 763 363 763H389Q399 763 399 773V781" stroke="#ff3b3b" stroke-width="6"/>
+      <circle cx="376" cy="778" r="5.5" stroke="#ff3b3b" stroke-width="2.2"/>
+      <path d="M376 775.5V780.5" stroke="#ff3b3b" stroke-width="2.2"/>
+    </g>
+
+    <g id="key_dpad">
+      <rect x="154" y="659" width="152" height="152" rx="44" fill="url(#chrome_pad)" stroke="#000" stroke-opacity=".7" stroke-width="2"/>
+      <rect x="174" y="679" width="112" height="112" rx="27" stroke="#4a4f57" stroke-opacity=".45" stroke-width="6"/>
+      <!-- direction rects reach past the ring for touch; only the ring shows them -->
+      <g clip-path="url(#clip_dpad)">
+        <g id="key_up"><rect x="134" y="622" width="192" height="64" fill="#05070a" fill-opacity=".5" opacity="0"/></g>
+        <g id="key_down"><rect x="134" y="784" width="192" height="54" fill="#05070a" fill-opacity=".5" opacity="0"/></g>
+        <g id="key_left"><rect x="134" y="686" width="48" height="98" fill="#05070a" fill-opacity=".5" opacity="0"/></g>
+        <g id="key_right"><rect x="278" y="686" width="48" height="98" fill="#05070a" fill-opacity=".5" opacity="0"/></g>
+      </g>
+      <rect x="179" y="684" width="102" height="102" rx="24" fill="#050506"/>
+      <rect x="182" y="687" width="96" height="96" rx="21" fill="#131518" stroke="#3a3d42" stroke-width="1.5"/>
+      <g id="key_centre"><rect x="183" y="688" width="94" height="94" rx="20" fill="#cfe4ff" fill-opacity=".22" opacity="0"/></g>
+    </g>
+  </g>
+
+  <g clip-path="url(#clip_keypad)" fill="#dbe6f5" font-size="36" stroke-linecap="round" stroke-linejoin="round">
+    <g id="key_1">
+      <rect x="16" y="842" width="140" height="60" rx="12" fill="#cfe4ff" fill-opacity=".22" opacity="0"/>
+      <text x="70" y="889">1</text>
+      <path d="M102 888H116M107 883A5 5 0 1 1 97 883A5 5 0 1 1 107 883M121 883A5 5 0 1 1 111 883A5 5 0 1 1 121 883" fill="none" stroke="#dbe6f5" stroke-width="2.4"/>
+    </g>
+    <g id="key_2">
+      <rect x="160" y="842" width="140" height="60" rx="12" fill="#cfe4ff" fill-opacity=".22" opacity="0"/>
+      <text x="230" y="889" text-anchor="middle">2<tspan dx="3" font-size="19" font-weight="700">abc</tspan></text>
+    </g>
+    <g id="key_3">
+      <rect x="304" y="842" width="140" height="60" rx="12" fill="#cfe4ff" fill-opacity=".22" opacity="0"/>
+      <text x="392" y="889" text-anchor="end"><tspan font-size="19" font-weight="700">def</tspan><tspan dx="3">3</tspan></text>
+    </g>
+    <g id="key_4">
+      <rect x="16" y="906" width="140" height="52" rx="12" fill="#cfe4ff" fill-opacity=".22" opacity="0"/>
+      <text x="70" y="945">4<tspan dx="3" font-size="19" font-weight="700">ghi</tspan></text>
+    </g>
+    <g id="key_5">
+      <rect x="160" y="906" width="140" height="52" rx="12" fill="#cfe4ff" fill-opacity=".22" opacity="0"/>
+      <text x="230" y="945" text-anchor="middle">5<tspan dx="3" font-size="19" font-weight="700">jkl</tspan></text>
+    </g>
+    <g id="key_6">
+      <rect x="304" y="906" width="140" height="52" rx="12" fill="#cfe4ff" fill-opacity=".22" opacity="0"/>
+      <text x="392" y="945" text-anchor="end"><tspan font-size="19" font-weight="700">mno</tspan><tspan dx="3">6</tspan></text>
+    </g>
+    <g id="key_7">
+      <rect x="16" y="962" width="140" height="52" rx="12" fill="#cfe4ff" fill-opacity=".22" opacity="0"/>
+      <text x="70" y="1001">7<tspan dx="3" font-size="19" font-weight="700">pqrs</tspan></text>
+    </g>
+    <g id="key_8">
+      <rect x="160" y="962" width="140" height="52" rx="12" fill="#cfe4ff" fill-opacity=".22" opacity="0"/>
+      <text x="230" y="1001" text-anchor="middle">8<tspan dx="3" font-size="19" font-weight="700">tuv</tspan></text>
+    </g>
+    <g id="key_9">
+      <rect x="304" y="962" width="140" height="52" rx="12" fill="#cfe4ff" fill-opacity=".22" opacity="0"/>
+      <text x="392" y="1001" text-anchor="end"><tspan font-size="19" font-weight="700">wxyz</tspan><tspan dx="3">9</tspan></text>
+    </g>
+    <g id="key_star">
+      <rect x="16" y="1018" width="140" height="60" rx="12" fill="#cfe4ff" fill-opacity=".22" opacity="0"/>
+      <path d="M92 1031V1051M83.3 1036L100.7 1046M83.3 1046L100.7 1036" fill="none" stroke="#dbe6f5" stroke-width="3"/>
+      <path d="M118 1044H130M124 1038V1050" fill="none" stroke="#dbe6f5" stroke-width="2.4"/>
+    </g>
+    <g id="key_0">
+      <rect x="160" y="1018" width="140" height="60" rx="12" fill="#cfe4ff" fill-opacity=".22" opacity="0"/>
+      <text x="218" y="1054" text-anchor="middle">0</text>
+      <path d="M236 1043V1051H254V1043" fill="none" stroke="#dbe6f5" stroke-width="2.4"/>
+    </g>
+    <g id="key_hash">
+      <rect x="304" y="1018" width="140" height="60" rx="12" fill="#cfe4ff" fill-opacity=".22" opacity="0"/>
+      <path d="M334 1033L342 1042H337.5V1051H330.5V1042H326Z" fill="none" stroke="#dbe6f5" stroke-width="2"/>
+      <text x="374" y="1054" text-anchor="end">#</text>
+    </g>
+  </g>
+</svg>

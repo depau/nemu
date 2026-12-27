@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build android/build/nemu.apk, without Gradle and offline. The firmware and the saved phone
 # go into the APK as assets, so it is for private use only. SDK_HOME and BUILD_TOOLS
-# override the Android SDK and its build-tools version.
+# override the Android SDK and its build-tools version. Needs rsvg-convert and resvg.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -22,6 +22,15 @@ done
 for f in nor.bin rtc.bin; do
     [ -e "$assets/state/$f" ] || cp "$state/$f" "$assets/state/"
 done
+
+# The skin: design/README.md describes these files.
+skin=design/rm561.svg
+rm -rf "$assets/skin"
+mkdir -p "$assets/skin"
+rsvg-convert -z 2 "$skin" -o "$assets/skin/idle.png"
+sed 's/ opacity="0"//g' "$skin" | rsvg-convert -z 2 -o "$assets/skin/pressed.png"
+resvg -z 2 --export-id screen_glare "$skin" "$assets/skin/glare.png"
+resvg --query-all "$skin" > "$assets/skin/areas.csv"
 
 (cd rust && cargo build --release --target aarch64-linux-android --offline)
 
