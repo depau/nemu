@@ -7,12 +7,12 @@ license.workspace = true
 repository.workspace = true
 
 [features]
-# A backend for each kind of target. If it has no use for one that is chosen, that does nothing, so
-# a program for all targets takes both.
+# A backend for each kind of target, which uses its own if both are chosen.
+#
 # Generate host code with Cranelift, on x86-64 and AArch64 with Linux or Android.
 cranelift = ["dep:cranelift-codegen", "dep:cranelift-frontend", "dep:cranelift-native", "dep:libc"]
-# Generate WebAssembly on wasm32, for browsers and Node. js/nemu_jit.js says
-# what the page has to provide.
+# Generate WebAssembly on wasm32, for browsers and Node. js/nemu_jit.js says what the page has
+# to provide.
 wasm = []
 
 [dependencies]

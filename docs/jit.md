@@ -1,8 +1,8 @@
 # JIT architecture
 
 Status: approved by the user on 2026-12-27, after an outside review whose findings are
-worked in. Steps 1 to 6 of the order of work are built: the JIT runs on x86-64 and AArch64,
-on Linux and Android, and is off unless a caller attaches it. Decisions marked **[decision]** are the user's.
+worked in. Steps 1 to 6 and 8 of the order of work are built: the JIT runs on x86-64 and AArch64,
+on Linux and Android, and in browsers, and is off unless a caller attaches it. Decisions marked **[decision]** are the user's.
 
 Evidence tags: **measured** means on RM-561 v09.98 firmware, in the scripted
 Snake III run (10.7 G instructions), unless a line says otherwise. **[I]** means
@@ -848,7 +848,7 @@ Tested with the spike on 2026-12-27:
    checks. **Done.** One shared exit gave nothing.
 7. The same on the Pixel. **The backend is done**, see "Results". Next, behind the switch
    in the app, with sound and the display.
-8. wasm backend, in a browser page.
+8. wasm backend, in a browser page. **The backend is done**, see "Results". A web frontend is not.
 9. Saved profiles: **done in the translator**, and so is saved host code. The host has to store both.
 10. As measurements ask: inlining, lookups in generated code, register sets of
     callees.
@@ -1021,6 +1021,77 @@ on the machine:
   256 KB, the end is forgotten.
 - **Wrong profiles** cost time only: bytes changed at random, and used without comparing the
   code, gave the same states on random programs and on the firmware.
+
+### In browsers
+
+The wasm backend (feature `wasm`, on `wasm32-unknown-unknown`) with the script, on a desktop on
+2026-12-27: medians of three interleaved runs each, with much other work on the machine. State
+hashes are those of the native interpreter in all runs, interpreted and compiled, also with a
+profile that Cranelift's sessions made, without tail calls, with every fifth module refused, and
+when all code is dropped every 3 M instructions (the last four in Node only).
+
+| Phase | Chromium 159: interpreter | JIT | with a profile | Firefox 162: interpreter | JIT | with a profile |
+|---|---|---|---|---|---|---|
+| boot, first part | 6.8 s | 2.3 s | 1.8 s | 7.8 s | 2.6 s | 2.3 s |
+| boot to home | 21.4 s | 7.8 s | 6.3 s | 26.5 s | 9.5 s | 8.5 s |
+| menus | 3.3 s | 1.1 s | 0.9 s | 4.4 s | 1.3 s | 1.1 s |
+| starting the game | 4.0 s | 1.4 s | 1.1 s | 4.7 s | 1.8 s | 1.3 s |
+| **gameplay** | **8.5 s** | **2.0 s** | **1.6 s** | **9.3 s** | **2.2 s** | **1.6 s** |
+| all, three runs | 43.8 to 49.7 s | 14.1 to 19.9 s | 11.5 to 13.8 s | 50.5 to 62.2 s | 15.5 to 20.8 s | 13.6 to 16.2 s |
+
+| All phases | Interpreter | JIT | with a profile |
+|---|---|---|---|
+| Node 22, three runs | 40.7 to 42.0 s | 16.8 to 24.3 s | 12.3 to 16.5 s |
+| JavaScriptCore (Bun 1.5), one run | 39.8 s | 14.9 s | 12.1 s |
+
+- **Compiled**, by phase: 93, 93, 94, 94, 96%, and with a profile 96, 96, 95, 95, 98%.
+- **How it stops the guest:** 2,976 modules for 4,500 functions, 1,371 with a profile, and 12 MB of
+  wasm. Translating takes 0.5 to 0.7 s in all and the engine 0.3 to 0.8 s. The longest single stop
+  was 1 to 9 ms in most runs. In two of twelve runs in Chromium one module took 34 and 87 ms, on a
+  busy machine. Why is not known.
+- **Longest 4 ms of the phone's time** (medians of the runs, worst phase): Chromium 37 ms
+  interpreted, 48 ms with the JIT, 44 ms with a profile; Firefox 33, 36 and 38 ms. The start of
+  the phone is the worst. Now and then 15 ms are the interpreter's, which drops all decoded blocks
+  when there are 2^18 [I].
+- **Memory:** the emulator's own grows from 196 to 228 MB. Chromium's largest process has about
+  390 MB instead of 270 MB, Firefox's is about the same with and without the JIT.
+- **Size:** the emulator with the script is 821 KB instead of 465 KB, compressed 283 KB instead of 172 KB.
+
+How it works, and where that differs from this document:
+
+- **A module** has up to 16 functions or 32 KB, and does not wait for more than 2,000 lookups of
+  the interpreter, a fraction of a millisecond. So most have one or two functions. That is right for
+  browsers of today, where a module costs 0.05 to 0.1 ms and hardly any memory until it runs.
+- **Older engines** copy the whole function table for each module and never free one. That was seen
+  in Node 22 (V8 12.4), where an instance takes 0.3 ms with 2,000 others there, and growing the
+  table up to 8 ms.
+- **Eviction:** a slot of the function table is empty as soon as its function is dropped, and the
+  engine frees a module with its last function. Above 16 MB of wasm all is dropped.
+- **Costs:** a function takes 100 us, a block 12 us, a memory instruction 10 us and others 1.5 us
+  on the thread of the guest. That is about a quarter of Cranelift's, so functions are compiled
+  earlier. The engine's optimising compiler works on other threads.
+- **Known functions** are compiled one after another. In between the interpreter runs, longer if the
+  function is only a guess for later. Without that the start had 4 ms of the phone's time that took 137 instead of
+  42 ms [one run].
+- **Any control flow** becomes nested blocks and loops along the tree of dominators. A loop with
+  several entries gets one block before it that passes on all jumps to them. All others stay loops.
+- **Without tail calls** a jump to another function goes through the run loop. Gameplay then takes
+  40 to 70% longer [one run].
+- **If the engine refuses** a function, the interpreter keeps it. If it refuses the first test, there
+  is no translator.
+- **The backend** is chosen by the target when nemu is built, not at run time.
+- A **panic** in a device or hook ends the emulator: this target cannot catch them.
+
+What it needs:
+
+- Chromium 112, Firefox 121 or Safari 18.2 for tail calls. Older ones work without. Safari itself was
+  not tested, only its engine in Bun.
+- The functions of `crates/nemu-jit/js/nemu_jit.js`, given to the emulator as the module `nemu_jit`,
+  and `connect` with its exports before the first translator is made.
+- Linking with `--export-table` and `--growable-table`.
+- With a content security policy, `'wasm-unsafe-eval'`, which the emulator needs as well.
+- The phone's thread must return to the browser now and then, or modules are never freed.
+- One instance of the emulator for each page or worker, and no shared memory.
 
 **Panics** in devices and hooks are caught where compiled code calls Rust, and go on when
 all compiled code has returned. So they end one phone and not the process.
