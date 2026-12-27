@@ -5,22 +5,35 @@
 //! No sockets, no threads and no clock: every call gets the guest's time in microseconds, so
 //! the same calls give the same blocks.
 //!
-//! **It connects to nothing.** Calls, text messages and everything else are refused. Emergency
-//! calls are forbidden in the system information, so that a phone does not even try, and refused
-//! if it does. Nobody calls the phone either.
+//! **It connects to nothing by itself.** Calls, text messages and everything else are refused.
+//! Emergency calls are forbidden in the system information, so that a phone does not even try,
+//! and refused if it does. Nobody calls the phone either, except the network itself with the
+//! settings for packets, see [`Cell::send_settings`].
+//!
+//! A phone can open a data connection (GPRS). Its IP packets are given to the caller, who
+//! decides what becomes of them, see [`Cell::take_packet`].
 //!
 //! From the standards: bursts and blocks 3GPP TS 45.002, system information and channels
 //! TS 44.018, the link TS 44.006, registration TS 24.008. There is one phone, one frequency and
-//! one timeslot, with the channels combined as BCCH + CCCH + SDCCH/4. Nothing is encrypted: the
+//! one timeslot, with the channels combined as BCCH + CCCH + SDCCH/4, and another one for
+//! packets. Nothing is encrypted: the
 //! "air" is memory. Only blocks that a phone waits for are sent.
 
 use std::collections::VecDeque;
 
+mod bits;
+mod gprs;
 mod link;
 mod messages;
+mod operator;
+mod packet;
 
+use gprs::Gprs;
 use link::Link;
+use packet::Packets;
+pub use gprs::{HOST, LONGEST, PHONE};
 pub use messages::Network;
+pub use packet::SLOT;
 
 /// Microseconds of the guest's time.
 pub type Time = u64;
@@ -34,8 +47,20 @@ pub const BSIC: u8 = 1;
 /// How strong the phone receives it, in dBm. This is a good signal.
 pub const LEVEL: i8 = -60;
 
+/// So many packet blocks go into one block's time, in either direction: 10 KB/s. A real phone
+/// has a timeslot for each; this one takes them from the same.
+pub const BLOCKS: u8 = 4;
+
 /// Frame numbers start again after this many.
 const HYPERFRAME: u64 = 26 * 51 * 2048;
+/// Frames for the phone that may wait: about 16 KB, or 6 s.
+const WAITING: usize = 32;
+/// The phone comes to the packet channel within this many frames, or not at all: 2 s.
+const COMES: u64 = 434;
+/// A phone listens once in 9 groups of 51 frames. If it does not answer, it is called again
+/// after 10 s.
+const CALL: u64 = 9 * 51;
+const CALL_AGAIN: u64 = 2170;
 /// The frames after the three CCCH blocks in 51 frames.
 const COMMON_ENDS: [u32; 3] = [10, 16, 20];
 
@@ -64,6 +89,8 @@ pub enum Channel {
     Sdcch,
     /// The slow one that goes with it.
     Sacch,
+    /// The one for packets.
+    Packet,
 }
 
 /// What the phone's receiver is tuned to.
@@ -76,12 +103,17 @@ pub enum Tuned {
     Common,
     /// The SDCCH and SACCH it was assigned.
     Dedicated,
+    /// The channel for packets.
+    Packet,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     /// A block for the phone. `frame` is the number of its last burst, which is over now.
     Block { channel: Channel, frame: u32, data: Block },
+    /// A block on the packet channel. Its length tells how it is coded: 23 octets are coding
+    /// scheme 1, 53 are number 4.
+    Packet { frame: u32, data: Vec<u8> },
     /// The phone's turn to send a block on this channel.
     Turn(Channel),
 }
@@ -99,6 +131,20 @@ pub struct Cell {
     /// Assignments, and the first frame at which each may be complete.
     assignments: VecDeque<(u64, Block)>,
     link: Link,
+    /// The link for text messages, while one goes to the phone.
+    mail: Option<Link>,
+    /// The start page for the operator's message with the settings, until the phone is there.
+    page: Option<String>,
+    /// That message, in parts that the phone does not have yet.
+    settings: VecDeque<Vec<u8>>,
+    /// When the phone was first called for that, in frames.
+    called: u64,
+    /// The number of the phone (IMSI) with its length, from its registration.
+    identity: Vec<u8>,
+    packets: Packets,
+    gprs: Gprs,
+    /// When the network last asked a phone to come to the packet channel, in frames.
+    asked: u64,
     registered: bool,
     /// The time of day, as seconds since 1970 in UTC, at a guest time; and the time zone.
     clock: Option<(Time, u64, i8)>,
@@ -114,6 +160,14 @@ impl Cell {
             wanted: 0,
             assignments: VecDeque::new(),
             link: Link::default(),
+            mail: None,
+            page: None,
+            settings: VecDeque::new(),
+            called: 0,
+            identity: vec![],
+            packets: Packets::default(),
+            gprs: Gprs::default(),
+            asked: 0,
             registered: false,
             clock: None,
             events: VecDeque::new(),
@@ -151,6 +205,10 @@ impl Cell {
         self.events.clear();
         self.assignments.clear();
         self.link = Link::default();
+        self.mail = None;
+        if tuned != Tuned::Packet {
+            self.packets.leave();
+        }
         self.wanted = if tuned == Tuned::Broadcast { 0xFF } else { 0 };
     }
 
@@ -170,8 +228,16 @@ impl Cell {
     pub fn access(&mut self, now: Time, reference: u8) -> u32 {
         let frame = frame_number(now);
         if self.tuned == Tuned::Common {
+            // one of the 8 references for a flow of packets, on 8 bits (TS 44.018 9.1.8)
+            let assignment = if reference >> 3 == 0b01111 {
+                self.packets.open_up();
+                self.asked = frames(now);
+                messages::packet_assignment(reference, frame)
+            } else {
+                messages::assignment(reference, frame)
+            };
             // its first burst comes after the phone's
-            self.assignments.push_back((frames(now) + 5, messages::assignment(reference, frame)));
+            self.assignments.push_back((frames(now) + 5, assignment));
         }
         frame
     }
@@ -181,9 +247,72 @@ impl Cell {
         if self.tuned != Tuned::Dedicated || channel != Channel::Sdcch {
             return; // the SACCH only has measurements
         }
+        if let Some(message) = self.mail.as_mut().and_then(|mail| mail.from_phone(data)) {
+            self.answer_mail(&message);
+        }
         if let Some(message) = self.link.from_phone(data) {
             self.answer(now, &message);
         }
+    }
+
+    /// Send the phone the settings for its data connection, with this start page for the
+    /// browser. The phone tells its user, who can save them.
+    pub fn send_settings(&mut self, page: &str) {
+        self.page = Some(page.into());
+    }
+
+    /// Is there a message that the phone has not received yet?
+    pub fn is_sending(&self) -> bool {
+        self.page.is_some() || !self.settings.is_empty()
+    }
+
+    /// A message about text messages. Each one of ours is confirmed on two layers.
+    fn answer_mail(&mut self, message: &[u8]) {
+        let [_, kind, body @ ..] = message else { return };
+        match (kind, body) {
+            // confirmed by the lower layer
+            (0x04, _) => return,
+            // data: the upper one, "received"
+            (0x01, [_, 0x02, ..]) => {
+                self.settings.pop_front();
+            }
+            // or an error, on either
+            _ => self.settings.clear(),
+        }
+        let Some(mail) = &mut self.mail else { return };
+        mail.send(vec![operator::SMS, 0x04]);
+        match self.settings.front() {
+            Some(part) => mail.send(part.clone()),
+            None => self.link.send(messages::RELEASE.to_vec()),
+        }
+    }
+
+    /// A block from the phone on the packet channel.
+    pub fn packet_from_phone(&mut self, data: &[u8]) {
+        for frame in self.packets.from_phone(data) {
+            self.gprs.hear(&frame, &self.network.routing_area(), &mut self.packets.queue);
+        }
+    }
+
+    /// Does the phone have a connection for packets?
+    pub fn connected(&self) -> bool {
+        self.gprs.connected()
+    }
+
+    /// The next IP packet from the phone.
+    pub fn take_packet(&mut self) -> Option<Vec<u8>> {
+        self.gprs.packets.pop_front()
+    }
+
+    /// Is there room for another IP packet to the phone? It is slow.
+    pub fn has_room(&self) -> bool {
+        self.packets.queue.len() < WAITING
+    }
+
+    /// An IP packet for the phone, to its address [`PHONE`]. It is lost if the phone has no
+    /// connection.
+    pub fn send_packet(&mut self, packet: &[u8]) {
+        self.gprs.send(packet, &mut self.packets.queue);
     }
 
     /// What happens next, if it is due.
@@ -193,6 +322,24 @@ impl Cell {
             self.frame += 1;
         }
         self.events.pop_front()
+    }
+
+    /// Is the phone called in this frame? In all blocks in which it may listen, and again after
+    /// a while if it does not come.
+    fn calls(&mut self) -> bool {
+        if !self.registered || !self.assignments.is_empty() {
+            return false;
+        }
+        if let Some(page) = self.page.take() {
+            self.settings = operator::settings(self.network.name(), &page, self.identity.get(1..).unwrap_or_default());
+        }
+        if self.settings.is_empty() {
+            return false;
+        }
+        if self.frame > self.called + CALL_AGAIN {
+            self.called = self.frame;
+        }
+        self.frame < self.called + CALL
     }
 
     /// The channels' places in the frames. A block is sent in the frame after its last burst.
@@ -205,16 +352,49 @@ impl Cell {
                 (Channel::Bcch, self.network.system_information(group % 8))
             }
             (Tuned::Common, _) => {
-                // Nobody is called, so there is nothing to page. Phones do not miss it.
+                if self.assignments.is_empty() {
+                    if self.frame > self.asked + COMES {
+                        self.packets.leave();
+                    }
+                    if let Some(call) = self.packets.open_down() {
+                        self.asked = self.frame;
+                        self.assignments.push_back((self.frame, call));
+                    }
+                }
                 if !COMMON_ENDS.contains(&place) {
                     return;
                 }
                 match self.assignments.pop_front_if(|a| a.0 <= self.frame) {
                     Some((_, assignment)) => (Channel::Ccch, assignment),
-                    None => return,
+                    // Phones do not miss the blocks in which nobody is called.
+                    None if !self.calls() => return,
+                    None => (Channel::Ccch, messages::page(&self.identity)),
                 }
             }
-            (Tuned::Dedicated, 26) => (Channel::Sdcch, self.link.to_phone()),
+            // Three blocks of 4 frames, then one frame without any.
+            (Tuned::Packet, _) => match last % 13 {
+                1 | 5 | 9 if self.packets.turn() => return self.events.push_back(Event::Turn(Channel::Packet)),
+                3 | 7 | 11 => {
+                    for _ in 0..BLOCKS {
+                        let Some(data) = self.packets.to_phone() else { break };
+                        // the phone reads that first
+                        let control = data.len() == size_of::<Block>();
+                        self.events.push_back(Event::Packet { frame: last, data });
+                        if control {
+                            break;
+                        }
+                    }
+                    return;
+                }
+                _ => return,
+            },
+            (Tuned::Dedicated, 26) => {
+                let link = match &mut self.mail {
+                    Some(mail) if !self.link.replies() && !mail.quiet() => mail,
+                    _ => &mut self.link,
+                };
+                (Channel::Sdcch, link.to_phone())
+            }
             (Tuned::Dedicated, 46) if group % 2 == 0 => (Channel::Sacch, self.network.slow_information(group / 2)),
             (Tuned::Dedicated, 36) => return self.events.push_back(Event::Turn(Channel::Sdcch)),
             (Tuned::Dedicated, 5) if group % 2 == 1 => return self.events.push_back(Event::Turn(Channel::Sacch)),
@@ -232,9 +412,17 @@ impl Cell {
             // location updating request
             (messages::MM, 0x08, _) => {
                 self.registered = true;
+                self.identity = body.iter().skip(7).take(9).copied().collect();
                 let time = self.clock.map(|(at, utc, zone)| (utc + now.saturating_sub(at) / 1_000_000, zone));
                 self.link.send(self.network.registered());
                 self.link.send(self.network.names(time));
+            }
+            // paging response
+            (messages::RR, 0x27, _) if !self.settings.is_empty() => {
+                let mut mail = Link::for_messages();
+                mail.send(self.settings[0].clone());
+                self.mail = Some(mail);
+                return;
             }
             // IMSI detach: the phone switches off
             (messages::MM, 0x01, _) => self.registered = false,
@@ -249,8 +437,8 @@ impl Cell {
             // CM service request for anything else, and re-establishment. The 2700 marks a text
             // message as failed then.
             (messages::MM, 0x24 | 0x28, _) => self.link.send(messages::REFUSED.to_vec()),
-            // status, a change of classmark: nothing to say
-            (messages::MM, 0x31, _) | (messages::RR, 0x12 | 0x16, _) => return,
+            // status, a change of classmark, a pause for packets: nothing to say
+            (messages::MM, 0x31, _) | (messages::RR, 0x12 | 0x16 | 0x34, _) => return,
             _ => {}
         }
         self.link.send(messages::RELEASE.to_vec());

@@ -14,7 +14,7 @@
 //! | 0x03 | stop receiving |
 //! | 0x45 | read these groups of system information again: byte 2 |
 //! | 0x0C | send an access burst with the reference in byte 2 |
-//! | 0x1B | send a block: byte 1 = channel, block from byte 4 |
+//! | 0x1B | send a block: byte 1 = channel, block from byte 4. On the packet channel only control blocks |
 //!
 //! | From the DSP | Meaning |
 //! |---|---|
@@ -24,14 +24,26 @@
 //! | 0x84 | the access burst went out: reference, frame (3) (0xF0561324) |
 //! | 0x86 | the next block to send, please: channel (0xF0563F94) |
 //! | 0x83 | level of the cell in dBm, twice, from byte 2 (0xF056A0A8) |
+//!
+//! Blocks of data on the packet channel have a resource of their own, 0xFD:
+//!
+//! | Message | Meaning |
+//! |---|---|
+//! | 0x01 to the DSP | a block: byte 1 = coding scheme (0x91 to 0x94), then the block and one more byte (0xF059ADAC) |
+//! | 0x80 from the DSP | a block: coding scheme, 0, flags (bit 0 = bad, bits 1 to 3 = timeslot), frame (3), 4 unused bytes, the block (0xF059AFB8). Control blocks come as message 0x80 of the other resource |
+//! | 0x81 from the DSP | the phone's turn: 0x10 and the number of blocks, frame (3) (0xF059B07E) |
+//! | 0x82 from the DSP | byte 5 = timeslots that the phone gets blocks in |
 
-use nemu_gsm::{frame_number, next_frame, Cell, Channel, Event, Network, Time, Tuned, ARFCN, BSIC, LEVEL};
+use nemu_gsm::{frame_number, next_frame, Cell, Channel, Event, Network, Time, Tuned, ARFCN, BLOCKS, BSIC, LEVEL, SLOT};
 
 use crate::dsp::{DELAY, DEVICE, MEDIUM};
 use crate::Hz;
 
 /// Resource of the radio (0xF0565CDC) \[M\].
 const RADIO: u8 = 0xF0;
+/// Resource of the packet channel, and the objects of the DSP and of the phone (0xF1227508) \[M\].
+const PACKETS: u8 = 0xFD;
+const PACKET_OBJECTS: (u8, u8) = (0x0A, 0x25);
 /// Its object on both sides \[H\].
 const OBJECT: u8 = 3;
 
@@ -41,6 +53,7 @@ const BCCH: u8 = 0x50;
 const CCCH: u8 = 0x60;
 const SACCH: u8 = 0x70;
 const SDCCH: u8 = 0x80;
+const PDCH: u8 = 0x91;
 
 /// Levels in dBm that the 2700 shows as 1 to 4 bars \[H\]: it changes between -80 and -85, -90 and
 /// -95, -95 and -100. At -105 there is no bar.
@@ -60,11 +73,14 @@ pub(crate) struct Radio {
     level: i8,
     /// While the phone receives the cell: how many more reports it gets, and when the next.
     reports: Option<(u8, u64)>,
+    /// When to tell the phone how many timeslots it gets blocks in. It waits for that before
+    /// it takes any (0xF04EA5B0).
+    slots: Option<u64>,
 }
 
 impl Radio {
     pub fn new(network: Network, hz: Hz) -> Self {
-        Radio { cell: Cell::new(network), delay: hz.millis(DELAY), cycles: hz.micros(1), level: LEVEL, reports: None }
+        Radio { cell: Cell::new(network), delay: hz.millis(DELAY), cycles: hz.micros(1), level: LEVEL, reports: None, slots: None }
     }
 
     fn micros(&self, now: u64) -> Time {
@@ -92,12 +108,46 @@ impl Radio {
         }
     }
 
+    /// See [`crate::RapMachine::send_settings`].
+    pub fn send_settings(&mut self, page: &str) {
+        self.cell.send_settings(page);
+    }
+
+    /// See [`crate::RapMachine::is_sending_settings`].
+    pub fn is_sending(&self) -> bool {
+        self.cell.is_sending()
+    }
+
+    /// See [`crate::RapMachine::take_packet`].
+    pub fn take_packet(&mut self) -> Option<Vec<u8>> {
+        self.cell.take_packet()
+    }
+
+    /// See [`crate::RapMachine::is_connected`].
+    pub fn is_connected(&self) -> bool {
+        self.cell.connected()
+    }
+
+    /// See [`crate::RapMachine::has_packet_room`].
+    pub fn has_packet_room(&self) -> bool {
+        self.cell.connected() && self.cell.has_room()
+    }
+
+    /// See [`crate::RapMachine::send_packet`].
+    pub fn send_packet(&mut self, packet: &[u8]) {
+        self.cell.send_packet(packet);
+    }
+
     fn report(&self) -> Vec<u8> {
         to_phone(0x83, &[0, 0, self.level as u8, self.level as u8, 0, 0, 0, 0])
     }
 
     /// A message from the phone. Returns the answer and when to send it.
     pub fn hear(&mut self, now: u64, message: &[u8]) -> Option<(u64, Vec<u8>)> {
+        if let [MEDIUM, DEVICE, _, PACKETS, _, _, _, _, _, 0x01, _, _, block @ .., _] = message {
+            self.cell.packet_from_phone(block);
+            return None;
+        }
         let [MEDIUM, DEVICE, _, RADIO, _, _, _, _, _, number, body @ ..] = message else { return None };
         let (soon, time) = (now + self.delay, self.micros(now));
         match (number, body) {
@@ -128,8 +178,10 @@ impl Radio {
                     BCCH => Tuned::Broadcast,
                     CCCH => Tuned::Common,
                     SDCCH => Tuned::Dedicated,
+                    PDCH => Tuned::Packet,
                     _ => Tuned::Nothing,
                 });
+                self.slots = (*channel == PDCH).then_some(soon + self.delay);
                 Some((soon, to_phone(0x89, &[toggle >> 6 & 1])))
             }
             (0x03, _) => {
@@ -152,8 +204,12 @@ impl Radio {
                 Some((next_frame(at) * self.cycles, to_phone(0x84, &[*reference, a, b, c])))
             }
             (0x1B, [_, channel, _, _, block @ ..]) => {
-                let channel = if *channel == SDCCH { Channel::Sdcch } else { Channel::Sacch };
-                self.cell.from_phone(time, channel, block.first_chunk()?);
+                match *channel {
+                    // an answer; bytes 2 and 3 have the frame in which it is to go out
+                    PDCH => self.cell.packet_from_phone(block),
+                    SDCCH => self.cell.from_phone(time, Channel::Sdcch, block.first_chunk()?),
+                    _ => self.cell.from_phone(time, Channel::Sacch, block.first_chunk()?),
+                }
                 None
             }
             _ => None,
@@ -168,7 +224,22 @@ impl Radio {
                 return Some(self.report());
             }
         }
+        if self.slots.is_some_and(|at| at <= now) {
+            self.slots = None;
+            return Some(packets(0x82, &[0, 0, 0, 0, 0, 1, 0, 0]));
+        }
         Some(match self.cell.to_phone(self.micros(now))? {
+            // so many blocks, and that the phone has heard its turn, in the frame that is over
+            Event::Turn(Channel::Packet) => {
+                let [_, a, b, c] = (frame_number(self.micros(now))).to_be_bytes();
+                packets(0x81, &[0x10 | BLOCKS, a, b, c, 0, 0, 0, 0])
+            }
+            // control blocks go to the other side, which reads them (0xF05636F6)
+            Event::Packet { frame, data } if data.len() == 23 => received(PDCH, frame, &[&[0, 0], &data[..]].concat()),
+            Event::Packet { frame, data } => {
+                let [_, a, b, c] = frame.to_be_bytes();
+                packets(0x80, &[&[0x94, 0, SLOT << 1, a, b, c, 0, 0, 0, 0], &data[..]].concat())
+            }
             Event::Turn(channel) => to_phone(0x86, &[number(channel), 0]),
             Event::Block { channel: Channel::Sacch, frame, data } => received(SACCH, frame, &data),
             Event::Block { channel, frame, data } => received(number(channel), frame, &[&[0, 0], &data[..]].concat()),
@@ -182,12 +253,20 @@ fn number(channel: Channel) -> u8 {
         Channel::Ccch => CCCH,
         Channel::Sdcch => SDCCH,
         Channel::Sacch => SACCH,
+        Channel::Packet => PDCH,
     }
 }
 
 fn to_phone(number: u8, body: &[u8]) -> Vec<u8> {
     let len = (body.len() as u16 + 4).to_be_bytes();
     [&[MEDIUM, 0, DEVICE, RADIO, len[0], len[1], OBJECT, 1, 0, number], body].concat()
+}
+
+/// A message about the packet channel.
+fn packets(number: u8, body: &[u8]) -> Vec<u8> {
+    let len = (body.len() as u16 + 4).to_be_bytes();
+    let (from, to) = PACKET_OBJECTS;
+    [&[MEDIUM, 0, DEVICE, PACKETS, len[0], len[1], to, from, 0, number], body].concat()
 }
 
 /// Something that came in over the air. `frame` is that of its last burst.

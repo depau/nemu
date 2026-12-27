@@ -25,12 +25,16 @@
 use crate::Hz;
 
 const DAY: u64 = 86400;
+/// The start of 1980 in seconds since 1970.
+pub(crate) const EPOCH: u64 = 3652 * DAY;
 /// Shorter pauses are added up.
 const LEAST: u64 = 60;
 /// In seconds, like the next. From one new time to the next question for the time: by then the seconds are right.
 const PAUSE: u64 = 65;
 /// The time is being set: ask again after this.
 const AGAIN: u64 = 1;
+/// The user is setting it, in the form of a new phone.
+const FORM: u64 = 5;
 
 /// A date and time of the phone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -147,6 +151,8 @@ pub(crate) struct Clock {
     alarms: Option<Vec<(AlarmKind, u64)>>,
     /// Somebody waits for `alarms`.
     asked: bool,
+    /// The right time, and when it was that, until the phone was asked for its own.
+    right: Option<(u64, u64)>,
     /// AVILMA's register 5: hour << 8 | minute, 61 = no alarm.
     pub register: u16,
 }
@@ -164,6 +170,20 @@ impl Clock {
             self.status = Some(if send { ClockAdvance::Pending } else { ClockAdvance::Kept });
         }
         send.then_some(now.max(self.rest_until))
+    }
+
+    /// See [`crate::RapMachine::correct_clock`].
+    pub fn correct(&mut self, now: u64, seconds: u64) {
+        self.right = Some((seconds, now));
+    }
+
+    /// Set the phone's clock.
+    fn set(&mut self, now: u64, to: u64) -> Next {
+        self.time = Some((to, now));
+        self.alarms = None;
+        let t = DateTime::from_seconds(to);
+        let [y0, y1] = t.year.to_be_bytes();
+        Some((now, vec![1, 0, 1, 1, 0x0C, 1, 3, y0, y1, t.month, t.day, t.hour, t.minute, t.second, 0]))
     }
 
     pub fn status(&self) -> ClockAdvance {
@@ -195,6 +215,19 @@ impl Clock {
         let again = |at| Some((at, ASK_TIME.into()));
         match body {
             [0x0B, 1, _, time @ ..] if time.len() > 14 => {
+                // Not in the place of the user's form: Java programs would have no time then, because
+                // only the form sets what they need \[H\].
+                if time[14] == 2 && self.right.is_some() {
+                    self.unset();
+                    return again(now + self.hz.seconds(FORM));
+                }
+                if let Some((seconds, at)) = self.right.take_if(|_| time[14] == 1) {
+                    let right = seconds + (now - at) / self.hz.0;
+                    if read(time).2.seconds().abs_diff(right) > DAY {
+                        self.setting = (self.owed, None);
+                        return self.set(now, right);
+                    }
+                }
                 match time[14] {
                     1 if now < self.rest_until => {} // nemu knows better
                     1 => self.time = Some((read(time).2.seconds(), now)),
@@ -227,11 +260,7 @@ impl Clock {
                 }
                 let skipped = alarms.iter().filter(|a| a.0 == AlarmKind::Clock && time < a.1 && a.1 <= to);
                 self.setting = (to - time, skipped.map(|a| a.1).min());
-                self.time = Some((to, now));
-                self.alarms = None;
-                let t = DateTime::from_seconds(to);
-                let [y0, y1] = t.year.to_be_bytes();
-                Some((now, vec![1, 0, 1, 1, 0x0C, 1, 3, y0, y1, t.month, t.day, t.hour, t.minute, t.second, 0]))
+                self.set(now, to)
             }
             [2, 1, ..] => {
                 let (seconds, skipped) = std::mem::take(&mut self.setting);
@@ -323,6 +352,24 @@ mod tests {
 
     fn date(at: &str) -> DateTime {
         read(&block(1, 3, at)).2
+    }
+
+    #[test]
+    fn a_wrong_date_is_corrected_and_a_small_difference_is_the_users() {
+        let right = DateTime { year: 2026, month: 12, day: 27, hour: 20, minute: 50, second: 0 }.seconds();
+        let correct = |at, state| {
+            let mut c = Clock { hz: Hz(S), ..Clock::default() };
+            c.correct(0, right);
+            (c.hear(2 * S, &time(at, state)), c)
+        };
+        let set = Some((2 * S, set_to("2026-12-27 20:50:02")));
+        assert_eq!(correct("2010-10-01 09:00:00", 1).0, set);
+        assert_eq!(correct("2027-10-01 09:00:00", 1).0, set, "backwards too");
+        assert_eq!(correct("2000-01-01 00:00:00", 2).0, Some((7 * S, vec![0x0A])), "the user does it, and is asked again");
+        let (next, mut c) = correct("2026-12-27 09:00:00", 1);
+        assert_eq!(next, Some((2 * S, vec![0x19, 0, 8])));
+        assert_eq!(c.hear(2 * S, &alarms(&[])), None);
+        assert_eq!(EPOCH, 315_532_800);
     }
 
     #[test]

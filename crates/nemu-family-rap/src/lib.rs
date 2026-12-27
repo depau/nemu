@@ -79,7 +79,7 @@ use nemu_core::{
 };
 use nemu_cpu_arm926::{uc_error, Cpu, RegisterARM};
 use nemu_firmware::FpsxImage;
-pub use nemu_gsm::Network;
+pub use nemu_gsm::{Network, HOST, LONGEST, PHONE};
 pub use nemu_profile::ProfileError;
 
 use bluetooth::{Bluetooth, BtState};
@@ -1240,8 +1240,8 @@ impl RapMachine {
     }
 
     /// Let the phone find a GSM network that lives in this machine: it registers and shows the
-    /// network's name. The network connects to nothing. It refuses calls and messages, and the
-    /// phone does not even try emergency calls. Before the first [`RapMachine::run`], at every
+    /// network's name. It refuses calls and messages, and the phone does not even
+    /// try emergency calls. IP packets go to [`RapMachine::take_packet`] and no further. Before the first [`RapMachine::run`], at every
     /// start. Without a call to this, there is no network.
     ///
     /// Panics if there is no SIM: call [`RapMachine::insert_fake_sim`] first.
@@ -1276,6 +1276,45 @@ impl RapMachine {
     pub fn set_signal(&mut self, bars: u8) {
         if let Some(radio) = &mut self.dsp.lock().unwrap().radio {
             radio.set_signal(bars);
+        }
+    }
+
+    /// Have the network send the phone the settings for a data connection, as an operator does,
+    /// with this start page for the browser. The phone shows them to its user, who can save them.
+    /// Ignored without a network; until the phone has registered, the message waits.
+    pub fn send_settings(&mut self, page: &str) {
+        if let Some(radio) = &mut self.dsp.lock().unwrap().radio {
+            radio.send_settings(page);
+        }
+    }
+
+    /// Has the phone not received all of [`RapMachine::send_settings`] yet?
+    pub fn is_sending_settings(&self) -> bool {
+        self.dsp.lock().unwrap().radio.as_ref().is_some_and(|r| r.is_sending())
+    }
+
+    /// The next IP packet that the phone sends over its data connection. Between two calls of
+    /// [`RapMachine::run`], like everything that comes from the outside. The network itself
+    /// leads nowhere: what becomes of the packets is up to the caller.
+    pub fn take_packet(&mut self) -> Option<Vec<u8>> {
+        self.dsp.lock().unwrap().radio.as_mut()?.take_packet()
+    }
+
+    /// Has the phone a data connection?
+    pub fn is_connected(&self) -> bool {
+        self.dsp.lock().unwrap().radio.as_ref().is_some_and(|r| r.is_connected())
+    }
+
+    /// Has the phone a data connection, with room for another packet? The radio is slow.
+    pub fn has_packet_room(&self) -> bool {
+        self.dsp.lock().unwrap().radio.as_ref().is_some_and(|r| r.has_packet_room())
+    }
+
+    /// Send the phone an IP packet, to the address [`PHONE`] and of at most [`LONGEST`] octets.
+    /// An input like a key press.
+    pub fn send_packet(&mut self, packet: &[u8]) {
+        if let Some(radio) = &mut self.dsp.lock().unwrap().radio {
+            radio.send_packet(packet);
         }
     }
 
@@ -1435,6 +1474,16 @@ impl RapMachine {
             requests.ask_time(at);
         }
         requests.clock.status()
+    }
+
+    /// Set the phone's date and time if they are wrong by more than a day: seconds since 1970, in
+    /// the phone's time zone. It does that itself, once it has started and its user has filled in
+    /// the form of a new phone. An input like a key press.
+    pub fn correct_clock(&mut self, local: u64) {
+        let now = self.guest_time();
+        let requests = &mut self.dsp.lock().unwrap().requests;
+        requests.clock.correct(now, local.saturating_sub(clock::EPOCH));
+        requests.ask_time(now);
     }
 
     /// What became of the last [`RapMachine::advance_clock`].

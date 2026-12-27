@@ -10,7 +10,7 @@ struct Phone {
     cell: Cell,
     now: Time,
     /// Every block in both directions, for [`wireshark_agrees`].
-    log: Vec<(bool, Channel, u32, Block)>,
+    log: Vec<(bool, Channel, u32, Vec<u8>)>,
 }
 
 impl Phone {
@@ -26,7 +26,10 @@ impl Phone {
             while let Some(event) = self.cell.to_phone(self.now) {
                 if let Event::Block { channel, frame, data } = &event {
                     assert_eq!((frame + 1) % HYPERFRAME as u32, frame_number(self.now), "a block must be over");
-                    self.log.push((false, *channel, *frame, *data));
+                    self.log.push((false, *channel, *frame, data.to_vec()));
+                }
+                if let Event::Packet { frame, data } = &event {
+                    self.log.push((false, Channel::Packet, *frame, data.clone()));
                 }
                 events.push(event);
             }
@@ -37,7 +40,7 @@ impl Phone {
     /// Send this on the SDCCH when it is the phone's turn, and wait for the answer.
     fn say(&mut self, block: Block) -> Block {
         while !self.listen(1).contains(&Event::Turn(Channel::Sdcch)) {}
-        self.log.push((true, Channel::Sdcch, frame_number(self.now), block));
+        self.log.push((true, Channel::Sdcch, frame_number(self.now), block.to_vec()));
         self.cell.from_phone(self.now, Channel::Sdcch, &block);
         loop {
             for event in self.listen(1) {
@@ -137,13 +140,12 @@ fn system_information_forbids_emergency_calls_and_comes_when_wanted() {
             _ => panic!("{e:?}"),
         });
         blocks.map(|b| {
-            // each type has the bit for access class 10 in another place
-            let end = usize::from(b[0] >> 2) + 1;
-            assert_eq!(b[end - 3..end], [0x79, 0x04, 0x00]);
+            // each type has the bit for access class 10 in another place, and 13 has none
+            assert!(b[2] == 0 || b.windows(3).any(|w| w == [0x79, 0x04, 0x00]));
             b[2]
         }).collect()
     };
-    assert_eq!(kinds(p.listen(8 * 51)), [0x19, 0x1A, 0x1B, 0x1C, 0x1B, 0x1A, 0x1B, 0x1C]);
+    assert_eq!(kinds(p.listen(8 * 51)), [0x19, 0x1A, 0x1B, 0x1C, 0x00, 0x1A, 0x1B, 0x1C]);
     p.cell.tune(p.now, Tuned::Common);
     assert_eq!(kinds(p.listen(8 * 51)), []);
     p.cell.want_broadcast(0b0010_0001);
@@ -200,6 +202,283 @@ fn names_and_codes() {
     }
 }
 
+/// A phone that packs its frames into blocks as this crate's [`packet`] does, and says no more
+/// than it must.
+struct Data {
+    p: Phone,
+    /// Control blocks and frames from the network.
+    control: Vec<Vec<u8>>,
+    frames: Vec<Vec<u8>>,
+    partial: Vec<u8>,
+}
+
+impl Data {
+    /// Registered, and tuned to the common channel.
+    fn new() -> Self {
+        let mut p = Phone::new(0);
+        p.call(&REGISTER);
+        p.hear();
+        Data { p, control: vec![], frames: vec![], partial: vec![] }
+    }
+
+    /// Send frames in a flow of its own, and take what comes until the network has no more.
+    fn exchange(&mut self, frames: &[Vec<u8>]) {
+        // each frame begins with a new block; the first names the phone
+        let mut blocks = vec![];
+        for frame in frames {
+            let mut rest = &frame[..];
+            while !rest.is_empty() {
+                let name: &[u8] = if blocks.is_empty() { &[0x80, 0, 0, 1] } else { &[] };
+                let room = 50 - name.len();
+                // without a length, the frame goes on; one of 0 says so for a block that is one short
+                let (n, lengths) = match rest.len() {
+                    n if n > room => (room, vec![]),
+                    n if n == room => (room - 1, vec![1]),
+                    n => (n, vec![(n as u8) << 2 | 1]),
+                };
+                let (part, after) = rest.split_at(n);
+                rest = after;
+                let number = blocks.len() as u8 & 0x7F;
+                let head = [0x3C, 1 << 1 | u8::from(!name.is_empty()), number << 1 | u8::from(lengths.is_empty())];
+                let mut block = [&head[..], &lengths, name, part].concat();
+                block.resize(53, 0x2B);
+                blocks.push(block);
+            }
+        }
+        if let Some(last) = blocks.last_mut() {
+            last[0] = 0; // the countdown is over
+        }
+        let mut blocks = VecDeque::from(blocks);
+        if blocks.is_empty() {
+            let events = self.p.listen(200);
+            assert!(matches!(events[..], [Event::Block { channel: Channel::Ccch, data, .. }] if data[3] == 0x30), "{events:?}");
+        } else {
+            self.p.cell.access(self.p.now, 0x7A);
+            let events = self.p.listen(60);
+            assert!(matches!(events[..], [Event::Block { channel: Channel::Ccch, data, .. }] if data[3] == 0x10), "{events:?}");
+        }
+        self.p.cell.tune(self.p.now, Tuned::Packet);
+        for _ in 0..600 {
+            for event in self.p.listen(1) {
+                match event {
+                    Event::Turn(Channel::Packet) => (0..BLOCKS).filter_map(|_| blocks.pop_front()).for_each(|b| self.p.cell.packet_from_phone(&b)),
+                    Event::Packet { data, .. } if data.len() == 23 => {
+                        // a question: control acknowledgement
+                        if data[0] & 8 != 0 {
+                            self.p.cell.packet_from_phone(&[&[0x40, 0x04][..], &[0x2B; 21]].concat());
+                        }
+                        self.control.push(data);
+                    }
+                    Event::Packet { data, .. } => self.take(&data),
+                    _ => {}
+                }
+            }
+        }
+        assert!(blocks.is_empty());
+        self.p.cell.tune(self.p.now, Tuned::Common);
+    }
+
+    fn take(&mut self, block: &[u8]) {
+        assert_eq!(block.len(), 53);
+        let mut at = 3;
+        let mut lengths = vec![];
+        let mut more = block[2] & 1 == 0;
+        while more {
+            lengths.push(block[at]);
+            more = block[at] & 1 == 0;
+            at += 1;
+        }
+        let mut open = true;
+        for length in lengths {
+            let n = usize::from(length >> 2);
+            if n == 0 {
+                break;
+            }
+            self.partial.extend(&block[at..at + n]);
+            at += n;
+            self.frames.push(std::mem::take(&mut self.partial));
+            open = length & 2 != 0;
+        }
+        if open {
+            self.partial.extend(&block[at..]);
+        }
+        if block[1] & 1 != 0 && !self.partial.is_empty() {
+            self.frames.push(std::mem::take(&mut self.partial));
+        }
+        if block[0] & 8 != 0 {
+            self.p.cell.packet_from_phone(&[&[0x40, 0x08][..], &[0; 21]].concat());
+        }
+    }
+
+    /// Attach, and open a connection.
+    fn connect(&mut self) {
+        self.exchange(&[gprs::unconfirmed(1, &[8, 1, 2, 0xE5, 0xE0])]);
+        let accepted = self.frames.pop().unwrap();
+        assert_eq!(accepted[3..][..11], [8, 2, 1, 0xE0, 0x11, 0, 0xF1, 0x10, 0, 1, 1]);
+        // the access point "nemu", and a wish to know who to ask for names
+        let wish = [0x28, 5, 4, b'n', b'e', b'm', b'u', 0x27, 4, 0x80, 0, 0x0D, 0];
+        self.exchange(&[gprs::unconfirmed(1, &[&[0x0A, 0x41, 5, 3, 3, 0, 0, 0, 2, 1, 0x21][..], &wish].concat())]);
+        let active = self.frames.pop().unwrap();
+        assert_eq!(active[3..5], [0x8A, 0x42]);
+        assert!(active.windows(4).any(|w| w == PHONE) && active.windows(7).any(|w| w == [0, 0x0D, 4, 10, 0, 0, 1]));
+        assert!(self.p.cell.connected() && self.frames.is_empty());
+    }
+}
+
+/// An IP packet as frames of the connection above.
+fn packed(packet: &[u8]) -> Vec<Vec<u8>> {
+    let mut parts = packet.chunks(400).peekable();
+    let mut frames = vec![];
+    let mut head = vec![0x65, 0, 0, 0];
+    while let Some(part) = parts.next() {
+        head[0] |= u8::from(parts.peek().is_some()) << 4;
+        frames.push(gprs::unconfirmed(3, &[&head, part].concat()));
+        head = vec![0x25, 0, 0];
+    }
+    frames
+}
+
+#[test]
+fn packets_go_both_ways() {
+    let mut d = Data::new();
+    d.p.cell.send_packet(&[1; 40]);
+    assert!(!d.p.cell.connected() && !d.p.cell.has_room() || d.p.cell.packets.queue.is_empty(), "lost without a connection");
+    d.connect();
+    // lengths at which a frame ends just before, at and after the end of a block
+    for n in (28..140).chain([499, 500, LONGEST]) {
+        let packet: Vec<u8> = (0..n).map(|i| (i * 7 + n) as u8).collect();
+        d.exchange(&packed(&packet));
+        assert_eq!(d.p.cell.take_packet().as_ref(), Some(&packet), "{n} from the phone");
+        d.p.cell.send_packet(&packet);
+        d.p.cell.send_packet(&packet[1..]);
+        d.exchange(&[]);
+        let mut got: Vec<Vec<u8>> = vec![vec![]];
+        for frame in std::mem::take(&mut d.frames) {
+            let (head, data) = (frame[3], &frame[..frame.len() - 3]);
+            got.last_mut().unwrap().extend(&data[if head & 0x40 != 0 { 7 } else { 6 }..]);
+            if head & 0x10 == 0 {
+                got.push(vec![]);
+            }
+        }
+        assert_eq!(got, [&packet[..], &packet[1..], &[]], "{n} to the phone");
+    }
+}
+
+#[test]
+fn a_phone_that_does_not_come_is_left_alone() {
+    let mut d = Data::new();
+    d.connect();
+    d.p.cell.send_packet(&[1; 40]);
+    assert_eq!(d.p.listen(20 * 434).len(), 5);
+    d.p.cell.send_packet(&[1; 40]);
+    assert_eq!(d.p.listen(20 * 434), [], "until it is heard again");
+    // it detaches: no more packets
+    d.exchange(&[gprs::unconfirmed(1, &[8, 5, 1])]);
+    assert!(!d.p.cell.connected());
+}
+
+#[test]
+fn a_phone_that_wants_to_send_is_let_go_after_the_next_frame() {
+    for length in 90..200 {
+        let mut packets = packet::Packets::default();
+        packets.queue.extend([vec![7; length], vec![8; 1500]]);
+        packets.open_up();
+        // it names itself; one frame, and the end
+        packets.turn();
+        packets.turn();
+        packets.from_phone(&[&[0, 3, 0, 45 << 2 | 1, 0x80, 0, 0, 1], &[9; 45][..]].concat());
+        while packets.to_phone().unwrap()[..2] != [0x48, 0x24] {}
+        packets.from_phone(&[0x41, 0x07, 0]);
+        // downlink ack/nack with a wish for a flow
+        let wish = [&[0x41, 0x08][..], &[0; 9], &[0x10], &[0; 11]].concat();
+        packets.from_phone(&wish);
+        let mut got = 0;
+        loop {
+            let block = packets.to_phone().unwrap();
+            got += block.iter().filter(|&&b| b == 7).count();
+            assert!(!block[3..].contains(&8), "the next frame waits");
+            if block[1] & 1 != 0 {
+                break; // the last one
+            }
+        }
+        assert_eq!(got, length);
+        packets.from_phone(&wish);
+        assert_eq!(packets.to_phone(), None);
+        packets.leave();
+        assert!(packets.open_down().is_some(), "the rest comes later");
+    }
+}
+
+#[test]
+fn nonsense_on_the_packet_channel_does_no_harm() {
+    let mut d = Data::new();
+    d.connect();
+    let mut seed = 1u32;
+    let mut random = || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 24) as u8
+    };
+    d.p.cell.access(d.p.now, 0x7A);
+    d.p.cell.tune(d.p.now, Tuned::Packet);
+    let (mut out, area) = (VecDeque::new(), [0; 6]);
+    for i in 0..20_000 {
+        let length = random() as usize % 54;
+        let block: Vec<u8> = (0..length).map(|_| random()).collect();
+        d.p.cell.packet_from_phone(&block);
+        d.p.cell.gprs.hear(&gprs::unconfirmed([1, 3][i % 2], &block), &area, &mut out);
+        d.p.listen(1);
+        out.clear();
+        while d.p.cell.take_packet().is_some() {}
+    }
+}
+
+/// The phone's side of the link for text messages.
+#[test]
+fn the_settings_come_as_a_text_message() {
+    let mut p = Phone::new(0);
+    p.cell.send_settings("http://nemu/");
+    p.call(&REGISTER);
+    p.hear();
+    let events = p.listen(3000);
+    let Some(Event::Block { channel: Channel::Ccch, data, .. }) = events.first() else { panic!("{events:?}") };
+    // a page with the number from the registration
+    assert_eq!(data[..4], [12 << 2 | 1, 6, 0x21, 0]);
+    assert_eq!(data[4..13], [&[8], &REGISTER[10..18]].concat());
+    assert!(events.len() <= 2 * 27, "called for a moment, and once more after a while: {}", events.len());
+
+    p.call(&[&[6, 0x27, 7, 3, 0x33, 0x19, 0xA2][..], &REGISTER[9..18]].concat());
+    let mut document: Vec<u8> = vec![];
+    let (mut got, mut sent) = (0, 0);
+    let mut message: Vec<u8> = vec![];
+    let mut block = p.say(link::frame(0x01, 0x03, &[], false));
+    assert_eq!(block[..2], [0x0F, 0x3F], "the network starts the link");
+    block = p.say(link::frame(0x0F, 0x73, &[], false));
+    while p.cell.is_sending() {
+        assert_eq!((block[0], block[1] >> 1 & 7), (0x0F, got));
+        message.extend(&block[3..][..usize::from(block[2] >> 2)]);
+        got = (got + 1) % 8;
+        if block[2] & 2 != 0 {
+            block = p.say(link::frame(0x0F, got << 5 | 1, &[], false));
+            continue;
+        }
+        if message[1] == 1 {
+            // behind the header with the port and the number of the part
+            let at = message.windows(4).position(|w| w == [0x0B, 0x84, 0xC0, 0x02]).unwrap() + 9;
+            assert!(message.len() - at + 12 <= 140);
+            document.extend(&message[at..]);
+            p.say(link::frame(0x0D, got << 5 | sent << 1, &[0x89, 4], false));
+            sent += 1;
+            block = p.say(link::frame(0x0D, got << 5 | sent << 1, &[0x89, 1, 2, 2, 1], false));
+            sent += 1;
+        } else {
+            block = p.say(link::frame(0x0F, got << 5 | 1, &[], false));
+        }
+        message.clear();
+    }
+    assert_eq!(document[..9], [1, 6, 47, 0x1F, 45, 0xB6, 0x91, 0x80, 0x92]);
+    assert!(document.windows(12).any(|w| w == b"http://nemu/"));
+}
+
 /// An independent look at the contents of all blocks, if `tshark` is installed.
 #[test]
 fn wireshark_agrees() {
@@ -210,6 +489,11 @@ fn wireshark_agrees() {
     p.call(&REGISTER);
     p.hear();
     call(&mut p, 0x45);
+    let mut d = Data::new();
+    d.connect();
+    d.p.cell.send_packet(&[0x45; 100]);
+    d.exchange(&[]);
+    p.log.append(&mut d.p.log);
 
     // a capture file of IPv4 packets with UDP and GSMTAP
     let mut file = [0xA1B2_C3D4u32, 0x0002_0004, 0, 0, 65_535, 228].map(u32::to_be_bytes).concat();
@@ -219,15 +503,17 @@ fn wireshark_agrees() {
             Channel::Ccch => 2,
             Channel::Sdcch => 7,
             Channel::Sacch => 0x87,
+            Channel::Packet => 11,
         };
         let [high, low] = (ARFCN | u16::from(*up) << 14).to_be_bytes();
-        let mut packet = vec![0x45, 0, 0, 67, 0, 0, 0, 0, 64, 17, 0, 0, 127, 0, 0, 1, 127, 0, 0, 1];
-        packet.extend([0x12, 0x79, 0x12, 0x79, 0, 47, 0, 0]);
+        let size = data.len() as u8 + 44;
+        let mut packet = vec![0x45, 0, 0, size, 0, 0, 0, 0, 64, 17, 0, 0, 127, 0, 0, 1, 127, 0, 0, 1];
+        packet.extend([0x12, 0x79, 0x12, 0x79, 0, size - 20, 0, 0]);
         packet.extend([2, 4, 1, 0, high, low, 0, 0]);
         packet.extend(frame.to_be_bytes());
         packet.extend([channel, 0, 0, 0]);
         packet.extend(data);
-        file.extend([0, *frame, 67, 67].map(u32::to_be_bytes).concat());
+        file.extend([0, *frame, size.into(), size.into()].map(u32::to_be_bytes).concat());
         file.extend(packet);
     }
     let path = std::env::temp_dir().join(format!("nemu-gsm-{}.pcap", std::process::id()));
@@ -243,7 +529,7 @@ fn wireshark_agrees() {
     for line in text.lines() {
         assert!(line.starts_with('\t'), "{line}");
     }
-    for name in ["Type 1", "Type 2", "Type 3", "Type 4", "Type 5", "Type 6", "Immediate Assignment", "Location Updating Accept", "MM Information", "CM Service Accept", "Release Complete", "Channel Release"] {
+    for name in ["Type 1", "Type 2", "Type 3", "Type 4", "Type 5", "Type 6", "Type 13", "PACKET_UPLINK_ACK_NACK", "PACKET_DOWNLINK_ASSIGNMENT", "GPRS DL DATA", "Immediate Assignment", "Location Updating Accept", "MM Information", "CM Service Accept", "Release Complete", "Channel Release"] {
         assert!(text.contains(name), "no {name}: {text}");
     }
 }

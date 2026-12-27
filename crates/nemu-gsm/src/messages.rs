@@ -1,6 +1,7 @@
 //! The messages of the network, as octets.
 
-use crate::{Block, ARFCN, BSIC};
+use crate::bits::Writer;
+use crate::{packet, Block, ARFCN, BSIC};
 
 /// Protocols: calls, mobility management, and radio resources.
 pub(crate) const CC: u8 = 3;
@@ -22,6 +23,8 @@ const SELECTION: [u8; 2] = [0x65, 0x00];
 const OPTIONS: u8 = 0x15;
 const CELL: [u8; 2] = [0, 1];
 const AREA: [u8; 2] = [0, 1];
+/// The part of the area that packets are routed to.
+const ROUTING: u8 = 1;
 
 /// A block with the filling that the standard asks for.
 const fn padded(octets: &[u8]) -> Block {
@@ -61,9 +64,18 @@ impl Network {
         ok.then(|| Network { name: name.into(), code: [b << 4 | a, third << 4 | c, e << 4 | d] })
     }
 
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
     pub(crate) fn area(&self) -> [u8; 5] {
         let [a, b, c] = self.code;
         [a, b, c, AREA[0], AREA[1]]
+    }
+
+    pub(crate) fn routing_area(&self) -> [u8; 6] {
+        let [a, b, c, d, e] = self.area();
+        [a, b, c, d, e, ROUTING]
     }
 
     /// The system information that belongs in this group of 51 frames, of 8.
@@ -78,14 +90,15 @@ impl Network {
             }
             // type 2: the neighbours, none
             1 | 5 => padded(&[&[0x59, RR, 0x1A][..], &[0; 16], &[0xFF], &ACCESS].concat()),
-            // type 4
-            3 | 7 => padded(&[&[0x31, RR, 0x1C][..], &self.area(), &SELECTION, &ACCESS].concat()),
+            // Type 4. Its last octet says that the cell does packets.
+            3 | 7 => padded(&[&[0x31, RR, 0x1C][..], &self.area(), &SELECTION, &ACCESS, &[0x01]].concat()),
+            4 => packet_information(),
             // Type 3. Its channel description: phones sign off, the channels are combined, a
             // phone looks for a page every 9 groups, which is the least, and it does not
-            // register again after a time.
+            // register again after a time. Its last octet is that of type 4, in another place.
             _ => {
                 let channels = [0x49, 7, 0];
-                padded(&[&[0x49, RR, 0x1B][..], &CELL, &self.area(), &channels, &[OPTIONS], &SELECTION, &ACCESS].concat())
+                padded(&[&[0x49, RR, 0x1B][..], &CELL, &self.area(), &channels, &[OPTIONS], &SELECTION, &ACCESS, &[0x2C]].concat())
             }
         }
     }
@@ -114,6 +127,22 @@ impl Network {
         let time = time.map_or(vec![], |(utc, zone)| [vec![0x47], date(utc, zone).to_vec()].concat());
         [vec![MM, 0x32], element(0x43), element(0x45), time].concat()
     }
+}
+
+/// System information type 13: how this cell does packets.
+fn packet_information() -> Block {
+    // nothing has changed, no frequencies to hop, no broadcast channel for packets
+    let fields = Writer::<20>::new().high(true).put(3, 0).put(4, 0).put(1, 0).put(1, 0);
+    // the routing area, no other paging, access for everyone, no reports from the phone
+    let fields = fields.put(8, ROUTING.into()).put(1, 0).put(3, 6).put(2, 0);
+    // Calls and packets are paged apart; a phone waits 0.5 s for a flow and stays 0.5 s on the
+    // channel after one; it listens all the time. Short bursts, answers as blocks.
+    let fields = fields.put(2, 1).put(3, 0).put(3, 0).put(3, 7).put(1, 0).put(1, 1);
+    // the countdown starts one block before the end; no more options
+    let fields = fields.put(4, 1).put(1, 0).put(1, 0);
+    // the phone's power does not matter
+    let fields = fields.put(4, 0).put(5, 0).put(5, 0).put(1, 0).put(4, 0);
+    padded(&[&[0x01, RR, 0x00][..], &fields.octets].concat())
 }
 
 /// Release complete for a call: "facility rejected". Of 16 causes tried, the 2700 has the best
@@ -149,11 +178,34 @@ pub(crate) fn sync_burst(frame: u32) -> [u8; 4] {
     [(word >> 17) as u8, (word >> 9) as u8, (word >> 1) as u8, (word & 1) as u8]
 }
 
-/// Immediate assignment to the first SDCCH. The phone knows its burst by the reference and
-/// the frame.
-pub(crate) fn assignment(reference: u8, frame: u32) -> Block {
+/// Paging request type 1: this phone, any channel. `identity` begins with its length.
+pub(crate) fn page(identity: &[u8]) -> Block {
+    padded(&[&[(identity.len() as u8 + 3) << 2 | 1, RR, 0x21, 0], identity].concat())
+}
+
+/// How a phone knows its own access burst: the reference and the frame.
+fn burst(reference: u8, frame: u32) -> [u8; 3] {
     let (t1, t2, t3) = (frame / 1326 % 32, frame % 26, frame % 51);
-    let time = ((t1 << 11 | t3 << 5 | t2) as u16).to_be_bytes();
+    let [high, low] = ((t1 << 11 | t3 << 5 | t2) as u16).to_be_bytes();
+    [reference, high, low]
+}
+
+/// Immediate assignment to the first SDCCH.
+pub(crate) fn assignment(reference: u8, frame: u32) -> Block {
+    immediate(0, 0x20, burst(reference, frame), &[])
+}
+
+/// Immediate assignment of a flow from the phone.
+pub(crate) fn packet_assignment(reference: u8, frame: u32) -> Block {
+    packet_channel(0x10, burst(reference, frame), &packet::rest_up())
+}
+
+/// Immediate assignment of the packet channel; `kind` is 0x10 from the phone, 0x30 to it.
+pub(crate) fn packet_channel(kind: u8, burst: [u8; 3], rest: &[u8; 11]) -> Block {
+    immediate(kind, 0x08 | packet::SLOT, burst, rest)
+}
+
+fn immediate(kind: u8, channel: u8, [reference, a, b]: [u8; 3], rest: &[u8]) -> Block {
     let [high, low] = ((u16::from(BSIC) & 7) << 13 | ARFCN).to_be_bytes();
-    padded(&[0x2D, RR, 0x3F, 0, 0x20, high, low, reference, time[0], time[1], 0, 0])
+    padded(&[&[0x2D, RR, 0x3F, kind, channel, high, low, reference, a, b, 0, 0], rest].concat())
 }
