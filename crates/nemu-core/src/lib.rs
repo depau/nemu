@@ -5,10 +5,13 @@
 //! Nokia; families (`nemu-family-rap`, `nemu-family-dct3`, …) provide the
 //! silicon behaviors, profiles (see nemu-profile) provide the facts.
 
+pub mod block;
 pub mod bus;
 pub mod event;
+pub mod fat;
 pub mod machine;
 
+pub use block::BlockDevice;
 pub use bus::{Bus, Component, Width};
 pub use event::Event;
 pub use machine::Machine;

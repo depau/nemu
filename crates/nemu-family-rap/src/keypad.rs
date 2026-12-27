@@ -1,4 +1,4 @@
-//! GPIO bank 1 (pins 0x20 to 0x3F) and the key matrix on it.
+//! GPIO bank 1 (pins 0x20 to 0x3F) with the key matrix and the memory card's switch.
 //!
 //! Registers, from the driver's table at 0xF0EC2D84 and the interrupt code at
 //! 0xF03D37E8..0xF03D39CE (mcusw 09.98 \[M\]):
@@ -17,8 +17,11 @@
 //! (0xF0E17F20). The scan (0xF017749E) pulls one row low at a time and reads the
 //! columns; low = pressed. Between scans all rows are low, and a low column raises
 //! line 200. The columns must read high without a key: the "keyboard stuck" test
-//! overruns its stack when it finds all 20 keys down (found by lori47). The other
-//! inputs of the bank read low.
+//! overruns its stack when it finds all 20 keys down (found by lori47).
+//!
+//! Pin 0x2E is high while a memory card is in (0xF0185B7C) and has line 204 (table at
+//! 0xF0EC35B8). The firmware waits for the other level each time. The other inputs of the
+//! bank read low.
 
 use std::sync::{Arc, Mutex};
 
@@ -49,6 +52,8 @@ const ROWS: u32 = 5;
 /// Bit of the first column.
 const COLUMN_SHIFT: u32 = 7;
 const COLUMNS: u32 = 4;
+const CARD_IRQ: u32 = 204;
+const CARD: u32 = 1 << 14;
 
 /// A key by its place in the matrix, column * 5 + row, which is the index the
 /// firmware uses.
@@ -97,6 +102,7 @@ pub struct KeypadState {
     mask: u32,
     irq_enabled: u32,
     irq_on_high: u32,
+    card: bool,
 }
 
 impl KeypadState {
@@ -104,12 +110,12 @@ impl KeypadState {
         let low_rows = !self.inputs & !self.outputs & ((1 << ROWS) - 1);
         (0..COLUMNS)
             .filter(|c| self.pressed >> (c * ROWS) & low_rows == 0)
-            .fold(0, |levels, c| levels | 1 << (COLUMN_SHIFT + c))
+            .fold(if self.card { CARD } else { 0 }, |levels, c| levels | 1 << (COLUMN_SHIFT + c))
     }
 
     fn pending(&self) -> u32 {
-        // nemu knows the levels of the columns only
-        const KNOWN: u32 = ((1 << COLUMNS) - 1) << COLUMN_SHIFT;
+        // the levels that nemu knows
+        const KNOWN: u32 = ((1 << COLUMNS) - 1) << COLUMN_SHIFT | CARD;
         !(self.levels() ^ self.irq_on_high) & self.irq_enabled & KNOWN
     }
 
@@ -119,8 +125,16 @@ impl KeypadState {
         self.update_irq(intc);
     }
 
+    /// Put a memory card in or take it out.
+    pub(crate) fn set_card(&mut self, card: bool, intc: &mut IntcState) {
+        self.card = card;
+        self.update_irq(intc);
+    }
+
     fn update_irq(&self, intc: &mut IntcState) {
-        intc.set_line(IRQ, self.pending() != 0);
+        let pending = self.pending();
+        intc.set_line(IRQ, pending & !CARD != 0);
+        intc.set_line(CARD_IRQ, pending & CARD != 0);
     }
 }
 
@@ -223,5 +237,27 @@ mod tests {
 
         press(13, false);
         assert_eq!(scan(&mut k), []);
+    }
+
+    #[test]
+    fn the_card_switch_has_its_own_line_and_reports_both_changes() {
+        let mut k = Keypad { base: 0, state: Default::default(), intc: Default::default(), log: Default::default() };
+        let (state, intc) = (k.state.clone(), k.intc.clone());
+        for line in [IRQ, CARD_IRQ] {
+            RapIntc::new(intc.clone(), &MmioLog::default()).write(0x0C, line, Width::Word);
+        }
+        let pending = || intc.lock().unwrap().pending();
+        // as 0xF0185B7C: no card, so wait for one
+        assert_eq!(k.read(LEVEL, Width::Word) & CARD, 0);
+        write(&mut k, IRQ_ON_HIGH, CARD);
+        write(&mut k, IRQ_ENABLE, CARD);
+        assert_eq!(pending(), None);
+        for (inserted, next) in [(true, IRQ_ON_LOW), (false, IRQ_ON_HIGH)] {
+            state.lock().unwrap().set_card(inserted, &mut intc.lock().unwrap());
+            assert_eq!(pending(), Some(CARD_IRQ));
+            assert_eq!(k.read(PENDING, Width::Word), 0x2E - 0x20);
+            write(&mut k, next, CARD);
+            assert_eq!(pending(), None);
+        }
     }
 }

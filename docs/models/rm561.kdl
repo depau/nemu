@@ -465,6 +465,16 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
         key-left 5 evidence="M"              // code 0xE00D, "<"
         key-right 15 evidence="M"            // code 0xE00E, ">"
     }
+    // Memory card slot: TI's OMAP MMC/SD controller, driver 0xF0184BEC..0xF0185BF0 and
+    // 0xF02EDADC..0xF02EEE8C, registers in crates/nemu-family-rap/src/mmc.rs. FAT32
+    // worked on cards of 64 MB to 4 GB.
+    component "mmc" evidence="H" base=0x20032700 va=0xFFD32700 irq=139 {
+        // GPIO bank 1, high = card in (0xF0185B7C), armed for the other level each time.
+        card-pin 0x2E evidence="H" irq=204
+        // The card must be able to erase, or the firmware treats it as write protected
+        // (0xF018510E).
+        needs-command-class 5 evidence="H"
+    }
     // SIM card reader, not modelled: nemu has no card. Driver 0xF0420394..0xF04217B4,
     // lines 0x8F..0x93. It waits 2 s for the ATR, tries twice, then reports "no SIM".
     component "sim-reader" evidence="M" base=0x20036000 va=0xFFD36000

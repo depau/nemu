@@ -9,6 +9,37 @@ the path of the `.mcusw` if it is not in `firmware/`). It goes on from the state
 last run left in `target/`; the first line it prints says where. Delete that directory for a
 first boot, which is what the entries before "settings survive" describe.
 
+## 2026-12-27 (evening): a memory card
+
+**Result:** the phone reads and writes a memory card, notices when it goes in or out while it
+runs, and formats it. The card is a raw image that the host opens. Nemu makes new ones as empty
+FAT32 cards, sparse, so 4 GB take a few KB.
+
+```sh
+cargo run --release --example nemu-boot-rm561 -- <mcusw> 8800000000 card
+```
+
+`card` makes `target/rm561-card.img` if it is not there and adds a folder "A" to it, through the
+Gallery. Any other raw image can take its place. Seen in runs \[H\]:
+
+| What | Result |
+|---|---|
+| new cards of 64 MB, 2 GB (both by byte address) and 4 GB (by block) | "MEMORY CARD" is the first entry of the Gallery |
+| folder made in the Gallery | on the image; `fsck.vfat` finds nothing wrong |
+| JPEG put on the image with `mcopy` | thumbnail and picture |
+| card out while its picture is open | "Memory card removed", the entry goes away |
+| another card in, 0.2 s to 9 s later | the entry comes back, with the other card's files |
+| Options > "Format mem. card" | new partition at block 32, FAT32, named "Memory card" |
+| read-only card | files are shown; "Rename" and "Format" are grey; a new folder silently does not appear |
+
+- **Written at once:** the phone's blocks go to the image in its order, and nothing is kept
+  back. If Nemu is killed in the middle, the card is as after pulling the battery.
+- **Hidden folder:** on a card it can write to, the phone makes `nokia_unprocessed_images_`.
+- **Erasing:** the firmware writes only to cards that can erase (0xF018510E). It did not erase in
+  these runs; its own format writes zeros.
+- **Speed:** a transfer takes no realistic time.
+- **Without a card** nothing changes: the `java` run has the same state hash as before.
+
 ## 2026-12-27 (afternoon): an identity of its own, and a SIM
 
 **Result:** the phone gets its IMEI, Bluetooth address and serial numbers from the host, and can

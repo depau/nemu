@@ -2,7 +2,7 @@
 //! discovery). Runs from reset until something stops the firmware and reports
 //! the state there; the next model change comes from that report.
 //!
-//! `cargo run --release --example nemu-boot-rm561 [path/to/rm561__09.98.mcusw [icount limit [java|end|off|sim|bluetooth]]]`
+//! `cargo run --release --example nemu-boot-rm561 [path/to/rm561__09.98.mcusw [icount limit [java|end|off|sim|bluetooth|card]]]`
 //!
 //! The other flash files of the package ([`OTHER_FILES`]) must lie beside it.
 //!
@@ -17,21 +17,27 @@
 //! own state directory and frames, `rm561-java-<name>.ppm`. With `end` ([`END_KEYS`])
 //! and `off` ([`OFF_KEYS`]) they press the end/power key, in the same way. `sim`
 //! ([`SIM_KEYS`]) starts the phone with the fake SIM; the others have no SIM. `bluetooth`
-//! ([`BLUETOOTH_KEYS`]) switches Bluetooth on and searches for devices.
+//! ([`BLUETOOTH_KEYS`]) switches Bluetooth on and searches for devices. `card`
+//! ([`CARD_KEYS`]) starts it with a memory card, the image `target/`[`CARD_FILE`]; without
+//! one, an empty card of 4 GB is made.
 //!
 //! The IMEI, the Bluetooth address and the serial numbers are always the same ([`IDENTITY`]),
 //! and so are the phone's random numbers ([`RANDOM_SEED`]).
 
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use nemu_core::fat::format_fat32;
 use nemu_cpu_arm926::{uc_error, Reg, RegisterARM};
 use nemu_family_rap::{
     bootinfo::{rm561_boot_info, RM561_IMAGE_TABLE, RM561_TAGS},
     dsp::{Event, Output, SAMPLE_RATE},
     identity::Identity,
     keypad::Key,
-    lcd, nor_from_fpsx, RapMachine, COUNTER_TICK_INSNS, ENTRY, NOR_SIZE,
+    lcd,
+    mmc::CardError,
+    nor_from_fpsx, RapMachine, COUNTER_TICK_INSNS, ENTRY, NOR_SIZE,
 };
 use nemu_firmware::{load_fpsx, FpsxImage};
 use nemu_profile::Profile;
@@ -181,6 +187,7 @@ const SIM_KEYS: [(u64, Key, &str); 9] = [
     (9_450_000_000, Key::digit(6), ""),
     (9_600_000_000, Key::HASH, ""),
 ];
+
 /// The keys for `bluetooth`: Settings > Connectivity > Bluetooth > On, visible, then "Paired
 /// devices" > "Add new device", which searches. They need a limit of 18000000000. A digit
 /// only switches the display's light on again.
@@ -210,10 +217,28 @@ const BLUETOOTH_KEYS: [(u64, Key, &str); 24] = [
     (12_000_000_000, Key::CENTRE, "paired-devices"),
     (13_200_000_000, Key::CENTRE, "add-device"),
 ];
+
+/// The keys for `card`. They open the Gallery and the card in it, the first entry, and add a
+/// folder "A" there. They need a limit of 8800000000, the default.
+const CARD_KEYS: [(u64, Key, &str); 9] = [
+    (1_500_000_000, Key::CENTRE, "no-sim"),
+    (4_800_000_000, Key::CENTRE, FIRST_DATE_TIME),
+    (5_600_000_000, Key::CENTRE, "home"),
+    (6_000_000_000, Key::RIGHT, "menu"),
+    (6_200_000_000, Key::CENTRE, "menu-gallery"),
+    (6_700_000_000, Key::CENTRE, "gallery"),
+    (7_200_000_000, Key::CENTRE, "card"),
+    (7_600_000_000, Key::digit(2), "folder-name"),
+    (7_900_000_000, Key::CENTRE, ""),
+];
+
 /// The end key. It is not in the matrix, so these two are names for [`run`] only.
 const END: Key = Key(100);
 /// The same, held for [`LONG_HOLD`].
 const END_LONG: Key = Key(101);
+/// The image of the memory card, in [`FRAMES`].
+const CARD_FILE: &str = "rm561-card.img";
+const CARD_SIZE: u64 = 4 << 30;
 const FIRST_DATE_TIME: &str = "first-date-time";
 /// The state of the clock in the firmware's time server, a virtual address: 2 = not set,
 /// from 0xF016E59A \[M\].
@@ -504,6 +529,19 @@ fn save_state(m: &RapMachine, dir: &Path) -> std::io::Result<()> {
     std::fs::rename(new, dir)
 }
 
+/// Open the memory card's image; make an empty card first if there is none.
+fn open_card() -> std::io::Result<File> {
+    let path = Path::new(FRAMES).join(CARD_FILE);
+    let new = !path.exists();
+    let mut card = File::options().read(true).write(true).create(true).truncate(false).open(&path)?;
+    if new {
+        card.set_len(CARD_SIZE)?;
+        format_fat32(&mut card, 0x4E45_4D55)?;
+    }
+    println!("memory card: {}", path.display());
+    Ok(card)
+}
+
 fn load(path: &Path) -> Result<FpsxImage, String> {
     let bytes = std::fs::read(path).map_err(|e| {
         format!(
@@ -532,8 +570,9 @@ fn main() -> ExitCode {
         Some("off") => (&OFF_KEYS[..], "off-", "-off"),
         Some("sim") => (&SIM_KEYS[..], "sim-", "-sim"),
         Some("bluetooth") => (&BLUETOOTH_KEYS[..], "bluetooth-", "-bluetooth"),
+        Some("card") => (&CARD_KEYS[..], "card-", "-card"),
         Some(other) => {
-            eprintln!("error: the third argument can only be \"java\", \"end\", \"off\", \"sim\" or \"bluetooth\", not {other:?}");
+            eprintln!("error: the third argument can only be \"java\", \"end\", \"off\", \"sim\", \"bluetooth\" or \"card\", not {other:?}");
             return ExitCode::FAILURE;
         }
     };
@@ -583,6 +622,13 @@ fn main() -> ExitCode {
     m.set_random_seed(RANDOM_SEED);
     if script == "-sim" {
         m.insert_fake_sim();
+    }
+    if script == "-card" {
+        let inserted = open_card().map_err(CardError::from).and_then(|card| m.insert_card(Box::new(card), false));
+        if let Err(e) = inserted {
+            eprintln!("error: {CARD_FILE}: {e}");
+            return ExitCode::FAILURE;
+        }
     }
     m.cpu.idle_skip = std::env::var_os("NEMU_NO_IDLE_SKIP").is_none();
     for (addr, data) in rm561_boot_info() {

@@ -1,5 +1,5 @@
-//! DMA controller at PA 0x20040780, as far as the Bluetooth UART and the display
-//! use it.
+//! DMA controller at PA 0x20040780, as far as the Bluetooth UART, the display and
+//! the memory card use it.
 //!
 //! Register map from the driver in mcusw 09.98 \[M\]. It has two kinds of
 //! channel:
@@ -12,9 +12,10 @@
 //! | `+0x08` | nonzero starts; the driver writes 0 to stop and polls for 0 |
 //! | `+0x0C`, `+0x10` | first bytes of an unaligned source: a word, and how many of its upper bits count |
 //! | `+0x14` | source, physical |
+//! | `+0x1C` | source width in bits |
 //! | `+0x20` | destination, physical |
 //! | `+0x28` | destination width in bits |
-//! | `+0x2C` | number of units - 1 |
+//! | `+0x2C` | number of units of the device's width - 1 |
 //!
 //! **Four ring channels** (0xF03D30B4 setup, 0xF03D33EE read), one word per
 //! channel in each row, lines 6 to 9:
@@ -31,14 +32,13 @@
 //! | `0x20042700` | threshold |
 //!
 //! Which device a one-shot channel serves is only visible in its addresses.
-//! Channels that touch neither the Bluetooth UART nor the display are logged and
-//! never complete.
+//! Channels that touch another device are logged and never complete.
 
 use std::sync::{Arc, Mutex};
 
 use nemu_core::{Component, Width};
 
-use crate::{bluetooth, intc::IntcState, lcd, note, MmioLog, PhysBus};
+use crate::{bluetooth, intc::IntcState, lcd, mmc, note, MmioLog, PhysBus};
 
 pub(crate) const BASE: u32 = 0x2004_0780;
 pub(crate) const SIZE: u32 = 0x2080;
@@ -52,6 +52,7 @@ const START: usize = 2;
 const HEAD: usize = 3;
 const HEAD_BITS: usize = 4;
 const SOURCE: usize = 5;
+const SOURCE_BITS: usize = 7;
 const DEST: usize = 8;
 const DEST_BITS: usize = 10;
 const COUNT: usize = 11;
@@ -115,6 +116,25 @@ impl DmaState {
             sent.extend(bytes.chain(rest).take(len).collect::<Option<_>>().map(|b| (done, b)));
         }
         sent
+    }
+
+    /// Run the one-shot channel that waits for `device`, if it has enough in `bytes`, and
+    /// return how many the channel took.
+    pub(crate) fn run_from(&mut self, device: u32, bytes: &[u8], bus: &mut PhysBus, intc: &mut IntcState) -> usize {
+        let len = |r: &[u32; 16]| (r[COUNT] as usize + 1) * r[SOURCE_BITS] as usize / 8;
+        let ready = |&n: &usize| self.started[n] && self.one_shot[n][SOURCE] == device && len(&self.one_shot[n]) <= bytes.len();
+        let Some(n) = (0..self.one_shot.len()).find(ready) else {
+            return 0;
+        };
+        let r = &self.one_shot[n];
+        for (&b, addr) in bytes[..len(r)].iter().zip(r[DEST]..) {
+            if !bus.store_ram(addr, b) {
+                return 0; // like a target nothing answers at: it never completes
+            }
+        }
+        self.started[n] = false;
+        intc.set_line(n as u32, true);
+        len(r)
     }
 
     /// Store `bytes` from `device` in the ring that listens to it. False if
@@ -184,8 +204,9 @@ impl Component for Dma {
                 s.started[n] = value != 0;
                 s.done_at[n] = None;
                 intc.set_line(n as u32, false);
-                let dest = s.one_shot[n][DEST];
-                if value != 0 && dest != bluetooth::TX_DATA && dest != lcd::DATA {
+                let (source, dest) = (s.one_shot[n][SOURCE], s.one_shot[n][DEST]);
+                let known = [bluetooth::TX_DATA, lcd::DATA, mmc::DATA].contains(&dest) || source == mmc::DATA;
+                if value != 0 && !known {
                     let register = BASE + offset + 4 * (DEST - START) as u32;
                     note(&self.log, register, true, dest, "dma, never completes");
                 }

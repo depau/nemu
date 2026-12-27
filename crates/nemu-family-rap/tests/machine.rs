@@ -1,3 +1,6 @@
+use std::sync::{Arc, Mutex};
+
+use nemu_core::{block::BLOCK, fat::format_fat32, BlockDevice};
 use nemu_cpu_arm926::{uc_error, RegisterARM};
 use nemu_family_rap::{dsp::Output, identity::Identity, *};
 use nemu_firmware::{load_fpsx, FpsxImage, FpsxRecord};
@@ -961,4 +964,244 @@ fn dsp_waits_while_its_ring_is_full() {
     m.run(MS).unwrap();
     assert_eq!(pending(&mut m), 19);
     assert_eq!(m.cpu.bus_mut().read32(FROM_DSP), Ok(0x0001_0011));
+}
+
+/// A card's content that the test can look at while the phone has it. Blocks above its end
+/// are zero and cannot be written.
+#[derive(Clone)]
+struct Disk {
+    blocks: u64,
+    data: Arc<Mutex<Vec<u8>>>,
+}
+
+impl Disk {
+    fn new(blocks: u64) -> Self {
+        let data = (0..64 * BLOCK).map(|i| (i % 251) as u8).collect();
+        Disk { blocks, data: Arc::new(Mutex::new(data)) }
+    }
+
+    fn part(&self, start: usize, len: usize) -> Vec<u8> {
+        self.data.lock().unwrap()[start * BLOCK..][..len].to_vec()
+    }
+}
+
+impl BlockDevice for Disk {
+    fn blocks(&self) -> std::io::Result<u64> {
+        Ok(self.blocks)
+    }
+
+    fn read(&mut self, block: u64, out: &mut [u8]) -> std::io::Result<()> {
+        out.fill(0);
+        let data = self.data.lock().unwrap();
+        if let Some(from) = data.get(block as usize * BLOCK..) {
+            let len = out.len().min(from.len());
+            out[..len].copy_from_slice(&from[..len]);
+        }
+        Ok(())
+    }
+
+    fn write(&mut self, block: u64, bytes: &[u8]) -> std::io::Result<()> {
+        let at = block as usize * BLOCK;
+        self.data.lock().unwrap().get_mut(at..at + bytes.len()).ok_or(std::io::ErrorKind::StorageFull)?.copy_from_slice(bytes);
+        Ok(())
+    }
+}
+
+const CARD: u32 = 0x2003_2700;
+const CARD_STATUS: u32 = CARD + 0x10;
+const CARD_DATA: u32 = CARD + 0x20;
+
+/// Send a command as 0xF02EDDEC does. The controller's status, and the first 32 bits of the
+/// answer.
+fn card_command(m: &mut RapMachine, command: u32, argument: u32) -> (u32, u32) {
+    let bus = m.cpu.bus_mut();
+    for (reg, v) in [(0x10, 0xFFFF), (0x04, argument & 0xFFFF), (0x08, argument >> 16), (0, command)] {
+        bus.write32(CARD + reg, v).unwrap();
+    }
+    let answer = bus.read32(CARD + 0x5C).unwrap() << 16 | bus.read32(CARD + 0x58).unwrap();
+    (bus.read32(CARD_STATUS).unwrap() & 0xFF, answer)
+}
+
+/// Start a card as the firmware does, and prepare for `blocks` blocks of data.
+fn start_card(m: &mut RapMachine, blocks: u32) {
+    card_command(m, 0x0040, 0);
+    assert_eq!(card_command(m, 0x1408, 0x1AA), (1, 0x1AA));
+    card_command(m, 0x2137, 0);
+    assert_eq!(card_command(m, 0x1329, 0xC001_8000).1 >> 31, 1, "awake");
+    card_command(m, 0x1202, 0);
+    let (_, address) = card_command(m, 0x2603, 0);
+    assert_eq!(card_command(m, 0x2907, address & 0xFFFF_0000).0, 0x11);
+    let bus = m.cpu.bus_mut();
+    bus.write32(CARD + 0x24, BLOCK as u32 - 1).unwrap();
+    bus.write32(CARD + 0x28, blocks - 1).unwrap();
+}
+
+fn card_machine(disk: &Disk, read_only: bool) -> RapMachine {
+    let mut m = machine(vec![record(ENTRY_FLASH, &[0xEAFF_FFFE])], &[(0x1800_0000, 0x2000)]);
+    m.insert_card(Box::new(disk.clone()), read_only).unwrap();
+    start_card(&mut m, 2);
+    m
+}
+
+/// The card's status without errors: selected, ready for data.
+const CARD_READY: u32 = 0x900;
+
+#[test]
+fn a_card_moves_data_by_dma_in_both_directions() {
+    // above 2 GB the argument counts blocks, below it bytes
+    for (size, unit) in [(1 << 23, 1), (1 << 17, BLOCK as u32)] {
+        let disk = Disk::new(size);
+        let mut m = card_machine(&disk, false);
+        let channel = |m: &mut RapMachine, source, dest| {
+            let bus = m.cpu.bus_mut();
+            for (offset, v) in [(0x0C, 0), (0x10, 0), (0x14, source), (0x1C, 16), (0x20, dest), (0x28, 16), (0x2C, 511), (0x08, 2)] {
+                bus.write32(0x2004_0C00 + offset, v).unwrap();
+            }
+        };
+        // DMA starts first, as 0xF02EE0C4 does it
+        m.cpu.bus_mut().write32(CARD + 0x2C, 0x8000).unwrap();
+        channel(&mut m, CARD_DATA, 0x1800_1000);
+        assert_eq!(card_command(&mut m, 0xB112, 3 * unit), (1, CARD_READY));
+        m.run(MS).unwrap();
+        assert_eq!(m.cpu.bus_mut().read32(CARD_STATUS), Ok(9), "all data");
+        let mut ram = vec![0; 2 * BLOCK];
+        m.cpu.bus_mut().read_block(0x1800_1000, &mut ram).unwrap();
+        assert_eq!(ram, disk.part(3, 2 * BLOCK));
+
+        m.cpu.bus_mut().write32(CARD + 0x2C, 0x80).unwrap();
+        channel(&mut m, 0x1800_1000, CARD_DATA);
+        assert_eq!(card_command(&mut m, 0x3119, 9 * unit), (1, CARD_READY));
+        m.run(MS).unwrap();
+        assert_eq!(m.cpu.bus_mut().read32(CARD_STATUS), Ok(0x19), "all data, and the card is done");
+        assert_eq!(disk.part(9, 2 * BLOCK), ram);
+        assert_ne!(disk.part(8, BLOCK), ram[..BLOCK]);
+    }
+}
+
+#[test]
+fn a_card_taken_out_keeps_the_whole_blocks_and_times_out() {
+    let disk = Disk::new(1 << 23);
+    let mut m = card_machine(&disk, false);
+    let before = disk.part(1, BLOCK);
+    // without DMA, 32 halfwords for each interrupt
+    m.cpu.bus_mut().write32(CARD + 0x2C, 0x1F1F).unwrap();
+    m.cpu.bus_mut().write32(CARD + 0x14, 0xC00).unwrap();
+    m.cpu.bus_mut().write32(0x4000_000C, 139).unwrap();
+    card_command(&mut m, 0x3119, 0);
+    assert_eq!(pending(&mut m), 139, "wants data");
+    for _ in 0..BLOCK / 2 + 100 {
+        m.cpu.bus_mut().write16(CARD_DATA, 0xABCD).unwrap();
+    }
+    assert!(m.remove_card().is_some());
+    assert_eq!(m.cpu.bus_mut().read32(CARD_STATUS), Ok(0x21), "data timeout");
+    assert_eq!(disk.part(0, BLOCK), [0xCD, 0xAB].repeat(BLOCK / 2));
+    assert_eq!(disk.part(1, BLOCK), before, "half a block does not count");
+    assert_eq!(card_command(&mut m, 0x210D, 1 << 16).0, 0x80, "nobody answers");
+
+    // the next card starts from the beginning
+    let next = Disk::new(1 << 23);
+    m.insert_card(Box::new(next.clone()), false).unwrap();
+    assert_eq!(card_command(&mut m, 0x210D, 1 << 16).0, 0x80);
+    start_card(&mut m, 1);
+    card_command(&mut m, 0xB111, 5);
+    let read: Vec<u8> = (0..BLOCK / 2).flat_map(|_| m.cpu.bus_mut().read16(CARD_DATA).unwrap().to_le_bytes()).collect();
+    assert_eq!(read, next.part(5, BLOCK));
+    assert_eq!(m.cpu.bus_mut().read32(CARD_STATUS), Ok(9));
+}
+
+#[test]
+fn a_card_refuses_writes_when_protected_and_blocks_it_does_not_have() {
+    let disk = Disk::new(1 << 23);
+    let mut m = card_machine(&disk, true);
+    let before = disk.part(0, 64 * BLOCK);
+    assert_eq!(card_command(&mut m, 0x3118, 0).1, CARD_READY | 1 << 26, "write protected");
+    for command in [0x2120, 0x2121, 0x2926] {
+        card_command(&mut m, command, 0); // erase block 0
+    }
+    m.cpu.bus_mut().write16(CARD_DATA, 0xABCD).unwrap();
+    assert_eq!(disk.part(0, 64 * BLOCK), before);
+    assert_eq!(card_command(&mut m, 0xB112, (1 << 23) - 1).1 >> 31, 1, "the second block is past the end");
+    m.remove_card();
+
+    // the host fails: the phone hears about it with the next command
+    let mut m = card_machine(&disk, false);
+    card_command(&mut m, 0x3118, 100);
+    for _ in 0..BLOCK {
+        m.cpu.bus_mut().write16(CARD_DATA, 0).unwrap();
+    }
+    assert_eq!(card_command(&mut m, 0x210D, 1 << 16).1, CARD_READY | 1 << 19);
+    assert_eq!(card_command(&mut m, 0x210D, 1 << 16).1, CARD_READY);
+}
+
+/// The size as the firmware calculates it, 0xF0185340 to 0xF018538E.
+fn card_blocks(csd: [u32; 4]) -> u32 {
+    if csd[0] >> 30 != 0 {
+        return ((csd[1] << 16 | csd[2] >> 16) + 1) << 10;
+    }
+    let size = (csd[1] & 0x3FF) << 2 | csd[2] >> 30;
+    (size + 1) << ((csd[2] >> 15 & 7) + (csd[1] >> 16 & 0xF) + 2) >> 9
+}
+
+#[test]
+fn a_card_tells_the_firmware_its_size_and_that_it_can_write() {
+    // 512 KB, 1 GB, 1 GB and a bit, 2 GB, more, 32 GB
+    for blocks in [1 << 10, 1 << 21, (1 << 21) + 1024, 1 << 22, (1 << 22) + 1024, 1 << 26] {
+        for read_only in [false, true] {
+            let mut m = machine(vec![], &[]);
+            // an incomplete unit at the end is left out
+            let extra = if blocks < 1 << 26 { 1023 } else { 0 };
+            m.insert_card(Box::new(Disk::new(blocks + extra)), read_only).unwrap();
+            for (command, argument) in [(0x40, 0), (0x1408, 0x1AA), (0x2137, 0), (0x1329, 0xC001_8000), (0x1202, 0), (0x2603, 0)] {
+                card_command(&mut m, command, argument);
+            }
+            card_command(&mut m, 0x2209, 1 << 16);
+            let mut half = |i: u32| m.cpu.bus_mut().read32(CARD + 0x40 + 4 * i).unwrap();
+            let csd = [7, 5, 3, 1].map(|i| half(i) << 16 | half(i - 1));
+            assert_eq!(u64::from(card_blocks(csd)), blocks);
+            // 0xF018510E: writing and erasing are there, no write protection
+            assert_eq!(csd[1] >> 24 & 3, 3);
+            assert_eq!(csd[3] & 0x3000 != 0, read_only);
+        }
+    }
+    let mut m = machine(vec![], &[]);
+    for blocks in [1023, (1 << 26) + 1024] {
+        assert!(m.insert_card(Box::new(Disk::new(blocks)), false).is_err());
+    }
+}
+
+/// Keeps the blocks that were written.
+struct Sparse(u64, std::collections::BTreeMap<u64, Vec<u8>>);
+
+impl BlockDevice for Sparse {
+    fn blocks(&self) -> std::io::Result<u64> {
+        Ok(self.0)
+    }
+
+    fn read(&mut self, _: u64, _: &mut [u8]) -> std::io::Result<()> {
+        unreachable!("a new card has nothing to read")
+    }
+
+    fn write(&mut self, block: u64, data: &[u8]) -> std::io::Result<()> {
+        assert!(block < self.0);
+        self.1.insert(block, data.to_vec());
+        Ok(())
+    }
+}
+
+#[test]
+fn a_new_card_is_fat32_at_every_size() {
+    for mb in [40, 64, 512, 2048, 4096, 32768] {
+        let mut card = Sparse(mb << 11, Default::default());
+        format_fat32(&mut card, 1).unwrap();
+        assert!(card.1.len() < 10, "the image stays sparse");
+        let boot = &card.1[&8192];
+        let word = |at: usize| u32::from_le_bytes(boot[at..at + 4].try_into().unwrap());
+        let (cluster, size, fat) = (u32::from(boot[13]), word(32), word(36));
+        assert_eq!(u64::from(size) + 8192, mb << 11);
+        let clusters = (size - 32 - 2 * fat) / cluster;
+        assert!((65525..0x0FFF_FFF5).contains(&clusters), "{mb} MB: {clusters}");
+        assert!(fat * 128 >= clusters + 2, "{mb} MB: the FAT covers all clusters");
+        assert!(card.1.contains_key(&u64::from(8192 + 32 + fat)), "the second FAT");
+    }
+    assert!(format_fat32(&mut Sparse(30 << 11, Default::default()), 1).is_err());
 }

@@ -49,6 +49,7 @@ pub mod identity;
 pub mod intc;
 pub mod keypad;
 pub mod lcd;
+pub mod mmc;
 pub mod nor;
 mod requests;
 pub mod secure_rom;
@@ -60,7 +61,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use chacha20::{rand_core::SeedableRng, ChaCha20Rng};
-use nemu_core::{Component, Width};
+use nemu_core::{BlockDevice, Component, Width};
 use nemu_cpu_arm926::{uc_error, Cpu, RegisterARM};
 use nemu_firmware::FpsxImage;
 
@@ -74,6 +75,7 @@ use identity::Identity;
 use intc::{IntcState, RapIntc};
 use keypad::{Key, Keypad, KeypadState};
 use lcd::{Lcd, LcdState};
+use mmc::{CardError, Mmc, MmcState};
 use nor::Nor;
 use secure_rom::SecureCall;
 
@@ -157,7 +159,7 @@ impl Pace {
 /// window around the CBUS and I2C controllers, GPIO banks 1 and 2 and the DSP's
 /// start bit, the 0x20040000 window around the semaphore block, the DSP's
 /// doorbell and the DMA controller.
-pub const PERIPHERALS: [(&str, u32, u32); 33] = [
+pub const PERIPHERALS: [(&str, u32, u32); 35] = [
     ("block-14000000", 0x1400_0000, 0x1000),
     ("block-20010000", 0x2001_0000, 0x1000),
     ("block-20020000", 0x2002_0000, 0x2200),
@@ -178,7 +180,9 @@ pub const PERIPHERALS: [(&str, u32, u32); 33] = [
     ("gpio-2", gpio::INPUT_BASE, 0x40),
     ("pin-mux (0x20031C00)", 0x2003_1E00, 0x400),
     ("i2c", i2c::BASE, 0x40),
-    ("clock", 0x2003_2240, 0xAD8),
+    ("clock", 0x2003_2240, 0x4C0),
+    ("mmc", mmc::BASE, mmc::SIZE),
+    ("clock", 0x2003_2780, 0x598),
     ("dsp", dsp::START, 4),
     ("clock/usb (0x20036600)", 0x2003_2D1C, 0x42E4),
     ("timers", TIMERS_BASE, 0x200),
@@ -506,11 +510,12 @@ struct Devices<'a> {
     dsp: &'a Arc<Mutex<DspState>>,
     lcd: &'a Arc<Mutex<LcdState>>,
     keypad: &'a Arc<Mutex<KeypadState>>,
+    mmc: &'a Arc<Mutex<MmcState>>,
 }
 
 impl PhysBus {
     fn new(nor: Rc<[u8]>, devices: Devices) -> Self {
-        let Devices { log, timers, i2c, cbus, bt, dsp, lcd, keypad } = devices;
+        let Devices { log, timers, i2c, cbus, bt, dsp, lcd, keypad, mmc } = devices;
         let intc = &bt.intc;
         let pins = Arc::new(Mutex::new(GpioState::default()));
         let mut regs = nemu_core::Bus::new();
@@ -543,6 +548,7 @@ impl PhysBus {
                     intc: intc.clone(),
                     log: log.clone(),
                 }),
+                "mmc" => Box::new(Mmc { state: mmc.clone(), intc: intc.clone(), log: log.clone() }),
                 "gpio-2" => Box::new(Gpio {
                     base,
                     state: pins.clone(),
@@ -791,6 +797,7 @@ pub struct RapMachine {
     /// The display, with what it shows.
     pub lcd: Arc<Mutex<LcdState>>,
     keypad: Arc<Mutex<KeypadState>>,
+    mmc: Arc<Mutex<MmcState>>,
     /// IRQ exception entries performed by [`RapMachine::run`].
     pub irq_count: u64,
     /// Every secure-ROM call so far, in order.
@@ -819,6 +826,7 @@ impl RapMachine {
         let dsp = Arc::new(Mutex::new(DspState::default()));
         let lcd = Arc::new(Mutex::new(LcdState::default()));
         let keypad = Arc::new(Mutex::new(KeypadState::default()));
+        let mmc = Arc::new(Mutex::new(MmcState::default()));
         let devices = Devices {
             log: &mmio,
             timers: &timers,
@@ -828,6 +836,7 @@ impl RapMachine {
             dsp: &dsp,
             lcd: &lcd,
             keypad: &keypad,
+            mmc: &mmc,
         };
         let mut phys = PhysBus::new(nor, devices);
         for &(base, size) in ram {
@@ -840,7 +849,7 @@ impl RapMachine {
 
         let (clock, lines) = (timers.clone(), intc.clone());
         let (chip, coprocessor, display) = (bt, dsp.clone(), lcd.clone());
-        let (i2c_bus, power, memory) = (i2c.clone(), cbus.clone(), bus.clone());
+        let (i2c_bus, power, memory, card) = (i2c.clone(), cbus.clone(), bus.clone(), mmc.clone());
         // Devices act and interrupts are checked once per counter tick. Register accesses in
         // between get the time from `Bus::set_time`.
         let speed = pace.clone();
@@ -850,6 +859,12 @@ impl RapMachine {
             clock.lock().unwrap().now = now;
             chip.poll(now, &mut memory.borrow_mut());
             display.lock().unwrap().poll(
+                now,
+                &mut chip.dma.lock().unwrap(),
+                &mut memory.borrow_mut(),
+                &mut lines.lock().unwrap(),
+            );
+            card.lock().unwrap().poll(
                 now,
                 &mut chip.dma.lock().unwrap(),
                 &mut memory.borrow_mut(),
@@ -885,7 +900,7 @@ impl RapMachine {
         })
         .unwrap();
         cpu.set_pc(ENTRY.into()).unwrap();
-        RapMachine { cpu, mmio, intc, timers, i2c, cbus, bluetooth, dsp, lcd, keypad, irq_count: 0, secure_calls: Vec::new(), synthetic_drm_key: false, identity: Identity::default(), random: None, bus, pace, poll }
+        RapMachine { cpu, mmio, intc, timers, i2c, cbus, bluetooth, dsp, lcd, keypad, mmc, irq_count: 0, secure_calls: Vec::new(), synthetic_drm_key: false, identity: Identity::default(), random: None, bus, pace, poll }
     }
 
     fn pc_of(cpu: &Cpu) -> u32 {
@@ -938,6 +953,25 @@ impl RapMachine {
     /// that was used without one, until its owner asks for it.
     pub fn insert_fake_sim(&mut self) {
         self.dsp.lock().unwrap().requests.insert_fake_sim();
+    }
+
+    /// Put a memory card in, before the start or while the phone runs. Up to 32 GB. The phone
+    /// writes to it at once, unless it is `read_only`.
+    ///
+    /// Everything the phone writes goes straight to `device`. Nobody else may change the
+    /// content until [`RapMachine::remove_card`], or it will be damaged.
+    pub fn insert_card(&mut self, device: Box<dyn BlockDevice>, read_only: bool) -> Result<(), CardError> {
+        self.mmc.lock().unwrap().insert(device, read_only)?;
+        self.keypad.lock().unwrap().set_card(true, &mut self.intc.lock().unwrap());
+        Ok(())
+    }
+
+    /// Take the memory card out; `None` if there is none. As with a real phone, what it was
+    /// writing is lost. Before the next card goes in, let the phone run for a
+    /// moment, or it may not notice the change; 0.2 s of its time were enough \[H\].
+    pub fn remove_card(&mut self) -> Option<Box<dyn BlockDevice>> {
+        self.keypad.lock().unwrap().set_card(false, &mut self.intc.lock().unwrap());
+        self.mmc.lock().unwrap().remove()
     }
 
     /// Press or release a key.
