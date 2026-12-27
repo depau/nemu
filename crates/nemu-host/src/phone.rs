@@ -290,6 +290,8 @@ enum Order {
     TurnOff,
     /// Save now and go on.
     Save(Sender<Result<(), String>>),
+    /// Save, say so, and stand still until the other sender is dropped.
+    Hold(Sender<Result<(), String>>, Receiver<()>),
     /// End without saving; the sender is dropped when that is done.
     Discard(Sender<()>),
 }
@@ -486,6 +488,15 @@ impl Phone {
             State::Crashed => Err("the phone has crashed".into()),
             _ => Ok(()),
         })
+    }
+
+    /// Save the phone and let it stand still, on or off, until the result is dropped. Nothing changes
+    /// its storage or its card in this time.
+    pub(crate) fn hold(&self) -> Result<Sender<()>, String> {
+        let ((ready, result), (held, release)) = (mpsc::channel(), mpsc::channel());
+        self.order(Order::Hold(ready, release));
+        result.recv().unwrap_or_else(|_| Err("the phone has crashed".into()))?;
+        Ok(held)
     }
 
     /// Read the saved phone while nothing can write it.
@@ -689,6 +700,11 @@ impl Runner {
                 Order::Request(Job { id, request, part }) => {
                     drop(request);
                     self.shared.answer(vec![result(id, part, Err(Error::Gone))]);
+                    continue;
+                }
+                Order::Hold(ready, release) => {
+                    let _ = ready.send(Ok(()));
+                    let _ = release.recv(); // there is only silence at the end
                     continue;
                 }
                 Order::Discard(_done) => {
@@ -994,6 +1010,20 @@ impl Runner {
                             phone.machine.advance_clock(std::mem::take(&mut behind));
                         }
                         saver.ask(done);
+                    }
+                    Ok(Order::Hold(ready, release)) => {
+                        behind += passed(&mut seen);
+                        if self.save(&phone, &mut saver) {
+                            let _ = ready.send(Ok(()));
+                            let _ = release.recv(); // there is only silence at the end
+                        } else {
+                            let _ = ready.send(Err(self.shared.status.lock().unwrap().save_error.clone().unwrap_or_default()));
+                        }
+                        if !paused {
+                            behind += passed(&mut seen);
+                            (resumed, paced) = (Instant::now(), false);
+                            (second, time_then, work_then) = (resumed, phone.machine.guest_time(), phone.machine.cpu.icount);
+                        }
                     }
                     Ok(Order::ContinueAlone) => {
                         if let Some(range) = &mut range {

@@ -28,7 +28,7 @@ pub use nemu_usb::files::{Place, Request, Store};
 pub use nemu_usb::{contacts, Offer};
 pub use network::addresses;
 pub use phone::{Files, Frame, Phone, State, Status};
-pub use phones::{taken_over, Legacy, Phones};
+pub use phones::{taken_over, Legacy, Phones, Progress, Stopped};
 pub use range::{InRange, Waiting, FILE as RANGE_FILE};
 pub use nemu_family_rap::FIRMWARE_PARTS;
 pub use firmware::{has_firmware, Added, Firmware, Incomplete};

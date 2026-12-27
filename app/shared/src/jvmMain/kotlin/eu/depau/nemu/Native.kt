@@ -459,6 +459,63 @@ internal object Native {
     @Throws(IOException::class)
     external fun delete(id: String)
 
+    // ---- A phone in a file, with the ending .nemu ----
+
+    /**
+     * Begin to write a phone to the file [to], with its memory card if it has one and [card]. Returns the
+     * number of a [job]. The file is there only when it is complete, and replaces another one then. Only the
+     * user can read it on a computer.
+     *
+     * **It holds the phone's contacts and messages, and its firmware.** A phone that is on is saved first and
+     * goes on; with its card it stands still in [SAVING] while that is read.
+     */
+    external fun exportPhone(id: String, to: String, card: Boolean): Long
+
+    /**
+     * What is in such a file, as JSON. Changes nothing. Slow.
+     * ```
+     * {"name": "Snake phone", "model": "RM-561", "modelName": "Nokia 2700 classic", "firmware": "9.98",
+     *  "exported": 1798…, "size": 67108864, "card": 1073741824, "same": [{"id": "…", "name": "Snake phone"}],
+     *  "problem": "", "needsModel": ""}
+     * ```
+     * - `size`: what it takes on this device, in bytes. `card`: how large the memory card is, or 0.
+     * - `same`: phones here with the same IMEI or Bluetooth address, which cannot meet it.
+     * - `problem`: a sentence why it cannot be imported. Then the others are missing, but `needsModel` is
+     *   the name of the model if Nemu does not know that.
+     */
+    external fun lookIntoPhone(from: String): String
+
+    /**
+     * Begin to make a phone from such a file. Returns the number of a [job], whose result is the id. The
+     * phone is in the list only when it is complete.
+     *
+     * @param newIdentity give it identifiers of its own instead of those in the file.
+     * @param replaces the id of a phone that is deleted when all is done, or null. Not one that is on. If
+     *   the file has no memory card, the new phone gets the card of that one. A `cardFile` is never deleted.
+     */
+    external fun importPhone(from: String, name: String, newIdentity: Boolean, replaces: String?): Long
+
+    /**
+     * How far a job is: one of the JOB_ values, and into [out], which has room for 2, how many bytes are done
+     * and how many there are, 0 at first.
+     */
+    external fun job(job: Long, out: LongArray): Int
+
+    const val JOB_RUNS = 0
+    const val JOB_DONE = 1
+    const val JOB_FAILED = 2
+    const val JOB_CANCELLED = 3
+
+    /** Stop a job soon. Nothing is left of what it was making. */
+    external fun cancelJob(job: Long)
+
+    /**
+     * The result of a job that is over, only once: the number is forgotten. If it has failed, this throws,
+     * and the message is a whole sentence.
+     */
+    @Throws(IOException::class)
+    external fun jobResult(job: Long): String
+
     /** A name like [wanted] that no phone has: "Snake phone", "Snake phone 2". Slow. */
     @Throws(IOException::class)
     external fun freeName(wanted: String): String

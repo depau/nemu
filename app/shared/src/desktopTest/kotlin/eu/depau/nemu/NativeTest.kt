@@ -89,6 +89,7 @@ class NativeTest {
             assertFailsWith<IOException> { Native.openPhone(id) }
             aPhoneReachesItsHomeScreen(Running(phone), keys)
             theCardAndTheFiles(id, Running(phone), File(data, "files").apply { mkdirs() })
+            aPhoneInAFile(id, Running(phone), File(data, "files"))
             theCableToAComputer(Running(phone))
             twoRunAtOnce(id, Running(phone), model.text("model"))
             mistakesAreExceptions(phone)
@@ -251,10 +252,62 @@ class NativeTest {
         until("a refusal", 10) { "cardError" in Native.texts(this.phone) }
         assertEquals(0, status.also { state() }[Native.FLAGS] and Native.CARD)
         assertTrue(here.readBytes().contentEquals(bytes))
-        assertTrue(result(Native.listFiles(this.phone, true, "")).text("error") in setOf("noCard", "refused"))
+        assertTrue(result(Native.listFiles(this.phone, true, "")).text("error") == "noCard")
         Native.change(id, """{"cardFile": ""}""")
         cardIsThere()
         assertTrue("first.jpg" in names(true, ""))
+    }
+
+    private fun jobIsOver(job: Long): Int {
+        val bytes = LongArray(2)
+        while (Native.job(job, bytes) == Native.JOB_RUNS) Thread.sleep(10)
+        if (Native.job(job, bytes) == Native.JOB_DONE) assertEquals(bytes[1], bytes[0])
+        return Native.job(job, bytes)
+    }
+
+    /** The phone is on and has a card with first.jpg. */
+    private fun aPhoneInAFile(id: String, phone: Running, folder: File) = with(phone) {
+        val file = File(folder, "Snake phone.nemu")
+        val began = System.nanoTime()
+        val job = Native.exportPhone(id, file.path, true)
+        until("the phone to stand still", 10) { state() == Native.SAVING }
+        until("the phone to go on", 60) { state() == Native.RUNNING }
+        println("the phone stood still until ${(System.nanoTime() - began) / 1_000_000} ms after the export began")
+        assertEquals(Native.JOB_DONE, jobIsOver(job))
+        println("exported in ${(System.nanoTime() - began) / 1_000_000} ms, ${file.length() / 1000} KB")
+        assertEquals("", Native.jobResult(job))
+        assertFailsWith<IllegalStateException> { Native.jobResult(job) }
+
+        val seen = Json.parseToJsonElement(Native.lookIntoPhone(file.path))
+        assertEquals(listOf("Snake phone", "", id), listOf(seen.text("name"), seen.text("problem"), seen.jsonObject.getValue("same").jsonArray.single().text("id")))
+        assertTrue(Json.parseToJsonElement(Native.lookIntoPhone(File(folder, "here.jpg").path)).text("problem").endsWith("."))
+        val stopped = Native.importPhone(file.path, "Stopped", true, null)
+        Native.cancelJob(stopped)
+        assertEquals(Native.JOB_CANCELLED, jobIsOver(stopped))
+        val refused = Native.importPhone(file.path, "x", false, id)
+        assertEquals(Native.JOB_FAILED, jobIsOver(refused))
+        println(assertFailsWith<IOException> { Native.jobResult(refused) }.message)
+        assertEquals(1, list().size)
+
+        val import = Native.importPhone(file.path, "From a file", true, null)
+        assertEquals(Native.JOB_DONE, jobIsOver(import))
+        println("exported and imported after ${(System.nanoTime() - began) / 1_000_000} ms")
+        val copy = Native.jobResult(import)
+        val other = Running(Native.openPhone(copy))
+        Native.start(other.phone)
+        other.until("a start from the file", 60) { other.state() == Native.RUNNING }
+        Thread.sleep(5000) // its wallpaper comes last, before that the home screen is white, too
+        val screen = other.still()
+        System.getProperty("nemu.picture")?.let { File("$it-import").writeBytes(screen) }
+        // "Contact service" stands on a white screen.
+        assertTrue((0 until screen.size / 4).count { p -> (0..2).all { screen[4 * p + it] == (-1).toByte() } } < screen.size / 8)
+        Native.plugCable(other.phone, Native.END_NEMU, null)
+        other.cableIs(Native.CABLE_FILES)
+        other.cardIsThere()
+        assertTrue("first.jpg" in other.names(true, ""))
+        Native.delete(copy)
+        assertTrue(state() in listOf(Native.RUNNING, Native.SLEEPING))
+        assertTrue(file.delete())
     }
 
     private fun theCableToAComputer(phone: Running) = with(phone) {
@@ -359,7 +412,7 @@ class NativeTest {
             Native.closePhone(wrong, true)
             assertEquals(-1, Native.waitForChange(wrong, 0, 10_000))
         }
-        assertFailsWith<IllegalStateException> { Native.key(phone, 21, true) }
+        assertFailsWith<IllegalStateException> { Native.key(phone, 1000, true) }
         assertFailsWith<IllegalStateException> { Native.key(phone, -1, true) }
         assertFailsWith<IllegalStateException> { Native.picture(phone, ByteBuffer.allocateDirect(100), 0) }
         assertFailsWith<IllegalStateException> { Native.picture(phone, ByteBuffer.allocate(1 shl 20), 0) }

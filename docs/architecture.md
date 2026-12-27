@@ -302,6 +302,9 @@ Other documents refer to these numbers.
       with `nemu.firmware` is private and never becomes a release.
     - Android does not back up the app's data to the user's Google account.
       Phones leave the device only by export.
+      Built in `nemu-host`, `phones/export.rs`: a ZIP file with the ending `.nemu`, with
+      the flash (so the firmware, contacts and messages, too), the clock, and the card if
+      wanted. A phone of a model that this Nemu does not know is refused by the model's name.
 
 
 ## Validation plan

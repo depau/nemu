@@ -33,6 +33,10 @@ use crate::model::{self, known, models, Model};
 use crate::Key;
 use crate::storage::{self, complete, new_identity, reason, saved_dir, Settings, Storage};
 
+mod export;
+
+pub use export::{Progress, Stopped};
+
 const FILE: &str = "phone.json";
 const DELETED: &str = "deleted";
 const COPY: &str = "copy";

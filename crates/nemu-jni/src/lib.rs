@@ -5,17 +5,19 @@
 #[cfg(not(target_os = "android"))]
 mod player;
 
+use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use jni::objects::{JByteBuffer, JIntArray, JLongArray, JObject, JObjectArray, JShortArray, JString};
 use jni::sys::{jboolean, jint, jlong, jsize};
 use jni::JNIEnv;
-use nemu_host::{Added, Firmware, FIRMWARE_PARTS, 
-    contact_request, contacts, new_identity, Cable, End, Identity, Key, Legacy, Oddity, Offer, Phone, Phones,
-    Place, Request, State, Store,
+use nemu_host::{
+    contact_request, contacts, new_identity, Added, Cable, End, FIRMWARE_PARTS, Firmware, Identity, Key, Legacy,
+    Oddity, Offer, Phone, Phones, Place, Progress, Request, State, Stopped, Store,
 };
 use serde_json::{json, Map, Value};
 
@@ -102,6 +104,36 @@ fn object(json: &str) -> Result<Map<String, Value>, Fault> {
 
 fn milliseconds(time: jint) -> Duration {
     Duration::from_millis(time.max(0) as u64)
+}
+
+/// Work that takes long, in a thread of its own.
+#[derive(Default)]
+struct Job {
+    progress: Progress,
+    result: Mutex<Option<Result<String, Stopped>>>,
+}
+
+/// The number of the last one, and those that nobody has asked for the result.
+static JOBS: Mutex<(jlong, BTreeMap<jlong, Arc<Job>>)> = Mutex::new((0, BTreeMap::new()));
+
+fn begin(work: impl FnOnce(&Progress) -> Result<String, Stopped> + Send + 'static) -> Result<jlong, Fault> {
+    let job = Arc::new(Job::default());
+    let its = job.clone();
+    let run = move || {
+        let result = catch_unwind(AssertUnwindSafe(|| work(&its.progress)));
+        let result = result.unwrap_or_else(|_| Err(Stopped::Failed("A fault in Nemu itself.".into())));
+        *its.result.lock().unwrap() = Some(result);
+    };
+    std::thread::Builder::new().name("nemu-job".into()).spawn(run).map_err(|e| e.to_string())?;
+    let mut jobs = JOBS.lock().unwrap();
+    jobs.0 += 1;
+    let number = jobs.0;
+    jobs.1.insert(number, job);
+    Ok(number)
+}
+
+fn find_job(number: jlong) -> Result<Arc<Job>, Fault> {
+    JOBS.lock().unwrap().1.get(&number).cloned().ok_or(Fault::Caller("there is no such job"))
 }
 
 /// Bits in the flags of the status.
@@ -465,6 +497,51 @@ fn erase(env, id: JString<'l>) -> () {
 fn delete(env, id: JString<'l>) -> () {
     let id = text(env, &id)?;
     Ok(list()?.delete(&id)?)
+}
+
+fn exportPhone(env, id: JString<'l>, to: JString<'l>, card: jboolean) -> jlong {
+    let (phones, id, to) = (list()?, text(env, &id)?, text(env, &to)?);
+    begin(move |progress| phones.export(&id, Path::new(&to), card != 0, progress).map(|()| String::new()))
+}
+
+fn lookIntoPhone(env, from: JString<'l>) -> JString<'l> {
+    let from = text(env, &from)?;
+    Ok(env.new_string(list()?.look_into(Path::new(&from)).to_string())?)
+}
+
+fn importPhone(env, from: JString<'l>, name: JString<'l>, new_identity: jboolean, replaces: JString<'l>) -> jlong {
+    let (phones, from, name) = (list()?, text(env, &from)?, text(env, &name)?);
+    let replaces = text_or_null(env, &replaces)?;
+    begin(move |progress| phones.import(Path::new(&from), &name, new_identity != 0, replaces.as_deref(), progress))
+}
+
+fn job(env, job: jlong, out: JLongArray<'l>) -> jint {
+    let job = find_job(job)?;
+    // first, so that a job that is done has all its bytes
+    let state = match &*job.result.lock().unwrap() {
+        None => 0,
+        Some(Ok(_)) => 1,
+        Some(Err(Stopped::Failed(_))) => 2,
+        Some(Err(Stopped::Cancelled)) => 3,
+    };
+    let bytes = [&job.progress.done, &job.progress.total].map(|n| n.load(Relaxed) as jlong);
+    env.set_long_array_region(&out, 0, &bytes)?;
+    Ok(state)
+}
+
+fn cancelJob(env, job: jlong) -> () {
+    find_job(job)?.progress.cancelled.store(true, Relaxed);
+    Ok(())
+}
+
+fn jobResult(env, job: jlong) -> JString<'l> {
+    let result = find_job(job)?.result.lock().unwrap().take().ok_or(Fault::Caller("the job is not over"))?;
+    JOBS.lock().unwrap().1.remove(&job);
+    match result {
+        Ok(text) => Ok(env.new_string(text)?),
+        Err(Stopped::Failed(why)) => Err(Fault::User(why)),
+        Err(Stopped::Cancelled) => Err(Fault::User("Cancelled.".into())),
+    }
 }
 
 fn freeName(env, wanted: JString<'l>) -> JString<'l> {
