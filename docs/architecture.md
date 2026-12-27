@@ -133,6 +133,16 @@ Other documents refer to these numbers.
 2. **LCD and frame DMA**: minimal model — accept frames, complete the DMA path (replaces the firmware's 80 ms timeout path with the real one), dump the last frame at exit as PPM (~10 lines, no new dependency; pixel format [I] until panel init is read). Nothing on the boot path needs a live view.
 3. **New secure-ROM services**: standing policy (return 1, log, fill nothing). Split if a caller misbehaves on an unfilled buffer: value derivable from the caller's own code → fill it, tag [I], cite the address; value that would be invented device identity/keys/certificates → never fabricate, document. Precedent: BD_ADDR empty fill → firmware used its own default.
 4. **icount cap**: CLI arg already accepts an override — pass 4B only on runs ending at the cap with no stop; change the default only if a clean boot truly ends past 2B, wall-time cost noted.
+5. **DRM key (PA_CRYPT, 16 bytes at group 24) — recorded 2026-12-28, opt-in**:
+   an exception to 3: a named, documented, clearly
+   nemu-synthesized constant is allowed as an OPT-IN profile setting, off by
+   default — it is never presented as a real device secret, and real-phone DRM
+   content stays unreadable by design. Preference order: first probe the caller
+   (0xF0750834) for a non-asserting PA_CRYPT error path; only model a key if
+   boot truly needs one. Anything the firmware persists under the synthetic
+   key (NVRAM/NAND images, golden frames) must be marked "synthetic DRM key"
+   since it won't survive a key change. Queued for the user to confirm or
+   revert — including whether the opt-in should become the default.
 ## Validation plan
 
 1. CPU: ARM926 SingleStepTests; interpreter is the oracle for any later JIT. ARMv4T suite for the 3310 core (adapted BE).
