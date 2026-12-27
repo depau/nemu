@@ -235,3 +235,66 @@ fn registerarm_ids() {
     assert_eq!(c.reg_read(RA::R0).unwrap(), 42);
     let _ = RA::CPSR;
 }
+
+// ----- stores, code and the TLB -----------------------------------------------
+
+/// A store beside code leaves the decoded blocks alone; one into it is executed from
+/// the next pass on.
+#[test]
+fn only_stores_into_code_drop_it() {
+    // loop: mov r0,#1 ; str r2,[r1] ; subs r3,r3,#1 ; bne loop ; b .
+    let code = words(&[0xE3A0_0001, 0xE581_2000, 0xE253_3001, 0x1AFF_FFFB, 0xEAFF_FFFE]);
+    let run = |target: u32, value: u32| {
+        let mut c = cpu(&code);
+        wr(&mut c, R1, target);
+        wr(&mut c, R2, value);
+        wr(&mut c, R3, 3);
+        c.run(RAM as u64, 0, 0, 12).unwrap();
+        (rd(&c, R0), c.stat_smc)
+    };
+    assert_eq!(run(RAM + 0x20, 7), (1, 0), "a variable on the same page");
+    // mov r0,#9 over the first instruction
+    let (r0, dropped) = run(RAM, 0xE3A0_0009);
+    assert_eq!(r0, 9);
+    assert!(dropped > 0);
+}
+
+/// With alignment checking on, a misaligned store still faults after an aligned one to
+/// the same page has filled the TLB.
+#[test]
+fn misaligned_store_faults_on_a_tlb_hit() {
+    // str r0,[r1] ; str r0,[r1,#2]
+    let mut c = cpu(&words(&[0xE581_0000, 0xE581_0002]));
+    c.cp15_write_reg(0, 1, 0, 0, 2).unwrap(); // SCTLR.A
+    wr(&mut c, R1, DATA);
+    assert!(matches!(c.run(RAM as u64, 0, 0, 2), Err(uc_error::EXCEPTION)));
+    assert_eq!(c.cp15(6, 0, 0), Some(DATA + 2), "FAR");
+}
+
+/// Skipping an idle loop gives the state that running it gives, also when the loop
+/// stores, ends at a poll, and the instruction limit falls inside it.
+#[test]
+fn idle_skip_changes_nothing() {
+    // loop: str r2,[r1,#4] ; ldr r0,[r1] ; cmp r0,#0 ; beq loop
+    // then: add r3,r3,#1 ; b then     (never idle: r3 changes)
+    let code = words(&[0xE581_2004, 0xE591_0000, 0xE350_0000, 0x0AFF_FFFB, 0xE283_3001, 0xEAFF_FFFD]);
+    for limit in [4_000, 4_001, 4_003, 9_998, 12_345] {
+        let run = |skip: bool| {
+            let mut c = cpu(&code);
+            c.idle_skip = skip;
+            wr(&mut c, R1, DATA);
+            c.add_block_hook(1, 0, |c, _, _| {
+                c.poll_at = c.icount + 1_000;
+                if c.icount >= 5_000 {
+                    c.bus_mut().write32(DATA, 1).unwrap(); // a device
+                }
+            })
+            .unwrap();
+            c.run(RAM as u64, 0, 0, limit).unwrap();
+            ((c.regs, c.pc, c.cpsr, c.icount), c.skipped)
+        };
+        let ((ran, none), (skipped, some)) = (run(false), run(true));
+        assert_eq!(ran, skipped, "limit {limit}");
+        assert!(none == 0 && some > limit as u64 / 4, "limit {limit}: skipped {some}");
+    }
+}

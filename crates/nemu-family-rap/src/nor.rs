@@ -64,8 +64,13 @@ impl Nor {
         &self.array
     }
 
+    /// Does the chip answer reads at this offset with the array? If not, with its status.
+    pub fn reads_array(&self, offset: usize) -> bool {
+        !self.status[offset / BLOCK_SIZE]
+    }
+
     pub fn read<const N: usize>(&mut self, offset: usize) -> [u8; N] {
-        if !self.status[offset / BLOCK_SIZE] {
+        if self.reads_array(offset) {
             return self.array[offset..offset + N].try_into().unwrap();
         }
         // ponytail: an erase takes one status read. The driver (0xFE001410)

@@ -52,7 +52,7 @@ pub mod nor;
 pub mod secure_rom;
 
 use std::cell::{Ref, RefCell};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -428,13 +428,10 @@ enum Backing {
     Ram(Vec<u8>),
 }
 
-/// A directly served memory window and how often it was used.
+/// A directly served memory window.
 pub struct Window {
     pub base: u32,
     pub size: u32,
-    /// Loads, including instruction decode (decoded blocks are cached).
-    pub loads: u64,
-    pub stores: u64,
     backing: Backing,
 }
 
@@ -450,9 +447,12 @@ impl Window {
 /// Physical memory of a RAP phone. See the module doc.
 pub struct PhysBus {
     nor: Nor,
-    /// Address ranges of flash that changed; the CPU collects them after the
-    /// store and drops the code it decoded from there.
+    /// Address ranges that changed other than by a CPU store: flash, and RAM written by
+    /// a device. The CPU collects them and drops the code it decoded from there.
     code_changes: Vec<Range<u32>>,
+    /// Part of the flash started or stopped reading as the array.
+    remap: bool,
+    timers: Arc<Mutex<TimersState>>,
     pub windows: Vec<Window>,
     regs: nemu_core::Bus,
     /// The most recent access nothing answered.
@@ -553,13 +553,7 @@ impl PhysBus {
             regs.attach(base, size, comp)
                 .expect("PERIPHERALS do not overlap");
         }
-        let nor_window = |base, size, offset| Window {
-            base,
-            size,
-            loads: 0,
-            stores: 0,
-            backing: Backing::Nor(offset),
-        };
+        let nor_window = |base, size, offset| Window { base, size, backing: Backing::Nor(offset) };
         let windows = vec![
             nor_window(MCUSW_BASE, MCUSW_SIZE, MCUSW_FLASH),
             nor_window(NOR_BASE, NOR_SIZE as u32, 0),
@@ -567,7 +561,15 @@ impl PhysBus {
             nor_window(MCUSW_PA_BASE, MCUSW_SIZE, MCUSW_FLASH),
             nor_window(PPM_PA_BASE, PPM_SIZE, PPM_FLASH),
         ];
-        PhysBus { nor: Nor::new(nor), code_changes: Vec::new(), windows, regs, last_fault: None }
+        PhysBus {
+            nor: Nor::new(nor),
+            code_changes: Vec::new(),
+            remap: false,
+            timers: timers.clone(),
+            windows,
+            regs,
+            last_fault: None,
+        }
     }
 
     fn window(&self, addr: u32) -> Option<usize> {
@@ -590,8 +592,7 @@ impl PhysBus {
     #[inline]
     pub fn load<const N: usize>(&mut self, addr: u32) -> Result<[u8; N], uc_error> {
         if let Some(i) = self.window(addr) {
-            let w = &mut self.windows[i];
-            w.loads += 1;
+            let w = &self.windows[i];
             let o = (addr - w.base) as usize;
             return Ok(match &w.backing {
                 Backing::Nor(flash) => self.nor.read(o + *flash as usize),
@@ -617,7 +618,6 @@ impl PhysBus {
         let ok = match self.window(addr) {
             Some(i) => {
                 let w = &mut self.windows[i];
-                w.stores += 1;
                 match &mut w.backing {
                     Backing::Ram(ram) => {
                         let o = (addr - w.base) as usize;
@@ -625,7 +625,10 @@ impl PhysBus {
                         true
                     }
                     Backing::Nor(flash) if N == 2 => {
-                        let changed = self.nor.write((addr - w.base + *flash) as usize, value as u16);
+                        let offset = (addr - w.base + *flash) as usize;
+                        let read_array = self.nor.reads_array(offset);
+                        let changed = self.nor.write(offset, value as u16);
+                        self.remap |= self.nor.reads_array(offset) != read_array;
                         if let Some(r) = changed.clone().filter(|r| !r.is_empty()) {
                             self.flash_changed(r.start as u32..r.end as u32);
                         }
@@ -651,7 +654,14 @@ impl PhysBus {
 
     /// Store a byte in RAM for a DMA channel; false for anything else.
     fn store_ram(&mut self, addr: u32, byte: u8) -> bool {
-        self.classify(addr) == Region::Ram && self.store(addr, [byte]).is_ok()
+        let stored = self.classify(addr) == Region::Ram && self.store(addr, [byte]).is_ok();
+        if stored {
+            match self.code_changes.last_mut() {
+                Some(r) if r.end == addr => r.end += 1,
+                _ => self.code_changes.push(addr..addr + 1),
+            }
+        }
+        stored
     }
 
     /// Note a changed range of flash offsets at every address it appears at.
@@ -692,6 +702,28 @@ impl nemu_cpu_arm926::Bus for CpuPort {
     fn take_code_changes(&mut self) -> Vec<Range<u32>> {
         std::mem::take(&mut self.0.borrow_mut().code_changes)
     }
+    fn host_page(&mut self, pa: u32, write: bool) -> *mut u8 {
+        let bus = &mut *self.0.borrow_mut();
+        let Some(i) = bus.window(pa) else { return std::ptr::null_mut() };
+        let w = &mut bus.windows[i];
+        let page = (pa - w.base) as usize..(pa - w.base) as usize + 0x1000;
+        match &mut w.backing {
+            Backing::Ram(ram) => ram.get_mut(page).map_or(std::ptr::null_mut(), <[u8]>::as_mut_ptr),
+            // stores to flash are commands
+            Backing::Nor(flash) if !write && bus.nor.reads_array(page.start + *flash as usize) => bus
+                .nor
+                .array()
+                .get(page.start + *flash as usize..page.end + *flash as usize)
+                .map_or(std::ptr::null_mut(), |p| p.as_ptr().cast_mut()),
+            Backing::Nor(_) => std::ptr::null_mut(),
+        }
+    }
+    fn take_remap(&mut self) -> bool {
+        std::mem::take(&mut self.0.borrow_mut().remap)
+    }
+    fn set_time(&mut self, icount: u64) {
+        self.0.borrow().timers.lock().unwrap().now = icount;
+    }
     /// Only memory is executable: a jump into registers is a fetch fault.
     fn mapped(&self, addr: u32) -> bool {
         self.0.borrow().window(addr).is_some()
@@ -727,7 +759,6 @@ pub struct RapMachine {
     /// Give the DRM database [`secure_rom::SYNTHETIC_DRM_KEY`]. Off by default.
     pub synthetic_drm_key: bool,
     bus: Rc<RefCell<PhysBus>>,
-    trail: Rc<RefCell<VecDeque<u32>>>,
 }
 
 impl RapMachine {
@@ -757,42 +788,30 @@ impl RapMachine {
         let mut phys = PhysBus::new(nor, devices);
         for &(base, size) in ram {
             let backing = Backing::Ram(vec![0; size as usize]);
-            phys.windows.push(Window { base, size, loads: 0, stores: 0, backing });
+            phys.windows.push(Window { base, size, backing });
         }
         let bus = Rc::new(RefCell::new(phys));
         let mut cpu = Cpu::new(Box::new(CpuPort(bus.clone())));
 
-        let trail = Rc::new(RefCell::new(VecDeque::with_capacity(TRAIL)));
-        let (t, clock, lines) = (trail.clone(), timers.clone(), intc.clone());
+        let (clock, lines) = (timers.clone(), intc.clone());
         let (chip, coprocessor, display) = (bt, dsp.clone(), lcd.clone());
         let (i2c_bus, power, memory) = (i2c.clone(), cbus.clone(), bus.clone());
-        let mut poll_at = 0;
-        cpu.add_block_hook(1, 0, move |cpu, pc, _| {
-            // Counter reads need the time inside a run; interrupts are only
-            // checked once per counter tick.
+        // Devices act and interrupts are checked once per counter tick. Register accesses in
+        // between get the time from `Bus::set_time`.
+        cpu.add_block_hook(1, 0, move |cpu, _, _| {
+            cpu.poll_at = cpu.icount + COUNTER_TICK_INSNS;
             clock.lock().unwrap().now = cpu.icount;
-            if cpu.icount >= poll_at {
-                poll_at = cpu.icount + COUNTER_TICK_INSNS;
-                chip.poll(cpu.icount, &mut memory.borrow_mut());
-                display.lock().unwrap().poll(
-                    cpu.icount,
-                    &mut chip.dma.lock().unwrap(),
-                    &mut memory.borrow_mut(),
-                    &mut lines.lock().unwrap(),
-                );
-                power.lock().unwrap().poll(cpu.icount, &mut lines.lock().unwrap());
-                i2c_bus.lock().unwrap().poll(cpu.icount, &mut lines.lock().unwrap());
-                coprocessor.lock().unwrap().poll(cpu.icount, &mut memory.borrow_mut(), &mut lines.lock().unwrap());
-                cpu.irq_request(irq_level(&clock, &lines, cpu.icount));
-            }
-            let mut t = t.borrow_mut();
-            let pc = pc as u32;
-            if let Some(i) = t.iter().position(|&p| p == pc) {
-                t.remove(i);
-            } else if t.len() == TRAIL {
-                t.pop_front();
-            }
-            t.push_back(pc);
+            chip.poll(cpu.icount, &mut memory.borrow_mut());
+            display.lock().unwrap().poll(
+                cpu.icount,
+                &mut chip.dma.lock().unwrap(),
+                &mut memory.borrow_mut(),
+                &mut lines.lock().unwrap(),
+            );
+            power.lock().unwrap().poll(cpu.icount, &mut lines.lock().unwrap());
+            i2c_bus.lock().unwrap().poll(cpu.icount, &mut lines.lock().unwrap());
+            coprocessor.lock().unwrap().poll(cpu.icount, &mut memory.borrow_mut(), &mut lines.lock().unwrap());
+            cpu.irq_request(irq_level(&clock, &lines, cpu.icount));
         })
         .unwrap();
         // Without a hook the CPU silently skips every undefined instruction,
@@ -813,7 +832,7 @@ impl RapMachine {
         })
         .unwrap();
         cpu.set_pc(ENTRY.into()).unwrap();
-        RapMachine { cpu, mmio, intc, timers, i2c, cbus, bluetooth, dsp, lcd, keypad, irq_count: 0, secure_calls: Vec::new(), synthetic_drm_key: false, bus, trail }
+        RapMachine { cpu, mmio, intc, timers, i2c, cbus, bluetooth, dsp, lcd, keypad, irq_count: 0, secure_calls: Vec::new(), synthetic_drm_key: false, bus }
     }
 
     fn pc_of(cpu: &Cpu) -> u32 {
@@ -864,13 +883,13 @@ impl RapMachine {
 
     /// Most recent distinct block addresses of the last run, oldest first.
     pub fn trail(&self) -> Vec<u32> {
-        self.trail.borrow().iter().copied().collect()
+        self.cpu.recent_blocks(TRAIL)
     }
 
     /// Continue from the current pc for up to `count` instructions, entering
     /// the IRQ exception whenever the interrupt controller asks for it.
     pub fn run(&mut self, count: usize) -> Result<(), uc_error> {
-        self.trail.borrow_mut().clear();
+        self.cpu.clear_recent_blocks();
         let end = self.cpu.icount + count as u64;
         loop {
             // The CPU also stops when it unmasks IRQs with the line high. The
@@ -890,6 +909,8 @@ impl RapMachine {
                 r => r?,
             }
             if self.cpu.wfi || self.cpu.icount >= end {
+                // for whoever reads the registers between runs
+                self.timers.lock().unwrap().now = self.cpu.icount;
                 return Ok(());
             }
         }

@@ -10,6 +10,9 @@
 //! ([`state_dir`]), and the next run goes on from them. Delete the directory for a first
 //! boot.
 //!
+//! The guest's idle loop is skipped; `NEMU_NO_IDLE_SKIP=1` runs it instead. The report, with its
+//! state hash, must be the same either way, except for the recent blocks.
+//!
 //! With `java` the keys start the game "Snake III" instead ([`JAVA_KEYS`]). That run has its
 //! own state directory and frames, `rm561-java-<name>.ppm`.
 
@@ -186,7 +189,6 @@ fn clock_unset(m: &mut RapMachine) -> bool {
 
 /// Press `keys` until `limit`. The names of the frames start with `prefix`.
 fn run(m: &mut RapMachine, limit: u64, keys: &[(u64, Key, &str)], prefix: &str) -> Stop {
-    let stores = |m: &RapMachine| m.bus().windows.iter().map(|w| w.stores).sum::<u64>();
     let mut keys = keys.iter().flat_map(|&(at, key, screen)| [(at, key, Some(screen)), (at + KEY_HOLD, key, None)]).peekable();
     while m.cpu.icount < limit {
         let before = m.cpu.icount;
@@ -201,7 +203,7 @@ fn run(m: &mut RapMachine, limit: u64, keys: &[(u64, Key, &str)], prefix: &str) 
             }
             m.set_key(key, screen.is_some());
         }
-        let stores_before = stores(m);
+        m.cpu.stored = false;
         if let Err(e) = m.run(CHUNK) {
             return Stop::Fault(e);
         }
@@ -214,7 +216,7 @@ fn run(m: &mut RapMachine, limit: u64, keys: &[(u64, Key, &str)], prefix: &str) 
         // other than a timer's is reported
         if m.cpu.icount - before == CHUNK as u64
             && m.trail().len() <= STALL_BLOCKS
-            && stores(m) == stores_before
+            && !m.cpu.stored
             // a key that waits for this would go down late, or down and up at once
             && loops(m, keys.peek().map_or(limit, |k| k.0.min(limit)))
         {
@@ -317,15 +319,29 @@ fn report(m: &RapMachine, stop: &Stop) {
     println!("  LCD: {} bytes of pixels", lcd.received);
     let trail: Vec<String> = m.trail().iter().map(|p| format!("{p:08X}")).collect();
     println!("  recent blocks: {}", trail.join(" "));
-    for w in bus.windows.iter().filter(|w| w.loads + w.stores > 0) {
-        println!("  {:?} 0x{:08X}+0x{:X}: {} loads, {} stores", w.region(), w.base, w.size, w.loads, w.stores);
-    }
     let mmio = m.mmio.lock().unwrap();
     println!("  registers touched: {}", mmio.len());
     for ((a, write), (count, last)) in mmio.iter() {
         let op = if *write { "write" } else { "read" };
         println!("    0x{a:08X} {op:5} x{count}, last 0x{last:X}");
     }
+}
+
+/// Registers, RAM, flash, display, time and interrupts in one number. A faster way to run the
+/// CPU must not change it.
+fn state_hash(m: &mut RapMachine) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    (66..=78).map(Reg).chain([RegisterARM::SP, RegisterARM::LR, RegisterARM::CPSR]).for_each(|r| m.cpu.reg_read(r).unwrap().hash(&mut h));
+    (m.pc(), m.cpu.icount, m.irq_count).hash(&mut h);
+    m.lcd.lock().unwrap().frame.hash(&mut h);
+    m.flash().hash(&mut h);
+    for (base, size) in RAM {
+        let mut bytes = vec![0; size as usize];
+        m.cpu.bus_mut().read_block(base, &mut bytes).expect("RAM is mapped");
+        bytes.hash(&mut h);
+    }
+    h.finish()
 }
 
 /// Where the state of this firmware's phone lives. What the firmware stored under the
@@ -429,6 +445,7 @@ fn main() -> ExitCode {
         m.cbus.lock().unwrap().set_rtc(rtc);
     }
     m.synthetic_drm_key = profile.synthetic_drm_key;
+    m.cpu.idle_skip = std::env::var_os("NEMU_NO_IDLE_SKIP").is_none();
     for (addr, data) in rm561_boot_info() {
         m.write_ram(addr, &data);
     }
@@ -438,6 +455,7 @@ fn main() -> ExitCode {
     let stop = run(&mut m, limit, keys, prefix);
     report(&m, &stop);
     save_frame(&m, &format!("{prefix}frame"));
+    println!("  state hash: {:016x}", state_hash(&mut m));
     if let Err(e) = save_state(&m, &dir) {
         eprintln!("error: cannot save {}: {e}", dir.display());
         return ExitCode::FAILURE;

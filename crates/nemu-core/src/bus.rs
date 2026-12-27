@@ -60,35 +60,22 @@ impl Bus {
         Ok(())
     }
 
-    fn find(&self, addr: u32) -> Option<&Window> {
+    fn find(&mut self, addr: u32) -> Result<&mut Window, BusError> {
         self.windows
-            .iter()
-            .find(|w| addr >= w.base && addr - w.base < w.size)
+            .iter_mut()
+            .find(|w| addr.wrapping_sub(w.base) < w.size)
+            .ok_or(BusError::Unmapped(addr))
     }
 
     pub fn read(&mut self, addr: u32) -> Result<u32, BusError> {
-        let offset = match self.find(addr) {
-            Some(w) => addr - w.base,
-            None => return Err(BusError::Unmapped(addr)),
-        };
-        let idx = self.find_index(addr).expect("found above");
-        Ok(self.windows[idx].comp.read(offset))
+        let w = self.find(addr)?;
+        Ok(w.comp.read(addr - w.base))
     }
 
     pub fn write(&mut self, addr: u32, value: u32) -> Result<(), BusError> {
-        let offset = match self.find(addr) {
-            Some(w) => addr - w.base,
-            None => return Err(BusError::Unmapped(addr)),
-        };
-        let idx = self.find_index(addr).expect("found above");
-        self.windows[idx].comp.write(offset, value);
+        let w = self.find(addr)?;
+        w.comp.write(addr - w.base, value);
         Ok(())
-    }
-
-    fn find_index(&self, addr: u32) -> Option<usize> {
-        self.windows
-            .iter()
-            .position(|w| addr >= w.base && addr - w.base < w.size)
     }
 }
 

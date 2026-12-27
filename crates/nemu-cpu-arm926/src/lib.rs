@@ -192,10 +192,20 @@ struct Tlb {
     /// Physical page base.
     pa: u32,
     perm: u8,
+    /// The page in host memory, or null: loads take the bus.
+    read: *const u8,
+    /// The same for stores. Also null if code was decoded from the page.
+    write: *mut u8,
 }
 
 const NO_TAG: u32 = u32::MAX;
-const TLB_INVALID: Tlb = Tlb { vpn: NO_TAG, pa: 0, perm: 0 };
+const TLB_INVALID: Tlb = Tlb { vpn: NO_TAG, pa: 0, perm: 0, read: std::ptr::null(), write: std::ptr::null_mut() };
+
+/// Bits of [`Cpu::flow`]: the current instruction changed the flow (a new block starts).
+const JUMPED: u8 = 1;
+/// Leave the current block after this instruction (stop request, interrupt, code
+/// overwritten), continuing at the next instruction.
+const LEAVE: u8 = 2;
 
 /// Condition-code table: bit `nzcv` of COND[cond] is set when `cond` passes.
 const COND: [u16; 16] = {
@@ -223,11 +233,8 @@ pub struct Cpu<'a> {
     pc: u32,
     /// Where execution continues after the current instruction.
     next: u32,
-    /// The current instruction changed the flow (a new block starts).
-    jumped: bool,
-    /// Leave the current block after this instruction (stop request, interrupt, code
-    /// overwritten), continuing at the next instruction.
-    brk: bool,
+    /// [`JUMPED`] and [`LEAVE`].
+    flow: u8,
     thumb: bool,
     /// CPSR without the T bit.
     cpsr: u32,
@@ -283,21 +290,36 @@ pub struct Cpu<'a> {
     world: u64,
     pub stat_smc: u64,
     pub stat_chained: u64,
-    /// Bit per 256-byte physical line some block was decoded from.
-    code_lines: Vec<u64>,
+    /// By physical page: a bit per 32-bit word some block was decoded from.
+    code_words: HashMap<u32, Box<[u32; 32]>>,
     /// Per physical page: bumped when code in it is overwritten.
     page_gen: Vec<u32>,
     /// Bumped to drop every block (hooks changed).
     epoch: u32,
-    /// Per physical page: some block was decoded from it (informational).
-    code_page: Vec<u8>,
     // run control
     /// Instructions retired (exact; the exact mode's clock — see the module doc).
     pub icount: u64,
     /// Statistics: blocks entered, blocks decoded.
     pub stat_blocks: u64,
     pub stat_decodes: u64,
+    /// Loads and stores that did not go straight to host memory.
     pub stat_slow: u64,
+    /// Block hooks run at the first block that starts at or after this icount. They move
+    /// it; at 0, they run for every block.
+    pub poll_at: u64,
+    /// icount at the start of the current block: the time devices see.
+    block_start: u64,
+    /// Set by every store to memory; for the caller to clear.
+    pub stored: bool,
+    /// Go straight to `poll_at` when the guest loops without changing anything (block.rs).
+    /// Guest state and icount are the same with and without it.
+    pub idle_skip: bool,
+    /// Instructions counted in icount but skipped that way.
+    pub skipped: u64,
+    probe: block::Probe,
+    /// The latest block starts, a ring.
+    recent: [u32; block::RECENT],
+    recent_at: usize,
     /// The last run ended on WFI.
     pub wfi: bool,
     /// A run returns once icount reaches this.
@@ -326,8 +348,7 @@ impl<'a> Cpu<'a> {
             regs: [0; 16],
             pc: 0,
             next: 0,
-            jumped: false,
-            brk: false,
+            flow: 0,
             thumb: false,
             cpsr: 0x1D3, // svc, I+F masked (QEMU reset state)
             spsr: [0; 6],
@@ -366,14 +387,21 @@ impl<'a> Cpu<'a> {
             world: 0,
             stat_smc: 0,
             stat_chained: 0,
-            code_lines: vec![0; 1 << (32 - block::LINE_BITS - 6)],
+            code_words: HashMap::default(),
             page_gen: vec![0; PAGES],
             epoch: 0,
-            code_page: vec![0; PAGES],
             icount: 0,
             stat_blocks: 0,
             stat_decodes: 0,
             stat_slow: 0,
+            poll_at: 0,
+            block_start: 0,
+            stored: false,
+            idle_skip: false,
+            skipped: 0,
+            probe: block::Probe::default(),
+            recent: [0; block::RECENT],
+            recent_at: 0,
             insn_limit: u64::MAX,
             wfi: false,
             irq_line: false,
@@ -410,7 +438,7 @@ impl<'a> Cpu<'a> {
         }
         if self.irq_line && v & 0x80 == 0 {
             self.stop = true; // IRQs unmasked with one pending: take it now
-            self.brk = true;
+            self.flow |= LEAVE;
         }
     }
 
@@ -480,7 +508,7 @@ impl<'a> Cpu<'a> {
     #[inline(always)]
     pub(crate) fn jump(&mut self, v: u32) {
         self.next = v & if self.thumb { !1 } else { !3 };
-        self.jumped = true;
+        self.flow |= JUMPED;
     }
 
     /// Branch with interworking (BX, and loads into pc on ARMv5).
@@ -551,7 +579,7 @@ impl<'a> Cpu<'a> {
                 self.thumb = v & 1 != 0;
                 self.pc = v & !1;
                 self.next = self.pc;
-                self.jumped = true;
+                self.flow |= JUMPED;
             }
             3 => self.set_cpsr(v),
             13 => self.set_spsr(v),
@@ -725,7 +753,15 @@ impl<'a> Cpu<'a> {
                 }
                 if tlbable {
                     let tag = self.tag(va);
-                    self.tlb[(va >> PAGE_BITS) as usize & (TLB_N - 1)] = Tlb { vpn: tag, pa: pa & !0xFFF, perm };
+                    let pa = pa & !0xFFF;
+                    let (mut read, mut write) = (std::ptr::null(), std::ptr::null_mut());
+                    if self.rw_hooks.is_empty() {
+                        read = self.bus.host_page(pa, false).cast_const();
+                        if !self.code_words.contains_key(&(pa >> PAGE_BITS)) {
+                            write = self.bus.host_page(pa, true);
+                        }
+                    }
+                    self.tlb[(va >> PAGE_BITS) as usize & (TLB_N - 1)] = Tlb { vpn: tag, pa, perm, read, write };
                 }
                 Ok(pa)
             }
@@ -756,14 +792,65 @@ impl<'a> Cpu<'a> {
         Ok(())
     }
 
-    /// nemu: slow path — every load goes through the bus (no host pointer
-    /// fast path; the bus owns the memory).
+    /// The TLB entry of `va` if it allows an aligned access of `size` bytes.
+    #[inline(always)]
+    fn tlb_hit(&self, va: u32, size: usize, perm: u8) -> Option<Tlb> {
+        let e = self.tlb[(va >> PAGE_BITS) as usize & (TLB_N - 1)];
+        (e.vpn == self.tag(va) && e.perm & perm != 0 && va & (size as u32 - 1) == 0).then_some(e)
+    }
+
+    #[inline(always)]
+    fn load(&mut self, va: u32, size: usize, perm: u8) -> R<u32> {
+        if let Some(e) = self.tlb_hit(va, size, perm).filter(|e| !e.read.is_null()) {
+            // SAFETY: `read` is a page the bus keeps alive and in place until it reports a
+            // remap, which flushes the TLB; an aligned access stays inside the page.
+            return Ok(unsafe {
+                let p = e.read.add((va & 0xFFF) as usize);
+                match size {
+                    1 => p.read().into(),
+                    2 => u16::from_le(p.cast::<u16>().read_unaligned()).into(),
+                    _ => u32::from_le(p.cast::<u32>().read_unaligned()),
+                }
+            });
+        }
+        self.load_slow(va, size, perm)
+    }
+
+    #[inline(always)]
+    fn store(&mut self, va: u32, size: usize, v: u32, perm: u8) -> R<()> {
+        if let Some(e) = self.tlb_hit(va, size, perm).filter(|e| !e.write.is_null()) {
+            self.stored = true;
+            // SAFETY: as in `load`; the bus gave `write` for stores.
+            unsafe {
+                let p = e.write.add((va & 0xFFF) as usize);
+                match size {
+                    1 => self.probe.changed |= p.replace(v as u8) != v as u8,
+                    2 => {
+                        let (p, v) = (p.cast::<u16>(), (v as u16).to_le());
+                        self.probe.changed |= p.read_unaligned() != v;
+                        p.write_unaligned(v);
+                    }
+                    _ => {
+                        let (p, v) = (p.cast::<u32>(), v.to_le());
+                        self.probe.changed |= p.read_unaligned() != v;
+                        p.write_unaligned(v);
+                    }
+                }
+            }
+            return Ok(());
+        }
+        self.store_slow(va, size, v, perm)
+    }
+
+    /// A load through the bus: registers, a TLB miss, a misaligned address, or hooks.
+    #[cold]
+    #[inline(never)]
     fn load_slow(&mut self, va: u32, size: usize, perm: u8) -> R<u32> {
         self.stat_slow += 1;
-        // translated before (a TLB hit needs no table walk) — as c3emu, minus
-        // the host-pointer fast path (the bus owns the memory)
+        self.bus.set_time(self.block_start);
+        // translated before (a TLB hit needs no table walk)
         let e = self.tlb[(va >> PAGE_BITS) as usize & (TLB_N - 1)];
-        if e.vpn == self.tag(va) && e.perm & perm != 0 && self.sctlr & 2 == 0
+        if e.vpn == self.tag(va) && e.perm & perm != 0 && (self.sctlr & 2 == 0 || va & (size as u32 - 1) == 0)
             && (va & 0xFFF) as usize + size <= 4096 && self.rw_hooks.is_empty()
         {
             let pa = e.pa | (va & 0xFFF);
@@ -794,10 +881,14 @@ impl<'a> Cpu<'a> {
         Ok(v)
     }
 
+    #[cold]
+    #[inline(never)]
     fn store_slow(&mut self, va: u32, size: usize, v: u32, perm: u8) -> R<()> {
+        self.stat_slow += 1;
+        self.bus.set_time(self.block_start);
         // TLB hit: no walk (see load_slow)
         let e = self.tlb[(va >> PAGE_BITS) as usize & (TLB_N - 1)];
-        if e.vpn == self.tag(va) && e.perm & perm != 0 && self.sctlr & 2 == 0
+        if e.vpn == self.tag(va) && e.perm & perm != 0 && (self.sctlr & 2 == 0 || va & (size as u32 - 1) == 0)
             && (va & 0xFFF) as usize + size <= 4096 && self.rw_hooks.is_empty()
         {
             let pa = e.pa | (va & 0xFFF);
@@ -806,10 +897,7 @@ impl<'a> Cpu<'a> {
                 2 => self.bus.write16(pa, v as u16).map_err(|_| Ex::Err(uc_error::WRITE_UNMAPPED))?,
                 _ => self.bus.write32(pa, v).map_err(|_| Ex::Err(uc_error::WRITE_UNMAPPED))?,
             }
-            self.smc_check(pa);
-            if size == 4 && (pa & 0xFF) > 252 {
-                self.smc_check(pa + 3);
-            }
+            self.after_store(pa, size);
             return Ok(());
         }
         self.check_align(va, size as u32)?;
@@ -828,10 +916,7 @@ impl<'a> Cpu<'a> {
             2 => self.bus.write16(pa, v as u16).map_err(|_| Ex::Err(uc_error::WRITE_UNMAPPED))?,
             _ => self.bus.write32(pa, v).map_err(|_| Ex::Err(uc_error::WRITE_UNMAPPED))?,
         }
-        self.smc_check(pa);
-        if size == 4 && (pa & 0xFF) > 252 {
-            self.smc_check(pa + 3);
-        }
+        self.after_store(pa, size);
         Ok(())
     }
 
@@ -843,7 +928,7 @@ impl<'a> Cpu<'a> {
     /// byte-composed unaligned word a second time.
     #[inline(always)]
     pub(crate) fn ld32(&mut self, va: u32) -> R<u32> {
-        let v = self.load_slow(va & !3, 4, self.rd_perm)?;
+        let v = self.load(va & !3, 4, self.rd_perm)?;
         Ok(v.rotate_right(8 * (va & 3)))
     }
 
@@ -851,37 +936,37 @@ impl<'a> Cpu<'a> {
     /// ARMv5TE contract. The bus returns the aligned halfword.
     #[inline(always)]
     pub(crate) fn ld16(&mut self, va: u32) -> R<u32> {
-        let v = self.load_slow(va & !1, 2, self.rd_perm)?;
+        let v = self.load(va & !1, 2, self.rd_perm)?;
         Ok(v.rotate_right(8 * (va & 1)))
     }
 
     #[inline(always)]
     pub(crate) fn ld8(&mut self, va: u32) -> R<u32> {
-        self.load_slow(va, 1, self.rd_perm)
+        self.load(va, 1, self.rd_perm)
     }
 
     #[inline(always)]
     pub(crate) fn st32(&mut self, va: u32, v: u32) -> R<()> {
-        self.store_slow(va, 4, v, self.wr_perm)
+        self.store(va, 4, v, self.wr_perm)
     }
 
     #[inline(always)]
     pub(crate) fn st16(&mut self, va: u32, v: u32) -> R<()> {
-        self.store_slow(va, 2, v, self.wr_perm)
+        self.store(va, 2, v, self.wr_perm)
     }
 
     #[inline(always)]
     pub(crate) fn st8(&mut self, va: u32, v: u32) -> R<()> {
-        self.store_slow(va, 1, v, self.wr_perm)
+        self.store(va, 1, v, self.wr_perm)
     }
 
     /// Loads / stores with user permissions (LDRT / STRT).
     pub(crate) fn ld_user(&mut self, va: u32, size: usize) -> R<u32> {
-        self.load_slow(va, size, P_UR)
+        self.load(va, size, P_UR)
     }
 
     pub(crate) fn st_user(&mut self, va: u32, size: usize, v: u32) -> R<()> {
-        self.store_slow(va, size, v, P_UW)
+        self.store(va, size, v, P_UW)
     }
 
 
@@ -952,6 +1037,7 @@ impl<'a> Cpu<'a> {
         Ok(self.add_hook(Hook::Code(begin, end, Rc::new(RefCell::new(callback)))))
     }
 
+    /// Call `callback` at block starts, see [`Cpu::poll_at`].
     pub fn add_block_hook<F>(&mut self, _begin: u64, _end: u64, callback: F) -> Result<UcHookId, uc_error>
     where
         F: FnMut(&mut Cpu<'a>, u64, u32) + 'a,
@@ -996,7 +1082,7 @@ impl<'a> Cpu<'a> {
         self.irq_line = pending;
         if pending && self.cpsr & 0x80 == 0 {
             self.stop = true;
-            self.brk = true;
+            self.flow |= LEAVE;
         }
     }
 
@@ -1017,7 +1103,7 @@ impl<'a> Cpu<'a> {
 
     pub fn emu_stop(&mut self) -> Result<(), uc_error> {
         self.stop = true;
-        self.brk = true; // ends the current block
+        self.flow |= LEAVE; // ends the current block
         Ok(())
     }
 
@@ -1043,9 +1129,9 @@ impl<'a> Cpu<'a> {
     fn code_hooks(&mut self, pc: u32, size: u32) -> bool {
         if let Some(hs) = self.addr_hooks.get(&pc).cloned() {
             for h in hs.iter() {
-                self.jumped = false;
+                self.flow &= !JUMPED;
                 (h.borrow_mut())(self, pc as u64, size);
-                if self.stop || self.pc != pc || self.jumped {
+                if self.stop || self.pc != pc || self.flow & JUMPED != 0 {
                     return true;
                 }
             }
@@ -1055,9 +1141,9 @@ impl<'a> Cpu<'a> {
                 .filter(|(b, e, _)| b > e || (*b..=*e).contains(&(pc as u64)))
                 .map(|h| h.2.clone()).collect();
             for h in hs {
-                self.jumped = false;
+                self.flow &= !JUMPED;
                 (h.borrow_mut())(self, pc as u64, size);
-                if self.stop || self.pc != pc || self.jumped {
+                if self.stop || self.pc != pc || self.flow & JUMPED != 0 {
                     return true;
                 }
             }

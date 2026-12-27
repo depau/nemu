@@ -10,14 +10,14 @@
 //! word) and cached by virtual address, checked against the current translation
 //! (physical address) and a per-page generation.
 //!
-//! Self-modifying code: every block marks the 256-byte physical lines it covers;
-//! a store into a marked line bumps that page's generation (its blocks are stale)
-//! and ends the current block after the storing instruction. So executing a block
-//! gives exactly what executing its instructions one by one from memory would.
+//! Self-modifying code: every block marks the physical words it covers; a store
+//! into a marked word bumps that page's generation (its blocks are stale) and ends
+//! the current block after the storing instruction. So executing a block gives
+//! exactly what executing its instructions one by one from memory would.
 
 use std::cell::Cell;
 
-use super::{uc_error, Cpu, Ex, R, PAGE_BITS, MemType};
+use super::{uc_error, Cpu, Ex, R, JUMPED, LEAVE, PAGE_BITS, TLB_N, MemType};
 
 /// An operation: the handler for one instruction and its encoding.
 pub(super) type OpFn = for<'a, 'c> fn(&'c mut Cpu<'a>, u32) -> R<()>;
@@ -45,8 +45,37 @@ pub(super) const BLOCKS: usize = 1 << 16;
 /// Decoded blocks kept before the whole cache is dropped and rebuilt.
 const ARENA_MAX: usize = 1 << 18;
 const MAX_OPS: usize = 64;
-/// Code lines (256 bytes) for self-modifying-code detection.
-pub(super) const LINE_BITS: u32 = 8;
+/// Block starts kept for [`Cpu::recent_blocks`].
+pub(super) const RECENT: usize = 256;
+
+/// The state at an earlier block start. If a later one is the same, with nothing
+/// changed in between, the guest is waiting for a device: it repeats the
+/// instructions in between until the next poll ([`Cpu::idle_skip`]).
+#[derive(Default)]
+pub(super) struct Probe {
+    regs: [u32; 16],
+    pc: u32,
+    cpsr: u32,
+    thumb: bool,
+    icount: u64,
+    world: u64,
+    slow: u64,
+    /// Memory changed since, or an exception was raised.
+    pub(super) changed: bool,
+    /// Block starts until the state is taken again. The distance doubles each time,
+    /// so that a loop of any length fits.
+    left: u32,
+    distance: u32,
+}
+
+impl Probe {
+    /// Something outside the CPU may have changed.
+    fn restart(&mut self) {
+        self.changed = true;
+        self.left = 0;
+        self.distance = 8;
+    }
+}
 
 #[inline(always)]
 fn slot(va: u32) -> usize {
@@ -54,39 +83,61 @@ fn slot(va: u32) -> usize {
 }
 
 impl<'a> Cpu<'a> {
-    /// A store hit physical address `pa`: if code was decoded from its line, the
-    /// page's blocks are stale. Called on the store slow path.
-    #[inline(always)]
-    pub(super) fn smc_check(&mut self, pa: u32) {
-        let line = (pa >> LINE_BITS) as usize;
-        if self.code_lines[line >> 6] & (1 << (line & 63)) != 0 {
-            self.smc(pa);
+    /// A store through the bus wrote `size` bytes at physical address `pa`: blocks
+    /// decoded from there are stale.
+    pub(super) fn after_store(&mut self, pa: u32, size: usize) {
+        self.stored |= self.bus.mapped(pa);
+        // a misaligned store can touch two words
+        for word in pa >> 2..=(pa + size as u32 - 1) >> 2 {
+            let page = word >> (PAGE_BITS - 2);
+            let bit = word & 0x3FF;
+            if self.code_words.get(&page).is_some_and(|w| w[(bit >> 5) as usize] >> (bit & 31) & 1 != 0) {
+                self.drop_code(page);
+            }
         }
-        for r in self.bus_mut().take_code_changes() {
-            self.invalidate_code(r);
-        }
+        self.bus_changes();
     }
 
-    /// nemu: a store changed all of `range` (physical, not empty).
-    fn invalidate_code(&mut self, range: std::ops::Range<u32>) {
-        for page in range.start >> PAGE_BITS..=(range.end - 1) >> PAGE_BITS {
-            let first = page << (PAGE_BITS - LINE_BITS);
-            if self.code_lines[(first >> 6) as usize] >> (first & 63) & 0xFFFF != 0 {
-                self.smc(page << PAGE_BITS);
+    /// Apply what the bus reports: memory that changed other than by a CPU store, and
+    /// host pages that moved.
+    fn bus_changes(&mut self) {
+        if self.bus.take_remap() {
+            self.flush_tlb();
+        }
+        for r in self.bus.take_code_changes() {
+            for page in r.start >> PAGE_BITS..=(r.end - 1) >> PAGE_BITS {
+                if self.code_words.contains_key(&page) {
+                    self.drop_code(page);
+                }
             }
         }
     }
 
     #[cold]
-    fn smc(&mut self, pa: u32) {
-        let page = (pa >> PAGE_BITS) as usize;
-        self.page_gen[page] = self.page_gen[page].wrapping_add(1);
-        // the 16 lines of the page are 16 bits of one word
-        let first = page << (PAGE_BITS - LINE_BITS);
-        self.code_lines[first >> 6] &= !(0xFFFFu64 << (first & 63));
-        self.brk = true; // leave the (possibly stale) current block
+    fn drop_code(&mut self, page: u32) {
+        self.page_gen[page as usize] = self.page_gen[page as usize].wrapping_add(1);
+        self.code_words.remove(&page);
+        self.flow |= LEAVE; // leave the (possibly stale) current block
         self.world += 1;
         self.stat_smc += 1;
+    }
+
+    /// The latest distinct block starts, oldest first, at most `n`. Looks back
+    /// [`RECENT`] blocks.
+    pub fn recent_blocks(&self, n: usize) -> Vec<u32> {
+        let mut found = Vec::new();
+        for back in 1..=self.recent_at.min(RECENT) {
+            let pc = self.recent[(self.recent_at - back) % RECENT];
+            if found.len() < n && !found.contains(&pc) {
+                found.push(pc);
+            }
+        }
+        found.reverse();
+        found
+    }
+
+    pub fn clear_recent_blocks(&mut self) {
+        self.recent_at = 0;
     }
 
     /// Forget every decoded block (hooks changed).
@@ -160,6 +211,10 @@ impl<'a> Cpu<'a> {
     // question_mark/collapsible lints are noise against that goal.
     #[allow(clippy::question_mark)]
     fn translate_fetch(&mut self, va: u32) -> R<u32> {
+        let e = self.tlb[(va >> PAGE_BITS) as usize & (TLB_N - 1)];
+        if e.vpn == self.tag(va) && e.perm & self.rd_perm != 0 && !e.read.is_null() {
+            return Ok(e.pa | (va & 0xFFF));
+        }
         loop {
             match self.translate(va, self.rd_perm, true) {
                 Ok(pa) => {
@@ -202,22 +257,23 @@ impl<'a> Cpu<'a> {
                 break;
             }
         }
-        // from now on stores to this page take the slow path (with the SMC check)
-        let p = (pa >> PAGE_BITS) as usize;
-        if self.code_page[p] == 0 {
-            self.code_page[p] = 1;
-        }
-        // mark the code lines
-        let (lo, hi) = (pa >> LINE_BITS, (pa + off).wrapping_sub(1) >> LINE_BITS);
-        for line in lo..=hi {
-            let l = line as usize;
-            self.code_lines[l >> 6] |= 1 << (l & 63);
+        for word in pa >> 2..=(pa + off).wrapping_sub(1) >> 2 {
+            let page = word >> (PAGE_BITS - 2);
+            let tlb = &mut self.tlb;
+            let words = self.code_words.entry(page).or_insert_with(|| {
+                // from now on stores to this page take the slow path, which checks for code
+                for e in tlb.iter_mut().filter(|e| e.pa == page << PAGE_BITS) {
+                    e.write = std::ptr::null_mut();
+                }
+                Box::new([0; 32])
+            });
+            words[(word >> 5 & 31) as usize] |= 1 << (word & 31);
         }
         Block {
             va,
             pa,
             thumb,
-            generation: self.page_gen[p],
+            generation: self.page_gen[(pa >> PAGE_BITS) as usize],
             epoch: self.epoch,
             hooked: self.has_addr_hook(va),
             ops: ops.into_boxed_slice(),
@@ -239,6 +295,9 @@ impl<'a> Cpu<'a> {
         self.wfi = false;
         self.thumb = begin & 1 != 0;
         self.pc = begin as u32 & !1;
+        // the caller may have changed devices and memory
+        self.bus_changes();
+        self.probe.restart();
         let _ = timeout; // nemu: wall-clock timeouts are the driver's job
         let limit = if count > 0 { self.insn_limit.min(self.icount + count as u64) } else { self.insn_limit };
         let mut first = true;
@@ -266,59 +325,63 @@ impl<'a> Cpu<'a> {
             self.stat_blocks += 1;
             let pc0 = self.pc;
             let w = if blk.thumb { 2 } else { 4 };
-            if !self.block_hooks.is_empty() {
+            self.block_start = self.icount;
+            self.recent[self.recent_at % RECENT] = pc0;
+            self.recent_at += 1;
+            if self.icount >= self.poll_at && !self.block_hooks.is_empty() {
                 let hs = self.block_hooks.clone();
-                self.jumped = false;
+                self.flow = 0;
                 let size = blk.ops.len() as u32 * w;
                 for h in hs {
                     (h.borrow_mut())(self, pc0 as u64, size);
                 }
+                self.bus_changes();
+                self.probe.restart();
                 if self.stop {
                     break;
                 }
-                if self.pc != pc0 || self.jumped {
-                    self.jumped = false;
+                if self.pc != pc0 || self.flow != 0 {
+                    self.flow = 0;
                     first = false;
                     continue;
                 }
+            }
+            if self.idle_skip && self.skip_idle(limit) {
+                first = false;
+                continue;
             }
             if !first && (blk.hooked || trace_all) && self.code_hooks(pc0, w) {
                 if self.stop {
                     break;
                 }
-                self.jumped = false;
+                self.flow &= !JUMPED;
                 continue;
             }
             first = false;
-            self.jumped = false;
-            self.brk = false;
+            self.flow = 0;
             let mut pc = pc0;
             let room = (limit - self.icount).min(blk.ops.len() as u64) as usize;
             for (n, op) in blk.ops[..room].iter().enumerate() {
-                if n > 0 && trace_all {
-                    if self.code_hooks(pc, w) {
-                        if self.stop {
-                            break 'run;
-                        }
-                        self.jumped = false;
-                        continue 'run;
+                if trace_all && n > 0 && self.code_hooks(pc, w) {
+                    if self.stop {
+                        break 'run;
                     }
+                    self.flow &= !JUMPED;
+                    continue 'run;
                 }
                 self.pc = pc;
                 let r = (op.f)(self, op.raw);
                 self.icount += 1;
                 if let Err(e) = r {
-                    self.jumped = false;
-                    self.brk = false;
+                    self.flow = 0;
                     if self.exception(e) {
                         break 'run;
                     }
                     continue 'run;
                 }
-                if self.jumped | self.brk {
-                    self.pc = if self.jumped { self.next } else { pc.wrapping_add(w) };
-                    self.jumped = false;
-                    self.brk = false;
+                if self.flow != 0 {
+                    self.pc = if self.flow & JUMPED != 0 { self.next } else { pc.wrapping_add(w) };
+                    self.flow = 0;
                     continue 'run;
                 }
                 pc = pc.wrapping_add(w);
@@ -331,9 +394,49 @@ impl<'a> Cpu<'a> {
         }
     }
 
+    /// At a block start: if the guest is in a loop that changes nothing, count whole
+    /// rounds of it up to the next poll without running them. True if it did.
+    ///
+    /// Device registers can only be read through the slow path, and devices only act at
+    /// polls, so the rounds left out would all have been the same.
+    #[inline(always)]
+    fn skip_idle(&mut self, limit: u64) -> bool {
+        let p = &mut self.probe;
+        if self.pc == p.pc && !p.changed && self.regs == p.regs && self.cpsr == p.cpsr && self.thumb == p.thumb
+            && self.world == p.world && self.stat_slow == p.slow && self.icount > p.icount
+        {
+            let round = self.icount - p.icount;
+            // a poll is due at the first block start at or after poll_at
+            let rounds = self.poll_at.min(limit).saturating_sub(self.icount) / round;
+            p.changed = true; // no second time before the next poll
+            p.left = u32::MAX;
+            self.icount += rounds * round;
+            self.skipped += rounds * round;
+            return rounds > 0;
+        }
+        if p.left == 0 {
+            *p = Probe {
+                regs: self.regs,
+                pc: self.pc,
+                cpsr: self.cpsr,
+                thumb: self.thumb,
+                icount: self.icount,
+                world: self.world,
+                slow: self.stat_slow,
+                changed: false,
+                left: p.distance,
+                distance: p.distance.saturating_mul(2),
+            };
+        } else {
+            p.left -= 1;
+        }
+        false
+    }
+
     /// An instruction did not complete normally (pc = that instruction). Returns true
     /// if the run must end.
     fn exception(&mut self, e: Ex) -> bool {
+        self.probe.changed = true;
         match e {
             Ex::Wfi => {
                 self.pc = self.pc.wrapping_add(4); // mcr: ARM

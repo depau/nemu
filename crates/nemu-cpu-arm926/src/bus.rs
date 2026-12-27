@@ -36,12 +36,30 @@ pub trait Bus {
         true
     }
 
-    /// Memory that the last write changed beyond the bytes it stored (a flash
-    /// erase, or another address of the same chip). The CPU asks after every
-    /// store and drops the code it decoded from these ranges.
+    /// Memory that changed other than by the bytes the CPU stored: a flash erase,
+    /// another address of the same chip, a device's own writes. The CPU asks after
+    /// every store it makes through the bus and after the block hooks, and drops the
+    /// code it decoded from these ranges.
     fn take_code_changes(&mut self) -> Vec<Range<u32>> {
         Vec::new()
     }
+
+    /// Where the 4 KB page at `pa` lies in host memory, for loads or for stores, or
+    /// null if accesses must come here. The CPU then uses the pointer without asking
+    /// again until [`Bus::take_remap`].
+    fn host_page(&mut self, _pa: u32, _write: bool) -> *mut u8 {
+        std::ptr::null_mut()
+    }
+
+    /// Did pages move since the last call, or change whether they may be accessed
+    /// directly? The CPU asks when it asks for the code changes.
+    fn take_remap(&mut self) -> bool {
+        false
+    }
+
+    /// The time, in retired instructions, for the accesses that follow. It is the
+    /// start of the current block.
+    fn set_time(&mut self, _icount: u64) {}
 
     /// Bulk read/write for loaders (defaults are bytewise).
     fn read_block(&mut self, mut addr: u32, buf: &mut [u8]) -> Result<(), uc_error> {
@@ -201,6 +219,10 @@ impl Bus for RamBus {
             addr = addr.wrapping_add(n as u32);
         }
         Ok(())
+    }
+
+    fn host_page(&mut self, pa: u32, _write: bool) -> *mut u8 {
+        self.page(pa).map_or(std::ptr::null_mut(), |p| p.as_mut_ptr())
     }
 
     fn mapped(&self, addr: u32) -> bool {
