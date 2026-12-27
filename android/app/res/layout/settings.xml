@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="16dp">
+
+        <Switch
+            android:id="@+id/vibration"
+            style="@style/Switch"
+            android:text="Key vibration" />
+
+        <RadioGroup
+            android:id="@+id/strength"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:layout_marginBottom="8dp"
+            android:background="@drawable/segments"
+            android:contentDescription="Vibration strength"
+            android:divider="@drawable/segment_divider"
+            android:orientation="horizontal"
+            android:showDividers="middle">
+
+            <RadioButton
+                android:id="@+id/light"
+                style="@style/Segment"
+                android:text="Light" />
+
+            <RadioButton
+                android:id="@+id/medium"
+                style="@style/Segment"
+                android:text="Medium" />
+
+            <RadioButton
+                android:id="@+id/strong"
+                style="@style/Segment"
+                android:text="Strong" />
+        </RadioGroup>
+
+        <View
+            android:id="@+id/vibration_line"
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_marginTop="8dp"
+            android:layout_marginBottom="20dp"
+            android:background="@color/outline_variant" />
+
+        <TextView
+            style="@style/Text.Large"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:accessibilityHeading="true"
+            android:text="Default skin" />
+
+        <TextView
+            style="@style/Text.Dim"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Used for a phone until you choose a skin for it." />
+
+        <RadioGroup
+            android:id="@+id/default_skin"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <RadioButton
+                android:id="@+id/own_skin"
+                style="@style/Radio"
+                android:text="The phone\'s own skin" />
+
+            <RadioButton
+                android:id="@+id/large_keys"
+                style="@style/Radio"
+                android:text="Large keys" />
+        </RadioGroup>
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_marginTop="8dp"
+            android:layout_marginBottom="8dp"
+            android:background="@color/outline_variant" />
+
+        <Switch
+            android:id="@+id/show_speed"
+            style="@style/Switch"
+            android:text="Show speed over the phone" />
+    </LinearLayout>
+</ScrollView>

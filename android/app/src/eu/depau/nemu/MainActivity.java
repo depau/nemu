@@ -1,364 +1,613 @@
 package eu.depau.nemu;
 
 import android.app.Activity;
-import android.content.Context;
+import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.Intent;
 import android.content.SharedPreferences;
-import android.content.res.ColorStateList;
-import android.graphics.Canvas;
-import android.graphics.Color;
-import android.graphics.Paint;
-import android.graphics.Path;
+import android.content.res.Configuration;
+import android.database.Cursor;
+import android.graphics.Rect;
 import android.graphics.RectF;
-import android.graphics.drawable.ColorDrawable;
-import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.RippleDrawable;
-import android.graphics.drawable.ShapeDrawable;
-import android.graphics.drawable.shapes.PathShape;
+import android.graphics.drawable.Drawable;
+import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.OpenableColumns;
 import android.text.SpannableString;
-import android.text.style.RelativeSizeSpan;
+import android.text.style.ImageSpan;
 import android.util.Log;
 import android.view.Gravity;
-import android.view.MotionEvent;
+import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
-import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.Toast;
+import android.widget.RadioGroup;
+import android.widget.Switch;
+import android.widget.TextView;
 
-import java.io.File;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
+import java.util.EnumMap;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
-/** The phone, with one of two faces: the whole phone (SkinView), or a large
- *  screen and keypad that fill the display. Holding the end key changes the
- *  face. A background thread runs the machine in slices and posts frames. */
-public class MainActivity extends Activity {
-    private static final String TAG = "nemu";
+/** The running phone with its panel, and the places beside it: phones, skins, the cable and
+ *  the settings. The phone itself is {@link Phone}. */
+public class MainActivity extends Activity implements Phone.Listener, Panel.Host {
+    enum Place { PHONE, PHONES, SKINS, CABLE, SETTINGS }
 
-    /** Key codes, one per button; the native KEYS table has 20. */
-    private static final int SOFT_LEFT = 0, CALL = 1, ONE = 2, UP = 3, THREE = 4,
-        LEFT = 5, FOUR = 6, FIVE = 7, SIX = 8, RIGHT = 9, SOFT_RIGHT = 10,
-        SELECT = 11, ZERO = 12, SEVEN = 13, EIGHT = 14, DOWN = 15, NINE = 16,
-        STAR = 17, TWO = 18, HASH = 19;
+    private static final int ADD_FIRMWARE = 1, REPLACE_FIRMWARE = 2, ADD_SKIN = 3;
+    private static final int WIDE_DP = 600;
 
-    /** The preference for the face. */
-    private static final String WHOLE_PHONE = "whole_phone";
+    /** The activity on the screen. An older one that Android destroys later must not turn
+     *  the phone off. */
+    private static MainActivity current;
 
-    private static final int SILVER = 0xFFB8B8BC, PRESSED = 0x60FFFFFF;
-
-    /** What shows the frames: the view to redraw after a slice. */
-    private volatile View screen;
+    /** A tablet: the panel is docked, and the navigation is a rail. */
+    private boolean wide;
+    private Phone phone;
     private Keypad keypad;
-    private Thread runner;
-    private volatile boolean running;
+    private final ExecutorService files = Executors.newSingleThreadExecutor();
+    private final Handler clock = new Handler(Looper.getMainLooper());
 
-    @Override protected void onCreate(Bundle state) {
-        super.onCreate(state);
+    private Place place;
+    /** The place was opened from the phone, so Back returns there. */
+    private boolean fromPhone;
 
-        File files = ensureAssets("firmware", "",
-            "rm561__09.98.mcusw", "rm561__09.98.ppm_mh", "rm561__09.98.image_mh_blac");
-        // A phone that is set up already; the app's own save replaces it.
-        File dir = ensureAssets("state", "state/", "rtc.bin", "nor.bin");
-        Nemu.start(files.getAbsolutePath(), dir.getAbsolutePath());
+    /** The running phone: its face, a sign over the display, the speed, the panel. */
+    private FrameLayout stage;
+    private FrameLayout faceHolder, sign;
+    private Face face;
+    /** The face's view, for the runner thread; null while another place is shown. */
+    private volatile View screen;
+    private Phone.State signed;
+    private View speed;
+    private Panel panel;
+    private View snackbar;
+    private boolean handleExplained;
 
-        keypad = new Keypad(this);
-        showFace();
-        startRunner();
-        Toast.makeText(this, "Hold the red key to change the skin", Toast.LENGTH_LONG).show();
-        // A boot takes minutes, and Android would slow the app down behind a dark screen.
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    /** The other places, with the navigation. */
+    private LinearLayout places;
+    private FrameLayout content;
+    private final Map<Place, View> navigation = new EnumMap<>(Place.class);
+    private Phones phones;
+    private Skins skins;
+
+    @Override protected void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        current = this;
+        phone = Phone.get(this);
+        keypad = new Keypad(this, phone);
+        SharedPreferences p = Settings.of(this);
+        boolean ready = p.getBoolean(Settings.STARTED, false) && !p.getBoolean(Settings.START_FAILED, false)
+            && phone.storage.missing().isEmpty();
+        build(phone.state().on() || ready ? Place.PHONE : Place.PHONES);
+        phone.listener = this;
+        if (ready && phone.state() == Phone.State.OFF) phone.start();
+        changed();
     }
 
-    /** Show the face that the user chose last; at first it is the whole phone. */
-    private void showFace() {
-        if (getPreferences(MODE_PRIVATE).getBoolean(WHOLE_PHONE, true)) {
-            screen = new SkinView(this, keypad);
-            screen.setOnLongClickListener(this::changeFace);
-            setContentView(screen);
+    @Override public void onConfigurationChanged(Configuration c) {
+        super.onConfigurationChanged(c);
+        build(place);
+        changed();
+    }
+
+    private void build(Place first) {
+        wide = getResources().getConfiguration().smallestScreenWidthDp >= WIDE_DP;
+        FrameLayout root = new FrameLayout(this);
+        int all = FrameLayout.LayoutParams.MATCH_PARENT;
+        keypad.releaseAll();
+
+        stage = new FrameLayout(this);
+        stage.setClipChildren(false); // the handle grows past its target while pressed
+        stage.setBackgroundColor(0xFF000000);
+        faceHolder = new FrameLayout(this);
+        faceHolder.addOnLayoutChangeListener((v, l, t, r, b, l0, t0, r0, b0) -> v.post(this::placeSign));
+        stage.addView(faceHolder, new FrameLayout.LayoutParams(all, all));
+        sign = new FrameLayout(this);
+        stage.addView(sign, new FrameLayout.LayoutParams(all, all));
+        signed = null;
+        speed = chip(R.drawable.chip_quiet);
+        ((ViewGroup) speed).removeAllViews();
+        SpeedRing ring = new SpeedRing(this);
+        ring.setId(R.id.ring);
+        ((ViewGroup) speed).addView(ring, new LinearLayout.LayoutParams(Ui.dp(this, 18), Ui.dp(this, 18)));
+        TextView number = new TextView(this, null, 0, R.style.Text_Label);
+        number.setId(R.id.speed_line);
+        number.setTextSize(12);
+        number.setPadding(Ui.dp(this, 6), 0, 0, 0);
+        ((ViewGroup) speed).addView(number);
+        FrameLayout.LayoutParams corner = new FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+        corner.setMargins(Ui.dp(this, 12), Ui.dp(this, 12), 0, 0);
+        stage.addView(speed, corner);
+        showFace();
+        panel = new Panel(stage, phone, this, wide);
+        root.addView(stage, new FrameLayout.LayoutParams(all, all));
+
+        places = new LinearLayout(this);
+        places.setBackgroundColor(getColor(R.color.surface));
+        content = new FrameLayout(this);
+        View bar = navigation();
+        int rail = Ui.dp(this, 80);
+        if (wide) {
+            places.addView(bar, new LinearLayout.LayoutParams(rail, all));
+            // One column, as wide as on a large smartphone.
+            places.addView(content, new LinearLayout.LayoutParams(Ui.dp(this, 412), all));
         } else {
-            screen = new Screen(this);
-            setContentView(fullScreen());
+            places.setOrientation(LinearLayout.VERTICAL);
+            places.addView(content, new LinearLayout.LayoutParams(all, 0, 1));
+            places.addView(bar, new LinearLayout.LayoutParams(all, rail));
         }
+        root.addView(places, new FrameLayout.LayoutParams(all, all));
+        setContentView(root);
+        show(first);
     }
 
-    private boolean changeFace(View v) {
-        SharedPreferences p = getPreferences(MODE_PRIVATE);
-        p.edit().putBoolean(WHOLE_PHONE, !p.getBoolean(WHOLE_PHONE, true)).apply();
-        showFace();
-        return true;
+    // ---- Places ----
+
+    private View navigation() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(wide ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        bar.setBackgroundColor(getColor(wide ? R.color.surface : R.color.surface_container));
+        if (wide) bar.setPadding(0, Ui.dp(this, 28), 0, 0);
+        navigation.clear();
+        item(bar, Place.PHONES, "Phones", R.drawable.ic_phones);
+        item(bar, Place.SKINS, "Skins", R.drawable.ic_skins);
+        View cable = item(bar, Place.CABLE, "Cable", R.drawable.ic_cable);
+        cable.setEnabled(false);
+        cable.setContentDescription("Cable, comes later");
+        for (int id : new int[] {R.id.nav_icon, R.id.nav_label}) cable.findViewById(id).setEnabled(false);
+        Ui.show(cable.findViewById(R.id.nav_later), true);
+        item(bar, Place.SETTINGS, "Settings", R.drawable.ic_settings);
+        return bar;
     }
 
-    /** The face that fills the display, after photos of the real phone: the screen; the
-     *  function keys, with the call key below the left selection key, the end
-     *  key below the right one and the square scroll key between them; a
-     *  silver line; the number keys. The end key only changes the face, because
-     *  the keypad matrix has no place for it. */
-    private View fullScreen() {
-        ImageView end = new ImageView(this);
-        end.setImageDrawable(handset(0xFFE53040, true));
-        end.setScaleType(ImageView.ScaleType.CENTER);
-        end.setAlpha(0.4f);
-        end.setContentDescription("Change the skin");
-        end.setOnLongClickListener(this::changeFace);
+    private View item(LinearLayout bar, Place to, String label, int icon) {
+        View item = LayoutInflater.from(this).inflate(R.layout.nav_item, bar, false);
+        ((ImageView) item.findViewById(R.id.nav_icon)).setImageResource(icon);
+        ((TextView) item.findViewById(R.id.nav_label)).setText(label);
+        item.setOnClickListener(v -> show(to));
+        boolean across = bar.getOrientation() == LinearLayout.HORIZONTAL;
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+            across ? 0 : LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT, across ? 1 : 0);
+        p.setMargins(0, across ? Ui.dp(this, 8) : 0, 0, across ? 0 : Ui.dp(this, 8));
+        bar.addView(item, p);
+        navigation.put(to, item);
+        return item;
+    }
 
-        LinearLayout ring = line(LinearLayout.VERTICAL);
-        ring.setBackground(box(0xFF202022, SILVER, 6, 22));
-        LinearLayout middle = line(LinearLayout.HORIZONTAL);
-        Button select = key("", SELECT);
-        select.setContentDescription("Select");
-        select.setBackground(new RippleDrawable(ColorStateList.valueOf(PRESSED),
-            box(0xFF0A0A0B, 0xFF606064, 1, 12), null));
-        add(middle, key("\u25C2", LEFT), 2);
-        add(middle, select, 5);
-        add(middle, key("\u25B8", RIGHT), 2);
-        add(ring, key("\u25B4", UP), 2);
-        add(ring, middle, 5);
-        add(ring, key("\u25BE", DOWN), 2);
+    private void show(Place to) {
+        keypad.releaseAll();
+        if (to == Place.PHONE) fromPhone = false;
+        else if (place == Place.PHONE) fromPhone = phone.state().on();
+        place = to;
+        boolean running = to == Place.PHONE;
+        Ui.show(stage, running);
+        Ui.show(places, !running);
+        screen = running ? face.view() : null;
+        getWindow().setStatusBarColor(running ? 0xFF000000 : getColor(R.color.surface));
+        getWindow().setNavigationBarColor(running ? 0xFF000000
+            : getColor(wide ? R.color.surface : R.color.surface_container));
+        content.removeAllViews();
+        phones = null;
+        skins = null;
+        for (Map.Entry<Place, View> e : navigation.entrySet()) e.getValue().setSelected(e.getKey() == to);
+        switch (to) {
+            case PHONES:
+                phones = new Phones(this, content, phone);
+                phones.go.setOnClickListener(v -> {
+                    if (!phone.storage.missing().isEmpty()) {
+                        pick(ADD_FIRMWARE);
+                        return;
+                    }
+                    show(Place.PHONE);
+                    start();
+                });
+                phones.view.findViewById(R.id.turn_off).setOnClickListener(v -> turnOff());
+                phones.view.findViewById(R.id.replace).setOnClickListener(v -> Ui.ask(this,
+                    "Replace the firmware of " + Phone.NAME + "?",
+                    "This deletes the phone storage: contacts, messages, settings and apps. The new firmware starts empty.",
+                    "Replace firmware", true, () -> pick(REPLACE_FIRMWARE)));
+                content.addView(phones.view);
+                break;
+            case SKINS:
+                skins = new Skins(this, content, () -> {
+                    showFace();
+                    panel.skinChanged();
+                });
+                skins.view.findViewById(R.id.add).setOnClickListener(v -> pick(ADD_SKIN));
+                content.addView(skins.view);
+                break;
+            case SETTINGS:
+                content.addView(settings());
+                break;
+            default:
+                if (handleExplained || Settings.of(this).getBoolean(Settings.PANEL_KNOWN, false)) break;
+                handleExplained = true;
+                if (snackbar == null) snackbar("Tap the handle at the right edge to open the panel", "", null);
+        }
+        changed();
+    }
 
-        Button softLeft = key("\u2014", SOFT_LEFT), softRight = key("\u2014", SOFT_RIGHT);
-        softLeft.setContentDescription("Left selection key");
-        softRight.setContentDescription("Right selection key");
-        Button call = key("", CALL);
-        call.setContentDescription("Call");
-        call.setForeground(handset(0xFF35C04A, false));
-        call.setForegroundGravity(Gravity.CENTER);
+    @Override public void open(Place to) {
+        if (!wide) panel.set(false);
+        show(to);
+    }
 
-        LinearLayout functions = line(LinearLayout.HORIZONTAL);
-        add(functions, column(softLeft, call), 1);
-        // Square, as high as the panel.
-        functions.addView(ring, new LinearLayout.LayoutParams(dp(136), dp(136)));
-        add(functions, column(softRight, end), 1);
-        functions.setGravity(Gravity.CENTER_VERTICAL);
-
-        View silver = new View(this);
-        silver.setBackgroundColor(SILVER);
-
-        LinearLayout all = line(LinearLayout.VERTICAL);
-        all.setBackgroundColor(Color.BLACK);
-        LinearLayout.LayoutParams top = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, 0, 1);
-        top.gravity = Gravity.CENTER_HORIZONTAL;
-        all.addView(screen, top);
-        all.addView(functions, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(152)));
-        all.addView(silver, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(3)));
-
-        // Like on the phone, the digit is on the outer side in the right column.
-        String[][] labels = {
-            {"1 \u221E", "2 abc", "def 3"},
-            {"4 ghi", "5 jkl", "mno 6"},
-            {"7 pqrs", "8 tuv", "wxyz 9"},
-            {"* +", "0", "\u21E7 #"},
-        };
-        int[][] codes = {
-            {ONE, TWO, THREE},
-            {FOUR, FIVE, SIX},
-            {SEVEN, EIGHT, NINE},
-            {STAR, ZERO, HASH},
-        };
-        for (int r = 0; r < labels.length; r++) {
-            if (r > 0) {
-                View groove = new View(this);
-                groove.setBackgroundColor(0xFF3A3A3E);
-                LinearLayout.LayoutParams thin = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
-                thin.setMargins(dp(40), 0, dp(40), 0);
-                all.addView(groove, thin);
+    @Override public void onBackPressed() {
+        if (place == Place.PHONE) {
+            if (panel.isOpen() && !wide) panel.set(false);
+            else {
+                show(Place.PHONES);
+                fromPhone = false; // Back leaves the app now
             }
-            LinearLayout keys = line(LinearLayout.HORIZONTAL);
-            for (int c = 0; c < 3; c++) add(keys, key(labels[r][c], codes[r][c]), 1);
-            all.addView(keys, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(60)));
+        } else if (fromPhone) {
+            show(Place.PHONE);
+        } else if (place != Place.PHONES) {
+            show(Place.PHONES);
+        } else {
+            finish();
         }
-        return all;
     }
 
-    private LinearLayout line(int orientation) {
-        LinearLayout l = new LinearLayout(this);
-        l.setOrientation(orientation);
-        return l;
-    }
-
-    private LinearLayout column(View upper, View lower) {
-        LinearLayout l = line(LinearLayout.VERTICAL);
-        add(l, upper, 1);
-        add(l, lower, 1);
-        return l;
-    }
-
-    /** Give `v` a share of the line, and all of the space across it. */
-    private static void add(LinearLayout line, View v, float weight) {
-        boolean across = line.getOrientation() == LinearLayout.HORIZONTAL;
-        int match = ViewGroup.LayoutParams.MATCH_PARENT;
-        line.addView(v, new LinearLayout.LayoutParams(across ? 0 : match, across ? match : 0, weight));
-    }
-
-    private int dp(float n) {
-        return Math.round(n * getResources().getDisplayMetrics().density);
-    }
-
-    private GradientDrawable box(int fill, int edge, int width, int radius) {
-        GradientDrawable d = new GradientDrawable();
-        d.setColor(fill);
-        d.setStroke(dp(width), edge);
-        d.setCornerRadius(dp(radius));
-        return d;
-    }
-
-    /** The sign on the call and end keys: a handset lying on its ears. The end
-     *  key has the power sign below it. */
-    private ShapeDrawable handset(int color, boolean power) {
-        Path p = new Path();
-        p.moveTo(2, 12);
-        p.lineTo(2, 8);
-        p.quadTo(2, 2, 8, 2);
-        p.lineTo(24, 2);
-        p.quadTo(30, 2, 30, 8);
-        p.lineTo(30, 12);
-        if (power) {
-            p.addCircle(16, 12, 5, Path.Direction.CW);
-            p.moveTo(16, 10);
-            p.lineTo(16, 14);
-        }
-        ShapeDrawable d = new ShapeDrawable(new PathShape(p, 32, 20));
-        d.setIntrinsicWidth(dp(32));
-        d.setIntrinsicHeight(dp(20));
-        d.getPaint().setColor(color);
-        d.getPaint().setStyle(Paint.Style.STROKE);
-        d.getPaint().setStrokeWidth(2.5f); // the path's units
-        return d;
-    }
-
-    /** A flat black key. The digit or sign of the label is larger than the rest. */
-    private Button key(String label, int code) {
-        Button b = new Button(this);
-        SpannableString text = new SpannableString(label);
-        for (int i = 0; i < label.length(); i++)
-            if ("0123456789*#\u2014".indexOf(label.charAt(i)) >= 0)
-                text.setSpan(new RelativeSizeSpan(1.6f), i, i + 1, 0);
-        b.setAllCaps(false);
-        b.setText(text);
-        b.setTextColor(0xFFE8E8EA);
-        b.setPadding(0, 0, 0, 0);
-        b.setMinWidth(0);
-        b.setMinHeight(0);
-        b.setStateListAnimator(null);
-        b.setBackground(new RippleDrawable(ColorStateList.valueOf(PRESSED),
-            null, new ColorDrawable(Color.WHITE)));
-        b.setOnTouchListener((v, e) -> {
-            int action = e.getAction();
-            if (action == MotionEvent.ACTION_DOWN) {
-                keypad.press(code);
-                v.setPressed(true);
-            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                keypad.release(code);
-                v.setPressed(false);
-            }
-            return true;
+    private View settings() {
+        SharedPreferences p = Settings.of(this);
+        View v = LayoutInflater.from(this).inflate(R.layout.settings, content, false);
+        Switch vibration = v.findViewById(R.id.vibration);
+        RadioGroup strength = v.findViewById(R.id.strength);
+        boolean vibrates = keypad.vibrator != null;
+        Ui.show(vibration, vibrates);
+        Ui.show(v.findViewById(R.id.vibration_line), vibrates);
+        vibration.setChecked(p.getBoolean(Settings.VIBRATION, true));
+        Ui.show(strength, keypad.hasStrength() && vibration.isChecked());
+        vibration.setOnCheckedChangeListener((b, on) -> {
+            p.edit().putBoolean(Settings.VIBRATION, on).apply();
+            keypad.configure();
+            Ui.show(strength, keypad.hasStrength() && on);
         });
+        ViewGroup steps = strength;
+        for (int i = 0; i < steps.getChildCount(); i++) {
+            int step = i;
+            steps.getChildAt(i).setOnClickListener(b -> {
+                p.edit().putInt(Settings.STRENGTH, step).apply();
+                keypad.configure();
+                keypad.playClick();
+                markSegment(strength);
+            });
+        }
+        strength.setClipToOutline(true); // the chosen part keeps the round ends
+        strength.check(steps.getChildAt(p.getInt(Settings.STRENGTH, 1)).getId());
+        markSegment(strength);
+        RadioGroup skin = v.findViewById(R.id.default_skin);
+        skin.check(p.getBoolean(Settings.DEFAULT_LARGE, false) ? R.id.large_keys : R.id.own_skin);
+        skin.setOnCheckedChangeListener((g, id) -> {
+            p.edit().putBoolean(Settings.DEFAULT_LARGE, id == R.id.large_keys).apply();
+            showFace();
+            panel.skinChanged();
+        });
+        Switch show = v.findViewById(R.id.show_speed);
+        show.setChecked(p.getBoolean(Settings.SHOW_SPEED, false));
+        show.setOnCheckedChangeListener((b, on) -> p.edit().putBoolean(Settings.SHOW_SPEED, on).apply());
+        return v;
+    }
+
+    /** A check mark before the chosen label, because colour alone is not enough. */
+    private void markSegment(RadioGroup group) {
+        for (int i = 0; i < group.getChildCount(); i++) {
+            TextView segment = (TextView) group.getChildAt(i);
+            String label = segment.getText().toString().replace("\uFFFC", "").trim();
+            segment.setContentDescription(label);
+            SpannableString text = new SpannableString("\uFFFC  " + label);
+            Drawable check = getDrawable(R.drawable.ic_check);
+            check.setBounds(0, 0, Ui.dp(this, 18), Ui.dp(this, 18));
+            text.setSpan(new ImageSpan(check, ImageSpan.ALIGN_CENTER), 0, 1, 0);
+            segment.setText(segment.getId() == group.getCheckedRadioButtonId() ? text : label);
+        }
+    }
+
+    // ---- The running phone ----
+
+    /** Put the chosen skin on the phone, or the large keys if it cannot be loaded. */
+    private void showFace() {
+        keypad.releaseAll();
+        face = null;
+        String id = Skin.current(this);
+        if (!id.equals(Skin.LARGE_KEYS)) {
+            Skin skin = Skin.find(this, id);
+            try {
+                if (skin == null) throw new IOException("it is not there");
+                face = new SkinView(this, phone, keypad, skin);
+            } catch (IOException e) {
+                Log.e(Phone.TAG, "skin " + id + ": " + e);
+                snackbar((skin == null ? "The skin" : skin.name) + " could not be loaded", "Skins", () -> show(Place.SKINS));
+            }
+        }
+        if (face == null) face = new LargeKeys(this, phone, keypad);
+        faceHolder.removeAllViews();
+        faceHolder.addView(face instanceof LargeKeys ? (LargeKeys) face : face.view());
+        if (place == Place.PHONE) screen = face.view();
+    }
+
+    /** Over the display of the face, wherever that is. */
+    private void placeSign() {
+        RectF lcd = new RectF();
+        face.lcd(lcd);
+        Rect r = new Rect();
+        lcd.round(r);
+        if (r.isEmpty() || !face.view().isAttachedToWindow()) return;
+        stage.offsetDescendantRectToMyCoords(face.view(), r);
+        FrameLayout.LayoutParams p = (FrameLayout.LayoutParams) sign.getLayoutParams();
+        if (p.leftMargin == r.left && p.topMargin == r.top && p.width == r.width() && p.height == r.height()) return;
+        p.setMargins(r.left, r.top, 0, 0);
+        p.width = r.width();
+        p.height = r.height();
+        sign.setLayoutParams(p);
+    }
+
+    private ViewGroup chip(int background) {
+        ViewGroup chip = (ViewGroup) LayoutInflater.from(this).inflate(R.layout.status, sign, false);
+        chip.setBackgroundResource(background);
+        ((LinearLayout) chip).setGravity(Gravity.CENTER_VERTICAL);
+        chip.setPadding(Ui.dp(this, 8), Ui.dp(this, 5), Ui.dp(this, 14), Ui.dp(this, 5));
+        chip.setLayoutParams(new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+        return chip;
+    }
+
+    /** What stands on the display when it does not simply show the phone. */
+    private void updateSign() {
+        Phone.State state = phone.state();
+        if (state == signed) return;
+        signed = state;
+        sign.removeAllViews();
+        switch (state) {
+            case STARTING:
+            case SAVING:
+            case SLEEPING:
+                ViewGroup chip = chip(state == Phone.State.SLEEPING ? R.drawable.chip_quiet : R.drawable.chip);
+                Ui.condition(chip, state);
+                sign.addView(chip);
+                break;
+            case PAUSED:
+                sign.addView(button("Resume", R.drawable.ic_play, v -> pauseOrResume()));
+                break;
+            case OFF:
+                sign.addView(button("Start", R.drawable.ic_power, v -> start()));
+                break;
+            case CRASHED:
+                View notice = LayoutInflater.from(this).inflate(R.layout.crash_notice, sign, false);
+                ((FrameLayout.LayoutParams) notice.getLayoutParams()).gravity = Gravity.CENTER;
+                ((TextView) notice.findViewById(R.id.crash_text)).setText(Ui.lost(this, phone));
+                notice.findViewById(R.id.crash_start).setOnClickListener(v -> start());
+                sign.addView(notice);
+                break;
+            default:
+        }
+    }
+
+    private View button(String label, int icon, View.OnClickListener action) {
+        TextView b = new TextView(this, null, 0, R.style.Button_Filled);
+        b.setText(label);
+        Drawable d = getDrawable(icon).mutate(); // its tint is not for the others
+        d.setTint(getColor(R.color.on_primary));
+        d.setBounds(0, 0, Ui.dp(this, 18), Ui.dp(this, 18));
+        b.setCompoundDrawablesRelative(d, null, null, null);
+        b.setCompoundDrawablePadding(Ui.dp(this, 8));
+        b.setPadding(Ui.dp(this, 16), 0, Ui.dp(this, 24), 0);
+        b.setOnClickListener(action);
+        b.setLayoutParams(new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
         return b;
     }
 
-    /** Copy the assets `prefix + name` that are missing into the private
-     *  directory `dir`; the native side reads plain paths. */
-    private File ensureAssets(String dir, String prefix, String... names) {
-        File to = getDir(dir, Context.MODE_PRIVATE);
-        for (String n : names) {
-            File file = new File(to, n);
-            if (!file.exists()) copyAsset(prefix + n, file);
-        }
-        return to;
+    @Override public void moved(float open) {
+        if (open > 0 && snackbar != null) closeSnackbar();
+        // Docked, the phone gets the space that the panel leaves.
+        if (wide) faceHolder.setPadding(0, 0, Math.round(open * Ui.dp(this, 320)), 0);
     }
 
-    /** Through a temporary file, so a killed copy does not leave half a file. */
-    private void copyAsset(String name, File to) {
-        File part = new File(to.getPath() + ".part");
-        try (InputStream in = getAssets().open(name);
-             OutputStream out = new FileOutputStream(part)) {
-            in.transferTo(out);
-        } catch (IOException e) {
-            Log.e(TAG, "asset " + name + ": " + e);
+    @Override public void pauseOrResume() {
+        // Before the pause, because letting go of a key runs the machine.
+        keypad.releaseAll();
+        if (phone.state() == Phone.State.PAUSED) phone.resume();
+        else phone.pause();
+    }
+
+    private static final String LOSS = "Open apps and unfinished text, such as a half-written message, are lost. "
+        + "Contacts, messages, settings and apps are kept.";
+
+    @Override public void restart() {
+        Ui.ask(this, "Restart the phone?", LOSS + " Starting takes about 20 seconds.", "Restart", false, () -> {
+            leavePanel();
+            phone.restart();
+        });
+    }
+
+    @Override public void turnOff() {
+        Ui.ask(this, "Turn off the phone?", LOSS, "Turn off", false, () -> {
+            leavePanel();
+            phone.turnOff();
+        });
+    }
+
+    @Override public void start() {
+        leavePanel();
+        phone.start();
+    }
+
+    private void leavePanel() {
+        keypad.releaseAll();
+        if (panel.isOpen() && !wide) panel.set(false);
+    }
+
+    private void snackbar(String text, String action, Runnable run) {
+        closeSnackbar();
+        View bar = LayoutInflater.from(this).inflate(R.layout.snackbar, stage, false);
+        ((TextView) bar.findViewById(R.id.snackbar_text)).setText(text);
+        TextView button = bar.findViewById(R.id.snackbar_action);
+        Ui.show(button, run != null);
+        button.setText(action);
+        button.setOnClickListener(v -> {
+            closeSnackbar();
+            run.run();
+        });
+        snackbar = bar;
+        stage.addView(bar);
+        bar.postDelayed(() -> { if (snackbar == bar) closeSnackbar(); }, 10_000);
+    }
+
+    private void closeSnackbar() {
+        if (snackbar != null) ((ViewGroup) snackbar.getParent()).removeView(snackbar);
+        snackbar = null;
+    }
+
+    // ---- The phone reports ----
+
+    @Override public void frame() {
+        View v = screen;
+        if (v != null) v.postInvalidate();
+    }
+
+    @Override public void changed() {
+        Phone.State state = phone.state();
+        if (state == Phone.State.OFF && phone.startError() != null && place == Place.PHONE) {
+            show(Place.PHONES);
             return;
         }
-        if (!part.renameTo(to)) Log.e(TAG, "cannot create " + to);
+        if (phones != null) phones.update();
+        if (state != signed) face.view().invalidate();
+        updateSign();
+        panel.update();
+        boolean visible = Settings.of(this).getBoolean(Settings.SHOW_SPEED, false)
+            && (state.awake() || state == Phone.State.STARTING);
+        Ui.show(speed, visible);
+        if (visible) {
+            ((SpeedRing) speed.findViewById(R.id.ring)).set(phone.speed());
+            Ui.text(speed.findViewById(R.id.speed_line), phone.speed() + " %");
+        }
+        // Android slows an app down behind a dark screen. Paused, there is nothing to slow.
+        int flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
+        getWindow().setFlags(state.on() && state != Phone.State.PAUSED ? flag : 0, flag);
     }
 
-    /** Run slices back to back: the phone executes about 235 M instructions
-     *  per second.
-     *  ponytail: no throttle; add one when a device emulates faster than that. */
-    private void startRunner() {
-        running = true;
-        runner = new Thread(() -> {
-            final long slice = 768_000;
-            long logged = 0;
-            while (running) {
-                long icount = Nemu.drive(slice);
-                if (icount < 0) {
-                    Log.e(TAG, "the machine stopped: " + icount);
-                    return;
-                }
-                if (icount - logged >= 500_000_000) {
-                    Log.i(TAG, "icount " + icount);
-                    logged = icount;
-                }
-                screen.postInvalidate();
+    @Override public void notSaved(String reason) {
+        Ui.show(new AlertDialog.Builder(this).setTitle("The phone storage could not be saved")
+            .setMessage(reason.equals("not enough space on this device")
+                ? "There is not enough space on this device. The phone stays on."
+                : "The reason: " + reason + ". The phone stays on.")
+            .setPositiveButton("Close", null));
+    }
+
+    // ---- Files from the user ----
+
+    private void pick(int request) {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+            .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, request != ADD_SKIN);
+        startActivityForResult(i, request);
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        if (result != RESULT_OK || data == null) return;
+        Map<String, InputStream> chosen = new LinkedHashMap<>();
+        ClipData clip = data.getClipData();
+        for (int i = 0; i < (clip == null ? 1 : clip.getItemCount()); i++) {
+            Uri uri = clip == null ? data.getData() : clip.getItemAt(i).getUri();
+            try {
+                chosen.put(name(uri), getContentResolver().openInputStream(uri));
+            } catch (IOException e) {
+                Log.e(Phone.TAG, uri + ": " + e);
             }
-        }, "nemu-runner");
-        runner.start();
+        }
+        if (chosen.isEmpty()) return;
+        files.execute(() -> {
+            if (request == ADD_SKIN) {
+                Map.Entry<String, InputStream> file = chosen.entrySet().iterator().next();
+                try {
+                    Skin.Candidate c = Skin.check(this, file.getValue(), file.getKey());
+                    runOnUiThread(() -> addSkin(c));
+                } catch (IOException e) {
+                    Log.e(Phone.TAG, "skin: " + e);
+                    runOnUiThread(() -> refused(file.getKey(), "It cannot be read: " + e.getMessage() + "."));
+                }
+            } else {
+                String problems = Phones.install(phone, chosen, request == REPLACE_FIRMWARE);
+                runOnUiThread(() -> { if (phones != null) phones.refused(problems); });
+            }
+        });
+    }
+
+    private String name(Uri uri) {
+        try (Cursor c = getContentResolver().query(uri, new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst() && c.getString(0) != null) return c.getString(0);
+        }
+        return "The file";
+    }
+
+    private void addSkin(Skin.Candidate c) {
+        if (!c.problems.isEmpty()) {
+            refused(c.name, String.join("\n\n", c.problems));
+        } else if (c.replaces != null) {
+            Ui.ask(this, "Replace " + c.replaces.name + " version " + c.replaces.version + " with " + c.skin.version + "?",
+                c.skin.id.equals(Skin.current(this))
+                    ? "The " + Phone.NAME + " uses it, so its skin changes at once." : null,
+                "Replace", false, () -> install(c));
+        } else {
+            install(c);
+        }
+    }
+
+    private void install(Skin.Candidate c) {
+        try {
+            c.install();
+        } catch (IOException e) {
+            refused(c.name, "It could not be installed: " + e.getMessage() + ".");
+        }
+        if (skins != null) skins.refresh();
+    }
+
+    private void refused(String name, String reasons) {
+        Ui.show(new AlertDialog.Builder(this).setIcon(R.drawable.ic_error_dialog).setTitle(name + " was not added").setMessage(reasons)
+            .setNegativeButton("Close", null)
+            .setPositiveButton("Choose another file", (d, w) -> pick(ADD_SKIN)));
+    }
+
+    // ---- Coming and going ----
+
+    /** Keeps "Saved 12 min ago" right when nothing else happens. */
+    private final Runnable tick = new Runnable() {
+        @Override public void run() {
+            changed();
+            clock.postDelayed(this, 30_000);
+        }
+    };
+
+    @Override protected void onStart() {
+        super.onStart();
+        tick.run();
+    }
+
+    @Override protected void onStop() {
+        super.onStop();
+        clock.removeCallbacks(tick);
+        keypad.releaseAll();
+        if (!isChangingConfigurations()) phone.save();
     }
 
     @Override protected void onDestroy() {
-        running = false;
-        if (runner != null) {
-            try { runner.join(1000); } catch (InterruptedException ignored) {}
+        files.shutdown();
+        if (current == this) {
+            phone.listener = null;
+            if (isFinishing()) phone.close();
         }
-        Nemu.stop();
         super.onDestroy();
-    }
-
-    /** The display: draws the frame, and maps touches to the d-pad (the top
-     *  half is left/right/up/down, like a joystick), taps on the very top
-     *  center are Select. */
-    private final class Screen extends View {
-        private final Lcd lcd = new Lcd();
-
-        Screen(Context c) {
-            super(c);
-        }
-
-        /** The largest size with the shape of the display. */
-        @Override protected void onMeasure(int width, int height) {
-            int w = MeasureSpec.getSize(width), h = MeasureSpec.getSize(height);
-            setMeasuredDimension(Math.min(w, h * Lcd.W / Lcd.H), Math.min(h, w * Lcd.H / Lcd.W));
-        }
-
-        @Override protected void onDraw(Canvas canvas) {
-            lcd.draw(canvas, new RectF(0, 0, getWidth(), getHeight()));
-        }
-
-        private int held;
-
-        @Override public boolean onTouchEvent(MotionEvent e) {
-            int action = e.getAction();
-            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)
-                keypad.release(held);
-            if (action != MotionEvent.ACTION_DOWN) return true;
-            float x = e.getX() / getWidth(), y = e.getY() / getHeight();
-            int code;
-            if (y < 0.25f && x > 0.35f && x < 0.65f) code = SELECT;
-            else if (x <= 0.35f) code = LEFT;
-            else if (x >= 0.65f) code = RIGHT;
-            else if (y < 0.6f) code = UP;
-            else code = DOWN;
-            held = code;
-            keypad.press(code);
-            return true;
-        }
     }
 }

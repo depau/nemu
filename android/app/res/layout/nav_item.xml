@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:focusable="true"
+    android:gravity="center_horizontal"
+    android:orientation="vertical">
+
+    <FrameLayout
+        android:layout_width="80dp"
+        android:layout_height="36dp">
+
+        <ImageView
+            android:id="@+id/nav_icon"
+            android:layout_width="64dp"
+            android:layout_height="32dp"
+            android:layout_gravity="bottom|center_horizontal"
+            android:background="@drawable/nav_indicator"
+            android:importantForAccessibility="no"
+            android:scaleType="center"
+            android:tint="@color/nav" />
+
+        <TextView
+            android:id="@+id/nav_later"
+            android:layout_width="wrap_content"
+            android:layout_height="16dp"
+            android:layout_gravity="end"
+            android:layout_marginEnd="3dp"
+            android:background="@drawable/badge"
+            android:gravity="center"
+            android:paddingStart="5dp"
+            android:paddingEnd="5dp"
+            android:text="Later"
+            android:textColor="@color/on_surface_variant"
+            android:textFontWeight="500"
+            android:textSize="11dp"
+            android:visibility="gone" />
+    </FrameLayout>
+
+    <TextView
+        android:id="@+id/nav_label"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:duplicateParentState="true"
+        android:maxLines="1"
+        android:textColor="@color/nav"
+        android:textFontWeight="500"
+        android:textSize="12sp" />
+</LinearLayout>

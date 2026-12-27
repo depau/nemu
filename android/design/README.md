@@ -11,25 +11,37 @@ resvg --query-all rm561.svg                                           # id,x,y,w
 
 ## Skin package
 
-`android/build.sh` renders the SVG into four files in `assets/skin/` of the
-APK; `SkinView.java` loads them. They are build output, not in git.
+A skin is a zip with a manifest, `skin.json`, and its pictures, all at the top
+level. `android/build.sh` renders this SVG into the built-in one, unpacked in
+`assets/skins/eu.depau.nemu.rm561-onyx/` of the APK. It is build output, not in
+git. The user adds others in the app, under Skins; they are unpacked to the
+app's private storage. `Skin.java` reads and checks both.
 
-| file | content |
+| field | content |
 |---|---|
-| `idle.png` | The whole front, 2 pixels per unit. |
-| `pressed.png` | The same with every key lit. |
-| `glare.png` | Only `screen_glare`, cropped to its area. Drawn over the LCD. |
-| `areas.csv` | Output of `resvg --query-all`: one `id,x,y,w,h` line per id, in viewBox units. |
+| `format` | Version of this format, 1. nemu refuses a higher one and ignores fields that it does not know. |
+| `id` | `a-z 0-9 . _ -`, a letter first. The same id again replaces an added skin; the id of a built-in one is refused. |
+| `version`, `name`, `author` | Shown as written. |
+| `license` | SPDX identifier, for example `CC-BY-SA-4.0`. |
+| `models` | The phones that the skin fits, for example `["RM-561"]`. |
+| `size` | Width and height of the front, in skin units. |
+| `screen` | The area of the LCD. All areas are `[x, y, width, height]` in skin units, inside the front. |
+| `layers` | `idle`; `overlay`, drawn over the LCD; `pressed`, drawn over everything, clipped to a held key. Each has a `file` and may have an `area`; without one it fills the front. Only `idle` is needed. |
+| `keys` | The touch area of each key by its name: `soft_left`, `soft_right`, `call`, `end`, `up`, `down`, `left`, `right`, `centre`, `0` to `9`, `star`, `hash`. |
+| `optional` | Keys that the skin leaves out on purpose. For the RM-561 only `end` can be one. |
 
-The app has a second face without a skin, a large screen and keypad drawn by
-`MainActivity.java`. Holding the end key changes from one to the other.
+Pictures may have any resolution up to 4096 pixels a side. Here they have 2
+pixels per unit: `idle.png` is the whole front, `pressed.png` the same with every
+key lit, `glare.png` only `screen_glare`, cropped to its area.
 
-The app needs `body` (its size is the size of the front, so it must fill the
-viewBox from 0,0), `screen`, `screen_glare` and the `key_*` areas. It maps
-the key ids to the emulator's keys, and ignores ids it does not know.
+A second face, large keys, is a layout in `LargeKeys.java` and not a package. It
+fits every display, and it is what the app shows when a skin cannot be loaded.
 
-`areas.csv` holds the bounding box of a whole group, so the artwork of a key
-must stay inside its touch region. Otherwise the region in the app grows.
+`build.sh` takes the areas from `resvg --query-all`: `body` is the size (it must
+fill the viewBox from 0,0), `screen`, `screen_glare`, and every `key_*` without
+its prefix, except `key_dpad`. That is the bounding box of a whole group, so the
+artwork of a key must stay inside its touch region. Otherwise the region in the
+app grows.
 
 ## Geometry
 
@@ -50,7 +62,7 @@ must stay inside its touch region. Otherwise the region in the app grows.
 | `screen_glare`, `body_shine` | Decorative reflections; safe to drop. |
 | `key_soft_left`, `key_soft_right` | Selection keys (white dashes). |
 | `key_call` | Send key, green handset. |
-| `key_end` | End/power key, red handset. The emulator has no such key yet: draw it, do not send it. Holding it changes the face of the app. |
+| `key_end` | End/power key, red handset. The emulator has no such key yet: draw it, do not send it. |
 | `key_dpad` | The scroll key artwork (chrome ring and centre key). Not a touch region itself. |
 | `key_up`, `key_down`, `key_left`, `key_right`, `key_centre` | The five touch regions of the scroll key, nested in `key_dpad`. |
 | `key_1` … `key_9`, `key_0`, `key_star`, `key_hash` | Numeric block, rows 1 2 3 / 4 5 6 / 7 8 9 / * 0 #. |
