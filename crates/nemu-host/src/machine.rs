@@ -92,6 +92,11 @@ impl Machine {
         true
     }
 
+    /// Has the firmware switched the display on?
+    pub fn lit(&self) -> bool {
+        self.machine.lcd.lock().unwrap().on
+    }
+
     pub fn state(&mut self) -> State {
         self.started |= self.machine.guest_time() > self.machine.board().started_after;
         match (self.started, self.machine.lcd.lock().unwrap().on) {

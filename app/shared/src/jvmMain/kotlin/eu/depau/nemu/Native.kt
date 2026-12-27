@@ -102,7 +102,7 @@ internal object Native {
 
     // Values of STATE.
     const val OFF = 0
-    /** No picture yet. It takes no keys, and runs as fast as it can. */
+    /** It takes no keys yet, and runs as fast as it can until it is heard. See [LIT]. */
     const val STARTING = 1
     const val RUNNING = 2
     /** The firmware has switched the display off. */
@@ -135,6 +135,8 @@ internal object Native {
      * see `waitsFor` in [texts]. It goes on by itself, or with [continueAlone].
      */
     const val WAITS = 256
+    /** The display is on. Already while the phone is [STARTING]: show [picture] then, for the phone's animation. */
+    const val LIT = 512
 
     /**
      * Rare things, as JSON. Only the keys that there is something to say about:

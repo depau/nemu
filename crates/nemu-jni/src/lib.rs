@@ -114,6 +114,7 @@ const NO_SOUND: jint = 32;
 const CARD: jint = 64;
 const BLUETOOTH: jint = 128;
 const WAITS: jint = 256;
+const LIT: jint = 512;
 
 /// Those bits of `bits` that are true.
 fn flags(bits: &[(bool, jint)]) -> jint {
@@ -198,6 +199,7 @@ fn status(env, phone: jlong, out: JIntArray<'l>) -> () {
             (s.card, CARD),
             (s.bluetooth, BLUETOOTH),
             (s.waiting.is_some(), WAITS),
+            (s.lit, LIT),
         ]);
         let cable = match s.cable {
             Cable::Unplugged => 0,

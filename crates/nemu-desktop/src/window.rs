@@ -282,7 +282,7 @@ impl Window {
         }
         drop(frame);
 
-        let lit = matches!(status.state, State::Running | State::Paused | State::Crashed);
+        let lit = status.lit || matches!(status.state, State::Paused | State::Crashed);
         let painter = ui.painter();
         if lit {
             let texture = self.texture.as_ref().unwrap().2.id();
@@ -296,6 +296,7 @@ impl Window {
                 (&*format!("Waiting for {}\n{why}\n\n{text}", waiting.phone), Some("Continue alone"))
             }
             State::Running => return,
+            State::Starting if lit => return,
             State::Starting => ("Starting…", None),
             State::Sleeping => ("Sleeping", None),
             State::Saving => ("Saving…", None),

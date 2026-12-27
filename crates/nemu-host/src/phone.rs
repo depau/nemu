@@ -73,6 +73,8 @@ impl State {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Status {
     pub state: State,
+    /// The display is on. Already while the phone is [`State::Starting`], for its animation.
+    pub lit: bool,
     /// Of the processor, in percent of a real phone, over the last second.
     pub speed: u32,
     /// Of the phone's clock, the same way. Below 100, time runs slow for the phone.
@@ -252,6 +254,7 @@ impl Shared {
         self.mixer.lock().unwrap().still = !state.awake() && state != State::Starting;
         self.update(|s| {
             s.state = state;
+            s.lit &= state.awake();
             s.vibrating &= state.awake();
             if !state.awake() {
                 (s.vibra, s.sounds, s.music) = (0, false, false);
@@ -331,6 +334,7 @@ impl Phone {
         let card = files.card.is_some() || storage.card().exists();
         let status = Status {
             state: State::Off,
+            lit: false,
             speed: 0,
             clock: 0,
             target: 100,
@@ -1091,7 +1095,7 @@ impl Runner {
             self.shared.update(|s| {
                 s.state = state;
                 (s.vibra, s.sounds, s.music) = (vibra, sounds, music);
-                (s.vibrating, s.pictures) = (vibra > 0, pictures);
+                (s.lit, s.vibrating, s.pictures) = (phone.lit(), vibra > 0, pictures);
                 s.cable = end;
                 if progress.map(|p| p.0) != s.progress.map(|p| p.0) || told.elapsed() > PROGRESS {
                     (s.progress, told) = (progress, now);
