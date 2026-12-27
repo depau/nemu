@@ -7,12 +7,14 @@
 //!
 //! **A program on the phone must not reach the user's own network.** So only public addresses
 //! are called ([`is_public`]). It is the address of the socket that is checked, not the name.
-//! What this cannot know: a router that shows its own pages on its public address, too.
+//! This is not a routing firewall: public-address services behind the normal gateway, a full
+//! VPN, or administrator-made routes that preserve the normal source address can still be reached.
 
 use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -29,8 +31,24 @@ const CALLS: usize = 32;
 /// UDP is not connected; it is remembered who talked with whom, as in a home router.
 const TALKS: usize = 16;
 const TALK_ENDS: Duration = Duration::from_secs(60);
-/// Threads that wait for somebody to pick up or for a name. They outlive the phone's interest.
+/// Threads that wait for somebody to pick up or for a name, across all phones and restarts.
 const THREADS: usize = 32;
+static WORKERS: AtomicUsize = AtomicUsize::new(0);
+
+/// A worker keeps its slot until it exits, even after its phone has gone.
+pub(crate) struct Worker;
+
+impl Worker {
+    pub(crate) fn take() -> Option<Self> {
+        WORKERS.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n < THREADS).then_some(n + 1)).ok().map(|_| Worker)
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        WORKERS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
 /// What waits in one connection, to the phone and from it.
 const DOWN: usize = 32 * 1024;
 const UP: usize = 16 * 1024;
@@ -58,20 +76,49 @@ pub(crate) fn is_public(address: Ipv4Addr) -> bool {
         (100, 64..=127, _) => true,
         (169, 254, _) | (192, 168, _) => true,
         (172, 16..=31, _) => true,
-        (192, 0, 0 | 2) | (192, 88, 99) | (198, 51, 100) | (203, 0, 113) => true,
+        (192, 0, 0 | 2) | (192, 31, 196) | (192, 52, 193) | (192, 88, 99) | (192, 175, 48) => true,
+        (198, 51, 100) | (203, 0, 113) => true,
         (198, 18 | 19, _) => true,
         _ => false,
     };
-    // and what this computer is directly connected with, whatever its addresses are
+    if special {
+        return false;
+    }
     let Ok(interfaces) = if_addrs::get_if_addrs() else { return false };
-    !special
-        && !interfaces.iter().any(|interface| match &interface.addr {
-            if_addrs::IfAddr::V4(own) => {
-                let mask = u32::from(own.netmask);
-                mask != 0 && u32::from(own.ip) & mask == u32::from(address) & mask
-            }
+    let Some(source) = source_address(address) else { return false };
+    if source == address || source.is_loopback() || source.is_unspecified() {
+        return false;
+    }
+    // A source outside this list means the list is incomplete, not that the network is public.
+    if !interfaces.iter().any(|interface| interface.ip() == IpAddr::V4(source))
+        || interfaces.iter().any(|interface| match &interface.addr {
+            if_addrs::IfAddr::V4(own) => on_own_network(address, own),
             _ => false,
         })
+    {
+        return false;
+    }
+    // A different source usually means a split VPN, a policy route, or another local link.
+    // A full VPN is allowed. Routes through the normal gateway cannot be distinguished here.
+    let (Some(first), Some(second)) = (source_address(Ipv4Addr::new(1, 1, 1, 1)), source_address(Ipv4Addr::new(9, 9, 9, 9))) else {
+        return false;
+    };
+    source == first || source == second
+}
+
+fn on_own_network(address: Ipv4Addr, own: &if_addrs::Ifv4Addr) -> bool {
+    let mask = u32::from(own.netmask);
+    address == own.ip || mask != 0 && u32::from(own.ip) & mask == u32::from(address) & mask
+}
+
+/// Ask the kernel which source it would use. UDP connect sends no packet.
+pub(crate) fn source_address(target: Ipv4Addr) -> Option<Ipv4Addr> {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    socket.connect((target, DNS)).ok()?;
+    match socket.local_addr().ok()?.ip() {
+        IpAddr::V4(source) => Some(source),
+        _ => None,
+    }
 }
 
 /// The packets between the phone and smoltcp.
@@ -237,7 +284,11 @@ impl Internet {
             self.wire.to_phone.push_back(answer);
         }
         let wire = &mut self.wire;
+        let allowed = self.allowed;
         self.talks.retain_mut(|talk| {
+            if !allowed(*talk.to.ip()) {
+                return false;
+            }
             let mut data = [0; LONGEST];
             while wire.to_phone.len() < PACKETS {
                 match talk.socket.recv(&mut data) {
@@ -281,12 +332,20 @@ impl Internet {
         let peer = if to.port() == HTTP && (*to.ip() == NEMU || !self.on) {
             Peer::Page(vec![])
         } else if self.on && Arc::strong_count(&self.threads) <= THREADS && (self.allowed)(*to.ip()) {
+            let Some(permit) = Worker::take() else { return };
             let (sender, receiver) = channel();
-            let thread = self.threads.clone();
+            let (thread, allowed) = (self.threads.clone(), self.allowed);
             let call = move || {
-                let _thread = thread;
+                let (_thread, _permit) = (thread, permit);
+                if !allowed(*to.ip()) {
+                    return;
+                }
                 let stream = TcpStream::connect_timeout(&SocketAddr::V4(to), PICK_UP);
-                let _ = sender.send(stream.ok().filter(|s| s.set_nonblocking(true).is_ok()));
+                let _ = sender.send(stream.ok().filter(|s| {
+                    allowed(*to.ip())
+                        && source_address(*to.ip()).is_some_and(|source| s.local_addr().is_ok_and(|local| local.ip() == IpAddr::V4(source)))
+                        && s.set_nonblocking(true).is_ok()
+                }));
             };
             if thread::Builder::new().name("nemu-call".into()).spawn(call).is_err() {
                 return;
@@ -305,12 +364,12 @@ impl Internet {
 
     /// UDP from the phone to somebody.
     fn talk(&mut self, now: Instant, port: u16, to: SocketAddrV4, data: &[u8]) {
+        if !self.on || to.port() == 0 || !(self.allowed)(*to.ip()) {
+            return;
+        }
         let i = match self.talks.iter().position(|talk| (talk.port, talk.to) == (port, to)) {
             Some(i) => i,
             None => {
-                if !self.on || to.port() == 0 || !(self.allowed)(*to.ip()) {
-                    return;
-                }
                 // A connected socket only hears the one that it talks to.
                 let open = || {
                     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
@@ -343,9 +402,10 @@ impl Internet {
         if Arc::strong_count(&self.threads) > THREADS {
             return; // the phone asks again
         }
+        let Some(permit) = Worker::take() else { return };
         let (sender, thread, allowed) = (self.answers.0.clone(), self.threads.clone(), self.allowed);
         let look_up = move || {
-            let _thread = thread;
+            let (_thread, _permit) = (thread, permit);
             let found = (&question.name[..], 0).to_socket_addrs().ok();
             // An address that may not be called is not told either, nor that there is one: names in
             // the user's network are not the phone's business.
@@ -641,6 +701,11 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    mod namespace_tests {
+        include!("internet_namespace_tests.rs");
+    }
+
     fn at(address: [u8; 4], port: u16) -> SocketAddrV4 {
         SocketAddrV4::new(address.into(), port)
     }
@@ -649,14 +714,70 @@ mod tests {
     fn only_the_internet_is_public() {
         for no in [
             "0.0.0.0", "10.0.0.1", "100.64.0.1", "100.127.255.255", "127.0.0.1", "169.254.169.254", "172.16.0.1", "172.31.255.255",
-            "192.0.0.1", "192.0.2.1", "192.88.99.1", "192.168.1.1", "198.18.0.1", "198.19.0.1", "198.51.100.1", "203.0.113.1",
+            "192.0.0.1", "192.0.2.1", "192.31.196.1", "192.52.193.1", "192.88.99.1", "192.175.48.1", "192.168.1.1",
+            "198.18.0.1", "198.19.0.1", "198.51.100.1", "203.0.113.1",
             "224.0.0.1", "239.255.255.250", "240.0.0.1", "255.255.255.255",
         ] {
             assert!(!is_public(no.parse().unwrap()), "{no}");
         }
-        for yes in ["1.1.1.1", "9.9.9.9", "100.63.0.1", "100.128.0.1", "172.15.0.1", "172.32.0.1", "192.167.0.1", "223.255.255.1"] {
-            assert!(is_public(yes.parse().unwrap()), "{yes}");
+        // Positive cases depend on the host's routes; the namespace test covers them.
+    }
+
+    #[test]
+    fn own_addresses_and_networks_include_host_routes_and_unknown_masks() {
+        for prefix in [0, 8, 16, 24, 31, 32] {
+            let own = if_addrs::Ifv4Addr {
+                ip: Ipv4Addr::new(11, 2, 3, 4),
+                netmask: Ipv4Addr::from(if prefix == 0 { 0 } else { u32::MAX << (32 - prefix) }),
+                prefixlen: prefix,
+                broadcast: None,
+            };
+            assert!(on_own_network(own.ip, &own), "/{prefix}");
+            assert_eq!(on_own_network(Ipv4Addr::new(11, 2, 3, 5), &own), prefix > 0 && prefix < 32, "/{prefix}");
+            assert!(!on_own_network(Ipv4Addr::new(12, 2, 3, 4), &own), "/{prefix}");
         }
+    }
+
+    #[test]
+    fn a_connection_is_checked_again_before_phone_data_is_sent() {
+        static CHECKS: AtomicUsize = AtomicUsize::new(0);
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let to = at([127, 0, 0, 1], server.local_addr().unwrap().port());
+        let peer = thread::spawn(move || {
+            let (mut stream, _) = server.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            assert_eq!(stream.read(&mut [0; 32]).unwrap(), 0, "no phone data after permission changes");
+        });
+        let mut phone = Phone::new(true);
+        // Initial guard and worker guard pass; the check after connect fails.
+        phone.internet.allowed = |_| CHECKS.fetch_add(1, Ordering::Relaxed) < 2;
+        assert!(phone.talk(to, b"private").is_empty());
+        peer.join().unwrap();
+    }
+
+    #[test]
+    fn udp_partners_are_checked_again_and_cannot_be_spoofed_by_local_sockets() {
+        let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
+        peer.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+        let to = at([127, 0, 0, 1], peer.local_addr().unwrap().port());
+        let mut phone = Phone::new(true);
+        phone.internet.allowed = |_| true;
+        phone.send(to, b"before");
+        let mut data = [0; 32];
+        let (n, from) = peer.recv_from(&mut data).unwrap();
+        assert_eq!(&data[..n], b"before");
+        let stranger = UdpSocket::bind("127.0.0.1:0").unwrap();
+        stranger.send_to(b"stranger", from).unwrap();
+        phone.step();
+        assert!(phone.heard.is_empty());
+        peer.send_to(b"peer", from).unwrap();
+        phone.step();
+        assert_eq!(phone.heard, [b"peer"]);
+        phone.internet.allowed = |_| false;
+        phone.send(to, b"after");
+        assert!(peer.recv(&mut data).is_err(), "no packet after the route becomes forbidden");
+        phone.step();
+        assert!(phone.internet.talks.is_empty(), "the old socket is dropped too");
     }
 
     #[test]
