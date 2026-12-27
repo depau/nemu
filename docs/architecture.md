@@ -378,6 +378,22 @@ The current c3emu lift satisfies the first and third; the `dyn Bus` dispatch
 inside `Cpu` is the known gap to close at the nemu-family-rap layer (wrap the
 bus behind the accessor before boot work, not after).
 
+## Backlog
+
+Wishes of the user that nobody works on yet, in no order.
+
+- **Microphone** (2026-12-27): "at some point in the backlog can you add
+  microphone support?" A probe has shown that it works: a test tone went
+  through the voice recorder into an AMR file. What is needed is in the
+  [feature report](research/2026-12-27-rm561-feature-inventory.md), section
+  3.4: samples as an input of the machine, answer 0x37 to the DSP's client,
+  and Android's microphone permission, asked for when the phone first wants
+  samples. Refused = silence.
+- **Website** with a catalog of the phones, made from the profiles (decision
+  14). Needs a place first.
+- **Optional proxy for https** (decision 10), after the internet connection.
+- **"Copy apps from my phone"**, with their saved games: facts in
+  `android/design/panel-discovery.md`.
 ## Deferred, not current decisions
 
 - Add more phones later (other S40 editions, DCT4) via ngfxe-style profile data.
