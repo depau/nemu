@@ -125,6 +125,14 @@ North-star interaction (user's): plug nemu into a Windows VM running **Nokia PC 
 - Phase A note: the DKU-2-era single-stream description above is kept for history; it was wrong for RM-561.
 - **USB controller still unidentified, constrained**: needs 9 IN + 7 OUT endpoints, which makes ISP1362 unlikely; MUSB/OTG-class or TI's OMAP full-speed controller remain candidates. Cheap next probe: find the descriptor strings in the MCUSW image and trace the code that sends them.
 
+## Decisions
+
+Other documents refer to these numbers.
+
+1. **DSP firmware download**: accept into RAM if the target is RAM the firmware writes anyway (log length only); a separate sink region only for register/port targets. Tag acks [M] where driver code shows what it checks, else [I]. "0x7C = DSP" stays lori47's claim until the driver code confirms it.
+2. **LCD and frame DMA**: minimal model — accept frames, complete the DMA path (replaces the firmware's 80 ms timeout path with the real one), dump the last frame at exit as PPM (~10 lines, no new dependency; pixel format [I] until panel init is read). Nothing on the boot path needs a live view.
+3. **New secure-ROM services**: standing policy (return 1, log, fill nothing). Split if a caller misbehaves on an unfilled buffer: value derivable from the caller's own code → fill it, tag [I], cite the address; value that would be invented device identity/keys/certificates → never fabricate, document. Precedent: BD_ADDR empty fill → firmware used its own default.
+4. **icount cap**: CLI arg already accepts an override — pass 4B only on runs ending at the cap with no stop; change the default only if a clean boot truly ends past 2B, wall-time cost noted.
 ## Validation plan
 
 1. CPU: ARM926 SingleStepTests; interpreter is the oracle for any later JIT. ARMv4T suite for the 3310 core (adapted BE).
