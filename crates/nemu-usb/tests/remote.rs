@@ -217,6 +217,18 @@ fn usbip_hangs_up_on_nonsense() {
     }
 }
 
+/// There is no phone yet, so nothing that comes after the request can be handled.
+#[test]
+fn a_computer_that_waits_for_the_phone_cannot_fill_the_memory() {
+    let mut remote = Remote::default();
+    remote.open(Protocol::UsbIp);
+    remote.receive(&import("1-1"));
+    remote.receive(&[0; 1 << 20]);
+    assert!(remote.is_open(), "as much as one message");
+    remote.receive(&[0; 1 << 10]);
+    assert!(!remote.is_open());
+}
+
 /// The messages in a stream: kind, id, content.
 fn messages(mut bytes: &[u8], long: bool) -> Vec<(u32, u64, Vec<u8>)> {
     let mut all = Vec::new();

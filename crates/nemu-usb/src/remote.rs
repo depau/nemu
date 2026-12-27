@@ -39,6 +39,8 @@ pub(crate) struct Closed;
 /// Bounds for what an unknown computer may ask for, so that it cannot fill the memory.
 pub(crate) const MAX_TRANSFER: usize = 1 << 20;
 pub(crate) const MAX_WAITING: usize = 256;
+/// One message with its header.
+const MAX_INPUT: usize = MAX_TRANSFER + 64;
 
 /// Lends the phone to one computer at a time. The host has the connection: it calls
 /// [`Remote::open`], moves bytes with [`Remote::receive`] and [`Remote::output`], and ends
@@ -98,7 +100,9 @@ impl Remote {
             return;
         };
         self.input.extend(bytes);
-        if session.receive(&mut self.input, &mut self.port, &mut self.output).is_err() {
+        let result = session.receive(&mut self.input, &mut self.port, &mut self.output);
+        // What is left is an unfinished message, or came before the computer got the phone.
+        if result.is_err() || self.input.len() > MAX_INPUT {
             self.end();
         }
     }
