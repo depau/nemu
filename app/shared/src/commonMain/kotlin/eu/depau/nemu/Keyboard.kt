@@ -46,6 +46,8 @@ class Keyboard(private val keypad: Keypad) {
             if (key !in down.values) keypad.release(key)
             return true
         }
+        // A letter also comes a second time, as text.
+        if (event.type != KeyEventType.KeyDown) return false
         val key = phoneKey(event) ?: return false
         // A key that is held repeats itself.
         if (event.key !in down && keypad.press(key)) down[event.key] = key
