@@ -942,7 +942,23 @@ that to a phone with its screen off, probably while it tries to suspend [I].
 What does concern nemu: at normal speed Android keeps the cores at about 1 GHz, and there it
 runs 200 to 280 M instructions a second of those that are not skipped. A slice of 10 ms then
 takes 4 to 6 ms in the middle and 20 to 28 ms at worst, so sound needs a buffer of more than
-30 ms. To be measured again in the app, in front and with the screen on.
+30 ms.
+
+**In the app** (2026-12-27, in front, screen on, release build from before the display was
+copied in rows): the JIT works in the app's sandbox. Snake over 40 s after about 15 s in the
+game, one run each, keys through `adb`:
+
+| | Interpreter | JIT |
+|---|---|---|
+| CPU time of the phone's thread | 107% of a core | 74% |
+| CPU time for generating code | none | 6% |
+| Speed in two samples | 80 and 101% | 99 and 99% |
+| Current of the whole Pixel, median | 1880 mA | 296 mA |
+
+The CPU times compare badly, because Android clocked a big core at 3 GHz for the
+interpreter and stayed far lower for the JIT. The current shows the difference. A run of 95 s
+with the JIT gave the same: 291 mA. Android counted no gaps in the sound, but the scripted
+snake soon dies and the sound stops there, so sound over a long game is still open.
 
 ### What is left in settled play
 
