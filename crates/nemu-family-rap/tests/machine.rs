@@ -64,15 +64,15 @@ fn retail_records_round_trip() {
 fn mmio_is_logged_and_reads_zero() {
     let mut m = machine(vec![], &[]);
     let bus = m.cpu.bus_mut();
-    bus.write32(0x2002_2204, 0x0550_0000).unwrap();
-    assert_eq!(bus.read32(0x2002_2204), Ok(0));
+    bus.write32(0x2002_2104, 0x0550_0000).unwrap();
+    assert_eq!(bus.read32(0x2002_2104), Ok(0));
     // The INTC pending register now reads the pending IRQ number
     // (0xFFFFFFFF = none) [M] — as a byte load that is 0xFF.
     assert_eq!(bus.read8(0x4000_0008), Ok(0xFF));
     assert_eq!(bus.read8(0x4000_0008), Ok(0xFF));
     let log = m.mmio.lock().unwrap();
-    assert_eq!(log[&(0x2002_2204, true)], (1, 0x0550_0000));
-    assert_eq!(log[&(0x2002_2204, false)], (1, 0));
+    assert_eq!(log[&(0x2002_2104, true)], (1, 0x0550_0000));
+    assert_eq!(log[&(0x2002_2104, false)], (1, 0));
     // the pending read is logged with the value it returned (0xFFFFFFFF)
     assert_eq!(log[&(0x4000_0008, false)], (2, 0xFFFF_FFFF));
     assert_eq!(log.len(), 3);
@@ -521,7 +521,7 @@ fn dsp_machine() -> RapMachine {
 const DSP_HELLO: [u8; 16] = [0, 0, 0x10, 0, 4, 3, 2, 1, 0, 0, 1, 0x18, 0, 0, 0xF0, 9];
 
 #[test]
-fn dsp_speaks_first_and_answers_the_alive_poll() {
+fn dsp_speaks_first_and_answers_the_alive_poll_and_the_mode_request() {
     let mut m = dsp_machine();
     m.run(3 * MS).unwrap();
     assert_eq!(pending(&mut m), u32::MAX, "no message before the shared memory is known");
@@ -547,6 +547,13 @@ fn dsp_speaks_first_and_answers_the_alive_poll() {
     let last = dsp.messages.last().unwrap();
     assert_eq!((last.to_dsp, &last.bytes[..]), (false, &[0x12, 0, 0x7C, 0xDA, 0, 4, 5, 0, 9, 0][..]));
     assert!(dsp.messages.iter().any(|d| d.bytes[3] == 0xF2 && d.to_string().contains("no answer")));
+    drop(dsp);
+
+    // the MTC's request from 0xF044A9B0, transaction 1: transmitter off
+    dsp_send(&mut m, 3, 2, &[0x12, 0x7C, 0, 0xE6, 0, 6, 6, 0x3A, 1, 0xF0, 0, 4, 0x15, 0, 0, 0]);
+    m.run(3 * MS).unwrap();
+    let dsp = m.dsp.lock().unwrap();
+    assert_eq!(dsp.messages.last().unwrap().bytes, [0x12, 0, 0x7C, 0xE6, 0, 6, 0x3A, 6, 1, 0xF0, 0x16, 0]);
 }
 
 #[test]

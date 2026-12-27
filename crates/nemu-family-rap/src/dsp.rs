@@ -67,6 +67,8 @@ const DEVICE: u8 = 0x7C;
 const MEDIUM: u8 = 0x12;
 /// Resource of the alive poll (0xF0456070) \[M\].
 const ALIVE: u8 = 0xDA;
+/// Resource of the DSP's side of the MTC, the phone's mode server (0xF044A9B0) \[M\].
+const MODE: u8 = 0xE6;
 
 /// Time the DSP takes to start, for each step of the link setup, and to answer
 /// \[I\]. It must not be 0: the handlers clear their line at the end.
@@ -106,6 +108,12 @@ fn answer(message: &[u8]) -> Option<Vec<u8>> {
         // resource (0xF04536AE) and resets with reason 9 without it [M].
         [MEDIUM, DEVICE, from, ALIVE, 0, 4, _, object, id, _] => {
             Some(vec![MEDIUM, from, DEVICE, ALIVE, 0, 4, object, 0, id, 0])
+        }
+        // Common message (0xF0) 0x15: the modem may transmit (1) or not (0). The
+        // MTC waits up to 10 s for 0x16 with the same number and 0 = done
+        // (0xF044B56A), and with it every change of mode [M].
+        [MEDIUM, DEVICE, from, MODE, 0, 6, to, object, id, 0xF0, 0x15, _] => {
+            Some(vec![MEDIUM, from, DEVICE, MODE, 0, 6, object, to, id, 0xF0, 0x16, 0])
         }
         _ => None,
     }

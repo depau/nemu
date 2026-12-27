@@ -22,7 +22,7 @@
 //! | 1 of both | interrupt status, write 1 to clear; no source is modelled |
 //! | AVILMA 8 | ADC: channel in bits 10 to 13, result in bits 0 to 9 (0xF03D2118) |
 //! | AVILMA 0x0E, 0x18, 0x19, BETTY 7 | switches of the pin loops, see [`crate::gpio`] |
-//! | AVILMA 0x16 | status: bit 8 = battery present, bit 12 = charger present |
+//! | AVILMA 0x16 | status: bit 8 = battery present, bit 12 = charger present, bit 13 = SIM card detected |
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -43,7 +43,12 @@ const AVILMA_ID: u16 = 0x0280;
 const BETTY_ID: u16 = 0x0B00;
 /// AVILMA status: battery present, no charger. With bit 8 clear the firmware
 /// takes the battery as missing (0xF01655B6, 0xF0167F9A) and powers off \[M\].
-const AVILMA_STATUS: u16 = 0x0100;
+///
+/// Bit 13 is the SIM card's switch (0xF0421100) \[M\]. nemu has no card, but sets
+/// the bit \[I\]: with it clear the reader's driver goes to sleep without a word
+/// to the SIM server, and the boot waits forever. With it set the driver finds out
+/// by itself that no card answers, and the phone asks to start without one.
+const AVILMA_STATUS: u16 = 0x2100;
 
 /// ADC results for a good battery, by the firmware's default calibration at
 /// 0xF0E17084 \[M\]. An input of `raw` is `1.3196 * raw` mV; 1023 is full scale.

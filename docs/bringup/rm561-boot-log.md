@@ -7,6 +7,154 @@ Reproduce with `cargo run --release --example nemu-boot-rm561` (needs your own
 `rm561__09.98.mcusw`, with the `.ppm_mh` and `.image_mh_blac` files beside it; pass
 the path of the `.mcusw` if it is not in `firmware/`).
 
+## 2026-12-27 (second night): first dialog; 22 of 24 service groups done
+
+**Result:** the phone shows its first dialog, "Start up phone without SIM card?". The
+example presses "Accept", and the firmware goes on through groups 19 to 23: NORMAL_ENTRY,
+FLIGHT_CHECK, SECURITY, MINIMAL_UI and NORMAL_SERV. While it creates group 24, NORMAL_UI,
+the DRM code asserts: it asks the secure ROM for a key that nemu does not have. The run
+ends by itself at 3004 M instructions, after 57 s, so the default limit is now 4000 M.
+
+### Iterations
+
+| Item | 1 | 2 | 3 | 4 |
+|---|---|---|---|---|
+| Change | SIM detect bit, display with DMA, key matrix | key "Accept" at 1500 M | the DSP answers the mode request | small images read in place from NOR |
+| End | idle, dialog on the display | idle | reset with reason 3 at 2003.9 M, "Contact service" | assert, reset with reason 13, icount 3003906251 |
+| Cause | nobody presses a key | group 20 waits 10 s for the DSP | security self-test: PA_ESN not found | no DRM key |
+| Groups done | 0 to 15, 17 | and 19 | and 20 | and 21, 22, 23 |
+
+### Corrections to the entry below
+
+- Service 0x54 was not the one that hung. In the group object, state 5 means "asked" and 2
+  means "answered" (0xF0463368, 0xF04639C2) \[M\]; the entry had them the wrong way round.
+  Service 0x54 answered at 572 M. The other one, 0xF0, did not.
+- Resource 0x08 there is a component manager, CM_CORE_LO (0xF0ED4D08), and 0x16 is CM_UI
+  (0xF0ED5650) \[M\]. The security server has nothing to do with it.
+- Service 0xF0 is `demo_mode_appl` (0xF10301D0). It reads the state of the SIM (0xF0422110)
+  every 100 ms and goes on once that is known \[M\].
+
+### The SIM card
+
+nemu has no SIM card and still has none. What was missing is the way to find that out.
+
+1. The reader is driven by the CPU, not by the DSP: driver 0xF0420394 to 0xF04217B4,
+   registers at 0x20036000, lines 0x8F to 0x93 \[M\]. lori47 took its messages for DSP
+   messages. The blocks at 0x20030400 to 0x20030600 are UARTs.
+2. Bit 13 of AVILMA's status register is the card's switch (0xF0421100) \[M\]. nemu had it
+   clear. The driver then goes to sleep and tells nobody, so the state stays "unknown".
+3. With the bit set the driver powers the card up at 425 M and at 899 M, waits 2 s for an
+   answer each time, and reports "no SIM" at 1370 M. The dialog follows at 1373 M.
+
+That a phone without a card has this bit set is \[I\]. Real ones start without a card, and
+in this firmware they could not with the bit clear.
+
+### Display and keys
+
+- The display controller and its DMA channel are modelled, see `lcd.rs`. A frame is 57600
+  words, 3 bytes for each pixel, red first. 100 ns for a byte is a guess \[I\].
+- The example writes the last frame to `target/rm561-frame.ppm`. To see the dialog, stop the
+  run before the key: `... --example nemu-boot-rm561 -- <mcusw> 1450000000`.
+- The keys are a 5x4 matrix on GPIO bank 1, see `keypad.rs`. The columns used to read low,
+  so all 20 keys looked pressed. Key 11 is the centre key ("Accept"). Key 10 is the right
+  selection key ("Reject"), which switches the phone off.
+- There is no input from the user. The example has a list of keys and times (`KEYS`).
+
+### Flight mode
+
+Without a SIM card the phone starts in flight mode. The mode server (MTC) asks resource 0xE6
+of the DSP to switch the transmitter off: common message 0x15 (0xF044A9B0). It wants 0x16
+back, with the same number and 0 = done (0xF044B56A) \[M\]. Without an answer it goes on after
+10 s. nemu now answers.
+
+### The table of protected applications was overwritten
+
+Group 21 runs the self-tests again. The security test looked for "PA_ESN" in PASUBTOC and did
+not find it, so the phone went to mode 8 and showed "Contact service". The name is in the
+flash, at 0x492D4. nemu's copy in SDRAM was full of page table entries.
+
+nemu had copied the small images to 0x18001000, as lori47 does. The firmware puts its own
+page tables at 0x18000000 and up, and keeps only the page of the image table out of its
+allocator \[M, 0xF010339C and runs with other addresses\]. So the copies could not last.
+lori47's "PA_CRYPT not found" in group 24 is most likely the same fault \[I\].
+
+The table now points into the flash (VA 0xC00492C0 and so on), as it already did for DSP0. A
+fourth boot tag 8 maps 0x40000 to 0x13FFFF there; that tag is constructed \[I\].
+
+- The security test passes now, and not because of an invented answer: the flash has no NPC
+  certificate, and the firmware takes that (-3 from 0xF0401D5E) as nothing to check \[M\].
+- Secure-ROM service 0x12 is new, with 10 calls. It runs an application from PASUBTOC; r2 is
+  its address in the flash \[M\]. nemu returns 1 and fills nothing.
+- The self-test of the display fails (0xF04794A8), probably since the panel gives no ID
+  \[I\]. It has no visible effect.
+- Group 21 needs 6 s, from 1545 M to 2958 M. What it waits for has not been read.
+
+### Why it stops
+
+1. Service 0xAF of group 24 sets up the DRM database (0xF07507F0) and asks for 16 bytes with
+   0xF03F2986, item 0xF \[M\].
+2. That calls secure-ROM service 0x12 with PA_CRYPT (flash 0x501D0) at 3003.70 M. The
+   application should write a status, an address and a length. nemu fills nothing.
+3. The status is 0, so the result has length 0, and 0xF0750834 asserts \[M\].
+
+The 16 bytes are most likely a key made from this phone's own secret \[I\]. nemu does not
+invent keys, so this needs a decision and its own slice.
+
+### Next fix
+
+Decide what PA_CRYPT returns. The input is known (a constant at 0xD8012F98, 16 bytes, item
+0xF, variant 1), the secret is not. A fixed key that is clearly nemu's own would let the boot
+go on, but files encrypted by a real phone could not be read with it. Group 25, MTC_DEFAULT,
+is the only one behind this group.
+
+### Transcript
+
+From the default run. The camera's lines, the Bluetooth patch and most calls are left out.
+
+```text
+reset, entry 0xF01003D0, tags at 0x18020000, image table at 0x18010800
+  icount 1500081604  Key(11) down
+  icount 1530691296  Key(11) up
+  stop: stall: a full chunk in a tight loop
+  pc 0xF029A26A (Thumb, Flash), icount 3003906251
+  r0-r12: FFD32D00 2 FFD50000 F029A22B D F0ED5650 D80DA23C 0 0 0 0 0 0
+  sp D8CED228 lr F029A23D cpsr 200001FF sctlr 0009317F
+  IRQs delivered 542, INTC pending None, timer-44 load 0xF73
+  secure-ROM calls (HLE): 23
+    service 0x12 r0=30ECDF0C r1=1F r2=0004A040 r3=0 [r2]=83B2662F -> 1 to F040170B, icount 371365045
+    service 0x12 r0=30ECDF0C r1=1F r2=0004BEF0 r3=0 [r2]=83B2662F -> 1 to F0401F11, icount 371367942
+    service 0x12 r0=30ECDF0C r1=1F r2=0004BEF0 r3=0 [r2]=83B2662F -> 1 to F040204F, icount 371369297
+    service 0x12 r0=30ECDF0C r1=1F r2=0004BEF0 r3=0 [r2]=83B2662F -> 1 to F040204F, icount 371370907
+    service 0x12 r0=30ECDF0C r1=1F r2=0004F320 r3=0 [r2]=83B2662F -> 1 to F0401775, icount 374663930
+    service 0x12 r0=30ECDF0C r1=1F r2=0004F320 r3=0 [r2]=83B2662F -> 1 to F0401775, icount 527926181
+    service 0x12 r0=30ECDF0C r1=1F r2=00049460 r3=0 [r2]=83B2662F -> 1 to F04017D9, icount 645516837
+    service 0x1B r0=30ECDF8C r1=0 r2=00000001 r3=18E053EC -> 1 to F0401E5B, icount 1545006184
+    service 0x12 r0=30ECDF0C r1=1F r2=0004A040 r3=0 [r2]=83B2662F -> 1 to F040170B, icount 1545016651
+    service 0x12 r0=30ECDF0C r1=1F r2=000501D0 r3=0 [r2]=83B2662F -> 1 to F0401C43, icount 3003703874
+  I2C transfers: 81
+  Bluetooth packets: 106
+  DSP messages: 50
+    to DSP  : resource 0xE6: 12 7C 00 E6 00 3E 06 30 00 1B 00 07 20 08 00 01 00 00 00 00 20 08 01 01 ... 68 bytes, no answer, icount 371537210
+    to DSP  : resource 0xE6: 12 7C 00 E6 00 06 00 33 01 0D 00 00, no answer, icount 373826195
+    to DSP  : resource 0xE6: 12 7C 00 E6 00 06 00 3A 00 48 00 18, no answer, icount 374658411
+    to DSP  : resource 0xE6: 12 7C 00 E6 00 06 06 3A 00 F0 15 01, icount 374687111
+    from DSP: resource 0xE6: 12 00 7C E6 00 06 3A 06 00 F0 16 00, icount 374923956
+    to DSP  : resource 0xE6: 12 7C 00 E6 00 06 06 86 1E 10 00 02, no answer, icount 527956828
+    to DSP  : resource 0xE6: 12 7C 00 E6 00 06 06 3A 01 F0 15 00, icount 1508926017
+    from DSP: resource 0xE6: 12 00 7C E6 00 06 3A 06 01 F0 16 00, icount 1509162855
+    to DSP  : resource 0xE6: 12 7C 00 E6 00 06 06 37 00 03 00 01, no answer, icount 1511562918
+  CBUS registers used: 52
+  LCD: 4377600 bytes of pixels
+  recent blocks: F029A26A
+  Flash 0xF0100000+0x1152000: 7551 loads, 0 stores
+  Flash 0x00000000+0x4000000: 8063345 loads, 559874 stores
+  Flash 0x30100000+0x1152000: 258353159 loads, 0 stores
+  Flash 0x314E0000+0x8A0000: 600933 loads, 0 stores
+  Ram 0x08000000+0x100000: 32652 loads, 11331 stores
+  Ram 0x18000000+0x2000000: 1635719379 loads, 421601294 stores
+  registers touched: 245
+```
+
 ## 2026-12-27 (evening): PPM and content loaded; 17 of 24 service groups done
 
 **Result:** the data abort is gone. With all three flash files loaded and the PPM

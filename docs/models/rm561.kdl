@@ -134,11 +134,19 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
     component "trace-port" evidence="I" base=0x20100000 size=0x100000 va=0xFFB00000
 
     component "lcd" evidence="H" base=0x20022200 va=0xFFD22200 width=240 height=320 {
-        // +0x04 config, +0x08 status (bit 3 = ready), +0x10 command/data, +0x14 data.
+        // From the driver at 0xF021FA24..0xF021FC0C. +0x04 starts a transfer: bits
+        // 0..17 = bytes - 1, bit 18 = data (else a command). +0x08 bit 3 = ready.
+        // +0x0C and +0x14 set the byte order of a word.
+        transfer-offset 0x04 evidence="M"
         status-offset 0x08 evidence="M"
-        command-offset 0x10 evidence="M"
-        data-offset 0x14 evidence="M"
-        // Panel ID unknown.
+        data-offset 0x10 evidence="M"
+        // The panel takes MIPI DCS commands: 0x2A, 0x2B window, 0x2C pixels, 3 bytes
+        // each, red first (the logo comes out blue). Frames go over DMA channel 0;
+        // the driver gives up after 80 ms.
+        commands "MIPI DCS" evidence="H"
+        bytes-per-pixel 3 evidence="M"
+        byte-time-ns 100 evidence="I"
+        // Panel ID unknown. The display's self-test fails, without effect so far.
     }
 
     // Message link to the DSP, "MDI" in the firmware's own strings. The base is a
@@ -248,7 +256,7 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
     }
     // Six one-shot channels at +0x480 + 0x400 * n, lines 0 to 5 (0xF03D2DEE), and
     // four ring-buffer channels at +0x1C80, lines 6 to 9 (0xF03D30B4). nemu runs
-    // only the transfers of the Bluetooth UART.
+    // only the transfers of the Bluetooth UART and the display.
     component "dma" evidence="M" base=0x20040780 va=0xFFD40780
     component "pin-mux" evidence="M" base=0x20031C00 va=0xFFD31C00
     component "clock-control" evidence="M" base=0x20032D80 va=0xFFD32D80  // bit 0 = ready
@@ -272,8 +280,10 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
         // Register 0. 0xF0479B56 expects 0x2xx with bit 7 set, together with
         // BETTY's 0xBxx. The revision (low bits) is unknown.
         chip-id 0x0280 evidence="M"
-        // Register 0x16: 0x100 = battery present, 0x1000 = charger present.
-        status 0x0100 evidence="M"
+        // Register 0x16: 0x100 = battery present, 0x1000 = charger present, 0x2000 =
+        // SIM card detected (0xF0421100). Without 0x2000 the reader's driver stays
+        // silent and the boot waits forever, so nemu sets it with no card behind it.
+        status 0x2100 evidence="I"
         // Register 8: channel in bits 10..13, 10-bit result (0xF03D2118).
         adc-register 0x08 evidence="M"
         adc-channel-battery-voltage 8 evidence="M"
@@ -379,5 +389,19 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
         if13 "02/FD/00 vendor, purpose unknown"
         if14 "0A/00/00 data of 13; alt1 89 interrupt, 09 bulk"
     }
-    component "keypad" evidence="M" matrix="5x4"  // key positions unknown
+    // On GPIO bank 1 (0x20031CC4..0x20031DBC). Rows are pins 0x20..0x24, driven low
+    // one at a time, columns 0x27..0x2A, low = pressed (0xF0E17F20, scan 0xF017749E).
+    // Key = column * 5 + row, codes in the table at 0xF0E17F96.
+    component "keypad" evidence="M" matrix="5x4" irq=200 {
+        row-pins "0x20 0x21 0x22 0x23 0x24" evidence="M"
+        column-pins "0x27 0x28 0x29 0x2A" evidence="M"
+        keys-1-to-9 "2 3 4 7 8 9 12 13 14" evidence="M"
+        keys-star-0-hash "17 18 19" evidence="M"
+        key-centre 11 evidence="M"           // answered "Accept" in a run
+        key-right-selection 10 evidence="M"  // answered "Reject" in a run
+        // The others (0, 1, 5, 6, 15, 16) are not identified.
+    }
+    // SIM card reader, not modelled: nemu has no card. Driver 0xF0420394..0xF04217B4,
+    // lines 0x8F..0x93. It waits 2 s for the ATR, tries twice, then reports "no SIM".
+    component "sim-reader" evidence="M" base=0x20036000 va=0xFFD36000
 }

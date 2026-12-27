@@ -1,4 +1,5 @@
-//! DMA controller at PA 0x20040780, as far as the Bluetooth UART uses it.
+//! DMA controller at PA 0x20040780, as far as the Bluetooth UART and the display
+//! use it.
 //!
 //! Register map from the driver in mcusw 09.98 \[M\]. It has two kinds of
 //! channel:
@@ -30,13 +31,14 @@
 //! | `0x20042700` | threshold |
 //!
 //! Which device a one-shot channel serves is only visible in its addresses.
-//! Channels that do not touch the Bluetooth UART are logged and never complete.
+//! Channels that touch neither the Bluetooth UART nor the display are logged and
+//! never complete.
 
 use std::sync::{Arc, Mutex};
 
 use nemu_core::Component;
 
-use crate::{bluetooth, intc::IntcState, note, MmioLog, PhysBus};
+use crate::{bluetooth, intc::IntcState, lcd, note, MmioLog, PhysBus};
 
 pub(crate) const BASE: u32 = 0x2004_0780;
 pub(crate) const SIZE: u32 = 0x2080;
@@ -51,6 +53,7 @@ const HEAD: usize = 3;
 const HEAD_BITS: usize = 4;
 const SOURCE: usize = 5;
 const DEST: usize = 8;
+const DEST_BITS: usize = 10;
 const COUNT: usize = 11;
 
 // rows of the ring channels, 0x40 bytes each
@@ -104,7 +107,7 @@ impl DmaState {
             }
             self.started[n] = false;
             let head = (r[HEAD_BITS] / 8).min(4) as usize;
-            let len = r[COUNT] as usize + 1;
+            let len = (r[COUNT] as usize + 1) * r[DEST_BITS] as usize / 8;
             let bytes = r[HEAD].to_le_bytes().into_iter().skip(4 - head).map(Some);
             let rest = (0..).map(|i| bus.load_memory(r[SOURCE].wrapping_add(i)));
             let done = now + len as u64 * byte_insns;
@@ -182,7 +185,7 @@ impl Component for Dma {
                 s.done_at[n] = None;
                 intc.set_line(n as u32, false);
                 let dest = s.one_shot[n][DEST];
-                if value != 0 && dest != bluetooth::TX_DATA {
+                if value != 0 && dest != bluetooth::TX_DATA && dest != lcd::DATA {
                     let register = BASE + offset + 4 * (DEST - START) as u32;
                     note(&self.log, register, true, dest, "dma, never completes");
                 }

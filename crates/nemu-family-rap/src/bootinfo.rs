@@ -216,20 +216,22 @@ pub const RM561_TAGS: u32 = 0x1802_0000;
 pub const RM561_IMAGE_TABLE: u32 = 0x1801_0800;
 
 /// The boot info a stand-in boot loader hands the RM-561 firmware, as
-/// (address, bytes) blocks to place in SDRAM: tag list, image table, and RAM
-/// copies of the small images \[M, layout of lori47's default_cfg\].
-pub fn rm561_boot_info(nor: &[u8]) -> Vec<(u32, Vec<u8>)> {
-    // name, RAM address, flash source, size
-    const COPIES: [(&str, u32, usize, usize); 3] = [
-        ("PASUBTOC", 0x1800_1000, 0x492C0, 0xEA40),
-        ("PAPUBKEYS", 0x1800_FB00, 0x582C0, 0x600),
-        ("NOR_DATA_CF", 0x1801_0100, 0x592C0, 0x4C0),
-    ];
+/// (address, bytes) blocks to place in SDRAM: tag list and image table.
+///
+/// The small images are read in place from NOR, like DSP0. lori47 copies them to
+/// SDRAM at 0x18001000, but the firmware keeps only the page of the table itself
+/// out of its allocator: it puts its page tables at 0x18000000 and over the copy
+/// of PASUBTOC \[M, 0xF010339C and runs\].
+pub fn rm561_boot_info() -> Vec<(u32, Vec<u8>)> {
     let entry = |name, addr: u32, size| ImageEntry::new(addr.wrapping_sub(RM561_IMAGE_TABLE), size, 0, 0, name);
-    let mut entries = vec![entry("MCUSW", crate::MCUSW_BASE, crate::MCUSW_SIZE)];
-    entries.extend(COPIES.map(|(name, ram, _, size)| entry(name, ram, size as u32)));
-    entries.push(entry("DSP0", 0xC138_0000, 0x18_B480)); // read in place from NOR
-    entries.push(ImageEntry::terminator());
+    let entries = [
+        entry("MCUSW", crate::MCUSW_BASE, crate::MCUSW_SIZE),
+        entry("PASUBTOC", 0xC004_92C0, 0xEA40),
+        entry("PAPUBKEYS", 0xC005_82C0, 0x600),
+        entry("NOR_DATA_CF", 0xC005_92C0, 0x4C0),
+        entry("DSP0", 0xC138_0000, 0x18_B480),
+        ImageEntry::terminator(),
+    ];
 
     let mut tags = BootInfoBuilder::new();
     tags.power_on_reason(1);
@@ -243,12 +245,11 @@ pub fn rm561_boot_info(nor: &[u8]) -> Vec<(u32, Vec<u8>)> {
     tags.nor_bank(0x4000_0000, 0, 0x89, 0x8982);
     tags.nor_subregion(crate::MCUSW_SIZE, crate::MCUSW_PA_BASE); // -> VA 0xF0100000
     tags.nor_subregion(crate::PPM_SIZE, crate::PPM_PA_BASE); // -> VA 0xF14E0000
+    tags.nor_subregion(0x10_0000, 0x4_0000); // -> VA 0xC0040000, certificates
     tags.nor_subregion(0x0300_0000, 0x0100_0000); // -> VA 0xC1000000
     tags.end();
 
-    let mut blocks = vec![(RM561_TAGS, tags.build()), (RM561_IMAGE_TABLE, build_image_table(&entries))];
-    blocks.extend(COPIES.map(|(_, ram, flash, size)| (ram, nor[flash..flash + size].to_vec())));
-    blocks
+    vec![(RM561_TAGS, tags.build()), (RM561_IMAGE_TABLE, build_image_table(&entries))]
 }
 
 #[cfg(test)]
@@ -309,9 +310,7 @@ mod tests {
 
     #[test]
     fn rm561_images_resolve_inside_sdram() {
-        // distinct bytes per flash offset, so a wrong copy source shows
-        let nor: Vec<u8> = (0..0x6_0000u32).map(|i| (i ^ (i >> 8)) as u8).collect();
-        let blocks = rm561_boot_info(&nor);
+        let blocks = rm561_boot_info();
         let word = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
 
         let tags = &blocks.iter().find(|b| b.0 == RM561_TAGS).unwrap().1;
@@ -347,14 +346,13 @@ mod tests {
         assert_eq!(find("MCUSW"), crate::MCUSW_BASE);
         assert_eq!(find("DSP0"), 0xC138_0000);
         for (name, flash) in [("PASUBTOC", 0x492C0), ("PAPUBKEYS", 0x582C0), ("NOR_DATA_CF", 0x592C0)] {
-            let data = &blocks.iter().find(|b| b.0 == find(name)).unwrap().1;
-            assert_eq!(data[..], nor[flash..flash + data.len()], "{name}");
+            assert_eq!(find(name), 0xC000_0000 + flash, "{name}: in the flash's window");
         }
     }
 
     #[test]
     fn rm561_nor_subregions_map_to_the_addresses_the_firmware_uses() {
-        let tags = rm561_boot_info(&[0; 0x6_0000]).remove(0).1;
+        let tags = rm561_boot_info().remove(0).1;
         let mut words = tags.chunks(4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
         let (mut bank, mut regions) = (None, Vec::new());
         while let (Some(ty), Some(size)) = (words.next(), words.next()) {
@@ -369,7 +367,12 @@ mod tests {
         let mapped = regions.iter().map(|(base, size)| (0xC000_0000 + (base - bank.unwrap()), *size));
         assert_eq!(
             mapped.collect::<Vec<_>>(),
-            [(0xF010_0000, 0x0115_2000), (0xF14E_0000, 0x008A_0000), (0xC100_0000, 0x0300_0000)]
+            [
+                (0xF010_0000, 0x0115_2000),
+                (0xF14E_0000, 0x008A_0000),
+                (0xC004_0000, 0x0010_0000),
+                (0xC100_0000, 0x0300_0000),
+            ]
         );
     }
 

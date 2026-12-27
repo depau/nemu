@@ -46,6 +46,8 @@ pub mod dsp;
 pub mod gpio;
 pub mod i2c;
 pub mod intc;
+pub mod keypad;
+pub mod lcd;
 pub mod nor;
 pub mod secure_rom;
 
@@ -66,6 +68,8 @@ use dsp::{Dsp, DspState};
 use gpio::{Gpio, GpioState};
 use i2c::{I2cState, RapI2c};
 use intc::{IntcState, RapIntc};
+use keypad::{Key, Keypad, KeypadState};
+use lcd::{Lcd, LcdState};
 use nor::Nor;
 use secure_rom::SecureCall;
 
@@ -125,20 +129,28 @@ const CPU_HZ: u128 = 235_000_000;
 
 /// Peripheral windows (name, physical base, size), from the static MMU table
 /// at MCUSW+0x5500 \[M\]. Names say what is known to live inside. The table's
-/// 0x20030000 window is split around the CBUS and I2C controllers, GPIO bank 2
-/// and the DSP's start bit, the 0x20040000 window around the semaphore block,
-/// the DSP's doorbell and the DMA controller.
-pub const PERIPHERALS: [(&str, u32, u32); 26] = [
+/// 0x20020000 window is split around the display controller, the 0x20030000
+/// window around the CBUS and I2C controllers, GPIO banks 1 and 2 and the DSP's
+/// start bit, the 0x20040000 window around the semaphore block, the DSP's
+/// doorbell and the DMA controller.
+pub const PERIPHERALS: [(&str, u32, u32); 33] = [
     ("block-14000000", 0x1400_0000, 0x1000),
     ("block-20010000", 0x2001_0000, 0x1000),
-    ("lcd (0x20022200)", 0x2002_0000, 0x3000),
+    ("block-20020000", 0x2002_0000, 0x2200),
+    ("lcd", lcd::BASE, lcd::SIZE),
+    ("block-20020000", 0x2002_2220, 0xDE0),
     ("block-20030000", 0x2003_0000, 0x700),
     ("cbus", cbus::BASE, 0x40),
     ("pin-mux (0x20031C00)", 0x2003_0740, 0x1560),
     ("gpio-2", gpio::FUNCTION, 4),
-    ("pin-mux (0x20031C00)", 0x2003_1CA4, 0x2C),
+    ("pin-mux (0x20031C00)", 0x2003_1CA4, 0x20),
+    ("keypad", keypad::OUTPUT_BASE, 8),
+    ("pin-mux (0x20031C00)", 0x2003_1CCC, 4),
     ("gpio-2", gpio::OUTPUT_BASE, 0x10),
-    ("pin-mux (0x20031C00)", 0x2003_1CE0, 0xE0),
+    ("pin-mux (0x20031C00)", 0x2003_1CE0, 0x14),
+    ("keypad", keypad::DIRECTION_BASE, 8),
+    ("pin-mux (0x20031C00)", 0x2003_1CFC, 0x80),
+    ("keypad", keypad::INPUT_BASE, 0x44),
     ("gpio-2", gpio::INPUT_BASE, 0x40),
     ("pin-mux (0x20031C00)", 0x2003_1E00, 0x400),
     ("i2c", i2c::BASE, 0x40),
@@ -447,16 +459,21 @@ pub struct PhysBus {
     pub last_fault: Option<Access>,
 }
 
+/// The devices behind the registers, shared with the [`RapMachine`].
+struct Devices<'a> {
+    log: &'a MmioLog,
+    timers: &'a Arc<Mutex<TimersState>>,
+    i2c: &'a Arc<Mutex<I2cState>>,
+    cbus: &'a Arc<Mutex<CbusState>>,
+    bt: &'a Bluetooth,
+    dsp: &'a Arc<Mutex<DspState>>,
+    lcd: &'a Arc<Mutex<LcdState>>,
+    keypad: &'a Arc<Mutex<KeypadState>>,
+}
+
 impl PhysBus {
-    fn new(
-        nor: Rc<[u8]>,
-        log: &MmioLog,
-        timers: &Arc<Mutex<TimersState>>,
-        i2c: &Arc<Mutex<I2cState>>,
-        cbus: &Arc<Mutex<CbusState>>,
-        bt: &Bluetooth,
-        dsp: &Arc<Mutex<DspState>>,
-    ) -> Self {
+    fn new(nor: Rc<[u8]>, devices: Devices) -> Self {
+        let Devices { log, timers, i2c, cbus, bt, dsp, lcd, keypad } = devices;
         let intc = &bt.intc;
         let pins = Arc::new(Mutex::new(GpioState::default()));
         let mut regs = nemu_core::Bus::new();
@@ -482,13 +499,12 @@ impl PhysBus {
                     name,
                     ready: &[(0x04, 1), (0x08, 1), (0x0C, 1), (0x10, 1), (0x14, 1), (0x18, 1)],
                 }),
-                // LCD status: bit 3 = ready for the next word [M, polled at
-                // 0xF021FA9E; lori47]
-                "lcd (0x20022200)" => Box::new(ReadyRegs {
-                    log: log.clone(),
+                "lcd" => Box::new(Lcd { state: lcd.clone(), log: log.clone() }),
+                "keypad" => Box::new(Keypad {
                     base,
-                    name,
-                    ready: &[(0x2208, 0x8)],
+                    state: keypad.clone(),
+                    intc: intc.clone(),
+                    log: log.clone(),
                 }),
                 "gpio-2" => Box::new(Gpio {
                     base,
@@ -701,6 +717,9 @@ pub struct RapMachine {
     pub bluetooth: Arc<Mutex<BtState>>,
     /// The DSP's end of the message link, with its message log.
     pub dsp: Arc<Mutex<DspState>>,
+    /// The display, with what it shows.
+    pub lcd: Arc<Mutex<LcdState>>,
+    keypad: Arc<Mutex<KeypadState>>,
     /// IRQ exception entries performed by [`RapMachine::run`].
     pub irq_count: u64,
     /// Every secure-ROM call so far, in order.
@@ -721,7 +740,19 @@ impl RapMachine {
         let dma = Arc::new(Mutex::new(DmaState::default()));
         let bt = Bluetooth { state: bluetooth.clone(), dma, intc: intc.clone() };
         let dsp = Arc::new(Mutex::new(DspState::default()));
-        let mut phys = PhysBus::new(nor, &mmio, &timers, &i2c, &cbus, &bt, &dsp);
+        let lcd = Arc::new(Mutex::new(LcdState::default()));
+        let keypad = Arc::new(Mutex::new(KeypadState::default()));
+        let devices = Devices {
+            log: &mmio,
+            timers: &timers,
+            i2c: &i2c,
+            cbus: &cbus,
+            bt: &bt,
+            dsp: &dsp,
+            lcd: &lcd,
+            keypad: &keypad,
+        };
+        let mut phys = PhysBus::new(nor, devices);
         for &(base, size) in ram {
             let backing = Backing::Ram(vec![0; size as usize]);
             phys.windows.push(Window { base, size, loads: 0, stores: 0, backing });
@@ -731,7 +762,8 @@ impl RapMachine {
 
         let trail = Rc::new(RefCell::new(VecDeque::with_capacity(TRAIL)));
         let (t, clock, lines) = (trail.clone(), timers.clone(), intc.clone());
-        let (chip, coprocessor, i2c_bus, memory) = (bt, dsp.clone(), i2c.clone(), bus.clone());
+        let (chip, coprocessor, display) = (bt, dsp.clone(), lcd.clone());
+        let (i2c_bus, memory) = (i2c.clone(), bus.clone());
         let mut poll_at = 0;
         cpu.add_block_hook(1, 0, move |cpu, pc, _| {
             // Counter reads need the time inside a run; interrupts are only
@@ -740,6 +772,12 @@ impl RapMachine {
             if cpu.icount >= poll_at {
                 poll_at = cpu.icount + COUNTER_TICK_INSNS;
                 chip.poll(cpu.icount, &mut memory.borrow_mut());
+                display.lock().unwrap().poll(
+                    cpu.icount,
+                    &mut chip.dma.lock().unwrap(),
+                    &mut memory.borrow_mut(),
+                    &mut lines.lock().unwrap(),
+                );
                 i2c_bus.lock().unwrap().poll(cpu.icount, &mut lines.lock().unwrap());
                 coprocessor.lock().unwrap().poll(cpu.icount, &mut memory.borrow_mut(), &mut lines.lock().unwrap());
                 cpu.irq_request(irq_level(&clock, &lines, cpu.icount));
@@ -772,7 +810,7 @@ impl RapMachine {
         })
         .unwrap();
         cpu.set_pc(ENTRY.into()).unwrap();
-        RapMachine { cpu, mmio, intc, timers, i2c, cbus, bluetooth, dsp, irq_count: 0, secure_calls: Vec::new(), bus, trail }
+        RapMachine { cpu, mmio, intc, timers, i2c, cbus, bluetooth, dsp, lcd, keypad, irq_count: 0, secure_calls: Vec::new(), bus, trail }
     }
 
     fn pc_of(cpu: &Cpu) -> u32 {
@@ -795,6 +833,11 @@ impl RapMachine {
     pub fn reg_write(&mut self, reg: u32, value: u32) -> Result<(), uc_error> {
         use nemu_cpu_arm926::Reg;
         self.cpu.reg_write(Reg(reg as i32), value.into())
+    }
+
+    /// Press or release a key.
+    pub fn set_key(&mut self, key: Key, down: bool) {
+        self.keypad.lock().unwrap().set(key, down, &mut self.intc.lock().unwrap());
     }
 
     /// Write bytes to a RAM window at `addr`. Panics if the address is not in a RAM window.

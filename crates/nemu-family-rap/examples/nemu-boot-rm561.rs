@@ -12,7 +12,8 @@ use std::process::ExitCode;
 use nemu_cpu_arm926::{uc_error, Reg, RegisterARM};
 use nemu_family_rap::{
     bootinfo::{rm561_boot_info, RM561_IMAGE_TABLE, RM561_TAGS},
-    nor_from_fpsx, RapMachine, COUNTER_TICK_INSNS, ENTRY,
+    keypad::Key,
+    lcd, nor_from_fpsx, RapMachine, COUNTER_TICK_INSNS, ENTRY,
 };
 use nemu_firmware::{load_fpsx, FpsxImage};
 
@@ -23,15 +24,23 @@ const FIRMWARE: &str = concat!(
 /// Extensions of the PPM (texts and fonts) and the content image. The package has
 /// three content images; this one belongs to product code 0579811 (its .vpl).
 const OTHER_FILES: [&str; 2] = ["ppm_mh", "image_mh_blac"];
+/// Where the last frame goes.
+const FRAME: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/rm561-frame.ppm");
 const CHUNK: usize = 100_000;
-/// Default limit. The first timeout of timer 44 is 4 s, or 940 M instructions.
-const CLEAN_ICOUNT: u64 = 2_000_000_000;
+/// Default limit, 17 s of the phone's time. The boot gets to about 3000 M.
+const CLEAN_ICOUNT: u64 = 4_000_000_000;
 /// A whole chunk inside this few distinct blocks, without a store to memory
 /// (a memset or memcpy makes progress), may be a stall.
 const STALL_BLOCKS: usize = 8;
 /// It is one if the registers come back to old values within this many
 /// instructions (a delay loop counts down).
 const STALL_PERIOD: usize = 1000;
+
+/// Keys to press, in order, and when. nemu has no SIM card, so the firmware asks
+/// "Start up phone without SIM card?" at 1373 M; the first key is "Accept".
+const KEYS: [(u64, Key); 1] = [(1_500_000_000, Key(11))];
+/// A press of 100 ms.
+const KEY_HOLD: u64 = 23_500_000;
 
 /// RAM named by the boot tags: IRAM (tag 5; the window is larger than the
 /// tag's 16 KB) and SDRAM (tag 4), which also holds the boot info.
@@ -69,8 +78,13 @@ fn loops(m: &mut RapMachine, limit: u64) -> bool {
 
 fn run(m: &mut RapMachine, limit: u64) -> Stop {
     let stores = |m: &RapMachine| m.bus().windows.iter().map(|w| w.stores).sum::<u64>();
+    let mut keys = KEYS.iter().flat_map(|&(at, key)| [(at, key, true), (at + KEY_HOLD, key, false)]).peekable();
     while m.cpu.icount < limit {
         let before = m.cpu.icount;
+        while let Some((_, key, down)) = keys.next_if(|k| k.0 <= before) {
+            println!("  icount {before:>10}  {key:?} {}", if down { "down" } else { "up" });
+            m.set_key(key, down);
+        }
         let stores_before = stores(m);
         if let Err(e) = m.run(CHUNK) {
             return Stop::Fault(e);
@@ -165,6 +179,8 @@ fn report(m: &RapMachine, stop: &Stop) {
         let op = if *write { "write" } else { "read" };
         println!("    device {device} register 0x{register:02X} {op:5} x{count}, last 0x{last:X}");
     }
+    let lcd = m.lcd.lock().unwrap();
+    println!("  LCD: {} bytes of pixels", lcd.received);
     let trail: Vec<String> = m.trail().iter().map(|p| format!("{p:08X}")).collect();
     println!("  recent blocks: {}", trail.join(" "));
     for w in bus.windows.iter().filter(|w| w.loads + w.stores > 0) {
@@ -209,7 +225,7 @@ fn main() -> ExitCode {
     };
 
     let mut m = RapMachine::new(nor.clone(), &RAM);
-    for (addr, data) in rm561_boot_info(&nor) {
+    for (addr, data) in rm561_boot_info() {
         m.write_ram(addr, &data);
     }
     m.reg_write(68, RM561_TAGS).unwrap(); // r2
@@ -217,5 +233,10 @@ fn main() -> ExitCode {
 
     let stop = run(&mut m, limit);
     report(&m, &stop);
+    let image = [format!("P6 {} {} 255\n", lcd::WIDTH, lcd::HEIGHT).as_bytes(), &m.lcd.lock().unwrap().frame].concat();
+    match std::fs::write(FRAME, image) {
+        Ok(()) => println!("  last frame: {FRAME}"),
+        Err(e) => eprintln!("warning: cannot write {FRAME}: {e}"),
+    }
     ExitCode::SUCCESS
 }
