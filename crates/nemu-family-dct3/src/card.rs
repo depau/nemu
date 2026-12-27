@@ -46,6 +46,8 @@ pub(crate) struct Card {
 
 /// Bytes of a name with its number in the phone book.
 const NAME: usize = 32;
+/// A file that no card has and no phone finds: the names that Nemu wrote last.
+const OWN: u16 = 0;
 
 /// As the phone book has it: 18 bytes for the name, then the number.
 fn name((name, number): &(String, String)) -> [u8; NAME] {
@@ -101,6 +103,7 @@ impl Card {
         add(GSM, 0x6FAE, 0, false, vec![2]); // phase 2
         add(GSM, 0x6FB7, 0, false, digits("112FFF")); // emergency number
         add(TELECOM, 0x6F3A, NAME, true, vec![0xFF; NAME * 100]); // names
+        add(0, OWN, NAME, true, vec![0xFF; NAME * 100]);
         let message = [vec![0], vec![0xFF; 175]].concat();
         add(TELECOM, 0x6F3C, 176, true, message.repeat(15));
         add(TELECOM, 0x6F42, 40, true, vec![0xFF; 40]); // message centre
@@ -121,23 +124,32 @@ impl Card {
         }
     }
 
-    /// Bring the names that Nemu wrote, `before`, up to date: each with its number. One that the
-    /// user has changed or deleted since stays so, and so do all others.
-    pub(crate) fn update_names(&mut self, before: &[(String, String)], now: &[(String, String)]) {
-        let file = self.files.iter_mut().find(|f| f.id == 0x6F3A).expect("it is there");
-        let mut write = |old: &[u8], new: &[u8]| {
-            let place = file.data.chunks_exact_mut(NAME).find(|place| *place == old);
-            if let Some(place) = place.filter(|_| old != new) {
-                place.copy_from_slice(new);
-                self.changes += 1;
-            }
+    /// Bring the names that Nemu wrote up to date: each with its number. One that the user has
+    /// changed or deleted since stays so, and so do all others.
+    pub(crate) fn update_names(&mut self, now: &[(String, String)]) {
+        const FREE: [u8; NAME] = [0xFF; NAME];
+        let now: Vec<_> = now.iter().map(name).collect();
+        let number = |name: &[u8; NAME]| name[18..].to_vec();
+        let place = |id| self.files.iter().position(|f| f.id == id).expect("it is there");
+        let (book, own) = (place(0x6F3A), place(OWN));
+        let before: Vec<[u8; NAME]> = self.files[own].data.chunks_exact(NAME).filter(|n| *n != FREE).map(|n| n.try_into().unwrap()).collect();
+        let mut write = |old: &[u8; NAME], new: &[u8; NAME]| {
+            let place = self.files[book].data.chunks_exact_mut(NAME).find(|place| *place == old);
+            place.map(|place| place.copy_from_slice(new)).is_some()
         };
-        let of = |all: &[(String, String)], number: &str| all.iter().find(|n| n.1 == number).map(name);
-        for old in before {
-            write(&name(old), &of(now, &old.1).unwrap_or([0xFF; NAME]));
+        let mut written: Vec<[u8; NAME]> = Vec::new();
+        for old in &before {
+            let new = now.iter().find(|n| number(n) == number(old));
+            write(old, new.unwrap_or(&FREE));
+            written.extend(new);
         }
-        for new in now.iter().filter(|new| of(before, &new.1).is_none()) {
-            write(&[0xFF; NAME], &name(new));
+        // one for which there is no room gets its turn when there is
+        written.extend(now.iter().filter(|new| before.iter().all(|old| number(old) != number(new)) && write(&FREE, new)));
+        let mut data = written.concat();
+        data.resize(self.files[own].data.len(), 0xFF);
+        if self.files[own].data != data {
+            self.files[own].data = data;
+            self.changes += 1;
         }
     }
 
@@ -348,29 +360,48 @@ mod tests {
     #[test]
     fn only_names_of_nemu_change() {
         let entry = |name: &str, number: &str| (String::from(name), String::from(number));
-        let record = |card: &Card, i: usize| -> [u8; NAME] { *card.files.iter().find(|f| f.id == 0x6F3A).unwrap().data[i * NAME..].first_chunk().unwrap() };
+        fn place(card: &mut Card, i: usize) -> &mut [u8; NAME] {
+            card.files.iter_mut().find(|f| f.id == 0x6F3A).unwrap().data[i * NAME..].first_chunk_mut().unwrap()
+        }
+        // as after a restart
+        let again = |card: &Card| {
+            let mut new = Card::new();
+            new.restore(&card.saved());
+            new
+        };
         let mut card = Card::new();
         let first = [entry("Nemu", "6368"), entry("Nokia 2700 classic with a long name", "+1234567"), entry("Café", "12")];
-        card.update_names(&[], &first);
-        assert_eq!((&record(&card, 0)[..5], &record(&card, 0)[18..23]), (&b"Nemu\xFF"[..], &[3, 0x81, 0x36, 0x86, 0xFF][..]));
-        assert_eq!((&record(&card, 1)[..18], &record(&card, 1)[18..25]), (&b"Nokia 2700 classic"[..], &[5, 0x91, 0x21, 0x43, 0x65, 0xF7, 0xFF][..]));
-        assert_eq!(record(&card, 2)[..10], [0x80, 0, b'C', 0, b'a', 0, b'f', 0, 0xE9, 0xFF]);
-        assert_eq!(card.changes, 3);
-        card.update_names(&first, &first);
-        assert_eq!(card.changes, 3, "nothing to do");
+        card.update_names(&first);
+        let record = *place(&mut card, 0);
+        assert_eq!((&record[..5], &record[18..23]), (&b"Nemu\xFF"[..], &[3, 0x81, 0x36, 0x86, 0xFF][..]));
+        let record = *place(&mut card, 1);
+        assert_eq!((&record[..18], &record[18..25]), (&b"Nokia 2700 classic"[..], &[5, 0x91, 0x21, 0x43, 0x65, 0xF7, 0xFF][..]));
+        assert_eq!(place(&mut card, 2)[..10], [0x80, 0, b'C', 0, b'a', 0, b'f', 0, 0xE9, 0xFF]);
+        let mut card = again(&card);
+        card.update_names(&first);
+        assert_eq!(card.changes, 0, "nothing to do");
 
         // the user renames one and deletes another; Nemu renames both and drops one of its own
         let of_user = name(&entry("Friend", "6368"));
-        let file = card.files.iter_mut().find(|f| f.id == 0x6F3A).unwrap();
-        file.data[..NAME].copy_from_slice(&of_user);
-        file.data[NAME..2 * NAME].fill(0xFF);
-        card.update_names(&first, &[entry("Nemu 2", "6368"), entry("Other", "+1234567")]);
-        assert_eq!([0, 1, 2].map(|i| record(&card, i)), [of_user, [0xFF; NAME], [0xFF; NAME]]);
+        *place(&mut card, 0) = of_user;
+        *place(&mut card, 1) = [0xFF; NAME];
+        for _ in 0..2 {
+            card = again(&card);
+            card.update_names(&[entry("Nemu 2", "6368"), entry("Other", "+1234567")]);
+            assert_eq!([0, 1, 2].map(|i| *place(&mut card, i)), [of_user, [0xFF; NAME], [0xFF; NAME]]);
+        }
 
-        // a full card
-        let many: Vec<_> = (0..200).map(|i| entry("x", &format!("9{i}"))).collect();
-        card.update_names(&[], &many);
-        assert_eq!((record(&card, 0), record(&card, 99)), (of_user, name(&many[98])));
+        // a full card, and then there is room for one more
+        let mut card = Card::new();
+        *place(&mut card, 0) = of_user;
+        let many: Vec<_> = (0..101).map(|i| entry("x", &format!("9{i}"))).collect();
+        card.update_names(&many);
+        assert_eq!([0, 99].map(|i| *place(&mut card, i)), [of_user, name(&many[98])]);
+        *place(&mut card, 0) = [0xFF; NAME];
+        card.update_names(&many);
+        assert_eq!(*place(&mut card, 0), name(&many[99]));
+        // no phone can read what Nemu notes
+        assert_eq!(send(&mut card, &[0xA0, 0xA4, 0, 0, 2, 0, 0]), [0xA4, 0x94, 0x04]);
     }
 
     #[test]

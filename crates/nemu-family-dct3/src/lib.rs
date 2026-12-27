@@ -380,13 +380,14 @@ impl Dct3Machine {
         self.hardware.borrow().dsp.radio.as_ref().is_some_and(Radio::registered)
     }
 
-    /// Bring the names that Nemu wrote into the SIM card's phone book, `before`, up to date: each
-    /// with its number, of digits, `*` and `#`, with a `+` for an international one. One that the
-    /// user has changed or deleted since stays so, and so do all others. After
-    /// [`Dct3Machine::insert_fake_sim`], before the first [`Dct3Machine::run`].
-    pub fn update_names(&mut self, before: &[(String, String)], now: &[(String, String)]) {
+    /// Bring the names that Nemu wrote into the SIM card's phone book up to date: each with its
+    /// number, of digits, `*` and `#`, with a `+` for an international one. One that the user has
+    /// changed or deleted since stays so, and so do all others: [`Dct3Machine::sim`] has a note of
+    /// what Nemu wrote. After [`Dct3Machine::insert_fake_sim`], before the first
+    /// [`Dct3Machine::run`].
+    pub fn update_names(&mut self, names: &[(String, String)]) {
         if let Some(card) = &mut self.hardware.borrow_mut().mad2.simi.card {
-            card.update_names(before, now);
+            card.update_names(names);
         }
     }
 
