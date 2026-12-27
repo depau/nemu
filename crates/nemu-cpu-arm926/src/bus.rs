@@ -51,6 +51,14 @@ pub trait Bus {
         std::ptr::null_mut()
     }
 
+    /// The same for `size` bytes from the page at `pa` on: null unless all of it lies in one
+    /// piece in host memory.
+    fn host_range(&mut self, pa: u32, size: u32, write: bool) -> *mut u8 {
+        let first = self.host_page(pa, write);
+        let follows = |at: u32| self.host_page(pa + at, write) as usize == first as usize + at as usize;
+        if !first.is_null() && (0..size).step_by(1 << PAGE_BITS).all(follows) { first } else { std::ptr::null_mut() }
+    }
+
     /// Did pages move since the last call, or change whether they may be accessed
     /// directly? The CPU asks when it asks for the code changes.
     fn take_remap(&mut self) -> bool {

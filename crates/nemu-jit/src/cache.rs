@@ -12,8 +12,9 @@ use crate::function::{shape, Hints, Op, COST_FUNCTION};
 use crate::lift::{lift, Access, Context, Kind};
 use crate::profile::{Block, Jump, Profile};
 
-/// What the interpreter needs for an instruction more than compiled code, in ns.
-const SAVED: f64 = 3.0;
+/// What the interpreter needs for an instruction more than compiled code, in ns, with
+/// following the functions and the short runs between compiled code. Chosen by measuring.
+const SAVED: u64 = 8;
 /// What it costs to leave compiled code for good, and for one instruction.
 const COST_EXIT: u64 = 1_000;
 const COST_ONE: u64 = 30;
@@ -56,6 +57,8 @@ pub struct Stats {
     pub guest_instructions: u64,
     pub host_bytes: u64,
     pub compile_ns: u64,
+    /// What was expected.
+    pub estimated_ns: u64,
     /// Times code was dropped, by event.
     pub dropped: u64,
     pub dropped_all: u64,
@@ -87,16 +90,18 @@ pub struct Translator {
     accesses: FxHashMap<u32, Missed>,
     /// Page table words that say where code and windows are.
     tables: FxHashMap<u32, ()>,
-    /// Never compile these.
-    idle: FxHashMap<u32, ()>,
+    /// Entries that were looked at in vain: the function, and its work until the next look.
+    vain: Box<[(u32, u32, u64)]>,
+    /// Where the guest idles, with the instructions of a round. Never compiled.
+    idle: FxHashMap<u32, u64>,
     /// The place that called last.
     at: Option<(u32, u32)>,
     /// Open calls when the interpreter took over in compiled code, innermost last.
     levels: Vec<(usize, u64)>,
     /// The arena is full: drop everything as soon as no code runs.
     full: bool,
-    /// Compile everything at once, for tests.
-    pub eager: bool,
+    /// Compile as if it took that many times less, for tests. 1 is right.
+    pub haste: u64,
     /// Only compile entries in this range, to find a wrong one.
     pub only: Range<u32>,
 }
@@ -119,11 +124,12 @@ impl Translator {
             targets: vec![NO_TARGET; TARGETS].into(),
             accesses: FxHashMap::default(),
             tables: FxHashMap::default(),
+            vain: vec![(0, 0, 0); TARGETS].into(),
             idle: FxHashMap::default(),
             at: None,
             levels: Vec::new(),
             full: false,
-            eager: false,
+            haste: 1,
             only: 0..u32::MAX,
         })
     }
@@ -139,6 +145,16 @@ impl Translator {
         }
     }
 
+    /// Drop the units made from any of these physical bytes.
+    fn drop_written(&mut self, written: &Range<u32>) {
+        let from = written.start & !3;
+        let stale: Vec<u32> = self.units.iter()
+            .filter(|(_, u)| u.words.get(u.words.partition_point(|&w| w < from)).is_some_and(|&w| w < written.end))
+            .map(|(&entry, _)| entry).collect();
+        self.stats.dropped += stale.len() as u64;
+        stale.into_iter().for_each(|entry| self.drop_unit(entry));
+    }
+
     fn drop_all(&mut self) {
         self.units.clear();
         self.cells.fill(self.interpreter);
@@ -150,9 +166,10 @@ impl Translator {
     fn lose(&mut self, entry: u32, time: u64) {
         let repeats = self.repeats.get(&entry).copied().unwrap_or(0);
         let Some(unit) = self.units.get_mut(&entry) else { return };
-        unit.lost += time;
+        unit.lost += time * self.haste;
         if unit.lost > unit.cost << repeats && repeats < REPEATS {
             self.repeats.insert(entry, repeats + 1);
+            self.vain[target_slot(entry)] = (0, 0, 0);
             self.stats.again += 1;
             self.drop_unit(entry);
         }
@@ -167,11 +184,8 @@ impl Translator {
         if !enters || !self.only.contains(&pc) || self.idle.contains_key(&pc) {
             return false;
         }
-        if self.eager {
-            return true;
-        }
-        let least = (COST_FUNCTION as f64 / SAVED) as u64;
-        self.repeats.contains_key(&pc) || self.profile.work() > self.wait.get(&pc).copied().unwrap_or(least)
+        let least = COST_FUNCTION / (SAVED * self.haste);
+        self.repeats.contains_key(&pc) || self.profile.work() >= self.wait.get(&pc).copied().unwrap_or(least)
     }
 
     /// How an instruction should access memory, by what it met so far.
@@ -187,7 +201,7 @@ impl Translator {
 
     fn hints(&self, function: u32) -> Hints {
         let mut hints = Hints::default();
-        let few = if self.eager { 1 } else { FEW };
+        let few = if self.haste > 1 { 1 } else { FEW };
         for (start, seen) in self.profile.blocks_of(function).filter(|(_, s)| s.runs >= few) {
             let width = if start & 1 != 0 { 2 } else { 4 };
             hints.ran.extend((0..seen.len).map(|n| (start + n * width, ())));
@@ -235,8 +249,8 @@ impl Translator {
             self.wait.insert(entry, self.profile.work() * 2);
             return None;
         };
-        let wait = (shape.cost as f64 / SAVED) as u64;
-        if !self.eager && !self.repeats.contains_key(&entry) && self.profile.work() < wait {
+        let wait = shape.cost / (SAVED * self.haste);
+        if !self.repeats.contains_key(&entry) && self.profile.work() < wait {
             self.wait.insert(entry, wait);
             return None;
         }
@@ -265,13 +279,14 @@ impl Translator {
             self.tables.extend(cpu.mark_translation(page << 12).into_iter().map(|w| (w, ())));
         }
         self.units.insert(entry, Unit { words, cost: shape.cost, lost: 0 });
-        self.profile.rest(function);
+        self.profile.pay(function, wait);
         let cell = self.cell(cpu, entry);
         self.cells[cell as usize] = code as usize;
 
         self.stats.compiled += 1;
         self.stats.guest_instructions += shape.blocks.iter().map(|b| b.ops.len() as u64).sum::<u64>();
         self.stats.host_bytes += size as u64;
+        self.stats.estimated_ns += shape.cost;
         self.stats.compile_ns += begin.elapsed().as_nanos() as u64;
         Some(code)
     }
@@ -333,6 +348,14 @@ impl Jit for Translator {
 
     fn code(&mut self, cpu: &mut Cpu, pc: u32) -> Option<Code> {
         self.profile.runs(pc);
+        let (vain, function, until) = self.vain[target_slot(pc)];
+        if vain == pc && function == self.profile.function() && self.profile.work() < until {
+            return None;
+        }
+        if let Some(&round) = self.idle.get(&pc) {
+            cpu.watch_rounds(round);
+            return None;
+        }
         if self.full {
             if !self.levels.is_empty() {
                 return None;
@@ -348,9 +371,13 @@ impl Jit for Translator {
         let code = if self.units.contains_key(&pc) {
             // SAFETY: the cell of a unit holds its code
             unsafe { std::mem::transmute::<usize, Code>(self.cells[self.cell_of[&pc] as usize]) }
-        } else if self.is_worth_it(pc) {
-            self.compile(cpu, pc)?
+        } else if let Some(code) = self.is_worth_it(pc).then(|| self.compile(cpu, pc)).flatten() {
+            code
         } else {
+            // blocks and jumps may be seen again, so look again after a while in any case
+            let work = self.profile.work();
+            let until = self.wait.get(&pc).copied().unwrap_or(0).max(work + 2_000 / self.haste);
+            self.vain[target_slot(pc)] = (pc, self.profile.function(), until);
             return None;
         };
         self.targets[target_slot(pc)] = Target { pc, code: code as usize };
@@ -451,11 +478,7 @@ impl Jit for Translator {
             self.drop_all();
             return cpu.forget_marks();
         }
-        let stale: Vec<u32> = self.units.iter()
-            .filter(|(_, u)| u.words.get(u.words.partition_point(|&w| w < written.start)).is_some_and(|&w| w < written.end))
-            .map(|(&entry, _)| entry).collect();
-        self.stats.dropped += stale.len() as u64;
-        stale.into_iter().for_each(|entry| self.drop_unit(entry));
+        self.drop_written(&written);
         for page in written.start >> 12..=(written.end - 1) >> 12 {
             let words = self.units.values().flat_map(|u| &u.words).chain(self.tables.keys());
             let words: Vec<u32> = words.copied().filter(|w| w >> 12 == page).collect();
@@ -463,10 +486,10 @@ impl Jit for Translator {
         }
     }
 
-    fn idle(&mut self, pc: u32) {
-        if self.idle.insert(pc, ()).is_none() {
-            let holds: Vec<u32> = self.units.keys().copied().collect();
-            holds.into_iter().for_each(|e| self.drop_unit(e));
+    fn idle(&mut self, _cpu: &mut Cpu, pc: u32, pa: u32, round: u64) {
+        if self.idle.insert(pc, round).is_none() {
+            self.vain.fill((0, 0, 0));
+            self.drop_written(&(pa..pa + 1));
         }
     }
 }

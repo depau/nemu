@@ -5,7 +5,7 @@
 
 use nemu_cpu_arm926::jit::{layout, Place, Window, DEPTH};
 
-use crate::function::{Block, Flow, Hints, Op, Shape, ALL, C, N, NZCV, SLOTS, V, Z};
+use crate::function::{is_bx, Block, Flow, Hints, Op, Shape, ALL, C, N, NZCV, SLOTS, V, Z};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Bin {
@@ -934,7 +934,7 @@ impl<E: Emit, X: Context> Lifter<'_, E, X> {
                 let none = self.e.imm(0);
                 return self.finish(op, none);
             }
-            None if thumb && i & 0xFF00 == 0x4700 || !thumb && i & 0x0FFF_FFD0 == 0x012F_FF10 => {
+            None if thumb && i & 0xFF00 == 0x4700 || !thumb && is_bx(i) => {
                 let rm = if thumb { i >> 3 & 15 } else { i & 15 };
                 let v = self.operand(op, rm);
                 self.interworking(v)
@@ -982,7 +982,7 @@ impl<E: Emit, X: Context> Lifter<'_, E, X> {
                 _ => self.interworking(v),
             });
         }
-        if i & 0x0FFF_FFD0 == 0x012F_FF10 {
+        if is_bx(i) {
             let v = self.operand(op, i & 15);
             return Some(self.interworking(v));
         }
@@ -1258,14 +1258,32 @@ impl<E: Emit, X: Context> Lifter<'_, E, X> {
                     let v = self.e.clz(v);
                     self.write(r(12), v);
                 }
-                8 | 10 | 12 | 14 if i >> 21 & 3 == 3 && !uses_pc(&[0, 8, 16]) => {
+                0 if i >> 21 & 3 == 0 && !uses_pc(&[12]) => {
+                    // mrs rd,cpsr
+                    let v = self.packed_flags();
+                    self.write(r(12), v);
+                }
+                8 | 10 | 12 | 14 if matches!(i >> 21 & 3, 0 | 3) && !uses_pc(&[0, 8, 16]) && (i >> 21 & 3 == 3 || !uses_pc(&[12])) => {
                     let mut half = |r: usize, top: bool| {
                         let v = self.e.get(r);
                         let v = if top { v } else { self.bin_imm(Bin::Shl, v, 16) };
                         self.bin_imm(Bin::Sar, v, 16)
                     };
                     let (a, b) = (half(r(0), i & 1 << 5 != 0), half(r(8), i & 1 << 6 != 0));
-                    let v = self.e.bin(Bin::Mul, a, b);
+                    let mut v = self.e.bin(Bin::Mul, a, b);
+                    if i >> 21 & 3 == 0 {
+                        let c = self.e.get(r(12));
+                        let sum = self.e.bin(Bin::Add, v, c);
+                        // Q says that it did not fit, and stays set
+                        let (x, y) = (self.e.bin(Bin::Xor, v, sum), self.e.bin(Bin::Xor, c, sum));
+                        let q = self.e.bin(Bin::And, x, y);
+                        let q = self.bin_imm(Bin::Shr, q, 31);
+                        let q = self.bin_imm(Bin::Shl, q, 27);
+                        let cpsr = self.e.field(layout::CPSR);
+                        let cpsr = self.e.bin(Bin::Or, cpsr, q);
+                        self.e.set_field(layout::CPSR, cpsr);
+                        v = sum;
+                    }
                     self.write(r(16), v);
                 }
                 _ => self.interpret_all(op),
@@ -1311,8 +1329,35 @@ impl<E: Emit, X: Context> Lifter<'_, E, X> {
                     self.store_list(op, va, values, base);
                 }
             }
+            // cache maintenance and write buffers do not exist; c7,c0,4 waits for an interrupt
+            7 if i & 0x0FFF_0F10 == 0x0E07_0F10 && i & 0xEF != 0x80 => {}
+            // control, translation table and domains
+            7 if i & 0x0FFC_0FFF == 0x0E10_0F10 && r(16) >= 1 && r(12) != 15 => {
+                let v = self.e.field(layout::CP15[r(16) - 1]);
+                self.write(r(12), v);
+            }
             _ => self.interpret_all(op),
         }
+    }
+
+    /// CPSR as `mrs` reads it in ARM state.
+    fn packed_flags(&mut self) -> E::V {
+        let cpsr = self.e.field(layout::CPSR);
+        let mut v = self.bin_imm(Bin::And, cpsr, 0x0FFF_FFFF);
+        let n = self.e.get(N);
+        let n = self.bin_imm(Bin::And, n, 1 << 31);
+        let z = self.e.get(Z);
+        let z = self.cmp_imm(Cc::Eq, z, 0);
+        let z = self.bin_imm(Bin::Shl, z, 30);
+        let c = self.carry();
+        let c = self.bin_imm(Bin::Shl, c, 29);
+        let o = self.overflow();
+        let o = self.bin_imm(Bin::Shr, o, 31);
+        let o = self.bin_imm(Bin::Shl, o, 28);
+        for bit in [n, z, c, o] {
+            v = self.e.bin(Bin::Or, v, bit);
+        }
+        v
     }
 
     fn multiply(&mut self, op: Op) {

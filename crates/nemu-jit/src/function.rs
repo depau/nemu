@@ -21,6 +21,12 @@ pub struct Op {
     pub raw: u32,
 }
 
+/// Is this ARM instruction BX, BXJ or BLX with a register? There is no Jazelle here, so BXJ
+/// is BX.
+pub fn is_bx(i: u32) -> bool {
+    matches!(i & 0x0FFF_FFF0, 0x012F_FF10 | 0x012F_FF20 | 0x012F_FF30)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Flow {
     Next,
@@ -99,7 +105,7 @@ impl Op {
             5 if i & 1 << 24 != 0 => Flow::Call { to: Some(to), conditional },
             5 => Flow::Branch { to, conditional },
             0 if i & 0x0FFF_FFF0 == 0x012F_FF30 => Flow::Call { to: None, conditional },
-            0 if i & 0x0FFF_FFD0 == 0x012F_FF10 => jump,
+            0 if is_bx(i) => jump,
             0 if i & 0x90 == 0x90 || i & 0x0190_0000 == 0x0100_0000 => Flow::Next,
             1 if i & 0x0190_0000 == 0x0100_0000 => Flow::Next,
             0 | 1 if to_pc && i >> 21 & 0xC != 8 => jump,
@@ -159,7 +165,7 @@ impl Op {
                 0x16 | 0x17 => 1 << 13,
                 0x18 => high,
                 0x19 => i & 0xFF | high,
-                0x1D | 0x1E | 0x1F => 1 << 14,
+                0x1D..=0x1F => 1 << 14,
                 _ => 0,
             }
         } else if i >> 28 == 15 {
@@ -179,6 +185,7 @@ impl Op {
                 0 if i & 0x0190_0000 == 0x0100_0000 => match i >> 4 & 15 {
                     0 if i & 1 << 21 != 0 => ALL,
                     0 | 1 | 5 => bit(12),
+                    2 => 0,
                     3 => 1 << 14,
                     _ => bit(16) | bit(12),
                 },
@@ -249,7 +256,7 @@ const COST_BLOCK: u64 = 46_000;
 const COST_ACCESS: u64 = 38_000;
 const COST_OP: u64 = 6_000;
 /// A function that would cost more ends at its jumps through registers.
-const COST_MOST: u64 = 40_000_000;
+const COST_MOST: u64 = 5_000_000;
 
 fn cost(op: Op) -> u64 {
     let ends = !matches!(op.flow(None), Flow::Next);

@@ -66,11 +66,13 @@ pub(super) struct Probe {
     /// so that a loop of any length fits.
     left: u32,
     distance: u32,
+    /// Instructions in the round that was last skipped.
+    round: u64,
 }
 
 impl Probe {
     /// Something outside the CPU may have changed.
-    fn restart(&mut self) {
+    pub(super) fn restart(&mut self) {
         self.changed = true;
         self.left = 0;
         self.distance = 8;
@@ -371,9 +373,7 @@ impl<'a> Cpu<'a> {
             }
             if self.idle_skip && self.at_poll_point && self.skip_idle() {
                 first = false;
-                if let Some(jit) = &mut self.jit {
-                    jit.idle(pc0 | self.thumb as u32);
-                }
+                self.found_idle(blk.pa, self.probe.round);
                 continue;
             }
             if self.jit.is_some() && self.at_poll_point && !self.single {
@@ -441,6 +441,7 @@ impl<'a> Cpu<'a> {
         let pc = self.pc;
         self.flow = 0;
         self.polled = true;
+        self.clear_suspect();
         for h in hs {
             (h.borrow_mut())(self, pc as u64, size);
         }
@@ -481,6 +482,7 @@ impl<'a> Cpu<'a> {
             && self.world == p.world && self.stat_slow == p.slow && self.icount > p.icount
         {
             let round = self.icount - p.icount;
+            p.round = round;
             // a poll is due at the first poll point at or after poll_at
             let rounds = self.poll_at.min(self.limit).saturating_sub(self.icount) / round;
             p.changed = true; // no second time before the next poll
@@ -501,6 +503,7 @@ impl<'a> Cpu<'a> {
                 changed: false,
                 left: p.distance,
                 distance: p.distance.saturating_mul(2),
+                round: p.round,
             };
         } else {
             p.left -= 1;

@@ -18,6 +18,10 @@ const DEVICE: u32 = 0x3000_0000;
 const DATA: u32 = RAM + 0x70_0000;
 const DATA_SIZE: u32 = 0x2000;
 
+/// Values of `Translator::haste`: compile what is reached, or what ran a few times.
+const AT_ONCE: u64 = 1 << 40;
+const SOON: u64 = 5_000;
+
 struct Memory {
     ram: Vec<u8>,
     flash: Vec<u8>,
@@ -131,7 +135,7 @@ impl Side {
         let mut cpu = Cpu::new(Box::new(memory.clone()));
         if jit {
             let mut translator = Translator::new().expect("this host runs generated code");
-            translator.eager = true;
+            translator.haste = AT_ONCE;
             cpu.jit = Some(Box::new(translator));
         }
         Side { cpu, memory, polls: Rc::default() }
@@ -174,7 +178,7 @@ impl Random {
     }
 
     fn below(&mut self, n: u32) -> u32 {
-        (u64::from(self.next()) * u64::from(n) >> 32) as u32
+        ((u64::from(self.next()) * u64::from(n)) >> 32) as u32
     }
 
     fn one_in(&mut self, n: u32) -> bool {
@@ -206,7 +210,7 @@ fn compare(sides: &mut [Side; 2], random: &mut Random, at: u32, thumb: bool, cod
     let mut results = Vec::new();
     for side in sides.iter_mut() {
         side.put(at, code);
-        side.memory.0.borrow_mut().ram[(DATA - RAM) as usize..][..data.len()].copy_from_slice(&data);
+        side.put(DATA, &data);
         side.memory.0.borrow_mut().device = 0;
         side.cpu.reg_write(R::CPSR, flags.into()).unwrap();
         for (i, &v) in regs.iter().enumerate() {
@@ -419,11 +423,11 @@ fn body(a: &mut Asm, random: &mut Random, base: u32, n: u32, thumbs: &[bool]) {
                 a.w(cond | op | random.below(4) << 16 | rd << 12 | by | random.below(4));
             }
             5 => a.w(cond | 0x0290_0000 | rm << 16 | rd << 12 | random.below(4096)), // adds
-            6 => a.w(cond | 0x0080_0090 | random.below(4) << 21 | random.below(2) << 20 | 1 << 16 | 0 << 12 | 3 << 8 | 2), // long multiply
+            6 => a.w(cond | 0x0080_0090 | random.below(4) << 21 | random.below(2) << 20 | 0x0001_0302), // long multiply
             7 | 8 => a.w(cond | 0x0585_0000 | random.below(2) << 22 | random.below(2) << 20 | rd << 12 | near << 2), // [r5,#n]
             9 => a.w(cond | 0x01C5_00B0 | random.below(2) << 20 | rd << 12 | near & 14),
             10 => a.w(cond | 0x0587_0000 | random.below(2) << 20 | rd << 12 | near), // the device
-            11 => a.w(cond | 0x0885_0000 | random.below(2) << 24 | random.below(2) << 20 | random.below(15) + 1),
+            11 => a.w(cond | 0x0885_0000 | random.below(2) << 24 | random.below(2) << 20 | (random.below(15) + 1)),
             12 => {
                 a.w(0xE1A0_C005); // mov ip,r5 ; ldrd or strd r2,[ip],#8
                 a.w(cond | 0x00CC_20D8 | random.below(2) << 5);
@@ -480,7 +484,7 @@ fn rewrite(a: &mut Asm, random: &mut Random) {
         a.h(0x1840);
         a.h(0x7001 | (at & 31) << 6 | 2); // strb r2,[r0,#at] : the immediate of an instruction
     } else {
-        a.w(0xE5C6_2000 | PATCHED + at);
+        a.w(0xE5C6_2000 | (PATCHED + at));
     }
 }
 
@@ -520,6 +524,13 @@ fn run_program(side: &mut Side, seed: u32, base: u32, code: &[u8], regs: &[u32; 
             if timer.one_in(8) {
                 memory.0.borrow_mut().ram[(DATA - RAM) as usize + 0x40] ^= 1;
             }
+            if base < FLASH && timer.one_in(8) {
+                // a device writes into the first function, or beside it
+                let at = base + (PATCHED + timer.below(24) * 4);
+                let m = &mut *memory.0.borrow_mut();
+                m.ram[(at - RAM) as usize] ^= 1;
+                m.changes.push(at..at + 1);
+            }
             if timer.one_in(4) {
                 c.irq_request(true);
             }
@@ -553,7 +564,7 @@ fn run_program(side: &mut Side, seed: u32, base: u32, code: &[u8], regs: &[u32; 
     format!("{result:?} {:x?}", side.state())
 }
 
-fn programs(seeds: Range<u32>, trouble: Option<u64>, scattered: bool, eager: bool, half: bool) {
+fn programs(seeds: Range<u32>, trouble: Option<u64>, scattered: bool, haste: u64, half: bool) {
     let (mut all, mut interpreted) = (0, 0);
     for seed in seeds {
         let mut random = Random(seed.wrapping_mul(0x9E37_79B1) | 1);
@@ -565,7 +576,7 @@ fn programs(seeds: Range<u32>, trouble: Option<u64>, scattered: bool, eager: boo
         let mut jit = Side::new(true, scattered);
         jit.cpu.jit = Some(Box::new({
             let mut t = Translator::new().unwrap();
-            t.eager = eager;
+            t.haste = haste;
             if half {
                 t.only = base + 2 * SPACING..base + 6 * SPACING;
             }
@@ -584,29 +595,29 @@ fn programs(seeds: Range<u32>, trouble: Option<u64>, scattered: bool, eager: boo
         interpreted += jit.cpu.code.interpreted;
     }
     println!("{}% ran in compiled code", 100 - 100 * interpreted / all);
-    assert!(half || !eager || interpreted < all / 2);
+    assert!(half || haste == 1 || interpreted < all / 2);
 }
 
 #[test]
 fn random_programs() {
-    programs(1..400, None, false, true, false);
+    programs(1..400, None, false, SOON, false);
 }
 
 #[test]
 fn random_programs_without_windows() {
-    programs(400..500, None, true, true, false);
+    programs(400..500, None, true, SOON, false);
 }
 
 #[test]
 fn random_programs_when_code_is_dropped() {
-    programs(500..700, Some(977), false, true, false);
+    programs(500..700, Some(977), false, SOON, false);
 }
 
 /// The other functions stay with the interpreter, so that both call each other.
 #[test]
 fn random_programs_compiled_in_part() {
-    programs(700..900, None, false, true, true);
-    programs(900..950, Some(1499), false, false, false);
+    programs(700..900, None, false, SOON, true);
+    programs(900..950, Some(1499), false, 1, false);
 }
 
 /// Compiled code counts in memory between two calls of an interpreted function, whose own
@@ -621,7 +632,7 @@ fn a_callee_does_not_look_idle() {
         let mut side = Side::new(jit, false);
         if jit {
             let mut t = Translator::new().unwrap();
-            t.eager = true;
+            t.haste = SOON;
             t.only = base..base + 4;
             side.cpu.jit = Some(Box::new(t));
             side.cpu.idle_skip = true;
@@ -633,4 +644,39 @@ fn a_callee_does_not_look_idle() {
         (side.data()[..4].to_vec(), side.state())
     });
     assert_eq!(counts[0], counts[1]);
+}
+
+/// A device changes a compiled function while the interpreter runs its callee, at any moment
+/// up to the return. The caller goes on with its new code.
+#[test]
+fn a_caller_changes_while_its_callee_runs() {
+    let base = RAM + 0x1_0000;
+    // loop: mov r2,#3 ; bl f ; add r0,r0,#1 ; b loop ; f: subs r2,r2,#1 ; bne f ; bx lr
+    let code = [0xE3A0_2003u32, 0xEB00_0001, 0xE280_0001, 0xEAFF_FFFB, 0xE252_2001, 0x1AFF_FFFD, 0xE12F_FF1E];
+    let code: Vec<u8> = code.iter().flat_map(|w| w.to_le_bytes()).collect();
+    for time in 1..60 {
+        let states = [false, true].map(|jit| {
+            let mut side = Side::new(jit, false);
+            if jit {
+                let mut t = Translator::new().unwrap();
+                t.haste = SOON;
+                t.only = base..base + 4;
+                side.cpu.jit = Some(Box::new(t));
+            }
+            side.put(base, &code);
+            let memory = side.memory.clone();
+            side.cpu.poll_at = time;
+            side.cpu
+                .add_block_hook(1, 0, move |c, _, _| {
+                    c.poll_at = u64::MAX;
+                    let m = &mut *memory.0.borrow_mut();
+                    m.ram[(base + 8 - RAM) as usize] = 7; // add r0,r0,#7
+                    m.changes.push(base + 8..base + 9);
+                })
+                .unwrap();
+            side.cpu.run(base.into(), 0, 0, 200).unwrap();
+            side.state()
+        });
+        assert_eq!(states[0], states[1], "changed at {time}");
+    }
 }

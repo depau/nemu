@@ -44,7 +44,7 @@ pub struct Jump {
 pub struct Function {
     nodes: Vec<u32>,
     pub jumps: FxHashMap<Jump, u64>,
-    /// Instructions the interpreter ran in it since [`Profile::rest`].
+    /// Instructions the interpreter ran in it, less what [`Profile::pay`] took.
     pub work: u64,
 }
 
@@ -67,12 +67,14 @@ struct Node {
 pub struct Profile {
     nodes: Vec<Node>,
     index: FxHashMap<Block, u32>,
-    functions: FxHashMap<u32, Function>,
+    functions: Vec<Function>,
+    function_index: FxHashMap<u32, u32>,
     /// The node that ran last.
     current: u32,
     /// Instructions that ran in `worked` and are not yet noted there.
     work: u64,
     worked: u32,
+    worked_index: u32,
     /// Times that a stack was set aside or taken up.
     switches: u64,
     /// The function that runs, and its callers.
@@ -125,7 +127,7 @@ impl Profile {
     }
 
     pub fn jumps(&self) -> impl Iterator<Item = Jump> + '_ {
-        self.functions.values().flat_map(|f| f.jumps.keys().copied())
+        self.functions.iter().flat_map(|f| f.jumps.keys().copied())
     }
 
     /// The function that runs now.
@@ -138,36 +140,46 @@ impl Profile {
     }
 
     pub fn known(&self, function: u32) -> Option<&Function> {
-        self.functions.get(&function)
+        self.function_index.get(&function).map(|&i| &self.functions[i as usize])
     }
 
     /// The blocks of a function, by address.
     pub fn blocks_of(&self, function: u32) -> impl Iterator<Item = (u32, Seen)> + '_ {
-        let nodes = self.functions.get(&function).map_or(&[][..], |f| &f.nodes);
+        let nodes = self.known(function).map_or(&[][..], |f| &f.nodes);
         nodes.iter().map(|&n| &self.nodes[n as usize]).map(|n| (n.block.start, n.seen))
     }
 
+    fn function_entry(&mut self, function: u32) -> u32 {
+        *self.function_index.entry(function).or_insert_with(|| {
+            self.functions.push(Function::default());
+            self.functions.len() as u32 - 1
+        })
+    }
+
+    /// Turn to the current function.
     fn note_work(&mut self) {
         let work = std::mem::take(&mut self.work);
-        if work > 0 {
-            self.functions.entry(self.worked).or_default().work += work;
+        if let Some(f) = self.functions.get_mut(self.worked_index as usize) {
+            f.work += work;
         }
-        self.worked = self.function;
+        if self.worked != self.function || self.functions.is_empty() {
+            self.worked = self.function;
+            self.worked_index = self.function_entry(self.function);
+        }
     }
 
-    /// Instructions the interpreter ran in the current function since the last
-    /// [`Profile::rest`].
+    /// Instructions the interpreter ran in the current function that nothing was paid with.
     pub fn work(&mut self) -> u64 {
         self.note_work();
-        self.functions.get(&self.function).map_or(0, |f| f.work)
+        self.functions[self.worked_index as usize].work
     }
 
-    /// Count the work in `function` from 0 again.
-    pub fn rest(&mut self, function: u32) {
+    /// Some of the work in `function` has paid for compiling a part of it.
+    pub fn pay(&mut self, function: u32, work: u64) {
         self.note_work();
-        if let Some(f) = self.functions.get_mut(&function) {
-            f.work = 0;
-        }
+        let i = self.function_entry(function);
+        let f = &mut self.functions[i as usize];
+        f.work = f.work.saturating_sub(work);
     }
 
     // ----- what compiled code did ---------------------------------------------------
@@ -211,7 +223,8 @@ impl Profile {
 
     /// Note that code in `function` jumped.
     pub fn jumped(&mut self, function: u32, jump: Jump) {
-        *self.functions.entry(function).or_default().jumps.entry(jump).or_default() += 1;
+        let i = self.function_entry(function);
+        *self.functions[i as usize].jumps.entry(jump).or_default() += 1;
         let to = self.node(Block { function, start: jump.to });
         self.nodes[to as usize].seen.jumped_to += 1;
     }
@@ -229,13 +242,15 @@ impl Profile {
     // ----- following the interpreter ------------------------------------------------
 
     fn node(&mut self, block: Block) -> u32 {
-        let functions = &mut self.functions;
-        *self.index.entry(block).or_insert_with(|| {
-            let n = self.nodes.len() as u32;
-            functions.entry(block.function).or_default().nodes.push(n);
-            self.nodes.push(Node { block, seen: Seen::default(), follower: n });
-            n
-        })
+        if let Some(&n) = self.index.get(&block) {
+            return n;
+        }
+        let n = self.nodes.len() as u32;
+        let i = self.function_entry(block.function);
+        self.functions[i as usize].nodes.push(n);
+        self.nodes.push(Node { block, seen: Seen::default(), follower: n });
+        self.index.insert(block, n);
+        n
     }
 
     fn jump(&mut self, from: Block, ran: &Ran) {

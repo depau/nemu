@@ -5,8 +5,10 @@
 //! It is only ever entered at a poll point, after a due poll was made.
 
 use std::mem::offset_of;
+use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
+use super::fxhash::{FxHashMap, FxHasher};
 use super::{block, Cpu, Tlb, JUMPED, LEAVE, PAGE_BITS, POLL, P_PR, P_PW, TLB_INVALID};
 
 /// A piece of straight guest code that the interpreter ran.
@@ -117,8 +119,9 @@ pub trait Jit {
 
     fn changed(&mut self, _cpu: &mut Cpu, _change: Change) {}
 
-    /// The guest idles in a loop through `pc`, and the run loop can skip its rounds.
-    fn idle(&mut self, _pc: u32) {}
+    /// The guest idles in a loop through `pc`, at the physical address `pa`, and the run loop
+    /// can skip its rounds of that many instructions. Code that contains `pc` would run them.
+    fn idle(&mut self, _cpu: &mut Cpu, _pc: u32, _pa: u32, _round: u64) {}
 }
 
 /// An entry of the table that finds code by address.
@@ -194,6 +197,15 @@ pub struct CodeState {
     moved: bool,
     /// A window or translated code can not be read directly now, so nothing compiled may run.
     unreadable: bool,
+    /// States at past polls of compiled code, hashed, to find idle loops in it.
+    past: [u64; 64],
+    /// Compiled code seems to idle at this address: only interpret until the next poll, so
+    /// that the run loop can look.
+    suspect: Option<u32>,
+    /// Only interpret until then, for the same reason.
+    interpret_until: u64,
+    /// Suspects that did not idle.
+    cleared: FxHashMap<u32, ()>,
     /// Drop all code and unwind each time that many instructions ran. For tests.
     pub trouble: Option<u64>,
     next_trouble: u64,
@@ -232,6 +244,10 @@ pub mod layout {
     pub const FRAMES: usize = CODE + offset_of!(CodeState, frames);
     pub const WINDOWS: usize = CODE + offset_of!(CodeState, windows);
     pub const TLB: usize = CODE + offset_of!(CodeState, tlb);
+    /// Without the T bit, and while compiled code runs, with old values of N, Z, C and V.
+    pub const CPSR: usize = offset_of!(Cpu, cpsr);
+    /// Coprocessor registers 1, 2 and 3.
+    pub const CP15: [usize; 3] = [offset_of!(Cpu, sctlr), offset_of!(Cpu, ttbr), offset_of!(Cpu, dacr)];
     pub const TLB_TAG: usize = offset_of!(Cpu, tlb_tag_base);
     pub const TLB_SIZE: usize = size_of::<Tlb>();
     pub const TLB_ENTRIES: usize = crate::TLB_N;
@@ -266,6 +282,10 @@ impl CodeState {
             unwind: false,
             moved: false,
             unreadable: false,
+            past: [0; 64],
+            suspect: None,
+            interpret_until: 0,
+            cleared: FxHashMap::default(),
             trouble: None,
             next_trouble: 0,
             jumped: false,
@@ -287,7 +307,7 @@ impl CodeState {
 #[derive(Default)]
 pub(super) struct Marks {
     /// By physical page, a bit for each word.
-    words: crate::fxhash::FxHashMap<u32, Box<[u32; 32]>>,
+    words: FxHashMap<u32, Box<[u32; 32]>>,
     /// The domains that compiled code relies on, two bits each.
     domains: u32,
     bits: Vec<u8>,
@@ -342,7 +362,7 @@ impl<'a> Cpu<'a> {
         if self.code.moved {
             self.find_moved_windows();
         }
-        if self.code.unreadable {
+        if self.code.unreadable || self.code.suspect.is_some() || self.icount < self.code.interpret_until {
             return None;
         }
         let pc = self.here();
@@ -360,7 +380,8 @@ impl<'a> Cpu<'a> {
     pub(super) fn enter(&mut self, code: Code) -> bool {
         let (depth, pc) = (self.code.depth, self.here());
         let known = std::mem::replace(&mut self.code.known, depth);
-        self.to_code();
+        self.hand_over();
+        self.code.unwind &= self.code.nested > 0; // else there was nothing to leave
         self.stored = true;
         self.code.entered += 1;
         self.code.jumped = false;
@@ -372,7 +393,7 @@ impl<'a> Cpu<'a> {
         // it does not say whether it stored anything
         self.probe.changed = true;
         if next != UNWIND {
-            self.from_code();
+            self.take_back();
             self.code.depth = depth;
             self.code.known = known;
             self.go(next);
@@ -397,15 +418,17 @@ impl<'a> Cpu<'a> {
 
     /// Must the run loop inside compiled code end? `ret` is where its function returns to.
     pub(super) fn callee_ended(&self, ret: u32) -> Option<u32> {
-        if self.at_poll_point && self.here() == ret {
+        if self.code.unwind {
+            Some(UNWIND) // the code that called may be gone
+        } else if self.at_poll_point && self.here() == ret {
             Some(ret)
         } else {
-            (self.code.unwind || self.jit.as_ref().is_some_and(|j| j.left())).then_some(UNWIND)
+            self.jit.as_ref().is_some_and(|j| j.left()).then_some(UNWIND)
         }
     }
 
     /// Hand the state over to compiled code.
-    fn to_code(&mut self) {
+    fn hand_over(&mut self) {
         let f = self.cpsr;
         self.code.flags = [f, !f & 1 << 30, f >> 29 & 1, f << 3];
         self.set_deadline();
@@ -422,7 +445,7 @@ impl<'a> Cpu<'a> {
         self.code.deadline = self.icount.wrapping_add_signed(self.code.left.into());
     }
 
-    fn from_code(&mut self) {
+    fn take_back(&mut self) {
         let [n, z, c, v] = self.code.flags;
         self.cpsr = self.cpsr & 0x0FFF_FFFF | n & 1 << 31 | ((z == 0) as u32) << 30 | c << 29 | v >> 3 & 1 << 28;
         self.icount = self.code.deadline.wrapping_add_signed(-i64::from(self.code.left));
@@ -508,6 +531,13 @@ impl<'a> Cpu<'a> {
         })
     }
 
+    /// The guest may idle here in rounds of that many instructions. Interpret enough of them
+    /// for the run loop to see that they change nothing: it cannot tell for compiled code.
+    pub fn watch_rounds(&mut self, round: u64) {
+        self.probe.restart();
+        self.code.interpret_until = self.icount + 4 * round + 100;
+    }
+
     pub fn is_hooked(&self, va: u32) -> bool {
         self.has_addr_hook(va)
     }
@@ -584,11 +614,8 @@ impl<'a> Cpu<'a> {
         }
         let (pa, perm, _, source) = self.walk(va).ok()?;
         let writable = perm & P_PW != 0 && !self.bus.host_page(pa, true).is_null();
-        let host = self.bus.host_page(pa, writable) as usize;
-        if perm & P_PR == 0 || host == 0 {
-            return None;
-        }
-        (1..256u32).all(|p| self.bus.host_page(pa + (p << PAGE_BITS), writable) as usize == host + (p as usize) * 4096).then(|| Section {
+        let host = self.bus.host_range(pa, 1 << 20, writable) as usize;
+        (perm & P_PR != 0 && host != 0).then(|| Section {
             offset: pa.wrapping_sub(va),
             domain: source.map_or(0, |s| s.domain.into()),
             writable,
@@ -667,12 +694,11 @@ impl<'a> Cpu<'a> {
         (self.code.moved, self.code.unreadable) = (false, true);
         for (i, writable) in [(RAM, true), (FLASH, false)] {
             let window = self.code.windows[i];
-            let host = self.bus.host_page(window.pa, writable);
-            let page = |p| (window.pa + p as u32 * 4096, p * 4096);
-            if (0..window.size as usize / 4096).map(page).any(|(pa, at)| {
-                let there = self.bus.host_page(pa, writable);
-                there.is_null() || there as usize != host as usize + at
-            }) {
+            if window.size == 0 {
+                continue;
+            }
+            let host = self.bus.host_range(window.pa, window.size, writable);
+            if host.is_null() {
                 return;
             }
             self.code.windows[i].host = host;
@@ -695,7 +721,7 @@ unsafe fn cpu<'c>(state: *mut u8) -> &'c mut Cpu<'static> {
 /// next as compiled code does.
 unsafe extern "C" fn interpret_one(state: *mut u8, id: u32, va: u32) -> u32 {
     let c = cpu(state);
-    c.from_code();
+    c.take_back();
     let Place { pc, raw, .. } = c.jit.as_mut().expect("compiled code runs").place(id, va);
     c.go(pc);
     c.flow = 0;
@@ -718,7 +744,7 @@ unsafe extern "C" fn interpret_one(state: *mut u8, id: u32, va: u32) -> u32 {
     // compiled code takes an address behind the instruction for no jump
     let odd_jump = flow & JUMPED != 0 && (flow & POLL == 0 || next & !1 == (pc & !1).wrapping_add(w));
     let deadline = c.code.deadline;
-    c.to_code();
+    c.hand_over();
     if flow & LEAVE != 0 || c.stop || c.code.unwind || odd_jump || c.code.deadline != deadline {
         return UNWIND;
     }
@@ -728,7 +754,7 @@ unsafe extern "C" fn interpret_one(state: *mut u8, id: u32, va: u32) -> u32 {
 /// Something is due at the poll point `pc`. Returns `pc` with the time left, or [`UNWIND`].
 unsafe extern "C" fn poll(state: *mut u8, id: u32, pc: u32) -> u32 {
     let c = cpu(state);
-    c.from_code();
+    c.take_back();
     c.jit.as_mut().expect("compiled code runs").place(id, pc);
     c.go(pc);
     (c.at_poll_point, c.polled) = (true, false);
@@ -741,15 +767,46 @@ unsafe extern "C" fn poll(state: *mut u8, id: u32, pc: u32) -> u32 {
         c.run_block_hooks(0);
         let moved = c.here() != pc || c.flow != 0;
         c.flow = 0;
-        if moved || c.stop || c.code.unwind || c.regs != regs || c.cpsr != cpsr {
+        if moved || c.stop || c.code.unwind || c.regs != regs || c.cpsr != cpsr || c.looks_idle() {
             return UNWIND;
         }
     }
-    c.to_code();
+    c.hand_over();
     pc
 }
 
 impl Cpu<'_> {
+    /// Was compiled code in this very state at an earlier poll? Then it may be a loop that
+    /// waits for a device, which the run loop can skip but compiled code can not.
+    fn looks_idle(&mut self) -> bool {
+        if !self.idle_skip || self.code.cleared.contains_key(&self.pc) {
+            return false;
+        }
+        let mut hasher = FxHasher::default();
+        (self.pc, self.regs, self.cpsr).hash(&mut hasher);
+        let hash = hasher.finish();
+        let idle = std::mem::replace(&mut self.code.past[(hash >> 58) as usize], hash) == hash;
+        if idle {
+            self.code.suspect = Some(self.pc);
+        }
+        idle
+    }
+
+    /// The time to find an idle loop is over.
+    pub(super) fn clear_suspect(&mut self) {
+        if let Some(pc) = self.code.suspect.take() {
+            self.code.cleared.insert(pc, ());
+        }
+    }
+
+    /// The run loop skipped rounds of a loop through pc.
+    pub(super) fn found_idle(&mut self, pa: u32, round: u64) {
+        self.code.suspect = None;
+        self.code.interpret_until = 0;
+        let pc = self.here();
+        self.with_jit(|jit, cpu| jit.idle(cpu, pc, pa, round));
+    }
+
     /// Drops all code if a test asked for it.
     pub(super) fn trouble_is_due(&mut self) -> bool {
         let due = self.code.trouble.is_some() && self.icount >= self.code.next_trouble;
@@ -764,7 +821,7 @@ impl Cpu<'_> {
 /// Go on in the interpreter at `pc`, where compiled code ends.
 unsafe extern "C" fn leave(state: *mut u8, id: u32, pc: u32) -> u32 {
     let c = cpu(state);
-    c.from_code();
+    c.take_back();
     let place = c.jit.as_mut().expect("compiled code runs").place(id, pc);
     c.go(pc);
     (c.at_poll_point, c.polled) = (place.poll, false);
@@ -790,7 +847,7 @@ unsafe extern "C" fn jump(state: *mut u8, id: u32, pc: u32) -> u32 {
 }
 
 fn run_inside(c: &mut Cpu, pc: u32, from: Option<u32>) -> u32 {
-    c.from_code();
+    c.take_back();
     c.probe.changed = true; // as in `enter`
     c.go(pc);
     (c.at_poll_point, c.polled) = (true, true);
@@ -808,7 +865,7 @@ fn run_inside(c: &mut Cpu, pc: u32, from: Option<u32>) -> u32 {
         c.code.nested -= 1;
         c.code.known = known;
         c.jit.as_mut().expect("compiled code runs").returned();
-        c.to_code();
+        c.hand_over();
     }
     next
 }

@@ -282,7 +282,7 @@ const COND: [u16; 16] = {
     t
 };
 
-/// Compiled code uses `regs`, `code` and `tlb_tag_base` by their offsets.
+/// Compiled code uses some fields by their offsets, see [`jit::layout`].
 #[repr(C)]
 pub struct Cpu<'a> {
     /// r0-r14 of the current mode (index 15 unused: see `pc`).
