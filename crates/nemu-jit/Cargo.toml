@@ -7,11 +7,18 @@ license.workspace = true
 repository.workspace = true
 
 [features]
+# A backend for each kind of target. If it has no use for one that is chosen, that does nothing, so
+# a program for all targets takes both.
 # Generate host code with Cranelift, on x86-64 and AArch64 with Linux or Android.
 cranelift = ["dep:cranelift-codegen", "dep:cranelift-frontend", "dep:cranelift-native", "dep:libc"]
+# Generate WebAssembly on wasm32, for browsers and Node. js/nemu_jit.js says
+# what the page has to provide.
+wasm = []
 
 [dependencies]
 nemu-cpu-arm926 = { path = "../nemu-cpu-arm926" }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 cranelift-codegen = { version = "0.139", optional = true, default-features = false, features = ["std", "host-arch"] }
 cranelift-frontend = { version = "0.139", optional = true }
 cranelift-native = { version = "0.139", optional = true }

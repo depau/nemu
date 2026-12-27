@@ -3,7 +3,7 @@
 
 use nemu_cpu_arm926::{fxhash::FxHashMap, jit::Frame, Exit, Jit, Ran};
 
-#[cfg(any(feature = "cranelift", test))]
+#[cfg(any(feature = "cranelift", feature = "wasm", test))]
 use crate::saved::Saved;
 
 /// Calls remembered per task, and tasks remembered. The oldest are forgotten: returns to
@@ -14,7 +14,7 @@ const DEPTH: usize = 64;
 const SWITCH_TABLE: u32 = 0x400;
 
 /// How often a jump from an earlier session counts, so that it stays ahead of new ones.
-#[cfg(any(feature = "cranelift", test))]
+#[cfg(any(feature = "cranelift", feature = "wasm", test))]
 const RECALLED: u64 = 1 << 16;
 
 /// Straight code in a function. The same code can belong to several.
@@ -187,7 +187,7 @@ impl Profile {
     }
 
     /// Take in what an earlier session learned, as if each block had run `runs` times.
-    #[cfg(any(feature = "cranelift", test))]
+    #[cfg(any(feature = "cranelift", feature = "wasm", test))]
     pub fn recall(&mut self, saved: &Saved, runs: u64) {
         let function = saved.function;
         for &(start, len) in &saved.ranges {

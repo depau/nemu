@@ -70,8 +70,8 @@ pub trait Emit {
     fn switch(&mut self, v: Self::V, targets: &[(u32, Self::B)], otherwise: Self::B);
     fn ret(&mut self, v: Self::V);
 
-    /// Where the byte at `offset` in a window is.
-    fn in_window(&mut self, window: usize, offset: Self::V) -> Self::P;
+    /// Where the byte at `va` is, in a window that begins at `base`.
+    fn in_window(&mut self, window: usize, base: u32, va: Self::V) -> Self::P;
     /// Not 0 if code lies in one of the words that `mask` selects, up to 25 from `word` on.
     fn code_bits(&mut self, window: usize, word: Self::V, mask: u32) -> Self::V;
     /// Look up a TLB entry: is it there with the rights, and where is the address?
@@ -89,6 +89,8 @@ pub trait Emit {
     /// The code of the interpreter as a function.
     fn interpreter(&mut self) -> Self::P;
     fn call(&mut self, code: Self::P, pc: Self::V) -> Self::V;
+    /// Without them, jumps to other functions go through the run loop.
+    fn has_tail_calls(&self) -> bool;
     fn tail_call(&mut self, code: Self::P, pc: Self::V);
 }
 
@@ -677,13 +679,15 @@ impl<E: Emit, X: Context> Lifter<'_, E, X> {
         self.e.start(elsewhere, true);
         self.save();
         self.poll(left, |l| l.place(op.pc, 0, true, Kind::Inside), next, true);
-        let (known, unknown) = (self.e.block(), self.e.block());
-        let (hit, code) = self.e.target(next);
-        self.e.branch(hit, known, unknown);
-        self.e.start(known, true);
-        self.e.tail_call(code, next);
-        self.e.start(unknown, true);
-        self.e.cold();
+        if self.e.has_tail_calls() {
+            let (known, unknown) = (self.e.block(), self.e.block());
+            let (hit, code) = self.e.target(next);
+            self.e.branch(hit, known, unknown);
+            self.e.start(known, true);
+            self.e.tail_call(code, next);
+            self.e.start(unknown, true);
+            self.e.cold();
+        }
         let id = self.place(op.pc, 0, true, Kind::Inside);
         let r = self.e.helper(layout::JUMP, id, next);
         self.e.ret(r);
@@ -709,10 +713,7 @@ impl<E: Emit, X: Context> Lifter<'_, E, X> {
         let shared = known.and_then(|p| Some((*self.pointers.iter().find(|q| q.0 == p.value.0)?, p.value.1)));
         let (p, o) = match shared {
             Some(((_, p, at), offset)) if check.is_none() => (p, offset - at),
-            _ => {
-                let offset = self.bin_imm(Bin::Sub, va, base);
-                (self.e.in_window(w, offset), 0)
-            }
+            _ => (self.e.in_window(w, base, va), 0),
         };
         // the side path that comes back, and the one that does not
         let mut slow = [None, None];

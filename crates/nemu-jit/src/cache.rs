@@ -2,24 +2,18 @@
 
 use std::hash::{DefaultHasher, Hasher};
 use std::ops::Range;
-use std::time::Instant;
 
 use nemu_cpu_arm926::fxhash::{FxHashMap, FxHasher};
 use nemu_cpu_arm926::jit::{target_slot, Change, Code, CodePage, Frame, Place, Target, Window, FLASH, NO_TARGET, RAM, TARGETS};
 use nemu_cpu_arm926::{Cpu, Jit, Ran};
 
-use crate::cranelift::{Compiler, Finished};
+use crate::backend::{Compiler, Finished, Instant, No, Slot, AT_ONCE, SAVED, SAVED_ASIDE};
 use crate::function::{shape, Hints, COST_FUNCTION};
 use crate::lift::{lift, Access, Context, Kind, Trust};
 use crate::profile::{Block, Jump, Profile};
 use crate::saved::{self, width, Saved};
 use crate::stored::{self, Origin, Store};
 
-/// What the interpreter needs for an instruction more than compiled code, in ns, with
-/// following the functions and the short runs between compiled code. Chosen by measuring.
-/// If another thread generates the code, that time is only partly lost.
-const SAVED: u64 = 8;
-const SAVED_ASIDE: u64 = 32;
 /// What it costs to leave compiled code for good, and for one instruction.
 const COST_EXIT: u64 = 1_000;
 const COST_ONE: u64 = 30;
@@ -27,9 +21,6 @@ const COST_ONE: u64 = 30;
 const FEW: u64 = 8;
 /// A function is compiled again at most that many times for each entry.
 const REPEATS: u32 = 6;
-/// Functions that the other thread has at most while more are chosen for it. A new choice
-/// takes the most urgent one, so this is what an urgent one has to wait for.
-const AT_ONCE: u32 = 2;
 /// How far ahead of the last function that was used for the first time, in the order of the
 /// earlier session, functions are compiled before their first use.
 const AHEAD: usize = 200;
@@ -49,6 +40,8 @@ pub struct Site {
 struct Unit {
     /// Its code, or None if the first is still being generated.
     code: Option<Code>,
+    /// Keeps the code in place.
+    _slot: Option<Slot>,
     /// Bytes of code.
     size: usize,
     /// Physical words it was made from.
@@ -185,6 +178,8 @@ pub struct Stats {
     pub again: u64,
     /// Functions whose code came from an earlier session.
     pub loaded: u64,
+    /// Functions that the host did not take.
+    pub refused: u64,
     pub guest_instructions: u64,
     pub host_bytes: u64,
     /// Time to translate, on the thread of the guest, and to generate code, on any.
@@ -468,7 +463,7 @@ impl Translator {
         if let Some(finished) = finished {
             self.install(finished);
         }
-        true
+        self.units.contains_key(&entry)
     }
 
     /// From now on, hear of changes to what code is made from. Returns the physical words and
@@ -489,16 +484,20 @@ impl Translator {
     }
 
     /// Put generated code to use, unless what it was made from has changed since.
-    fn install(&mut self, finished: Finished) {
+    fn install(&mut self, mut finished: Finished) {
         self.stats.compile_ns += finished.time.as_nanos() as u64;
         let Some(entry) = self.started.remove(&finished.number) else { return };
         let Some(unit) = self.units.get_mut(&entry) else { return };
         let Some(next) = unit.next.take_if(|n| n.number == finished.number) else { return };
-        let Some(code) = self.compiler.as_mut().and_then(|c| c.install(&finished.code)) else {
-            self.full = true;
-            return;
+        let (code, slot) = match finished.install(self.compiler.as_mut().expect("it is only missing in `compile`")) {
+            Ok(installed) => installed,
+            Err(No::Room) => {
+                self.full = true;
+                return;
+            }
+            Err(No::Way) => return self.refuse(entry),
         };
-        (unit.code, unit.size, unit.lost) = (Some(code), finished.code.len(), 0);
+        (unit.code, unit._slot, unit.size, unit.lost) = (Some(code), Some(slot), finished.code.len(), 0);
         (unit.words, unit.origin) = (next.words, next.origin);
         if unit.used {
             self.cells[self.cell_of[&entry] as usize] = code as usize;
@@ -508,6 +507,20 @@ impl Translator {
             target.code = code as usize;
         }
         self.stats.host_bytes += finished.code.len() as u64;
+    }
+
+    /// This function cannot be compiled: the interpreter keeps it, or the version there is.
+    fn refuse(&mut self, entry: u32) {
+        self.stats.refused += 1;
+        if let Some(unit) = self.units.get_mut(&entry).filter(|u| u.code.is_some()) {
+            unit.outdated = false;
+            self.repeats.insert(entry, REPEATS);
+            return;
+        }
+        self.drop_unit(entry);
+        self.worthy.remove(&entry);
+        self.repeats.remove(&entry);
+        self.wait.insert(entry, u64::MAX);
     }
 
     // ----- what earlier sessions learned ----------------------------------------------
@@ -554,7 +567,7 @@ impl Translator {
     /// It is only used together with what was learned in that session or a later one.
     pub fn take_code(&mut self, bytes: Vec<u8>) -> bool {
         let key = self.compiler.as_ref().expect("it is only missing in `compile`").key();
-        let Some((store, cells, sites)) = Store::read(bytes, key) else { return false };
+        let Some((store, cells, sites)) = key.and_then(|key| Store::read(bytes, key)) else { return false };
         self.cells = vec![0; cells.len()]; // until the CPU is known
         self.cell_of = cells.into_iter().zip(0..).collect();
         (self.store, self.sites) = (store, sites);
@@ -577,12 +590,12 @@ impl Translator {
             self.store.units.remove(&entry);
             return false;
         };
-        let Some(code) = self.compiler.as_mut().and_then(|c| c.install(bytes)) else {
+        let Some(Ok((code, slot))) = self.compiler.as_mut().map(|c| c.install(bytes)) else {
             self.full = true;
             return false;
         };
         let size = bytes.len();
-        self.units.insert(entry, Unit { code: Some(code), size, words, origin, ..Unit::default() });
+        self.units.insert(entry, Unit { code: Some(code), _slot: Some(slot), size, words, origin, ..Unit::default() });
         self.cell(cpu, entry);
         self.note_entry(function, entry);
         self.stats.loaded += 1;
@@ -960,6 +973,7 @@ impl Jit for Translator {
     }
 
     fn compiled_code(&mut self, cpu: &mut Cpu) -> Vec<u8> {
+        let Some(key) = self.compiler.as_ref().expect("it is only missing in `compile`").key() else { return Vec::new() };
         let reader = &mut Reader::new(cpu);
         let mut entries: Vec<u32> = self.used.iter().filter_map(|f| self.entries.get(f)).flatten().map(|e| e.0).collect();
         entries.extend(&self.store.order);
@@ -978,7 +992,7 @@ impl Jit for Translator {
         });
         let mut cells = vec![0; self.cells.len()];
         self.cell_of.iter().for_each(|(&entry, &cell)| cells[cell as usize] = entry);
-        stored::write(self.compiler.as_ref().expect("it is only missing in `compile`").key(), &cells, &self.sites, units)
+        stored::write(key, &cells, &self.sites, units)
     }
 
     fn idle(&mut self, _cpu: &mut Cpu, pc: u32, pa: u32, round: u64) {

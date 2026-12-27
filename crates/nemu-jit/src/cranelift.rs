@@ -10,9 +10,19 @@ use nemu_cpu_arm926::jit::{layout, Code, Frame, Target, Window, DEPTH, TARGETS};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::mem::offset_of;
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+pub use std::time::Instant;
 
 use crate::lift::{Bin, Cc, Emit, VARIABLES};
+
+/// What the interpreter needs for an instruction more than compiled code, in ns, with
+/// following the functions and the short runs between compiled code. Chosen by measuring.
+/// If another thread generates the code, that time is only partly lost.
+pub const SAVED: u64 = 8;
+pub const SAVED_ASIDE: u64 = 32;
+/// Functions that the other thread has at most while more are chosen for it. A new choice
+/// takes the most urgent one, so this is what an urgent one has to wait for.
+pub const AT_ONCE: u32 = 2;
 
 pub struct Compiler {
     isa: OwnedTargetIsa,
@@ -31,6 +41,24 @@ pub struct Finished {
     pub number: u64,
     pub code: Vec<u8>,
     pub time: Duration,
+}
+
+impl Finished {
+    pub fn install(&mut self, compiler: &mut Compiler) -> Result<(Code, Slot), No> {
+        compiler.install(&self.code)
+    }
+}
+
+/// What must be kept as long as a function: nothing, since the arena is only emptied as a whole.
+pub type Slot = ();
+
+/// Why there is no code.
+pub enum No {
+    /// The arena is full.
+    Room,
+    /// This function cannot be compiled.
+    #[allow(dead_code)] // only for the other backend
+    Way,
 }
 
 /// Another thread that generates code. It sees neither the guest nor the arena, and ends
@@ -97,14 +125,14 @@ impl Compiler {
             e
         });
         let code = generate(&*compiler.isa, &mut compiler.context, function);
-        let code = compiler.install(&code)?;
+        let (code, ()) = compiler.install(&code).ok()?;
         // SAFETY: the function above touches nothing
         (unsafe { code(std::ptr::null_mut(), 0) } == 80).then_some(compiler)
     }
 
     /// A number that differs if other code would be generated from the same function, or if
     /// that code would not run here.
-    pub fn key(&self) -> u64 {
+    pub fn key(&self) -> Option<u64> {
         let mut h = DefaultHasher::new();
         (env!("NEMU_JIT_BUILD"), cfg!(debug_assertions), cranelift_codegen::VERSION).hash(&mut h);
         (self.isa.triple().to_string(), self.isa.flags().to_string()).hash(&mut h);
@@ -113,7 +141,7 @@ impl Compiler {
         [layout::REGS, layout::FLAGS, layout::CPSR, layout::TLB_TAG, layout::TLB_SIZE, layout::TLB_VPN].hash(&mut h);
         [layout::TLB_PERM, layout::TLB_READ, layout::TLB_WRITE].hash(&mut h);
         layout::CP15.hash(&mut h);
-        h.finish()
+        Some(h.finish())
     }
 
     /// Forget all code. None of it may be running.
@@ -187,11 +215,11 @@ impl Compiler {
         function
     }
 
-    /// Make generated code executable. None if there is no room.
-    pub fn install(&mut self, code: &[u8]) -> Option<Code> {
-        let at = self.arena.add(code)?;
+    /// Make generated code executable.
+    pub fn install(&mut self, code: &[u8]) -> Result<(Code, Slot), No> {
+        let at = self.arena.add(code).ok_or(No::Room)?;
         // SAFETY: `build` gives all functions this signature
-        Some(unsafe { std::mem::transmute::<*const u8, Code>(at) })
+        Ok((unsafe { std::mem::transmute::<*const u8, Code>(at) }, ()))
     }
 }
 
@@ -345,7 +373,9 @@ impl Emit for Clif<'_> {
         self.b.ins().return_(&[v]);
     }
 
-    fn in_window(&mut self, window: usize, offset: Value) -> Value {
+    fn in_window(&mut self, window: usize, base: u32, va: Value) -> Value {
+        let base = self.imm(base);
+        let offset = self.b.ins().isub(va, base);
         let host = self.window_pointer(window, offset_of!(Window, host));
         self.element(host, offset, 1)
     }
@@ -446,6 +476,10 @@ impl Emit for Clif<'_> {
     fn call(&mut self, code: Value, pc: Value) -> Value {
         let call = self.b.ins().call_indirect(self.code, code, &[self.state, pc]);
         self.b.inst_results(call)[0]
+    }
+
+    fn has_tail_calls(&self) -> bool {
+        true
     }
 
     fn tail_call(&mut self, code: Value, pc: Value) {

@@ -1,8 +1,9 @@
 //! Compiled code against the interpreter: single instructions, and random programs with
 //! calls, loops, stores into code, a timer and interrupts.
-#![cfg(feature = "cranelift")]
+//!
+//! On wasm32 `js/test.mjs` runs them, which finds each test by its name.
+#![cfg(any(feature = "cranelift", feature = "wasm"))]
 
-use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::cell::RefCell;
 use std::hash::Hasher;
 use std::ops::Range;
@@ -10,6 +11,36 @@ use std::rc::Rc;
 
 use nemu_cpu_arm926::{fxhash::FxHasher, uc_error, Bus, Cpu, RegisterARM as R};
 use nemu_jit::Translator;
+
+/// There is neither output nor an environment on wasm32, so `js/test.mjs` gives both.
+#[cfg(target_arch = "wasm32")]
+mod node {
+    #[link(wasm_import_module = "test")]
+    extern "C" {
+        fn print(at: *const u8, bytes: usize);
+        fn effort() -> u32;
+    }
+
+    pub fn say(text: &str) {
+        // SAFETY: it reads the text
+        unsafe { print(text.as_ptr(), text.len()) };
+    }
+
+    pub fn wanted() -> u32 {
+        // SAFETY: it returns a number
+        unsafe { effort() }
+    }
+
+    #[no_mangle]
+    extern "C" fn begin() {
+        std::panic::set_hook(Box::new(|panic| say(&panic.to_string())));
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+macro_rules! println {
+    ($($text:tt)*) => { node::say(&format!($($text)*)) };
+}
 
 const RAM: u32 = 0x1000_0000;
 const RAM_SIZE: u32 = 0x80_0000;
@@ -246,7 +277,13 @@ fn compare(sides: &mut [Side; 2], random: &mut Random, at: u32, thumb: bool, cod
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn effort() -> u32 {
+    node::wanted()
+}
+
 /// How much random code to try: a few seconds of it, or `NEMU_JIT_EFFORT` times as much.
+#[cfg(not(target_arch = "wasm32"))]
 fn effort() -> u32 {
     std::env::var("NEMU_JIT_EFFORT").map_or(1, |n| n.parse().expect("a number"))
 }
@@ -283,16 +320,19 @@ fn instructions(scattered: bool, thumb: bool, n: u32) {
 }
 
 #[test]
+#[no_mangle]
 fn arm_instructions() {
     instructions(false, false, 4_000);
 }
 
 #[test]
+#[no_mangle]
 fn thumb_instructions() {
     instructions(false, true, 4_000);
 }
 
 #[test]
+#[no_mangle]
 fn instructions_without_windows() {
     instructions(true, false, 1_000);
     instructions(true, true, 1_000);
@@ -661,22 +701,26 @@ fn programs(first: u32, n: u32, trouble: Option<u64>, scattered: bool, haste: u6
 }
 
 #[test]
+#[no_mangle]
 fn random_programs() {
     programs(1, 80, None, false, SOON, false, false);
 }
 
 #[test]
+#[no_mangle]
 fn random_programs_without_windows() {
     programs(1_000_000, 20, None, true, SOON, false, false);
 }
 
 #[test]
+#[no_mangle]
 fn random_programs_when_code_is_dropped() {
     programs(2_000_000, 40, Some(977), false, SOON, false, false);
 }
 
 /// The other functions stay with the interpreter, so that both call each other.
 #[test]
+#[no_mangle]
 fn random_programs_compiled_in_part() {
     programs(3_000_000, 40, None, false, SOON, true, false);
     programs(4_000_000, 10, Some(1499), false, 1, false, false);
@@ -684,6 +728,7 @@ fn random_programs_compiled_in_part() {
 
 /// Code comes from another thread at any time, also when what it was made from has changed.
 #[test]
+#[no_mangle]
 fn random_programs_compiled_aside() {
     programs(5_000_000, 10, None, false, SOON, false, true);
     programs(6_000_000, 10, Some(200_003), false, SOON, false, true);
@@ -759,7 +804,8 @@ fn learned_programs(first: u32, n: u32, trouble: Option<u64>, scattered: bool, a
     assert!(trouble.is_some() || interpreted < all / 4);
 }
 
-/// Damaged host code is not used, wherever the damage is.
+/// Damaged host code is not used, wherever the damage is. There is none to save on wasm32.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn damaged_code_is_refused() {
     let base = FLASH + 0x1_0000;
@@ -794,26 +840,31 @@ fn damaged_code_is_refused() {
 }
 
 #[test]
+#[no_mangle]
 fn random_programs_that_ran_before() {
     learned_programs(7_000_000, 15, None, false, false);
     learned_programs(8_000_000, 5, None, true, false);
 }
 
 #[test]
+#[no_mangle]
 fn random_programs_that_ran_before_when_code_is_dropped() {
     learned_programs(9_000_000, 10, Some(977), false, false);
 }
 
 #[test]
+#[no_mangle]
 fn random_programs_that_ran_before_compiled_aside() {
     learned_programs(10_000_000, 2, None, false, true);
     learned_programs(11_000_000, 2, Some(200_003), false, true);
 }
 
 /// A device that panics while compiled code runs ends that run like in the interpreter, and
-/// not the process.
+/// not the process. Where panics abort, as on wasm32, they end the emulator.
+#[cfg(panic = "unwind")]
 #[test]
 fn a_panic_passes_compiled_code() {
+    use std::panic::{catch_unwind, AssertUnwindSafe};
     let base = RAM + 0x1_0000;
     // loop: bl f ; b loop ; f: ldr r0,[r5] ; bx lr
     let code = [0xEB00_0000u32, 0xEAFF_FFFD, 0xE595_0000, 0xE12F_FF1E];
@@ -835,6 +886,7 @@ fn a_panic_passes_compiled_code() {
 /// Compiled code counts in memory between two calls of an interpreted function, whose own
 /// state is the same each time. That is no idle loop.
 #[test]
+#[no_mangle]
 fn a_callee_does_not_look_idle() {
     let base = RAM + 0x1_0000;
     // loop: ldr r0,[r5] ; add r0,r0,#1 ; str r0,[r5] ; mov r0,#0 ; bl f ; b loop ; f: bx lr
@@ -862,6 +914,7 @@ fn a_callee_does_not_look_idle() {
 /// A device changes a compiled function while the interpreter runs its callee, at any moment
 /// up to the return. The caller goes on with its new code.
 #[test]
+#[no_mangle]
 fn a_caller_changes_while_its_callee_runs() {
     let base = RAM + 0x1_0000;
     // loop: mov r2,#3 ; bl f ; add r0,r0,#1 ; b loop ; f: subs r2,r2,#1 ; bne f ; bx lr
@@ -990,6 +1043,7 @@ fn accesses(a: &mut Asm, random: &mut Random) {
 }
 
 #[test]
+#[no_mangle]
 fn shared_checks() {
     let (mut all, mut interpreted, mut unwound) = (0, 0, 0);
     for seed in 3_000_000..3_000_000 + 150 * effort() {
@@ -1016,6 +1070,7 @@ fn shared_checks() {
 /// Two stores beside each other share the test for code, and only the second one hits some: an
 /// instruction of the loop they are in, which adds more each time.
 #[test]
+#[no_mangle]
 fn the_second_store_hits_code() {
     let base = RAM + 0x1_0000;
     // loop: str r2,[r5] ; str r3,[r5,#4] ; b next ; 5 words of data ;
@@ -1104,6 +1159,7 @@ fn with_aborts(jit: bool) -> Side {
 }
 
 #[test]
+#[no_mangle]
 fn data_aborts() {
     let (mut all, mut interpreted, mut aborts) = (0, 0, 0);
     for seed in 5_000_000..5_000_000 + 150 * effort() {
@@ -1138,6 +1194,7 @@ fn data_aborts() {
 
 /// Compiled code calls an address that is not mapped, and a function that runs into one.
 #[test]
+#[no_mangle]
 fn prefetch_aborts() {
     let base = RAM + 0x1_0000;
     // loop: mov lr,pc ; mov pc,r5 ; add r0,r0,#1 ; b loop
