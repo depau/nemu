@@ -11,6 +11,7 @@ nemu-bluetooth = { path = "../nemu-bluetooth" }
 nemu-core = { path = "../nemu-core" }
 nemu-cpu-arm926 = { path = "../nemu-cpu-arm926" }
 nemu-firmware = { path = "../nemu-firmware" }
+nemu-gsm = { path = "../nemu-gsm" }
 chacha20 = { workspace = true }
 thiserror = { workspace = true }
 

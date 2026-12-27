@@ -9,6 +9,29 @@ the path of the `.mcusw` if it is not in `firmware/`). It goes on from the state
 last run left in `target/`; the first line it prints says where. Delete that directory for a
 first boot, which is what the entries before "settings survive" describe.
 
+## 2026-12-27 (night): a GSM network
+
+**Result:** the phone registers in a network that lives inside Nemu. The home screen shows its name,
+"Nemu" by default, and full signal bars. The network connects to nothing.
+
+> **To know (user):** calls and text messages fail. Emergency calls do too, and the phone does
+> not even try to send them. The firmware's text is only "Error in connection", so the app has to
+> say that Nemu places no emergency calls.
+
+```sh
+cargo run --release --example nemu-boot-rm561 -- <mcusw> 12500000000 network
+```
+
+- **A refused call** shows "Check network services". A text message needs a message centre number
+  first; with one it stays in the Outbox, marked as failed.
+- **Checked** \[H\]: a new and a used phone, 600 s idle without a second registration, flight mode on and
+  off, switching off (the phone signs off) and the next start.
+- **No cost at idle:** 1.1 million instructions per second, as without a network.
+- **The time** comes from the network only if the user switches "Auto-update of time" on.
+- Without a network nothing changes: the `java` run has the same state hash as before.
+
+Details: [internet report](../research/2026-12-27-rm561-internet.md), sections 15 and 16.
+
 ## 2026-12-27 (night): the USB cable
 
 **Result:** another computer can take the phone over USB/IP or usbredir. The phone asks "Select

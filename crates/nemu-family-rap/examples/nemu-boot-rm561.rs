@@ -2,7 +2,7 @@
 //! discovery). Runs from reset until something stops the firmware and reports
 //! the state there; the next model change comes from that report.
 //!
-//! `cargo run --release --example nemu-boot-rm561 [path/to/rm561__09.98.mcusw [icount limit [java|end|off|sim|bluetooth|card|usb]]]`
+//! `cargo run --release --example nemu-boot-rm561 [path/to/rm561__09.98.mcusw [icount limit [java|end|off|sim|network|bluetooth|card|usb]]]`
 //!
 //! The other flash files of the package ([`OTHER_FILES`]) must lie beside it.
 //!
@@ -16,7 +16,8 @@
 //! With `java` the keys start the game "Snake III" instead ([`JAVA_KEYS`]). That run has its
 //! own state directory and frames, `rm561-java-<name>.ppm`. With `end` ([`END_KEYS`])
 //! and `off` ([`OFF_KEYS`]) they press the end/power key, in the same way. `sim`
-//! ([`SIM_KEYS`]) starts the phone with the fake SIM; the others have no SIM. `bluetooth`
+//! ([`SIM_KEYS`]) starts the phone with the fake SIM, `network` ([`NETWORK_KEYS`]) with a
+//! network as well; the others have no SIM. `bluetooth`
 //! ([`BLUETOOTH_KEYS`]) switches Bluetooth on and searches for devices. `card`
 //! ([`CARD_KEYS`]) starts it with a memory card, the image `target/`[`CARD_FILE`]; without
 //! one, an empty card of 4 GB is made.
@@ -44,7 +45,7 @@ use nemu_family_rap::{
     keypad::Key,
     lcd,
     mmc::CardError,
-    nor_from_fpsx, RapMachine, COUNTER_TICK_INSNS, CPU_HZ, ENTRY, NOR_SIZE,
+    nor_from_fpsx, Network, RapMachine, COUNTER_TICK_INSNS, CPU_HZ, ENTRY, NOR_SIZE,
 };
 use nemu_firmware::{load_fpsx, FpsxImage};
 use nemu_profile::Profile;
@@ -194,6 +195,26 @@ const SIM_KEYS: [(u64, Key, &str); 9] = [
     (9_300_000_000, Key::digit(0), ""),
     (9_450_000_000, Key::digit(6), ""),
     (9_600_000_000, Key::HASH, ""),
+];
+
+/// The keys for `network`: the home screen with the network's name, then an emergency call and
+/// a normal one, which both fail. They need a limit of 12500000000. The first four are those of
+/// [`SIM_KEYS`].
+const NETWORK_KEYS: [(u64, Key, &str); 14] = [
+    (4_800_000_000, Key::CENTRE, FIRST_DATE_TIME),
+    (7_500_000_000, END, "start"),
+    (7_900_000_000, Key::CENTRE, ""),
+    (8_500_000_000, END, ""),
+    (9_000_000_000, Key::digit(1), "home"),
+    (9_150_000_000, Key::digit(1), ""),
+    (9_300_000_000, Key::digit(2), ""),
+    (9_450_000_000, Key::SEND, ""),
+    (9_800_000_000, END, "emergency-call"),
+    (10_500_000_000, Key::digit(5), ""),
+    (10_650_000_000, Key::digit(5), ""),
+    (10_800_000_000, Key::digit(5), ""),
+    (10_950_000_000, Key::SEND, ""),
+    (11_550_000_000, END, "call"),
 ];
 
 /// The keys for `bluetooth`: Settings > Connectivity > Bluetooth > On, visible, then "Paired
@@ -627,11 +648,12 @@ fn main() -> ExitCode {
         Some("end") => (&END_KEYS[..], "end-", "-end"),
         Some("off") => (&OFF_KEYS[..], "off-", "-off"),
         Some("sim") => (&SIM_KEYS[..], "sim-", "-sim"),
+        Some("network") => (&NETWORK_KEYS[..], "network-", "-network"),
         Some("bluetooth") => (&BLUETOOTH_KEYS[..], "bluetooth-", "-bluetooth"),
         Some("card") => (&CARD_KEYS[..], "card-", "-card"),
         Some("usb") => (&USB_KEYS[..], "usb-", "-usb"),
         Some(other) => {
-            eprintln!("error: the third argument can only be \"java\", \"end\", \"off\", \"sim\", \"bluetooth\", \"card\" or \"usb\", not {other:?}");
+            eprintln!("error: the third argument can only be \"java\", \"end\", \"off\", \"sim\", \"network\", \"bluetooth\", \"card\" or \"usb\", not {other:?}");
             return ExitCode::FAILURE;
         }
     };
@@ -679,8 +701,11 @@ fn main() -> ExitCode {
     m.set_identity(identity);
     println!("random seed: {:?}", String::from_utf8_lossy(&RANDOM_SEED));
     m.set_random_seed(RANDOM_SEED);
-    if script == "-sim" {
+    if matches!(script, "-sim" | "-network") {
         m.insert_fake_sim();
+    }
+    if script == "-network" {
+        m.start_network(Network::default());
     }
     if script == "-card" || script == "-usb" {
         let inserted = open_card().map_err(CardError::from).and_then(|card| m.insert_card(Box::new(card), false));

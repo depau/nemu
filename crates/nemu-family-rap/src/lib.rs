@@ -52,6 +52,7 @@ pub mod keypad;
 pub mod lcd;
 pub mod mmc;
 pub mod nor;
+mod radio;
 mod requests;
 pub mod secure_rom;
 pub mod udc;
@@ -70,6 +71,7 @@ use nemu_core::{
 };
 use nemu_cpu_arm926::{uc_error, Cpu, RegisterARM};
 use nemu_firmware::FpsxImage;
+pub use nemu_gsm::Network;
 
 use bluetooth::{Bluetooth, BtState};
 use cbus::{Cbus, CbusState};
@@ -84,6 +86,7 @@ use keypad::{Key, Keypad, KeypadState};
 use lcd::{Lcd, LcdState};
 use mmc::{CardError, Mmc, MmcState};
 use nor::Nor;
+use radio::Radio;
 use secure_rom::SecureCall;
 use udc::{Port, Udc, UdcState};
 
@@ -1021,6 +1024,31 @@ impl RapMachine {
         self.dsp.lock().unwrap().requests.insert_fake_sim();
     }
 
+    /// Let the phone find a GSM network that lives in this machine: it registers and shows the
+    /// network's name. The network connects to nothing. It refuses calls and messages, and the
+    /// phone does not even try emergency calls. Before the first [`RapMachine::run`], at every
+    /// start. Without a call to this, there is no network.
+    ///
+    /// Panics if there is no SIM: call [`RapMachine::insert_fake_sim`] first.
+    pub fn start_network(&mut self, network: Network) {
+        let mut dsp = self.dsp.lock().unwrap();
+        assert!(dsp.requests.has_fake_sim(), "a phone without a SIM does not register");
+        dsp.radio = Some(Radio::new(network));
+    }
+
+    /// Let the network tell the phone the time when it registers: seconds since 1970 in UTC,
+    /// and the time zone in quarters of an hour east of it. The phone only takes it if "Auto-update
+    /// of time" is on in its settings, which it is not in a new phone. Ignored without a network.
+    ///
+    /// The network's clock goes on with the phone's time, and [`RapMachine::advance_clock`]
+    /// moves it too. An input like a key press.
+    pub fn set_network_clock(&mut self, utc: u64, zone: i8) {
+        let now = self.guest_time();
+        if let Some(radio) = &mut self.dsp.lock().unwrap().radio {
+            radio.set_clock(now, utc, zone);
+        }
+    }
+
     /// Put a memory card in, before the start or while the phone runs. Up to 32 GB. The phone
     /// writes to it at once, unless it is `read_only`.
     ///
@@ -1101,7 +1129,11 @@ impl RapMachine {
     pub fn advance_clock(&mut self, seconds: u64) -> ClockAdvance {
         let now = self.guest_time();
         self.cbus.lock().unwrap().owe(seconds);
-        let requests = &mut self.dsp.lock().unwrap().requests;
+        let dsp = &mut *self.dsp.lock().unwrap();
+        if let Some(radio) = &mut dsp.radio {
+            radio.advance_clock(seconds);
+        }
+        let requests = &mut dsp.requests;
         if let Some(at) = requests.clock.advance(now, seconds, !self.powered_off()) {
             requests.ask_time(at);
         }

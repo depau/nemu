@@ -1026,6 +1026,29 @@ fn the_phone_moves_its_clock_when_the_host_asks() {
 }
 
 #[test]
+#[should_panic = "without a SIM"]
+fn there_is_no_network_without_a_sim() {
+    dsp_machine().start_network(Network::default());
+}
+
+#[test]
+fn a_search_finds_the_network_only_if_there_is_one() {
+    for on in [false, true] {
+        let mut m = dsp_machine();
+        m.insert_fake_sim();
+        if on {
+            m.start_network(Network::default());
+        }
+        dsp_send(&mut m, 0, 0, &DSP_HELLO);
+        m.run(3 * MS).unwrap();
+        dsp_received(&mut m);
+        dsp_say(&mut m, 1, 0xF0, &[0x55, 3, 0]);
+        let found = (0xF0, vec![0x8B, 0, 0x30, 0, 20, 0, 0xC4, 0, 0, 0, 0x80]);
+        assert_eq!(dsp_received(&mut m), Vec::from_iter(on.then_some(found)));
+    }
+}
+
+#[test]
 fn dsp_waits_while_its_ring_is_full() {
     let mut m = dsp_machine();
     m.cpu.bus_mut().write32(FROM_DSP, 16).unwrap(); // 16 sent, none taken

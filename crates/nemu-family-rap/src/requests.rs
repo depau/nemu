@@ -67,6 +67,11 @@ impl Requests {
         self.open.push(Request::new(CARDS, &[0xBE, 0x25, 0, 2, 0], State::Waiting));
     }
 
+    /// Was a fake SIM asked for? Only before the phone has agreed.
+    pub fn has_fake_sim(&self) -> bool {
+        self.open.iter().any(|r| r.message[3] == CARDS.0)
+    }
+
     /// Have the phone save these serial numbers if it has others.
     pub fn set_serials(&mut self, identity: &Identity) {
         let serials = [identity.serial.map(|s| block(0x4D, s.bytes())), identity.long_serial.map(|s| block(0x59, s.bytes()))];

@@ -1,0 +1,200 @@
+//! The radio side of the DSP: the messages between the firmware's control of layer 1 (PH_TASK,
+//! 0xF0558096) and the air. The air is one [`Cell`].
+//!
+//! All are ISI messages to resource 0xF0 of the DSP and back, see [`crate::dsp`]. Offsets are
+//! in the payload behind the number \[H, M\], from
+//! docs/research/2026-12-27-rm561-internet.md, sections 3.2 and 15:
+//!
+//! | To the DSP | Meaning |
+//! |---|---|
+//! | 0x55, 0x57 | search the bands in the mask in byte 0: 3 = 900 and 1800 MHz, 0xC = the American ones. The second comes when the networks found are not the phone's own |
+//! | 0x56 | find the synchronisation burst on these channels, 40 entries of 4 bytes |
+//! | 0x02 | receive a channel: bytes 7 and 8; bit 6 of byte 12 is a toggle |
+//! | 0x0F | measure these neighbours; the level of the cell is wanted too |
+//! | 0x03 | stop receiving |
+//! | 0x45 | read these groups of system information again: byte 2 |
+//! | 0x0C | send an access burst with the reference in byte 2 |
+//! | 0x1B | send a block: byte 1 = channel, block from byte 4 |
+//!
+//! | From the DSP | Meaning |
+//! |---|---|
+//! | 0x8B | carriers found: the mask again in the high half of byte 1, then entries of channel (2), 0 and level in dBm; one below -104 ends the list (0xF055610A) |
+//! | 0x80 | a block: channel, BSIC, 0 = good, frame (3), ARFCN (2), then the block. On the SACCH its first two bytes come right here, elsewhere two unused bytes come first (0xF0563D06) |
+//! | 0x89 | the channel is set; byte 0 repeats the toggle (0xF0563F98) |
+//! | 0x84 | the access burst went out: reference, frame (3) (0xF0561324) |
+//! | 0x86 | the next block to send, please: channel (0xF0563F94) |
+//! | 0x83 | level of the cell in dBm, twice, from byte 2 (0xF056A0A8) |
+
+use nemu_gsm::{frame_number, next_frame, Cell, Channel, Event, Network, Time, Tuned, ARFCN, BSIC, LEVEL};
+
+use crate::dsp::{DELAY_INSNS, DEVICE, MEDIUM};
+use crate::CPU_HZ;
+
+/// Resource of the radio (0xF0565CDC) \[M\].
+const RADIO: u8 = 0xF0;
+/// Its object on both sides \[H\].
+const OBJECT: u8 = 3;
+const CYCLES: u64 = CPU_HZ as u64 / 1_000_000;
+
+// Kinds of channels in the messages.
+const SCH: u8 = 0x40;
+const BCCH: u8 = 0x50;
+const CCCH: u8 = 0x60;
+const SACCH: u8 = 0x70;
+const SDCCH: u8 = 0x80;
+
+/// The radio of a phone in the reach of one cell.
+pub(crate) struct Radio {
+    cell: Cell,
+}
+
+impl Radio {
+    pub fn new(network: Network) -> Self {
+        Radio { cell: Cell::new(network) }
+    }
+
+    /// See [`Cell::set_clock`].
+    pub fn set_clock(&mut self, now: u64, utc: u64, zone: i8) {
+        self.cell.set_clock(micros(now), utc, zone);
+    }
+
+    /// See [`Cell::advance_clock`].
+    pub fn advance_clock(&mut self, seconds: u64) {
+        self.cell.advance_clock(seconds);
+    }
+
+    /// A message from the phone. Returns the answer and when to send it.
+    pub fn hear(&mut self, now: u64, message: &[u8]) -> Option<(u64, Vec<u8>)> {
+        let [MEDIUM, DEVICE, _, RADIO, _, _, _, _, _, number, body @ ..] = message else { return None };
+        let (soon, time) = (now + DELAY_INSNS, micros(now));
+        match (number, body) {
+            (0x55 | 0x57, [bands, ..]) => {
+                self.cell.tune(time, Tuned::Nothing);
+                let [high, low] = ARFCN.to_be_bytes();
+                // the search takes a while on a real phone, but nothing waits for that
+                let cell = [high, low, 0, LEVEL as u8];
+                let found: &[u8] = if bands & 3 != 0 { &cell } else { &[] };
+                let end = [0, 0, 0, i8::MIN as u8];
+                Some((soon, to_phone(0x8B, &[&[0, bands << 4], found, &end].concat())))
+            }
+            (0x56, [_, _, channels @ ..]) => {
+                self.cell.tune(time, Tuned::Nothing);
+                let here = channels.chunks(4).any(|c| c.starts_with(&ARFCN.to_be_bytes()));
+                here.then(|| {
+                    // the next frame with such a burst: 1, 11, 21, 31 or 41 of 51
+                    let mut at = next_frame(time);
+                    while frame_number(at) % 51 % 10 != 1 {
+                        at = next_frame(at);
+                    }
+                    let frame = frame_number(at);
+                    (next_frame(at) * CYCLES, received(SCH, frame, &[&[0, 0], &Cell::sync_burst(frame)[..]].concat()))
+                })
+            }
+            (0x02, [_, _, _, _, _, _, _, _, channel, _, _, _, toggle, ..]) => {
+                self.cell.tune(time, match *channel {
+                    BCCH => Tuned::Broadcast,
+                    CCCH => Tuned::Common,
+                    SDCCH => Tuned::Dedicated,
+                    _ => Tuned::Nothing,
+                });
+                Some((soon, to_phone(0x89, &[toggle >> 6 & 1])))
+            }
+            (0x03, _) => {
+                self.cell.tune(time, Tuned::Nothing);
+                None
+            }
+            // One report is enough: the level never changes.
+            (0x0F, _) => Some((soon, to_phone(0x83, &[0, 0, LEVEL as u8, LEVEL as u8, 0, 0, 0, 0]))),
+            (0x45, [_, _, groups, ..]) => {
+                self.cell.want_broadcast(*groups);
+                None
+            }
+            (0x0C, [_, _, reference, ..]) => {
+                let at = next_frame(time);
+                let [_, a, b, c] = self.cell.access(at, *reference).to_be_bytes();
+                Some((next_frame(at) * CYCLES, to_phone(0x84, &[*reference, a, b, c])))
+            }
+            (0x1B, [_, channel, _, _, block @ ..]) => {
+                let channel = if *channel == SDCCH { Channel::Sdcch } else { Channel::Sacch };
+                self.cell.from_phone(time, channel, block.first_chunk()?);
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// The next message for the phone, if one is due.
+    pub fn due(&mut self, now: u64) -> Option<Vec<u8>> {
+        Some(match self.cell.to_phone(micros(now))? {
+            Event::Turn(channel) => to_phone(0x86, &[number(channel), 0]),
+            Event::Block { channel: Channel::Sacch, frame, data } => received(SACCH, frame, &data),
+            Event::Block { channel, frame, data } => received(number(channel), frame, &[&[0, 0], &data[..]].concat()),
+        })
+    }
+}
+
+fn number(channel: Channel) -> u8 {
+    match channel {
+        Channel::Bcch => BCCH,
+        Channel::Ccch => CCCH,
+        Channel::Sdcch => SDCCH,
+        Channel::Sacch => SACCH,
+    }
+}
+
+fn micros(now: u64) -> Time {
+    now / CYCLES
+}
+
+fn to_phone(number: u8, body: &[u8]) -> Vec<u8> {
+    let len = (body.len() as u16 + 4).to_be_bytes();
+    [&[MEDIUM, 0, DEVICE, RADIO, len[0], len[1], OBJECT, 1, 0, number], body].concat()
+}
+
+/// Something that came in over the air. `frame` is that of its last burst.
+fn received(kind: u8, frame: u32, data: &[u8]) -> Vec<u8> {
+    let [_, a, b, c] = frame.to_be_bytes();
+    let [high, low] = ARFCN.to_be_bytes();
+    to_phone(0x80, &[&[kind, BSIC, 0, a, b, c, high, low], data].concat())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn from_phone(number: u8, body: &[u8]) -> Vec<u8> {
+        [&[MEDIUM, DEVICE, 0, RADIO, 0, body.len() as u8 + 4, 1, OBJECT, 0, number], body].concat()
+    }
+
+    /// Message 0x02 with a channel and the toggle.
+    fn channel(kind: u8, toggle: u8) -> Vec<u8> {
+        let mut body = [0; 48];
+        body[8] = kind;
+        body[12] = toggle;
+        from_phone(0x02, &body)
+    }
+
+    #[test]
+    fn the_phone_finds_the_cell_and_knows_its_own_burst() {
+        let mut radio = Radio::new(Network::default());
+        let mut say = |now, message: &[u8]| radio.hear(now, message).map(|(at, m)| (at, m[9..].to_vec()));
+        assert_eq!(say(0, &from_phone(0x55, &[3, 0])), Some((DELAY_INSNS, vec![0x8B, 0, 0x30, 0, 20, 0, 0xC4, 0, 0, 0, 0x80])));
+        assert_eq!(say(0, &from_phone(0x57, &[0xC, 0])).unwrap().1, [0x8B, 0, 0xC0, 0, 0, 0, 0x80], "none in America");
+        assert_eq!(say(0, &from_phone(0x56, &[1, 0, 0, 21, 0xFF, 0xFF])), None, "not this channel");
+        // the burst of frame 1 is over when frame 2 begins
+        let frame = 60_000 / 13 * CYCLES;
+        let (at, burst) = say(0, &from_phone(0x56, &[1, 0, 0, 20, 0xFF, 0xFF])).unwrap();
+        assert_eq!(at / frame, 2);
+        assert_eq!(burst, [0x80, 0x40, 1, 0, 0, 0, 1, 0, 20, 0, 0, 4, 0, 4, 0]);
+        assert_eq!(say(at, &channel(BCCH, 0x40)).unwrap().1, [0x89, 1]);
+        assert_eq!(say(at, &channel(CCCH, 0)).unwrap().1, [0x89, 0]);
+        // the phone compares both (0xF05903F6)
+        let (at, sent) = say(at, &from_phone(0x0C, &[0, 0, 0xA5, 0x3E])).unwrap();
+        let [0x84, 0xA5, 0, 0, number] = sent[..] else { panic!("{sent:02X?}") };
+        let assignment = (at..).step_by(100_000).find_map(|now| radio.due(now)).unwrap();
+        assert_eq!(assignment[10], CCCH);
+        assert_eq!(assignment[27..30], [0xA5, number >> 3, number << 5 | number % 26]);
+        radio.hear(at, &from_phone(0x03, &[]));
+        assert_eq!((at..at + 500 * frame).step_by(100_000).find_map(|now| radio.due(now)), None);
+    }
+}

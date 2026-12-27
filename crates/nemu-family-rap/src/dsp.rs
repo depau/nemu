@@ -63,6 +63,10 @@
 //! The microphone gives silence: nothing writes to its buffers. The table at the start of
 //! the IRAM says how far each stream has got (0xF011E30C) \[M\], in milliseconds \[H\].
 //!
+//! # The radio
+//!
+//! Resource 0xF0; see `radio.rs`.
+//!
 //! # For the host
 //!
 //! [`crate::RapMachine::set_outputs`] switches [`Event`]s on: samples, tones and vibration.
@@ -72,7 +76,7 @@ use std::sync::{Arc, Mutex};
 
 use nemu_core::{Component, Width};
 
-use crate::{intc::IntcState, note, requests::Requests, MmioLog, PhysBus, TimersState, CPU_HZ};
+use crate::{intc::IntcState, note, radio::Radio, requests::Requests, MmioLog, PhysBus, TimersState, CPU_HZ};
 
 pub(crate) const START: u32 = 0x2003_2D18;
 /// Base of the doorbell block.
@@ -266,6 +270,8 @@ impl Stream {
 pub struct DspState {
     /// What nemu asks of the phone.
     pub(crate) requests: Requests,
+    /// The radio, if there is a network.
+    pub(crate) radio: Option<Radio>,
     /// When line 23 goes up next.
     link_at: Option<u64>,
     /// The CPU rang for a message.
@@ -429,6 +435,9 @@ impl DspState {
             _ => return None,
         };
         self.requests.hear(now, &bytes);
+        if let Some((at, answer)) = self.radio.as_mut().and_then(|r| r.hear(now, &bytes)) {
+            self.send(at, &answer);
+        }
         if let Some(a) = answer(&bytes) {
             self.send(now + DELAY_INSNS, &a);
         }
@@ -452,6 +461,9 @@ impl DspState {
     /// Bring the DSP up to `now`: take what the CPU sent, deliver what is due.
     pub(crate) fn poll(&mut self, now: u64, bus: &mut PhysBus, intc: &mut IntcState) {
         while let Some(message) = self.requests.due(now) {
+            self.send(now, &message);
+        }
+        while let Some(message) = self.radio.as_mut().and_then(|r| r.due(now)) {
             self.send(now, &message);
         }
         if self.link_at.is_some_and(|t| t <= now) {
