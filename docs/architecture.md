@@ -148,6 +148,8 @@ Other documents refer to these numbers.
    nothing below 16 \[M\]. The setting is `synthetic-drm-key` in the profile
    (`#false`); the boot example turns it on and marks its frame.
 
+6. **Java games, 2026-12-27.** The first one is the last open line of M2.
+
 ## Validation plan
 
 1. CPU: ARM926 SingleStepTests; interpreter is the oracle for any later JIT. ARMv4T suite for the 3310 core (adapted BE).
