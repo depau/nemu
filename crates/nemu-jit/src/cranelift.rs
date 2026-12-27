@@ -2,12 +2,14 @@
 
 use cranelift_codegen::control::ControlPlane;
 use cranelift_codegen::ir::{condcodes::IntCC, types::*, *};
-use cranelift_codegen::isa::{CallConv, OwnedTargetIsa};
+use cranelift_codegen::isa::{CallConv, OwnedTargetIsa, TargetIsa};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_codegen::Context;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch, Variable};
 use nemu_cpu_arm926::jit::{layout, Code, Frame, Target, Window, DEPTH, TARGETS};
 use std::mem::offset_of;
+use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
+use std::time::{Duration, Instant};
 
 use crate::function::SLOTS;
 use crate::lift::{Bin, Cc, Emit};
@@ -17,6 +19,56 @@ pub struct Compiler {
     context: Context,
     builder: FunctionBuilderContext,
     arena: Arena,
+    helper: Option<Helper>,
+    /// Functions given to [`Compiler::start`] so far.
+    started: u64,
+    /// Those that [`Compiler::finished`] has not returned yet.
+    pub waiting: u32,
+}
+
+/// Machine code of the function that [`Compiler::start`] numbered.
+pub struct Finished {
+    pub number: u64,
+    pub code: Vec<u8>,
+    pub time: Duration,
+}
+
+/// Another thread that generates code. It sees neither the guest nor the arena, and ends
+/// when this is dropped.
+struct Helper {
+    work: Sender<(u64, Function)>,
+    done: Receiver<Finished>,
+}
+
+impl Helper {
+    /// None if this host has no threads to give.
+    fn new(isa: OwnedTargetIsa) -> Option<Self> {
+        let (work, functions) = channel::<(u64, Function)>();
+        let (results, done) = channel();
+        let generate = move || {
+            let mut context = Context::new();
+            for (number, function) in functions {
+                let begin = Instant::now();
+                let code = generate(&*isa, &mut context, function);
+                if results.send(Finished { number, code, time: begin.elapsed() }).is_err() {
+                    break;
+                }
+            }
+        };
+        std::thread::Builder::new().name("nemu-jit".into()).spawn(generate).ok()?;
+        Some(Helper { work, done })
+    }
+}
+
+fn generate(isa: &dyn TargetIsa, context: &mut Context, function: Function) -> Vec<u8> {
+    context.clear();
+    context.func = function;
+    let compiled = match context.compile(isa, &mut ControlPlane::default()) {
+        Ok(c) => c,
+        Err(e) => panic!("generated code is invalid: {:?}", e.inner),
+    };
+    assert!(compiled.buffer.relocs().is_empty(), "host addresses in generated code");
+    compiled.code_buffer().to_vec()
 }
 
 impl Compiler {
@@ -29,16 +81,25 @@ impl Compiler {
             flags.set(name, value).ok()?;
         }
         let isa = cranelift_native::builder().ok()?.finish(settings::Flags::new(flags)).ok()?;
-        let mut compiler =
-            Compiler { isa, context: Context::new(), builder: FunctionBuilderContext::new(), arena: Arena::new()? };
-        let code = compiler.compile(|mut e| {
+        let mut compiler = Compiler {
+            isa,
+            context: Context::new(),
+            builder: FunctionBuilderContext::new(),
+            arena: Arena::new()?,
+            helper: None,
+            started: 0,
+            waiting: 0,
+        };
+        let function = compiler.build(|mut e| {
             let v = e.imm(40);
             let v = e.bin(Bin::Add, v, v);
             e.ret(v);
             e
-        })?;
+        });
+        let code = generate(&*compiler.isa, &mut compiler.context, function);
+        let code = compiler.install(&code)?;
         // SAFETY: the function above touches nothing
-        (unsafe { code.0(std::ptr::null_mut(), 0) } == 80).then_some(compiler)
+        (unsafe { code(std::ptr::null_mut(), 0) } == 80).then_some(compiler)
     }
 
     /// Forget all code. None of it may be running.
@@ -46,14 +107,50 @@ impl Compiler {
         self.arena.used = 0;
     }
 
-    /// Compile what `build` emits. Returns the code and its size, or None if there is no room.
-    pub fn compile(&mut self, build: impl FnOnce(Clif) -> Clif) -> Option<(Code, usize)> {
+    /// Generate code for a function, on another thread if `aside` and there is one. Returns
+    /// its number.
+    pub fn start(&mut self, function: Function, aside: bool) -> (u64, Option<Finished>) {
+        self.started += 1;
+        let number = self.started;
+        if aside && self.helper.is_none() {
+            self.helper = Helper::new(self.isa.clone());
+        }
+        let function = match &self.helper {
+            Some(helper) if aside => match helper.work.send((number, function)) {
+                Ok(()) => {
+                    self.waiting += 1;
+                    return (number, None);
+                }
+                Err(e) => e.0 .1,
+            },
+            _ => function,
+        };
+        let begin = Instant::now();
+        let code = generate(&*self.isa, &mut self.context, function);
+        (number, Some(Finished { number, code, time: begin.elapsed() }))
+    }
+
+    /// The next function that the other thread has finished.
+    pub fn finished(&mut self) -> Option<Finished> {
+        let result = self.helper.as_ref()?.done.try_recv();
+        match result {
+            Ok(finished) => {
+                self.waiting -= 1;
+                Some(finished)
+            }
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => panic!("the thread that generates code has ended"),
+        }
+    }
+
+    /// The function that `build` emits.
+    pub fn build(&mut self, build: impl FnOnce(Clif) -> Clif) -> Function {
         let mut signature = Signature::new(CallConv::SystemV);
         signature.params = vec![AbiParam::new(I64), AbiParam::new(I32)];
         signature.returns = vec![AbiParam::new(I32)];
-        self.context.clear();
-        self.context.func.signature = signature.clone();
-        let mut b = FunctionBuilder::new(&mut self.context.func, &mut self.builder);
+        let mut function = Function::new();
+        function.signature = signature.clone();
+        let mut b = FunctionBuilder::new(&mut function, &mut self.builder);
         let code = b.import_signature(signature.clone());
         signature.params.push(AbiParam::new(I32));
         let helper = b.import_signature(signature);
@@ -73,15 +170,14 @@ impl Compiler {
         let mut b = build(e).b;
         b.seal_all_blocks();
         b.finalize(self.isa.frontend_config());
-        let compiled = match self.context.compile(&*self.isa, &mut ControlPlane::default()) {
-            Ok(c) => c,
-            Err(e) => panic!("generated code is invalid: {:?}", e.inner),
-        };
-        assert!(compiled.buffer.relocs().is_empty(), "host addresses in generated code");
-        let bytes = compiled.code_buffer();
-        let at = self.arena.add(bytes)?;
-        // SAFETY: a function with this signature was compiled to these bytes
-        Some((unsafe { std::mem::transmute::<*const u8, Code>(at) }, bytes.len()))
+        function
+    }
+
+    /// Make generated code executable. None if there is no room.
+    pub fn install(&mut self, code: &[u8]) -> Option<Code> {
+        let at = self.arena.add(code)?;
+        // SAFETY: `build` gives all functions this signature
+        Some(unsafe { std::mem::transmute::<*const u8, Code>(at) })
     }
 }
 

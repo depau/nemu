@@ -7,14 +7,16 @@ use nemu_cpu_arm926::fxhash::FxHashMap;
 use nemu_cpu_arm926::jit::{target_slot, Change, Code, Frame, Place, Target, Window, FLASH, NO_TARGET, RAM, TARGETS};
 use nemu_cpu_arm926::{Cpu, Jit, Ran};
 
-use crate::cranelift::Compiler;
+use crate::cranelift::{Compiler, Finished};
 use crate::function::{shape, Hints, Op, COST_FUNCTION};
 use crate::lift::{lift, Access, Context, Kind};
 use crate::profile::{Block, Jump, Profile};
 
 /// What the interpreter needs for an instruction more than compiled code, in ns, with
 /// following the functions and the short runs between compiled code. Chosen by measuring.
+/// If another thread generates the code, that time is only partly lost.
 const SAVED: u64 = 8;
+const SAVED_ASIDE: u64 = 32;
 /// What it costs to leave compiled code for good, and for one instruction.
 const COST_EXIT: u64 = 1_000;
 const COST_ONE: u64 = 30;
@@ -34,12 +36,37 @@ struct Site {
 }
 
 /// Compiled code for one entry.
+#[derive(Default)]
 struct Unit {
+    /// Its code, or None if the first is still being generated.
+    code: Option<Code>,
     /// Physical words it was made from.
     words: Vec<u32>,
     cost: u64,
     /// Estimated time lost to exits since it was compiled.
     lost: u64,
+    /// It is time for a better version. This one runs until that is there.
+    outdated: bool,
+    next: Option<Next>,
+}
+
+/// A version that is being generated.
+struct Next {
+    number: u64,
+    words: Vec<u32>,
+    cost: u64,
+}
+
+impl Unit {
+    /// Was a version of it made from any of these bytes? `from` is the first word.
+    fn contains(&self, from: u32, end: u32) -> bool {
+        let hit = |words: &[u32]| words.get(words.partition_point(|&w| w < from)).is_some_and(|&w| w < end);
+        hit(&self.words) || self.next.as_ref().is_some_and(|n| hit(&n.words))
+    }
+
+    fn all_words(&self) -> impl Iterator<Item = &u32> {
+        self.words.iter().chain(self.next.iter().flat_map(|n| &n.words))
+    }
 }
 
 /// What an instruction accessed that compiled code could not.
@@ -56,6 +83,8 @@ pub struct Stats {
     pub again: u64,
     pub guest_instructions: u64,
     pub host_bytes: u64,
+    /// Time to translate, on the thread of the guest, and to generate code, on any.
+    pub translate_ns: u64,
     pub compile_ns: u64,
     /// What was expected.
     pub estimated_ns: u64,
@@ -78,6 +107,8 @@ pub struct Translator {
     windows: [Window; 2],
     sites: Vec<Site>,
     units: FxHashMap<u32, Unit>,
+    /// The entries of the numbers that code is being generated for.
+    started: FxHashMap<u64, u32>,
     /// Compilations for each entry.
     repeats: FxHashMap<u32, u32>,
     /// Instructions to interpret in the function of an entry before it is worth compiling.
@@ -100,6 +131,8 @@ pub struct Translator {
     levels: Vec<(usize, u64)>,
     /// The arena is full: drop everything as soon as no code runs.
     full: bool,
+    /// Generate code on another thread, while the interpreter goes on.
+    pub aside: bool,
     /// Compile as if it took that many times less, for tests. 1 is right.
     pub haste: u64,
     /// Only compile entries in this range, to find a wrong one.
@@ -116,6 +149,7 @@ impl Translator {
             windows: Cpu::NO_WINDOWS,
             sites: Vec::new(),
             units: FxHashMap::default(),
+            started: FxHashMap::default(),
             repeats: FxHashMap::default(),
             wait: FxHashMap::default(),
             cells: Vec::new(),
@@ -129,9 +163,15 @@ impl Translator {
             at: None,
             levels: Vec::new(),
             full: false,
+            aside: true,
             haste: 1,
             only: 0..u32::MAX,
         })
+    }
+
+    /// The time that compiled code saves for each instruction.
+    fn saved(&self) -> u64 {
+        self.haste * if self.aside { SAVED_ASIDE } else { SAVED }
     }
 
     fn drop_unit(&mut self, entry: u32) {
@@ -149,7 +189,7 @@ impl Translator {
     fn drop_written(&mut self, written: &Range<u32>) {
         let from = written.start & !3;
         let stale: Vec<u32> = self.units.iter()
-            .filter(|(_, u)| u.words.get(u.words.partition_point(|&w| w < from)).is_some_and(|&w| w < written.end))
+            .filter(|(_, u)| u.contains(from, written.end))
             .map(|(&entry, _)| entry).collect();
         self.stats.dropped += stale.len() as u64;
         stale.into_iter().for_each(|entry| self.drop_unit(entry));
@@ -165,13 +205,18 @@ impl Translator {
     /// Time was lost in a unit. Compile it again if that would have paid by now.
     fn lose(&mut self, entry: u32, time: u64) {
         let repeats = self.repeats.get(&entry).copied().unwrap_or(0);
-        let Some(unit) = self.units.get_mut(&entry) else { return };
+        let Some(unit) = self.units.get_mut(&entry).filter(|u| !u.outdated && u.next.is_none()) else { return };
         unit.lost += time * self.haste;
         if unit.lost > unit.cost << repeats && repeats < REPEATS {
             self.repeats.insert(entry, repeats + 1);
             self.vain[target_slot(entry)] = (0, 0, 0);
             self.stats.again += 1;
-            self.drop_unit(entry);
+            unit.outdated = true;
+            // so that the run loop asks for it
+            let target = &mut self.targets[target_slot(entry)];
+            if target.pc == entry {
+                *target = NO_TARGET;
+            }
         }
     }
 
@@ -184,7 +229,7 @@ impl Translator {
         if !enters || !self.only.contains(&pc) || self.idle.contains_key(&pc) {
             return false;
         }
-        let least = COST_FUNCTION / (SAVED * self.haste);
+        let least = COST_FUNCTION / self.saved();
         self.repeats.contains_key(&pc) || self.profile.work() >= self.wait.get(&pc).copied().unwrap_or(least)
     }
 
@@ -216,7 +261,8 @@ impl Translator {
         hints
     }
 
-    fn compile(&mut self, cpu: &mut Cpu, entry: u32) -> Option<Code> {
+    /// Compile what is known of the function from `entry` on. True if that has begun.
+    fn compile(&mut self, cpu: &mut Cpu, entry: u32) -> bool {
         let begin = Instant::now();
         let function = self.profile.function();
         self.tables.extend(cpu.find_windows(entry & !1).into_iter().map(|w| (w, ())));
@@ -247,24 +293,20 @@ impl Translator {
         let Some(shape) = shape else {
             // not now: its page may come back
             self.wait.insert(entry, self.profile.work() * 2);
-            return None;
+            return false;
         };
-        let wait = shape.cost / (SAVED * self.haste);
+        let wait = shape.cost / self.saved();
         if !self.repeats.contains_key(&entry) && self.profile.work() < wait {
             self.wait.insert(entry, wait);
-            return None;
+            return false;
         }
-        let sites = self.sites.len();
-        let mut compiler = self.compiler.take()?;
+        let mut compiler = self.compiler.take().expect("it is only missing below");
         let mut context = Lift { cache: self, cpu, function, unit: entry, constants: Vec::new() };
-        let compiled = compiler.compile(|e| lift(e, &mut context, &shape, &hints, &windows, function));
+        let translated = compiler.build(|e| lift(e, &mut context, &shape, &hints, &windows, function));
         let constants = context.constants;
+        self.stats.translate_ns += begin.elapsed().as_nanos() as u64;
+        let (number, finished) = compiler.start(translated, self.aside);
         self.compiler = Some(compiler);
-        let Some((code, size)) = compiled else {
-            self.sites.truncate(sites);
-            self.full = true;
-            return None;
-        };
 
         let mut words: Vec<u32> = constants;
         for op in shape.blocks.iter().flat_map(|b| &b.ops) {
@@ -278,17 +320,39 @@ impl Translator {
         for (&page, _) in pages.iter().filter(|p| p.1.is_some()) {
             self.tables.extend(cpu.mark_translation(page << 12).into_iter().map(|w| (w, ())));
         }
-        self.units.insert(entry, Unit { words, cost: shape.cost, lost: 0 });
+        let unit = self.units.entry(entry).or_default();
+        unit.outdated = false;
+        unit.next = Some(Next { number, words, cost: shape.cost });
+        self.started.insert(number, entry);
         self.profile.pay(function, wait);
-        let cell = self.cell(cpu, entry);
-        self.cells[cell as usize] = code as usize;
+        self.cell(cpu, entry);
 
         self.stats.compiled += 1;
         self.stats.guest_instructions += shape.blocks.iter().map(|b| b.ops.len() as u64).sum::<u64>();
-        self.stats.host_bytes += size as u64;
         self.stats.estimated_ns += shape.cost;
-        self.stats.compile_ns += begin.elapsed().as_nanos() as u64;
-        Some(code)
+        if let Some(finished) = finished {
+            self.install(finished);
+        }
+        true
+    }
+
+    /// Put generated code to use, unless what it was made from has changed since.
+    fn install(&mut self, finished: Finished) {
+        self.stats.compile_ns += finished.time.as_nanos() as u64;
+        let Some(entry) = self.started.remove(&finished.number) else { return };
+        let Some(unit) = self.units.get_mut(&entry) else { return };
+        let Some(next) = unit.next.take_if(|n| n.number == finished.number) else { return };
+        let Some(code) = self.compiler.as_mut().and_then(|c| c.install(&finished.code)) else {
+            self.full = true;
+            return;
+        };
+        (unit.code, unit.words, unit.cost, unit.lost) = (Some(code), next.words, next.cost, 0);
+        self.cells[self.cell_of[&entry] as usize] = code as usize;
+        let target = &mut self.targets[target_slot(entry)];
+        if target.pc == entry {
+            target.code = code as usize;
+        }
+        self.stats.host_bytes += finished.code.len() as u64;
     }
 
     fn cell(&mut self, cpu: &mut Cpu, callee: u32) -> u32 {
@@ -348,6 +412,10 @@ impl Jit for Translator {
 
     fn code(&mut self, cpu: &mut Cpu, pc: u32) -> Option<Code> {
         self.profile.runs(pc);
+        while self.compiler.as_ref().is_some_and(|c| c.waiting > 0) {
+            let Some(finished) = self.compiler.as_mut().and_then(Compiler::finished) else { break };
+            self.install(finished);
+        }
         let (vain, function, until) = self.vain[target_slot(pc)];
         if vain == pc && function == self.profile.function() && self.profile.work() < until {
             return None;
@@ -368,12 +436,13 @@ impl Jit for Translator {
             cpu.forget_marks();
         }
         cpu.code.targets = self.targets.as_ptr();
-        let code = if self.units.contains_key(&pc) {
-            // SAFETY: the cell of a unit holds its code
-            unsafe { std::mem::transmute::<usize, Code>(self.cells[self.cell_of[&pc] as usize]) }
-        } else if let Some(code) = self.is_worth_it(pc).then(|| self.compile(cpu, pc)).flatten() {
-            code
-        } else {
+        let known = self.units.get(&pc).is_some_and(|u| !u.outdated);
+        let compiling = known || self.is_worth_it(pc) && self.compile(cpu, pc);
+        let unit = self.units.get(&pc);
+        let Some(code) = unit.and_then(|u| u.code) else {
+            if compiling {
+                return None; // soon
+            }
             // blocks and jumps may be seen again, so look again after a while in any case
             let work = self.profile.work();
             let until = self.wait.get(&pc).copied().unwrap_or(0).max(work + 2_000 / self.haste);
@@ -480,7 +549,7 @@ impl Jit for Translator {
         }
         self.drop_written(&written);
         for page in written.start >> 12..=(written.end - 1) >> 12 {
-            let words = self.units.values().flat_map(|u| &u.words).chain(self.tables.keys());
+            let words = self.units.values().flat_map(Unit::all_words).chain(self.tables.keys());
             let words: Vec<u32> = words.copied().filter(|w| w >> 12 == page).collect();
             cpu.mark_again(page, words);
         }

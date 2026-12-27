@@ -833,12 +833,12 @@ Tested with the spike on 2026-12-27:
 5. The layout of the CPU state, cache and lifter with Cranelift on the desktop, with
    host calls, entries at loops, growing functions and the forced-trouble tests. **Done,
    and the gate is passed**, see "Results".
-6. What step 5 left out and costs time: compiling on another thread, shared checks, one
-   shared exit.
+6. What step 5 left out and costs time: compiling on another thread (**done**), shared
+   checks, one shared exit.
 7. The same on the Pixel, behind the switch in the app.
 8. wasm backend, in a browser page.
 9. Saved profiles, then saved host code of the hottest
-   functions. This may move up, see "Compile time".
+   functions.
 10. As measurements ask: inlining, lookups in generated code, register sets of
     callees.
 
@@ -857,8 +857,8 @@ dropped every 3 M instructions.
 | **gameplay** | **5.9 to 7.6 s** | **2.5 to 3.2 s** |
 
 - About 90% of the instructions run compiled.
-- Compiling takes 3 to 4 s in all, a third of the time of gameplay. It is the largest
-  cost left, then the interpreted rest and following functions there.
+- Compiling takes 3 to 4 s in all, a third of the time of gameplay. The next section
+  removes most of that.
 
 Where the code differs from this document for now:
 
@@ -870,6 +870,30 @@ Where the code differs from this document for now:
 - "Unwind" is a return value that is no address, and not a bit.
 - Compiled loops can hide an idle loop from the idle skip. So a poll that finds the same
   state twice lets the interpreter run for one tick, which then sees the idle loop.
+
+### With another thread
+
+The thread of the guest reads the guest's code and translates it to Cranelift's form.
+Another thread generates machine code from that, and the first one makes it executable. So
+the other thread never sees guest memory, and a function whose guest code changes in the
+meantime is thrown away when it arrives. A function that is compiled again runs in its old
+version until the new one is there. Tests can turn the thread off.
+
+| Phase | Same thread | Another thread |
+|---|---|---|
+| boot, first part | 1.7 to 2.6 s | 1.2 to 1.3 s |
+| boot to home | 8.0 to 9.0 s | 5.0 to 5.1 s |
+| menus | 1.0 to 1.1 s | 0.6 s |
+| starting the game | 1.6 to 1.7 s | 0.9 s |
+| **gameplay** | **2.8 s** | **1.4 to 1.5 s** |
+| longest pause until the home screen | 81 ms | 15 ms |
+
+About half of the gain comes from compiling earlier, which is right when it does not stop
+the phone: 32 ns count as saved for each instruction instead of 8. Generating code takes
+6 s of the other thread for the whole script. The interpreter alone has pauses of 11 ms.
+
+**Panics** in devices and hooks are caught where compiled code calls Rust, and go on when
+all compiled code has returned. So they end one phone and not the process.
 
 ## Looked at and not used
 

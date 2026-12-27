@@ -2,6 +2,7 @@
 //! calls, loops, stores into code, a timer and interrupts.
 #![cfg(feature = "cranelift")]
 
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
@@ -27,6 +28,8 @@ struct Memory {
     flash: Vec<u8>,
     time: u64,
     device: u32,
+    /// It panics from then on.
+    breaks_at: u64,
     /// Give the CPU no pointers into RAM: everything goes the slow way.
     changes: Vec<Range<u32>>,
     scattered: bool,
@@ -45,6 +48,9 @@ impl Port {
             }
         }
         if pa >> 12 == DEVICE >> 12 {
+            if m.time >= m.breaks_at {
+                panic!("the device broke");
+            }
             m.device = m.device.rotate_left(1) ^ m.time as u32;
             return Ok(m.device.to_le_bytes()[..N].try_into().unwrap());
         }
@@ -129,6 +135,7 @@ impl Side {
             flash: [0xFE, 0xE7].repeat(FLASH_SIZE as usize / 2),
             time: 0,
             device: 0,
+            breaks_at: u64::MAX,
             changes: Vec::new(),
             scattered,
         })));
@@ -136,6 +143,7 @@ impl Side {
         if jit {
             let mut translator = Translator::new().expect("this host runs generated code");
             translator.haste = AT_ONCE;
+            translator.aside = false;
             cpu.jit = Some(Box::new(translator));
         }
         Side { cpu, memory, polls: Rc::default() }
@@ -570,7 +578,7 @@ fn run_program(side: &mut Side, seed: u32, base: u32, code: &[u8], regs: &[u32; 
     format!("{result:?} {:x?}", side.state())
 }
 
-fn programs(first: u32, n: u32, trouble: Option<u64>, scattered: bool, haste: u64, half: bool) {
+fn programs(first: u32, n: u32, trouble: Option<u64>, scattered: bool, haste: u64, half: bool, aside: bool) {
     let seeds = first..first + n * effort();
     let (mut all, mut interpreted) = (0, 0);
     for seed in seeds {
@@ -578,12 +586,14 @@ fn programs(first: u32, n: u32, trouble: Option<u64>, scattered: bool, haste: u6
         let base = if random.one_in(3) { FLASH + 0x1_0000 } else { RAM + 0x1_0000 };
         let code = program(&mut random, base);
         let regs = std::array::from_fn(|_| random.value());
-        let end = 40_000;
+        // long enough that the other thread finishes something
+        let end = if aside { 2_000_000 } else { 40_000 };
         let mut plain = Side::new(false, scattered);
         let mut jit = Side::new(true, scattered);
         jit.cpu.jit = Some(Box::new({
             let mut t = Translator::new().unwrap();
             t.haste = haste;
+            t.aside = aside;
             if half {
                 t.only = base + 2 * SPACING..base + 6 * SPACING;
             }
@@ -602,29 +612,59 @@ fn programs(first: u32, n: u32, trouble: Option<u64>, scattered: bool, haste: u6
         interpreted += jit.cpu.code.interpreted;
     }
     println!("{}% ran in compiled code", 100 - 100 * interpreted / all);
-    assert!(half || haste == 1 || interpreted < all / 2);
+    assert!(half || aside || haste == 1 || interpreted < all / 2);
+    assert!(haste == 1 || interpreted < all);
 }
 
 #[test]
 fn random_programs() {
-    programs(1, 80, None, false, SOON, false);
+    programs(1, 80, None, false, SOON, false, false);
 }
 
 #[test]
 fn random_programs_without_windows() {
-    programs(1_000_000, 20, None, true, SOON, false);
+    programs(1_000_000, 20, None, true, SOON, false, false);
 }
 
 #[test]
 fn random_programs_when_code_is_dropped() {
-    programs(2_000_000, 40, Some(977), false, SOON, false);
+    programs(2_000_000, 40, Some(977), false, SOON, false, false);
 }
 
 /// The other functions stay with the interpreter, so that both call each other.
 #[test]
 fn random_programs_compiled_in_part() {
-    programs(3_000_000, 40, None, false, SOON, true);
-    programs(4_000_000, 10, Some(1499), false, 1, false);
+    programs(3_000_000, 40, None, false, SOON, true, false);
+    programs(4_000_000, 10, Some(1499), false, 1, false, false);
+}
+
+/// Code comes from another thread at any time, also when what it was made from has changed.
+#[test]
+fn random_programs_compiled_aside() {
+    programs(5_000_000, 10, None, false, SOON, false, true);
+    programs(6_000_000, 10, Some(200_003), false, SOON, false, true);
+}
+
+/// A device that panics while compiled code runs ends that run like in the interpreter, and
+/// not the process.
+#[test]
+fn a_panic_passes_compiled_code() {
+    let base = RAM + 0x1_0000;
+    // loop: bl f ; b loop ; f: ldr r0,[r5] ; bx lr
+    let code = [0xEB00_0000u32, 0xEAFF_FFFD, 0xE595_0000, 0xE12F_FF1E];
+    let code: Vec<u8> = code.iter().flat_map(|w| w.to_le_bytes()).collect();
+    for only in [0..u32::MAX, base..base + 4, base + 8..base + 12] {
+        let mut side = Side::new(true, false);
+        let mut t = Translator::new().unwrap();
+        (t.haste, t.aside, t.only) = (SOON, false, only);
+        side.cpu.jit = Some(Box::new(t));
+        side.put(base, &code);
+        side.cpu.reg_write(R::R5, DEVICE.into()).unwrap();
+        side.memory.0.borrow_mut().breaks_at = 10_000;
+        let run = catch_unwind(AssertUnwindSafe(|| side.cpu.run(base.into(), 0, 0, 20_000)));
+        assert_eq!(run.unwrap_err().downcast_ref::<&str>(), Some(&"the device broke"));
+        assert!(side.cpu.code.interpreted < 9_000 && side.cpu.icount >= 10_000 - 4, "{}", side.cpu.icount);
+    }
 }
 
 /// Compiled code counts in memory between two calls of an interpreted function, whose own
@@ -640,6 +680,7 @@ fn a_callee_does_not_look_idle() {
         if jit {
             let mut t = Translator::new().unwrap();
             t.haste = SOON;
+            t.aside = false;
             t.only = base..base + 4;
             side.cpu.jit = Some(Box::new(t));
             side.cpu.idle_skip = true;
@@ -667,6 +708,7 @@ fn a_caller_changes_while_its_callee_runs() {
             if jit {
                 let mut t = Translator::new().unwrap();
                 t.haste = SOON;
+                t.aside = false;
                 t.only = base..base + 4;
                 side.cpu.jit = Some(Box::new(t));
             }

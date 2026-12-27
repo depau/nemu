@@ -7,6 +7,7 @@
 use std::mem::offset_of;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use super::fxhash::{FxHashMap, FxHasher};
 use super::{block, Cpu, Tlb, JUMPED, LEAVE, PAGE_BITS, POLL, P_PR, P_PW, TLB_INVALID};
@@ -211,6 +212,9 @@ pub struct CodeState {
     next_trouble: u64,
     /// The last thing compiled code did was a jump inside its function.
     jumped: bool,
+    /// What a call from compiled code panicked with. It goes on when all of that code has
+    /// returned, since a panic must not pass through it.
+    pub(super) panic: Option<Box<dyn std::any::Any + Send>>,
     /// Instructions that the interpreter ran by itself, and at the request of compiled code.
     pub interpreted: u64,
     pub interpreted_one: u64,
@@ -289,6 +293,7 @@ impl CodeState {
             trouble: None,
             next_trouble: 0,
             jumped: false,
+            panic: None,
             interpreted: 0,
             interpreted_one: 0,
             entered: 0,
@@ -717,62 +722,82 @@ unsafe fn cpu<'c>(state: *mut u8) -> &'c mut Cpu<'static> {
     &mut *state.cast()
 }
 
+/// Do `f` for compiled code. If it panics, all compiled code is left first.
+unsafe fn called(state: *mut u8, f: impl FnOnce(&mut Cpu<'static>) -> u32) -> u32 {
+    catch_unwind(AssertUnwindSafe(|| f(cpu(state)))).unwrap_or_else(|panic| {
+        let c = cpu(state);
+        c.code.panic = Some(panic);
+        (c.stop, c.code.unwind) = (true, true);
+        UNWIND
+    })
+}
+
 /// Interpret the instruction at a place, with the exact count before it. Returns what runs
 /// next as compiled code does.
 unsafe extern "C" fn interpret_one(state: *mut u8, id: u32, va: u32) -> u32 {
-    let c = cpu(state);
-    c.take_back();
-    let Place { pc, raw, .. } = c.jit.as_mut().expect("compiled code runs").place(id, va);
-    c.go(pc);
-    c.flow = 0;
-    let (f, w): (block::OpFn, u32) =
-        if c.thumb { (crate::thumb::decode(raw as u16), 2) } else { (crate::arm::decode(raw), 4) };
-    let result = f(c, raw);
-    c.icount += 1;
-    c.code.interpreted_one += 1;
-    c.polled = false;
-    if let Err(e) = result {
-        c.at_poll_point = true;
-        c.stop |= c.exception(e);
-        c.flow = 0;
-        return UNWIND;
+    called(state, |c| c.interpret_one(id, va))
+}
+
+impl Cpu<'_> {
+    fn interpret_one(&mut self, id: u32, va: u32) -> u32 {
+        self.take_back();
+        let Place { pc, raw, .. } = self.jit.as_mut().expect("compiled code runs").place(id, va);
+        self.go(pc);
+        self.flow = 0;
+        let (f, w): (block::OpFn, u32) =
+            if self.thumb { (crate::thumb::decode(raw as u16), 2) } else { (crate::arm::decode(raw), 4) };
+        let result = f(self, raw);
+        self.icount += 1;
+        self.code.interpreted_one += 1;
+        self.polled = false;
+        if let Err(e) = result {
+            self.at_poll_point = true;
+            self.stop |= self.exception(e);
+            self.flow = 0;
+            return UNWIND;
+        }
+        let flow = std::mem::take(&mut self.flow);
+        self.pc = if flow & JUMPED != 0 { self.next } else { self.pc.wrapping_add(w) };
+        self.at_poll_point = flow & POLL != 0;
+        let next = self.here();
+        // compiled code takes an address behind the instruction for no jump
+        let odd_jump = flow & JUMPED != 0 && (flow & POLL == 0 || next & !1 == (pc & !1).wrapping_add(w));
+        let deadline = self.code.deadline;
+        self.hand_over();
+        if flow & LEAVE != 0 || self.stop || self.code.unwind || odd_jump || self.code.deadline != deadline {
+            return UNWIND;
+        }
+        next
     }
-    let flow = std::mem::take(&mut c.flow);
-    c.pc = if flow & JUMPED != 0 { c.next } else { c.pc.wrapping_add(w) };
-    c.at_poll_point = flow & POLL != 0;
-    let next = c.here();
-    // compiled code takes an address behind the instruction for no jump
-    let odd_jump = flow & JUMPED != 0 && (flow & POLL == 0 || next & !1 == (pc & !1).wrapping_add(w));
-    let deadline = c.code.deadline;
-    c.hand_over();
-    if flow & LEAVE != 0 || c.stop || c.code.unwind || odd_jump || c.code.deadline != deadline {
-        return UNWIND;
-    }
-    next
 }
 
 /// Something is due at the poll point `pc`. Returns `pc` with the time left, or [`UNWIND`].
 unsafe extern "C" fn poll(state: *mut u8, id: u32, pc: u32) -> u32 {
-    let c = cpu(state);
-    c.take_back();
-    c.jit.as_mut().expect("compiled code runs").place(id, pc);
-    c.go(pc);
-    (c.at_poll_point, c.polled) = (true, false);
-    c.code.polls += 1;
-    if c.trouble_is_due() || c.icount >= c.limit {
-        return UNWIND;
-    }
-    let (regs, cpsr) = (c.regs, c.cpsr);
-    if c.icount >= c.poll_at && !c.block_hooks.is_empty() {
-        c.run_block_hooks(0);
-        let moved = c.here() != pc || c.flow != 0;
-        c.flow = 0;
-        if moved || c.stop || c.code.unwind || c.regs != regs || c.cpsr != cpsr || c.looks_idle() {
+    called(state, |c| c.poll_inside(id, pc))
+}
+
+impl Cpu<'_> {
+    fn poll_inside(&mut self, id: u32, pc: u32) -> u32 {
+        self.take_back();
+        self.jit.as_mut().expect("compiled code runs").place(id, pc);
+        self.go(pc);
+        (self.at_poll_point, self.polled) = (true, false);
+        self.code.polls += 1;
+        if self.trouble_is_due() || self.icount >= self.limit {
             return UNWIND;
         }
+        let (regs, cpsr) = (self.regs, self.cpsr);
+        if self.icount >= self.poll_at && !self.block_hooks.is_empty() {
+            self.run_block_hooks(0);
+            let moved = self.here() != pc || self.flow != 0;
+            self.flow = 0;
+            if moved || self.stop || self.code.unwind || self.regs != regs || self.cpsr != cpsr || self.looks_idle() {
+                return UNWIND;
+            }
+        }
+        self.hand_over();
+        pc
     }
-    c.hand_over();
-    pc
 }
 
 impl Cpu<'_> {
@@ -820,30 +845,40 @@ impl Cpu<'_> {
 
 /// Go on in the interpreter at `pc`, where compiled code ends.
 unsafe extern "C" fn leave(state: *mut u8, id: u32, pc: u32) -> u32 {
-    let c = cpu(state);
-    c.take_back();
-    let place = c.jit.as_mut().expect("compiled code runs").place(id, pc);
-    c.go(pc);
-    (c.at_poll_point, c.polled) = (place.poll, false);
-    UNWIND
+    called(state, |c| c.leave(id, pc))
+}
+
+impl Cpu<'_> {
+    fn leave(&mut self, id: u32, pc: u32) -> u32 {
+        self.take_back();
+        let place = self.jit.as_mut().expect("compiled code runs").place(id, pc);
+        self.go(pc);
+        (self.at_poll_point, self.polled) = (place.poll, false);
+        UNWIND
+    }
 }
 
 /// The interpreter as a compiled function: run the guest function at `pc`, which the last
 /// frame called, until it returns.
 unsafe extern "C" fn interpret(state: *mut u8, pc: u32) -> u32 {
-    run_inside(cpu(state), pc, None)
+    called(state, |c| run_inside(c, pc, None))
 }
 
 /// A jump to `pc` in the function of a place, to an address without compiled code.
 unsafe extern "C" fn jump(state: *mut u8, id: u32, pc: u32) -> u32 {
-    let c = cpu(state);
-    if c.code.depth == c.code.known {
-        // nobody called: the run loop is the next to see it
-        c.jit.as_mut().expect("compiled code runs").place(id, pc);
-        c.code.jumped = true;
-        return pc;
+    called(state, |c| c.jump_outside(id, pc))
+}
+
+impl Cpu<'_> {
+    fn jump_outside(&mut self, id: u32, pc: u32) -> u32 {
+        if self.code.depth == self.code.known {
+            // nobody called: the run loop is the next to see it
+            self.jit.as_mut().expect("compiled code runs").place(id, pc);
+            self.code.jumped = true;
+            return pc;
+        }
+        run_inside(self, pc, Some(id))
     }
-    run_inside(c, pc, Some(id))
 }
 
 fn run_inside(c: &mut Cpu, pc: u32, from: Option<u32>) -> u32 {

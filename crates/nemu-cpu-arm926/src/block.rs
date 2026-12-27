@@ -314,6 +314,9 @@ impl<'a> Cpu<'a> {
         self.until = until as u32 & !1;
         self.polled = false;
         self.run_loop(None);
+        if let Some(panic) = self.code.panic.take() {
+            std::panic::resume_unwind(panic);
+        }
         match self.err.take() {
             Some(e) => Err(e),
             None => Ok(()),
