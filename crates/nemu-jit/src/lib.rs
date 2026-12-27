@@ -12,6 +12,8 @@ mod function;
 #[cfg(feature = "cranelift")]
 mod lift;
 mod profile;
+#[cfg(feature = "cranelift")]
+mod stored;
 #[cfg(any(feature = "cranelift", test))]
 mod saved;
 

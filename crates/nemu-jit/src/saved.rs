@@ -42,10 +42,10 @@ pub fn width(pc: u32) -> u32 {
 }
 
 #[derive(Default)]
-struct Writer(Vec<u8>);
+pub struct Writer(pub Vec<u8>);
 
 impl Writer {
-    fn number(&mut self, mut n: u64) {
+    pub fn number(&mut self, mut n: u64) {
         while n >= 0x80 {
             self.0.push(n as u8 | 0x80);
             n >>= 7;
@@ -54,7 +54,7 @@ impl Writer {
     }
 
     /// An address near `last`, and a number below 1 << `bits`.
-    fn near(&mut self, last: &mut u32, at: u32, bits: u32, n: u32) {
+    pub fn near(&mut self, last: &mut u32, at: u32, bits: u32, n: u32) {
         let d = at.wrapping_sub(*last) as i32;
         self.number(u64::from((d << 1 ^ d >> 31) as u32) << bits | u64::from(n));
         *last = at;
@@ -118,10 +118,10 @@ pub fn write(functions: &[Saved]) -> Vec<u8> {
     w.0
 }
 
-struct Reader<'a>(&'a [u8]);
+pub struct Reader<'a>(pub &'a [u8]);
 
 impl Reader<'_> {
-    fn number(&mut self) -> Option<u64> {
+    pub fn number(&mut self) -> Option<u64> {
         let mut n = 0;
         for shift in (0..64).step_by(7) {
             let (&byte, rest) = self.0.split_first()?;
@@ -134,11 +134,11 @@ impl Reader<'_> {
         None
     }
 
-    fn small(&mut self) -> Option<u32> {
+    pub fn small(&mut self) -> Option<u32> {
         self.number()?.try_into().ok()
     }
 
-    fn near(&mut self, last: &mut u32, bits: u32) -> Option<(u32, u32)> {
+    pub fn near(&mut self, last: &mut u32, bits: u32) -> Option<(u32, u32)> {
         let n = self.number()?;
         let d = u32::try_from(n >> bits).ok()?;
         *last = last.wrapping_add(d >> 1 ^ (d & 1).wrapping_neg());
@@ -146,7 +146,7 @@ impl Reader<'_> {
     }
 
     /// Each takes at least a byte, so there is never memory for more than the file could hold.
-    fn list<T>(&mut self, mut one: impl FnMut(&mut Self) -> Option<T>) -> Option<Vec<T>> {
+    pub fn list<T>(&mut self, mut one: impl FnMut(&mut Self) -> Option<T>) -> Option<Vec<T>> {
         let n = self.number()?;
         if n > self.0.len() as u64 {
             return None;

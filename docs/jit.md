@@ -523,8 +523,9 @@ saved with the phone's state, a few hundred KB at most [I].
   known firmware could even be shipped with nemu: it contains addresses and
   hashes, no Nokia code.
 
-**Host code of the hottest functions** is saved as well, after the profiles work
-**[decision]**. Most of it is the phone's operating system, which is the same in every
+**Host code** is saved as well, of all compiled functions in flash and not only the
+hottest **[decision, 2026-12-27]**: nothing counts how often compiled code runs, and all
+of it is about 15 MB for each phone. Most of it is the phone's operating system, which is the same in every
 session and for every phone with that firmware.
 
 - **Key:** a hash of the guest code of the function and of everything inlined into
@@ -533,12 +534,11 @@ session and for every phone with that firmware.
   and the CPU features. A checksum covers the host code itself. Any difference is a miss.
   The firmware runs from flash at fixed addresses, so the hash is enough.
 - **No host addresses** in generated code, from the first version on. Everything is
-  reached through the CPU state, and the cells of called functions are recorded as
-  relocations. Loading is then a copy into the arena.
-- **Which functions:** 450 make up 95% of the time in boot, 315 in menus and 175
-  in gameplay.
+  reached through the CPU state. The numbers of cells and places are constants in the
+  code. They stay the same from session to session, and their tables are saved too, so
+  there are no relocations. Loading is then a copy into the arena.
 - **Gain:** with profiles alone, compiling these again takes up to a few seconds on a
-  background thread [I, see "Compile time"]. The cache also allows
+  background thread. See "With what an earlier session learned". The cache also allows
   slower and better compilation of the hottest functions, with more inlining.
 - **Browsers** do not let a page store a compiled module: that was
   [taken out of the specification](https://github.com/WebAssembly/spec/issues/821).
@@ -840,8 +840,7 @@ Tested with the spike on 2026-12-27:
 7. The same on the Pixel. **The backend is done**, see "Results". Next, behind the switch
    in the app, with sound and the display.
 8. wasm backend, in a browser page.
-9. Saved profiles: **done in the translator**, the host has to store them. Then saved host code of the hottest
-   functions.
+9. Saved profiles: **done in the translator**, and so is saved host code. The host has to store both.
 10. As measurements ask: inlining, lookups in generated code, register sets of
     callees.
 
@@ -974,22 +973,33 @@ something new, where only 85 to 92% runs compiled. Saved profiles are for that.
 
 ### With what an earlier session learned
 
-`Cpu::learned` returns the profile and `Translator::learn` takes it. Measured on a desktop on
-2026-12-27, five interleaved runs each, medians, with much other work on the machine:
+`Cpu::learned` returns the profile and `Translator::learn` takes it. `Cpu::compiled_code` and
+`Translator::take_code` do the same with host code. They are separate bytes, because only the
+profile may leave the computer.
 
-| Phase | Nothing saved | Profile |
-|---|---|---|
-| boot, first part | 1.44 s | 1.40 s |
-| boot to home | 7.2 s | 4.7 s |
-| menus | 0.79 s | 0.61 s |
-| starting the game | 1.21 s | 0.72 s |
-| **gameplay** | **1.64 s** | **0.86 s** |
-| compiled, by phase | 92, 91, 94, 93, 94% | 94, 95, 95, 95, 98% |
-| longest pause of about 4 ms of the phone's time until the home screen | 11 to 16 ms | 10 to 13 ms |
+Measured on a desktop on 2026-12-27, five interleaved runs each, medians, with much other work
+on the machine:
 
-- **Size:** 70 KB, saved in 5 ms and loaded in 0.5 ms.
+| Phase | Nothing saved | Profile | Profile and host code |
+|---|---|---|---|
+| boot, first part | 1.44 s | 1.40 s | 0.88 s |
+| boot to home | 7.2 s | 4.7 s | 4.0 s |
+| menus | 0.79 s | 0.61 s | 0.58 s |
+| starting the game | 1.21 s | 0.72 s | 0.64 s |
+| **gameplay** | **1.64 s** | **0.86 s** | **0.78 s** |
+| all | 12.2 s | 8.6 s | 6.7 s |
+| compiled, by phase | 92, 91, 94, 93, 94% | 94, 95, 95, 95, 98% | 97, 97, 95, 96, 99% |
+| longest pause of about 4 ms of the phone's time until the home screen | 11 to 16 ms | 10 to 13 ms | 8 to 12 ms |
+| time of the other thread | 6.4 s | 5.8 s | 0.3 s |
+
+- **Size:** the profile has 70 KB, saved in 5 ms and loaded in 0.5 ms. Host code has 15 MB, at
+  most 24, saved in 9 ms and loaded in 3 ms without the file, and stays in memory.
+- **A phone** generates code more slowly. With an other thread made 1.7 times slower the script
+  took 20.5 s with nothing saved, 16.5 s with the profile and 11.9 s with host code (three
+  runs). Not measured on a phone yet.
 - **Another session** gains nearly as much: Snake for longer, with the profile of the script,
-  took 9.3 instead of 14.2 s (three runs).
+  took 9.3 instead of 14.2 s, and 9.0 s with host code (three runs). In one of those there was
+  a pause of 51 ms before the home screen, which is not explained.
 - **When to compile:** at the first use, those first that the interpreter has spent most time
   in since. When none waits, the functions that came next in the earlier session, up to 200
   ahead. That gains nothing while booting, when the other thread is always busy, and 15 to 20%

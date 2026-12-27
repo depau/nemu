@@ -7,6 +7,7 @@ use cranelift_codegen::settings::{self, Configurable};
 use cranelift_codegen::Context;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch, Variable};
 use nemu_cpu_arm926::jit::{layout, Code, Frame, Target, Window, DEPTH, TARGETS};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::mem::offset_of;
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
@@ -99,6 +100,20 @@ impl Compiler {
         let code = compiler.install(&code)?;
         // SAFETY: the function above touches nothing
         (unsafe { code(std::ptr::null_mut(), 0) } == 80).then_some(compiler)
+    }
+
+    /// A number that differs if other code would be generated from the same function, or if
+    /// that code would not run here.
+    pub fn key(&self) -> u64 {
+        let mut h = DefaultHasher::new();
+        (env!("NEMU_JIT_BUILD"), cfg!(debug_assertions), cranelift_codegen::VERSION).hash(&mut h);
+        (self.isa.triple().to_string(), self.isa.flags().to_string()).hash(&mut h);
+        self.isa.isa_flags().iter().for_each(|f| f.to_string().hash(&mut h));
+        // where the compiler of this program put the parts of the CPU state
+        [layout::REGS, layout::FLAGS, layout::CPSR, layout::TLB_TAG, layout::TLB_SIZE, layout::TLB_VPN].hash(&mut h);
+        [layout::TLB_PERM, layout::TLB_READ, layout::TLB_WRITE].hash(&mut h);
+        layout::CP15.hash(&mut h);
+        h.finish()
     }
 
     /// Forget all code. None of it may be running.

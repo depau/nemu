@@ -1,6 +1,6 @@
 //! The code cache: which functions are compiled, when, and what makes them stale.
 
-use std::hash::Hasher;
+use std::hash::{DefaultHasher, Hasher};
 use std::ops::Range;
 use std::time::Instant;
 
@@ -9,10 +9,11 @@ use nemu_cpu_arm926::jit::{target_slot, Change, Code, CodePage, Frame, Place, Ta
 use nemu_cpu_arm926::{Cpu, Jit, Ran};
 
 use crate::cranelift::{Compiler, Finished};
-use crate::function::{shape, Hints, Op, COST_FUNCTION};
+use crate::function::{shape, Hints, COST_FUNCTION};
 use crate::lift::{lift, Access, Context, Kind, Trust};
 use crate::profile::{Block, Jump, Profile};
 use crate::saved::{self, width, Saved};
+use crate::stored::{self, Origin, Store};
 
 /// What the interpreter needs for an instruction more than compiled code, in ns, with
 /// following the functions and the short runs between compiled code. Chosen by measuring.
@@ -35,12 +36,12 @@ const AHEAD: usize = 200;
 
 /// A place in compiled code that calls back into Rust.
 #[derive(Clone, Copy)]
-struct Site {
-    place: Place,
-    function: u32,
+pub struct Site {
+    pub place: Place,
+    pub function: u32,
     /// The entry of the unit it is in.
-    unit: u32,
-    kind: Kind,
+    pub unit: u32,
+    pub kind: Kind,
 }
 
 /// Compiled code for one entry.
@@ -48,9 +49,11 @@ struct Site {
 struct Unit {
     /// Its code, or None if the first is still being generated.
     code: Option<Code>,
+    /// Bytes of code.
+    size: usize,
     /// Physical words it was made from.
     words: Vec<u32>,
-    cost: u64,
+    origin: Origin,
     /// Estimated time lost to exits since it was compiled.
     lost: u64,
     /// It is time for a better version. This one runs until that is there.
@@ -65,7 +68,7 @@ struct Unit {
 struct Next {
     number: u64,
     words: Vec<u32>,
-    cost: u64,
+    origin: Origin,
 }
 
 impl Unit {
@@ -142,6 +145,29 @@ impl<'a, 'm> Reader<'a, 'm> {
         }
         Some(hasher.finish())
     }
+
+    /// The hash of what code was made from, and the physical words that is in.
+    fn origin(&mut self, origin: &Origin) -> Option<(u64, Vec<u32>)> {
+        // code that is wrongly taken for right would do anything, so this hash is a better one
+        let mut hasher = DefaultHasher::new();
+        let mut words: Vec<u32> = Vec::new();
+        for &(start, len) in &origin.ranges {
+            for n in 0..len {
+                let pc = start.checked_add(n * width(start))?;
+                hasher.write_u32(self.read(pc)?);
+                words.push((self.page(pc)?.pa | pc & 0xFFC) & !3);
+            }
+        }
+        for &va in &origin.constants {
+            let page = self.page(va).filter(|p| va & 3 == 0 && !p.writable)?;
+            // SAFETY: a readable page of 4 KB, and an aligned address in it
+            hasher.write_u32(u32::from_le_bytes(unsafe { page.host.add(va as usize & 0xFFC).cast::<[u8; 4]>().read() }));
+            words.push(page.pa | va & 0xFFC);
+        }
+        words.sort_unstable();
+        words.dedup();
+        Some((hasher.finish(), words))
+    }
 }
 
 /// What became of a function that an earlier session knew.
@@ -157,6 +183,8 @@ enum Recall {
 pub struct Stats {
     pub compiled: u64,
     pub again: u64,
+    /// Functions whose code came from an earlier session.
+    pub loaded: u64,
     pub guest_instructions: u64,
     pub host_bytes: u64,
     /// Time to translate, on the thread of the guest, and to generate code, on any.
@@ -220,6 +248,8 @@ pub struct Translator {
     used: Vec<u32>,
     used_index: FxHashMap<u32, ()>,
     entries: FxHashMap<u32, Vec<(u32, bool)>>,
+    /// Host code of earlier sessions.
+    store: Store,
     /// Open calls when the interpreter took over in compiled code, innermost last.
     levels: Vec<(usize, u64)>,
     /// The arena is full: drop everything as soon as no code runs.
@@ -265,6 +295,7 @@ impl Translator {
             used: Vec::new(),
             used_index: FxHashMap::default(),
             entries: FxHashMap::default(),
+            store: Store::default(),
             levels: Vec::new(),
             full: false,
             aside: true,
@@ -315,7 +346,7 @@ impl Translator {
         let repeats = self.repeats.get(&entry).copied().unwrap_or(0);
         let Some(unit) = self.units.get_mut(&entry).filter(|u| !u.outdated && u.next.is_none()) else { return };
         unit.lost += time * self.haste;
-        if unit.lost > unit.cost << repeats && repeats < REPEATS {
+        if unit.lost > unit.origin.cost << repeats && repeats < REPEATS {
             self.repeats.insert(entry, repeats + 1);
             self.vain[target_slot(entry)] = (0, 0, 0);
             self.stats.again += 1;
@@ -389,7 +420,6 @@ impl Translator {
         let mut reader = Reader::new(cpu);
         let idle = &self.idle;
         let shape = shape(entry, &hints, &mut |pc| if idle.contains_key(&pc) { None } else { reader.read(pc) });
-        let pages = reader.pages;
         let Some(shape) = shape else {
             // not now: its page may come back
             self.wait.insert(entry, self.profile.work() * 2);
@@ -401,6 +431,7 @@ impl Translator {
             return false;
         }
         let mut compiler = self.compiler.take().expect("it is only missing below");
+        let first = self.sites.len() as u32;
         let mut context = Lift { cache: self, cpu, function, unit: entry, constants: Vec::new() };
         let translated = compiler.build(|e| lift(e, &mut context, &shape, &hints, &windows, function));
         let constants = context.constants;
@@ -408,33 +439,28 @@ impl Translator {
         let (number, finished) = compiler.start(translated, self.aside);
         self.compiler = Some(compiler);
 
-        let mut words: Vec<u32> = constants;
         for op in shape.blocks.iter().flat_map(|b| &b.ops) {
-            let Op { pc, .. } = *op;
-            let pa = pages[&((pc & !1) >> 12)].expect("it was read").pa;
-            words.push((pa | pc & 0xFFC) & !3);
-            if let Some(missed) = self.accesses.get_mut(&pc) {
+            if let Some(missed) = self.accesses.get_mut(&op.pc) {
                 missed.settled = missed.bits();
             }
         }
-        words.sort_unstable();
-        words.dedup();
-        cpu.mark(words.iter().copied());
-        for (&page, _) in pages.iter().filter(|p| p.1.is_some()) {
-            self.tables.extend(cpu.mark_translation(page << 12).into_iter().map(|w| (w, ())));
-        }
+        let mut origin = Origin {
+            function,
+            ranges: shape.blocks.iter().map(|b| (b.start, b.ops.len() as u32)).collect(),
+            constants,
+            hash: 0,
+            windows: places(&windows),
+            sites: first..self.sites.len() as u32,
+            cost: shape.cost,
+        };
+        let words = self.rely_on(cpu, &mut origin).expect("it was just read");
         let unit = self.units.entry(entry).or_default();
         unit.outdated = false;
-        unit.next = Some(Next { number, words, cost: shape.cost });
+        unit.next = Some(Next { number, words, origin });
         self.started.insert(number, entry);
         self.profile.pay(function, wait);
         self.cell(cpu, entry);
-        let left = self.left.contains_key(&entry);
-        let entries = self.entries.entry(function).or_default();
-        match entries.iter_mut().find(|e| e.0 == entry) {
-            Some(known) => known.1 = left,
-            None => entries.push((entry, left)),
-        }
+        self.note_entry(function, entry);
 
         self.stats.compiled += 1;
         self.stats.guest_instructions += shape.blocks.iter().map(|b| b.ops.len() as u64).sum::<u64>();
@@ -443,6 +469,23 @@ impl Translator {
             self.install(finished);
         }
         true
+    }
+
+    /// From now on, hear of changes to what code is made from. Returns the physical words and
+    /// sets the hash, or if there was another one, compares it.
+    fn rely_on(&mut self, cpu: &mut Cpu, origin: &mut Origin) -> Option<Vec<u32>> {
+        let mut reader = Reader::new(cpu);
+        let (hash, words) = reader.origin(origin)?;
+        if origin.hash != 0 && origin.hash != hash {
+            return None;
+        }
+        origin.hash = hash;
+        let pages = reader.pages;
+        cpu.mark(words.iter().copied());
+        for (&page, _) in pages.iter().filter(|p| p.1.is_some()) {
+            self.tables.extend(cpu.mark_translation(page << 12).into_iter().map(|w| (w, ())));
+        }
+        Some(words)
     }
 
     /// Put generated code to use, unless what it was made from has changed since.
@@ -455,7 +498,8 @@ impl Translator {
             self.full = true;
             return;
         };
-        (unit.code, unit.words, unit.cost, unit.lost) = (Some(code), next.words, next.cost, 0);
+        (unit.code, unit.size, unit.lost) = (Some(code), finished.code.len(), 0);
+        (unit.words, unit.origin) = (next.words, next.origin);
         if unit.used {
             self.cells[self.cell_of[&entry] as usize] = code as usize;
         }
@@ -506,12 +550,63 @@ impl Translator {
         }
     }
 
-    /// Is `pc` in `function`, where the CPU is, worth compiling by what an earlier session
-    /// knew?
-    fn is_worthy(&mut self, cpu: &mut Cpu, function: u32, pc: u32) -> bool {
-        if let Some(&i) = self.saved_index.get(&function) {
-            self.recall(cpu, i as usize);
+    /// Take the host code of an earlier session, with the same rules as for [`Translator::learn`].
+    /// It is only used together with what was learned in that session or a later one.
+    pub fn take_code(&mut self, bytes: Vec<u8>) -> bool {
+        let key = self.compiler.as_ref().expect("it is only missing in `compile`").key();
+        let Some((store, cells, sites)) = Store::read(bytes, key) else { return false };
+        self.cells = vec![0; cells.len()]; // until the CPU is known
+        self.cell_of = cells.into_iter().zip(0..).collect();
+        (self.store, self.sites) = (store, sites);
+        true
+    }
+
+    /// Use the host code of an earlier session for `entry`, if it is right.
+    fn load(&mut self, cpu: &mut Cpu, function: u32, entry: u32) -> bool {
+        let Some(unit) = self.store.units.get(&entry) else { return false };
+        if unit.origin.function != function || self.worthy.get(&entry) != Some(&function) || !self.only.contains(&entry) {
+            return false;
         }
+        let mut origin = unit.origin.clone();
+        self.tables.extend(cpu.find_windows(entry & !1).into_iter().map(|w| (w, ())));
+        self.windows = cpu.code.windows;
+        let right = origin.windows == places(&self.windows)
+            && !origin.ranges.iter().any(|&(start, len)| (0..len).any(|n| self.idle.contains_key(&(start + n * width(start)))));
+        let words = if right { self.rely_on(cpu, &mut origin) } else { None };
+        let (Some(words), Some(bytes)) = (words, self.store.code(&self.store.units[&entry])) else {
+            self.store.units.remove(&entry);
+            return false;
+        };
+        let Some(code) = self.compiler.as_mut().and_then(|c| c.install(bytes)) else {
+            self.full = true;
+            return false;
+        };
+        let size = bytes.len();
+        self.units.insert(entry, Unit { code: Some(code), size, words, origin, ..Unit::default() });
+        self.cell(cpu, entry);
+        self.note_entry(function, entry);
+        self.stats.loaded += 1;
+        true
+    }
+
+    /// Compiled code for `entry` is part of what is saved of `function`.
+    fn note_entry(&mut self, function: u32, entry: u32) {
+        let left = self.left.contains_key(&entry);
+        let entries = self.entries.entry(function).or_default();
+        match entries.iter_mut().find(|e| e.0 == entry) {
+            Some(known) => known.1 = left,
+            None => entries.push((entry, left)),
+        }
+    }
+
+    /// Did an earlier session know this function? Then it is recalled.
+    fn is_known(&mut self, cpu: &mut Cpu, function: u32) -> bool {
+        let known = self.saved_index.get(&function).copied();
+        known.inspect(|&i| self.recall(cpu, i as usize)).is_some()
+    }
+
+    /// Is `pc` in `function` worth compiling by what an earlier session knew?
+    fn is_worthy(&self, function: u32, pc: u32) -> bool {
         // a loop is only entered if the function's own code came too late
         let loops = pc != function && self.worthy.contains_key(&function);
         !loops && self.worthy.get(&pc) == Some(&function) && self.only.contains(&pc) && !self.idle.contains_key(&pc)
@@ -545,7 +640,9 @@ impl Translator {
             self.recall(cpu, i);
             let (saved, recall) = &self.saved[i];
             let entry = saved.function;
-            if *recall == Recall::Right && self.worthy.contains_key(&entry) && !self.units.contains_key(&entry) && self.only.contains(&entry) {
+            if *recall == Recall::Right && self.worthy.contains_key(&entry) && !self.units.contains_key(&entry) && self.only.contains(&entry)
+                && !self.store.units.contains_key(&entry)
+            {
                 self.compile(cpu, entry, entry, true);
             }
         }
@@ -609,7 +706,6 @@ impl Translator {
             return cell;
         }
         let cell = self.cells.len() as u32;
-        self.interpreter = cpu.code.interpreter();
         self.cells.push(self.interpreter);
         self.cell_of.insert(callee, cell);
         cpu.code.cells = self.cells.as_ptr();
@@ -617,12 +713,17 @@ impl Translator {
     }
 }
 
+/// What of the windows is a constant in compiled code.
+fn places(windows: &[Window; 2]) -> [[u32; 3]; 2] {
+    windows.map(|w| [w.va, w.pa, w.size])
+}
+
 struct Lift<'a, 'c, 'm> {
     cache: &'a mut Translator,
     cpu: &'c mut Cpu<'m>,
     function: u32,
     unit: u32,
-    /// Physical addresses of words that became constants.
+    /// Addresses of words that became constants.
     constants: Vec<u32>,
 }
 
@@ -652,8 +753,7 @@ impl Context for Lift<'_, '_, '_> {
     fn constant(&mut self, va: u32) -> Option<u32> {
         // a literal in RAM may be a variable
         let page = self.cpu.code_page(va).filter(|p| va & 3 == 0 && !p.writable)?;
-        self.constants.push(page.pa | va & 0xFFC);
-        self.cache.tables.extend(self.cpu.mark_translation(va).into_iter().map(|w| (w, ())));
+        self.constants.push(va);
         // SAFETY: a readable page of 4 KB, and an aligned address in it
         Some(u32::from_le_bytes(unsafe { page.host.add(va as usize & 0xFFC).cast::<[u8; 4]>().read() }))
     }
@@ -690,11 +790,19 @@ impl Jit for Translator {
             self.full = false;
             self.stats.dropped_all += 1;
             self.drop_all();
-            self.sites.clear();
+            if self.sites.len() >= stored::MOST_SITES as usize {
+                self.sites.clear();
+                self.store = Store::default(); // it has the old numbers
+            }
             self.compiler.as_mut()?.clear();
             cpu.forget_marks();
         }
         cpu.code.targets = self.targets.as_ptr();
+        if self.interpreter == 0 {
+            self.interpreter = cpu.code.interpreter();
+            self.cells.fill(self.interpreter);
+            cpu.code.cells = self.cells.as_ptr();
+        }
         let function = self.profile.function();
         let compiling = match self.units.get(&pc).map(|u| (u.outdated, u.used)) {
             Some((false, used)) => {
@@ -703,7 +811,11 @@ impl Jit for Translator {
                 }
                 true
             }
-            None if self.is_worthy(cpu, function, pc) => {
+            None if self.is_known(cpu, function) && self.load(cpu, function, pc) => {
+                self.first_use(function, pc);
+                true
+            }
+            None if self.is_worthy(function, pc) => {
                 self.note_use(function);
                 self.wanted.insert(pc, function);
                 self.choose(cpu);
@@ -845,6 +957,28 @@ impl Jit for Translator {
         let old = self.saved.iter().filter(|(f, recall)| *recall != Recall::Wrong && !new.contains_key(&f.function));
         functions.extend(old.map(|(f, _)| f.clone()));
         saved::write(&functions)
+    }
+
+    fn compiled_code(&mut self, cpu: &mut Cpu) -> Vec<u8> {
+        let reader = &mut Reader::new(cpu);
+        let mut entries: Vec<u32> = self.used.iter().filter_map(|f| self.entries.get(f)).flatten().map(|e| e.0).collect();
+        entries.extend(&self.store.order);
+        let mut seen = FxHashMap::default();
+        entries.retain(|&e| seen.insert(e, ()).is_none());
+        let units = entries.into_iter().filter_map(|entry| match self.units.get(&entry) {
+            Some(unit) if unit.used => {
+                let rom = unit.origin.ranges.iter().all(|r| reader.is_rom(r.0));
+                // SAFETY: the arena keeps the code of all units, and is readable
+                rom.then_some(unit.code).flatten().map(|c| (entry, &unit.origin, unsafe { std::slice::from_raw_parts(c as *const u8, unit.size) }))
+            }
+            _ => {
+                let unit = self.store.units.get(&entry)?;
+                Some((entry, &unit.origin, self.store.code(unit)?))
+            }
+        });
+        let mut cells = vec![0; self.cells.len()];
+        self.cell_of.iter().for_each(|(&entry, &cell)| cells[cell as usize] = entry);
+        stored::write(self.compiler.as_ref().expect("it is only missing in `compile`").key(), &cells, &self.sites, units)
     }
 
     fn idle(&mut self, _cpu: &mut Cpu, pc: u32, pa: u32, round: u64) {

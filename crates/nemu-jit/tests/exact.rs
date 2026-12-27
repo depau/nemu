@@ -711,42 +711,86 @@ fn wrong(random: &mut Random, learned: &[u8]) -> Vec<u8> {
     }
 }
 
-/// Programs that ran before, with what was learned then, with what another program taught, and
-/// with nonsense.
+/// Programs that ran before, with what was learned and compiled then, with what is from another
+/// program or from before a change, and with nonsense.
 fn learned_programs(first: u32, n: u32, trouble: Option<u64>, scattered: bool, aside: bool) {
     let (mut all, mut interpreted, mut interpreted_first) = (0, 0, 0);
-    let mut other = Vec::new();
+    let mut other = (Vec::new(), Vec::new());
     for seed in first..first + n * effort() {
         let mut random = Random(seed.wrapping_mul(0x9E37_79B1) | 1);
         // what is in RAM is not saved, but meets what others learned
         let base = if random.one_in(4) { RAM + 0x1_0000 } else { FLASH + 0x1_0000 };
         let code = program(&mut random, base);
         let regs = std::array::from_fn(|_| random.value());
-        let run = |learned: &[u8], trusting: bool, haste: u64| {
-            same_program(seed, base, &code, &regs, None, trouble, scattered, |t| {
+        let run = |code: &[u8], saved: &(Vec<u8>, Vec<u8>), trusting: bool, haste: u64| {
+            same_program(seed, base, code, &regs, None, trouble, scattered, |t| {
                 (t.haste, t.aside, t.trusting) = (haste, aside, trusting);
-                assert!(learned.is_empty() || t.learn(learned));
+                assert!(saved.0.is_empty() || t.learn(&saved.0));
+                assert!(saved.1.is_empty() || t.take_code(saved.1.clone()));
             })
         };
-        let mut before = run(&[], false, SOON);
-        let learned = before.cpu.learned();
-        if !other.is_empty() {
-            run(&other, true, SOON);
+        let mut before = run(&code, &Default::default(), false, SOON);
+        let saved = (before.cpu.learned(), before.cpu.compiled_code());
+        if !other.0.is_empty() {
+            run(&code, &other, true, SOON);
         }
-        if learned.len() <= 16 {
+        if saved.0.len() <= 16 {
             continue; // it ended early, or is in RAM
         }
-        let after = run(&learned, false, 1);
+        run(&code, &(saved.0.clone(), Vec::new()), false, 1);
+        let mut after = run(&code, &saved, false, 1);
         all += after.cpu.icount;
         interpreted += after.cpu.code.interpreted;
         interpreted_first += before.cpu.code.interpreted;
+        // a third session gets what the second one loaded and compiled
+        run(&code, &(after.cpu.learned(), after.cpu.compiled_code()), false, 1);
         for _ in 0..3 {
-            run(&wrong(&mut random, &learned), true, if random.one_in(2) { 1 } else { SOON });
+            let haste = if random.one_in(2) { 1 } else { SOON };
+            let mut changed = code.clone();
+            for _ in 0..1 + random.below(4) {
+                changed[random.below(code.len() as u32) as usize] ^= 1 << random.below(8);
+            }
+            run(&changed, &saved, true, haste);
+            run(&code, &(wrong(&mut random, &saved.0), saved.1.clone()), true, haste);
         }
-        other = learned;
+        other = saved;
     }
     println!("{}% ran in compiled code, {}% before", 100 - 100 * interpreted / all, 100 - 100 * interpreted_first / all);
-    assert!(aside || trouble.is_some() || interpreted < all / 4);
+    assert!(trouble.is_some() || interpreted < all / 4);
+}
+
+/// Damaged host code is not used, wherever the damage is.
+#[test]
+fn damaged_code_is_refused() {
+    let base = FLASH + 0x1_0000;
+    let code = program(&mut Random(77), base);
+    let run = |set: &dyn Fn(&mut Translator)| {
+        same_program(77, base, &code, &[1, 2, 3, 4], None, None, false, |t| {
+            t.haste = SOON;
+            set(t);
+        })
+    };
+    let mut before = run(&|_| ());
+    let (learned, compiled) = (before.cpu.learned(), before.cpu.compiled_code());
+    assert!(compiled.len() > 1000);
+    let mut random = Random(1);
+    let mut taken = 0;
+    for i in 0..60 {
+        let mut bad = compiled.clone();
+        if i % 3 == 0 {
+            bad.truncate(random.below(bad.len() as u32) as usize);
+        } else {
+            // the first third is about the code, and the rest is code
+            let at = random.below(bad.len() as u32 / if i % 3 == 1 { 1 } else { 8 }) as usize;
+            bad[at] ^= 1 << random.below(8);
+        }
+        run(&|t| {
+            t.learn(&learned);
+            t.take_code(bad.clone());
+        });
+        taken += Translator::new().unwrap().take_code(bad) as u32;
+    }
+    assert!((1..40).contains(&taken), "{taken}");
 }
 
 #[test]
@@ -1073,15 +1117,17 @@ fn data_aborts() {
             _ => PAGES + (random.below(5) << 12) + (random.below(128) & !3) - 64,
         });
         let trouble = random.one_in(4).then_some(1777);
-        let run = |learned: &[u8]| {
+        let run = |learned: &[u8], code_before: Vec<u8>| {
             same_on(with_aborts(false), with_aborts(true), seed, base, &code, &regs, Some(pointers), trouble, |t| {
                 t.haste = SOON;
                 assert!(learned.is_empty() || t.learn(learned));
+                assert!(code_before.is_empty() || t.take_code(code_before));
             })
         };
-        let mut jit = run(&[]);
-        let learned = jit.cpu.learned();
-        run(&learned);
+        let mut jit = run(&[], Vec::new());
+        let (learned, compiled) = (jit.cpu.learned(), jit.cpu.compiled_code());
+        run(&learned, Vec::new());
+        run(&learned, compiled);
         all += jit.cpu.icount;
         interpreted += jit.cpu.code.interpreted;
         aborts += jit.polls.borrow().iter().filter(|p| p.0 >> 28 >= 4).count();

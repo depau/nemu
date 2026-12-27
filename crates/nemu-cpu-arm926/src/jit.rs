@@ -129,6 +129,11 @@ pub trait Jit<V: Variant = Arm926> {
     fn learned(&mut self, _cpu: &mut Cpu<'_, V>) -> Vec<u8> {
         Vec::new()
     }
+
+    /// See [`Cpu::compiled_code`].
+    fn compiled_code(&mut self, _cpu: &mut Cpu<'_, V>) -> Vec<u8> {
+        Vec::new()
+    }
 }
 
 /// An entry of the table that finds code by address.
@@ -369,6 +374,13 @@ impl<'a, V: Variant> Cpu<'a, V> {
     /// It holds nothing of that code. Empty without a JIT.
     pub fn learned(&mut self) -> Vec<u8> {
         self.with_jit(|jit, cpu| jit.learned(cpu)).unwrap_or_default()
+    }
+
+    /// The JIT's host code, for a later session of the same program on the same computer. Only
+    /// between two runs. Whoever can change these bytes can run code in the next session, so
+    /// they belong in a private directory and never into a phone that is given away.
+    pub fn compiled_code(&mut self) -> Vec<u8> {
+        self.with_jit(|jit, cpu| jit.compiled_code(cpu)).unwrap_or_default()
     }
 
     // ----- the run loop's side ----------------------------------------------------
