@@ -27,6 +27,10 @@ pub trait UsbDevice {
     fn send(&mut self, endpoint: u8, packet: &[u8]) -> Answer;
     /// Ask the phone for a packet and append it to `packet`.
     fn receive(&mut self, endpoint: u8, packet: &mut Vec<u8>) -> Answer;
+    /// The controller's state, for a log.
+    fn describe(&self) -> String {
+        String::new()
+    }
 }
 
 /// The computer's end.

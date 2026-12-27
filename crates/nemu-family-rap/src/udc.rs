@@ -322,6 +322,25 @@ impl Port<'_> {
 }
 
 impl UsbDevice for Port<'_> {
+    fn describe(&self) -> String {
+        use std::fmt::Write;
+        let mut text = String::from("  registers");
+        for (i, v) in self.udc.regs.iter().enumerate().filter(|r| *r.1 != 0) {
+            let _ = write!(text, " {:02x}={v:x}", 4 * i);
+        }
+        for (side, ends) in ["from computer", "to computer"].iter().zip(&self.udc.endpoints) {
+            for (n, e) in ends.iter().enumerate().filter(|(_, e)| e.enabled || e.acknowledged || e.halted || !e.fifo.is_empty()) {
+                let _ = write!(
+                    text,
+                    "\n  {side} {n}: enabled {} acknowledged {} halted {} fifo {} read {}",
+                    e.enabled, e.acknowledged, e.halted, e.fifo.len(), e.read
+                );
+            }
+        }
+        let _ = write!(text, "\n  left for DMA {:?}\n{}\n{}", self.udc.dma_left, self.dma.describe(), self.intc.describe());
+        text
+    }
+
     fn connected(&self) -> bool {
         self.udc.regs[OTG_CTRL] & SESSION != 0 && self.udc.regs[SYSCON1] & 1 != 0
     }

@@ -47,6 +47,11 @@ enum Stage {
 }
 
 impl Computer {
+    /// Write everything that crosses the cable to `to`, as text. It has the user's data in it.
+    pub fn record(&mut self, to: Box<dyn std::io::Write + Send>) {
+        self.port.record(to);
+    }
+
     pub fn offer(&self) -> Offer {
         match &self.stage {
             Stage::Absent | Stage::Configuring => Offer::Nothing,

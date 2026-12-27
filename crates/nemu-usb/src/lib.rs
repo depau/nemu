@@ -11,6 +11,7 @@
 mod computer;
 pub mod contacts;
 pub mod files;
+mod log;
 pub mod net;
 pub mod phonet;
 mod port;

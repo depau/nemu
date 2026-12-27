@@ -56,6 +56,11 @@ pub struct Remote {
 }
 
 impl Remote {
+    /// Write everything that crosses the cable to `to`, as text. It has the user's data in it.
+    pub fn record(&mut self, to: Box<dyn std::io::Write + Send>) {
+        self.port.record(to);
+    }
+
     /// A computer has connected. False if there is one already; then hang up.
     pub fn open(&mut self, protocol: Protocol) -> bool {
         if self.session.is_some() || !self.output.is_empty() {

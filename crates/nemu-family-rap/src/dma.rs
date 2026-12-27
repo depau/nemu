@@ -79,6 +79,14 @@ pub struct DmaState {
 }
 
 impl DmaState {
+    /// The channels that are in use, for a log.
+    pub(crate) fn describe(&self) -> String {
+        let one_shot = self.one_shot.iter().enumerate().filter(|(_, r)| r.iter().any(|&v| v != 0));
+        let one_shot = one_shot.map(|(n, r)| format!("  DMA {n}: started {} done at {:?} {r:x?}\n", self.started[n], self.done_at[n]));
+        let ring = self.ring.iter().enumerate().map(|(row, r)| format!(" {row}:{r:x?}"));
+        one_shot.collect::<String>() + "  rings" + &ring.collect::<String>()
+    }
+
     fn ring_irqs(&self, intc: &mut IntcState) {
         for n in 0..4 {
             let on = self.ring[MODE][n] == FROM_DEVICE && self.ring[FREE][n] < self.ring[THRESHOLD][n];

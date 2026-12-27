@@ -57,7 +57,8 @@ const REFUSED: u8 = 3;
 const EXISTS: u8 = 4;
 const NOT_FOUND: u8 = 6;
 const FULL: u8 = 8;
-const NO_CARD: u8 = 0x0C;
+/// There was no card since the start, and it has been taken out.
+const NO_CARD: [u8; 2] = [0x0C, 0x19];
 /// An entry of a list, and more follow.
 const MORE: u8 = 0x0D;
 const EMPTY: u8 = 0x0E;
@@ -319,7 +320,7 @@ fn error(status: u8) -> Error {
         EXISTS => Error::Exists,
         NOT_FOUND => Error::NotFound,
         FULL => Error::Full,
-        NO_CARD => Error::NoCard,
+        s if NO_CARD.contains(&s) => Error::NoCard,
         other => Error::Refused(other),
     }
 }

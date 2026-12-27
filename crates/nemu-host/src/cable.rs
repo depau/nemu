@@ -1,5 +1,7 @@
 //! The USB cable of a phone: to a computer or a virtual machine over TCP, or to Nemu itself.
 
+use std::fs::File;
+use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -15,6 +17,28 @@ use crate::storage::reason;
 
 /// So often, look whether the address is still there.
 const LOOK: Duration = Duration::from_secs(2);
+
+/// With the name of a file in this variable, everything that crosses the cable is written there,
+/// for the search for faults. **The file has the user's data in it**, so only he can read it.
+const LOG: &str = "NEMU_USB_LOG";
+
+fn log() -> Option<Box<dyn Write + Send>> {
+    let path = std::env::var_os(LOG)?;
+    let mut options = File::options();
+    options.append(true).create(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    match options.open(&path) {
+        Ok(file) => {
+            eprintln!("recording the USB cable to {}; it has the phone's contacts and files in it", path.display());
+            Some(Box::new(file))
+        }
+        Err(e) => {
+            eprintln!("warning: cannot record the USB cable to {}: {e}", path.display());
+            None
+        }
+    }
+}
 
 /// What the user plugs the cable into.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +91,9 @@ impl Plugged {
             End::Nothing => return Ok(None),
             End::Nemu => {
                 let computer: Arc<Mutex<Computer>> = Default::default();
+                if let Some(to) = log() {
+                    computer.lock().unwrap().record(to);
+                }
                 machine.plug_usb(computer.clone());
                 return Ok(Some(Plugged::Nemu(computer)));
             }
@@ -88,6 +115,9 @@ impl Plugged {
         }
         let (server, ports) = result?;
         let remote: Arc<Mutex<Remote>> = Default::default();
+        if let Some(to) = log() {
+            remote.lock().unwrap().record(to);
+        }
         machine.plug_usb(remote.clone());
         Ok(Some(Plugged::Lent { remote, server, ports, there: true, looked: Instant::now() }))
     }

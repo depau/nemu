@@ -50,6 +50,12 @@ impl Default for IntcState {
 }
 
 impl IntcState {
+    /// For a log.
+    pub(crate) fn describe(&self) -> String {
+        let list = |of: &[bool; LINES]| (0..LINES).filter(|&n| of[n]).collect::<Vec<_>>();
+        format!("  lines {:?} enabled {:?} masked {}", list(&self.lines), list(&self.enabled), self.masked)
+    }
+
     /// Assert or de-assert an IRQ input line.
     pub fn set_line(&mut self, line: u32, on: bool) {
         self.lines[line as usize] = on;

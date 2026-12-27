@@ -4,6 +4,8 @@ use std::time::Duration;
 
 use nemu_core::usb::{Answer, UsbDevice};
 
+use crate::log::{Log, Logged};
+
 /// USB 2.0, 7.1.7.3: a device must be in this long before its first reset.
 const SETTLE: Duration = Duration::from_millis(100);
 /// How long a reset lasts, and how long the device then has to recover.
@@ -73,13 +75,18 @@ pub trait Link {
 
 impl Link for Port {
     fn submit(&mut self, transfer: Transfer) {
+        if let Some(log) = &mut self.log {
+            log.submit(&transfer);
+        }
         self.waiting.push(Running { transfer, stage: Stage::Request, sent: 0 });
     }
 
     fn cancel(&mut self, id: u64) -> bool {
-        let before = self.waiting.len();
-        self.waiting.retain(|r| r.transfer.id != id);
-        self.waiting.len() < before
+        let found = self.waiting.iter().position(|r| r.transfer.id == id).map(|i| self.waiting.remove(i));
+        if let Some(log) = &mut self.log {
+            log.cancel(id, found.as_ref().map(|r| r.sent.max(r.transfer.data.len())));
+        }
+        found.is_some()
     }
 }
 
@@ -100,15 +107,21 @@ pub struct Port {
     waiting: Vec<Running>,
     device: Vec<u8>,
     configuration: Vec<u8>,
+    log: Option<Log>,
 }
 
 impl Default for Port {
     fn default() -> Self {
-        Port { state: State::Empty, waiting: Vec::new(), device: Vec::new(), configuration: Vec::new() }
+        Port { state: State::Empty, waiting: Vec::new(), device: Vec::new(), configuration: Vec::new(), log: None }
     }
 }
 
 impl Port {
+    /// Write everything that crosses the cable to `to` from now on, as text.
+    pub fn record(&mut self, to: Box<dyn std::io::Write + Send>) {
+        self.log = Some(Log::new(to));
+    }
+
     /// Is there a device that can be used?
     pub fn ready(&self) -> bool {
         self.state == State::Ready
@@ -187,6 +200,22 @@ impl Port {
 
     /// Move at most one packet for each endpoint. Returns the transfers that are over.
     pub fn poll(&mut self, now: Duration, device: &mut dyn UsbDevice) -> Vec<Finished> {
+        let Some(mut log) = self.log.take() else {
+            return self.step(now, device);
+        };
+        log.tick(now, device, || self.waiting.iter().map(|r| format!("{:x}:{:02x} ", r.transfer.id, r.transfer.endpoint)).collect());
+        let was_there = !self.gone();
+        // what the port asks for itself is seen as packets
+        let finished = self.step(now, &mut Logged { device, log: &mut log });
+        finished.iter().for_each(|f| log.finish(f));
+        if was_there && self.gone() {
+            log.gone();
+        }
+        self.log = Some(log);
+        finished
+    }
+
+    fn step(&mut self, now: Duration, device: &mut dyn UsbDevice) -> Vec<Finished> {
         if !device.connected() {
             *self = Port::default();
             return Vec::new();
