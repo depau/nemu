@@ -57,8 +57,8 @@ pub trait Bus {
         false
     }
 
-    /// The time, in retired instructions, for the accesses that follow. It is the
-    /// start of the current block.
+    /// The time, in retired instructions, for the accesses that follow: how many ran
+    /// before the instruction that makes them.
     fn set_time(&mut self, _icount: u64) {}
 
     /// Bulk read/write for loaders (defaults are bytewise).

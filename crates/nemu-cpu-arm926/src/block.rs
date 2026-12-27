@@ -17,7 +17,7 @@
 
 use std::cell::Cell;
 
-use super::{uc_error, Cpu, Ex, R, JUMPED, LEAVE, PAGE_BITS, TLB_N, MemType};
+use super::{uc_error, Cpu, Ex, R, JUMPED, LEAVE, POLL, PAGE_BITS, TLB_N, MemType};
 
 /// An operation: the handler for one instruction and its encoding.
 pub(super) type OpFn = for<'a, 'c> fn(&'c mut Cpu<'a>, u32) -> R<()>;
@@ -48,7 +48,7 @@ const MAX_OPS: usize = 64;
 /// Block starts kept for [`Cpu::recent_blocks`].
 pub(super) const RECENT: usize = 256;
 
-/// The state at an earlier block start. If a later one is the same, with nothing
+/// The state at an earlier poll point. If a later one is the same, with nothing
 /// changed in between, the guest is waiting for a device: it repeats the
 /// instructions in between until the next poll ([`Cpu::idle_skip`]).
 #[derive(Default)]
@@ -238,7 +238,8 @@ impl<'a> Cpu<'a> {
         let mut ops = Vec::with_capacity(16);
         let mut off = 0u32;
         let first_va = va;
-        while off + w <= 4096 && ops.len() < MAX_OPS {
+        // the next virtual page may be anywhere in memory
+        while (pa & 0xFFF) + off + w <= 4096 && ops.len() < MAX_OPS {
             let a = first_va.wrapping_add(off);
             if !ops.is_empty() && self.has_addr_hook(a) {
                 break; // hooked addresses start their own block
@@ -294,6 +295,7 @@ impl<'a> Cpu<'a> {
         self.stop = false;
         self.err = None;
         self.wfi = false;
+        self.at_poll_point |= begin as u32 != self.pc | self.thumb as u32;
         self.thumb = begin & 1 != 0;
         self.pc = begin as u32 & !1;
         // the caller may have changed devices and memory
@@ -306,7 +308,7 @@ impl<'a> Cpu<'a> {
         let trace_all = !self.all_code_hooks.is_empty();
         let mut prev: *const Block = std::ptr::null();
         'run: loop {
-            if self.stop || self.pc == until || self.icount >= limit {
+            if self.stop || self.pc == until || self.icount >= limit && (self.at_poll_point || self.single) {
                 break;
             }
             let blk = match self.block(&mut prev) {
@@ -326,10 +328,9 @@ impl<'a> Cpu<'a> {
             self.stat_blocks += 1;
             let pc0 = self.pc;
             let w = if blk.thumb { 2 } else { 4 };
-            self.block_start = self.icount;
             self.recent[self.recent_at % RECENT] = pc0;
             self.recent_at += 1;
-            if self.icount >= self.poll_at && !self.block_hooks.is_empty() {
+            if self.at_poll_point && self.icount >= self.poll_at && !self.block_hooks.is_empty() {
                 let hs = self.block_hooks.clone();
                 self.flow = 0;
                 let size = blk.ops.len() as u32 * w;
@@ -347,7 +348,7 @@ impl<'a> Cpu<'a> {
                     continue;
                 }
             }
-            if self.idle_skip && self.skip_idle(limit) {
+            if self.idle_skip && self.at_poll_point && self.skip_idle(limit) {
                 first = false;
                 continue;
             }
@@ -361,8 +362,8 @@ impl<'a> Cpu<'a> {
             first = false;
             self.flow = 0;
             let mut pc = pc0;
-            let room = (limit - self.icount).min(blk.ops.len() as u64) as usize;
-            for (n, op) in blk.ops[..room].iter().enumerate() {
+            let ops = if self.single { &blk.ops[..1] } else { &blk.ops[..] };
+            for (n, op) in ops.iter().enumerate() {
                 if trace_all && n > 0 && self.code_hooks(pc, w) {
                     if self.stop {
                         break 'run;
@@ -375,6 +376,7 @@ impl<'a> Cpu<'a> {
                 self.icount += 1;
                 if let Err(e) = r {
                     self.flow = 0;
+                    self.at_poll_point = true;
                     if self.exception(e) {
                         break 'run;
                     }
@@ -382,12 +384,14 @@ impl<'a> Cpu<'a> {
                 }
                 if self.flow != 0 {
                     self.pc = if self.flow & JUMPED != 0 { self.next } else { pc.wrapping_add(w) };
+                    self.at_poll_point = self.flow & POLL != 0;
                     self.flow = 0;
                     continue 'run;
                 }
                 pc = pc.wrapping_add(w);
             }
             self.pc = pc;
+            self.at_poll_point = false;
         }
         match self.err.take() {
             Some(e) => Err(e),
@@ -395,7 +399,7 @@ impl<'a> Cpu<'a> {
         }
     }
 
-    /// At a block start: if the guest is in a loop that changes nothing, count whole
+    /// At a poll point: if the guest is in a loop that changes nothing, count whole
     /// rounds of it up to the next poll without running them. True if it did.
     ///
     /// Device registers can only be read through the slow path, and devices only act at
@@ -407,7 +411,7 @@ impl<'a> Cpu<'a> {
             && self.world == p.world && self.stat_slow == p.slow && self.icount > p.icount
         {
             let round = self.icount - p.icount;
-            // a poll is due at the first block start at or after poll_at
+            // a poll is due at the first poll point at or after poll_at
             let rounds = self.poll_at.min(limit).saturating_sub(self.icount) / round;
             p.changed = true; // no second time before the next poll
             p.left = u32::MAX;

@@ -226,7 +226,7 @@ fn a_ldm_stm(c: &mut Cpu<'_>, i: u32) -> R<()> {
 fn a_b(c: &mut Cpu<'_>, i: u32) -> R<()> {
     cond!(c, i);
     let off = ((i << 8) as i32 >> 6) as u32;
-    c.jump(c.pc.wrapping_add(8).wrapping_add(off));
+    c.branch(c.pc.wrapping_add(8).wrapping_add(off));
     Ok(())
 }
 

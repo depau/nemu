@@ -12,10 +12,11 @@ fn cpu_with_ram() -> Cpu<'static> {
 }
 
 /// Place instructions so the first executes at 0x1000 (the core decodes at
-/// `pc`: `run(begin, ...)` executes the word AT `begin`).
+/// `pc`: `run(begin, ...)` executes the word AT `begin`). A branch to itself follows them,
+/// where runs end.
 fn load_insns(cpu: &mut Cpu, insns: &[u32]) {
     let bus = cpu.bus_mut();
-    for (i, &w) in insns.iter().enumerate() {
+    for (i, &w) in insns.iter().chain(&[0xEAFF_FFFE]).enumerate() {
         bus.write32(0x1000 + (i * 4) as u32, w).unwrap();
     }
 }
@@ -73,13 +74,15 @@ fn ldr_unaligned_rotates_value() {
 // --- 3. icount determinism ------------------------------------------------
 
 #[test]
-fn run_with_count_stops_on_exact_icount() {
+fn run_with_count_stops_at_the_next_poll_point() {
     let mut cpu = cpu_with_ram();
     load_insns(&mut cpu, &[0xE320_F000; 16]); // nops
     let before = cpu.icount;
     cpu.run(0x1000, 0, 0, 5).unwrap();
-    assert_eq!(cpu.icount - before, 5, "icount must advance by exactly the retired count");
-    assert_eq!(cpu.reg_read(Regs::PC).unwrap(), 0x1000 + 5 * 4, "pc = first insn addr + count*4");
+    assert_eq!(cpu.icount - before, 17, "the nops and the branch");
+    assert_eq!(cpu.reg_read(Regs::PC).unwrap(), 0x1000 + 16 * 4);
+    cpu.run(0x1040, 0, 0, 5).unwrap();
+    assert_eq!(cpu.icount - before, 22, "exact where every instruction is a backward branch");
 }
 
 // --- 4. CP14 UNDEF advances PC -------------------------------------------
@@ -92,19 +95,18 @@ fn cp14_undef_advances_pc_instead_of_failing() {
     load_insns(&mut cpu, &[0xEE00_0F10, 0xE320_F000, 0xE320_F000]);
     let before = cpu.icount;
     cpu.run(0x1000, 0, 0, 3).unwrap();
-    assert_eq!(cpu.icount - before, 3, "the UNDEF must retire like any instruction");
+    assert_eq!(cpu.icount - before, 4, "the UNDEF must retire like any instruction");
 }
 
 // --- 5. interrupt contract ------------------------------------------------
 
 #[test]
-fn interrupt_stops_run_when_irqs_enabled() {
+fn a_run_stops_when_it_unmasks_a_pending_interrupt() {
     let mut cpu = cpu_with_ram();
-    load_insns(&mut cpu, &[0xE320_F000; 8]);
+    cpu.reg_write(Regs::CPSR, 0xD3).unwrap();
+    load_insns(&mut cpu, &[0xE320_F000, 0xE321_F053, 0xE320_F000]); // nop; msr cpsr_c,#0x53; nop
     cpu.interrupt_assert(0);
     assert!(cpu.interrupt_pending());
-    cpu.run(0x1000, 0, 0, 4).unwrap();
-    // IRQs unmasked (cpsr I clear by default): stops at the first boundary —
-    // at or before the requested count
-    assert!(cpu.icount <= 4);
+    cpu.run(0x1000, 0, 0, 100).unwrap();
+    assert_eq!((cpu.icount, cpu.reg_read(Regs::PC).unwrap()), (2, 0x1008));
 }

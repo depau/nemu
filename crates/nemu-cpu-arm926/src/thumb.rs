@@ -293,14 +293,14 @@ fn t_ldmia(c: &mut Cpu<'_>, i: u32) -> R<()> {
 fn t_bcond(c: &mut Cpu<'_>, i: u32) -> R<()> {
     if c.cond((i >> 8) & 0xF) {
         let off = ((i & 0xFF) as i8 as i32 as u32) << 1;
-        c.jump(c.pc.wrapping_add(4).wrapping_add(off));
+        c.branch(c.pc.wrapping_add(4).wrapping_add(off));
     }
     Ok(())
 }
 
 fn t_b(c: &mut Cpu<'_>, i: u32) -> R<()> {
     let off = ((((i & 0x7FF) << 21) as i32) >> 20) as u32;
-    c.jump(c.pc.wrapping_add(4).wrapping_add(off));
+    c.branch(c.pc.wrapping_add(4).wrapping_add(off));
     Ok(())
 }
 

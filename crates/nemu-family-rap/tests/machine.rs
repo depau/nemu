@@ -139,6 +139,19 @@ fn counter_advances_within_a_run_and_ignores_the_latch() {
     assert_eq!(m.cpu.bus_mut().read32(0x2004_0490), Ok(4));
 }
 
+/// A read sees the time of its own instruction, however long the code before it is.
+#[test]
+fn a_register_sees_the_time_of_the_access() {
+    for before in [COUNTER_TICK_INSNS as usize - 1, COUNTER_TICK_INSNS as usize] {
+        let mut code = vec![0xE1A0_0000; before]; // nop
+        code.extend([0xE593_1010, 0xEAFF_FFFE]); // ldr r1,[r3,#0x10] ; b .
+        let mut m = machine(vec![record(ENTRY_FLASH, &code)], &[]);
+        m.reg_write(69, 0x2004_0480).unwrap();
+        m.run(before + 2).unwrap();
+        assert_eq!(m.cpu.reg_read(RegisterARM::R1), Ok((before as u64 == COUNTER_TICK_INSNS).into()));
+    }
+}
+
 #[test]
 fn timer_44_counts_down_once_and_holds_its_line_until_reloaded() {
     let mut m = machine(vec![record(ENTRY_FLASH, &[0xEAFF_FFFE])], &[]);

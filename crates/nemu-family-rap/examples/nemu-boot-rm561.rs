@@ -272,7 +272,7 @@ fn run(m: &mut RapMachine, limit: u64, keys: &[(u64, Key, &str)], prefix: &str, 
         // ponytail: a poll that stores to memory is not detected and runs to
         // the instruction limit; a loop waiting for an interrupt
         // other than a timer's is reported
-        if m.cpu.icount - before == CHUNK as u64
+        if m.cpu.icount - before >= CHUNK as u64
             && m.trail().len() <= STALL_BLOCKS
             && !m.cpu.stored
             // a key that waits for this would go down late, or down and up at once

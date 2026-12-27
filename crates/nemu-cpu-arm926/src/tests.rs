@@ -175,15 +175,85 @@ fn icount_and_step_determinism() {
     }
     assert_eq!(c.icount, 10);
     assert_eq!(c.pc, RAM + 40);
-    // run() with a count retires exactly that many
-    let mut c2 = cpu(&code);
-    c2.run(RAM as u64, 0, 0, 7).unwrap();
-    assert_eq!(c2.icount, 7);
-    assert_eq!(c2.pc, RAM + 28);
-    // deterministic: same clean CPU, same icount after the same instruction count
-    let mut c3 = cpu(&code);
-    c3.run(RAM as u64, 0, 0, 7).unwrap();
-    assert_eq!(c3.icount, c2.icount);
+}
+
+/// A run ends at the first poll point after its count. Backward branches, calls and
+/// jumps through registers lead to one; forward branches, long straight code and the end
+/// of a decoded block do not.
+#[test]
+fn runs_end_and_devices_are_polled_at_poll_points() {
+    let mut code = vec![0xE1A0_0000; 200]; // nop
+    code[100] = 0xEA00_0000; // b 102
+    code[150] = 0xEB00_0000; // bl 152
+    code[160] = 0xE28F_0000; // add r0,pc,#0 : 162
+    code[161] = 0xE12F_FF10; // bx r0
+    code[199] = 0xEAFF_FF37; // b 0
+    let mut c = cpu(&words(&code));
+    let mut ends = vec![];
+    for _ in 0..4 {
+        c.run(c.pc.max(RAM) as u64, 0, 0, 1).unwrap();
+        ends.push(((c.pc - RAM) / 4, c.icount));
+    }
+    assert_eq!(ends, [(152, 150), (162, 160), (0, 198), (152, 348)]);
+
+    let polls = std::rc::Rc::new(std::cell::RefCell::new(vec![]));
+    let log = polls.clone();
+    let mut c = cpu(&words(&code));
+    c.add_block_hook(1, 0, move |c, pc, _| log.borrow_mut().push(((pc as u32 - RAM) / 4, c.icount))).unwrap();
+    c.run(RAM as u64, 0, 0, 198).unwrap();
+    assert_eq!(*polls.borrow(), [(0, 0), (152, 150), (162, 160)]);
+}
+
+/// How a run is cut into pieces changes nothing, whether one piece or many.
+#[test]
+fn slices_do_not_matter() {
+    // loop: add r0,r0,#1 ; tst r0,#3 ; beq skip ; add r1,r1,r0 ; skip: b loop
+    let code = words(&[0xE280_0001, 0xE310_0003, 0x0A00_0000, 0xE081_1000, 0xEAFF_FFFA]);
+    let run = |slice: usize| {
+        let mut c = cpu(&code);
+        c.add_block_hook(1, 0, |c, _, _| {
+            c.poll_at = c.icount + 37;
+            c.regs[2] = c.regs[2].wrapping_mul(31).wrapping_add(c.icount as u32 ^ c.regs[1]);
+        })
+        .unwrap();
+        c.pc = RAM;
+        while c.icount < 5_000 {
+            let left = 5_000 - c.icount as usize;
+            c.run(c.pc as u64, 0, 0, slice.min(left)).unwrap();
+        }
+        (c.regs, c.pc, c.icount)
+    };
+    let whole = run(usize::MAX);
+    for slice in [1, 2, 3, 7, 64, 999] {
+        assert_eq!(run(slice), whole, "slices of {slice}");
+    }
+}
+
+/// Straight code that crosses a page end continues where the next virtual page is
+/// mapped, which need not be the next physical one.
+#[test]
+fn code_crosses_a_page_end_by_virtual_address() {
+    let mut bus = RamBus::new();
+    bus.map(RAM as u64, 0x2_0000).unwrap();
+    let (l2, first, second) = (RAM + 0x4000, RAM + 0x8000, RAM + 0xC000);
+    for (at, v) in [
+        (RAM + 4 * 0x401, l2 | 0x11),
+        (l2, first | 0x552),
+        (l2 + 4, second | 0x552),
+        (first + 0xFFC, 0xE3A0_0001),  // mov r0,#1
+        (first + 0x1000, 0xE3A0_1009), // mov r1,#9 : physically next, never to run
+        (first + 0x1004, 0xEAFF_FFFE),
+        (second, 0xE3A0_1002), // mov r1,#2
+        (second + 4, 0xEAFF_FFFE),
+    ] {
+        bus.write32(at, v).unwrap();
+    }
+    let mut c = Cpu::new(Box::new(bus));
+    for (crn, v) in [(2, RAM), (3, 1), (1, 1)] {
+        c.cp15_write_reg(0, crn, 0, 0, v).unwrap();
+    }
+    c.run(0x4010_0FFC, 0, 0, 3).unwrap();
+    assert_eq!((rd(&c, R0), rd(&c, R1)), (1, 2));
 }
 
 // ----- fix 4: CP14 UNDEF advances pc -----------------------------------------
@@ -214,15 +284,15 @@ fn cp14_undef_with_hook_fails() {
 
 // ----- decode smoke ----------------------------------------------------------
 
-/// Thumb: adds r0,#1 ; subs r0,#1 — exact icount, register state kept.
+/// Thumb: adds r0,#1 ; subs r0,#1 ; b . — exact icount, register state kept.
 #[test]
 fn thumb_smoke() {
     // adds r0,#1 = 0x3001 ; subs r0,#1 = 0x3801 ; b . = 0xE7FE
     let code: Vec<u8> = [0x3001u16, 0x3801, 0xE7FE].iter().flat_map(|x| x.to_le_bytes()).collect();
     let mut c = cpu(&code);
     wr(&mut c, R0, 5);
-    c.run(RAM as u64 | 1, 0, 0, 2).unwrap();
-    assert_eq!(c.icount, 2);
+    c.run(RAM as u64 | 1, 0, 0, 3).unwrap();
+    assert_eq!(c.icount, 3);
     assert_eq!(rd(&c, R0), 5);
 }
 

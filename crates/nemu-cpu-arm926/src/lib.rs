@@ -22,8 +22,8 @@
 //! regardless of the memory behind the bus; there is no wall-clock model.
 //! Timers are therefore paused/advanced exactly by icount deltas: a machine
 //! layer runs `Ns` instructions, then services its devices for those `Ns`
-//! ticks. `run()` returns after `count` instructions when given, when pc
-//! reaches `until`, on WFI (pc at the next instruction), on `emu_stop`, or
+//! ticks. `run()` returns at the first poll point (see `Cpu::poll_at`) after
+//! `count` instructions when given, when pc reaches `until`, on WFI (pc at the next instruction), on `emu_stop`, or
 //! when an interrupt is pending and IRQs unmask.
 //!
 //! Where the code depends on Unicorn/QEMU behaviour, the same is done here:
@@ -255,6 +255,8 @@ const JUMPED: u8 = 1;
 /// Leave the current block after this instruction (stop request, interrupt, code
 /// overwritten), continuing at the next instruction.
 const LEAVE: u8 = 2;
+/// With [`JUMPED`]: devices may be polled at the target, see [`Cpu::poll_at`].
+const POLL: u8 = 4;
 
 /// Condition-code table: bit `nzcv` of COND[cond] is set when `cond` passes.
 const COND: [u16; 16] = {
@@ -354,11 +356,15 @@ pub struct Cpu<'a> {
     pub stat_decodes: u64,
     /// Loads and stores that did not go straight to host memory.
     pub stat_slow: u64,
-    /// Block hooks run at the first block that starts at or after this icount. They move
-    /// it; at 0, they run for every block.
+    /// Block hooks run at the first poll point at or after this icount. They move it; at
+    /// 0, they run at every one. A poll point is where a call, a return, another jump
+    /// through a register, a backward branch or an exception leads. It depends only on
+    /// the guest's path, not on how the code was cut into blocks.
     pub poll_at: u64,
-    /// icount at the start of the current block: the time devices see.
-    block_start: u64,
+    /// The next instruction is at a poll point.
+    at_poll_point: bool,
+    /// Run one instruction only, see [`Cpu::step`].
+    single: bool,
     /// Set by every store to memory; for the caller to clear.
     pub stored: bool,
     /// Go straight to `poll_at` when the guest loops without changing anything (block.rs).
@@ -372,7 +378,7 @@ pub struct Cpu<'a> {
     recent_at: usize,
     /// The last run ended on WFI.
     pub wfi: bool,
-    /// A run returns once icount reaches this.
+    /// A run returns at the first poll point at or after this icount.
     pub insn_limit: u64,
     /// An interrupt is pending: stop as soon as the CPU unmasks IRQs.
     irq_line: bool,
@@ -446,7 +452,8 @@ impl<'a> Cpu<'a> {
             stat_decodes: 0,
             stat_slow: 0,
             poll_at: 0,
-            block_start: 0,
+            at_poll_point: true,
+            single: false,
             stored: false,
             idle_skip: false,
             skipped: 0,
@@ -559,7 +566,15 @@ impl<'a> Cpu<'a> {
     #[inline(always)]
     pub(crate) fn jump(&mut self, v: u32) {
         self.next = v & if self.thumb { !1 } else { !3 };
-        self.flow |= JUMPED;
+        self.flow |= JUMPED | POLL;
+    }
+
+    /// Direct branch without link. Only a backward one is a poll point: that is enough
+    /// for every loop to have one.
+    #[inline(always)]
+    pub(crate) fn branch(&mut self, to: u32) {
+        self.next = to & if self.thumb { !1 } else { !3 };
+        self.flow |= if self.next <= self.pc { JUMPED | POLL } else { JUMPED };
     }
 
     /// Branch with interworking (BX, and loads into pc on ARMv5).
@@ -630,7 +645,8 @@ impl<'a> Cpu<'a> {
                 self.thumb = v & 1 != 0;
                 self.pc = v & !1;
                 self.next = self.pc;
-                self.flow |= JUMPED;
+                self.flow |= JUMPED | POLL;
+                self.at_poll_point = true;
             }
             3 => self.set_cpsr(v),
             13 => self.set_spsr(v),
@@ -969,7 +985,7 @@ impl<'a> Cpu<'a> {
     #[inline(never)]
     fn load_slow(&mut self, va: u32, size: usize, perm: u8) -> R<u32> {
         self.stat_slow += 1;
-        self.bus.set_time(self.block_start);
+        self.bus.set_time(self.icount);
         // translated before (a TLB hit needs no table walk)
         let e = self.tlb[(va >> PAGE_BITS) as usize & (TLB_N - 1)];
         if e.vpn == self.tag(va) && e.perm & perm != 0 && (self.sctlr & 2 == 0 || va & (size as u32 - 1) == 0)
@@ -1007,7 +1023,7 @@ impl<'a> Cpu<'a> {
     #[inline(never)]
     fn store_slow(&mut self, va: u32, size: usize, v: u32, perm: u8) -> R<()> {
         self.stat_slow += 1;
-        self.bus.set_time(self.block_start);
+        self.bus.set_time(self.icount);
         // TLB hit: no walk (see load_slow)
         let e = self.tlb[(va >> PAGE_BITS) as usize & (TLB_N - 1)];
         if e.vpn == self.tag(va) && e.perm & perm != 0 && (self.sctlr & 2 == 0 || va & (size as u32 - 1) == 0)
@@ -1159,7 +1175,7 @@ impl<'a> Cpu<'a> {
         Ok(self.add_hook(Hook::Code(begin, end, Rc::new(RefCell::new(callback)))))
     }
 
-    /// Call `callback` at block starts, see [`Cpu::poll_at`].
+    /// Call `callback` at poll points, see [`Cpu::poll_at`].
     pub fn add_block_hook<F>(&mut self, _begin: u64, _end: u64, callback: F) -> Result<UcHookId, uc_error>
     where
         F: FnMut(&mut Cpu<'a>, u64, u32) + 'a,
@@ -1232,8 +1248,10 @@ impl<'a> Cpu<'a> {
     /// nemu: execute exactly one instruction at `pc` (bit 0 of begin selects
     /// Thumb). Returns the new pc. Deterministic: icount advances by one.
     pub fn step(&mut self, begin: u64) -> Result<u32, uc_error> {
-        self.run(begin, 0, 0, 1)?;
-        Ok(self.pc)
+        self.single = true;
+        let r = self.run(begin, 0, 0, 1);
+        self.single = false;
+        r.map(|()| self.pc)
     }
 
     #[inline(always)]
