@@ -171,6 +171,21 @@ Other documents refer to these numbers.
    inside the running emulator: a profile list (today only RM-561; the
    concept must show), firmware status per profile, and a per-profile
    state slot. This generalizes the app's hardcoded firmware paths.
+9. **Same date, user — mockup-review pushback, design-direction decisions:**
+   skins and device profiles are both DATA. The skin selector must list
+   loadable skins (user-supplied included, e.g. via SAF), so the skin
+   package gets a real schema: manifest (name, author, license, supported
+   models), semantic key map (regions bound to key semantics, not matrix
+   codes; absent keys like end are marked optional), and artwork layers.
+   Shipping skins ship per model; the two-tile selector in the running
+   panel is replaced by a skins screen. The running-session panel keeps
+   only session-relevant rows; vibration moves to a global settings
+   screen. USB-cable consequences (PC-Suite filesystem browsing, SD card,
+   later an Android content provider for copying to/from other apps) get
+   their own section/screen in the IA — not rows in the session panel.
+   The UI becomes Material Design with Nokia flavor allowed through a
+   legally usable near-Nokia typeface (Nokia Sans/Pure themselves are
+   proprietary); future features stay unwired but the IA reserves space.
 
 ## Validation plan
 
