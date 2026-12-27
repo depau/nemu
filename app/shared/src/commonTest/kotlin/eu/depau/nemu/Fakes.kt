@@ -14,10 +14,9 @@ val RM561 = Model("RM-561", "Nokia 2700 classic", 240, 320, (Key.entries - Key.M
     listOf(Part("Program", ".mcusw"), Part("Content", ".image_…")), listOf(Link("Firmware collection", "archive.org", "https://archive.org/x")), can = setOf("card", "cable", "bluetooth", "fakeSim", "fakeNetwork"))
 
 /** A phone without the native side. What it is told to do is in [log]. */
-class FakePhone(state: PhoneState = PhoneState.RUNNING) : Phone {
+class FakePhone(state: PhoneState = PhoneState.RUNNING, override val model: Model = RM561) : Phone {
     val log = mutableListOf<String>()
     override var name by mutableStateOf("Nokia 2700 classic")
-    override val model = RM561
     override var status by mutableStateOf(PhoneStatus(state, 100, 100, 100, 235, 24))
     override val picture by lazy { ImageBitmap(model.width, model.height) }
     override var serial by mutableLongStateOf(1)

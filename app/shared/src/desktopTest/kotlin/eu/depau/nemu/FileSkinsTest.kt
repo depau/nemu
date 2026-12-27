@@ -1,5 +1,13 @@
 package eu.depau.nemu
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasAnyAncestor
@@ -8,6 +16,8 @@ import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.v2.runComposeUiTest
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
@@ -15,11 +25,13 @@ import java.io.File
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import javax.imageio.ImageIO
+import kotlin.math.min
 import kotlin.io.path.createTempDirectory
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
+import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -87,6 +99,39 @@ class FileSkinsTest {
             answer("Remove")
             waitUntil(timeoutMillis = 5000) { runBlocking { versions(RM561) }.isEmpty() }
             assertEquals(BUILT_IN_SKINS["RM-561"], store.all[0].skin)
+        }
+    }
+
+    /** The built-in ones, touched all over: between two keys nothing is pressed. */
+    @Test fun aTouchCountsOnlyInsideTheAreaOfAKey() {
+        val old = Model("NHM-5", "Nokia 3310", 84, 48, (Key.entries.take(14) + Key.END + Key.MENU + Key.CLEAR).associateWith { it.ordinal })
+        for (model in listOf(RM561, old)) runComposeUiTest {
+            var loaded by mutableStateOf<LoadedSkin?>(null)
+            val phone = FakePhone(model = model)
+            setContent {
+                LaunchedEffect(Unit) { loaded = FileSkins(folder, model).load(BUILT_IN_SKINS.getValue(model.id)) }
+                loaded?.let { Box(Modifier.testTag("face")) { SkinFace(it, phone, Keypad(phone, Haptics.None), {}) {} } }
+            }
+            waitUntil(timeoutMillis = 10_000) { loaded != null }
+            val skin = loaded!!.skin
+            val wanted = mutableListOf<String>()
+            var gaps = 0
+            onNodeWithTag("face").performTouchInput {
+                val scale = min(width / skin.size.width, height / skin.size.height)
+                val corner = Offset(width - skin.size.width * scale, height - skin.size.height * scale) / 2f
+                for (row in 0 until 60) for (column in 0 until 24) {
+                    val at = Offset((column + 0.5f) / 24 * skin.size.width, (row + 0.5f) / 60 * skin.size.height)
+                    val here = skin.keys.entries.filter { it.value.contains(at) }.map { "+${it.key.id}" }
+                    assertTrue(here.size < 2, "$here overlap")
+                    if (here.isEmpty()) gaps++ else wanted += here
+                    down(corner + at * scale)
+                    up()
+                }
+            }
+            waitForIdle()
+            assertEquals(wanted, phone.log.filter { it.startsWith("+") }, model.id)
+            assertEquals(model.keys.size, wanted.toSet().size)
+            assertTrue(gaps > 300, "$gaps")
         }
     }
 

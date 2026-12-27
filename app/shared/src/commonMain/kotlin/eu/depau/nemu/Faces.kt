@@ -189,14 +189,8 @@ private class Fit(front: Size, area: IntSize) {
     val corner = Offset((area.width - front.width * scale) / 2, (area.height - front.height * scale) / 2)
 }
 
-/** The key at a point, or the nearest one within 1.6 mm of the real phone. */
-private fun Skin.keyAt(at: Offset): Key? = keys.entries
-    .map { (key, area) ->
-        val dx = max(0f, max(area.left - at.x, at.x - area.right))
-        val dy = max(0f, max(area.top - at.y, at.y - area.bottom))
-        key to max(dx, dy)
-    }
-    .minByOrNull { it.second }?.takeIf { it.second < size.width * 16 / 460 }?.first
+/** Between two keys there is none: that is better than the wrong one. */
+private fun Skin.keyAt(at: Offset): Key? = keys.entries.find { (_, area) -> area.contains(at) }?.key
 
 private fun DrawScope.picture(image: ImageBitmap) =
     drawImage(image, dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()), filterQuality = FilterQuality.Medium)
