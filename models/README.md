@@ -3,6 +3,7 @@
 One KDL file for each model of phone. Nemu builds the phone from it. What belongs in one, how to write one and how to add a phone: [phones-as-data.md](../docs/phones-as-data.md). The files here are part of the program.
 
 - [rm561.kdl](rm561.kdl): Nokia 2700 classic
+- [nhm5.kdl](nhm5.kdl): Nokia 3310. The apps do not have it yet.
 
 ## Format
 
@@ -59,4 +60,4 @@ Pins 0x20 to 0x3F are GPIO bank 1, 0x40 to 0x4F bank 2. "Must" components are in
 | `card-slot` | `detect-pin`: high = card in |
 | `usb`, `vibra` | none |
 
-Names of keys: `0` to `9`, `star`, `hash`, `up`, `down`, `left`, `right`, `centre`, `soft_left`, `soft_right`, `call`, `end`.
+Names of keys: `0` to `9`, `star`, `hash`, `up`, `down`, `left`, `right`, `centre`, `soft_left`, `soft_right`, `call`, `end`, `menu`, `clear`.

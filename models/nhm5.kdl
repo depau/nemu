@@ -1,0 +1,90 @@
+// Nokia 3310 (NHM-5, NHM-5NX). The format: README.md in this folder.
+//
+// What every phone with this chipset has (big-endian ARM7TDMI at 13 MHz, registers, link to the
+// DSP) is in the crate nemu-family-dct3. "Not used yet" are facts that no part of it reads.
+//
+// Sources, with links, are in docs/research/2026-12-26-3310-hardware.md. "schematic" is the one
+// of NHM-5NX, "3390 manual" the System Module manual of the NPB-1, which has the same chips,
+// "Blacksphere" the project's archived pages, "bitplane" the documents of nokia-dct3-re.
+model "NHM-5" format=1 family="dct3" name="Nokia 3310" {
+    component "soc" evidence="H" {
+        // MAD2WD1 on the schematic, with ROM6 in the DSP.
+        // Disputed: the version it reports in its register 0. djr read 0xA1 from a real 3310,
+        // MAME returns 0x40.
+        version 0xA1 evidence="I"
+    }
+
+    // ---- Memory ----
+
+    component "nor-flash" size=0x200000 evidence="H"
+    // Not used yet:
+    // - ST M28W160, manufacturer 0x0020, device 0x0090, read from a real phone. The firmware's
+    //   table also has Intel 0x0089 with 0x8890, 0x88C2 and 0x88C4, ST 0x0020 with 0x88CE, and
+    //   Sharp 0x00B0 with 0x0048 and 0x00E8.
+    // - It erases 31 blocks of 64 KB, then 8 of 8 KB.
+    // - From 0x1D0000 to the end are the phone's settings, which other phones keep in an EEPROM.
+    //   A real phone has its IMEI and phonebook there. All versions that MAME knows have them at
+    //   this offset.
+
+    component "sram" size=0x20000 evidence="H"
+
+    // ---- Off-chip parts ----
+
+    component "lcd" width=84 height=48 evidence="H" {
+        // One bit for each pixel. Whether the modules had the original chip or a compatible one
+        // is not known. The backlight is yellow-green (570 nm); one signal lights it and the keys.
+        controller "pcd8544"
+    }
+
+    // Rows are bits 0 to 4 of register 0x28, driven low one at a time; columns are bits 1 to 4
+    // of register 0x2A, low where a key is pressed (MAME). Nokia's schematic calls them the other
+    // way round, COL0 to COL4 and ROW1 to ROW4.
+    // MADos also knows a "new" 3310, with the keys wired as in the 8210. This is the old one.
+    component "keypad" evidence="H" {
+        row-lines 0 1 2 3 4 evidence="M"
+        column-lines 1 2 3 4 evidence="M"
+        // A line for each column, with its keys by row.
+        keys \
+            "up"    "down" ""  ""  "3" \
+            "0"     ""     "6" "9" "hash" \
+            ""      "2"    "5" "8" "menu" \
+            "clear" "1"    "4" "7" "star"
+    }
+
+    // Power, ADC, clock, watchdog and charging.
+    component "ccont" evidence="H" {
+        // At its own input, and through a diode at the first column of the keypad.
+        power-key "end"
+        // Inputs of the ADC. Blacksphere, bitplane and MADos agree on these. Not used yet: 5 is
+        // the voltage of the charger, 6 the temperature of the crystal.
+        battery-voltage-channel 2
+        battery-type-channel 3
+        battery-temperature-channel 4
+        // Disputed, so not stated. Blacksphere: 0 = accessory, 1 = signal strength, 7 = charge
+        // current, which MADos also has. bitplane: 0 = signal strength, 1 = charge current,
+        // 7 = accessory. The firmware asks for 0 and 7, but not for 1, in a short boot (bitplane).
+        //
+        // The clock has no battery of its own: it stops when the battery is taken out
+        // (Blacksphere, single source).
+    }
+
+    // BLC-2, Li-ion.
+    component "battery" evidence="I" {
+        // 3.9 V, nearly full. MADos takes (value + 22) * 6.25 mV.
+        voltage-adc 602
+        // The resistor is about 75 kOhm (H), against 100 kOhm in the phone. The 3390 manual gives
+        // both 100 and 150 kOhm for the latter. MADos takes everything below 800 for Li-ion.
+        type-adc 438
+        // The middle. A thermistor of 47 kOhm (H), against an unknown resistor.
+        temperature-adc 512
+    }
+
+    // Every phone of the family has a buzzer and a vibration motor at the same registers.
+    //
+    // Not used yet:
+    // - Chargers ACP-7, ACP-8 and LCH-9. With one connected at power-on, the phone only charges.
+    // - Pads under the battery. FBUS runs at 115200 baud 8N1, MBUS at 9600 baud 8O1.
+    // - The reader of SIM cards.
+    // - The buzzer's type is disputed: the 3210 has a dynamic one, bitplane cites a piezo for the
+    //   3310. The motor is a KHN5NB1L (small print on the schematic).
+}

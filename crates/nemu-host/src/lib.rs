@@ -53,11 +53,14 @@ pub enum Key {
     Call,
     /// Also the power key.
     End,
+    /// The big key of phones that have no selection keys.
+    Menu,
+    Clear,
 }
 
 impl Key {
     /// All of them, at the number that they have outside.
-    pub const ALL: [Key; 21] = [
+    pub const ALL: [Key; 23] = [
         Key::Digit(0),
         Key::Digit(1),
         Key::Digit(2),
@@ -79,6 +82,8 @@ impl Key {
         Key::SoftRight,
         Key::Call,
         Key::End,
+        Key::Menu,
+        Key::Clear,
     ];
 
     /// As skins call it.
@@ -96,6 +101,8 @@ impl Key {
             Key::SoftRight => "soft_right",
             Key::Call => "call",
             Key::End => "end",
+            Key::Menu => "menu",
+            Key::Clear => "clear",
         }
         .into()
     }

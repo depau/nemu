@@ -1,0 +1,55 @@
+//! Run a firmware of the 3310 without a window and print its display.
+//!
+//! `cargo run --release -p nemu-family-dct3 --example nemu-boot-nhm5 -- <file.fls> <seconds> [ms:key]…`
+//!
+//! `900:menu` presses the menu key for 300 ms at 0.9 s. The end key is held for the first second,
+//! which switches the phone on.
+
+use nemu_cpu_arm926::RegisterARM as R;
+use nemu_family_dct3::{Board, Dct3Machine};
+
+/// Instructions in 1 ms.
+const MS: u64 = 4815;
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let image = std::fs::read(&args[0]).expect("the firmware");
+    let end: u64 = 1000 * args[1].parse::<u64>().expect("seconds");
+    let mut keys = vec![(0, "end", true), (1000, "end", false)];
+    for arg in &args[2..] {
+        let (ms, key) = arg.split_once(':').expect("ms:key");
+        let ms: u64 = ms.parse().expect("milliseconds");
+        keys.extend([(ms, key, true), (ms + 300, key, false)]);
+    }
+    let mut phone = Dct3Machine::new(Board::nhm5(), &image);
+    phone.set_outputs(true);
+    let mut seen = String::new();
+    for ms in 0..end {
+        for &(at, key, down) in &keys {
+            if at == ms {
+                assert!(phone.set_key(key, down), "no key {key}");
+            }
+        }
+        if let Err(e) = phone.run(MS) {
+            println!("{ms} ms: {e}");
+            for (name, register) in [("pc", R::PC), ("lr", R::LR), ("sp", R::SP), ("r0", R::R0), ("r1", R::R1), ("r2", R::R2), ("r3", R::R3)] {
+                print!("{name} {:08X}  ", phone.cpu.reg_read(register).unwrap());
+            }
+            println!();
+            break;
+        }
+        if phone.powered_off() {
+            println!("{ms} ms: off");
+            break;
+        }
+        for event in phone.take_outputs() {
+            println!("{ms} ms: {:?}", event.output);
+        }
+        let picture = phone.lcd().to_string();
+        if ms % 500 == 499 && picture != seen {
+            println!("---- {ms} ms, light {}\n{picture}", phone.lit());
+            seen = picture;
+        }
+    }
+    println!("{:?} of the phone's time, {} instructions", phone.guest_time(), phone.cpu.icount);
+}

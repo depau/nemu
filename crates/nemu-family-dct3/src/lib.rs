@@ -1,0 +1,297 @@
+//! nemu-family-dct3 — Nokia's DCT3 phones, the 3310 (NHM-5) first.
+//!
+//! What is special about a model comes from its profile, see [`board`]. What all of them have is
+//! here: the ARM7TDMI, the registers of the MAD2 ([`mad2`]), the power chip ([`ccont`]) and the
+//! display ([`lcd`]).
+//!
+//! Evidence tags as in docs/phones-as-data.md; sources and details in
+//! docs/research/2026-12-26-3310-hardware.md.
+//!
+//! # Memory
+//!
+//! | Address | What |
+//! |---|---|
+//! | 0x000000 | the first 64 KB of the RAM. The boot ROM is here at reset, but it is not emulated: the phone starts at 0x200040 in the flash |
+//! | 0x010000 | 4 KB shared with the DSP, again at 0x011000. There is no DSP yet |
+//! | 0x020000 | [`mad2`] |
+//! | 0x030000 | interface to the DSP: keeps what is written |
+//! | 0x040000 | what is where in memory: keeps what is written |
+//! | 0x100000 | RAM |
+//! | 0x200000 | flash, again at 0x400000 |
+//!
+//! The CPU is big-endian, but memory is kept as little-endian words: the byte that the guest
+//! sees at `a` lies at `a ^ 3`. The addresses on the CPU's bus are already turned like that, see
+//! [`Variant`](nemu_cpu_arm926::Variant).
+//!
+//! # Time
+//!
+//! The guest's time is counted in cycles of 13 MHz, [`mad2::CLOCK`]. An instruction takes
+//! 2.7 of them on average \[M, measured by djr-747 on an emulator with exact timing\].
+
+pub mod board;
+pub mod ccont;
+pub mod lcd;
+pub mod mad2;
+
+use std::{cell::RefCell, collections::VecDeque, ops::Range, rc::Rc, time::Duration};
+
+use nemu_core::Event;
+use nemu_cpu_arm926::{uc_error, Arm7tdmiBe, Bus, Cpu, RegisterARM};
+
+pub use board::Board;
+use lcd::Lcd;
+use mad2::Mad2;
+
+/// Where the boot ROM starts the firmware, in ARM state \[H\].
+const ENTRY: u64 = 0x20_0040;
+const RAM: u32 = 0x10_0000;
+const FLASH: u32 = 0x20_0000;
+/// The part of the RAM that is also at address 0.
+const LOW: u32 = 0x1_0000;
+
+/// Cycles per instruction, as a fraction.
+const CYCLES: (u64, u64) = (27, 10);
+/// Instructions between two looks at the timers, about one step of the fastest.
+const POLL: u64 = 146;
+
+/// Everything but the CPU.
+struct Hardware {
+    ram: Vec<u8>,
+    flash: Vec<u8>,
+    dsp: Vec<u8>,
+    /// The word at 0x30000 and the one at 0x40000.
+    control: [[u8; 4]; 2],
+    mad2: Mad2,
+    now: u64,
+    /// Bytes stored in the RAM that is there twice: the CPU may have decoded them at the other
+    /// address.
+    twice: Vec<Range<u32>>,
+    /// The exception to enter: its vector and mode.
+    interrupt: Option<(u32, u32)>,
+}
+
+fn cycles(icount: u64) -> u64 {
+    icount * CYCLES.0 / CYCLES.1
+}
+
+impl Hardware {
+    /// Memory from this address on, and may the CPU write to it?
+    fn memory(&mut self, at: u32) -> Option<(&mut [u8], bool)> {
+        let (ram, flash) = (self.ram.len() as u32, self.flash.len() as u32);
+        Some(match at {
+            0..LOW => (&mut self.ram[at as usize..LOW as usize], true),
+            0x1_0000..=0x1_1FFF => (&mut self.dsp[at as usize & 0xFFF..], true),
+            0x3_0000..=0x3_0003 => (&mut self.control[0][at as usize & 3..], true),
+            0x4_0000..=0x4_0003 => (&mut self.control[1][at as usize & 3..], true),
+            RAM.. if at < RAM + ram => (&mut self.ram[(at - RAM) as usize..], true),
+            FLASH..=0x5F_FFFF => (&mut self.flash[((at - FLASH) % flash) as usize..], false),
+            _ => return None,
+        })
+    }
+
+    fn read<const N: usize>(&mut self, at: u32) -> Result<[u8; N], uc_error> {
+        if at >> 8 == mad2::BASE >> 8 {
+            // the first register is the highest byte
+            let first = at as u8 ^ (4 - N as u8);
+            return Ok(std::array::from_fn(|i| self.mad2.read(first + (N - 1 - i) as u8, self.now)));
+        }
+        let (memory, _) = self.memory(at).ok_or(uc_error::READ_UNMAPPED)?;
+        Ok(memory[..N].try_into().unwrap())
+    }
+
+    fn write(&mut self, at: u32, bytes: &[u8]) -> Result<(), uc_error> {
+        let size = bytes.len() as u32;
+        if at >> 8 == mad2::BASE >> 8 {
+            let first = at as u8 ^ (4 - size as u8);
+            for (register, &byte) in (first..=u8::MAX).zip(bytes.iter().rev()) {
+                self.mad2.write(register, byte, self.now);
+            }
+            return Ok(());
+        }
+        let Some((memory, true)) = self.memory(at) else { return Err(uc_error::WRITE_UNMAPPED) };
+        memory[..bytes.len()].copy_from_slice(bytes);
+        let other = if at < LOW { at + RAM } else { at.wrapping_sub(RAM) };
+        if at < LOW || other < LOW {
+            self.twice.push(other..other + size);
+        }
+        Ok(())
+    }
+}
+
+struct Shared(Rc<RefCell<Hardware>>);
+
+impl Bus for Shared {
+    fn read8(&mut self, at: u32) -> Result<u8, uc_error> {
+        self.0.borrow_mut().read(at).map(u8::from_le_bytes)
+    }
+    fn read16(&mut self, at: u32) -> Result<u16, uc_error> {
+        self.0.borrow_mut().read(at).map(u16::from_le_bytes)
+    }
+    fn read32(&mut self, at: u32) -> Result<u32, uc_error> {
+        self.0.borrow_mut().read(at).map(u32::from_le_bytes)
+    }
+    fn write8(&mut self, at: u32, v: u8) -> Result<(), uc_error> {
+        self.0.borrow_mut().write(at, &v.to_le_bytes())
+    }
+    fn write16(&mut self, at: u32, v: u16) -> Result<(), uc_error> {
+        self.0.borrow_mut().write(at, &v.to_le_bytes())
+    }
+    fn write32(&mut self, at: u32, v: u32) -> Result<(), uc_error> {
+        self.0.borrow_mut().write(at, &v.to_le_bytes())
+    }
+
+    fn take_code_changes(&mut self) -> Vec<Range<u32>> {
+        std::mem::take(&mut self.0.borrow_mut().twice)
+    }
+
+    fn host_page(&mut self, at: u32, write: bool) -> *mut u8 {
+        // stores to the RAM that is there twice must come here
+        if write && (at < LOW || (RAM..RAM + LOW).contains(&at)) {
+            return std::ptr::null_mut();
+        }
+        match self.0.borrow_mut().memory(at) {
+            Some((memory, writable)) if (writable || !write) && memory.len() >= 0x1000 => memory.as_mut_ptr(),
+            _ => std::ptr::null_mut(),
+        }
+    }
+
+    fn set_time(&mut self, icount: u64) {
+        self.0.borrow_mut().now = cycles(icount);
+    }
+}
+
+/// A phone of this family.
+pub struct Dct3Machine {
+    pub cpu: Cpu<'static, Arm7tdmiBe>,
+    hardware: Rc<RefCell<Hardware>>,
+    board: Board,
+}
+
+impl Dct3Machine {
+    /// A phone that is switched off, with this in its flash from the start of the chip on.
+    /// It starts with the first [`Dct3Machine::run`]. Panics if the image is longer than the
+    /// chip.
+    pub fn new(board: Board, image: &[u8]) -> Self {
+        let mut flash = vec![0xFF; board.flash as usize];
+        flash[..image.len()].copy_from_slice(image);
+        for word in flash.chunks_exact_mut(4) {
+            word.reverse();
+        }
+        let hardware = Rc::new(RefCell::new(Hardware {
+            ram: vec![0; board.ram as usize],
+            flash,
+            dsp: vec![0; 0x1000],
+            control: [[0; 4]; 2],
+            mad2: Mad2::new(&board),
+            now: 0,
+            twice: Vec::new(),
+            interrupt: None,
+        }));
+        let mut cpu = Cpu::with_variant(Box::new(Shared(hardware.clone())));
+        cpu.idle_skip = true;
+
+        let h = hardware.clone();
+        cpu.add_block_hook(0, u64::MAX, move |cpu: &mut Cpu<'static, Arm7tdmiBe>, _, _| {
+            let mut h = h.borrow_mut();
+            h.mad2.poll(cycles(cpu.icount));
+            cpu.poll_at = cpu.icount + POLL;
+            // ponytail: an interrupt that the guest unmasks waits for the next poll, at most 30 µs
+            let cpsr = cpu.reg_read(RegisterARM::CPSR).unwrap();
+            h.interrupt = if h.mad2.fiq() && cpsr & 0x40 == 0 {
+                Some((0x1C, 0x11))
+            } else if h.mad2.irq() && cpsr & 0x80 == 0 {
+                Some((0x18, 0x12))
+            } else {
+                None
+            };
+            if h.interrupt.is_some() || h.mad2.reboot || h.mad2.ccont.off {
+                cpu.emu_stop().unwrap();
+            }
+        })
+        .unwrap();
+        cpu.add_intr_hook(|cpu: &mut Cpu<'static, Arm7tdmiBe>, _| {
+            // without an MMU only SWI comes here
+            let next = cpu.reg_read(RegisterARM::PC).unwrap() as u32;
+            enter(cpu, 0x08, 0x13, next);
+        })
+        .unwrap();
+        cpu.set_pc(ENTRY).unwrap();
+        Dct3Machine { cpu, hardware, board }
+    }
+
+    pub fn board(&self) -> &Board {
+        &self.board
+    }
+
+    /// Run this many instructions, or until the phone switches itself off.
+    pub fn run(&mut self, count: u64) -> Result<(), uc_error> {
+        let end = self.cpu.icount + count;
+        while self.cpu.icount < end && !self.powered_off() {
+            let mut h = self.hardware.borrow_mut();
+            if h.mad2.reboot {
+                h.mad2.reset();
+                h.interrupt = None;
+                self.cpu.reg_write(RegisterARM::CPSR, 0xD3).unwrap();
+                self.cpu.set_pc(ENTRY).unwrap();
+            }
+            let interrupt = h.interrupt.take();
+            drop(h);
+            let pc = self.cpu.reg_read(RegisterARM::PC).unwrap();
+            if let Some((vector, mode)) = interrupt {
+                enter(&mut self.cpu, vector, mode, pc as u32 + 4);
+            }
+            let pc = self.cpu.reg_read(RegisterARM::PC).unwrap();
+            let thumb = self.cpu.reg_read(RegisterARM::CPSR).unwrap() >> 5 & 1;
+            self.cpu.run(pc | thumb, u32::MAX.into(), 0, (end - self.cpu.icount) as usize)?;
+        }
+        Ok(())
+    }
+
+    /// How long the phone has been on.
+    pub fn guest_time(&self) -> Duration {
+        Duration::from_nanos((cycles(self.cpu.icount) as u128 * 1_000_000_000 / mad2::CLOCK as u128) as u64)
+    }
+
+    /// Did the phone switch itself off? Then [`Dct3Machine::run`] does nothing.
+    pub fn powered_off(&self) -> bool {
+        self.hardware.borrow().mad2.ccont.off
+    }
+
+    /// Press or release a key by its name, see [`Board::key_names`]. False if this phone does
+    /// not have it.
+    pub fn set_key(&mut self, name: &str, down: bool) -> bool {
+        self.hardware.borrow_mut().mad2.set_key(&self.board, name, down)
+    }
+
+    pub fn lcd(&self) -> Lcd {
+        self.hardware.borrow().mad2.lcd.clone()
+    }
+
+    /// Are the display and the keys lit?
+    pub fn lit(&self) -> bool {
+        self.hardware.borrow().mad2.lit()
+    }
+
+    /// Collect the tones and the vibration for [`Dct3Machine::take_outputs`], from now on. Off
+    /// in a new machine. The phone does the same either way.
+    pub fn set_outputs(&mut self, on: bool) {
+        self.hardware.borrow_mut().mad2.outputs = on.then(VecDeque::new);
+    }
+
+    /// What the phone played since the last call, in order; empty unless
+    /// [`Dct3Machine::set_outputs`] is on. Only the last 1024 events are kept.
+    pub fn take_outputs(&mut self) -> VecDeque<Event> {
+        self.hardware.borrow_mut().mad2.outputs.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+}
+
+/// The architectural entry of an exception: ARM state, interrupts masked, `lr` in the link
+/// register of the new mode and the old CPSR in its SPSR.
+fn enter(cpu: &mut Cpu<'static, Arm7tdmiBe>, vector: u32, mode: u32, lr: u32) {
+    let old = cpu.reg_read(RegisterARM::CPSR).unwrap() as u32;
+    let fiq = if mode == 0x11 { 0x40 } else { old & 0x40 };
+    cpu.reg_write(RegisterARM::CPSR, (old & !0xFF | 0x80 | fiq | mode).into()).unwrap();
+    cpu.reg_write(RegisterARM::SPSR, old.into()).unwrap();
+    cpu.reg_write(RegisterARM::LR, lr.into()).unwrap();
+    cpu.set_pc(vector.into()).unwrap();
+}

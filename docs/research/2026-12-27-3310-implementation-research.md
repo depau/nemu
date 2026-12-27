@@ -349,8 +349,7 @@ Only the synthesized template ships.
    points to the place of the code, not to more work. All 2.25 million vectors of
    SingleStepTests/ARM7TDMI pass, except for 87 437 in which the architecture leaves the result open.
    The big-endian accessors needed one helper, and ARMv4T about 15 small conditions.
-2. **EEPROM strategy — both, proposed 2026-12-27;
-   the user has not decided.** nemu
+2. **EEPROM strategy: both, decided by the user, 2026-12-27.** nemu
    synthesizes its own journal template (version 3, base record 0x4800
    for NHM-5, checksummed headers; the public `.pmm` at cosconor.fr and
    MAME's hashes are references to validate against) so a new 3310 just
@@ -365,6 +364,23 @@ Only the synthesized template ships.
    take/feed bytes between runs, family paces at line rate, host owns the
    PTY/TCP. In the app it appears as the "Cable" card. FBUS PTY (gammu)
    becomes a slice after the boot reaches the display.
+
+## 7. The machine, 2026-12-27
+
+`crates/nemu-family-dct3` runs MADos to its menu, takes keys, reboots and switches off. Not there yet: the DSP,
+writing the flash, the settings, the charger, the serial port, the SIM reader. The apps cannot start it yet.
+
+What MADos (LGPL-2.1, github.com/g3gg0/mados) says about the hardware \[M\]:
+
+- It knows an "old" and a "new" 3310. In the new one the keys are wired as in the 8210: other places for all keys,
+  and the power key pulls bit 4 of register 0x2A, not bit 1. Our matrix, which is MAME's, is the old one. How the
+  phone or its firmware tells which it is, is not known.
+- ADC channel 7 is the charge current (value * 1.893 mA), as Blacksphere has it, against bitplane.
+- Without the power key held at the start, it switches off after 0.1 s, unless there is a charger.
+- It loses a key that comes in the moment in which it switches interrupts on. A real contact bounces.
+
+Its sources need two repairs for a compiler of today, both in our `firmware/nhm5/custom/MADos/build.sh`: alignment of
+the address of the interrupt stack and of the memory for `malloc`.
 
 ## Sources
 

@@ -1,0 +1,132 @@
+//! What is special about a model of this family, from its profile.
+
+use nemu_profile::{Link, Profile, ProfileError, KEYS};
+
+use crate::lcd::{HEIGHT, WIDTH};
+
+const COMPONENTS: [&str; 7] = ["soc", "nor-flash", "sram", "lcd", "keypad", "ccont", "battery"];
+
+#[derive(Debug, Clone)]
+pub struct Board {
+    pub model: String,
+    pub name: String,
+    pub firmware_links: Vec<Link>,
+    /// What register 0 of the MAD2 says.
+    pub(crate) version: u8,
+    pub(crate) flash: u32,
+    pub(crate) ram: u32,
+    /// Bits of register 0x28, and of 0x2A.
+    pub(crate) row_lines: Vec<u32>,
+    pub(crate) column_lines: Vec<u32>,
+    /// The names of the keys in the matrix, by column, then row; empty where there is none.
+    pub(crate) keys: Vec<String>,
+    /// It pulls the first column low, whatever row is driven.
+    pub(crate) power_key: String,
+    /// What the ADC reads at its inputs.
+    pub(crate) adc: [u16; 8],
+}
+
+fn error<T>(line: u32, reason: impl Into<String>) -> Result<T, ProfileError> {
+    Err(ProfileError { line, reason: reason.into() })
+}
+
+impl Board {
+    pub fn load(source: &str) -> Result<Self, ProfileError> {
+        Self::new(Profile::load(source)?)
+    }
+
+    /// The Nokia 3310.
+    pub fn nhm5() -> Self {
+        Self::load(nemu_profile::NHM5).expect("a test loads it")
+    }
+
+    pub fn new(mut p: Profile) -> Result<Self, ProfileError> {
+        if p.family != "dct3" {
+            return error(p.line, format!("the family must be \"dct3\", not \"{}\"", p.family));
+        }
+
+        let mut c = p.take("soc")?;
+        let version = c.number("version", 0..=0xFF)? as u8;
+        c.finish()?;
+
+        let mut c = p.take("nor-flash")?;
+        let line = c.line_of("size");
+        let flash = c.number("size", 0x10_0000..=0x40_0000)?;
+        c.finish()?;
+        if !flash.is_power_of_two() {
+            return error(line, "`size` must be a power of 2");
+        }
+
+        let mut c = p.take("sram")?;
+        let line = c.line_of("size");
+        let ram = c.number("size", 0x1_0000..=0x10_0000)?;
+        c.finish()?;
+        if !ram.is_power_of_two() {
+            return error(line, "`size` must be a power of 2");
+        }
+
+        let mut c = p.take("lcd")?;
+        c.number("width", WIDTH as u32..=WIDTH as u32)?;
+        c.number("height", HEIGHT as u32..=HEIGHT as u32)?;
+        c.choice("controller", &["pcd8544"])?;
+        c.finish()?;
+
+        let mut c = p.take("keypad")?;
+        let mut lines = |name: &str| {
+            let line = c.line_of(name);
+            let lines = c.numbers(name, 1..=8, 0..=7)?;
+            if lines.iter().fold(0u8, |all, l| all | 1 << l).count_ones() as usize != lines.len() {
+                return error(line, format!("`{name}` must all be different"));
+            }
+            Ok(lines)
+        };
+        let (row_lines, column_lines) = (lines("row-lines")?, lines("column-lines")?);
+        let count = row_lines.len() * column_lines.len();
+        let keys_line = c.line_of("keys");
+        let keys = c.texts("keys", count..=count)?;
+        c.finish()?;
+
+        let mut c = p.take("ccont")?;
+        let power_key = c.texts("power-key", 1..=1)?.remove(0);
+        let channels_line = c.line;
+        let mut channel = |name| c.number(name, 0..=7).map(|n| n as usize);
+        let channels = [channel("battery-voltage-channel")?, channel("battery-type-channel")?, channel("battery-temperature-channel")?];
+        c.finish()?;
+        if channels[0] == channels[1] || channels[0] == channels[2] || channels[1] == channels[2] {
+            return error(channels_line, "the channels of the battery must be different");
+        }
+        for (i, key) in keys.iter().chain([&power_key]).enumerate() {
+            if key.is_empty() && i < count {
+                continue;
+            }
+            if !KEYS.contains(&&key[..]) {
+                return error(keys_line, format!("Nemu does not know the key `{key}`. There are {}", KEYS.join(", ")));
+            }
+            if keys[..i].contains(key) {
+                return error(keys_line, format!("there are two keys `{key}`"));
+            }
+        }
+
+        let mut c = p.take("battery")?;
+        let mut adc = [0; 8];
+        for (channel, name) in channels.into_iter().zip(["voltage-adc", "type-adc", "temperature-adc"]) {
+            adc[channel] = c.number(name, 0..=0x3FF)? as u16;
+        }
+        c.finish()?;
+
+        let (model, name) = (p.model.clone(), p.name.clone());
+        let firmware_links = std::mem::take(&mut p.firmware_links);
+        p.finish(&COMPONENTS)?;
+        Ok(Board { model, name, firmware_links, version, flash, ram, row_lines, column_lines, keys, power_key, adc })
+    }
+
+    /// Width and height of the display.
+    pub fn display(&self) -> [usize; 2] {
+        [WIDTH, HEIGHT]
+    }
+
+    /// The names of all keys, as in [`nemu_profile::KEYS`].
+    pub fn key_names(&self) -> impl Iterator<Item = &str> {
+        self.keys.iter().chain([&self.power_key]).map(String::as_str).filter(|name| !name.is_empty())
+    }
+}

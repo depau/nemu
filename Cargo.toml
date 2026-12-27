@@ -7,6 +7,7 @@ members = [
     "crates/nemu-jit",
     "crates/nemu-profile",
     "crates/nemu-firmware",
+    "crates/nemu-family-dct3",
     "crates/nemu-family-rap",
     "crates/nemu-usb",
     "crates/nemu-group",
