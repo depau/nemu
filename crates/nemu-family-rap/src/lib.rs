@@ -457,6 +457,9 @@ pub struct PhysBus {
     regs: nemu_core::Bus,
     /// The most recent access nothing answered.
     pub last_fault: Option<Access>,
+    /// How often the flash was programmed or erased. If it has not moved, there is nothing
+    /// new to save.
+    pub flash_changes: u64,
 }
 
 /// The devices behind the registers, shared with the [`RapMachine`].
@@ -569,6 +572,7 @@ impl PhysBus {
             windows,
             regs,
             last_fault: None,
+            flash_changes: 0,
         }
     }
 
@@ -630,6 +634,7 @@ impl PhysBus {
                         let changed = self.nor.write(offset, value as u16);
                         self.remap |= self.nor.reads_array(offset) != read_array;
                         if let Some(r) = changed.clone().filter(|r| !r.is_empty()) {
+                            self.flash_changes += 1;
                             self.flash_changed(r.start as u32..r.end as u32);
                         }
                         changed.is_some()
@@ -808,7 +813,12 @@ impl RapMachine {
                 &mut memory.borrow_mut(),
                 &mut lines.lock().unwrap(),
             );
-            power.lock().unwrap().poll(cpu.icount, &mut lines.lock().unwrap());
+            let mut avilma = power.lock().unwrap();
+            avilma.poll(cpu.icount, &mut lines.lock().unwrap());
+            if avilma.powered_off {
+                cpu.emu_stop().unwrap();
+            }
+            drop(avilma);
             i2c_bus.lock().unwrap().poll(cpu.icount, &mut lines.lock().unwrap());
             coprocessor.lock().unwrap().poll(cpu.icount, &mut memory.borrow_mut(), &mut lines.lock().unwrap());
             cpu.irq_request(irq_level(&clock, &lines, cpu.icount));
@@ -862,6 +872,20 @@ impl RapMachine {
         self.keypad.lock().unwrap().set(key, down, &mut self.intc.lock().unwrap());
     }
 
+    /// Press or release the end key, which is also the power key. It is down in a new
+    /// machine, as it is when a phone is switched on, and goes up by itself after 1 s of
+    /// the phone's time unless this is called first. Up too early, the firmware switches off.
+    pub fn set_power_key(&mut self, down: bool) {
+        self.cbus.lock().unwrap().set_power_key(down, &mut self.intc.lock().unwrap());
+    }
+
+    /// Has the firmware switched the phone off? Then [`RapMachine::run`] stops within one
+    /// counter tick and does nothing more. To switch the phone on again, make a new machine
+    /// from [`RapMachine::flash`] and the clock.
+    pub fn powered_off(&self) -> bool {
+        self.cbus.lock().unwrap().powered_off
+    }
+
     /// Write bytes to a RAM window at `addr`. Panics if the address is not in a RAM window.
     pub fn write_ram(&mut self, addr: u32, data: &[u8]) {
         let mut bus = self.bus.borrow_mut();
@@ -887,11 +911,15 @@ impl RapMachine {
     }
 
     /// Continue from the current pc for up to `count` instructions, entering
-    /// the IRQ exception whenever the interrupt controller asks for it.
+    /// the IRQ exception whenever the interrupt controller asks for it. Returns
+    /// early on a WFI and when the phone is off, see [`RapMachine::powered_off`].
     pub fn run(&mut self, count: usize) -> Result<(), uc_error> {
         self.cpu.clear_recent_blocks();
         let end = self.cpu.icount + count as u64;
         loop {
+            if self.powered_off() {
+                return Ok(());
+            }
             // The CPU also stops when it unmasks IRQs with the line high. The
             // line may have dropped since, so look again.
             let irq = irq_level(&self.timers, &self.intc, self.cpu.icount);

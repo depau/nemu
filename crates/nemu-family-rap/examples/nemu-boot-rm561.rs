@@ -2,7 +2,7 @@
 //! discovery). Runs from reset until something stops the firmware and reports
 //! the state there; the next model change comes from that report.
 //!
-//! `cargo run --release --example nemu-boot-rm561 [path/to/rm561__09.98.mcusw [icount limit [java]]]`
+//! `cargo run --release --example nemu-boot-rm561 [path/to/rm561__09.98.mcusw [icount limit [java|end|off]]]`
 //!
 //! The other flash files of the package ([`OTHER_FILES`]) must lie beside it.
 //!
@@ -14,7 +14,8 @@
 //! state hash, must be the same either way, except for the recent blocks.
 //!
 //! With `java` the keys start the game "Snake III" instead ([`JAVA_KEYS`]). That run has its
-//! own state directory and frames, `rm561-java-<name>.ppm`.
+//! own state directory and frames, `rm561-java-<name>.ppm`. With `end` ([`END_KEYS`])
+//! and `off` ([`OFF_KEYS`]) they press the end/power key, in the same way.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -140,12 +141,33 @@ const JAVA_KEYS: [(u64, Key, &str); 16] = [
     (10_300_000_000, Key::UP, "snake-play"),
     (10_600_000_000, Key::RIGHT, "snake-up"),
 ];
+
+/// The keys for `end`. In the main menu, a short press of the end key goes back to the home
+/// screen.
+const END_KEYS: [(u64, Key, &str); 4] = [
+    (1_500_000_000, Key::CENTRE, "no-sim"),
+    (4_800_000_000, Key::CENTRE, FIRST_DATE_TIME),
+    (5_600_000_000, Key::CENTRE, "home"),
+    (6_000_000_000, END, "menu"),
+];
+/// The key for `off`. A long press at the question about the SIM card switches the phone off.
+///
+/// Later, on the home screen, it does not: the startup tune began at 2004 M, and nemu's DSP
+/// never plays it to the end. The firmware then waits 10 s for its music server and resets
+/// (0xF0B7C0B8, "MTC:SD:Shutdown halted by object ID") \[M\].
+const OFF_KEYS: [(u64, Key, &str); 1] = [(1_450_000_000, END_LONG, "no-sim")];
+/// The end key. It is not in the matrix, so these two are names for [`run`] only.
+const END: Key = Key(100);
+/// The same, held for [`LONG_HOLD`].
+const END_LONG: Key = Key(101);
 const FIRST_DATE_TIME: &str = "first-date-time";
 /// The state of the clock in the firmware's time server, a virtual address: 2 = not set,
 /// from 0xF016E59A \[M\].
 const CLOCK_STATE: u32 = 0xD803_C140;
 /// A press of 100 ms.
 const KEY_HOLD: u64 = 23_500_000;
+/// A press of 3.5 s. The firmware takes the end key as the power key after 2.8 s.
+const LONG_HOLD: u64 = 822_500_000;
 
 /// RAM named by the boot tags: IRAM (tag 5; the window is larger than the
 /// tag's 16 KB) and SDRAM (tag 4), which also holds the boot info.
@@ -156,6 +178,7 @@ enum Stop {
     Clean,
     Stall,
     Idle,
+    Off,
     Fault(uc_error),
 }
 
@@ -189,7 +212,10 @@ fn clock_unset(m: &mut RapMachine) -> bool {
 
 /// Press `keys` until `limit`. The names of the frames start with `prefix`.
 fn run(m: &mut RapMachine, limit: u64, keys: &[(u64, Key, &str)], prefix: &str) -> Stop {
-    let mut keys = keys.iter().flat_map(|&(at, key, screen)| [(at, key, Some(screen)), (at + KEY_HOLD, key, None)]).peekable();
+    let mut keys = keys.iter().flat_map(|&(at, key, screen)| {
+        let hold = if key == END_LONG { LONG_HOLD } else { KEY_HOLD };
+        [(at, key, Some(screen)), (at + hold, key, None)]
+    }).peekable();
     while m.cpu.icount < limit {
         let before = m.cpu.icount;
         while let Some((_, key, screen)) = keys.next_if(|k| k.0 <= before) {
@@ -201,11 +227,17 @@ fn run(m: &mut RapMachine, limit: u64, keys: &[(u64, Key, &str)], prefix: &str) 
             if let Some(screen) = screen.filter(|s| !s.is_empty()) {
                 save_frame(m, &format!("{prefix}{screen}"));
             }
-            m.set_key(key, screen.is_some());
+            match key {
+                END | END_LONG => m.set_power_key(screen.is_some()),
+                _ => m.set_key(key, screen.is_some()),
+            }
         }
         m.cpu.stored = false;
         if let Err(e) = m.run(CHUNK) {
             return Stop::Fault(e);
+        }
+        if m.powered_off() {
+            return Stop::Off;
         }
         if m.cpu.wfi {
             return Stop::Idle;
@@ -244,6 +276,7 @@ fn report(m: &RapMachine, stop: &Stop) {
         Stop::Clean => "clean run, icount limit reached".into(),
         Stop::Stall => "stall: a full chunk in a tight loop".into(),
         Stop::Idle => "wait for interrupt".into(),
+        Stop::Off => "the firmware switched the phone off".into(),
         Stop::Fault(e) => format!("fault {e}"),
     };
     let bus = m.bus();
@@ -285,6 +318,7 @@ fn report(m: &RapMachine, stop: &Stop) {
         m.intc.lock().unwrap().pending(),
         m.timers.lock().unwrap().load,
     );
+    println!("  flash changes: {}", bus.flash_changes);
     println!("  secure-ROM calls (HLE): {}", m.secure_calls.len());
     for call in &m.secure_calls {
         println!("    {call}");
@@ -347,11 +381,10 @@ fn state_hash(m: &mut RapMachine) -> u64 {
 /// Where the state of this firmware's phone lives. What the firmware stored under the
 /// synthetic DRM key is of no use without it, so the name says so (docs/architecture.md,
 /// decision 5).
-fn state_dir(firmware: &Path, synthetic_drm_key: bool, java: bool) -> PathBuf {
+fn state_dir(firmware: &Path, synthetic_drm_key: bool, script: &str) -> PathBuf {
     let name = firmware.file_stem().expect("the firmware was read from it").to_string_lossy();
     let key = if synthetic_drm_key { "-synthetic-drm-key" } else { "" };
-    let java = if java { "-java" } else { "" };
-    Path::new(FRAMES).join(format!("{name}-state{key}{java}"))
+    Path::new(FRAMES).join(format!("{name}-state{key}{script}"))
 }
 
 /// The saved flash and clock.
@@ -406,15 +439,17 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let java = match std::env::args().nth(3).as_deref() {
-        None => false,
-        Some("java") => true,
+    // the keys, the start of the frames' names and the end of the state directory's
+    let (keys, prefix, script) = match std::env::args().nth(3).as_deref() {
+        None => (&KEYS[..], "", ""),
+        Some("java") => (&JAVA_KEYS[..], "java-", "-java"),
+        Some("end") => (&END_KEYS[..], "end-", "-end"),
+        Some("off") => (&OFF_KEYS[..], "off-", "-off"),
         Some(other) => {
-            eprintln!("error: the third argument can only be \"java\", not {other:?}");
+            eprintln!("error: the third argument can only be \"java\", \"end\" or \"off\", not {other:?}");
             return ExitCode::FAILURE;
         }
     };
-    let (keys, prefix) = if java { (&JAVA_KEYS[..], "java-") } else { (&KEYS[..], "") };
     let paths = [path.clone()].into_iter().chain(OTHER_FILES.map(|ext| path.with_extension(ext)));
     let files: Result<Vec<_>, _> = paths.map(|p| load(&p)).collect();
     let nor = match files.and_then(|f| nor_from_fpsx(&f).map_err(|e| e.to_string())) {
@@ -429,7 +464,7 @@ fn main() -> ExitCode {
     // profile leaves off; everything after that point ran with a synthetic DRM key.
     let profile = Profile { synthetic_drm_key: true, ..nemu_profile::load(PROFILE).expect("the profile is valid") };
 
-    let dir = state_dir(&path, profile.synthetic_drm_key, java);
+    let dir = state_dir(&path, profile.synthetic_drm_key, script);
     let state = match load_state(&dir) {
         Ok(state) => state,
         Err(e) => {

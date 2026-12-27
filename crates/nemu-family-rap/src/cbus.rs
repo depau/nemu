@@ -19,7 +19,7 @@
 //! | Register | Meaning |
 //! |---|---|
 //! | 0 of both | chip ID; bits 8 to 12 pick the type (table at 0xF0EC2A54) |
-//! | 1 of both | interrupt status, write 1 to clear; the sources are AVILMA's bit 3, a new minute, and bit 5, the alarm |
+//! | 1 of both | interrupt status, write 1 to clear; the sources are AVILMA's bit 0, the power key went down or up, bit 3, a new minute, and bit 5, the alarm |
 //! | AVILMA 2 | interrupt mask, 1 = off (0xF02A7A6A) |
 //! | AVILMA 3 | clock: seconds in bits 0 to 5, days in bits 8 to 15 (0xF016E950); a write sets the days |
 //! | AVILMA 4 | clock: minutes in bits 0 to 5, hours in bits 8 to 12 |
@@ -27,7 +27,8 @@
 //! | AVILMA 6 | calibration of the clock, as in Retu \[H\]; stored only (0xF016EA76) |
 //! | AVILMA 8 | ADC: channel in bits 10 to 13, result in bits 0 to 9 (0xF03D2118) |
 //! | AVILMA 0x0E, 0x18, 0x19, BETTY 7 | switches of the pin loops, see [`crate::gpio`] |
-//! | AVILMA 0x16 | status: bit 8 = battery present, bit 12 = charger present, bit 13 = SIM card detected |
+//! | AVILMA 0x16 | status: bit 5 = power key up (0xF017767C), bit 8 = battery present, bit 12 = charger present, bit 13 = SIM card detected |
+//! | AVILMA 0x17 | watchdog in bits 0 to 5: 0x20 = kick (0xF03D298C), 0 = switch off (0xF029A27E) |
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -54,6 +55,12 @@ const BETTY_ID: u16 = 0x0B00;
 /// to the SIM server, and the boot waits forever. With it set the driver finds out
 /// by itself that no card answers, and the phone asks to start without one.
 const AVILMA_STATUS: u16 = 0x2100;
+/// AVILMA status: the power key is up (0xF017767C) \[M\], as in Retu \[H\].
+const POWER_KEY_UP: u16 = 1 << 5;
+/// How long the power key that switched the phone on stays down: 1 s, in retired
+/// instructions. The firmware looks once, at 158 M (0xF0177788), and switches off if the
+/// key is up (0xF044BAA0) \[M\].
+const POWER_ON_HOLD: u64 = CPU_HZ as u64;
 
 /// ADC results for a good battery, by the firmware's default calibration at
 /// 0xF0E17084 \[M\]. An input of `raw` is `1.3196 * raw` mV; 1023 is full scale.
@@ -79,6 +86,9 @@ fn adc(channel: u16) -> u16 {
 /// AVILMA's interrupt comes in at pin 0x4A, which has this line for itself
 /// (0xF02A7AE6) \[M\]. nemu skips the pin's own registers.
 const IRQ: u32 = 216;
+/// The power key went down or up (0xF0177728) \[M\]. The firmware needs only the press;
+/// that the chip reports both is \[I\], from Linux's driver for Retu.
+const POWER_KEY: u16 = 1 << 0;
 /// A new minute (0xF016EB2C) \[M\], as in Retu \[H\]. The clock on the display moves
 /// with it.
 const MINUTE: u16 = 1 << 3;
@@ -97,6 +107,12 @@ pub struct CbusState {
     clock_set: u64,
     /// AVILMA's interrupt status.
     interrupts: u16,
+    /// The power key, down at the start: it switched the phone on.
+    power_key_up: bool,
+    /// [`CbusState::set_power_key`] was used, so the key no longer goes up by itself.
+    power_key_used: bool,
+    /// The firmware has switched the phone off.
+    pub(crate) powered_off: bool,
     /// Transactions by (device, register, is-write): count and last value.
     pub log: BTreeMap<(u32, u32, bool), (u64, u16)>,
 }
@@ -114,6 +130,7 @@ impl CbusState {
             (AVILMA, 3) => (((seconds / 86400) << 8) | (seconds % 60)) as u16,
             (AVILMA, 4) => (((seconds / 3600 % 24) << 8) | (seconds / 60 % 60)) as u16,
             (AVILMA, 8) => stored & !0x3FF | adc(stored >> 10 & 0xF),
+            (AVILMA, 0x16) if self.power_key_up => AVILMA_STATUS | POWER_KEY_UP,
             (AVILMA, 0x16) => AVILMA_STATUS,
             _ => stored,
         }
@@ -158,7 +175,21 @@ impl CbusState {
         self.clock_base = u64::from(value >> 8) * 86400 + seconds % 86400;
     }
 
-    /// Bring the clock up to `now`.
+    /// Press or release the power key.
+    pub(crate) fn set_power_key(&mut self, down: bool, intc: &mut IntcState) {
+        self.power_key_used = true;
+        if self.power_key_up == down {
+            self.power_key_up = !down;
+            self.interrupts |= POWER_KEY;
+            self.update_irq(intc);
+        }
+    }
+
+    fn update_irq(&self, intc: &mut IntcState) {
+        intc.set_line(IRQ, self.interrupts & !self.chip_read(AVILMA, 2) != 0);
+    }
+
+    /// Bring the clock up to `now`, and let go of the key that switched the phone on.
     pub(crate) fn poll(&mut self, now: u64, intc: &mut IntcState) {
         let minute = self.seconds() / 60;
         self.now = now;
@@ -168,7 +199,10 @@ impl CbusState {
             let alarm = self.regs.get(&(AVILMA, 5)).is_some_and(|v| v & 0x9F3F == self.chip_read(AVILMA, 4));
             self.interrupts |= if alarm { ALARM } else { 0 };
         }
-        intc.set_line(IRQ, self.interrupts & !self.chip_read(AVILMA, 2) != 0);
+        if !self.power_key_used && now >= POWER_ON_HOLD {
+            self.set_power_key(false, intc);
+        }
+        self.update_irq(intc);
     }
 
     /// Run the transaction that a write to `+0x18` or `+0x1C` starts.
@@ -183,6 +217,9 @@ impl CbusState {
             }
             if (device, register) == (AVILMA, 5) && self.data & 0x8000 != 0 {
                 self.set_clock(self.data as u16);
+            }
+            if (device, register) == (AVILMA, 0x17) && self.data & 0x3F == 0 {
+                self.powered_off = true;
             }
         } else {
             self.data = self.chip_read(device, register).into();
@@ -325,6 +362,38 @@ mod tests {
         let mut next = CbusState::default();
         next.set_rtc(c.state.lock().unwrap().rtc());
         assert_eq!(next.rtc(), [1, 0x922, 0x093D, 0x12]);
+    }
+
+    #[test]
+    fn the_power_key_interrupts_at_both_edges_and_starts_down() {
+        let mut c = Cbus { state: Default::default(), timers: Default::default(), intc: Default::default(), log: Default::default() };
+        let (state, timers, intc) = (c.state.clone(), c.timers.clone(), c.intc.clone());
+        crate::intc::RapIntc::new(intc.clone(), &MmioLog::default()).write(0x0C, IRQ);
+        let pending = || intc.lock().unwrap().pending() == Some(IRQ);
+        let press = |down| state.lock().unwrap().set_power_key(down, &mut intc.lock().unwrap());
+        let up = |c: &mut Cbus| read(c, AVILMA, 0x16) & 0x20 != 0;
+
+        timers.lock().unwrap().now = POWER_ON_HOLD - 1;
+        assert!(!up(&mut c));
+        assert!(!pending());
+        timers.lock().unwrap().now = POWER_ON_HOLD;
+        assert!(up(&mut c));
+        assert!(pending());
+        write(&mut c, AVILMA, 1, 1);
+        assert!(!pending());
+
+        write(&mut c, AVILMA, 2, 1);
+        press(true);
+        assert!(!up(&mut c), "stays down, though the hold is over");
+        assert!(!pending(), "masked");
+        write(&mut c, AVILMA, 2, 0);
+        assert!(pending());
+        write(&mut c, AVILMA, 1, 1);
+        press(true);
+        assert!(!pending(), "no change");
+        press(false);
+        assert!(up(&mut c));
+        assert!(pending());
     }
 
     #[test]

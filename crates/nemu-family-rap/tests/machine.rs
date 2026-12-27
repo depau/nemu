@@ -246,6 +246,24 @@ fn irq_waits_for_the_global_mask_and_the_cpu_mask() {
     assert_resumed_after_one_irq(&m, true);
 }
 
+#[test]
+fn a_zero_in_the_watchdog_switches_the_phone_off() {
+    let mut m = machine(vec![record(ENTRY_FLASH, &[0xEAFF_FFFE])], &[]); // b .
+    let watchdog = |m: &mut RapMachine, value| {
+        let bus = m.cpu.bus_mut();
+        bus.write32(0x2003_0720, value).unwrap();
+        bus.write32(0x2003_071C, 1 << 6 | 0x17).unwrap();
+    };
+    watchdog(&mut m, 0x20);
+    m.run(1000).unwrap();
+    assert!(!m.powered_off(), "a kick");
+    assert_eq!(m.cpu.icount, 1000);
+    watchdog(&mut m, 0);
+    assert!(m.powered_off());
+    m.run(1000).unwrap();
+    assert_eq!(m.cpu.icount, 1000);
+}
+
 /// Calls the secure-ROM gateway once from ARM or Thumb code in flash.
 fn gateway_caller(thumb: bool) -> RapMachine {
     // blx r3; b .
@@ -348,6 +366,7 @@ fn nor_programs_and_erases_like_the_firmware_driver() {
     assert_eq!(read(&mut m, block), 0x80, "status: ready, no errors");
     assert_eq!(read(&mut m, block - 2), 0x1111, "other blocks stay readable");
     nor_write(&mut m, &[(block, 0x50), (block, 0xFF)]);
+    assert_eq!(m.bus().flash_changes, 1, "only the program changed the chip");
     assert_eq!(read(&mut m, block), 0x2222 & 0x3302, "programming only clears bits");
     assert_eq!(read(&mut m, 0xF012_0000), 0x2202, "seen in every window");
 
@@ -367,6 +386,7 @@ fn nor_programs_and_erases_like_the_firmware_driver() {
         assert_eq!(m.cpu.bus_mut().read32(a), Ok(u32::MAX));
     }
     assert_eq!(read(&mut m, block - 2), 0x1111, "only its own block");
+    assert_eq!(m.bus().flash_changes, 3);
 }
 
 #[test]
