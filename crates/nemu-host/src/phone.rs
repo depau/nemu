@@ -631,6 +631,7 @@ impl Runner {
         let (mut paused, mut started) = (false, false);
         // The phone's time at `wall` was `base`. Its clock runs like ours from there.
         let (mut wall, mut base, mut paced) = (Instant::now(), 0, false);
+        let mut heard = false;
         // The start of the second over which the speeds are measured.
         let (mut second, mut time_then, mut work_then) = (wall, 0, 0);
         loop {
@@ -806,10 +807,12 @@ impl Runner {
                 }
             });
 
-            // A start does not wait, and the clock counts from its end.
+            // A start does not wait before the phone can be heard, and the clock counts from there.
+            heard |= sounds || vibra != 0;
+            let waits = heard || state.awake();
             let due = wall + time(guest - base);
-            if !paced || !state.awake() || now > due + BEHIND {
-                paced = state.awake();
+            if !paced || !waits || now > due + BEHIND {
+                paced = waits;
                 (wall, base) = (now, guest);
             } else {
                 thread::sleep(due.saturating_duration_since(now));
