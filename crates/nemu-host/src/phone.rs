@@ -1165,6 +1165,8 @@ impl Runner {
                 self.shared.set(State::Paused);
                 continue;
             }
+            phone.exchange_packets();
+            let machine = &mut phone.machine;
             let work = (machine.icount() - icount) - (machine.skipped() - skipped);
             let guest = machine.guest_time();
             let target = self.shared.status.lock().unwrap().target;

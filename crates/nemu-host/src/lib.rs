@@ -12,6 +12,7 @@ mod files;
 mod network;
 mod catalog;
 mod firmware;
+mod internet;
 mod machine;
 mod model;
 mod phone;

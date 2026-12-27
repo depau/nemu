@@ -13,6 +13,7 @@ use nemu_family_rap::clock::ClockAdvance;
 use nemu_family_rap::{nor_from_fpsx, Network, RapMachine, Restart};
 use nemu_firmware::load_fpsx;
 
+use crate::internet::Internet;
 use crate::model::{Board, Model};
 use crate::storage::{Rest, Saved, Settings};
 use crate::{Key, State};
@@ -198,6 +199,8 @@ fn seconds(registers: [u16; 4]) -> u64 {
 
 pub(crate) struct Machine {
     pub machine: AnyMachine,
+    /// What is behind its data connection.
+    internet: Internet,
     /// There has been a picture since the start.
     started: bool,
     /// The count of changes of the display at the last [`Machine::new_picture`].
@@ -243,7 +246,7 @@ impl Machine {
                     machine.advance_clock(since(at));
                 }
                 machine.set_outputs(true);
-                return Ok(Self { machine: Dct3(Box::new(machine)), started: false, received: u64::MAX });
+                return Ok(Self { machine: Dct3(Box::new(machine)), internet: Internet::new(false), started: false, received: u64::MAX });
             }
         };
         let (flash, clock) = match saved {
@@ -284,7 +287,24 @@ impl Machine {
                 machine.set_network_clock(now.timestamp().max(0) as u64, zone as i8);
             }
         }
-        Ok(Self { machine: Rap(Box::new(machine)), started: false, received: 0 })
+        Ok(Self { machine: Rap(Box::new(machine)), internet: Internet::new(false), started: false, received: 0 })
+    }
+
+    /// Pass on what the phone sends and gets over its data connection. After every run.
+    pub fn exchange_packets(&mut self) {
+        let Rap(machine) = &mut self.machine else { return };
+        if !machine.is_connected() {
+            return self.internet.reset();
+        }
+        let now = machine.duration(machine.guest_time());
+        while let Some(packet) = machine.take_packet() {
+            self.internet.from_phone(now, packet);
+        }
+        self.internet.poll(now);
+        while machine.has_packet_room() {
+            let Some(packet) = self.internet.to_phone() else { break };
+            machine.send_packet(&packet);
+        }
     }
 
     pub fn set_key(&mut self, key: Key, down: bool) {

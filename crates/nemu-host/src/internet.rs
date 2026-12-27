@@ -1,0 +1,776 @@
+//! What is behind the data connection of a phone: a page of Nemu's own, and the internet if the
+//! phone's user wants that.
+//!
+//! The phone's TCP connections end here, in smoltcp, and each goes on as an ordinary socket of
+//! this computer. UDP is passed on in the same way, and names are asked of this computer. So it
+//! needs no rights, and nothing from outside can connect to the phone.
+//!
+//! **A program on the phone must not reach the user's own network.** So only public addresses
+//! are called ([`is_public`]). It is the address of the socket that is checked, not the name.
+//! What this cannot know: a router that shows its own pages on its public address, too.
+
+use std::collections::VecDeque;
+use std::io::{ErrorKind, Read, Write};
+use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpStream, ToSocketAddrs, UdpSocket};
+use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
+
+use nemu_family_rap::{HOST, LONGEST, PHONE};
+use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
+use smoltcp::phy::{Checksum, ChecksumCapabilities, Device, DeviceCapabilities, Medium, RxToken, TxToken};
+use smoltcp::socket::tcp::{self, Socket, SocketBuffer};
+use smoltcp::time::Instant;
+use smoltcp::wire::{HardwareAddress, IpAddress, IpCidr, IpListenEndpoint, IpProtocol, Ipv4Packet, Ipv4Repr, TcpPacket, UdpPacket, UdpRepr};
+
+/// Connections that the phone can have at once: a browser of its time opens 2 to 4 for a page.
+const CALLS: usize = 32;
+/// UDP is not connected; it is remembered who talked with whom, as in a home router.
+const TALKS: usize = 16;
+const TALK_ENDS: Duration = Duration::from_secs(60);
+/// Threads that wait for somebody to pick up or for a name. They outlive the phone's interest.
+const THREADS: usize = 32;
+/// What waits in one connection, to the phone and from it.
+const DOWN: usize = 32 * 1024;
+const UP: usize = 16 * 1024;
+/// Packets that wait for the phone's slow radio. What they carry is still in `DOWN`.
+const PACKETS: usize = 4;
+/// With so many the phone is not heard any more: answers to it do not count in `PACKETS`.
+const ANSWERS: usize = 32;
+/// How long the other side may take to pick up, and either side to say nothing at all.
+const PICK_UP: Duration = Duration::from_secs(20);
+const SILENCE: Duration = Duration::from_secs(300);
+/// Longest text of a request that the page looks at.
+const REQUEST: usize = 4096;
+
+const NEMU: Ipv4Addr = Ipv4Addr::new(HOST[0], HOST[1], HOST[2], HOST[3]);
+const THE_PHONE: Ipv4Addr = Ipv4Addr::new(PHONE[0], PHONE[1], PHONE[2], PHONE[3]);
+const DNS: u16 = 53;
+const HTTP: u16 = 80;
+
+/// Is this an address on the internet, and not one in the network of this computer?
+pub(crate) fn is_public(address: Ipv4Addr) -> bool {
+    let [a, b, c, _] = address.octets();
+    // IANA's registry of special addresses. From 224 on: multicast, reserved and broadcast.
+    let special = match (a, b, c) {
+        (0 | 10 | 127 | 224.., _, _) => true,
+        (100, 64..=127, _) => true,
+        (169, 254, _) | (192, 168, _) => true,
+        (172, 16..=31, _) => true,
+        (192, 0, 0 | 2) | (192, 88, 99) | (198, 51, 100) | (203, 0, 113) => true,
+        (198, 18 | 19, _) => true,
+        _ => false,
+    };
+    // and what this computer is directly connected with, whatever its addresses are
+    let Ok(interfaces) = if_addrs::get_if_addrs() else { return false };
+    !special
+        && !interfaces.iter().any(|interface| match &interface.addr {
+            if_addrs::IfAddr::V4(own) => {
+                let mask = u32::from(own.netmask);
+                mask != 0 && u32::from(own.ip) & mask == u32::from(address) & mask
+            }
+            _ => false,
+        })
+}
+
+/// The packets between the phone and smoltcp.
+#[derive(Default)]
+struct Wire {
+    from_phone: VecDeque<Vec<u8>>,
+    to_phone: VecDeque<Vec<u8>>,
+}
+
+struct Incoming(Vec<u8>);
+struct Outgoing<'a>(&'a mut VecDeque<Vec<u8>>);
+
+impl RxToken for Incoming {
+    fn consume<R, F: FnOnce(&[u8]) -> R>(self, f: F) -> R {
+        f(&self.0)
+    }
+}
+
+impl TxToken for Outgoing<'_> {
+    fn consume<R, F: FnOnce(&mut [u8]) -> R>(self, len: usize, f: F) -> R {
+        let mut packet = vec![0; len];
+        let result = f(&mut packet);
+        self.0.push_back(packet);
+        result
+    }
+}
+
+impl Device for Wire {
+    type RxToken<'a> = Incoming;
+    type TxToken<'a> = Outgoing<'a>;
+
+    fn receive(&mut self, _: Instant) -> Option<(Incoming, Outgoing<'_>)> {
+        Some((Incoming(self.from_phone.pop_front()?), Outgoing(&mut self.to_phone)))
+    }
+
+    fn transmit(&mut self, _: Instant) -> Option<Outgoing<'_>> {
+        (self.to_phone.len() < PACKETS).then(|| Outgoing(&mut self.to_phone))
+    }
+
+    fn capabilities(&self) -> DeviceCapabilities {
+        let mut capabilities = DeviceCapabilities::default();
+        capabilities.medium = Medium::Ip;
+        capabilities.max_transmission_unit = LONGEST;
+        capabilities
+    }
+}
+
+/// Who a TCP connection of the phone is with.
+enum Peer {
+    /// Nemu itself; the request so far.
+    Page(Vec<u8>),
+    Calling(Receiver<Option<TcpStream>>),
+    Open(TcpStream),
+    /// Nobody any more. What is on its way to the phone still goes there.
+    Gone,
+}
+
+struct Call {
+    port: u16,
+    to: SocketAddrV4,
+    handle: SocketHandle,
+    peer: Peer,
+}
+
+struct Talk {
+    port: u16,
+    to: SocketAddrV4,
+    socket: UdpSocket,
+    used: Instant,
+}
+
+pub(crate) struct Internet {
+    on: bool,
+    wire: Wire,
+    stack: Interface,
+    sockets: SocketSet<'static>,
+    calls: Vec<Call>,
+    talks: Vec<Talk>,
+    /// Answers about names, as packets for the phone.
+    answers: (Sender<Vec<u8>>, Receiver<Vec<u8>>),
+    /// Each of the [`THREADS`] has a copy.
+    threads: Arc<()>,
+    /// [`is_public`], but for tests.
+    allowed: fn(Ipv4Addr) -> bool,
+}
+
+impl Internet {
+    /// `on`: the phone's user wants the internet. Otherwise there is only the page.
+    pub fn new(on: bool) -> Self {
+        let mut wire = Wire::default();
+        let mut stack = Interface::new(Config::new(HardwareAddress::Ip), &mut wire, Instant::ZERO);
+        stack.update_ip_addrs(|addresses| addresses.push(IpCidr::new(IpAddress::Ipv4(NEMU), 24)).unwrap());
+        // It answers for every address.
+        stack.set_any_ip(true);
+        stack.routes_mut().add_default_ipv4_route(NEMU).unwrap();
+        Internet {
+            on,
+            wire,
+            stack,
+            sockets: SocketSet::new(vec![]),
+            calls: vec![],
+            talks: vec![],
+            answers: channel(),
+            threads: Arc::default(),
+            allowed: is_public,
+        }
+    }
+
+    /// The phone's connection has ended: hang up everywhere.
+    pub fn reset(&mut self) {
+        if !self.calls.is_empty() || !self.talks.is_empty() || !self.wire.to_phone.is_empty() {
+            *self = Internet { threads: self.threads.clone(), allowed: self.allowed, ..Internet::new(self.on) };
+        }
+    }
+
+    /// A packet from the phone. `now` is the phone's time since its start.
+    pub fn from_phone(&mut self, now: Duration, packet: Vec<u8>) {
+        let now = instant(now);
+        let Ok(ip) = Ipv4Packet::new_checked(&packet[..]) else { return };
+        if self.wire.to_phone.len() >= ANSWERS || ip.src_addr() != THE_PHONE || ip.more_frags() || ip.frag_offset() != 0 {
+            return;
+        }
+        let to = ip.dst_addr();
+        match ip.next_header() {
+            IpProtocol::Tcp => {
+                let Ok(tcp) = TcpPacket::new_checked(ip.payload()) else { return };
+                if tcp.syn() && !tcp.ack() {
+                    self.call(tcp.src_port(), SocketAddrV4::new(to, tcp.dst_port()));
+                }
+                self.wire.from_phone.push_back(packet);
+                self.stack.poll(now, &mut self.wire, &mut self.sockets);
+            }
+            IpProtocol::Udp => {
+                let Ok(udp) = UdpPacket::new_checked(ip.payload()) else { return };
+                let (port, to) = (udp.src_port(), SocketAddrV4::new(to, udp.dst_port()));
+                if *to.ip() == NEMU && to.port() == DNS {
+                    self.question(port, udp.payload());
+                } else {
+                    self.talk(now, port, to, udp.payload());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The next packet for the phone.
+    pub fn to_phone(&mut self) -> Option<Vec<u8>> {
+        self.wire.to_phone.pop_front()
+    }
+
+    /// Move what has come in on this computer's sockets. Often, as long as the phone runs.
+    pub fn poll(&mut self, now: Duration) {
+        let now = instant(now);
+        while let Ok(answer) = self.answers.1.try_recv() {
+            self.wire.to_phone.push_back(answer);
+        }
+        let wire = &mut self.wire;
+        self.talks.retain_mut(|talk| {
+            let mut data = [0; LONGEST];
+            while wire.to_phone.len() < PACKETS {
+                match talk.socket.recv(&mut data) {
+                    // one that was too long is cut, and of no use
+                    Ok(n) if n <= LONGEST - 28 => {
+                        talk.used = now;
+                        wire.to_phone.push_back(datagram(talk.to, talk.port, &data[..n]));
+                    }
+                    Ok(_) => {}
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                    Err(_) => return false,
+                }
+            }
+            talk.used + TALK_ENDS.into() > now
+        });
+        if self.calls.is_empty() {
+            return;
+        }
+        for call in &mut self.calls {
+            call.peer.poll(self.sockets.get_mut(call.handle), self.on);
+        }
+        self.stack.poll(now, &mut self.wire, &mut self.sockets);
+        self.calls.retain(|call| {
+            let socket = self.sockets.get::<Socket>(call.handle);
+            // One that was given up knows its phone until that is told. One that still listens
+            // did not like the phone's first packet.
+            let open = socket.remote_endpoint().is_some();
+            if !open {
+                self.sockets.remove(call.handle);
+            }
+            open
+        });
+    }
+
+    /// The phone opens a connection. If nobody takes it, smoltcp refuses it.
+    fn call(&mut self, port: u16, to: SocketAddrV4) {
+        if self.calls.len() == CALLS || self.calls.iter().any(|call| (call.port, call.to) == (port, to)) {
+            return; // the latter asks again
+        }
+        // Without the internet, the page is everywhere and says so.
+        let peer = if to.port() == HTTP && (*to.ip() == NEMU || !self.on) {
+            Peer::Page(vec![])
+        } else if self.on && Arc::strong_count(&self.threads) <= THREADS && (self.allowed)(*to.ip()) {
+            let (sender, receiver) = channel();
+            let thread = self.threads.clone();
+            let call = move || {
+                let _thread = thread;
+                let stream = TcpStream::connect_timeout(&SocketAddr::V4(to), PICK_UP);
+                let _ = sender.send(stream.ok().filter(|s| s.set_nonblocking(true).is_ok()));
+            };
+            if thread::Builder::new().name("nemu-call".into()).spawn(call).is_err() {
+                return;
+            }
+            Peer::Calling(receiver)
+        } else {
+            return;
+        };
+        let mut socket = Socket::new(SocketBuffer::new(vec![0; UP]), SocketBuffer::new(vec![0; DOWN]));
+        socket.set_timeout(Some(SILENCE.into()));
+        let endpoint = IpListenEndpoint { addr: Some(IpAddress::Ipv4(*to.ip())), port: to.port() };
+        if socket.listen(endpoint).is_ok() {
+            self.calls.push(Call { port, to, handle: self.sockets.add(socket), peer });
+        }
+    }
+
+    /// UDP from the phone to somebody.
+    fn talk(&mut self, now: Instant, port: u16, to: SocketAddrV4, data: &[u8]) {
+        let i = match self.talks.iter().position(|talk| (talk.port, talk.to) == (port, to)) {
+            Some(i) => i,
+            None => {
+                if !self.on || to.port() == 0 || !(self.allowed)(*to.ip()) {
+                    return;
+                }
+                // A connected socket only hears the one that it talks to.
+                let open = || {
+                    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+                    socket.connect(to)?;
+                    socket.set_nonblocking(true)?;
+                    std::io::Result::Ok(socket)
+                };
+                let Ok(socket) = open() else { return };
+                if self.talks.len() == TALKS {
+                    let oldest = (0..TALKS).min_by_key(|&i| self.talks[i].used).unwrap();
+                    self.talks.swap_remove(oldest);
+                }
+                self.talks.push(Talk { port, to, socket, used: now });
+                self.talks.len() - 1
+            }
+        };
+        self.talks[i].used = now;
+        let _ = self.talks[i].socket.send(data); // it may get lost, as everywhere
+    }
+
+    /// The phone asks for the address of a name.
+    fn question(&mut self, port: u16, query: &[u8]) {
+        let Some(question) = Question::read(query) else { return };
+        let from = SocketAddrV4::new(NEMU, DNS);
+        let own = question.name.eq_ignore_ascii_case("nemu") || !self.on;
+        if own || !question.wants_address {
+            let answer = question.answer(Some(if own { vec![NEMU] } else { vec![] }));
+            return self.wire.to_phone.push_back(datagram(from, port, &answer));
+        }
+        if Arc::strong_count(&self.threads) > THREADS {
+            return; // the phone asks again
+        }
+        let (sender, thread, allowed) = (self.answers.0.clone(), self.threads.clone(), self.allowed);
+        let look_up = move || {
+            let _thread = thread;
+            let found = (&question.name[..], 0).to_socket_addrs().ok();
+            // An address that may not be called is not told either.
+            let addresses = found.map(|found| {
+                let v4 = found.filter_map(|a| match a.ip() {
+                    IpAddr::V4(a) => Some(a),
+                    IpAddr::V6(a) => a.to_ipv4_mapped(),
+                });
+                v4.filter(|a| allowed(*a)).take(8).collect()
+            });
+            let _ = sender.send(datagram(from, port, &question.answer(addresses)));
+        };
+        let _ = thread::Builder::new().name("nemu-name".into()).spawn(look_up);
+    }
+}
+
+impl Peer {
+    /// Move data between the phone's `socket` and the other side.
+    fn poll(&mut self, socket: &mut Socket<'_>, on: bool) {
+        match self {
+            Peer::Page(request) => {
+                while socket.can_recv() {
+                    let _ = socket.recv(|data| (data.len(), request.extend_from_slice(data)));
+                }
+                if request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let _ = socket.send_slice(&page(on)); // it is smaller than the buffer
+                    socket.close();
+                    *self = Peer::Gone;
+                } else if request.len() > REQUEST || !socket.may_recv() && socket.may_send() {
+                    socket.abort();
+                }
+            }
+            Peer::Calling(result) => match result.try_recv() {
+                Ok(Some(stream)) => *self = Peer::Open(stream),
+                Ok(None) | Err(TryRecvError::Disconnected) => {
+                    socket.abort();
+                    *self = Peer::Gone;
+                }
+                Err(TryRecvError::Empty) => {}
+            },
+            Peer::Open(stream) => {
+                if !pass_on(stream, socket) {
+                    *self = Peer::Gone;
+                }
+            }
+            Peer::Gone => {
+                while socket.can_recv() {
+                    let _ = socket.recv(|data| (data.len(), ()));
+                }
+            }
+        }
+    }
+}
+
+/// Move data between two connections. False if the other side has ended or failed.
+fn pass_on(stream: &mut TcpStream, socket: &mut Socket<'_>) -> bool {
+    let mut failed = false;
+    let mut full = false;
+    while !failed && !full && socket.can_recv() {
+        let _ = socket.recv(|data| match stream.write(data) {
+            Ok(n) => {
+                full = n < data.len();
+                (n, ())
+            }
+            Err(e) => {
+                full = e.kind() == ErrorKind::WouldBlock;
+                failed = !full && e.kind() != ErrorKind::Interrupted;
+                (0, ())
+            }
+        });
+    }
+    let established = !matches!(socket.state(), tcp::State::Listen | tcp::State::SynReceived);
+    if established && !socket.may_recv() && !socket.can_recv() {
+        let _ = stream.shutdown(Shutdown::Write); // the phone has said everything
+    }
+    let mut empty = false;
+    let mut ended = false;
+    while !failed && !empty && !ended && socket.can_send() {
+        let _ = socket.send(|room| match stream.read(room) {
+            Ok(n) => {
+                ended = n == 0;
+                (n, ())
+            }
+            Err(e) => {
+                empty = e.kind() == ErrorKind::WouldBlock;
+                failed = !empty && e.kind() != ErrorKind::Interrupted;
+                (0, ())
+            }
+        });
+    }
+    if failed || !socket.is_open() {
+        socket.abort();
+    } else if ended {
+        socket.close();
+    }
+    !failed && !ended && socket.is_open()
+}
+
+fn instant(time: Duration) -> Instant {
+    Instant::from_micros(time.as_micros() as i64)
+}
+
+/// An IP packet with UDP for the phone.
+fn datagram(from: SocketAddrV4, port: u16, data: &[u8]) -> Vec<u8> {
+    let udp = UdpRepr { src_port: from.port(), dst_port: port };
+    let ip = Ipv4Repr {
+        src_addr: *from.ip(),
+        dst_addr: THE_PHONE,
+        next_header: IpProtocol::Udp,
+        payload_len: udp.header_len() + data.len(),
+        hop_limit: 64,
+    };
+    let mut checksums = ChecksumCapabilities::default();
+    checksums.udp = Checksum::Both;
+    let mut packet = vec![0; ip.buffer_len() + ip.payload_len];
+    let mut out = Ipv4Packet::new_unchecked(&mut packet);
+    ip.emit(&mut out, &checksums);
+    let mut payload = UdpPacket::new_unchecked(out.payload_mut());
+    udp.emit(&mut payload, &ip.src_addr.into(), &ip.dst_addr.into(), data.len(), |p| p.copy_from_slice(data), &checksums);
+    packet
+}
+
+/// A question about one name (RFC 1035).
+#[derive(Debug, PartialEq)]
+struct Question {
+    /// The identifier, and the question as it was asked.
+    id: [u8; 2],
+    question: Vec<u8>,
+    name: String,
+    wants_address: bool,
+}
+
+impl Question {
+    fn read(query: &[u8]) -> Option<Self> {
+        let (head, body) = query.split_at_checked(12)?;
+        // a query with one question
+        if head[2] & 0xF8 != 0 || head[4..6] != [0, 1] {
+            return None;
+        }
+        let mut name = String::new();
+        let mut at = 0;
+        loop {
+            let length = usize::from(*body.get(at)?);
+            at += 1;
+            if length == 0 {
+                break;
+            }
+            let label = body.get(at..at + length)?;
+            at += length;
+            if length > 63 || !label.iter().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')) {
+                return None;
+            }
+            if !name.is_empty() {
+                name.push('.');
+            }
+            name.extend(label.iter().map(|&c| char::from(c)));
+        }
+        let kind = body.get(at..at + 4)?;
+        let ok = !name.is_empty() && name.len() <= 253;
+        ok.then(|| Question { id: [head[0], head[1]], question: body[..at + 4].into(), name, wants_address: kind == [0, 1, 0, 1] })
+    }
+
+    /// `None` if there is no such name.
+    fn answer(&self, addresses: Option<Vec<Ipv4Addr>>) -> Vec<u8> {
+        let status = if addresses.is_some() { 0 } else { 3 };
+        let addresses = addresses.unwrap_or_default();
+        let count = if self.wants_address { addresses.len() as u8 } else { 0 };
+        let mut answer = [&self.id[..], &[0x81, 0x80 | status, 0, 1, 0, count, 0, 0, 0, 0], &self.question].concat();
+        for address in &addresses[..count.into()] {
+            // the name of the question, an address, for a minute
+            answer.extend([0xC0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4]);
+            answer.extend(address.octets());
+        }
+        answer
+    }
+}
+
+/// Nemu's own page.
+fn page(on: bool) -> Vec<u8> {
+    let text = if on {
+        "<p>The internet is switched on for this phone.</p><p><a href=\"http://frogfind.com/\">FrogFind</a>, a search engine for old browsers</p>"
+    } else {
+        "<p>The internet is switched off for this phone. You can switch it on in Nemu, in the settings of the phone.</p>"
+    };
+    let body = format!(
+        "<?xml version=\"1.0\"?>\n<!DOCTYPE html PUBLIC \"-//WAPFORUM//DTD XHTML Mobile 1.0//EN\" \
+         \"http://www.wapforum.org/DTD/xhtml-mobile10.dtd\">\n<html xmlns=\"http://www.w3.org/1999/xhtml\">\
+         <head><title>Nemu</title></head><body><h1>Nemu</h1><p>This page comes from Nemu itself.</p>{text}</body></html>"
+    );
+    let head = format!(
+        "HTTP/1.0 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    [head, body].concat().into()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{TcpListener, UdpSocket};
+
+    use super::*;
+
+    /// A phone with a TCP of its own.
+    struct Phone {
+        internet: Internet,
+        wire: Wire,
+        stack: Interface,
+        sockets: SocketSet<'static>,
+        now: Duration,
+        port: u16,
+        /// UDP that has come in.
+        heard: Vec<Vec<u8>>,
+    }
+
+    impl Phone {
+        fn new(on: bool) -> Self {
+            let mut wire = Wire::default();
+            let mut stack = Interface::new(Config::new(HardwareAddress::Ip), &mut wire, Instant::ZERO);
+            stack.update_ip_addrs(|a| a.push(IpCidr::new(IpAddress::Ipv4(THE_PHONE), 24)).unwrap());
+            stack.routes_mut().add_default_ipv4_route(NEMU).unwrap();
+            let internet = Internet::new(on);
+            Phone { internet, wire, stack, sockets: SocketSet::new(vec![]), now: Duration::ZERO, port: 1024, heard: vec![] }
+        }
+
+        fn call(&mut self, to: SocketAddrV4) -> SocketHandle {
+            self.port += 1;
+            let mut socket = Socket::new(SocketBuffer::new(vec![0; 8192]), SocketBuffer::new(vec![0; 8192]));
+            socket.connect(self.stack.context(), (IpAddress::Ipv4(*to.ip()), to.port()), self.port).unwrap();
+            self.sockets.add(socket)
+        }
+
+        /// Exchange packets for 10 ms of the phone's time.
+        fn step(&mut self) {
+            self.now += Duration::from_millis(10);
+            self.stack.poll(instant(self.now), &mut self.wire, &mut self.sockets);
+            while let Some(packet) = self.wire.to_phone.pop_front() {
+                self.internet.from_phone(self.now, packet);
+            }
+            self.internet.poll(self.now);
+            while let Some(packet) = self.internet.to_phone() {
+                assert!(packet.len() <= LONGEST);
+                match packet[9] {
+                    17 => self.heard.push(packet[28..].to_vec()),
+                    _ => self.wire.from_phone.push_back(packet),
+                }
+            }
+        }
+
+        /// Send `data`, and return what comes until the other side ends.
+        fn talk(&mut self, to: SocketAddrV4, data: &[u8]) -> Vec<u8> {
+            let (handle, mut sent, mut got) = (self.call(to), 0, vec![]);
+            for _ in 0..5000 {
+                self.step();
+                let socket = self.sockets.get_mut::<Socket>(handle);
+                if socket.can_send() && sent < data.len() {
+                    sent += socket.send_slice(&data[sent..]).unwrap();
+                }
+                while socket.can_recv() {
+                    socket.recv(|d| (d.len(), got.extend_from_slice(d))).unwrap();
+                }
+                if !socket.is_open() || socket.state() == tcp::State::CloseWait {
+                    socket.close();
+                    return got;
+                }
+                thread::sleep(Duration::from_micros(200));
+            }
+            panic!("no end after {} octets", got.len());
+        }
+
+        fn ask(&mut self, name: &str, kind: u8) -> Vec<u8> {
+            let mut query = vec![7, 8, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+            for label in name.split('.') {
+                query.push(label.len() as u8);
+                query.extend(label.bytes());
+            }
+            query.extend([0, 0, kind, 0, 1]);
+            self.send(SocketAddrV4::new(NEMU, DNS), &query);
+            for _ in 0..1000 {
+                self.step();
+                if let Some(answer) = self.heard.pop() {
+                    return answer;
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+            panic!("no answer about {name}");
+        }
+
+        fn send(&mut self, to: SocketAddrV4, data: &[u8]) {
+            let mut packet = datagram(SocketAddrV4::new(THE_PHONE, 1000), to.port(), data);
+            packet[16..20].copy_from_slice(&to.ip().octets());
+            self.internet.from_phone(self.now, packet);
+        }
+    }
+
+    fn at(address: [u8; 4], port: u16) -> SocketAddrV4 {
+        SocketAddrV4::new(address.into(), port)
+    }
+
+    #[test]
+    fn only_the_internet_is_public() {
+        for no in [
+            "0.0.0.0", "10.0.0.1", "100.64.0.1", "100.127.255.255", "127.0.0.1", "169.254.169.254", "172.16.0.1", "172.31.255.255",
+            "192.0.0.1", "192.0.2.1", "192.88.99.1", "192.168.1.1", "198.18.0.1", "198.19.0.1", "198.51.100.1", "203.0.113.1",
+            "224.0.0.1", "239.255.255.250", "240.0.0.1", "255.255.255.255",
+        ] {
+            assert!(!is_public(no.parse().unwrap()), "{no}");
+        }
+        for yes in ["1.1.1.1", "9.9.9.9", "100.63.0.1", "100.128.0.1", "172.15.0.1", "172.32.0.1", "192.167.0.1", "223.255.255.1"] {
+            assert!(is_public(yes.parse().unwrap()), "{yes}");
+        }
+    }
+
+    #[test]
+    fn without_the_internet_there_is_only_the_page() {
+        let mut phone = Phone::new(false);
+        let answer = phone.ask("example.org", 1);
+        assert_eq!((&answer[..8], &answer[answer.len() - 4..]), (&[7, 8, 0x81, 0x80, 0, 1, 0, 1][..], &HOST[..]));
+        assert_eq!(phone.ask("example.org", 28)[7], 0, "no IPv6");
+        for to in [HOST, [93, 184, 216, 34]] {
+            let page = String::from_utf8(phone.talk(at(to, HTTP), b"GET / HTTP/1.1\r\n\r\n")).unwrap();
+            assert!(page.starts_with("HTTP/1.0 200 OK\r\n") && page.contains("switched off") && page.ends_with("</html>"), "{page}");
+        }
+        assert_eq!(phone.talk(at([93, 184, 216, 34], 443), b"x"), b"", "refused");
+        phone.send(at([93, 184, 216, 34], 123), b"x");
+        assert!(phone.internet.talks.is_empty());
+        // a request without an end
+        assert_eq!(phone.talk(at(HOST, HTTP), &[b'x'; 9000]), b"");
+    }
+
+    #[test]
+    fn the_users_own_network_is_out_of_reach() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        server.set_nonblocking(true).unwrap();
+        let port = server.local_addr().unwrap().port();
+        let mut phone = Phone::new(true);
+        for address in [[127, 0, 0, 1], [192, 168, 1, 1], HOST] {
+            assert_eq!(phone.talk(at(address, port), b"x"), b"");
+            phone.send(at(address, port), b"x");
+        }
+        assert!(server.accept().is_err() && phone.internet.talks.is_empty());
+        // a name for such an address: nothing is told
+        assert_eq!(phone.ask("localhost", 1)[7], 0);
+    }
+
+    /// With a server on this computer, which only a test may reach.
+    #[test]
+    fn data_goes_both_ways_and_connections_end() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let to = at([127, 0, 0, 1], server.local_addr().unwrap().port());
+        let echo = thread::spawn(move || {
+            for stream in server.incoming().take(3) {
+                let mut stream = stream.unwrap();
+                let mut all = vec![0; 100_000];
+                stream.read_exact(&mut all).unwrap();
+                stream.write_all(&all).unwrap();
+            }
+        });
+        let mut phone = Phone::new(true);
+        phone.internet.allowed = |_| true;
+        let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+        for _ in 0..3 {
+            assert!(phone.talk(to, &data) == data);
+        }
+        echo.join().unwrap();
+        assert_eq!(phone.talk(to, b"x"), b"", "nobody is there any more");
+        for _ in 0..3000 {
+            phone.step();
+        }
+        assert!(phone.internet.calls.is_empty() && phone.internet.sockets.iter().count() == 0);
+
+        let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
+        phone.send(at([127, 0, 0, 1], peer.local_addr().unwrap().port()), b"ping");
+        let mut buffer = [0; 10];
+        let (n, from) = peer.recv_from(&mut buffer).unwrap();
+        assert_eq!(&buffer[..n], b"ping");
+        peer.send_to(&[1; 1473], from).unwrap(); // too long, lost
+        peer.send_to(b"pong", from).unwrap();
+        while phone.heard.is_empty() {
+            phone.step();
+        }
+        assert_eq!(phone.heard, [b"pong"]);
+        phone.now += TALK_ENDS;
+        phone.step();
+        assert!(phone.internet.talks.is_empty());
+    }
+
+    #[test]
+    fn there_are_limits() {
+        // nobody accepts, but the system picks up
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let to = at([127, 0, 0, 1], server.local_addr().unwrap().port());
+        let mut phone = Phone::new(true);
+        phone.internet.allowed = |_| true;
+        for _ in 0..CALLS + 5 {
+            phone.call(to);
+            phone.step();
+        }
+        assert_eq!(phone.internet.calls.len(), CALLS);
+        for i in 0..TALKS + 5 {
+            phone.send(at([127, 0, 0, 1], 40_000 + i as u16), b"x");
+        }
+        assert!(phone.internet.talks.len() <= TALKS);
+        for _ in 0..1000 {
+            phone.send(at(HOST, DNS), b"\x07\x08\x01\0\0\x01\0\0\0\0\0\0\x04nemu\0\0\x01\0\x01");
+        }
+        assert!(phone.internet.wire.to_phone.len() <= ANSWERS + PACKETS);
+        phone.internet.reset();
+        assert!(phone.internet.calls.is_empty() && phone.internet.to_phone().is_none());
+    }
+
+    #[test]
+    fn nonsense_from_the_phone_does_no_harm() {
+        let mut phone = Phone::new(false);
+        let mut seed = 1u32;
+        let mut random = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 24) as u8
+        };
+        for i in 0..50_000 {
+            let mut packet: Vec<u8> = (0..random() as usize % 80).map(|_| random()).collect();
+            if i % 2 == 0 {
+                packet = datagram(at(PHONE, 1), DNS, &packet);
+                packet[16..20].copy_from_slice(&HOST);
+            } else if packet.len() > 24 {
+                // a header that is right, for TCP to the page
+                packet[..20].copy_from_slice(&datagram(at(PHONE, 1), 1, &[0; 60])[..20]);
+                let length = packet.len() as u8;
+                (packet[3], packet[9]) = (length, 6);
+                packet[16..20].copy_from_slice(&HOST);
+                packet[22..24].copy_from_slice(&[0, 80]);
+            }
+            phone.internet.from_phone(phone.now, packet);
+            phone.step();
+        }
+        assert!(phone.internet.calls.len() <= CALLS);
+    }
+}
