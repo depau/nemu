@@ -104,8 +104,8 @@ fn a_key_counts_only_after_the_user_has_agreed() {
         }
     }
 
-    // and only if this device has no key of its own
-    for (own, joined) in [(None, evil), (Some(Key([9; 32])), [9; 32])] {
+    // and only if the other user has agreed too, and this device has no key of its own
+    for (own, agrees, joined) in [(None, true, true), (None, false, false), (Some(Key([9; 32])), true, false)] {
         let mut invitation = Invitation::new(&[], own, "host").unwrap();
         let mut wire = dial(&mut invitation);
         say(&mut wire, name);
@@ -113,8 +113,42 @@ fn a_key_counts_only_after_the_user_has_agreed() {
         say(&mut wire, &[&[REVEAL], &value]);
         until(|| met(&invitation.poll()));
         invitation.answer(true);
+        if agrees {
+            wire.send(&[AGREED]);
+        }
         say(&mut wire, &[&[KEY], &evil]);
-        assert_eq!(until(|| end(invitation.poll())), Progress::Joined(Key(joined)));
+        let end = until(|| end(invitation.poll()));
+        assert_eq!(end == Progress::Joined(Key(evil)), joined);
+    }
+}
+
+/// The key goes out only when both have agreed, whoever is first.
+#[test]
+fn nobody_gets_the_key_before_both_agree() {
+    let value = [1u8; 32];
+    for first in ["host", "guest"] {
+        let mut invitation = Invitation::new(&[], Some(Key([9; 32])), "host").unwrap();
+        let mut wire = dial(&mut invitation);
+        say(&mut wire, &[&[NAME, 0], &commitment(&value), b"x"]);
+        hear(&mut wire, || drop(invitation.poll())).unwrap();
+        say(&mut wire, &[&[REVEAL], &value]);
+        until(|| met(&invitation.poll()));
+        let mut heard = Vec::new();
+        for who in if first == "host" { ["host", "guest"] } else { ["guest", "host"] } {
+            assert!(!heard.iter().any(|m: &Vec<u8>| m[0] == KEY));
+            if who == "host" {
+                invitation.answer(true);
+            } else {
+                say(&mut wire, &[&[AGREED]]);
+            }
+            let begin = Instant::now();
+            while begin.elapsed() < Duration::from_millis(50) {
+                invitation.poll();
+                heard.extend(wire.poll(&mut Budget::new()).unwrap());
+            }
+        }
+        assert_eq!(heard, [vec![AGREED], [&[KEY], &[9; 32][..]].concat()]);
+        assert_eq!(invitation.poll(), Progress::Joined(Key([9; 32])));
     }
 }
 
@@ -145,22 +179,21 @@ fn everything_unexpected_ends_an_invitation() {
 #[test]
 fn everything_unexpected_ends_joining() {
     let host = |has_group| [&[NAME, has_group], &[3; 32][..], b"x"].concat();
-    let key = [&[AGREED], &[7; 32][..]].concat();
+    let key = [&[KEY], &[7; 32][..]].concat();
     let own = Some(Key([9; 32]));
     for (group, messages) in [
         (None, vec![host(1), host(1)]),
         (None, vec![key.clone()]),
+        (None, vec![vec![AGREED]]),
         (None, vec![vec![REFUSED]]),
         (None, vec![vec![EXPIRED]]),
-        (None, vec![host(1), key.clone(), key.clone()]),
         (None, vec![vec![NAME, 1]]),
-        (None, vec![host(0), vec![AGREED]]),
+        (None, vec![host(1), vec![AGREED], vec![AGREED]]),
         (None, vec![host(1), vec![AGREED, 7]]),
-        // the other one has none, so it would have to take this one's
-        (own.clone(), vec![host(0), key.clone()]),
-        // it has one, so this one's is none of its business
-        (own.clone(), vec![host(1), vec![AGREED]]),
-        (own.clone(), vec![vec![AGREED]]),
+        // before this device's user has agreed
+        (None, vec![host(1), key.clone()]),
+        (None, vec![host(1), vec![AGREED], key.clone()]),
+        (own.clone(), vec![host(0), vec![AGREED], key.clone()]),
     ] {
         let invitation = Invitation::new(&[], None, "host").unwrap();
         let (mut joining, listener) = intercept(&invitation, group);
@@ -339,17 +372,14 @@ fn one_forged_byte_does_not_end_joining() {
 #[test]
 fn nobody_joins_without_the_yes_of_its_own_user() {
     let (own, theirs) = (Key([9; 32]), Key([7; 32]));
-    let agreed = [&[AGREED], &theirs.0[..]].concat();
-    for (group, has_group, agreed, joined) in
-        [(None, 1, &agreed, &theirs), (Some(own.clone()), 1, &agreed, &theirs), (Some(own.clone()), 0, &vec![AGREED], &own)]
-    {
+    for (group, has_group, joined) in [(None, 1, &theirs), (Some(own.clone()), 1, &theirs), (Some(own.clone()), 0, &own)] {
         for agree in [false, true] {
             let invitation = Invitation::new(&[], None, "host").unwrap();
             let (mut joining, listener) = intercept(&invitation, group.clone());
             let mut wire = accept(&mut joining, &listener);
             // both in one packet
             wire.send(&[&[NAME, has_group], &[3; 32][..], b"x"].concat());
-            wire.send(agreed);
+            wire.send(&[AGREED]);
             wire.flush().unwrap();
             let mut kinds = Vec::new();
             until(|| {
@@ -364,7 +394,12 @@ fn nobody_joins_without_the_yes_of_its_own_user() {
             }
             joining.answer(agree);
             if agree {
-                assert_eq!(joining.poll(), Progress::Joined(joined.clone()));
+                assert_eq!(hear(&mut wire, || ()), Some(vec![AGREED]));
+                if joined == &theirs {
+                    assert!(met(&joining.poll()).is_some(), "without a key there is nothing to join");
+                    say(&mut wire, &[&[KEY], &theirs.0]);
+                }
+                assert_eq!(until(|| end(joining.poll())), Progress::Joined(joined.clone()));
             } else {
                 assert_eq!(joining.poll(), Progress::Refused);
                 assert_eq!(hear(&mut wire, || ()), Some(vec![REFUSED]));
@@ -386,7 +421,7 @@ fn the_guest_can_refuse() {
     until(|| {
         joining.poll();
         invitation.poll();
-        joining.host.as_ref()?.agrees.as_ref().map(drop)
+        joining.host.as_ref()?.consent.other.then_some(())
     });
     joining.answer(false);
     assert_eq!(until(|| end(invitation.poll())), Progress::Refused);

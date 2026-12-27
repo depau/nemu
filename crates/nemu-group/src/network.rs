@@ -64,9 +64,11 @@ pub(crate) fn random_here() -> Ipv4Addr {
     Ipv4Addr::new(127, a, b, c.clamp(1, 254))
 }
 
-/// Not reachable from the Internet.
+/// Not reachable from the Internet. 100.64.0.0/10 is for networks behind a provider's router, and
+/// VPNs such as Tailscale use it.
 pub(crate) fn local(address: Ipv4Addr) -> bool {
-    address.is_private() || address.is_link_local() || address.is_loopback()
+    let [a, b, ..] = address.octets();
+    address.is_private() || address.is_link_local() || address.is_loopback() || a == 100 && b & 0xC0 == 64
 }
 
 pub(crate) fn v4(address: SocketAddr) -> Option<SocketAddrV4> {
@@ -170,8 +172,8 @@ mod tests {
         assert!(home.contains([192, 168, 1, 200].into()) && !home.contains([192, 168, 2, 20].into()));
         assert_eq!(home.broadcast(), Ipv4Addr::new(192, 168, 1, 255));
         assert_eq!(network([172, 16, 5, 9], 20).broadcast(), Ipv4Addr::new(172, 16, 15, 255));
-        assert!(home.is_local() && network([169, 254, 1, 1], 16).is_local());
-        for (address, prefix) in [([8, 8, 8, 8], 24), ([100, 64, 0, 1], 10), ([192, 168, 1, 20], 32), ([10, 0, 0, 1], 0)] {
+        assert!(home.is_local() && network([169, 254, 1, 1], 16).is_local() && network([100, 127, 0, 1], 10).is_local());
+        for (address, prefix) in [([8, 8, 8, 8], 24), ([100, 128, 0, 1], 10), ([192, 168, 1, 20], 32), ([10, 0, 0, 1], 0)] {
             assert!(!network(address, prefix).is_local(), "{address:?}/{prefix}");
         }
     }

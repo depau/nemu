@@ -175,6 +175,31 @@ fn a_copy_of_a_phone_stays_out_of_range() {
     assert!(std::iter::from_fn(|| a.bluetooth.to_phone(3_000_000)).any(|p| p[1] == 2 && p[4] == 2), "a finds b");
 }
 
+/// The 2700 switches its Bluetooth on only for the search and again only for the call, when it sends
+/// a file and Bluetooth is off.
+#[test]
+fn a_call_reaches_a_phone_that_has_to_be_found_first() {
+    let key = Key::random();
+    let (mut a, mut b) = (phone(&key, "a", 1), phone(&key, "b", 2));
+    until(&mut [&mut a, &mut b], |p| members(p[0]).len() == 1);
+    a.bluetooth.from_phone(0, &[1, 0x1A, 0x0C, 1, 0]);
+    until(&mut [&mut a, &mut b], |p| members(p[1]).is_empty());
+    a.bluetooth.from_phone(0, &[1, 0x05, 0x04, 13, 2, 0, 0, 0, 0, 2, 0x18, 0xCC, 1, 0, 0, 0, 1]);
+    until(&mut [&mut a, &mut b], |p| p[1].bluetooth.links().count() == 1);
+
+    // nobody is called after the caller has given up
+    let mut c = phone(&key, "c", 3);
+    c.bluetooth.from_phone(0, &[1, 0x05, 0x04, 13, 4, 0, 0, 0, 0, 2, 0x18, 0xCC, 1, 0, 0, 0, 1]);
+    until(&mut [&mut c], |p| members(p[0]).is_empty());
+    while c.bluetooth.to_phone(60_000_000).is_some() {}
+    assert_eq!(c.bluetooth.links().count(), 0);
+    let mut d = phone(&key, "d", 4);
+    until(&mut [&mut c, &mut d], |p| members(p[0]).len() == 1);
+    let begin = Instant::now();
+    until(&mut [&mut c, &mut d], |_| begin.elapsed() > Duration::from_millis(100));
+    assert_eq!(d.bluetooth.links().count(), 0);
+}
+
 /// `from` calls `to`, and that one accepts.
 fn connect(phones: &mut [&mut Phone], from: usize, to: usize) {
     let address = |p: &Phone| p.bluetooth.state().address;
@@ -371,4 +396,21 @@ fn the_ninth_phone_waits_for_a_place() {
     phones.remove(0);
     let ninth = &mut phones[7];
     until(&mut [ninth], |p| p[0].group.port().is_some());
+}
+
+/// Phones that come and go find each other every time, and only once.
+#[test]
+fn a_search_finds_a_phone_that_connects_at_the_same_instant() {
+    let key = Key::random();
+    for n in 0..30 {
+        let (mut a, mut b) = (phone(&key, "a", 1), phone(&key, "b", 2));
+        if n % 2 == 0 {
+            a.bluetooth.from_phone(0, &[1, 0x1A, 0x0C, 1, 0]);
+        }
+        a.bluetooth.from_phone(0, &[1, 0x01, 0x04, 5, 0x33, 0x8B, 0x9E, 8, 0]);
+        let begin = Instant::now();
+        until(&mut [&mut a, &mut b], |p| begin.elapsed() > Duration::from_millis(60) && members(p[0]).len() == 1);
+        let found = std::iter::from_fn(|| a.bluetooth.to_phone(9_000_000)).filter(|p| p[1] == 2 || p[1] == 0x22).count();
+        assert_eq!(found, 1, "{n}");
+    }
 }

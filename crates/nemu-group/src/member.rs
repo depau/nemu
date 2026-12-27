@@ -25,6 +25,9 @@ pub const PORTS: RangeInclusive<u16> = 28470..=28477;
 const LOOK: Duration = Duration::from_secs(1);
 /// On the same computer, a port that nobody listens on refuses at once.
 const DIAL_HERE: Duration = Duration::from_millis(100);
+/// Two phones may connect to each other at the same instant. One connection is given up then, but
+/// only while the other one is younger than this.
+const SETTLED: Duration = Duration::from_millis(500);
 /// Between two calls into a network.
 const CALL: Duration = Duration::from_secs(5);
 /// In a network, connecting may take this long. A thread waits for it.
@@ -40,6 +43,8 @@ const PHONES: usize = 32;
 const CONNECTIONS: usize = 256;
 /// Links of one phone, and access codes that it answers to. No Bluetooth controller has more.
 const LINKS: usize = 7;
+/// Networks that one device is in.
+const ADDRESSES: usize = 8;
 const CODES: usize = 64;
 /// After this silence a phone shows that it is still there.
 const SIGN_OF_LIFE: Duration = Duration::from_secs(1);
@@ -86,7 +91,14 @@ struct Hello {
 /// A phone in range, for the user.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Member<'a> {
+    /// Another one for each start of a phone.
+    pub id: [u8; 8],
     pub names: &'a Names,
+    /// It runs on this device.
+    pub here: bool,
+    /// Where it can be reached, also in networks that this phone is not in now. It is only what
+    /// that phone says.
+    pub addresses: &'a [Ipv4Addr],
     pub paused: bool,
     /// It has a Bluetooth link to this phone.
     pub linked: bool,
@@ -126,6 +138,9 @@ struct Peer {
     told: Option<(State, Status)>,
     /// Those that it was told of, see [`Participant::others`].
     others: HashSet<SocketAddrV4>,
+    /// Those of its device, and what it knows of this one's.
+    addresses: Vec<Ipv4Addr>,
+    told_addresses: Vec<Ipv4Addr>,
     heard: Instant,
     spoke: Instant,
 }
@@ -151,6 +166,8 @@ pub struct Participant {
     seen: Seen,
     /// Whose messages come next.
     turn: usize,
+    /// Calls to phones that are not there yet, until the caller gives up.
+    calls: Vec<(Address, Air)>,
     places: HashMap<SocketAddrV4, Place>,
     dialling: Vec<(SocketAddrV4, JoinHandle<Option<TcpStream>>)>,
     looked: Option<Instant>,
@@ -170,6 +187,7 @@ impl Participant {
             peers: Vec::new(),
             seen: Seen::default(),
             turn: 0,
+            calls: Vec::new(),
             places: HashMap::new(),
             dialling: Vec::new(),
             looked: None,
@@ -242,7 +260,9 @@ impl Participant {
                 return None; // it cannot reach this phone
             }
             let linked = bluetooth.links().any(|a| a == address);
-            Some(Member { names: &p.hello.as_ref()?.names, paused: p.status.paused, linked })
+            let hello = p.hello.as_ref()?;
+            let here = p.wire.remote().ip().is_loopback();
+            Some(Member { id: hello.id, names: &hello.names, here, addresses: &p.addresses, paused: p.status.paused, linked })
         })
     }
 
@@ -265,19 +285,24 @@ impl Participant {
         same.filter_map(|p| p.hello.as_ref())
     }
 
+    /// Go out of range of everybody. The next [`Participant::step`] comes back.
+    pub fn leave(&mut self, bluetooth: &mut Controller, now: Time) {
+        self.doors.clear();
+        self.places.clear();
+        self.dialling.clear();
+        self.calls.clear();
+        (self.looked, self.called) = (None, None);
+        while !self.peers.is_empty() {
+            self.lose(0, bluetooth, now);
+        }
+    }
+
     /// Find the others and exchange messages with them. Call it after every slice of the
     /// phone's time, a few milliseconds at most while [`Controller::needs_real_time`]. While
     /// the phone is paused or waits, go on calling it about every 10 ms.
     pub fn step(&mut self, bluetooth: &mut Controller, now: Time) {
         if !bluetooth.is_on() {
-            self.doors.clear();
-            self.places.clear();
-            self.dialling.clear();
-            (self.looked, self.called) = (None, None);
-            while !self.peers.is_empty() {
-                self.lose(0, bluetooth, now);
-            }
-            return;
+            return self.leave(bluetooth, now);
         }
         self.open_doors();
         self.look();
@@ -297,13 +322,22 @@ impl Participant {
         let own = bluetooth.state();
         let away = self.same_address(own.address).is_some() || self.paused && status.links.is_empty();
         let own = if away { State::default() } else { own };
-        while let Some((to, message)) = bluetooth.to_air() {
+        // A phone whose Bluetooth was only on for this call has first to find the other one again.
+        let mut messages = std::mem::take(&mut self.calls);
+        messages.retain(|(to, _)| status.links.contains(to));
+        messages.extend(std::iter::from_fn(|| bluetooth.to_air()));
+        for (to, message) in messages {
             let peer = self.peers.iter_mut().find(|p| p.state.as_ref().is_some_and(|s| s.address == to));
-            if let Some(peer) = peer {
-                peer.say(&Message::Air(message));
+            let call = matches!(message, Air::Page { .. });
+            match peer {
+                Some(peer) if !call || peer.since.elapsed() >= SETTLED => peer.say(&Message::Air(message)),
+                _ if call => self.calls.push((to, message)),
+                _ => {}
             }
         }
         let others = self.others();
+        let open = self.doors.iter().map(|d| d.0.network).filter(|n| *n != Network::here());
+        let addresses: Vec<_> = open.map(|n| n.address).take(ADDRESSES).collect();
         for peer in self.peers.iter_mut().filter(|p| p.greeted) {
             // tell it again of a phone that was away
             peer.others.retain(|at| others.iter().any(|o| o.1 == *at));
@@ -311,6 +345,10 @@ impl Participant {
             // only to those who can reach them
             if !news.is_empty() && !peer.wire.remote().ip().is_loopback() {
                 peer.say(&Message::Others(news));
+            }
+            if peer.told_addresses != addresses && !peer.wire.remote().ip().is_loopback() {
+                peer.told_addresses.clone_from(&addresses);
+                peer.say(&Message::Addresses(addresses.clone()));
             }
             let told = peer.told.as_ref();
             let news = [told.is_none_or(|t| t.0 != own), told.is_none_or(|t| t.1 != status)];
@@ -474,6 +512,8 @@ impl Participant {
                 status: Status::default(),
                 told: None,
                 others: HashSet::new(),
+                addresses: Vec::new(),
+                told_addresses: Vec::new(),
                 heard: now,
                 spoke: now,
             };
@@ -484,9 +524,9 @@ impl Participant {
     fn hear(&mut self, i: usize, budget: &mut Budget, bluetooth: &mut Controller, now: Time) -> Option<()> {
         let peer = &mut self.peers[i];
         // the network that this connection goes through, if it is still there
-        let local = *peer.wire.local().ip();
+        let own = *peer.wire.local().ip();
         let here = Network::here();
-        let through = |n: Network| if n == here { local.is_loopback() } else { n.address == local };
+        let through = |n: Network| if n == here { own.is_loopback() } else { n.address == own };
         let port = self.doors.iter().find(|d| through(d.0.network))?.0.port;
         // who connects must also say something
         if peer.replaced || peer.hello.is_none() && peer.since.elapsed() > 2 * PATIENCE {
@@ -512,7 +552,7 @@ impl Participant {
                     if self.peers.iter().filter(|p| p.hello.is_some()).count() > PHONES {
                         return None;
                     }
-                    self.only_one(i, bluetooth)?;
+                    self.only_one(i)?;
                 }
                 (Message::State(state), _) if peer.hello.is_some() => {
                     let same = |p: &Peer| p.state.as_ref().is_some_and(|s| s.address == state.address);
@@ -536,6 +576,9 @@ impl Participant {
                 (Message::Air(_), Some(state)) if state.address == bluetooth.state().address => {}
                 (Message::Air(message), Some(state)) => bluetooth.from_air(now, state.address, message),
                 (Message::Alive, _) => {}
+                (Message::Addresses(addresses), _) => {
+                    peer.addresses = addresses.into_iter().filter(|a| local(*a) && !a.is_loopback()).collect();
+                }
                 (Message::Others(others), _) if peer.hello.is_some() => {
                     others.into_iter().for_each(|(id, at)| self.heard_of(id, at));
                 }
@@ -549,9 +592,10 @@ impl Participant {
     /// one side dialled both, it drops the second. Otherwise the one that the lower id dialled
     /// stays; both sides come to the same result. `None`: it is not this one.
     ///
-    /// Only a connection that is new itself is replaced, and none that carries a Bluetooth link,
-    /// because the new one could be from another member.
-    fn only_one(&mut self, new: usize, bluetooth: &Controller) -> Option<()> {
+    /// Only a connection that is new itself is replaced, and so none that carries a Bluetooth link,
+    /// because the new one could be from another member. Both sides decide this by about the
+    /// same clock, and a call waits for that long.
+    fn only_one(&mut self, new: usize) -> Option<()> {
         let id = self.peers[new].hello.as_ref()?.id;
         if id == self.id {
             return None;
@@ -565,7 +609,7 @@ impl Participant {
             return None;
         }
         let old = &self.peers[other];
-        if old.since.elapsed() > 2 * PATIENCE || old.state.as_ref().is_some_and(|s| bluetooth.links().any(|a| a == s.address)) {
+        if old.since.elapsed() >= SETTLED {
             return None;
         }
         // It stays in the list until the loop in `step` comes to it.
@@ -611,6 +655,8 @@ enum Message {
     Status(Status),
     /// See [`Participant::others`].
     Others(Vec<(Id, SocketAddrV4)>),
+    /// See [`Member::addresses`].
+    Addresses(Vec<Ipv4Addr>),
 }
 
 impl Message {
@@ -637,6 +683,7 @@ impl Message {
             Message::Air(Air::Encrypted(on)) => vec![14, (*on).into()],
             Message::Alive => vec![7],
             Message::Status(s) => [&[8, s.paused.into()], s.links.as_flattened()].concat(),
+            Message::Addresses(all) => [vec![15], all.iter().flat_map(Ipv4Addr::octets).collect()].concat(),
             Message::Others(others) => {
                 let one = |(id, at): &(Id, SocketAddrV4)| [&id[..], &at.ip().octets(), &at.port().to_be_bytes()].concat();
                 [vec![9], others.iter().flat_map(one).collect()].concat()
@@ -682,6 +729,9 @@ impl Message {
             (7, []) => Message::Alive,
             (8, [paused, links @ ..]) if links.len() <= LINKS * size_of::<Address>() => {
                 Message::Status(Status { paused: *paused != 0, links: links.as_chunks().0.to_vec() })
+            }
+            (15, all) if all.len() <= ADDRESSES * 4 => {
+                Message::Addresses(all.as_chunks::<4>().0.iter().map(|a| (*a).into()).collect())
             }
             (9, others) if others.len() <= PHONES * 14 => {
                 let one = |&[a, b, c, d, e, f, g, h, i, j, k, l, m, n]: &[u8; 14]| {
@@ -757,6 +807,7 @@ mod tests {
             assert_eq!(bluetooth.links().count(), 0);
         }
         // the real one still gets the call, with the PIN that belongs to it
+        a.peers.iter_mut().for_each(|p| p.since -= SETTLED);
         bluetooth.from_phone(0, &[&[1, 0x05, 0x04, 13], &B[..], &[0x18, 0xCC, 1, 0, 0, 0, 1]].concat());
         let (messages, there) = heard(&mut b, &mut a, &mut bluetooth);
         assert!(there && messages.contains(&Message::Air(Air::Page { secure: false })), "{messages:?}");
@@ -791,26 +842,24 @@ mod tests {
         }
     }
 
-    /// A connection with a link is not replaced, whoever has the same id.
+    /// A connection that can carry a link is not replaced, whoever has the same id.
     #[test]
     fn a_link_stays_with_its_connection() {
-        for linked in [false, true] {
+        for settled in [false, true] {
             let mut bluetooth = phone([1, 0, 0, 0, 0, 2]);
             let mut a = Participant::new(Key::random(), Names::default());
             a.step(&mut bluetooth, 0);
             let id = [0xFF; 8]; // higher than any other, so what this phone dialled would stay
             let _b = member(&mut a, &mut bluetooth, id, B);
-            if linked {
-                bluetooth.from_phone(0, &[&[1, 0x05, 0x04, 13], &B[..], &[0x18, 0xCC, 1, 0, 0, 0, 1]].concat());
-            }
             let first = a.peers.iter().position(|p| p.state.is_some()).unwrap();
             a.peers[first].dialled = false;
+            a.peers[first].since = Instant::now() - if settled { SETTLED } else { Duration::ZERO };
             let other = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
             a.add(TcpStream::connect(other.local_addr().unwrap()).unwrap(), true);
             let new = a.peers.len() - 1;
             a.peers[new].hello = Some(Hello { id, port: 1, started: Instant::now(), names: Names::default() });
-            assert_eq!(a.only_one(new, &bluetooth).is_none(), linked);
-            assert_eq!(a.peers[first].replaced, !linked);
+            assert_eq!(a.only_one(new).is_none(), settled);
+            assert_eq!(a.peers[first].replaced, !settled);
         }
     }
 
@@ -845,6 +894,8 @@ mod tests {
         let status = |n| Message::Status(Status { paused: false, links: vec![[1; 6]; n] }).write();
         let others = |n| Message::Others(vec![([1; 8], "10.0.0.1:28470".parse().unwrap()); n]).write();
         let state = |n| Message::State(State { access_codes: vec![[1; 3]; n], ..State::default() }).write();
+        let addresses = |n| Message::Addresses(vec![[10, 0, 0, 1].into(); n]).write();
+        assert!(Message::read(&addresses(ADDRESSES)).is_some() && Message::read(&addresses(ADDRESSES + 1)).is_none());
         for (good, bad) in [(status(LINKS), status(LINKS + 1)), (others(PHONES), others(PHONES + 1)), (state(CODES), state(CODES + 1))] {
             assert!(Message::read(&good).is_some() && Message::read(&bad).is_none());
         }
@@ -888,6 +939,7 @@ mod tests {
             Message::Air(Air::Authenticated { status: 5 }),
             Message::Air(Air::Encrypted(true)),
             Message::Alive,
+            Message::Addresses(vec![[10, 0, 0, 1].into(), [100, 64, 0, 7].into()]),
             Message::Status(Status { paused: true, links: vec![[1; 6], [2; 6]] }),
             Message::Others(vec![([3; 8], "192.168.1.20:28470".parse().unwrap()), ([4; 8], "10.0.0.1:1".parse().unwrap())]),
         ] {
