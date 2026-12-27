@@ -34,6 +34,34 @@ const PROFILES: [[u8; 12]; 6] = [
     [8, 1, 0x3A, 1, 4, 1, 1, 0x19, 0, 0, 0x0E, 0],
 ];
 
+/// The operator's logo that a phone shows in Nemu's network instead of its number, 72 x 14 dots.
+const LOGO: [&[u8; 35]; 10] = [
+    b"##...##............................",
+    b"###..##............................",
+    b"###..##............................",
+    b"####.##...####...#####.###...##..##",
+    b"##.#.##..##..##..##.###.###..##..##",
+    b"##.####..##..##..##..##..##..##..##",
+    b"##..###..######..##..##..##..##..##",
+    b"##..###..##......##..##..##..##..##",
+    b"##...##..##..##..##..##..##..##.###",
+    b"##...##...####...##..##..##...###.#",
+];
+
+/// As the firmware saves it when it comes in a message: the network 001 01, 5 bytes of unknown meaning, and
+/// the picture, 9 bytes for a line \[H, 5.79\].
+fn logo() -> [u8; 0x88] {
+    let mut saved = [0; 0x88];
+    saved[..3].copy_from_slice(&[0x00, 0xF1, 0x10]);
+    for (y, line) in LOGO.iter().enumerate() {
+        for x in (0..line.len()).filter(|&x| line[x] == b'#') {
+            let dot = (y + 2) * 72 + x + 18;
+            saved[8 + dot / 8] |= 0x80 >> (dot % 8);
+        }
+    }
+    saved
+}
+
 /// Where in the EEPROM the firmware keeps something. It has a directory of 18 things: number, place,
 /// size and 0, each 16 bits \[H, all images but 5.13\]. `usual` is the place in 5.79.
 fn place(firmware: &[u8], number: u16, size: u16, usual: usize) -> usize {
@@ -65,6 +93,8 @@ pub(crate) fn new_phone(size: usize, firmware: &[u8]) -> Vec<u8> {
     eeprom[0xC50..0xCB0].fill(0xFF);
     // With 0 here the keys are locked.
     eeprom[profiles - 0x66C] = 0xFF;
+    let place_of_logo = place(firmware, 0x745, 0x88, 0xA10).min(size - 0x88);
+    eeprom[place_of_logo..][..0x88].copy_from_slice(&logo());
     // Games: lights off, sounds and shakes on, as in a real phone that nobody had played on.
     (eeprom[games + 1], eeprom[games + 2]) = (1, 1);
     // The rest is what "Restore factory settings" writes, but for pieces of its memory that end up there.
