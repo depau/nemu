@@ -13,6 +13,13 @@
     android:paddingEnd="16dp"
     android:paddingBottom="8dp">
 
+    <ImageView
+        android:id="@+id/picture"
+        android:layout_width="20dp"
+        android:layout_height="48dp"
+        android:layout_marginEnd="14dp"
+        android:importantForAccessibility="no" />
+
     <LinearLayout
         android:layout_width="0dp"
         android:layout_height="wrap_content"
@@ -21,9 +28,11 @@
 
         <TextView
             android:id="@+id/phone_name"
-            style="@style/Text.Title"
+            style="@style/Text.Label"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content" />
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:maxLines="1" />
 
         <include
             android:id="@+id/condition"
@@ -31,7 +40,7 @@
     </LinearLayout>
 
     <TextView
-        style="@style/Button.Filled"
+        style="@style/Button.Tonal"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:clickable="false"

@@ -30,6 +30,7 @@ use jni::JNIEnv;
 use nemu_family_rap::{
     bootinfo::{rm561_boot_info, RM561_TAGS},
     dsp::samples_at,
+    identity::{Identity, Oddity, RANDOM},
     keypad::Key,
     nor::BLOCK_SIZE,
     nor_from_fpsx, RapMachine, NOR_SIZE,
@@ -64,6 +65,11 @@ const POWERED_OFF: jlong = -3;
 /// Bits in what `Nemu.playing` returns, above the 16 of the vibra motor's level.
 const SOUND: jint = 1 << 16;
 const MUSIC: jint = 1 << 17;
+
+/// Bits in what `Nemu.oddities` returns.
+const IMEI_LOCKS: jint = 1;
+const IMEI_ODD: jint = 2;
+const BLUETOOTH_ODD: jint = 4;
 
 /// What the machine thread does. It ends when the last sender is gone.
 enum Order {
@@ -184,7 +190,14 @@ fn first_flash(dir: &Path) -> Result<Rc<[u8]>, String> {
     nor_from_fpsx(&images).map_err(|e| e.to_string())
 }
 
-fn start_machine(dir: PathBuf, state: PathBuf) -> Result<Thread, String> {
+/// From the system's secure generator.
+fn random<const N: usize>() -> io::Result<[u8; N]> {
+    let mut bytes = [0; N];
+    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn start_machine(dir: PathBuf, state: PathBuf, identity: Identity, fake_sim: bool) -> Result<Thread, String> {
     // A saved flash wins; a first boot starts from the pristine image.
     let nor = match fs::read(state.join("nor.bin")) {
         Ok(saved) if saved.len() == NOR_SIZE => saved.into(),
@@ -204,9 +217,11 @@ fn start_machine(dir: PathBuf, state: PathBuf) -> Result<Thread, String> {
     machine.synthetic_drm_key = true;
     machine.cpu.idle_skip = true;
     machine.set_outputs(true);
-    let mut seed = [0; 32];
-    File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut seed)).map_err(|e| format!("random numbers: {e}"))?;
-    machine.set_random_seed(seed);
+    machine.set_random_seed(random().map_err(|e| format!("random numbers: {e}"))?);
+    machine.set_identity(identity);
+    if fake_sim {
+        machine.insert_fake_sim();
+    }
     let display = Arc::new(AtomicU8::new(DARK));
     // The first LIT comes from `machine_loop`: the panel is on long before there is a picture.
     let panel = display.clone();
@@ -349,20 +364,72 @@ fn ask<T>(order: impl FnOnce(Sender<T>) -> Order) -> Option<T> {
     rx.recv().ok()
 }
 
-/// Load the firmware or the saved phone and start the machine thread. Returns the error, or null.
+/// A new identity for a phone: IMEI, Bluetooth address, short and long serial number, one in
+/// each line. Null if the system has no random numbers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_eu_depau_nemu_Nemu_newIdentity(env: JNIEnv, _class: JClass) -> jstring {
+    let Ok(Identity { imei: Some(imei), bluetooth: Some(bluetooth), serial: Some(serial), long_serial: Some(long) }) =
+        random::<RANDOM>().map(Identity::from_random)
+    else {
+        return std::ptr::null_mut();
+    };
+    let text = format!("{imei}\n{bluetooth}\n{serial}\n{long}");
+    env.new_string(text).map_or(std::ptr::null_mut(), |s| s.into_raw())
+}
+
+/// What is odd about an IMEI and a Bluetooth address: [`IMEI_LOCKS`], [`IMEI_ODD`], [`BLUETOOTH_ODD`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_eu_depau_nemu_Nemu_oddities(
+    mut env: JNIEnv,
+    _class: JClass,
+    imei: JString,
+    bluetooth: JString,
+) -> jint {
+    let (imei, bluetooth) = (value(&mut env, &imei), value(&mut env, &bluetooth));
+    Identity { imei, bluetooth, ..Identity::default() }.oddities().into_iter().fold(0, |bits, oddity| {
+        bits | match oddity {
+            Oddity::ImeiLocks => IMEI_LOCKS,
+            Oddity::NoImei | Oddity::ImeiNotDigits | Oddity::ImeiCheckDigit => IMEI_ODD,
+            Oddity::NoBluetooth
+            | Oddity::BluetoothGroup
+            | Oddity::BluetoothManufacturer
+            | Oddity::BluetoothInquiry => BLUETOOTH_ODD,
+            Oddity::SerialCharacters => 0,
+        }
+    })
+}
+
+/// A part of an identity; `None` if the text is not one, and then the phone keeps what it has.
+fn value<T: std::str::FromStr>(env: &mut JNIEnv, text: &JString) -> Option<T> {
+    String::from(env.get_string(text).ok()?).parse().ok()
+}
+
+/// Load the firmware or the saved phone and start the machine thread, with an identity like
+/// that of `newIdentity`. Returns the error, or null.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn Java_eu_depau_nemu_Nemu_start(
     mut env: JNIEnv,
     _class: JClass,
     files_dir: JString,
     state_dir: JString,
+    imei: JString,
+    bluetooth: JString,
+    serial: JString,
+    long_serial: JString,
+    fake_sim: jboolean,
 ) -> jstring {
     if THREAD.lock().unwrap().is_some() {
         return std::ptr::null_mut();
     }
     let files: String = env.get_string(&files_dir).unwrap().into();
     let state: String = env.get_string(&state_dir).unwrap().into();
-    let started = start_machine(PathBuf::from(files), PathBuf::from(state)).map(|t| {
+    let identity = Identity {
+        imei: value(&mut env, &imei),
+        bluetooth: value(&mut env, &bluetooth),
+        serial: value(&mut env, &serial),
+        long_serial: value(&mut env, &long_serial),
+    };
+    let started = start_machine(files.into(), state.into(), identity, fake_sim == JNI_TRUE).map(|t| {
         *THREAD.lock().unwrap() = Some(t);
     });
     error_string(&env, started)

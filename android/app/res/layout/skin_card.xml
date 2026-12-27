@@ -2,8 +2,7 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:background="@drawable/choice_card"
-    android:focusable="true"
+    android:background="@drawable/card"
     android:orientation="horizontal"
     android:padding="18dp">
 
@@ -34,6 +33,13 @@
             android:layout_height="wrap_content" />
 
         <TextView
+            android:id="@+id/used"
+            style="@style/Text"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp" />
+
+        <TextView
             android:id="@+id/remove"
             style="@style/Button.Text"
             android:layout_width="wrap_content"
@@ -43,14 +49,4 @@
             android:text="Remove"
             android:textColor="@color/error" />
     </LinearLayout>
-
-    <RadioButton
-        android:id="@+id/radio"
-        android:layout_width="24dp"
-        android:layout_height="24dp"
-        android:background="@null"
-        android:button="@drawable/radio"
-        android:clickable="false"
-        android:focusable="false"
-        android:importantForAccessibility="no" />
 </LinearLayout>

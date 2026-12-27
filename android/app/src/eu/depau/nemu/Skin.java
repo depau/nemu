@@ -1,7 +1,6 @@
 package eu.depau.nemu;
 
 import android.content.Context;
-import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
@@ -175,14 +174,14 @@ final class Skin {
         List<String> others = new ArrayList<>();
         boolean fits = false;
         for (int i = 0; models != null && i < models.length(); i++) {
-            fits |= Phone.MODEL.equals(models.optString(i));
+            fits |= Firmware.MODEL.equals(models.optString(i));
             others.add(models.optString(i));
         }
         if (others.isEmpty()) problems.add(name + " does not say which phone it is for.");
         else if (!fits) problems.add(name + " is for " + String.join(", ", others) + ", which Nemu does not support.");
         // The keys of a phone that nemu does not know are not known either.
         else if (!missing.isEmpty()) problems.add(name + " has no area for: " + String.join(", ", missing)
-            + ". The " + Phone.NAME + " cannot be used without " + (missing.size() == 1 ? "it." : "them."));
+            + ". The " + Firmware.NAME + " cannot be used without " + (missing.size() == 1 ? "it." : "them."));
     }
 
     private static String text(JSONObject json, String field) {
@@ -287,13 +286,7 @@ final class Skin {
         }
     }
 
-    /** The id of the skin that the phone has on. */
-    static String current(Context c) {
-        SharedPreferences p = Settings.of(c);
-        return p.getString(Settings.SKIN, p.getBoolean(Settings.DEFAULT_LARGE, false) ? LARGE_KEYS : BUILT_IN);
-    }
-
-    /** The skin that the phone has on; null for the large keys, and if it is lost. */
+    /** Null for the large keys, and if it is lost. */
     static Skin find(Context c, String id) {
         for (Skin s : all(c)) if (s.id.equals(id)) return s;
         return null;

@@ -4,7 +4,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.Intent;
-import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.database.Cursor;
 import android.graphics.Rect;
@@ -16,8 +16,6 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.OpenableColumns;
-import android.text.SpannableString;
-import android.text.style.ImageSpan;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.LayoutInflater;
@@ -27,29 +25,27 @@ import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.RadioGroup;
-import android.widget.Switch;
 import android.widget.TextView;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.util.EnumMap;
+import java.util.ArrayDeque;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.function.Consumer;
 
-/** The running phone with its panel, and the places beside it: phones, skins and
- *  the settings. The phone itself is {@link Phone}. */
+/** The running phone with its panel, and the pages beside it. The phone itself is {@link Phone}. */
 public class MainActivity extends Activity implements Phone.Listener, Panel.Host {
-    enum Place { PHONE, PHONES, SKINS, SETTINGS }
+    enum Place { PHONE, HOME, ADD, PHONE_SETTINGS, SKINS, SETTINGS, FIRMWARE }
 
-    private static final int ADD_FIRMWARE = 1, REPLACE_FIRMWARE = 2, ADD_SKIN = 3;
+    static final int ADD_FIRMWARE = 1, REPLACE_FIRMWARE = 2, ADD_SKIN = 3;
     private static final int WIDE_DP = 600;
 
     /** The activity on the screen. An older one that Android destroys later must not turn
      *  the phone off. */
     private static MainActivity current;
 
-    /** A tablet: the panel is docked, and the navigation is a rail. */
+    /** A tablet: the panel is docked. */
     private boolean wide;
     private Phone phone;
     private Keypad keypad;
@@ -60,8 +56,8 @@ public class MainActivity extends Activity implements Phone.Listener, Panel.Host
     private Place place;
     /** Between `onStart` and `onStop`. */
     private boolean visible;
-    /** The place was opened from the phone, so Back returns there. */
-    private boolean fromPhone;
+    /** Where Back leads, the last one first. */
+    private final ArrayDeque<Place> before = new ArrayDeque<>();
 
     /** Everything; the message lies on top. */
     private FrameLayout root;
@@ -69,6 +65,10 @@ public class MainActivity extends Activity implements Phone.Listener, Panel.Host
     private FrameLayout stage;
     private FrameLayout faceHolder, sign;
     private Face face;
+    /** The phone and the skin that the face belongs to; the skin is null for the large keys. */
+    private Device faceOf;
+    private String faceId;
+    private Skin faceSkin;
     /** The face's view, for the runner thread; null while another place is shown. */
     private volatile View screen;
     private Phone.State signed;
@@ -77,14 +77,18 @@ public class MainActivity extends Activity implements Phone.Listener, Panel.Host
     private View snackbar;
     private boolean handleExplained;
 
-    /** The other places, with the navigation. */
+    /** The other places. */
     private LinearLayout places;
     private FrameLayout content;
     /** Leads back to the phone while it is on. */
     private View phoneBar;
-    private final Map<Place, View> navigation = new EnumMap<>(Place.class);
-    private Phones phones;
-    private Skins skins;
+    /** Null while the phone is shown. */
+    private Page page;
+    /** The phone that the page Phone settings is about. */
+    private Device settingsOf;
+    private AddPhone.Draft draft = new AddPhone.Draft();
+    /** Puts a skin on the phone from which the page Skins was opened, or null. */
+    private Consumer<String> useSkin;
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -93,13 +97,23 @@ public class MainActivity extends Activity implements Phone.Listener, Panel.Host
         setVolumeControlStream(AudioManager.STREAM_MUSIC); // also while the phone is quiet
         keypad = new Keypad(this, phone);
         lcd = new Lcd(phone);
-        SharedPreferences p = Settings.of(this);
-        boolean ready = p.getBoolean(Settings.STARTED, false) && !p.getBoolean(Settings.START_FAILED, false)
-            && phone.storage.missing().isEmpty();
-        build(phone.state().on() || ready ? Place.PHONE : Place.PHONES);
+        Device last = phone.device();
+        boolean ready = last != null && !last.failed && last.canStart();
+        Place first = phone.state().on() || ready ? Place.PHONE : Place.HOME;
+        if (saved != null && phone.device() != null) {
+            // Android made the activity again, for another size of text for example.
+            Place place = Place.valueOf(saved.getString("place", first.name()));
+            if (place != Place.PHONE_SETTINGS && place != Place.ADD) first = place;
+        }
+        build(first);
         phone.listener = this;
-        if (ready && phone.state() == Phone.State.OFF) phone.start();
+        if (saved == null && ready && phone.state() == Phone.State.OFF) phone.start(last);
         changed();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putString("place", place.name());
     }
 
     @Override public void onConfigurationChanged(Configuration c) {
@@ -132,72 +146,39 @@ public class MainActivity extends Activity implements Phone.Listener, Panel.Host
         root.addView(stage, new FrameLayout.LayoutParams(all, all));
 
         places = new LinearLayout(this);
+        places.setOrientation(LinearLayout.VERTICAL);
         places.setBackgroundColor(getColor(R.color.surface));
         content = new FrameLayout(this);
         phoneBar = LayoutInflater.from(this).inflate(R.layout.phone_bar, places, false);
-        ((TextView) phoneBar.findViewById(R.id.phone_name)).setText(Phone.NAME);
         phoneBar.setOnClickListener(v -> show(Place.PHONE));
-        LinearLayout page = new LinearLayout(this);
-        page.setOrientation(LinearLayout.VERTICAL);
-        page.addView(content, new LinearLayout.LayoutParams(all, 0, 1));
-        page.addView(phoneBar);
-        View bar = navigation();
-        int rail = Ui.dp(this, 80);
-        if (wide) {
-            places.addView(bar, new LinearLayout.LayoutParams(rail, all));
-            // One column, as wide as on a large smartphone.
-            places.addView(page, new LinearLayout.LayoutParams(Ui.dp(this, 412), all));
-        } else {
-            places.setOrientation(LinearLayout.VERTICAL);
-            places.addView(page, new LinearLayout.LayoutParams(all, 0, 1));
-            places.addView(bar, new LinearLayout.LayoutParams(all, rail));
-        }
+        places.addView(content, new LinearLayout.LayoutParams(all, 0, 1));
+        places.addView(phoneBar);
         root.addView(places, new FrameLayout.LayoutParams(all, all));
         setContentView(root);
-        show(first);
+        go(first);
     }
 
     // ---- Places ----
 
-    private View navigation() {
-        LinearLayout bar = new LinearLayout(this);
-        bar.setOrientation(wide ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
-        bar.setBackgroundColor(getColor(wide ? R.color.surface : R.color.surface_container));
-        if (wide) bar.setPadding(0, Ui.dp(this, 28), 0, 0);
-        navigation.clear();
-        item(bar, Place.PHONES, "Home", R.drawable.ic_phones);
-        item(bar, Place.SKINS, "Skins", R.drawable.ic_skins);
-        item(bar, Place.SETTINGS, "Settings", R.drawable.ic_settings);
-        return bar;
+    /** Go to a place, from which Back leads here again. */
+    void show(Place to) {
+        if (to == Place.PHONE || to == Place.HOME) before.clear();
+        else if (to != place) before.push(place);
+        if (to == Place.ADD) draft = new AddPhone.Draft();
+        go(to);
     }
 
-    private void item(LinearLayout bar, Place to, String label, int icon) {
-        View item = LayoutInflater.from(this).inflate(R.layout.nav_item, bar, false);
-        ((ImageView) item.findViewById(R.id.nav_icon)).setImageResource(icon);
-        ((TextView) item.findViewById(R.id.nav_label)).setText(label);
-        item.setOnClickListener(v -> show(to));
-        boolean across = bar.getOrientation() == LinearLayout.HORIZONTAL;
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
-            across ? 0 : LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT, across ? 1 : 0);
-        p.setMargins(0, across ? Ui.dp(this, 8) : 0, 0, across ? 0 : Ui.dp(this, 8));
-        bar.addView(item, p);
-        navigation.put(to, item);
-    }
-
-    /** Go to a place: the old one fades out, then the new one in. */
-    private void show(Place to) {
+    /** The old place fades out, then the new one in. */
+    private void go(Place to) {
         keypad.releaseAll();
         Place from = place;
-        if (to == Place.PHONE) fromPhone = false;
-        else if (from == Place.PHONE) fromPhone = phone.state().on();
         place = to;
-        for (Map.Entry<Place, View> e : navigation.entrySet()) e.getValue().setSelected(e.getKey() == to);
         if (from == null || from == to) {
             fill();
             return;
         }
         closeSnackbar();
-        // The navigation stays where it is between two places that have it.
+        // The bar with the phone stays where it is between two pages.
         View leaving = from == Place.PHONE ? stage : to == Place.PHONE ? places : content;
         View coming = to == Place.PHONE ? stage : from == Place.PHONE ? places : content;
         leaving.animate().alpha(0).setDuration(90).setInterpolator(Motion.STANDARD).withEndAction(() -> {
@@ -208,6 +189,17 @@ public class MainActivity extends Activity implements Phone.Listener, Panel.Host
         });
     }
 
+    void settingsOf(Device d) {
+        settingsOf = d;
+        show(Place.PHONE_SETTINGS);
+    }
+
+    /** `use` puts a skin on a phone, for the one that the user adds there; or null. */
+    void showSkins(Consumer<String> use) {
+        useSkin = use;
+        show(Place.SKINS);
+    }
+
     /** Put the content of `place` on the screen. */
     private void fill() {
         keypad.releaseAll();
@@ -216,138 +208,70 @@ public class MainActivity extends Activity implements Phone.Listener, Panel.Host
         Ui.show(places, !running);
         screen = running ? face.view() : null;
         getWindow().setStatusBarColor(running ? 0xFF000000 : getColor(R.color.surface));
-        getWindow().setNavigationBarColor(running ? 0xFF000000
-            : getColor(wide ? R.color.surface : R.color.surface_container));
+        getWindow().setNavigationBarColor(running ? 0xFF000000 : getColor(R.color.surface));
         content.removeAllViews();
-        phones = null;
-        skins = null;
+        page = null;
         switch (place) {
-            case PHONES:
-                phones = new Phones(this, content, phone, lcd);
-                phones.go.setOnClickListener(v -> {
-                    if (!phone.storage.missing().isEmpty()) {
-                        pick(ADD_FIRMWARE);
-                        return;
-                    }
-                    show(Place.PHONE);
-                    start();
-                });
-                phones.view.findViewById(R.id.turn_off).setOnClickListener(v -> turnOff());
-                phones.view.findViewById(R.id.replace).setOnClickListener(v -> Ui.ask(this,
-                    "Replace the firmware of " + Phone.NAME + "?",
-                    "This deletes the phone storage: contacts, messages, settings and apps. The new firmware starts empty.",
-                    "Replace firmware", true, () -> pick(REPLACE_FIRMWARE)));
-                content.addView(phones.view);
-                break;
-            case SKINS:
-                skins = new Skins(this, content, this::wear, () -> {
-                    changeFace(null);
-                    panel.skinsChanged();
-                });
-                skins.view.findViewById(R.id.add).setOnClickListener(v -> pick(ADD_SKIN));
-                content.addView(skins.view);
-                break;
-            case SETTINGS:
-                content.addView(settings());
-                break;
+            case HOME: page = new Home(this, content, lcd); break;
+            case ADD: page = new AddPhone(this, content, draft); break;
+            case PHONE_SETTINGS: page = new PhoneSettings(this, content, settingsOf); break;
+            case SKINS: page = new Skins(this, content); break;
+            case SETTINGS: page = new SettingsPage(this, content, keypad); break;
+            case FIRMWARE: page = new FirmwarePage(this, content); break;
             default:
                 if (handleExplained || panel.isOpen()
                     || Settings.of(this).getBoolean(Settings.PANEL_KNOWN, false)) break;
                 handleExplained = true;
                 if (snackbar == null) snackbar("Tap the handle at the right edge to open the panel", "", null);
         }
+        if (page != null) {
+            FrameLayout.LayoutParams all = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER_HORIZONTAL);
+            // Lines of text get no longer than on a large smartphone turned sideways.
+            if (wide && place != Place.HOME) all.width = Ui.dp(this, 600);
+            content.addView(page.view, all);
+        }
         changed();
     }
 
-    @Override public void open(Place to) {
-        if (!wide) panel.set(false);
-        show(to);
+    @Override public void openHome() {
+        leavePanel();
+        show(Place.HOME);
+    }
+
+    @Override public void openPhoneSettings() {
+        leavePanel();
+        settingsOf(phone.device());
+    }
+
+    @Override public void openSkins() {
+        leavePanel();
+        showSkins(this::wear);
     }
 
     @Override public void onBackPressed() {
-        if (place == Place.PHONE) {
-            if (panel.isOpen() && !wide) panel.set(false);
-            else {
-                show(Place.PHONES);
-                fromPhone = false; // Back leaves the app now
-            }
-        } else if (fromPhone) {
-            show(Place.PHONE);
-        } else if (place != Place.PHONES) {
-            show(Place.PHONES);
-        } else {
-            finish();
-        }
-    }
-
-    private View settings() {
-        SharedPreferences p = Settings.of(this);
-        View v = LayoutInflater.from(this).inflate(R.layout.settings, content, false);
-        Switch vibration = v.findViewById(R.id.vibration);
-        RadioGroup strength = v.findViewById(R.id.strength);
-        boolean vibrates = keypad.vibrator != null;
-        Ui.show(vibration, vibrates);
-        Ui.show(v.findViewById(R.id.vibration_line), vibrates);
-        vibration.setChecked(p.getBoolean(Settings.VIBRATION, true));
-        Ui.show(strength, keypad.hasStrength() && vibration.isChecked());
-        vibration.setOnCheckedChangeListener((b, on) -> {
-            p.edit().putBoolean(Settings.VIBRATION, on).apply();
-            keypad.configure();
-            Ui.show(strength, keypad.hasStrength() && on);
-        });
-        Switch own = v.findViewById(R.id.phone_vibration);
-        Ui.show(own, vibrates);
-        own.setChecked(p.getBoolean(Settings.PHONE_VIBRATION, true));
-        own.setOnCheckedChangeListener((b, on) -> p.edit().putBoolean(Settings.PHONE_VIBRATION, on).apply());
-        ViewGroup steps = strength;
-        for (int i = 0; i < steps.getChildCount(); i++) {
-            int step = i;
-            steps.getChildAt(i).setOnClickListener(b -> {
-                p.edit().putInt(Settings.STRENGTH, step).apply();
-                keypad.configure();
-                keypad.playClick();
-                markSegment(strength);
-            });
-        }
-        strength.setClipToOutline(true); // the chosen part keeps the round ends
-        strength.check(steps.getChildAt(p.getInt(Settings.STRENGTH, 1)).getId());
-        markSegment(strength);
-        RadioGroup skin = v.findViewById(R.id.default_skin);
-        skin.check(p.getBoolean(Settings.DEFAULT_LARGE, false) ? R.id.large_keys : R.id.own_skin);
-        skin.setOnCheckedChangeListener((g, id) -> {
-            p.edit().putBoolean(Settings.DEFAULT_LARGE, id == R.id.large_keys).apply();
-            changeFace(null);
-            panel.skinChanged();
-        });
-        return v;
-    }
-
-    /** A check mark before the chosen label, because colour alone is not enough. */
-    private void markSegment(RadioGroup group) {
-        for (int i = 0; i < group.getChildCount(); i++) {
-            TextView segment = (TextView) group.getChildAt(i);
-            String label = segment.getText().toString().replace("\uFFFC", "").trim();
-            segment.setContentDescription(label);
-            SpannableString text = new SpannableString("\uFFFC  " + label);
-            Drawable check = getDrawable(R.drawable.ic_check);
-            check.setBounds(0, 0, Ui.dp(this, 18), Ui.dp(this, 18));
-            text.setSpan(new ImageSpan(check, ImageSpan.ALIGN_CENTER), 0, 1, 0);
-            segment.setText(segment.getId() == group.getCheckedRadioButtonId() ? text : label);
-        }
+        if (place == Place.PHONE && panel.isOpen() && !wide) panel.set(false);
+        else if (!before.isEmpty()) go(before.pop());
+        else if (place != Place.HOME) show(Place.HOME);
+        else finish();
     }
 
     // ---- The running phone ----
 
+    private String skinOf(Device d) { return d == null ? Skin.BUILT_IN : d.skin; }
+
     /** The face with the chosen skin, or the large keys if that cannot be loaded. For the start, when there
      *  is nothing else to show meanwhile. */
     private void showFace() {
-        String id = Skin.current(this);
+        faceOf = phone.device();
+        faceId = skinOf(faceOf);
         Skin.Pictures pictures = null;
         try {
-            pictures = Skin.pictures(this, id);
+            pictures = Skin.pictures(this, faceId);
         } catch (IOException e) {
-            notLoaded(id, e);
+            notLoaded(faceId, e);
         }
+        faceSkin = pictures == null ? null : pictures.skin;
         face = face(pictures);
         faceHolder.removeAllViews();
         faceHolder.addView(root(face));
@@ -365,26 +289,40 @@ public class MainActivity extends Activity implements Phone.Listener, Panel.Host
     private void notLoaded(String id, IOException e) {
         Log.e(Phone.TAG, "skin " + id + ": " + e);
         Skin skin = Skin.find(this, id);
-        snackbar((skin == null ? "The skin" : skin.name) + " could not be loaded", "Skins", () -> show(Place.SKINS));
+        snackbar((skin == null ? "The skin" : skin.name) + " could not be loaded", "Skins", () -> showSkins(this::wear));
     }
 
-    @Override public void wear(String id) {
-        if (id.equals(Skin.current(this))) return;
-        String before = Settings.of(this).getString(Settings.SKIN, null);
-        Settings.of(this).edit().putString(Settings.SKIN, id).apply();
+    @Override public void wear(String id) { wear(phone.device(), id); }
+
+    /** Put a skin on a phone. */
+    void wear(Device d, String id) {
+        if (id.equals(d.skin)) return;
+        String old = d.skin;
+        wearing(d, id);
+        if (d == phone.device()) changeFace(() -> wearing(d, old));
+    }
+
+    private void wearing(Device d, String id) {
+        d.skin = id;
+        d.save();
         panel.skinChanged();
-        changeFace(() -> {
-            // Null takes the preference away, as it was before the first choice.
-            Settings.of(this).edit().putString(Settings.SKIN, before).apply();
-            panel.skinChanged();
-            if (skins != null) skins.fill();
-        });
+        if (page != null) page.skinChanged();
     }
 
-    /** Fade to the chosen skin, when its pictures are read. If they cannot be, `undo` takes the choice back
-     *  and the old face stays; without one the large keys come. */
+    /** Skins were added, replaced or removed. */
+    void skinsChanged() {
+        faceId = null; // the same id may have other pictures
+        changeFace(null);
+        panel.skinsChanged();
+        if (page != null) page.skinsChanged();
+    }
+
+    /** Fade to the skin of the phone, when its pictures are read. If they cannot be, `undo` takes the choice
+     *  back and the old face stays; without one the large keys come. */
     private void changeFace(Runnable undo) {
-        String id = Skin.current(this);
+        Device device = faceOf = phone.device();
+        String id = skinOf(device);
+        if (id.equals(faceId)) return;
         Ui.<Object>later(() -> {
             try {
                 return Skin.pictures(this, id);
@@ -393,7 +331,7 @@ public class MainActivity extends Activity implements Phone.Listener, Panel.Host
             }
         }, loaded -> {
             // Another one was chosen meanwhile, or the activity is gone.
-            if (isDestroyed() || !id.equals(Skin.current(this))) return;
+            if (isDestroyed() || device != phone.device() || !id.equals(skinOf(device))) return;
             if (loaded instanceof IOException) {
                 notLoaded(id, (IOException) loaded);
                 if (undo != null) {
@@ -402,6 +340,8 @@ public class MainActivity extends Activity implements Phone.Listener, Panel.Host
                 }
                 loaded = null;
             }
+            faceId = id;
+            faceSkin = loaded == null ? null : ((Skin.Pictures) loaded).skin;
             keypad.releaseAll();
             face = face((Skin.Pictures) loaded);
             View next = root(face);
@@ -460,18 +400,42 @@ public class MainActivity extends Activity implements Phone.Listener, Panel.Host
                 sign.addView(button("Resume", R.drawable.ic_play, v -> phone.resume()));
                 break;
             case OFF:
+                if (phone.refusesImei()) {
+                    View refused = notice(R.drawable.ic_power, R.color.on_surface,
+                        "The phone switched itself off.", "It does not accept its IMEI.");
+                    View reset = refused.findViewById(R.id.notice_reset);
+                    Ui.show(reset, true);
+                    refused.findViewById(R.id.notice_start).setBackgroundResource(R.drawable.button_tonal);
+                    ((TextView) refused.findViewById(R.id.notice_start)).setTextColor(getColor(R.color.on_secondary_container));
+                    reset.setOnClickListener(v -> {
+                        phone.device().imei = Nemu.newIdentity().split("\n")[0];
+                        phone.device().save();
+                        start();
+                    });
+                    sign.addView(refused);
+                    break;
+                }
                 sign.addView(button("Start", R.drawable.ic_power, v -> start()));
                 break;
             case CRASHED:
-                View notice = LayoutInflater.from(this).inflate(R.layout.crash_notice, sign, false);
-                ((FrameLayout.LayoutParams) notice.getLayoutParams()).gravity = Gravity.CENTER;
-                ((TextView) notice.findViewById(R.id.crash_text)).setText(Ui.lost(this, phone));
-                notice.findViewById(R.id.crash_start).setOnClickListener(v -> start());
+                View notice = notice(R.drawable.ic_error, R.color.error, "The phone crashed", Ui.lost(this, phone));
                 sign.addView(notice);
                 break;
             default:
         }
         if (sign.getChildCount() > before) Motion.sign(sign.getChildAt(before), true);
+    }
+
+    private View notice(int icon, int color, String title, String text) {
+        View notice = LayoutInflater.from(this).inflate(R.layout.notice, sign, false);
+        ((FrameLayout.LayoutParams) notice.getLayoutParams()).gravity = Gravity.CENTER;
+        ImageView image = notice.findViewById(R.id.notice_icon);
+        image.setImageResource(icon);
+        image.setImageTintList(ColorStateList.valueOf(getColor(color)));
+        ((TextView) notice.findViewById(R.id.notice_title)).setText(title);
+        ((TextView) notice.findViewById(R.id.notice_text)).setText(text);
+        notice.findViewById(R.id.notice_start).setOnClickListener(v -> start());
+        return notice;
     }
 
     private View button(String label, int icon, View.OnClickListener action) {
@@ -526,9 +490,24 @@ public class MainActivity extends Activity implements Phone.Listener, Panel.Host
         });
     }
 
-    @Override public void start() {
+    @Override public void start() { start(phone.device()); }
+
+    /** Start a phone and show it. If another one is on, ask before that is turned off. */
+    void start(Device d) {
+        if (!d.canStart()) {
+            show(Place.FIRMWARE);
+        } else if (phone.state().on() && !phone.on(d)) {
+            Ui.ask(this, "Start " + d.name + "?", "Only one phone runs at a time, so " + phone.device().name
+                + " is turned off. Open apps and unfinished text there are lost.", "Start", false, () -> begin(d));
+        } else {
+            begin(d);
+        }
+    }
+
+    private void begin(Device d) {
         leavePanel();
-        phone.start();
+        phone.start(d);
+        if (place != Place.PHONE) show(Place.PHONE);
     }
 
     private void leavePanel() {
@@ -540,13 +519,13 @@ public class MainActivity extends Activity implements Phone.Listener, Panel.Host
         closeSnackbar();
         View bar = LayoutInflater.from(this).inflate(R.layout.snackbar, root, false);
         FrameLayout.LayoutParams at = (FrameLayout.LayoutParams) bar.getLayoutParams();
-        // Over the phone it leaves the handle free, elsewhere the navigation.
+        // Over the phone it leaves the handle free, elsewhere the bar.
         // Null is the start, which can only be about the phone.
         boolean overPhone = place == null || place == Place.PHONE;
-        int side = Ui.dp(this, 16), navigation = Ui.dp(this, 80);
+        int side = Ui.dp(this, 16);
         if (wide) at.width = Ui.dp(this, 380);
-        at.setMargins(wide && !overPhone ? navigation + side : side, 0, overPhone ? Ui.dp(this, 56) : side,
-            overPhone ? side : (wide ? 0 : navigation) + phoneBar.getHeight() + side);
+        at.setMargins(side, 0, overPhone ? Ui.dp(this, 56) : side,
+            side + (overPhone || phoneBar.getVisibility() != View.VISIBLE ? 0 : phoneBar.getHeight()));
         ((TextView) bar.findViewById(R.id.snackbar_text)).setText(text);
         TextView button = bar.findViewById(R.id.snackbar_action);
         Ui.show(button, run != null);
@@ -575,12 +554,21 @@ public class MainActivity extends Activity implements Phone.Listener, Panel.Host
     @Override public void changed() {
         Phone.State state = phone.state();
         if (state == Phone.State.OFF && phone.startError() != null && place == Place.PHONE) {
-            show(Place.PHONES);
+            show(Place.HOME);
             return;
         }
-        if (phones != null) phones.update();
+        if (faceOf != phone.device()) {
+            changeFace(null);
+            panel.skinsChanged();
+        }
+        if (page != null) page.update();
         Ui.show(phoneBar, state.on());
-        Ui.condition(phoneBar.findViewById(R.id.condition), state);
+        if (state.on() && place != Place.PHONE) {
+            Ui.condition(phoneBar.findViewById(R.id.condition), state);
+            Ui.text(phoneBar.findViewById(R.id.phone_name), phone.device().name);
+            ((ImageView) phoneBar.findViewById(R.id.picture)).setImageBitmap(
+                Skins.picture(this, faceSkin, Ui.dp(this, 20), lcd));
+        }
         if (state != signed) face.view().invalidate();
         updateSign();
         panel.update();
@@ -606,7 +594,7 @@ public class MainActivity extends Activity implements Phone.Listener, Panel.Host
 
     // ---- Files from the user ----
 
-    private void pick(int request) {
+    void pick(int request) {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
             .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, request != ADD_SKIN);
         startActivityForResult(i, request);
@@ -636,8 +624,8 @@ public class MainActivity extends Activity implements Phone.Listener, Panel.Host
                     return () -> refused(file.getKey(), "It cannot be read: " + e.getMessage() + ".");
                 }
             }
-            String problems = Phones.install(phone, chosen, request == REPLACE_FIRMWARE);
-            return () -> { if (phones != null) phones.refused(problems); };
+            String problems = Firmware.install(this, chosen, request == REPLACE_FIRMWARE);
+            return () -> { if (page != null) page.firmwareChanged(problems); };
         }, answer -> { if (!isDestroyed()) answer.run(); });
     }
 
@@ -652,10 +640,10 @@ public class MainActivity extends Activity implements Phone.Listener, Panel.Host
         if (!c.problems.isEmpty()) {
             refused(c.name, String.join("\n\n", c.problems));
         } else if (c.replaces != null) {
+            String used = Device.wearing(this, c.skin.id);
             Ui.ask(this, "Replace " + c.replaces.name + " version " + c.replaces.version + " with " + c.skin.version + "?",
-                c.skin.id.equals(Skin.current(this))
-                    ? "The " + Phone.NAME + " uses it, so its skin changes at once." : null,
-                "Replace", false, () -> install(c));
+                used.isEmpty() ? null : used + (used.contains(", ") ? " use it, so their skins change at once."
+                    : " uses it, so its skin changes at once."), "Replace", false, () -> install(c));
         } else {
             install(c);
         }
@@ -666,8 +654,11 @@ public class MainActivity extends Activity implements Phone.Listener, Panel.Host
             c.install();
         } catch (IOException e) {
             refused(c.name, "It could not be installed: " + e.getMessage() + ".");
+            return;
         }
-        if (skins != null) skins.refresh();
+        skinsChanged();
+        Consumer<String> use = useSkin;
+        snackbar(c.name + " added", "Use", use == null ? null : () -> use.accept(c.skin.id));
     }
 
     private void refused(String name, String reasons) {

@@ -12,6 +12,7 @@ const LEAST: f64 = 50.0;
 /// A target from here on is no limit.
 pub const NO_LIMIT: u32 = 1000;
 /// The target while the phone starts: 100 %, and nobody waits, so the clock may lag.
+/// Slowed down in the first second of its first start, the phone hangs for good.
 pub const STARTING: u32 = 0;
 
 /// Decides once in this much time.

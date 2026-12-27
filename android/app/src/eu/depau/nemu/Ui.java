@@ -93,8 +93,8 @@ final class Ui {
     /** What a crash costs. A clock time, because an age would go on growing. */
     static String lost(Context c, Phone phone) {
         long saved = phone.savedAt();
-        if (saved == 0) return phone.storage.ownFirmware()
-            ? "It starts again empty." : "It starts again as it came with the app.";
+        if (saved == 0) return phone.device().packed
+            ? "It starts again as it came with the app." : "It starts again empty.";
         String time = DateFormat.getTimeFormat(c).format(new Date(saved));
         return "Everything since " + time + (DateUtils.isToday(saved) ? " today"
             : " on " + DateFormat.getMediumDateFormat(c).format(new Date(saved))) + " is lost.";

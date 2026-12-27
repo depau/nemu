@@ -168,20 +168,7 @@
                     android:paddingBottom="8dp"
                     android:visibility="gone">
 
-                    <TextView
-                        android:id="@+id/skin_more"
-                        style="@style/Text"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:background="?android:attr/selectableItemBackground"
-                        android:drawableEnd="@drawable/ic_chevron"
-                        android:drawableTint="@color/on_surface_variant"
-                        android:focusable="true"
-                        android:gravity="center_vertical"
-                        android:minHeight="48dp"
-                        android:paddingStart="16dp"
-                        android:paddingEnd="16dp"
-                        android:text="Add or remove skins" />
+                    <include layout="@layout/skin_more" />
                 </LinearLayout>
             </LinearLayout>
 
@@ -284,15 +271,18 @@
         android:showDividers="middle">
 
         <TextView
-            android:id="@+id/phones"
+            android:id="@+id/home"
             style="@style/Link"
-            android:drawableStart="@drawable/ic_phones"
+            android:layout_width="wrap_content"
+            android:layout_weight="0"
+            android:paddingEnd="16dp"
+            android:drawableStart="@drawable/ic_home"
             android:text="Home" />
 
         <TextView
-            android:id="@+id/settings"
+            android:id="@+id/phone_settings"
             style="@style/Link"
             android:drawableStart="@drawable/ic_settings"
-            android:text="Settings" />
+            android:text="Phone settings" />
     </LinearLayout>
 </LinearLayout>

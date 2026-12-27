@@ -14,8 +14,19 @@ final class Nemu {
     static final int NO_LIMIT = 1000, STARTING = 0;
 
     /** Load the phone and start the machine thread. `filesDir` holds the three
-     *  flash files, `stateDir` the saved phone. Returns the error, or null. */
-    static native String start(String filesDir, String stateDir);
+     *  flash files, `stateDir` the saved phone. A part of the identity that the phone cannot take is
+     *  left out. Returns the error, or null. */
+    static native String start(String filesDir, String stateDir, String imei, String bluetooth, String serial,
+        String longSerial, boolean fakeSim);
+
+    /** IMEI, Bluetooth address, short and long serial number for a new phone, in four lines. */
+    static native String newIdentity();
+
+    /** Bits in what {@link #oddities} returns. */
+    static final int IMEI_LOCKS = 1, IMEI_ODD = 2, BLUETOOTH_ODD = 4;
+
+    /** What is odd about these two. The phone starts with them all the same. */
+    static native int oddities(String imei, String bluetooth);
 
     /** What is wrong with a firmware file, or null. */
     static native String check(String path);

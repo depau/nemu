@@ -10,11 +10,11 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.locks.LockSupport;
 
-/** The session: whether the phone is on, how fast it runs, and whether it is saved. It
- *  belongs to the process, so the phone goes on when Android makes the activity again. */
+/** The session: which phone it is about, whether that is on, how fast it runs, and whether it is
+ *  saved. Only one runs at a time. It belongs to the process, so the phone goes on when Android
+ *  makes the activity again. */
 final class Phone {
     static final String TAG = "nemu";
-    static final String NAME = "Nokia 2700 classic", MODEL = "RM-561", VERSION = "9.98";
 
     enum State {
         OFF, STARTING, RUNNING, SLEEPING, PAUSED, SAVING, CRASHED;
@@ -47,7 +47,10 @@ final class Phone {
     }
 
     private final Context context;
-    final Storage storage;
+    /** The phone that is on, or was, or that the app opened with. Null only if there is none. */
+    private volatile Device device;
+    /** What it was started with, see {@link Device#startsWith}. */
+    private volatile String startedWith;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final Sound sound;
     final Motor motor;
@@ -60,8 +63,11 @@ final class Phone {
     private Thread runner;
     /** Set by the UI, under this object's lock, for the runner. */
     private boolean paused;
-    private enum Wish { RESTART, OFF }
+    /** The last one ends the phone without saving it. */
+    private enum Wish { RESTART, OFF, SWITCH, DROP }
     private Wish wish;
+    /** The phone to start after a SWITCH. */
+    private Device next;
 
     /** Held while the native side saves or ends the machine. */
     private final Object machine = new Object();
@@ -77,16 +83,30 @@ final class Phone {
     private volatile boolean saveErrorIsNews;
     /** Why the last start failed, or null. */
     private volatile String startError;
+    /** Its firmware switched it off, not the user in Nemu. */
+    private volatile boolean offByItself;
 
     private Phone(Context c) {
         context = c;
-        storage = new Storage(c);
         sound = new Sound(c, this::pause);
         motor = new Motor(c);
-        storage.recover();
-        savedAt = storage.savedAt();
+        select(Device.last(c));
         target = Settings.of(c).getInt(Settings.TARGET, 100);
         if (SpeedSlider.indexOf(target) < 0) target = 100; // a stop of an earlier version
+    }
+
+    /** Null only if there is no phone. */
+    Device device() { return device; }
+    /** Is this the phone that is on? */
+    boolean on(Device d) { return d == device && state.on(); }
+
+    /** The phone is off, or there is none yet. */
+    private void select(Device d) {
+        device = d;
+        savedAt = d == null ? 0 : Storage.savedAt(d.state);
+        saveError = startError = null;
+        saveErrorIsNews = offByItself = false;
+        if (state == State.CRASHED) set(State.OFF);
     }
 
     State state() { return state; }
@@ -109,6 +129,14 @@ final class Phone {
 
     String startError() { return startError; }
 
+    /** The phone went off because it does not accept its IMEI. */
+    boolean refusesImei() {
+        return state == State.OFF && offByItself && (Nemu.oddities(device.imei, device.bluetooth) & Nemu.IMEI_LOCKS) != 0;
+    }
+
+    /** Something has changed that the phone only reads at its start. */
+    boolean needsRestart() { return state.on() && !device.startsWith().equals(startedWith); }
+
     void setTarget(int percent) {
         target = percent;
         Settings.of(context).edit().putInt(Settings.TARGET, percent).apply();
@@ -117,13 +145,20 @@ final class Phone {
 
     // ---- What the user can do ----
 
-    /** Boot the phone from its storage. After a crash that is the last save. */
-    synchronized void start() {
-        if (state.on()) return;
-        Settings.of(context).edit().putBoolean(Settings.STARTED, true).apply();
+    /** Boot this phone from its storage. After a crash that is the last save. If another one is on, that
+     *  is saved and turned off before; if it cannot be saved, it stays on. */
+    synchronized void start(Device d) {
+        if (state.on()) {
+            if (d == device) return;
+            next = d;
+            ask(Wish.SWITCH);
+            return;
+        }
+        if (d != device) select(d);
         paused = false;
         wish = null;
         startError = null;
+        offByItself = false;
         Thread previous = runner;
         set(State.STARTING);
         runner = new Thread(() -> {
@@ -156,8 +191,10 @@ final class Phone {
     }
 
     /** Turn off and wait for it, when the app closes. A phone that cannot be saved stays on. */
-    synchronized void close() {
-        ask(Wish.OFF);
+    void close() { await(Wish.OFF); }
+
+    private synchronized void await(Wish w) {
+        ask(w);
         try {
             while (wish != null) wait();
         } catch (InterruptedException e) {
@@ -176,19 +213,27 @@ final class Phone {
         });
     }
 
-    /** End a phone without saving it: it crashed, or its storage is to be deleted. */
-    void discard() {
+    /** Delete a phone, or only its contents. If it is on, it ends without being saved. Not on the UI thread. */
+    void delete(Device d, boolean contentsOnly) {
+        if (d == device) await(Wish.DROP);
+        if (d == device) drop(); // a crashed one
         synchronized (machine) {
-            Nemu.stop(false);
-            loaded = false;
+            if (contentsOnly) d.erase();
+            else d.delete();
         }
+        if (d == device) select(contentsOnly ? d : Device.last(context));
+        changed();
     }
 
-    /** The saved phone is gone. */
-    void forgetSave() {
-        savedAt = 0;
-        saveError = null;
-        changed();
+    /** See {@link Device#duplicate}. A phone that is on is saved first, and goes on. */
+    void duplicate(Device d, String name) throws IOException {
+        synchronized (machine) {
+            if (d == device && loaded && state.on()) {
+                saved(Nemu.save());
+                if (saveError != null) throw new IOException(saveError);
+            }
+            d.duplicate(name);
+        }
     }
 
     // ---- The runner thread ----
@@ -210,20 +255,26 @@ final class Phone {
         long began = System.nanoTime();
         set(State.STARTING);
         String error;
+        Device d = device;
         try {
-            storage.unpack();
+            d.prepare();
+            startedWith = d.startsWith();
+            d.started = d.used = System.currentTimeMillis();
+            d.simUsed |= d.fakeSim;
+            d.save();
             synchronized (machine) {
                 Nemu.stop(false); // a crashed one
-                error = Nemu.start(storage.firmware.getPath(), storage.state.getPath());
+                error = Nemu.start(Firmware.dir(context).getPath(), d.state.getPath(),
+                    d.imei, d.bluetooth, d.serial, d.longSerial, d.fakeSim);
                 loaded = error == null;
             }
         } catch (IOException e) {
-            error = e.toString();
+            error = Storage.full(e) ? "there is not enough space on this device" : e.getMessage();
         }
         if (error != null) {
             Log.e(TAG, "cannot start: " + error);
             startError = error;
-            Settings.of(context).edit().putBoolean(Settings.START_FAILED, true).apply();
+            failed(true);
             set(State.OFF);
             return false;
         }
@@ -231,7 +282,14 @@ final class Phone {
         return true;
     }
 
-    /** Run the machine until it ends. True to load it again. */
+    /** The app does not open on a phone whose last start failed. */
+    private void failed(boolean failed) {
+        if (device.failed == failed) return;
+        device.failed = failed;
+        device.save();
+    }
+
+    /** Run the machine until it ends. True to load one again. */
     private boolean drive() throws InterruptedException {
         long began = System.nanoTime();
         long guest, logged = began;
@@ -248,14 +306,15 @@ final class Phone {
                 freeze = paused;
             }
             if (w != null) {
-                String error = end();
-                // Before the wish is done, because `close` looks at the state then.
-                if (error == null && w == Wish.OFF) set(State.OFF);
+                String error = w == Wish.DROP ? drop() : end();
+                // Before the wish is done, because who waits for it looks at the state then.
+                if (error == null && (w == Wish.OFF || w == Wish.DROP)) set(State.OFF);
+                if (error == null && w == Wish.SWITCH) select(next);
                 synchronized (this) {
                     wish = null;
                     notifyAll();
                 }
-                if (error == null) return w == Wish.RESTART;
+                if (error == null) return w == Wish.RESTART || w == Wish.SWITCH;
                 saveErrorIsNews = false; // the dialog says it
                 ui.post(() -> { if (listener != null) listener.notSaved(error); });
                 set(awakeOrStarting());
@@ -283,7 +342,9 @@ final class Phone {
                 // Switched off in the phone's own menu.
                 Log.i(TAG, "the phone switched itself off");
                 if (end() == null) {
+                    offByItself = true;
                     set(State.OFF);
+                    if (refusesImei()) failed(true);
                     return false;
                 }
                 set(State.RUNNING);
@@ -294,8 +355,7 @@ final class Phone {
             }
             if (guest < 0) {
                 Log.e(TAG, "the machine stopped: " + guest);
-                if (state == State.STARTING)
-                    Settings.of(context).edit().putBoolean(Settings.START_FAILED, true).apply();
+                if (state == State.STARTING) failed(true);
                 set(State.CRASHED);
                 return false;
             }
@@ -304,7 +364,7 @@ final class Phone {
             if (now != state) {
                 if (state == State.STARTING) {
                     Log.i(TAG, "first picture after " + (System.nanoTime() - began) / 1_000_000 + " ms");
-                    Settings.of(context).edit().putBoolean(Settings.START_FAILED, false).apply();
+                    failed(false);
                 }
                 set(now);
             }
@@ -351,6 +411,15 @@ final class Phone {
             case Nemu.ASLEEP: return State.SLEEPING;
             default: return State.RUNNING;
         }
+    }
+
+    /** End the machine without saving it. Always succeeds: null. */
+    private String drop() {
+        synchronized (machine) {
+            Nemu.stop(false);
+            loaded = false;
+        }
+        return null;
     }
 
     /** Save and end the machine. Returns why it could not be saved, or null. */

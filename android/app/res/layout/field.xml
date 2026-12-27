@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Material's outlined text field. The label interrupts the line, so it has the ground's colour. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content">
+
+    <EditText
+        android:id="@+id/text"
+        style="@style/Text.Large"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:background="@drawable/field"
+        android:fontFeatureSettings="tnum"
+        android:inputType="textNoSuggestions"
+        android:minHeight="56dp"
+        android:paddingStart="16dp"
+        android:paddingEnd="16dp"
+        android:selectAllOnFocus="false" />
+
+    <TextView
+        android:id="@+id/label"
+        style="@style/Text.Dim"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="12dp"
+        android:lineHeight="16sp"
+        android:paddingStart="4dp"
+        android:paddingEnd="4dp"
+        android:textSize="12sp" />
+
+    <ImageView
+        android:id="@+id/copy"
+        style="@style/IconButton"
+        android:layout_gravity="end|center_vertical"
+        android:layout_marginTop="4dp"
+        android:layout_marginEnd="4dp"
+        android:contentDescription="Copy"
+        android:src="@drawable/ic_copy"
+        android:visibility="gone" />
+</FrameLayout>

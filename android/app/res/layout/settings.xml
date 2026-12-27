@@ -51,37 +51,23 @@
             android:layout_width="match_parent"
             android:layout_height="1dp"
             android:layout_marginTop="8dp"
-            android:layout_marginBottom="20dp"
+            android:layout_marginBottom="8dp"
             android:background="@color/outline_variant" />
 
         <TextView
-            style="@style/Text.Large"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:accessibilityHeading="true"
-            android:text="Default skin" />
+            android:id="@+id/skins"
+            style="@style/Row"
+            android:layout_marginStart="-16dp"
+            android:layout_marginEnd="-16dp"
+            android:drawableEnd="@drawable/ic_chevron"
+            android:text="Skins" />
 
         <TextView
-            style="@style/Text.Dim"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="Used for a phone until you choose a skin for it." />
-
-        <RadioGroup
-            android:id="@+id/default_skin"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="vertical">
-
-            <RadioButton
-                android:id="@+id/own_skin"
-                style="@style/Radio"
-                android:text="The phone\'s own skin" />
-
-            <RadioButton
-                android:id="@+id/large_keys"
-                style="@style/Radio"
-                android:text="Large keys" />
-        </RadioGroup>
+            android:id="@+id/firmware"
+            style="@style/Row"
+            android:layout_marginStart="-16dp"
+            android:layout_marginEnd="-16dp"
+            android:drawableEnd="@drawable/ic_chevron"
+            android:text="Firmware" />
     </LinearLayout>
 </ScrollView>

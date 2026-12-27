@@ -17,9 +17,7 @@ import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.Button;
 import android.widget.FrameLayout;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.RadioButton;
 import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
@@ -35,7 +33,10 @@ final class Panel {
         void restart();
         void turnOff();
         void start();
-        void open(MainActivity.Place place);
+        void openHome();
+        void openPhoneSettings();
+        /** The library, to add or remove skins. */
+        void openSkins();
         /** Put the skin with this id on the phone. */
         void wear(String id);
         /** The switch of the performance overlay was used. */
@@ -59,13 +60,14 @@ final class Panel {
     private final SpeedRing ring;
     private final SpeedSlider slider;
     private final ViewGroup cards, skinList;
+    private final SkinList skins;
     private final View speed;
     private float open;
     private ValueAnimator animator;
     /** Where a finger took hold of the panel, on the screen, and how far it was open then. */
     private float from, openAtDown;
-    /** The skin that the card names. */
-    private String skinId;
+    /** The phone and the skin that the cards name. */
+    private String named;
 
     Panel(FrameLayout stage, Phone phone, Host host, boolean docked) {
         context = stage.getContext();
@@ -81,8 +83,7 @@ final class Panel {
         scrim.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         handle = new Handle(context);
 
-        ((TextView) view.findViewById(R.id.phone_name)).setText(Phone.NAME);
-        ((TextView) view.findViewById(R.id.phone_model)).setText("Model " + Phone.MODEL);
+        ((TextView) view.findViewById(R.id.phone_model)).setText("Model " + Firmware.MODEL);
         pause = view.findViewById(R.id.pause);
         controls = view.findViewById(R.id.controls);
         ring = view.findViewById(R.id.ring);
@@ -98,15 +99,15 @@ final class Panel {
             Motion.change(cards);
             showSkins(skinList.getVisibility() != View.VISIBLE);
         });
-        view.findViewById(R.id.skin_more).setOnClickListener(v -> host.open(MainActivity.Place.SKINS));
+        skins = new SkinList(skinList, () -> phone.device().skin, host::wear, host::openSkins);
         Switch overlay = view.findViewById(R.id.overlay);
         overlay.setChecked(Settings.of(context).getBoolean(Settings.OVERLAY, false));
         overlay.setOnCheckedChangeListener((v, on) -> {
             Settings.of(context).edit().putBoolean(Settings.OVERLAY, on).apply();
             host.overlaySwitched();
         });
-        view.findViewById(R.id.phones).setOnClickListener(v -> host.open(MainActivity.Place.PHONES));
-        view.findViewById(R.id.settings).setOnClickListener(v -> host.open(MainActivity.Place.SETTINGS));
+        view.findViewById(R.id.home).setOnClickListener(v -> host.openHome());
+        view.findViewById(R.id.phone_settings).setOnClickListener(v -> host.openPhoneSettings());
         slider.setProgress(SpeedSlider.indexOf(phone.target()));
         slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar bar, int progress, boolean user) {
@@ -130,9 +131,10 @@ final class Panel {
 
     /** One below the other when a label is wider than its share, with a large font. */
     private void wrapControls() {
-        TextView settings = view.findViewById(R.id.settings);
-        // Its half of the panel, without the paddings and the icon.
-        if (settings.getPaint().measureText(settings.getText().toString()) > Ui.dp(context, (WIDTH - 24) / 2f - 60)) {
+        TextView home = view.findViewById(R.id.home), settings = view.findViewById(R.id.phone_settings);
+        // Each has its paddings and an icon.
+        if (home.getPaint().measureText(home.getText().toString())
+                + settings.getPaint().measureText(settings.getText().toString()) > Ui.dp(context, WIDTH - 24 - 2 * 60)) {
             LinearLayout links = (LinearLayout) settings.getParent();
             links.setOrientation(LinearLayout.VERTICAL);
             for (int i = 0; i < links.getChildCount(); i++) links.getChildAt(i).setLayoutParams(
@@ -209,7 +211,7 @@ final class Panel {
 
     void update() {
         Phone.State state = phone.state();
-        if (open == 0) return;
+        if (open == 0 || phone.device() == null) return;
         Ui.condition(view.findViewById(R.id.condition), state);
         boolean paused = state == Phone.State.PAUSED, crashed = state == Phone.State.CRASHED;
         TextView note = view.findViewById(R.id.condition_note);
@@ -235,11 +237,12 @@ final class Panel {
             R.color.error, "Could not save: " + phone.saveError() + ".",
             phone.savedAt() == 0 ? "" : " Last saved " + Ui.ago(context, phone.savedAt()) + "."));
 
-        String id = Skin.current(context);
-        if (!id.equals(skinId)) {
-            Skin skin = Skin.find(context, id);
-            skinId = id;
-            Ui.text(view.findViewById(R.id.skin_name), skin == null ? "Large keys" : skin.name);
+        Device device = phone.device();
+        String names = device.name + "\n" + device.skin;
+        if (!names.equals(named)) {
+            named = names;
+            Ui.text(view.findViewById(R.id.phone_name), device.name);
+            Ui.text(view.findViewById(R.id.skin_name), SkinList.name(context, device.skin));
         }
 
         boolean fast = state.awake() || state == Phone.State.STARTING;
@@ -265,51 +268,20 @@ final class Panel {
             .setDuration(250).setInterpolator(Motion.STANDARD);
         if (Build.VERSION.SDK_INT >= 30)
             view.findViewById(R.id.skin).setStateDescription(open ? "Expanded" : "Collapsed");
-        if (open) fillSkins();
+        if (open) skins.fill();
     }
 
-    /** A row for each, before the last one, which leads to all about them. */
-    private void fillSkins() {
-        skinList.removeViews(0, skinList.getChildCount() - 1);
-        for (Skin s : Skin.choices(context)) {
-            View row = LayoutInflater.from(context).inflate(R.layout.skin_row, skinList, false);
-            String id = s == null ? Skin.LARGE_KEYS : s.id;
-            row.setTag(id);
-            ((TextView) row.findViewById(R.id.name)).setText(s == null ? "Large keys" : s.name);
-            ImageView picture = row.findViewById(R.id.picture);
-            Ui.later(() -> Skins.picture(context, s, Ui.dp(context, 20)), picture::setImageBitmap);
-            row.setOnClickListener(v -> host.wear(id));
-            row.setAccessibilityDelegate(new View.AccessibilityDelegate() {
-                @Override public void onInitializeAccessibilityNodeInfo(View v, AccessibilityNodeInfo info) {
-                    super.onInitializeAccessibilityNodeInfo(v, info);
-                    info.setClassName(RadioButton.class.getName());
-                    info.setCheckable(true);
-                    info.setChecked(id.equals(Skin.current(context)));
-                }
-            });
-            skinList.addView(row, skinList.getChildCount() - 1);
-        }
-        markSkin();
-    }
-
-    private void markSkin() {
-        for (int i = 0; i < skinList.getChildCount() - 1; i++) {
-            View row = skinList.getChildAt(i);
-            ((RadioButton) row.findViewById(R.id.radio)).setChecked(row.getTag().equals(Skin.current(context)));
-        }
-    }
-
-    /** Another skin is on the phone. */
+    /** The phone has another skin. */
     void skinChanged() {
-        skinId = null;
-        markSkin();
+        skins.mark();
         update();
     }
 
-    /** Skins were added, replaced or removed. */
+    /** Another phone, or the skins themselves have changed. */
     void skinsChanged() {
-        if (skinList.getVisibility() == View.VISIBLE) fillSkins();
-        skinChanged();
+        named = null;
+        if (skinList.getVisibility() == View.VISIBLE) skins.fill();
+        update();
     }
 
     /** What there is to say about the target and the phone's clock. Target 0 is none, while the phone starts. */
