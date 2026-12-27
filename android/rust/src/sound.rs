@@ -141,6 +141,7 @@ impl Mixer {
                     self.tones.push_back((at, loudness, hz));
                 }
                 Output::Vibra { level } => self.vibra = level,
+                Output::Wave { .. } => {} // the 3310's; this app has only the 2700
             }
         }
     }
