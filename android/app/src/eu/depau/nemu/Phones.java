@@ -31,10 +31,10 @@ final class Phones {
     private String refused = "";
     private Phone.State drawn;
 
-    Phones(Activity a, ViewGroup parent, Phone phone) {
+    Phones(Activity a, ViewGroup parent, Phone phone, Lcd lcd) {
         activity = a;
         this.phone = phone;
-        lcd = new Lcd(phone);
+        this.lcd = lcd;
         skin = Skin.find(a, Skin.BUILT_IN);
         view = LayoutInflater.from(a).inflate(R.layout.phones, parent, false);
         ((TextView) view.findViewById(R.id.phone_name)).setText(Phone.NAME);
@@ -125,7 +125,7 @@ final class Phones {
             } else if (!model.group(1).equals("561")) {
                 refusal = "it is for another phone (RM-" + model.group(1) + ").";
             } else {
-                refusal = "nemu needs the .mcusw, .ppm_mh and .image_mh_blac of version " + Phone.VERSION + ".";
+                refusal = "Nemu needs the .mcusw, .ppm_mh and .image_mh_blac of version " + Phone.VERSION + ".";
             }
             if (refusal != null) problems.add(name + " was not added: " + refusal);
         }

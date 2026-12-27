@@ -65,11 +65,12 @@ final class Phone {
 
     /** Percent of a real phone. */
     private volatile int target;
-    private volatile int speed;
-    private volatile boolean saving;
+    private volatile int speed, megahertz;
     /** The last save: when, or 0 for never, and why it failed, or null. */
     private volatile long savedAt;
     private volatile String saveError;
+    /** The user has not been told of this failure yet. */
+    private volatile boolean saveErrorIsNews;
     /** Why the last start failed, or null. */
     private volatile String startError;
 
@@ -79,14 +80,25 @@ final class Phone {
         storage.recover();
         savedAt = storage.savedAt();
         target = Settings.of(c).getInt(Settings.TARGET, 100);
+        if (target == 0) target = 200; // "No limit", which an earlier version had
     }
 
     State state() { return state; }
+    /** Percent of a real phone, over the last second. */
     int speed() { return speed; }
+    /** Instructions in a second, as if each took one clock cycle. */
+    int megahertz() { return megahertz; }
     int target() { return target; }
-    boolean saving() { return saving || state == State.SAVING; }
     long savedAt() { return savedAt; }
     String saveError() { return saveError; }
+
+    /** Why the last save failed, once for each failure; else null. */
+    String saveErrorNews() {
+        if (!saveErrorIsNews) return null;
+        saveErrorIsNews = false;
+        return saveError;
+    }
+
     String startError() { return startError; }
 
     void setTarget(int percent) {
@@ -150,10 +162,7 @@ final class Phone {
         saver.execute(() -> {
             synchronized (machine) {
                 if (!loaded || !state.on()) return;
-                saving = true;
-                changed();
                 saved(Nemu.save());
-                saving = false;
                 changed();
             }
         });
@@ -239,6 +248,7 @@ final class Phone {
                     notifyAll();
                 }
                 if (error == null) return w == Wish.RESTART;
+                saveErrorIsNews = false; // the dialog says it
                 ui.post(() -> { if (listener != null) listener.notSaved(error); });
                 set(awakeOrStarting());
                 continue;
@@ -294,7 +304,9 @@ final class Phone {
 
             long time = System.nanoTime();
             if (time - second >= 1_000_000_000) {
-                speed = (int) Math.round((icount - counted) * 1e11 / HZ / (time - second));
+                double perSecond = (icount - counted) * 1e9 / (time - second);
+                speed = (int) Math.round(perSecond * 100 / HZ);
+                megahertz = (int) Math.round(perSecond / 1e6);
                 second = time;
                 counted = icount;
                 changed();
@@ -338,6 +350,7 @@ final class Phone {
 
     private void saved(String error) {
         saveError = error;
+        saveErrorIsNews = error != null;
         if (error == null) savedAt = System.currentTimeMillis();
         Log.i(TAG, error == null ? "saved" : "could not save: " + error);
     }

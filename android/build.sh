@@ -39,7 +39,7 @@ resvg --query-all "$svg" | awk -F, '
     /^key_/ && $1 != "key_dpad" { keys = keys (keys ? ",\n" : "") "    \"" substr($1, 5) "\": " area[$1] }
     END {
         print "{\n  \"format\": 1,\n  \"id\": \"eu.depau.nemu.rm561-onyx\",\n  \"version\": \"1.0\","
-        print "  \"name\": \"Onyx Black\",\n  \"author\": \"nemu\",\n  \"license\": \"GPL-3.0-or-later\","
+        print "  \"name\": \"Onyx Black\",\n  \"author\": \"Nemu\",\n  \"license\": \"GPL-3.0-or-later\","
         print "  \"models\": [\"RM-561\"],\n  \"size\": " size ",\n  \"screen\": " area["screen"] ","
         print "  \"layers\": {\n    \"idle\": {\"file\": \"idle.png\"},\n    \"pressed\": {\"file\": \"pressed.png\"},"
         print "    \"overlay\": {\"file\": \"glare.png\", \"area\": " area["screen_glare"] "}\n  },"

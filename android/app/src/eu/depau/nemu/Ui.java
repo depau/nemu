@@ -4,6 +4,8 @@ import android.app.AlertDialog;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Typeface;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.SpannableString;
 import android.text.TextUtils;
 import android.text.format.DateFormat;
@@ -14,9 +16,16 @@ import android.widget.ImageView;
 import android.widget.TextView;
 
 import java.util.Date;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /** Small things that several places need. */
 final class Ui {
+    private static final ExecutorService WORKER = Executors.newSingleThreadExecutor();
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+
     static int dp(Context c, float n) {
         return Math.round(n * c.getResources().getDisplayMetrics().density);
     }
@@ -61,7 +70,12 @@ final class Ui {
 
     /** Two lines, the first one in its own colour. */
     static CharSequence lines(Context c, int color, String first, String second) {
-        SpannableString s = new SpannableString(first + "\n" + second);
+        return parts(c, color, first, "\n" + second);
+    }
+
+    /** The first part in its own colour, the second one dim. */
+    static CharSequence parts(Context c, int color, String first, String second) {
+        SpannableString s = new SpannableString(first + second);
         s.setSpan(new ForegroundColorSpan(c.getColor(color)), 0, first.length(), 0);
         s.setSpan(new ForegroundColorSpan(c.getColor(R.color.on_surface_variant)), first.length(), s.length(), 0);
         return s;
@@ -103,6 +117,14 @@ final class Ui {
             message.setLineHeight(Math.round(20 * message.getResources().getDisplayMetrics().scaledDensity));
         }
         return d;
+    }
+
+    /** `work` off the UI thread, one after the other, then `done` with its result on the UI thread. */
+    static <T> void later(Supplier<T> work, Consumer<T> done) {
+        WORKER.execute(() -> {
+            T result = work.get();
+            MAIN.post(() -> done.accept(result));
+        });
     }
 
     private Ui() {}

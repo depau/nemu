@@ -36,6 +36,8 @@ final class Skin {
     static final String LARGE_KEYS = "large_keys";
     static final String BUILT_IN = "eu.depau.nemu.rm561-onyx";
 
+    /** The one key that a skin may leave out. */
+    private static final String END = "end";
     private static final int FORMAT = 1;
     /** A skin comes from strangers: what one may cost. */
     private static final int MAX_MANIFEST = 1 << 16, MAX_PICTURE = 32 << 20, MAX_SIDE = 4096;
@@ -47,7 +49,7 @@ final class Skin {
     static {
         String[] names = {
             "soft_left", "left selection key", "soft_right", "right selection key", "call", "call key",
-            Keypad.END, "end key", "up", "up", "down", "down", "left", "left", "right", "right",
+            END, "end key", "up", "up", "down", "down", "left", "left", "right", "right",
             "centre", "centre key", "1", "1", "2", "2", "3", "3", "4", "4", "5", "5", "6", "6",
             "7", "7", "8", "8", "9", "9", "star", "*", "0", "0", "hash", "#"};
         for (int i = 0; i < names.length; i += 2) KEY_NAMES.put(names[i], names[i + 1]);
@@ -82,6 +84,28 @@ final class Skin {
         }
     }
 
+    /** What a face draws, decoded. */
+    static final class Pictures {
+        final Skin skin;
+        /** The last two may be null. */
+        final Bitmap idle, pressed, overlay;
+
+        private Pictures(Skin s) throws IOException {
+            skin = s;
+            idle = s.idle.bitmap(1);
+            pressed = s.pressed == null ? null : s.pressed.bitmap(1);
+            overlay = s.overlay == null ? null : s.overlay.bitmap(1);
+        }
+    }
+
+    /** The pictures of a skin; null for the large keys, which need none. Takes a moment. */
+    static Pictures pictures(Context c, String id) throws IOException {
+        if (id.equals(LARGE_KEYS)) return null;
+        Skin s = find(c, id);
+        if (s == null) throw new IOException("it is not there");
+        return new Pictures(s);
+    }
+
     private final Context context;
     /** Null for a built-in skin. */
     private final File dir;
@@ -111,7 +135,7 @@ final class Skin {
         name = text(json, "name");
         if (name.isEmpty()) name = "This skin";
         if (json.optInt("format", FORMAT + 1) > FORMAT) {
-            problems.add(name + " needs a newer version of nemu.");
+            problems.add(name + " needs a newer version of Nemu.");
             return; // nothing else is certain
         }
         id = text(json, "id");
@@ -137,13 +161,13 @@ final class Skin {
         JSONObject areas = json.optJSONObject("keys");
         List<String> missing = new ArrayList<>();
         JSONArray optional = json.optJSONArray("optional");
-        boolean endLeftOut = optional != null && optional.toString().contains("\"" + Keypad.END + "\"");
+        boolean endLeftOut = optional != null && optional.toString().contains("\"" + END + "\"");
         for (String key : KEY_NAMES.keySet()) {
             Object value = areas == null ? null : areas.opt(key);
             RectF r = value instanceof JSONArray ? area((JSONArray) value, front) : null;
             if (r != null) keys.put(key, r);
             else if (value != null) bad.add("keys." + key);
-            else if (!key.equals(Keypad.END) || !endLeftOut) missing.add(KEY_NAMES.get(key));
+            else if (!key.equals(END) || !endLeftOut) missing.add(KEY_NAMES.get(key));
         }
         if (!bad.isEmpty())
             problems.add(name + " is damaged: skin.json has no valid " + String.join(", ", bad) + ".");
@@ -155,7 +179,7 @@ final class Skin {
             others.add(models.optString(i));
         }
         if (others.isEmpty()) problems.add(name + " does not say which phone it is for.");
-        else if (!fits) problems.add(name + " is for " + String.join(", ", others) + ", which nemu does not support.");
+        else if (!fits) problems.add(name + " is for " + String.join(", ", others) + ", which Nemu does not support.");
         // The keys of a phone that nemu does not know are not known either.
         else if (!missing.isEmpty()) problems.add(name + " has no area for: " + String.join(", ", missing)
             + ". The " + Phone.NAME + " cannot be used without " + (missing.size() == 1 ? "it." : "them."));
@@ -227,6 +251,15 @@ final class Skin {
 
     private static File added(Context c) {
         return new File(c.getFilesDir(), "skins");
+    }
+
+    /** In the order of the lists. The large keys are null, and stand between built-in and added ones. */
+    static List<Skin> choices(Context c) {
+        List<Skin> choices = all(c);
+        int at = 0;
+        while (at < choices.size() && choices.get(at).builtIn()) at++;
+        choices.add(at, null);
+        return choices;
     }
 
     static List<Skin> all(Context c) {

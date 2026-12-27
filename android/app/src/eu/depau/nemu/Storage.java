@@ -17,8 +17,6 @@ import java.util.List;
 final class Storage {
     static final String[] FIRMWARE = {
         "rm561__09.98.mcusw", "rm561__09.98.ppm_mh", "rm561__09.98.image_mh_blac"};
-    /** The preference that says the user has chosen the firmware: nothing comes from the APK then. */
-    private static final String OWN_FIRMWARE = "own_firmware.RM-561";
     private static final long NOR_SIZE = 64 << 20, RTC_SIZE = 8;
 
     private final Context context;
@@ -57,7 +55,7 @@ final class Storage {
     }
 
     boolean ownFirmware() {
-        return Settings.of(context).getBoolean(OWN_FIRMWARE, false);
+        return Settings.of(context).getBoolean(Settings.OWN_FIRMWARE, false);
     }
 
     /** The firmware files that are neither installed nor in the APK. */
@@ -114,13 +112,13 @@ final class Storage {
      *  old firmware and would win. The phone is off. */
     void install(File from, boolean replace) throws IOException {
         if (replace) {
-            Settings.of(context).edit().putBoolean(OWN_FIRMWARE, true).commit();
+            Settings.of(context).edit().putBoolean(Settings.OWN_FIRMWARE, true).commit();
             delete(state);
         }
         firmware.mkdir();
         for (File f : from.listFiles())
             if (!f.renameTo(new File(firmware, f.getName()))) throw new IOException("cannot install " + f.getName());
-        if (!replace) Settings.of(context).edit().putBoolean(OWN_FIRMWARE, true).apply();
+        if (!replace) Settings.of(context).edit().putBoolean(Settings.OWN_FIRMWARE, true).apply();
     }
 
     static void delete(File f) {

@@ -18,9 +18,7 @@ final class Keypad {
         "soft_left", "call", "1", "up", "3",
         "left", "4", "5", "6", "right",
         "soft_right", "centre", "0", "7", "8",
-        "down", "9", "star", "2", "hash");
-    /** On the phone, but not in the keypad matrix: drawn, and it does nothing yet. */
-    static final String END = "end";
+        "down", "9", "star", "2", "hash", "end");
 
     /** Light, medium, strong: the press and the release, as scale and as amplitude. */
     private static final float[][] SCALES = {{0.5f, 0.2f}, {0.85f, 0.4f}, {1, 0.7f}};
@@ -77,16 +75,22 @@ final class Keypad {
         if (e != null) vibrator.vibrate(e);
     }
 
-    /** False when the phone takes no keys now. */
-    boolean press(int code) {
-        if (!phone.state().awake()) return false;
+    /** False when the phone takes no keys now, or has none of this name. */
+    boolean press(String name) {
+        int code = KEYS.indexOf(name);
+        if (code < 0 || !phone.state().awake()) return false;
         vibrate(click);
         held.set(code);
         Nemu.key(code, true);
         return true;
     }
 
-    void release(int code) {
+    void release(String name) {
+        int code = KEYS.indexOf(name);
+        if (code >= 0) release(code);
+    }
+
+    private void release(int code) {
         if (!held.get(code)) return; // let go already, by releaseAll
         held.clear(code);
         vibrate(tick);

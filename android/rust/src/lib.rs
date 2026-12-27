@@ -25,6 +25,7 @@ use jni::JNIEnv;
 use nemu_family_rap::{
     bootinfo::{rm561_boot_info, RM561_TAGS},
     keypad::Key,
+    nor::BLOCK_SIZE,
     nor_from_fpsx, RapMachine, NOR_SIZE,
 };
 use nemu_cpu_arm926::{uc_error, RegisterARM};
@@ -41,15 +42,11 @@ const LIT: u8 = 1;
 const ASLEEP: u8 = 2;
 
 /// Where mcusw 09.98 sends a command (r0) to the panel \[M\].
-// ponytail: an address of this one firmware, like the boot info and OFF_LOOP; belongs into
-// LcdState and the machine's events once the core reports both.
+// ponytail: an address of this one firmware, like the boot info; belongs into
+// LcdState once that keeps whether the display is on.
 const LCD_COMMAND: u64 = 0xF021_FA9C;
 const DISPLAY_OFF: u64 = 0x28;
 const DISPLAY_ON: u64 = 0x29;
-
-/// The two instructions the firmware loops in after it has switched the power off; r4 is 1
-/// in the variant that waits for the power key (docs/research/2026-12-27-rm561-endkey.md).
-const OFF_LOOP: [u32; 2] = [0xF029_A288, 0xF029_A28A];
 
 /// What `Nemu.drive` returns instead of the icount.
 const NO_MACHINE: jlong = -1;
@@ -78,7 +75,7 @@ static THREAD: Mutex<Option<Thread>> = Mutex::new(None);
 
 /// The keypad in the order the activity numbers its buttons: soft-left, call,
 /// the digits with up/down/left/right among them, soft-right, centre, then
-/// *, 2 and #. That is the whole matrix; the end key is not in it.
+/// *, 2 and #. That is the whole matrix. The end key comes after it, see [`END`].
 const KEYS: [Key; 20] = [
     Key::SOFT_LEFT, Key::SEND, Key::digit(1), Key::UP, Key::digit(3),
     Key::LEFT, Key::digit(4), Key::digit(5), Key::digit(6), Key::RIGHT,
@@ -87,18 +84,18 @@ const KEYS: [Key; 20] = [
     Key(17), Key::digit(2), Key(19),
 ];
 
+/// The activity's number for the end key. It is the power key and hangs on the power chip.
+const END: usize = KEYS.len();
+
 /// The shortest press, 100 ms of the phone's time as in the host example. A tap
 /// is over sooner than that when the machine runs slower than the phone.
 const KEY_HOLD: u64 = 23_500_000;
-
-/// Flash erase blocks, the unit of change detection.
-const BLOCK: usize = 0x2_0000;
 
 /// One hash for each block of the flash. Another hash function in a later build only
 /// costs one save that was not needed.
 fn block_hashes(flash: &[u8]) -> Vec<u8> {
     flash
-        .chunks(BLOCK)
+        .chunks(BLOCK_SIZE)
         .flat_map(|block| {
             let mut h = DefaultHasher::new();
             block.hash(&mut h);
@@ -155,7 +152,7 @@ fn save(flash: &[u8], rtc: [u16; 4], dir: &Path) -> io::Result<()> {
 fn reason(e: &io::Error) -> String {
     match e.kind() {
         io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => "not enough space on this device".into(),
-        io::ErrorKind::PermissionDenied => "nemu may not write to its storage".into(),
+        io::ErrorKind::PermissionDenied => "Nemu may not write to its storage".into(),
         _ => e.to_string(),
     }
 }
@@ -254,12 +251,12 @@ fn machine_loop(
     display: Arc<AtomicU8>,
 ) {
     let mut machine = machine.0;
-    let mut pressed = [0; KEYS.len()];
+    let mut pressed = [0; END + 1];
     loop {
         let Ok(order) = rx.recv() else { return };
         match order {
             Order::Key(code, down) => {
-                let Some(i) = usize::try_from(code).ok().filter(|&i| i < KEYS.len()) else { continue };
+                let Some(i) = usize::try_from(code).ok().filter(|&i| i <= END) else { continue };
                 if down {
                     pressed[i] = machine.cpu.icount;
                 } else {
@@ -267,13 +264,16 @@ fn machine_loop(
                     // an error here comes back in the next slice
                     let _ = run(&mut machine, left);
                 }
-                machine.set_key(KEYS[i], down);
+                match KEYS.get(i) {
+                    Some(&key) => machine.set_key(key, down),
+                    None => machine.set_power_key(down),
+                }
             }
             Order::Slice(count, reply) => {
                 let result = if let Err(e) = run(&mut machine, count.max(0) as u64) {
                     rust_log(&format!("the machine stopped: {e:?} at pc 0x{:08X}", machine.pc()));
                     CRASHED
-                } else if OFF_LOOP.contains(&machine.pc()) && machine.cpu.reg_read(RegisterARM::R4) != Ok(1) {
+                } else if machine.powered_off() {
                     POWERED_OFF
                 } else {
                     let lcd = machine.lcd.lock().unwrap();
@@ -443,7 +443,7 @@ mod tests {
         let dir = root.join("app_state");
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("nor.bin"), b"from the app").unwrap();
-        let mut flash = vec![0xFF; 2 * BLOCK];
+        let mut flash = vec![0xFF; 2 * BLOCK_SIZE];
 
         save(&flash, [1, 2, 3, 4], &dir).unwrap();
         assert_eq!(fs::read(dir.join("nor.bin")).unwrap(), flash);
@@ -456,14 +456,14 @@ mod tests {
         assert_eq!(fs::read(dir.join("nor.bin")).unwrap(), b"untouched");
 
         // The new directory cannot be made: the old save stays.
-        flash[BLOCK] = 0;
+        flash[BLOCK_SIZE] = 0;
         fs::write(dir.with_extension("new"), b"in the way").unwrap();
         assert!(save(&flash, [9; 4], &dir).is_err());
         assert_eq!(fs::read(dir.join("nor.bin")).unwrap(), b"untouched");
 
         fs::remove_file(dir.with_extension("new")).unwrap();
         save(&flash, [9; 4], &dir).unwrap();
-        assert_eq!(fs::read(dir.join("nor.bin")).unwrap()[BLOCK], 0);
+        assert_eq!(fs::read(dir.join("nor.bin")).unwrap()[BLOCK_SIZE], 0);
         assert_eq!(fs::read_dir(&root).unwrap().count(), 1, "a leftover");
         fs::remove_dir_all(root).unwrap();
     }

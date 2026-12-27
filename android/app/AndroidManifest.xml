@@ -8,7 +8,7 @@
     <uses-permission android:name="android.permission.VIBRATE" />
 
     <application
-        android:label="nemu"
+        android:label="Nemu"
         android:hasCode="true"
         android:theme="@style/App"
         android:extractNativeLibs="false">

@@ -10,6 +10,7 @@
         android:layout_weight="1">
 
         <LinearLayout
+            android:id="@+id/cards"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:divider="@drawable/gap"
@@ -46,6 +47,13 @@
                 <TextView
                     android:id="@+id/condition_note"
                     style="@style/Text.Dim"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp" />
+
+                <include
+                    android:id="@+id/not_saved"
+                    layout="@layout/status"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp" />
@@ -106,69 +114,75 @@
                 </LinearLayout>
             </LinearLayout>
 
-            <LinearLayout style="@style/PanelCard">
-
-                <TextView
-                    style="@style/Text.Title"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginBottom="4dp"
-                    android:accessibilityHeading="true"
-                    android:text="Phone storage" />
-
-                <TextView
-                    style="@style/Text"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:text="Contacts, messages, settings and apps are saved automatically." />
-
-                <TextView
-                    style="@style/Text.Dim"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:text="Closing nemu suddenly can lose the last changes, like pulling out a USB stick while it is copying." />
-
-                <include
-                    android:id="@+id/storage"
-                    layout="@layout/status"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp" />
-            </LinearLayout>
-
             <LinearLayout
-                android:id="@+id/skin"
                 style="@style/PanelCard"
-                android:focusable="true"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
+                android:background="@drawable/panel_group"
+                android:padding="0dp">
 
                 <LinearLayout
-                    android:layout_width="0dp"
+                    android:id="@+id/skin"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:orientation="vertical">
+                    android:background="@drawable/panel_card"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:padding="16dp">
 
-                    <TextView
-                        style="@style/Text.Title"
-                        android:layout_width="match_parent"
+                    <LinearLayout
+                        android:layout_width="0dp"
                         android:layout_height="wrap_content"
-                        android:layout_marginBottom="4dp"
-                        android:text="Skin" />
+                        android:layout_weight="1"
+                        android:orientation="vertical">
 
-                    <TextView
-                        android:id="@+id/skin_name"
-                        style="@style/Text"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content" />
+                        <TextView
+                            style="@style/Text.Title"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginBottom="4dp"
+                            android:text="Skin" />
+
+                        <TextView
+                            android:id="@+id/skin_name"
+                            style="@style/Text"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content" />
+                    </LinearLayout>
+
+                    <ImageView
+                        android:id="@+id/skin_arrow"
+                        android:layout_width="24dp"
+                        android:layout_height="24dp"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/ic_expand"
+                        android:tint="@color/on_surface_variant" />
                 </LinearLayout>
 
-                <ImageView
-                    android:layout_width="24dp"
-                    android:layout_height="24dp"
-                    android:importantForAccessibility="no"
-                    android:src="@drawable/ic_chevron"
-                    android:tint="@color/on_surface_variant" />
+                <!-- The rows of the skins stand before the last one. -->
+                <LinearLayout
+                    android:id="@+id/skin_list"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="-8dp"
+                    android:orientation="vertical"
+                    android:paddingBottom="8dp"
+                    android:visibility="gone">
+
+                    <TextView
+                        android:id="@+id/skin_more"
+                        style="@style/Text"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:background="?android:attr/selectableItemBackground"
+                        android:drawableEnd="@drawable/ic_chevron"
+                        android:drawableTint="@color/on_surface_variant"
+                        android:focusable="true"
+                        android:gravity="center_vertical"
+                        android:minHeight="48dp"
+                        android:paddingStart="16dp"
+                        android:paddingEnd="16dp"
+                        android:text="Add or remove skins" />
+                </LinearLayout>
             </LinearLayout>
 
             <!-- The slider reaches into the padding, so that its outer labels fit. -->
@@ -241,6 +255,17 @@
                     android:id="@+id/target"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content" />
+
+                <Switch
+                    android:id="@+id/overlay"
+                    style="@style/Switch"
+                    android:layout_marginTop="12dp"
+                    android:layout_marginBottom="-8dp"
+                    android:minHeight="48dp"
+                    android:paddingStart="16dp"
+                    android:paddingEnd="16dp"
+                    android:text="Performance overlay"
+                    android:textSize="14sp" />
             </LinearLayout>
         </LinearLayout>
     </ScrollView>
@@ -262,7 +287,7 @@
             android:id="@+id/phones"
             style="@style/Link"
             android:drawableStart="@drawable/ic_phones"
-            android:text="Phones" />
+            android:text="Home" />
 
         <TextView
             android:id="@+id/settings"

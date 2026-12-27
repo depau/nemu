@@ -1,10 +1,10 @@
 package eu.depau.nemu;
 
 import android.app.Activity;
+import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
-import android.graphics.drawable.BitmapDrawable;
 import android.util.Log;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -16,17 +16,21 @@ import android.widget.RadioButton;
 import android.widget.TextView;
 
 import java.io.IOException;
+import java.util.function.Consumer;
 
 /** The place with the skins. A tap puts one on the phone at once. */
 final class Skins {
     private final Activity activity;
     private final LinearLayout list;
-    /** The face has to be made again. */
+    /** Puts the skin with this id on the phone. */
+    private final Consumer<String> wear;
+    /** The skins themselves changed, or which one is the default. */
     private final Runnable changed;
     final View view;
 
-    Skins(Activity a, ViewGroup parent, Runnable changed) {
+    Skins(Activity a, ViewGroup parent, Consumer<String> wear, Runnable changed) {
         activity = a;
+        this.wear = wear;
         this.changed = changed;
         view = LayoutInflater.from(a).inflate(R.layout.skins, parent, false);
         list = view.findViewById(R.id.list);
@@ -36,36 +40,30 @@ final class Skins {
 
     void fill() {
         list.removeViews(1, list.getChildCount() - 1);
-        boolean large = false;
-        for (Skin s : Skin.all(activity)) {
-            if (!s.builtIn() && !large) {
-                addLargeKeys();
-                large = true;
-            }
-            Bitmap picture = null;
-            try {
-                picture = s.preview(Ui.dp(activity, 56), null);
-            } catch (IOException e) {
-                Log.e(Phone.TAG, "skin " + s.id + ": " + e);
-            }
-            View card = add(s.id, picture, s.name, "By " + s.author + " \u00B7 version " + s.version + "\n"
-                + s.license + "\n" + (s.builtIn() ? "Built in" : "Added by you"));
+        for (Skin s : Skin.choices(activity)) {
+            View card = s == null
+                ? add(Skin.LARGE_KEYS, s, "Large keys", "By Nemu\nGPL-3.0-or-later\nBuilt in, fits every phone")
+                : add(s.id, s, s.name, "By " + s.author + " \u00B7 version " + s.version + "\n"
+                    + s.license + "\n" + (s.builtIn() ? "Built in" : "Added by you"));
             View remove = card.findViewById(R.id.remove);
-            Ui.show(remove, !s.builtIn());
+            Ui.show(remove, s != null && !s.builtIn());
             remove.setOnClickListener(v -> remove(s));
         }
-        if (!large) addLargeKeys();
     }
 
-    private void addLargeKeys() {
-        View card = add(Skin.LARGE_KEYS, largeKeys(), "Large keys", "By nemu\nGPL-3.0-or-later\nBuilt in, fits every phone");
-        Ui.show(card.findViewById(R.id.remove), false);
+    /** A small picture of a skin with an unlit display, `px` wide; for null of the large keys. */
+    static Bitmap picture(Context c, Skin s, int px) {
+        try {
+            return s == null ? largeKeys(c, px) : s.preview(px, null);
+        } catch (IOException e) {
+            Log.e(Phone.TAG, "skin " + s.id + ": " + e);
+            return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
+        }
     }
 
-    private View add(String id, Bitmap picture, String name, String about) {
+    private View add(String id, Skin s, String name, String about) {
         View card = LayoutInflater.from(activity).inflate(R.layout.skin_card, list, false);
-        if (picture != null) ((ImageView) card.findViewById(R.id.picture)).setImageDrawable(
-            new BitmapDrawable(activity.getResources(), picture));
+        ((ImageView) card.findViewById(R.id.picture)).setImageBitmap(picture(activity, s, Ui.dp(activity, 56)));
         ((TextView) card.findViewById(R.id.name)).setText(name);
         ((TextView) card.findViewById(R.id.about)).setText(about);
         boolean on = id.equals(Skin.current(activity));
@@ -80,14 +78,14 @@ final class Skins {
             }
         });
         card.setOnClickListener(v -> {
-            Settings.of(activity).edit().putString(Settings.SKIN, id).apply();
-            refresh();
+            wear.accept(id);
+            fill();
         });
         list.addView(card);
         return card;
     }
 
-    /** After a change to the skins or to the choice. */
+    /** After one was added, replaced or removed. */
     void refresh() {
         fill();
         changed.run();
@@ -106,8 +104,8 @@ final class Skins {
     }
 
     /** A small drawing of {@link LargeKeys}. */
-    private Bitmap largeKeys() {
-        Bitmap b = Bitmap.createBitmap(Ui.dp(activity, 56), Ui.dp(activity, 133), Bitmap.Config.ARGB_8888);
+    private static Bitmap largeKeys(Context context, int px) {
+        Bitmap b = Bitmap.createBitmap(px, px * 133 / 56, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(b);
         c.scale(b.getWidth() / 56f, b.getHeight() / 133f);
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -115,10 +113,10 @@ final class Skins {
         p.setColor(Lcd.DARK);
         c.drawRect(5, 7, 51, 69, p);
         p.setStyle(Paint.Style.STROKE);
-        p.setColor(activity.getColor(R.color.outline_variant));
+        p.setColor(context.getColor(R.color.outline_variant));
         c.drawRect(5, 7, 51, 69, p);
         c.drawRoundRect(0.5f, 0.5f, 55.5f, 132.5f, 4, 4, p);
-        p.setColor(activity.getColor(R.color.silver));
+        p.setColor(context.getColor(R.color.silver));
         p.setStrokeWidth(2);
         c.drawRoundRect(20.5f, 74, 35.5f, 89, 3, 3, p);
         p.setStrokeWidth(1);

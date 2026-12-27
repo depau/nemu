@@ -20,31 +20,30 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
 
 /** The face that fills the display, after photos of the real phone: the screen; the
  *  function keys, with the call key below the left selection key, the end
  *  key below the right one and the square scroll key between them; a
  *  silver line; the number keys. It is a layout, not a skin package, so it fits every
- *  display and is there when a skin cannot be loaded. The end key does nothing yet, because
- *  the keypad matrix has no place for it. */
+ *  display and is there when a skin cannot be loaded. */
 final class LargeKeys extends LinearLayout implements Face {
     private static final int SILVER = 0xFFB8B8BC, PRESSED = 0x60FFFFFF;
 
     private final Keypad keypad;
     private final Screen screen;
 
-    LargeKeys(Context context, Phone phone, Keypad keypad) {
+    LargeKeys(Context context, Lcd lcd, Keypad keypad) {
         // Not the theme of the app: the keys keep the typeface of the system.
         super(new ContextThemeWrapper(context, android.R.style.Theme_Material_NoActionBar));
         this.keypad = keypad;
-        screen = new Screen(getContext(), phone, keypad);
+        screen = new Screen(getContext(), lcd, keypad);
 
-        ImageView end = new ImageView(getContext());
-        end.setImageDrawable(handset(0xFFE53040, true));
-        end.setScaleType(ImageView.ScaleType.CENTER);
-        end.setAlpha(0.4f);
+        // It is the power key too. Holding it is for the phone alone.
+        Button end = key("", "end");
+        end.setContentDescription("End");
+        end.setForeground(handset(0xFFE53040, true));
+        end.setForegroundGravity(Gravity.CENTER);
 
         LinearLayout ring = line(LinearLayout.VERTICAL);
         ring.setBackground(box(0xFF202022, SILVER, 6, 22));
@@ -182,7 +181,6 @@ final class LargeKeys extends LinearLayout implements Face {
 
     /** A flat black key. The digit or sign of the label is larger than the rest. */
     private Button key(String label, String name) {
-        int code = Keypad.KEYS.indexOf(name);
         Button b = new Button(getContext());
         SpannableString text = new SpannableString(label);
         for (int i = 0; i < label.length(); i++)
@@ -200,16 +198,16 @@ final class LargeKeys extends LinearLayout implements Face {
         b.setOnTouchListener((v, e) -> {
             int action = e.getAction();
             if (action == MotionEvent.ACTION_DOWN) {
-                v.setPressed(keypad.press(code));
+                v.setPressed(keypad.press(name));
             } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                keypad.release(code);
+                keypad.release(name);
                 v.setPressed(false);
             }
             return true;
         });
         // Only screen readers and hardware keys click; a finger ends in the listener above.
         b.setOnClickListener(v -> {
-            if (keypad.press(code)) keypad.release(code);
+            if (keypad.press(name)) keypad.release(name);
         });
         return b;
     }
@@ -222,9 +220,9 @@ final class LargeKeys extends LinearLayout implements Face {
         private final Keypad keypad;
         private final RectF all = new RectF();
 
-        Screen(Context c, Phone phone, Keypad keypad) {
+        Screen(Context c, Lcd lcd, Keypad keypad) {
             super(c);
-            lcd = new Lcd(phone);
+            this.lcd = lcd;
             this.keypad = keypad;
         }
 
@@ -239,7 +237,7 @@ final class LargeKeys extends LinearLayout implements Face {
             lcd.draw(canvas, all);
         }
 
-        private int held;
+        private String held;
 
         @Override public boolean onTouchEvent(MotionEvent e) {
             int action = e.getAction();
@@ -253,7 +251,7 @@ final class LargeKeys extends LinearLayout implements Face {
             else if (x >= 0.65f) key = "right";
             else if (y < 0.6f) key = "up";
             else key = "down";
-            held = Keypad.KEYS.indexOf(key);
+            held = key;
             keypad.press(held);
             return true;
         }

@@ -1,20 +1,27 @@
 package eu.depau.nemu;
 
+import android.animation.TimeInterpolator;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Rect;
+import android.os.Build;
 import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.MotionEvent;
+import android.view.VelocityTracker;
 import android.view.View;
 import android.view.ViewConfiguration;
+import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.RadioButton;
 import android.widget.SeekBar;
+import android.widget.Switch;
 import android.widget.TextView;
 
 import java.util.Collections;
@@ -29,11 +36,17 @@ final class Panel {
         void turnOff();
         void start();
         void open(MainActivity.Place place);
+        /** Put the skin with this id on the phone. */
+        void wear(String id);
+        /** The switch of the performance overlay was used. */
+        void overlaySwitched();
         /** The open part of the panel has changed, from 0 to 1. */
         void moved(float open);
     }
 
     private static final int WIDTH = 320;
+    /** Faster than this, dp in a second, letting go is a flick: its direction decides. */
+    private static final int FLICK = 125;
 
     private final Context context;
     private final Phone phone;
@@ -45,8 +58,12 @@ final class Panel {
     private final LinearLayout controls;
     private final SpeedRing ring;
     private final SpeedSlider slider;
+    private final ViewGroup cards, skinList;
+    private final View speed;
     private float open;
     private ValueAnimator animator;
+    /** Where a finger took hold of the panel, on the screen, and how far it was open then. */
+    private float from, openAtDown;
     /** The skin that the card names. */
     private String skinId;
 
@@ -70,11 +87,24 @@ final class Panel {
         controls = view.findViewById(R.id.controls);
         ring = view.findViewById(R.id.ring);
         slider = view.findViewById(R.id.target);
+        cards = view.findViewById(R.id.cards);
+        skinList = view.findViewById(R.id.skin_list);
+        speed = view.findViewById(R.id.speed);
         pause.setOnClickListener(v -> host.pauseOrResume());
         view.findViewById(R.id.restart).setOnClickListener(v -> host.restart());
         view.findViewById(R.id.turn_off).setOnClickListener(v -> host.turnOff());
         view.findViewById(R.id.start).setOnClickListener(v -> host.start());
-        view.findViewById(R.id.skin).setOnClickListener(v -> host.open(MainActivity.Place.SKINS));
+        view.findViewById(R.id.skin).setOnClickListener(v -> {
+            Motion.change(cards);
+            showSkins(skinList.getVisibility() != View.VISIBLE);
+        });
+        view.findViewById(R.id.skin_more).setOnClickListener(v -> host.open(MainActivity.Place.SKINS));
+        Switch overlay = view.findViewById(R.id.overlay);
+        overlay.setChecked(Settings.of(context).getBoolean(Settings.OVERLAY, false));
+        overlay.setOnCheckedChangeListener((v, on) -> {
+            Settings.of(context).edit().putBoolean(Settings.OVERLAY, on).apply();
+            host.overlaySwitched();
+        });
         view.findViewById(R.id.phones).setOnClickListener(v -> host.open(MainActivity.Place.PHONES));
         view.findViewById(R.id.settings).setOnClickListener(v -> host.open(MainActivity.Place.SETTINGS));
         slider.setProgress(SpeedSlider.indexOf(phone.target()));
@@ -88,9 +118,11 @@ final class Panel {
         wrapControls();
 
         int all = FrameLayout.LayoutParams.MATCH_PARENT;
-        stage.addView(scrim, new FrameLayout.LayoutParams(all, all));
-        stage.addView(view, new FrameLayout.LayoutParams(Ui.dp(context, WIDTH), all, Gravity.END));
-        stage.addView(handle, new FrameLayout.LayoutParams(
+        Layer layer = new Layer(context);
+        stage.addView(layer, new FrameLayout.LayoutParams(all, all));
+        layer.addView(scrim, new FrameLayout.LayoutParams(all, all));
+        layer.addView(view, new FrameLayout.LayoutParams(Ui.dp(context, WIDTH), all, Gravity.END));
+        layer.addView(handle, new FrameLayout.LayoutParams(
             Ui.dp(context, 48), Ui.dp(context, 48), Gravity.END | Gravity.CENTER_VERTICAL));
         move(docked && Settings.of(context).getBoolean(Settings.PANEL_DOCKED, true) ? 1 : 0);
         update();
@@ -126,18 +158,45 @@ final class Panel {
 
     /** Open or close it, and remember what the user chose. */
     void set(boolean opened) {
+        slide(opened, opened ? 400 : 200, opened ? Motion.DECELERATE : Motion.ACCELERATE);
+    }
+
+    private void slide(boolean opened, int time, TimeInterpolator curve) {
         if (opened) Settings.of(context).edit().putBoolean(Settings.PANEL_KNOWN, true).apply();
         if (docked) Settings.of(context).edit().putBoolean(Settings.PANEL_DOCKED, opened).apply();
         if (animator != null) animator.cancel();
-        animator = ValueAnimator.ofFloat(open, opened ? 1 : 0).setDuration(200);
+        animator = ValueAnimator.ofFloat(open, opened ? 1 : 0).setDuration(time);
+        animator.setInterpolator(curve);
         animator.addUpdateListener(a -> move((float) a.getAnimatedValue()));
         animator.start();
+    }
+
+    // A finger holds the panel, by the handle or in the middle of a swipe. `x` is on the screen.
+
+    private void grab(float x) {
+        if (animator != null) animator.cancel();
+        from = x;
+        openAtDown = open;
+    }
+
+    private void drag(float x) {
+        move(Math.min(1, Math.max(0, openAtDown + (from - x) / Ui.dp(context, WIDTH))));
+    }
+
+    /** It goes on to the side of a flick of `speed` pixels a second, or if it was moved by a fifth. */
+    private void letGo(float speed) {
+        float flick = Ui.dp(context, FLICK);
+        boolean opened = Math.abs(speed) > flick ? speed < 0 : open > (openAtDown > 0.5f ? 0.8f : 0.2f);
+        slide(opened, 250, Motion.DECELERATE);
     }
 
     private void move(float to) {
         boolean appears = open == 0 && to > 0;
         open = to;
-        if (appears) update();
+        if (appears) {
+            showSkins(false);
+            update();
+        }
         int width = Ui.dp(context, WIDTH);
         view.setVisibility(to > 0 ? View.VISIBLE : View.INVISIBLE);
         view.setTranslationX((1 - to) * width);
@@ -156,7 +215,7 @@ final class Panel {
         TextView note = view.findViewById(R.id.condition_note);
         Ui.show(note, paused || crashed);
         Ui.text(note, crashed ? Ui.lost(context, phone)
-            : "The clock stands still. Open apps are lost if nemu is closed.");
+            : "The clock stands still. Open apps are lost if Nemu is closed.");
 
         Ui.show(controls, state.on());
         Ui.show(view.findViewById(R.id.start), !state.on());
@@ -170,7 +229,11 @@ final class Panel {
         view.findViewById(R.id.restart).setEnabled(!saving);
         view.findViewById(R.id.turn_off).setEnabled(!saving);
 
-        storage(view.findViewById(R.id.storage));
+        View notSaved = view.findViewById(R.id.not_saved);
+        Ui.show(notSaved, phone.saveError() != null);
+        if (phone.saveError() != null) Ui.status(notSaved, R.drawable.ic_error, R.color.error, Ui.parts(context,
+            R.color.error, "Could not save: " + phone.saveError() + ".",
+            phone.savedAt() == 0 ? "" : " Last saved " + Ui.ago(context, phone.savedAt()) + "."));
 
         String id = Skin.current(context);
         if (!id.equals(skinId)) {
@@ -179,7 +242,11 @@ final class Panel {
             Ui.text(view.findViewById(R.id.skin_name), skin == null ? "Large keys" : skin.name);
         }
 
-        Ui.show(view.findViewById(R.id.speed), state.awake() || state == Phone.State.STARTING);
+        boolean fast = state.awake() || state == Phone.State.STARTING;
+        if (fast != (speed.getVisibility() == View.VISIBLE)) {
+            if (open == 1) Motion.change(cards);
+            Ui.show(speed, fast);
+        }
         ring.set(phone.speed());
         TextView line = view.findViewById(R.id.speed_line);
         String about = speedLine(state == Phone.State.STARTING ? 0 : phone.target(), phone.speed());
@@ -189,24 +256,59 @@ final class Panel {
             (phone.speed() + " percent of a real phone's speed. " + about).trim());
     }
 
-    /** The skin on the phone was changed or replaced. */
+    // ---- The list of the skins ----
+
+    private void showSkins(boolean open) {
+        Ui.show(skinList, open);
+        view.findViewById(R.id.skin_arrow).animate().rotation(open ? 180 : 0)
+            .setDuration(250).setInterpolator(Motion.STANDARD);
+        if (Build.VERSION.SDK_INT >= 30)
+            view.findViewById(R.id.skin).setStateDescription(open ? "Expanded" : "Collapsed");
+        if (open) fillSkins();
+    }
+
+    /** A row for each, before the last one, which leads to all about them. */
+    private void fillSkins() {
+        skinList.removeViews(0, skinList.getChildCount() - 1);
+        for (Skin s : Skin.choices(context)) {
+            View row = LayoutInflater.from(context).inflate(R.layout.skin_row, skinList, false);
+            String id = s == null ? Skin.LARGE_KEYS : s.id;
+            row.setTag(id);
+            ((TextView) row.findViewById(R.id.name)).setText(s == null ? "Large keys" : s.name);
+            ImageView picture = row.findViewById(R.id.picture);
+            Ui.later(() -> Skins.picture(context, s, Ui.dp(context, 20)), picture::setImageBitmap);
+            row.setOnClickListener(v -> host.wear(id));
+            row.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+                @Override public void onInitializeAccessibilityNodeInfo(View v, AccessibilityNodeInfo info) {
+                    super.onInitializeAccessibilityNodeInfo(v, info);
+                    info.setClassName(RadioButton.class.getName());
+                    info.setCheckable(true);
+                    info.setChecked(id.equals(Skin.current(context)));
+                }
+            });
+            skinList.addView(row, skinList.getChildCount() - 1);
+        }
+        markSkin();
+    }
+
+    private void markSkin() {
+        for (int i = 0; i < skinList.getChildCount() - 1; i++) {
+            View row = skinList.getChildAt(i);
+            ((RadioButton) row.findViewById(R.id.radio)).setChecked(row.getTag().equals(Skin.current(context)));
+        }
+    }
+
+    /** Another skin is on the phone. */
     void skinChanged() {
         skinId = null;
+        markSkin();
         update();
     }
 
-    private void storage(View row) {
-        String saved = phone.savedAt() == 0 ? "Nothing saved yet" : "Saved " + Ui.ago(context, phone.savedAt());
-        if (phone.saving()) {
-            Ui.status(row, 0, 0, "Saving\u2026");
-        } else if (phone.saveError() != null) {
-            Ui.status(row, R.drawable.ic_error, R.color.error, Ui.lines(context, R.color.error,
-                "Could not save: " + phone.saveError() + ".", saved.replace("Saved", "Last saved")));
-        } else {
-            Ui.status(row, phone.savedAt() == 0 ? R.drawable.ic_missing : R.drawable.ic_check,
-                R.color.on_surface_variant, saved);
-        }
-        ((TextView) row.findViewById(R.id.status_text)).setTextColor(context.getColor(R.color.on_surface_variant));
+    /** Skins were added, replaced or removed. */
+    void skinsChanged() {
+        if (skinList.getVisibility() == View.VISIBLE) fillSkins();
+        skinChanged();
     }
 
     /** What there is to say about the target and the phone's clock. Target 0 is none, while the phone starts. */
@@ -221,8 +323,8 @@ final class Panel {
     private final class Handle extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final int slop = ViewConfiguration.get(getContext()).getScaledTouchSlop();
-        private float from, openAtDown;
         private boolean dragging;
+        private VelocityTracker velocity;
 
         Handle(Context c) {
             super(c);
@@ -265,26 +367,95 @@ final class Panel {
         @Override public boolean onTouchEvent(MotionEvent e) {
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
-                    from = e.getRawX();
-                    openAtDown = open;
+                    grab(e.getRawX());
                     dragging = false;
-                    if (animator != null) animator.cancel();
+                    velocity = VelocityTracker.obtain();
                     setPressed(true);
                     break;
                 case MotionEvent.ACTION_MOVE:
-                    float moved = from - e.getRawX();
-                    dragging |= Math.abs(moved) > slop;
-                    if (dragging) move(Math.min(1, Math.max(0, openAtDown + moved / Ui.dp(getContext(), WIDTH))));
+                    // The view moves with the finger, so only the place on the screen says how fast it is.
+                    MotionEvent onScreen = MotionEvent.obtain(e);
+                    onScreen.setLocation(e.getRawX(), e.getRawY());
+                    velocity.addMovement(onScreen);
+                    onScreen.recycle();
+                    dragging |= Math.abs(from - e.getRawX()) > slop;
+                    if (dragging) drag(e.getRawX());
                     break;
                 case MotionEvent.ACTION_UP:
-                    setPressed(false);
-                    // A fifth of the way is enough to say what was meant.
-                    if (dragging) set(open > (openAtDown > 0.5f ? 0.8f : 0.2f));
-                    else performClick();
-                    break;
                 case MotionEvent.ACTION_CANCEL:
                     setPressed(false);
-                    set(openAtDown > 0.5f);
+                    velocity.computeCurrentVelocity(1000);
+                    if (dragging) letGo(velocity.getXVelocity());
+                    else if (e.getActionMasked() == MotionEvent.ACTION_UP) performClick();
+                    else slide(openAtDown > 0.5f, 250, Motion.DECELERATE);
+                    velocity.recycle();
+                    break;
+            }
+            return true;
+        }
+    }
+
+    /** Holds the panel and what dims the phone, and closes it by a swipe to the right: anywhere if it
+     *  lies over the phone, only on the panel if it is docked, because the phone beside it is live. */
+    private final class Layer extends FrameLayout {
+        private final int slop = ViewConfiguration.get(getContext()).getScaledTouchSlop();
+        private final Rect area = new Rect(), own = new Rect();
+        private float downX, downY;
+        /** The touch may still become a swipe. */
+        private boolean watching;
+        private VelocityTracker velocity;
+
+        Layer(Context c) {
+            super(c);
+            setClipChildren(false); // the handle grows past its target while pressed
+        }
+
+        private boolean on(View v, MotionEvent e) {
+            getGlobalVisibleRect(own);
+            return v.getGlobalVisibleRect(area)
+                && area.contains(Math.round(own.left + e.getX()), Math.round(own.top + e.getY()));
+        }
+
+        @Override public boolean onInterceptTouchEvent(MotionEvent e) {
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downX = e.getX();
+                    downY = e.getY();
+                    // The slider moves the target and never the panel; the handle does it by itself.
+                    watching = open > 0 && !on(handle, e) && !on(slider, e) && (!docked || on(view, e));
+                    if (velocity != null) velocity.recycle();
+                    velocity = VelocityTracker.obtain();
+                    velocity.addMovement(e);
+                    break;
+                case MotionEvent.ACTION_MOVE:
+                    if (!watching) break;
+                    velocity.addMovement(e);
+                    float dx = e.getX() - downX, dy = Math.abs(e.getY() - downY);
+                    if (dx > slop && dx > dy) {
+                        grab(e.getRawX());
+                        return true; // from here on it is onTouchEvent's
+                    }
+                    if (dy > slop) watching = false;
+                    break;
+                default:
+            }
+            return false;
+        }
+
+        /** Without a swipe nothing here takes the touch, and it goes to the phone. */
+        @Override public boolean onTouchEvent(MotionEvent e) {
+            if (!watching) return false;
+            velocity.addMovement(e);
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_MOVE:
+                    drag(e.getRawX());
+                    break;
+                case MotionEvent.ACTION_UP:
+                    velocity.computeCurrentVelocity(1000);
+                    letGo(velocity.getXVelocity());
+                    break;
+                case MotionEvent.ACTION_CANCEL:
+                    slide(openAtDown > 0.5f, 250, Motion.DECELERATE);
                     break;
             }
             return true;

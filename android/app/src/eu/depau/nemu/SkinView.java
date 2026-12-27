@@ -1,7 +1,6 @@
 package eu.depau.nemu;
 
 import android.content.Context;
-import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -9,7 +8,6 @@ import android.graphics.RectF;
 import android.view.MotionEvent;
 import android.view.View;
 
-import java.io.IOException;
 import java.util.Map;
 
 /** The phone: a skin with the live display in its window. Touches press the keys.
@@ -20,7 +18,7 @@ final class SkinView extends View implements Face {
     private static final float SLOP = 16 / 460f;
 
     private final Skin skin;
-    private final Bitmap idle, pressed, overlay;
+    private final Skin.Pictures pictures;
     private final RectF front;
 
     private final Lcd lcd;
@@ -32,17 +30,14 @@ final class SkinView extends View implements Face {
     /** The name of the key that is down, or null. */
     private String held;
 
-    /** Throws if a picture of the skin cannot be read. */
-    SkinView(Context c, Phone phone, Keypad keypad, Skin skin) throws IOException {
+    SkinView(Context c, Lcd lcd, Keypad keypad, Skin.Pictures pictures) {
         super(c);
         setBackgroundColor(Color.BLACK);
         this.keypad = keypad;
-        this.skin = skin;
-        lcd = new Lcd(phone);
+        this.lcd = lcd;
+        this.pictures = pictures;
+        skin = pictures.skin;
         front = new RectF(0, 0, skin.width, skin.height);
-        idle = skin.idle.bitmap(1);
-        pressed = skin.pressed == null ? null : skin.pressed.bitmap(1);
-        overlay = skin.overlay == null ? null : skin.overlay.bitmap(1);
     }
 
     @Override public View view() { return this; }
@@ -61,12 +56,12 @@ final class SkinView extends View implements Face {
     @Override protected void onDraw(Canvas canvas) {
         canvas.translate(left, top);
         canvas.scale(scale, scale);
-        canvas.drawBitmap(idle, null, skin.idle.area, paint);
+        canvas.drawBitmap(pictures.idle, null, skin.idle.area, paint);
         lcd.draw(canvas, skin.screen);
-        if (overlay != null) canvas.drawBitmap(overlay, null, skin.overlay.area, paint);
-        if (held != null && pressed != null) {
+        if (pictures.overlay != null) canvas.drawBitmap(pictures.overlay, null, skin.overlay.area, paint);
+        if (held != null && pictures.pressed != null) {
             canvas.clipRect(skin.keys.get(held));
-            canvas.drawBitmap(pressed, null, skin.pressed.area, paint);
+            canvas.drawBitmap(pictures.pressed, null, skin.pressed.area, paint);
         }
     }
 
@@ -91,15 +86,14 @@ final class SkinView extends View implements Face {
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 String key = keyAt((e.getX() - left) / scale, (e.getY() - top) / scale);
-                int code = Keypad.KEYS.indexOf(key); // -1 for the end key and for names of other models
-                if (code < 0 || !keypad.press(code)) return true;
+                if (!keypad.press(key)) return true;
                 held = key;
                 invalidate();
                 break;
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL:
                 if (held == null) return true;
-                keypad.release(Keypad.KEYS.indexOf(held));
+                keypad.release(held);
                 held = null;
                 invalidate();
                 break;

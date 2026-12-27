@@ -78,17 +78,5 @@
                 style="@style/Radio"
                 android:text="Large keys" />
         </RadioGroup>
-
-        <View
-            android:layout_width="match_parent"
-            android:layout_height="1dp"
-            android:layout_marginTop="8dp"
-            android:layout_marginBottom="8dp"
-            android:background="@color/outline_variant" />
-
-        <Switch
-            android:id="@+id/show_speed"
-            style="@style/Switch"
-            android:text="Show speed over the phone" />
     </LinearLayout>
 </ScrollView>
