@@ -601,8 +601,22 @@ fn same_program(
     scattered: bool,
     set: impl FnOnce(&mut Translator),
 ) -> Side {
-    let mut plain = Side::new(false, scattered);
-    let mut jit = Side::new(true, scattered);
+    same_on(Side::new(false, scattered), Side::new(true, scattered), seed, base, code, regs, pointers, trouble, set)
+}
+
+/// [`same_program`] on sides that are prepared already.
+#[allow(clippy::too_many_arguments)]
+fn same_on(
+    mut plain: Side,
+    mut jit: Side,
+    seed: u32,
+    base: u32,
+    code: &[u8],
+    regs: &[u32; 4],
+    pointers: Option<[u32; 3]>,
+    trouble: Option<u64>,
+    set: impl FnOnce(&mut Translator),
+) -> Side {
     let mut translator = Translator::new().unwrap();
     translator.aside = false;
     set(&mut translator);
@@ -902,4 +916,112 @@ fn the_second_store_hits_code() {
         side.state()
     });
     assert_eq!(states[0], states[1]);
+}
+
+// ----- aborts -----------------------------------------------------------------------------
+
+/// Four pages: one to use, one that is not mapped, one that is read-only, one to use.
+const PAGES: u32 = DATA + 0x4000;
+const TABLE: u32 = RAM + 0x50_0000;
+const ABORT_HANDLER: u32 = RAM + 0x61_0000;
+
+/// Turns the MMU on. Everything is where it was, but for [`PAGES`], and nothing is mapped
+/// around the RAM and the flash. Aborts go to a handler that stores DFSR and FAR and skips the
+/// instruction. A jump to where nothing is mapped returns to LR.
+fn with_aborts(jit: bool) -> Side {
+    let mut side = Side::new(jit, false);
+    let word = |side: &mut Side, at: u32, v: u32| side.put(at, &v.to_le_bytes());
+    for section in (RAM >> 20..(RAM + RAM_SIZE) >> 20).chain(FLASH >> 20..(FLASH + FLASH_SIZE) >> 20).chain([DEVICE >> 20]) {
+        word(&mut side, TABLE + 4 * section, section << 20 | 0x41E);
+    }
+    word(&mut side, TABLE + 4 * (DATA >> 20), (TABLE + 0x4000) | 0x11);
+    for page in 0..256 {
+        let at = (DATA & 0xFFF0_0000) + (page << 12);
+        let entry = match at.wrapping_sub(PAGES) >> 12 {
+            1 => 0,
+            2 => at | 0x00E, // with the R bit of the control register: only to read
+            _ => at | 0x55E,
+        };
+        word(&mut side, TABLE + 0x4000 + 4 * page, entry);
+    }
+    // push {r0,r1} ; mrc r0,DFSR ; mrc r1,FAR ; push {r0,r1} ; add sp,#8 ; mrs r0,spsr ; tst r0,#0x20 ;
+    // pop {r0,r1} ; subeqs pc,lr,#4 ; subs pc,lr,#6
+    let handler = [
+        0xE92D_0003u32, 0xEE15_0F10, 0xEE16_1F10, 0xE92D_0003, 0xE28D_D008, 0xE14F_0000, 0xE310_0020, 0xE8BD_0003, 0x025E_F004,
+        0xE25E_F006,
+    ];
+    let start = [0xEE02_0F10u32, 0xEE03_1F10, 0xEE01_2F10, 0xEAFF_FFFE]; // mcr TTBR, DACR, control ; b .
+    for (at, code) in [(ABORT_HANDLER, &handler[..]), (ABORT_HANDLER + 0x100, &start[..])] {
+        side.put(at, &code.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>());
+    }
+    for (i, v) in [TABLE, 1, 0x201].into_iter().enumerate() {
+        side.cpu.reg_write(66 + i as i32, v.into()).unwrap();
+    }
+    side.cpu.reg_write(R::CPSR, 0xD3).unwrap();
+    let translator = side.cpu.jit.take(); // it may be exchanged until it has run something
+    side.cpu.run((ABORT_HANDLER + 0x100).into(), 0, 0, 4).unwrap();
+    side.cpu.jit = translator;
+    let log = side.polls.clone();
+    side.cpu
+        .add_intr_hook(move |c, n| {
+            let (pc, cpsr) = (c.reg_read(R::PC).unwrap() as u32, c.reg_read(R::CPSR).unwrap() as u32);
+            log.borrow_mut().push((n << 28 | (pc & 0x0FFF_FFFF) | cpsr >> 5 & 1, c.icount));
+            if n == 3 {
+                let lr = c.reg_read(R::LR).unwrap();
+                return c.set_pc(lr).unwrap();
+            }
+            assert_eq!(n, 4);
+            c.reg_write(R::CPSR, (cpsr & !0x3F | 0x97).into()).unwrap();
+            c.reg_write(R::SPSR, cpsr.into()).unwrap();
+            c.reg_write(R::LR, (pc + 8).into()).unwrap();
+            c.reg_write(R::SP, (DATA + 0x3000 - 16 * (c.icount as u32 & 0x7F)).into()).unwrap();
+            c.set_pc(ABORT_HANDLER.into()).unwrap();
+        })
+        .unwrap();
+    side
+}
+
+#[test]
+fn data_aborts() {
+    let (mut all, mut interpreted, mut aborts) = (0, 0, 0);
+    for seed in 5_000_000..5_000_000 + 150 * effort() {
+        let mut random = Random(seed.wrapping_mul(0x9E37_79B1) | 1);
+        let base = if random.one_in(2) { FLASH + 0x1_0000 } else { RAM + 0x1_0000 };
+        let code = pointer_program(&mut random);
+        let regs = std::array::from_fn(|_| random.next());
+        let pointers = std::array::from_fn(|_| match random.below(3) {
+            0 => edge(&mut random),
+            // around the ends of the pages
+            _ => PAGES + (random.below(5) << 12) + (random.below(128) & !3) - 64,
+        });
+        let trouble = random.one_in(4).then_some(1777);
+        let jit = same_on(with_aborts(false), with_aborts(true), seed, base, &code, &regs, Some(pointers), trouble, |t| t.haste = SOON);
+        all += jit.cpu.icount;
+        interpreted += jit.cpu.code.interpreted;
+        aborts += jit.polls.borrow().iter().filter(|p| p.0 >> 28 >= 4).count();
+    }
+    println!("{}% ran in compiled code, {aborts} aborts in {all} instructions", 100 - 100 * interpreted / all);
+    assert!(interpreted < all * 3 / 4 && aborts > 1000);
+}
+
+/// Compiled code calls an address that is not mapped, and a function that runs into one.
+#[test]
+fn prefetch_aborts() {
+    let base = RAM + 0x1_0000;
+    // loop: mov lr,pc ; mov pc,r5 ; add r0,r0,#1 ; b loop
+    let code: Vec<u8> = [0xE1A0_E00Fu32, 0xE1A0_F005, 0xE280_0001, 0xEAFF_FFFB].iter().flat_map(|w| w.to_le_bytes()).collect();
+    for target in [PAGES + 0x1000, PAGES + 0x1234, PAGES + 0xFF0] {
+        let states = [false, true].map(|jit| {
+            let mut side = with_aborts(jit);
+            side.put(base, &code);
+            side.put(PAGES + 0xFF0, &0xE281_1001u32.to_le_bytes().repeat(4)); // add r1,r1,#1
+            side.cpu.reg_write(R::R5, target.into()).unwrap();
+            side.cpu.run(base.into(), 0, 0, 2_000).unwrap();
+            assert!(!jit || side.cpu.code.entered > 10);
+            let log = side.polls.borrow().clone();
+            assert!(log.len() > 100);
+            (side.state(), log)
+        });
+        assert!(states[0] == states[1], "to {target:x}: {:x?} {:x?}", states[0].0, states[1].0);
+    }
 }

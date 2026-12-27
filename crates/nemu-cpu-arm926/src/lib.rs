@@ -924,7 +924,8 @@ impl<'a, V: Variant> Cpu<'a, V> {
         match self.walk(va) {
             Ok((pa, perm, page, source)) => {
                 if perm & need == 0 {
-                    return Err(self.fault(va, if page { 0xF } else { 0xD }, fetch));
+                    let domain = source.map_or(0, |s| u32::from(s.domain)); // unknown for tiny pages
+                    return Err(self.fault(va, if page { 0xF } else { 0xD } | domain << 4, fetch));
                 }
                 if let Some(Source { domain, big }) = source {
                     let tag = self.tag(va);
