@@ -61,7 +61,7 @@ fun PhoneSettings(entry: Entry, pages: Pages, store: Store, ways: Ways) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp + LocalBelow.current)) {
                 val status = phone?.status
                 if (status != null && status.state.on && status.needsRestart) RestartLine(status.state != PhoneState.SAVING) { ways.restart(entry) }
-                Dim("Model ${entry.model.id}", Modifier.padding(horizontal = 16.dp))
+                Dim("Model ${entry.model.code}", Modifier.padding(horizontal = 16.dp))
                 val skins = store.skins(entry.model)
                 val all = allSkins(skins)
                 Unfolding(Modifier.heightIn(min = 64.dp).padding(16.dp, 8.dp), {
@@ -85,6 +85,11 @@ fun PhoneSettings(entry: Entry, pages: Pages, store: Store, ways: Ways) {
 
                 if (entry.model.identifiers.isNotEmpty()) {
                     Identifiers(entry) { over = it }
+                    Line()
+                }
+                // Only where there is a choice.
+                if (entry.model.files.isNotEmpty() || entry.fileMissing) {
+                    PhoneHardware(entry, pages, store)
                     Line()
                 }
                 if (entry.firmware.isNotEmpty()) {

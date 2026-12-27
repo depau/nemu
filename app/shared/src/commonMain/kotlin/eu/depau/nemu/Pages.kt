@@ -96,6 +96,9 @@ class Pages(first: Page, private val scope: CoroutineScope) {
     /** The phone that is to be imported. */
     internal var found by mutableStateOf<PhoneFile?>(null)
 
+    /** A model file that waits for an answer. */
+    internal var modelFile by mutableStateOf<AskedFile?>(null)
+
     /** Title and reason. */
     internal var failure by mutableStateOf<Pair<String, String>?>(null)
 
@@ -289,8 +292,8 @@ fun PagesScreen(pages: Pages, store: Store, ways: Ways, phone: Phone?, modifier:
                         } else AddPhone(pages, store, ways, dialog = false)
                         Page.Skins -> Library(pages, store, ways)
                         Page.Settings -> Settings(pages, store, ways)
-                        Page.Models -> Models(pages, store)
-                        is Page.OneModel -> model(page.id)?.let { OneModel(it, pages, store) }
+                        Page.Models -> Models(pages, store, ways)
+                        is Page.OneModel -> model(page.id)?.let { OneModel(it, pages, store, ways) }
                         is Page.AddFirmware -> model(page.model)?.let { AddFirmware(it, pages, store, ways) }
                         is Page.AllVersions -> model(page.model)?.let { AllVersions(it, pages, store) }
                         is Page.Installers -> model(page.model)?.let { Installers(it, pages, store) }
@@ -309,6 +312,7 @@ fun PagesScreen(pages: Pages, store: Store, ways: Ways, phone: Phone?, modifier:
         }
     }
     pages.found?.let { ImportDialog(it, pages, store, ways) }
+    pages.modelFile?.let { ModelFileDialog(it, pages, store, ways) }
     pages.busy?.let { what ->
         val part = pages.part
         AlertDialog({}, confirmButton = { pages.stop?.let { TextButton(it) { Text("Cancel") } } }, text = {

@@ -38,8 +38,19 @@ import kotlinx.serialization.json.put
 private fun JsonObject.list(name: String) = (this[name] as? JsonArray).orEmpty()
 private fun JsonObject.texts(name: String) = list(name).map { it.jsonPrimitive.content }
 
-/** From what the native side says about it. */
-private fun model(json: JsonObject) = Model(
+private fun mistake(json: JsonObject) = Mistake(json.long("line").toInt(), json.text("reason"), json.text("text"))
+
+private fun modelFile(json: JsonObject, model: JsonObject): ModelFile {
+    val mistake = (json["error"] as? JsonObject)?.let(::mistake)
+    // Its name is that of the file. With a mistake, nothing else is said.
+    val its = if (mistake == null) model + (json - "name") else model
+    return ModelFile(
+        json.text("name"), json.texts("differs"), json.texts("missing"), json.texts("phones"), mistake, model(JsonObject(its - "files"), json.text("name")),
+    )
+}
+
+/** From what the native side says about it, or about the user's [file] for it. */
+private fun model(json: JsonObject, file: String = ""): Model = Model(
     json.text("model"), json.text("name"), json.long("width").toInt(), json.long("height").toInt(),
     // A key that this app does not know yet cannot be pressed.
     json.getValue("keys").jsonObject.entries.mapNotNull { (id, number) -> Key.of(id)?.let { it to number.jsonPrimitive.int } }.toMap(),
@@ -55,8 +66,21 @@ private fun model(json: JsonObject) = Model(
     json.list("firmwareParts").map { Part(it.jsonObject.text("name"), it.jsonObject.text("ending")) },
     json.list("firmwareLinks").map { Link(it.jsonObject.text("label"), it.jsonObject.text("host"), it.jsonObject.text("address")) },
     json.list("pixelShape").map { it.jsonPrimitive.float }.let { (width, height) -> width / height },
-    json.list("can").map { it.jsonPrimitive.content }.toSet(),
+    json.texts("can").toSet(), json.boolean("builtIn"), json.list("files").map { modelFile(it.jsonObject, json) }, file,
 )
+
+/** The hardware of a phone: that of its file, if it has one of the user's. */
+private fun hardware(json: JsonObject, models: List<Model>): Model {
+    val (code, file) = json.text("model") to json.text("hardware")
+    // The last file of a model that Nemu does not have can be gone.
+    val model = models.find { it.id == code } ?: Model(code, code, 1, 1, emptyMap(), builtIn = false)
+    if (file.isEmpty()) return model
+    val its = model.files.find { it.name == file }?.model ?: model
+    return Model(
+        its.id, its.name, its.width, its.height, its.keys, its.firmwares, its.identifiers, its.parts, its.links, its.pixel, its.can, its.builtIn,
+        model.files, file,
+    )
+}
 
 private fun variant(json: JsonObject, there: Boolean, download: Download? = null) = Variant(
     json.text("id"), json.text("product"), json.text("version"), json.text("description"), json.text("colour"),
@@ -84,9 +108,9 @@ class FileChosen(path: String) : Chosen {
 }
 
 private fun entry(json: JsonObject, models: List<Model>) = Entry(
-    json.text("id"), json.text("name"), models.first { it.id == json.text("model") }, json.text("skin"),
+    json.text("id"), json.text("name"), hardware(json, models), json.text("skin"),
     firmwareName(json.text("firmware"), json.text("content")), json.text("firmwareId"), json.long("savedAt"), json.long("started"),
-    json.boolean("hasStorage"), json.boolean("canStart"), json.boolean("failed"),
+    json.boolean("hasStorage"), json.boolean("canStart"), json.boolean("hardwareMissing"), json.boolean("failed"),
     json.boolean("fakeSim"), json.boolean("simUsed"), json.boolean("fakeNetwork"), json.boolean("ownCard"), json.long("cardSize"),
     Identity(json.text("imei"), json.text("bluetooth"), json.text("serial"), json.text("longSerial")),
 )
@@ -194,8 +218,29 @@ class Phones(private val scope: CoroutineScope) : Store {
         }
     }
 
-    override suspend fun add(model: Model, firmware: Firmware?, name: String, skin: String) {
-        slowly { Native.add(model.id, null, firmware?.id, name, skin) }
+    override suspend fun add(model: Model, file: ModelFile?, firmware: Firmware?, name: String, skin: String) {
+        slowly { Native.add(model.id, file?.name, firmware?.id, name, skin) }
+        read()
+    }
+
+    override suspend fun addModelFile(path: String, replace: Boolean): AddedModel {
+        val answer = Json.parseToJsonElement(slowly { Native.addModelFile(path, replace) }).jsonObject
+        (answer["error"] as? JsonObject)?.let { return AddedModel.Wrong(mistake(it)) }
+        if (answer.boolean("exists")) return AddedModel.Exists(answer.text("name"), answer.texts("phones").mapNotNull(::find))
+        read()
+        return AddedModel.Added(answer.text("name"), models.first { it.id == answer.text("model") }, answer.boolean("newModel"))
+    }
+
+    override suspend fun removeModelFile(model: Model, file: ModelFile) {
+        slowly { Native.removeModelFile(model.id, file.name) }
+        read()
+    }
+
+    override suspend fun saveModelFile(model: Model, file: ModelFile?, to: String) =
+        slowly { File(to).writeText(Native.modelFile(model.id, file?.name)) }
+
+    override suspend fun setHardware(entry: Entry, file: ModelFile?) {
+        slowly { Native.setHardware(entry.id, file?.name) }
         read()
     }
 
@@ -311,12 +356,13 @@ class Phones(private val scope: CoroutineScope) : Store {
             path, File(path).name, json.text("name"), json.text("modelName"),
             DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH).format(exported), json.long("card") > 0,
             entries.filter { it.id in same }, json.text("problem").ifEmpty { null },
+            json.text("hardware"), if (json.boolean("otherHardware")) json.texts("hardwarePhones").mapNotNull(::find) else null,
         )
     }
 
-    override suspend fun import(file: PhoneFile, asCopy: Boolean, replaces: Entry?, progress: (Float) -> Unit) {
+    override suspend fun import(file: PhoneFile, asCopy: Boolean, replaces: Entry?, replaceModelFile: Boolean, progress: (Float) -> Unit) {
         val name = if (asCopy) freeName(file.name) else file.name
-        val id = job(progress) { Native.importPhone(file.path, name, asCopy, replaces?.id, false) }
+        val id = job(progress) { Native.importPhone(file.path, name, asCopy, replaces?.id, replaceModelFile) }
         if (replaces != null) open -= replaces.id
         read()
         // Its skin may not be here.

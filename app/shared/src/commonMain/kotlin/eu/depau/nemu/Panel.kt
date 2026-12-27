@@ -168,7 +168,7 @@ private fun PhoneCard(phone: Phone, status: PhoneStatus, actions: PanelActions) 
     Row {
         Column(Modifier.weight(1f)) {
             PanelTitle(phone.name)
-            Text("Model ${phone.model.id}", Modifier.padding(top = 4.dp), dim, style = MaterialTheme.typography.bodyMedium)
+            Text("Model ${phone.model.code}", Modifier.padding(top = 4.dp), dim, style = MaterialTheme.typography.bodyMedium)
         }
         // Its sign is as far from the corner as the text.
         Hint("Save picture of the display") {

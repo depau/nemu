@@ -395,4 +395,96 @@ class PagesTest {
         waitForIdle()
         assertEquals(listOf("import Snake phone copy=true replaces=null"), store.log)
     }
+
+    private fun own(name: String, vararg phones: String, mistake: Mistake? = null) =
+        ModelFile(name, listOf("memory", "processor"), listOf("memory card"), phones.toList(), mistake, RM561)
+
+    private fun withFiles(vararg files: ModelFile) = Model(RM561.id, RM561.name, 240, 320, RM561.keys, RM561.firmwares, files = files.toList())
+
+    @Test fun aModelFileReplacesAnotherOneOnlyAfterTheQuestion() = show(Page.OneModel("RM-561")) {
+        store.modelFile = AddedModel.Exists("test.kdl", listOf(work))
+        onNodeWithText("Add a model file").performScrollTo().performClick()
+        waitForIdle()
+        onNodeWithText("Work phone uses the new one from its next start. A wrong file can damage what is stored on it.").assertIsDisplayed()
+        assertEquals(emptyList(), log)
+        store.modelFile = AddedModel.Added("test.kdl", RM561, false)
+        onNodeWithText("Replace").performClick()
+        waitForIdle()
+        assertEquals(listOf("model /a.bin false", "model /a.bin true"), store.log)
+        assertEquals(listOf("forget"), log)
+        onNodeWithText("test.kdl added to Nokia 2700 classic").assertIsDisplayed()
+    }
+
+    @Test fun aWrongModelFileIsShownWithItsLine() = show(Page.OneModel("RM-561")) {
+        store.modelFile = AddedModel.Wrong(Mistake(42, "there is no component named lcdd", "component \"lcdd\" {"))
+        onNodeWithText("Add a model file").performScrollTo().performClick()
+        waitForIdle()
+        onNodeWithText("a.bin cannot be used").assertIsDisplayed()
+        onNodeWithText("Line 42: there is no component named lcdd.").assertIsDisplayed()
+        onNodeWithText("component \"lcdd\" {").assertIsDisplayed()
+    }
+
+    @Test fun theWizardAsksForTheHardwareOnlyIfThereIsAChoice() {
+        val model = withFiles(own("test.kdl"))
+        store.models = listOf(model)
+        store.all = listOf(snake.copy(model = model))
+        show(Page.Home) {
+            onNodeWithText("Add a phone").performClick()
+            waitForIdle()
+            onNodeWithText("Which hardware?").assertIsDisplayed()
+            onNodeWithText("Differs in: memory, processor\nMissing: memory card").assertIsDisplayed()
+            onNodeWithText("test.kdl").performClick()
+            onNodeWithText("Next").performClick()
+            waitForIdle()
+            onNodeWithText("Add").performClick()
+            waitForIdle()
+            assertEquals(listOf("add RM-561 test.kdl Nokia 2700 classic 2 $LARGE_KEYS"), store.log)
+        }
+    }
+
+    @Test fun thePhoneOfAnotherHardwareCanBeCopiedBefore() {
+        store.all = listOf(snake.copy(model = withFiles(own("test.kdl"), own("bad.kdl", mistake = Mistake(3, "no", "x")))))
+        settings {
+            onNodeWithText("Built in").performScrollTo().performClick()
+            waitForIdle()
+            onNodeWithText("bad.kdl").assertIsNotEnabled()
+            onNodeWithText("test.kdl").performScrollTo().performClick()
+            onNodeWithText("Use test.kdl for Snake phone?").assertIsDisplayed()
+            onNodeWithText("Duplicate first").performClick()
+            waitForIdle()
+            onNodeWithText("Use").performClick()
+            waitForIdle()
+            assertEquals(listOf("duplicate Snake phone 2", "hardware snake test.kdl"), store.log)
+        }
+    }
+
+    @Test fun removingTheOnlyFileOfAModelSaysWhichPhonesNeedIt() {
+        val file = own("mine.kdl", "work")
+        store.models = listOf(Model("RM-999", "Mine", 240, 320, RM561.keys, builtIn = false, files = listOf(file)))
+        show(Page.OneModel("RM-999")) {
+            onNodeWithText("Built in").assertDoesNotExist()
+            onNodeWithContentDescription("More about mine.kdl").performScrollTo().performClick()
+            onNodeWithText("Remove").performClick()
+            waitForIdle()
+            onNodeWithText("Work phone cannot start without it.").assertIsDisplayed()
+            answer("Remove")
+            waitForIdle()
+            assertEquals(listOf("remove mine.kdl"), store.log)
+        }
+    }
+
+    @Test fun aPhoneFromAFileReplacesAModelFileOnlyAfterTheQuestion() = show(Page.Home) {
+        onNodeWithText("Add a phone").performClick()
+        waitForIdle()
+        store.file = PhoneFile("/a.bin", "a.nemu", "Rally", "Nokia 2700 classic", "27 Dec 2026", false, emptyList(), null, "test.kdl", listOf(work))
+        onNodeWithText("Import").performClick()
+        waitForIdle()
+        onAllNodesWithText("Import").onLast().performClick()
+        waitForIdle()
+        onNodeWithText("Replace test.kdl?").assertIsDisplayed()
+        assertEquals(emptyList(), store.log)
+        onNodeWithText("Replace").performClick()
+        waitForIdle()
+        assertEquals(listOf("import Rally copy=false replaces=null and the model file"), store.log)
+    }
 }

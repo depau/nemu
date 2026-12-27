@@ -147,8 +147,18 @@ class FakeStore(vararg entries: Entry) : Store {
     override fun running(id: String) = on[id]
     var skinsOf: (Model) -> Skins = { NoSkins }
     override fun skins(model: Model) = skinsOf(model)
-    override suspend fun add(model: Model, firmware: Firmware?, name: String, skin: String) {
-        work("add ${model.id} ${firmware?.id} $name $skin")
+
+    /** What becomes of the next model file. */
+    lateinit var modelFile: AddedModel
+    override suspend fun addModelFile(path: String, replace: Boolean): AddedModel {
+        work("model $path $replace")
+        return modelFile
+    }
+    override suspend fun removeModelFile(model: Model, file: ModelFile) = work("remove ${file.name}")
+    override suspend fun saveModelFile(model: Model, file: ModelFile?, to: String) = work("save ${file?.name} $to")
+    override suspend fun setHardware(entry: Entry, file: ModelFile?) = work("hardware ${entry.id} ${file?.name}")
+    override suspend fun add(model: Model, file: ModelFile?, firmware: Firmware?, name: String, skin: String) {
+        work("add ${model.id} ${file?.name ?: firmware?.id} $name $skin")
         all = listOf(Entry("new", name, model, skin)) + all
     }
     override suspend fun addFirmware(paths: List<String>): AddedFirmware {
@@ -176,8 +186,8 @@ class FakeStore(vararg entries: Entry) : Store {
     /** What the next file has in it. */
     lateinit var file: PhoneFile
     override suspend fun lookInto(path: String) = file
-    override suspend fun import(file: PhoneFile, asCopy: Boolean, replaces: Entry?, progress: (Float) -> Unit) =
-        work("import ${file.name} copy=$asCopy replaces=${replaces?.id}")
+    override suspend fun import(file: PhoneFile, asCopy: Boolean, replaces: Entry?, replaceModelFile: Boolean, progress: (Float) -> Unit) =
+        work("import ${file.name} copy=$asCopy replaces=${replaces?.id}${if (replaceModelFile) " and the model file" else ""}")
     override suspend fun change(entry: Entry) {
         work("change")
         all = all.map { if (it.id == entry.id) entry else it }

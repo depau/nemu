@@ -126,6 +126,36 @@ class Incomplete(
 /** "9.98 · mh_black", or "" if nothing is known. */
 fun firmwareName(version: String, content: String) = listOf(version, content).filter { it.isNotEmpty() }.joinToString(" · ")
 
+/** A model file of the user's own. */
+@Immutable
+class ModelFile(
+    val name: String,
+    /** The parts of the phone that are not as in Nemu's file, or not there at all. */
+    val differs: List<String>,
+    val missing: List<String>,
+    /** The ids of the phones that use it. */
+    val phones: List<String>,
+    /** This Nemu cannot use it. */
+    val mistake: Mistake?,
+    /** What phones with this file are. */
+    val model: Model,
+)
+
+/** The first mistake in a model file: its [line], or 0 if it is about the whole file. */
+@Immutable
+class Mistake(val line: Int, val reason: String, val text: String) {
+    val said get() = (if (line > 0) "Line $line: " else "") + reason.trimEnd('.') + "."
+}
+
+/** What became of a model file. */
+sealed interface AddedModel {
+    class Added(val name: String, val model: Model, val new: Boolean) : AddedModel
+
+    /** There is another one of this name, which [phones] use. Nothing has changed. */
+    class Exists(val name: String, val phones: List<Entry>) : AddedModel
+    class Wrong(val mistake: Mistake) : AddedModel
+}
+
 /** One of the user's phones, on or off, as it is kept. */
 @Immutable
 data class Entry(
@@ -143,6 +173,8 @@ data class Entry(
     val hasStorage: Boolean = true,
     /** It has what it needs to start. */
     val canStart: Boolean = true,
+    /** The user's model file that it uses is gone. */
+    val fileMissing: Boolean = false,
     /** Its last start did not get anywhere. */
     val failed: Boolean = false,
     val fakeSim: Boolean = true,
@@ -169,8 +201,19 @@ interface Store {
     fun running(id: String): Phone?
     fun skins(model: Model): Skins
 
-    /** Returns when it is in [all]. Without a [firmware] it gets the newest. */
-    suspend fun add(model: Model, firmware: Firmware?, name: String, skin: String)
+    /** Returns when it is in [all]. Without a [firmware] it gets the newest, without a [file] Nemu's own hardware. */
+    suspend fun add(model: Model, file: ModelFile?, firmware: Firmware?, name: String, skin: String)
+
+    suspend fun addModelFile(path: String, replace: Boolean): AddedModel
+
+    /** Its phones have Nemu's own from their next start. */
+    suspend fun removeModelFile(model: Model, file: ModelFile)
+
+    /** Write a copy to a path; without a [file], of Nemu's own. */
+    suspend fun saveModelFile(model: Model, file: ModelFile?, to: String)
+
+    /** From its next start. */
+    suspend fun setHardware(entry: Entry, file: ModelFile?)
 
     /** Files on this device, whose names do not matter. */
     suspend fun addFirmware(paths: List<String>): AddedFirmware
@@ -210,7 +253,7 @@ interface Store {
     suspend fun lookInto(path: String): PhoneFile
 
     /** Returns when it is in [all]. A copy gets a name and identifiers of its own; [replaces] is deleted. */
-    suspend fun import(file: PhoneFile, asCopy: Boolean, replaces: Entry?, progress: (Float) -> Unit)
+    suspend fun import(file: PhoneFile, asCopy: Boolean, replaces: Entry?, replaceModelFile: Boolean, progress: (Float) -> Unit)
 
     /** A name like this one that no phone has. */
     suspend fun freeName(wanted: String): String

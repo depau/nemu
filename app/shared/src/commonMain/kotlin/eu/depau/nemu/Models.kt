@@ -23,6 +23,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,26 +49,28 @@ fun SettingsPage(title: String, pages: Pages, content: @Composable () -> Unit) =
 
 /** The models, and beside them the one that is chosen where there is room. */
 @Composable
-fun Models(pages: Pages, store: Store) = BoxWithConstraints(Modifier.fillMaxSize()) {
+fun Models(pages: Pages, store: Store, ways: Ways) = BoxWithConstraints(Modifier.fillMaxSize()) {
     val models = store.models
     if (maxWidth < 840.dp) return@BoxWithConstraints SettingsPage("Models and firmware", pages) {
-        ModelList(models, store, null) { pages.go(Page.OneModel(it.id)) }
+        ModelList(models, store, null, { pages.addModelFile(store, ways) { pages.go(Page.OneModel(it.id)) } }) { pages.go(Page.OneModel(it.id)) }
     }
     val model = models.find { it.id == pages.model } ?: models.first()
     Column {
         PageBar("Models and firmware", { pages.back() }) {}
         Row {
-            Column(Modifier.width(360.dp).verticalScroll(rememberScrollState())) { ModelList(models, store, model.id) { pages.model = it.id } }
+            Column(Modifier.width(360.dp).verticalScroll(rememberScrollState())) {
+                ModelList(models, store, model.id, { pages.addModelFile(store, ways) { pages.model = it.id } }) { pages.model = it.id }
+            }
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(8.dp, 0.dp, 8.dp, LocalBelow.current)) {
                 Text(model.name, Modifier.padding(horizontal = 16.dp).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
-                ModelDetails(model, pages, store)
+                ModelDetails(model, pages, store, ways, null)
             }
         }
     }
 }
 
 @Composable
-private fun ModelList(models: List<Model>, store: Store, chosen: String?, open: (Model) -> Unit) = Column(
+private fun ModelList(models: List<Model>, store: Store, chosen: String?, add: () -> Unit, open: (Model) -> Unit) = Column(
     Modifier.padding(16.dp, 8.dp), Arrangement.spacedBy(8.dp),
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -82,23 +85,42 @@ private fun ModelList(models: List<Model>, store: Store, chosen: String?, open: 
                 Text(model.name, style = MaterialTheme.typography.bodyLarge)
                 Dim(model.id)
                 FirmwareState(model, Modifier.padding(top = 2.dp))
+                val own = model.files.size
+                if (own > 0) Small(if (own == 1) "1 model file of yours" else "$own model files of yours")
             }
             if (chosen == null) Icon(Icons.Next, null, tint = scheme.onSurfaceVariant)
         }
     }
+    TextButton(add) { Text("Add a model file") }
 }
 
 @Composable
-fun OneModel(model: Model, pages: Pages, store: Store) = SettingsPage(model.name, pages) { ModelDetails(model, pages, store) }
+fun OneModel(model: Model, pages: Pages, store: Store, ways: Ways) = SettingsPage(model.name, pages) {
+    ModelDetails(model, pages, store, ways) { pages.addModelFile(store, ways) { if (it.id != model.id) pages.go(Page.OneModel(it.id)) } }
+}
 
 @Composable
-private fun ModelDetails(model: Model, pages: Pages, store: Store) {
-    var remove by remember { mutableStateOf<Firmware?>(null) }
+private fun ModelDetails(model: Model, pages: Pages, store: Store, ways: Ways, addFile: (() -> Unit)?) {
     Row(Modifier.padding(16.dp, 8.dp), Arrangement.spacedBy(20.dp), Alignment.CenterVertically) {
         ModelPicture(model, store, 56.dp)
         Dim(model.id)
     }
     Line()
+    BoxWithConstraints {
+        if (maxWidth < 720.dp) Column {
+            Firmwares(model, pages, store)
+            Line()
+            Hardware(model, pages, store, ways, addFile)
+        } else Row {
+            Column(Modifier.weight(1f)) { Firmwares(model, pages, store) }
+            Column(Modifier.weight(1f)) { Hardware(model, pages, store, ways, addFile) }
+        }
+    }
+}
+
+@Composable
+private fun Firmwares(model: Model, pages: Pages, store: Store) {
+    var remove by remember { mutableStateOf<Firmware?>(null) }
     Section("Firmware", Modifier.padding(16.dp, 16.dp, 16.dp, 4.dp))
     fun users(firmware: Firmware) = store.all.filter { it.id in firmware.phones }
     model.firmwares.forEachIndexed { i, firmware ->
@@ -125,6 +147,7 @@ private fun ModelDetails(model: Model, pages: Pages, store: Store) {
     OutlinedButton({ pages.go(Page.AddFirmware(model.id)) }, Modifier.padding(16.dp, 4.dp)) { Text("Add firmware") }
     TESTED[model.id]?.let { Dim("Nemu is tested with $it.", Modifier.padding(16.dp, 4.dp)) }
     Dim("New firmware is for new phones. To change that of a phone you have, erase it.", Modifier.padding(16.dp, 4.dp))
+
 
     remove?.let { firmware ->
         // One without contents still needs it.

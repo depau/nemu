@@ -1,5 +1,7 @@
 package eu.depau.nemu
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.draganddrop.dragAndDropTarget
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.AlertDialog
@@ -16,7 +18,12 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draganddrop.DragAndDropEvent
+import androidx.compose.ui.draganddrop.DragAndDropTarget
+import androidx.compose.ui.draganddrop.DragData
+import androidx.compose.ui.draganddrop.dragData
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.Key
@@ -43,6 +50,7 @@ import java.awt.Frame
 import java.io.File
 import java.io.IOException
 import java.net.StandardProtocolFamily
+import java.net.URI
 import java.net.UnixDomainSocketAddress
 import java.nio.ByteBuffer
 import java.nio.channels.Channels
@@ -211,7 +219,7 @@ private class Desk(private val data: File) {
             if (start.model != null && model == null) {
                 throw Refused("there is no model ${start.model}, only ${phones.models.joinToString { it.id }}")
             }
-            phones.add(model ?: phones.models.first(), null, name, LARGE_KEYS)
+            phones.add(model ?: phones.models.first(), null, null, name, LARGE_KEYS)
         }
         val phone = if (name == null) phones.last else phones.all.first { it.name == name }
         if (phone == null) {
@@ -347,10 +355,27 @@ private fun NemuWindow(window: NemuWindow, desk: Desk) {
         quit || it.key == Key.F1
     }) {
         Nemu(window, desk) {
-            PagesScreen(window.pages, desk.phones, remember { desk.ways(window.pages) }, null) {}
+            val ways = remember { desk.ways(window.pages) }
+            PagesScreen(window.pages, desk.phones, ways, null, Modifier.takesModelFiles(window.pages, desk.phones, ways)) {}
             if (showKeys) KeyboardDialog(desk.phones.models) { showKeys = false }
         }
     }
+}
+
+/** A model file can be dropped on the pages about models. */
+@OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
+@Composable
+private fun Modifier.takesModelFiles(pages: Pages, phones: Phones, ways: Ways): Modifier {
+    val target = remember {
+        object : DragAndDropTarget {
+            override fun onDrop(event: DragAndDropEvent): Boolean {
+                val file = (event.dragData() as? DragData.FilesList)?.readFiles()?.firstOrNull() ?: return false
+                pages.dropModelFile(File(URI(file)).path, phones, ways)
+                return true
+            }
+        }
+    }
+    return dragAndDropTarget({ pages.page == Page.Models || pages.page is Page.OneModel }, target)
 }
 
 /** The window of one phone. */

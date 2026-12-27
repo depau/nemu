@@ -309,7 +309,7 @@ private fun Parts(model: Model, found: Incomplete) = Column {
 private fun Out() = Icon(Icons.Out, "Opens the browser", Modifier.size(20.dp), MaterialTheme.colorScheme.onSurfaceVariant)
 
 @Composable
-private fun Small(text: String) = Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+fun Small(text: String) = Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
 
 /** Opens the browser. */
 @Composable

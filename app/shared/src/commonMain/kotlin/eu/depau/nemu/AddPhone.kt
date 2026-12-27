@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.dp
 /** One question each. Those that do not apply are left out. */
 enum class Step(val title: String) {
     PHONE("Which phone?"),
+    HARDWARE("Which hardware?"),
     CHOOSE_FIRMWARE("Which firmware?"),
     ADD_FIRMWARE("Add its firmware"),
     NAME("Name and skin"),
@@ -63,6 +64,9 @@ enum class Step(val title: String) {
 class Draft(models: List<Model>, model: Model) {
     var model by mutableStateOf(model)
         private set
+
+    /** Null for Nemu's own. */
+    var file by mutableStateOf(first(model))
 
     /** Null for the newest one. */
     var firmware by mutableStateOf<Firmware?>(null)
@@ -76,12 +80,16 @@ class Draft(models: List<Model>, model: Model) {
 
     /** The step for the missing firmware stays when that is there. */
     private var lacked by mutableStateOf(model.firmwares.isEmpty())
-    private val several = models.size > 1
+    private var several by mutableStateOf(models.size > 1)
+
+    /** What is chosen at first. */
+    private fun first(model: Model) = model.files.firstOrNull()?.takeIf { !model.builtIn }
     var step by mutableStateOf(steps.first())
 
     val steps get() = Step.entries.filter {
         when (it) {
             Step.PHONE -> several
+            Step.HARDWARE -> model.files.size + (if (model.builtIn) 1 else 0) > 1
             Step.CHOOSE_FIRMWARE -> !lacked && model.firmwares.size > 1
             Step.ADD_FIRMWARE -> lacked
             Step.NAME -> true
@@ -104,6 +112,7 @@ class Draft(models: List<Model>, model: Model) {
     fun choose(other: Model) {
         if (other.id == model.id) return
         model = other
+        file = first(other)
         firmware = null
         skin = null
         lacked = other.firmwares.isEmpty()
@@ -111,7 +120,9 @@ class Draft(models: List<Model>, model: Model) {
 
     /** The model with what the store knows about it by now. */
     fun update(models: List<Model>) {
+        several = models.size > 1
         model = models.find { it.id == model.id } ?: return
+        file = model.files.find { it.name == file?.name } ?: first(model)
     }
 
     /** A name for this model, unless the user has written one. */
@@ -132,7 +143,7 @@ fun AddPhone(pages: Pages, store: Store, ways: Ways, dialog: Boolean) {
     LaunchedEffect(store.models) { draft.update(store.models) }
     val add = {
         pages.work(null, "The phone was not added") {
-            store.add(draft.model, draft.firmware, draft.name.text.toString().trim(), draft.skin ?: LARGE_KEYS)
+            store.add(draft.model, draft.file, draft.firmware, draft.name.text.toString().trim(), draft.skin ?: LARGE_KEYS)
             pages.go(Page.Home)
         }
     }
@@ -158,7 +169,16 @@ fun AddPhone(pages: Pages, store: Store, ways: Ways, dialog: Boolean) {
         ) {
             if (steps.size > 1) Text(step.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
             when (step) {
-                Step.PHONE -> ChoosePhone(draft, store)
+                Step.PHONE -> {
+                    ChoosePhone(draft, store)
+                    TextButton({
+                        pages.addModelFile(store, ways) {
+                            draft.update(store.models)
+                            draft.choose(it)
+                        }
+                    }) { Text("Add a model file") }
+                }
+                Step.HARDWARE -> HardwareChoice(draft.model, draft.file?.name.orEmpty()) { draft.file = it }
                 Step.CHOOSE_FIRMWARE -> ChooseFirmware(draft) { pages.go(Page.AddFirmware(draft.model.id)) }
                 Step.ADD_FIRMWARE -> Downloads(draft.model, pages, store, scroll)
                 Step.NAME -> NameAndSkin(draft, pages, store)

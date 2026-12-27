@@ -43,14 +43,16 @@ class NativePhone internal constructor(
     val id = entry.id
     private fun entry() = phones.find(id) ?: entry
     override val name get() = entry().name
-    override val model = entry.model
+    /** The one of its last start: another model file counts from the next one. */
+    override var model by mutableStateOf(entry.model)
+        private set
 
     override val skin get() = entry().skin
     override var status by mutableStateOf(PhoneStatus())
         private set
     override var serial by mutableLongStateOf(0)
         private set
-    private val lcd = newLcd(model.width, model.height)
+    private var lcd by mutableStateOf(newLcd(model.width, model.height))
     override val picture get() = lcd.bitmap
     private val nativeFiles = NativeFiles(handle)
     override val files: PhoneFiles get() = nativeFiles
@@ -59,7 +61,7 @@ class NativePhone internal constructor(
 
     private var savedAt = entry.savedAt
     private val numbers = IntArray(Native.STATUS_SIZE)
-    private val pixels = ByteBuffer.allocateDirect(model.width * model.height * 4)
+    private var pixels = ByteBuffer.allocateDirect(model.width * model.height * 4)
     private var shown = 0
     private var texts = 0
     private var crash: String? = null
@@ -83,11 +85,22 @@ class NativePhone internal constructor(
         }
     }
 
+    /** Its model file may be another one now. */
+    private fun boots() {
+        val new = entry().model
+        if (new.width != model.width || new.height != model.height) {
+            pixels = ByteBuffer.allocateDirect(new.width * new.height * 4)
+            lcd = newLcd(new.width, new.height)
+        }
+        model = new
+    }
+
     private fun read() {
         Native.status(handle, numbers)
         nativeFiles.look(numbers[Native.RESULTS])
         val flags = numbers[Native.FLAGS]
         val state = PhoneState.entries[numbers[Native.STATE]]
+        if (state == PhoneState.STARTING && status.state != PhoneState.STARTING) boots()
         device.status(numbers[Native.VIBRA], flags and Native.SOUNDS != 0, !state.awake)
         if (seen && numbers[Native.PICTURE] != shown) {
             shown = Native.picture(handle, pixels, shown)

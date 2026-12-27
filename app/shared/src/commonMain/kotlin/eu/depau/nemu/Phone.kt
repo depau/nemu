@@ -71,7 +71,16 @@ class Model(
     val pixel: Float = 1f,
     /** What else it has: "card", "cable", "bluetooth", "fakeSim", "fakeNetwork". */
     val can: Set<String> = emptySet(),
+    /** Nemu has a model file for it. If not, it is there because of the user's. */
+    val builtIn: Boolean = true,
+    /** The user's own model files for it. */
+    val files: List<ModelFile> = emptyList(),
+    /** The one of these that all of this comes from, or "" for Nemu's own. */
+    val file: String = "",
 ) {
+    /** What stands below the name of a phone. */
+    val code get() = if (file.isEmpty()) id else "$id · your file"
+
     /** The shape of the display, width to height. */
     val shape = width * pixel / height
 }

@@ -290,6 +290,8 @@ internal fun Face(screen: PhoneScreenState, skins: Skins) {
     }
 }
 
+private fun yourFile(model: Model) = if (model.file.isEmpty()) "" else "\nIt uses your file ${model.file}."
+
 /** What stands on the display when it does not simply show the phone. */
 @Composable
 private fun BoxScope.Sign(phone: Phone) {
@@ -306,7 +308,7 @@ private fun BoxScope.Sign(phone: Phone) {
                 Button(phone::resetImeiAndStart, Modifier.fillMaxWidth()) { Text("Reset IMEI and start") }
                 FilledTonalButton(phone::start, Modifier.fillMaxWidth()) { Text("Start") }
             } else BigButton(Icons.Power, "Start", phone::start)
-            PhoneState.CRASHED -> Notice(Icons.Error, MaterialTheme.colorScheme.error, "The phone crashed", phone.lost()) {
+            PhoneState.CRASHED -> Notice(Icons.Error, MaterialTheme.colorScheme.error, "The phone crashed", phone.lost() + yourFile(phone.model)) {
                 Button(phone::start, Modifier.fillMaxWidth()) { Text("Start") }
                 ReportButton()
             }

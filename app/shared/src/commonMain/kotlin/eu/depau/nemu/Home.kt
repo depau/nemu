@@ -82,8 +82,15 @@ private fun PhoneCard(entry: Entry, pages: Pages, store: Store, ways: Ways, modi
                     entry.name, Modifier.semantics { heading() }, overflow = TextOverflow.Ellipsis, maxLines = 3,
                     style = MaterialTheme.typography.titleLarge,
                 )
-                Text(entry.model.id, color = scheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                Text(entry.model.code, color = scheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                 Condition(status.said, Modifier.padding(top = 12.dp))
+                if (entry.fileMissing) {
+                    SignLine(
+                        Icons.Error, scheme.error, AnnotatedString("Its model file is missing."), MaterialTheme.typography.bodyMedium,
+                        Modifier.padding(top = 8.dp),
+                    )
+                    TextButton({ pages.addModelFile(store, ways) {} }) { Text("Add a model file") }
+                }
                 val problem = status.startError?.let { "The phone could not start: $it." } ?: status.saveError?.let { "Could not save: $it." }
                 if (problem != null) SignLine(
                     Icons.Error, scheme.error, AnnotatedString(problem), MaterialTheme.typography.bodyMedium, Modifier.padding(top = 8.dp),

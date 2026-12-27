@@ -36,6 +36,10 @@ class PhoneFile(
     val same: List<Entry>,
     /** Why it cannot be used, or null. */
     val problem: String?,
+    /** The user's model file that it brings, or "". */
+    val modelFile: String = "",
+    /** There is another one of this name, which these phones use. */
+    val otherUsers: List<Entry>? = null,
 )
 
 /** The question before a phone is written to a file, which then leaves Nemu. */
@@ -85,17 +89,24 @@ fun ImportDialog(file: PhoneFile, pages: Pages, store: Store, ways: Ways) {
         close, confirmButton = { TextButton(close) { Text("Close") } },
         title = { Text("${file.file} cannot be used") }, text = { Text(file.problem) },
     )
-    fun import(asCopy: Boolean, replaces: Entry?) {
+    /** What to do after the question about the model file. */
+    var waits by remember { mutableStateOf<(() -> Unit)?>(null) }
+    fun import(asCopy: Boolean, replaces: Entry?, replaceFile: Boolean = false) {
+        if (file.otherUsers != null && !replaceFile) {
+            waits = { import(asCopy, replaces, replaceFile = true) }
+            return
+        }
         pages.found = null
         pages.transfer("Importing…", "The phone was not imported") { progress ->
             try {
-                store.import(file, asCopy, replaces, progress)
+                store.import(file, asCopy, replaces, replaceFile, progress)
             } finally {
                 ways.forget()
             }
             pages.go(Page.Home)
         }
     }
+    waits?.let { go -> return AskReplace(file.modelFile, file.otherUsers!!, close, go) }
     val about = "${file.modelName}, exported ${file.exported}${if (file.hasCard) ", with memory card" else ""}."
     val here = file.same.firstOrNull() ?: return AlertDialog(
         close, confirmButton = { TextButton({ import(asCopy = false, null) }) { Text("Import") } },
