@@ -5,6 +5,7 @@ use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::SystemTime;
 
 use nemu_cpu_arm926::RegisterARM;
 use nemu_family_rap::{keypad, lcd, nor_from_fpsx, RapMachine};
@@ -68,13 +69,15 @@ pub(crate) struct Rm561 {
 impl Rm561 {
     /// From the saved phone, or as a new one from the firmware files.
     pub fn new(saved: Option<Saved>, firmware: Option<&Path>, settings: &Settings) -> Result<Self, String> {
-        let (flash, rtc) = match saved {
-            Some(saved) => (saved.flash.into(), Some(saved.rtc)),
+        let (flash, clock) = match saved {
+            Some(saved) => (saved.flash.into(), Some((saved.rtc, saved.at))),
             None => (first_flash(firmware.ok_or("there is no firmware")?)?, None),
         };
         let mut machine = RapMachine::rm561(flash);
-        if let Some(rtc) = rtc {
+        if let Some((rtc, at)) = clock {
             machine.cbus.lock().unwrap().set_rtc(rtc);
+            // 0 if the computer's clock went back. The phone sets its clock once it has started.
+            machine.advance_clock(SystemTime::now().duration_since(at).unwrap_or_default().as_secs());
         }
         // The boot needs a DRM key; this is Nemu's own (docs/architecture.md, decision 5).
         machine.synthetic_drm_key = true;

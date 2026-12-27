@@ -8,6 +8,7 @@
 mod cable;
 mod phone;
 mod rm561;
+mod saver;
 mod sound;
 mod speed;
 mod storage;

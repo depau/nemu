@@ -22,7 +22,8 @@ cargo run --release -p nemu-desktop
 On Linux, building needs the ALSA headers (`alsa-lib` on Arch, `libasound2-dev` on Debian and Ubuntu).
 
 - **Keys:** digits, arrows, Enter for the centre key, Q and E for the selection keys, C to call, Esc for the end key. F1 shows them all.
-- **Saving:** the phone is saved when it is restarted, when it is turned off, also in its own menu, and when the window closes. What happened since then is lost if Nemu is killed.
+- **Saving:** the phone saves itself some seconds after each change, and when it is restarted, turned off or the window closes. If Nemu is killed, open apps and the last seconds are lost.
+- **Time:** the phone's clock goes on while it is paused or off.
 - **Where it is saved:** in `RM-561` in Nemu's data folder, on Linux `~/.local/share/nemu`. `--phone <folder>` opens another phone, or makes a new one there. Each window needs its own.
 - **Memory card:** *Phone > Memory card* puts one in, 1 GB, kept as `card.img` with the phone. `--card <file>` uses another image.
 - **USB cable:** *Phone > USB cable…* connects the phone to a virtual machine or to this computer, for example for Nokia PC Suite in a Windows guest. The window shows the text to copy for QEMU, libvirt and Linux. Only programs on this computer can connect.

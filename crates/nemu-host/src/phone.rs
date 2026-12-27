@@ -3,15 +3,16 @@
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
-use nemu_family_rap::{dsp::samples_at, CPU_HZ};
+use nemu_family_rap::{clock::ClockAdvance, dsp::samples_at, CPU_HZ};
 
 use crate::cable::{Cable, Plugged};
 use crate::rm561::Rm561;
+use crate::saver::Saver;
 use crate::speed::{time, Governor, STARTING};
 use crate::storage::{open_card, Settings, Storage};
 use crate::{Key, Mixer, SCREEN};
@@ -22,6 +23,10 @@ const SLICE: u64 = 768_000;
 const BEHIND: Duration = Duration::from_millis(100);
 /// The shortest press, 100 ms of the phone's time. A tap can be over sooner than that.
 const KEY_HOLD: u64 = CPU_HZ as u64 / 10;
+/// If nothing ran for so long, the computer was asleep.
+const ASLEEP: Duration = Duration::from_secs(10);
+/// An alarm rings for 60 s.
+const RINGING: Duration = Duration::from_secs(70);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
@@ -66,6 +71,8 @@ pub struct Status {
     pub failed_saves: u32,
     /// What went wrong last, for the user, until it works or the phone starts again.
     pub error: Option<String>,
+    /// Something the user should know once, until [`Phone::dismiss_notice`].
+    pub notice: Option<String>,
 }
 
 /// The display as rows of RGB, one byte each.
@@ -155,6 +162,7 @@ impl Phone {
             cable: Cable::Unplugged,
             failed_saves: 0,
             error: None,
+            notice: None,
         };
         let shared = Arc::new(Shared {
             status: Mutex::new(status),
@@ -163,7 +171,7 @@ impl Phone {
             changed: Box::new(changed),
         });
         let (orders, inbox) = mpsc::channel();
-        let runner = Runner { shared: shared.clone(), storage, settings, files, inbox };
+        let runner = Runner { shared: shared.clone(), storage: Arc::new(storage), settings, files, inbox };
         let thread = thread::Builder::new().name("nemu-phone".into()).spawn(move || runner.run());
         let thread = Some(thread.map_err(|e| e.to_string())?);
         Ok(Self { shared, orders: Some(orders), thread })
@@ -211,6 +219,11 @@ impl Phone {
         self.order(Order::Cable(plugged));
     }
 
+    /// The user has seen [`Status::notice`].
+    pub fn dismiss_notice(&self) {
+        self.shared.update(|s| s.notice = None);
+    }
+
     /// The speed of the processor in percent, see [`Status::target`].
     pub fn set_target(&self, percent: u32) {
         self.shared.update(|s| s.target = percent.max(1));
@@ -239,6 +252,13 @@ impl Drop for Phone {
     }
 }
 
+/// The seconds since `seen`, which becomes now. None if the computer's clock went back.
+fn passed(seen: &mut SystemTime) -> u64 {
+    let now = SystemTime::now();
+    let time = now.duration_since(std::mem::replace(seen, now)).unwrap_or_default();
+    time.as_secs_f64().round() as u64
+}
+
 /// How a phone ended.
 enum End {
     Off,
@@ -251,7 +271,7 @@ enum End {
 /// Everything that lives in the phone's thread. The machine is made there, and never leaves it.
 struct Runner {
     shared: Arc<Shared>,
-    storage: Storage,
+    storage: Arc<Storage>,
     settings: Settings,
     files: Files,
     inbox: Receiver<Order>,
@@ -322,16 +342,41 @@ impl Runner {
     }
 
     /// Save the phone. If that fails, say so.
-    fn save(&self, phone: &Rm561) -> bool {
+    fn save(&self, phone: &Rm561, saver: &mut Saver) -> bool {
         self.shared.set(State::Saving);
+        saver.finish();
         let (flash, rtc) = phone.machine.saved();
-        let error = self.storage.save(&flash, rtc).err();
+        let error = self.storage.save(&flash, rtc, SystemTime::now()).err();
         let saved = error.is_none();
         self.shared.update(|s| {
             s.failed_saves += u32::from(!saved);
             s.error = error.map(|e| format!("Could not save: {e}"));
         });
         saved
+    }
+
+    /// Go on with a save that does not hold up the phone.
+    fn background_save(&self, saver: &mut Saver, phone: &Rm561) {
+        const FAILED: &str = "Could not save: ";
+        match saver.step(&phone.machine) {
+            None => {}
+            Some(Ok(())) => self.shared.update(|s| {
+                s.error.take_if(|e| e.starts_with(FAILED));
+            }),
+            Some(Err(e)) => self.shared.update(|s| s.error = Some(format!("{FAILED}{e}"))),
+        }
+    }
+
+    /// Say what the user should know about a correction of the phone's clock.
+    fn tell(&self, advance: ClockAdvance) {
+        let notice = match advance {
+            ClockAdvance::Done { missed: Some(at), .. } => {
+                format!("The alarm at {:02}:{:02} was missed.", at.hour, at.minute)
+            }
+            ClockAdvance::Refused => "The phone's clock is behind. A restart corrects it.".into(),
+            _ => return,
+        };
+        self.shared.update(|s| s.notice = Some(notice));
     }
 
     fn drive(&self, mut phone: Rm561) -> End {
@@ -345,6 +390,11 @@ impl Runner {
         self.card(&mut phone);
         let plugged = self.shared.status.lock().unwrap().cable != Cable::Unplugged; // before a restart
         let mut cable = if plugged { self.cable(&mut phone, true) } else { None };
+        let mut saver = Saver::new(self.storage.clone());
+        // The phone ran last at `seen`. Its clock is `behind` by so many seconds, since a pause
+        // that ended at `resumed`.
+        let (mut seen, mut behind, mut resumed) = (SystemTime::now(), 0, Instant::now());
+        let mut advance = phone.machine.clock_advance();
         let mut paused = false;
         // The phone's time at `wall` was `base`. Its clock runs like ours from there.
         let (mut wall, mut base, mut paced) = (Instant::now(), 0, false);
@@ -352,7 +402,14 @@ impl Runner {
         let (mut second, mut time_then, mut work_then) = (wall, 0, 0);
         loop {
             loop {
-                let order = if paused {
+                let order = if paused && saver.busy(&phone.machine) {
+                    self.background_save(&mut saver, &phone);
+                    let wait = Duration::from_millis(20);
+                    match self.inbox.recv_timeout(wait) {
+                        Err(RecvTimeoutError::Timeout) => continue,
+                        order => order.map_err(|_| TryRecvError::Disconnected),
+                    }
+                } else if paused {
                     self.inbox.recv().map_err(|_| TryRecvError::Disconnected)
                 } else {
                     self.inbox.try_recv()
@@ -374,13 +431,20 @@ impl Runner {
                     }
                     Ok(Order::Pause(true)) => paused = phone.state().awake(),
                     Ok(Order::Pause(false)) => {
+                        if paused {
+                            behind += passed(&mut seen);
+                            resumed = Instant::now();
+                        }
                         paused = false;
                         paced = false;
                         (second, time_then, work_then) =
                             (Instant::now(), phone.machine.guest_time(), phone.machine.cpu.icount);
                     }
                     Ok(order @ (Order::Restart | Order::TurnOff)) => {
-                        if self.save(&phone) {
+                        behind += passed(&mut seen);
+                        // What the phone cannot do any more is in the save.
+                        phone.machine.advance_clock(std::mem::take(&mut behind));
+                        if self.save(&phone, &mut saver) {
                             return if matches!(order, Order::Restart) { End::Restart } else { End::Off };
                         }
                         paced = false;
@@ -427,7 +491,7 @@ impl Runner {
                 Err(_) => return End::Crashed("a fault in Nemu itself".into()), // told on stderr
             }
             if machine.powered_off() {
-                if self.save(&phone) {
+                if self.save(&phone, &mut saver) {
                     return End::Off;
                 }
                 paused = true; // going on tries again
@@ -448,6 +512,7 @@ impl Runner {
             let mut mixer = self.shared.mixer.lock().unwrap();
             mixer.push(samples_at(guest), outputs);
             let vibrating = mixer.vibra > 0;
+            let quiet = !mixer.sounds() && mixer.vibra == 0;
             drop(mixer);
             let mut frame = self.shared.frame.lock().unwrap();
             let new = phone.new_picture(&mut frame.pixels);
@@ -455,6 +520,24 @@ impl Runner {
             drop(frame);
             if new {
                 (self.shared.changed)();
+            }
+
+            if seen.elapsed().is_ok_and(|t| t > ASLEEP) {
+                behind += passed(&mut seen);
+                resumed = Instant::now();
+            }
+            seen = SystemTime::now();
+            // A new time would stop an alarm that rings.
+            if behind > 0 && (quiet || resumed.elapsed() > RINGING) {
+                phone.machine.advance_clock(std::mem::take(&mut behind));
+            }
+            let progress = phone.machine.clock_advance();
+            if progress != advance {
+                advance = progress;
+                self.tell(progress);
+            }
+            if behind == 0 && phone.state().awake() {
+                self.background_save(&mut saver, &phone);
             }
 
             let now = Instant::now();
