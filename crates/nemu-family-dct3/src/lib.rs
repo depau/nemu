@@ -276,7 +276,7 @@ impl Dct3Machine {
         let mut flash = vec![0xFF; board.flash as usize];
         flash[..image.len()].copy_from_slice(image);
         if flash[board.settings.start..].iter().all(|&byte| byte == 0xFF) {
-            let journal = settings::new_phone(board.settings.size);
+            let journal = settings::new_phone(board.settings.size, &flash);
             flash[board.settings.journal..][..journal.len()].copy_from_slice(&journal);
         }
         for word in flash.chunks_exact_mut(4) {

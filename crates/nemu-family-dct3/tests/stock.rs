@@ -1,6 +1,6 @@
-//! Nokia's firmware on the whole machine, version 5.79. The image is not in the repository:
-//! firmware/nhm5/README.md says where it is from. Without it the tests pass and do
-//! nothing.
+//! Nokia's firmware on the whole machine, version 5.79 and for some also the last one, 6.39. The
+//! images are not in the repository: firmware/nhm5/README.md says where they are from. Without them
+//! the tests pass and do nothing.
 
 use nemu_core::Output;
 use nemu_family_dct3::{Board, Dct3Machine};
@@ -8,10 +8,18 @@ use nemu_family_dct3::{Board, Dct3Machine};
 /// Instructions in 1 ms.
 const MS: u64 = 4815;
 
-/// The phone, with the settings in the image or with those of a new phone.
+const V5_79: &str = "noki3310/3310 nr1 v5.79.fls";
+/// It keeps some settings elsewhere.
+const V6_39: &str = "3310 v6.39 Converted MCU+PPM B.fls";
+
+/// 5.79, with the settings in the image or with those of a new phone.
 fn phone(new: bool) -> Option<Dct3Machine> {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../firmware/nhm5/files/noki3310/3310 nr1 v5.79.fls");
-    let Ok(mut image) = std::fs::read(path) else {
+    phone_with(V5_79, new)
+}
+
+fn phone_with(firmware: &str, new: bool) -> Option<Dct3Machine> {
+    let path = format!("{}/../../firmware/nhm5/files/{firmware}", env!("CARGO_MANIFEST_DIR"));
+    let Ok(mut image) = std::fs::read(&path) else {
         eprintln!("skipped: no {path}");
         return None;
     };
@@ -32,7 +40,11 @@ fn press(phone: &mut Dct3Machine, key: &str, ms: u64) -> String {
 
 #[test]
 fn waits_for_a_sim_and_takes_keys() {
-    let Some(mut phone) = phone(false) else { return };
+    [(V5_79, false), (V5_79, true), (V6_39, true)].map(|(firmware, new)| keys_change_the_volume(firmware, new));
+}
+
+fn keys_change_the_volume(firmware: &str, new: bool) {
+    let Some(mut phone) = phone_with(firmware, new) else { return };
     let mut picture = |key: &str, ms: u64| press(&mut phone, key, ms);
     // it asks for the card, with the battery at the right edge
     let insert = picture("clear", 14_500);
@@ -120,7 +132,11 @@ fn a_saved_phone_goes_on() {
 
 #[test]
 fn keys_click_and_the_nokia_tune_plays() {
-    let Some(mut phone) = phone(true) else { return };
+    [V5_79, V6_39].map(clicks_and_tune);
+}
+
+fn clicks_and_tune(firmware: &str) {
+    let Some(mut phone) = phone_with(firmware, true) else { return };
     phone.insert_fake_sim(None);
     phone.set_outputs(true);
     phone.run(15_000 * MS).unwrap();
@@ -159,7 +175,11 @@ fn keys_click_and_the_nokia_tune_plays() {
 /// The original takes 658 ms for a step at level 1, says github.com/oddurs/3310.
 #[test]
 fn the_snake_of_a_new_phone_starts_slowly() {
-    let Some(mut phone) = phone(true) else { return };
+    [V5_79, V6_39].map(snake);
+}
+
+fn snake(firmware: &str) {
+    let Some(mut phone) = phone_with(firmware, true) else { return };
     phone.insert_fake_sim(None);
     phone.set_outputs(true);
     phone.run(15_000 * MS).unwrap();

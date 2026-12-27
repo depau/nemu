@@ -439,6 +439,13 @@ of 880 Hz is itself 30 dB quieter than its fifth harmonic. With this curve the n
 deviation), which confirms it: the firmware's table was made for that. Rooms, microphones and phones differ by some 5 dB;
 one's own phone, recorded close by, would be better.
 
+**Where a version keeps its settings.** The firmware has a directory of 18 of them: number, place and size in the EEPROM,
+and 0, each 16 bits \[H\]. In 5.79 it is at 0x323852 and begins with 0x744; 0x74E are the profiles (0x3B4C, 12 bytes each),
+0x751 the games (0x1660). In 6.39 all from 0x2EF0 on is 0x4C0 bytes further on, in Mod 8.1 some is 3 to 5 bytes before;
+5.13 has no such directory. New phones got their profiles at the place of 5.79 and so were silent with 6.39.
+
+**6.39 against 5.79:** the same menus (130 pages compared), the same tunes and the same speed of Snake.
+
 **Language packs.** A firmware is a program and one pack (PPM). What each pack of 6.39 offers in "Phone settings",
 "Language", next to English \[H, seen here in all 22\]:
 

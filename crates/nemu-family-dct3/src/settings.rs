@@ -5,7 +5,8 @@
 //!
 //! The flash has a journal: a header, one record with all of the EEPROM, then later changes
 //! \[M, bitplane's nse5_pmm_journal.py\]. The meaning of the values was found with firmware 5.79,
-//! by trying and in its program \[M\]; 5.13, 6.07, 6.39 and RetroHack 1.00 take them, too.
+//! by trying and in its program \[M\]; 5.13, 6.07, 6.39 and RetroHack 1.00 take them, too. 6.39
+//! keeps the profiles and more 0x4C0 bytes further on, Mod 8.1 a few bytes before; see [`place`].
 //!
 //! A new phone shows in all menus what it shows after "Restore factory settings", which are Nokia's
 //! own defaults \[H\]. The reset leaves out some: the games are as in a phone that nobody had played
@@ -33,11 +34,25 @@ const PROFILES: [[u8; 12]; 6] = [
     [8, 1, 0x3A, 1, 4, 1, 1, 0x19, 0, 0, 0x0E, 0],
 ];
 
+/// Where in the EEPROM the firmware keeps something. It has a directory of 18 things: number, place,
+/// size and 0, each 16 bits \[H, all images but 5.13\]. `usual` is the place in 5.79.
+fn place(firmware: &[u8], number: u16, size: u16, usual: usize) -> usize {
+    let [number, next, size] = [number, number + 1, size].map(u16::to_be_bytes);
+    let entry = firmware.chunks_exact(2).enumerate().filter(|&(_, half)| half == number).map(|(i, _)| &firmware[2 * i..]);
+    let found = entry.filter_map(|entry| entry.first_chunk::<10>()).find(|e| e[4..6] == size && e[6..8] == [0, 0] && e[8..] == next);
+    found.map_or(usual, |e| u16::from_be_bytes([e[2], e[3]]).into())
+}
+
 /// Start of the journal for an EEPROM of this size, which must have room for the values.
-pub(crate) fn new_phone(size: usize) -> Vec<u8> {
+pub(crate) fn new_phone(size: usize, firmware: &[u8]) -> Vec<u8> {
+    let profiles = place(firmware, 0x74E, 12, 0x3B4C).min(size - 72);
+    let games = place(firmware, 0x751, 16, 0x1660).min(size - 16);
     let mut eeprom = vec![0xFF; size];
     // Net Monitor, a display for technicians, is off.
     eeprom[0x57C] = 0;
+    // The volume of calls, 0 to 9, that of accessories, and more that three real phones have alike
+    // \[M\]. With erased memory here the keys cannot turn it down.
+    eeprom[0x48C..0x495].copy_from_slice(&[9, 5, 5, 5, 0, 0, 0, 0, 1]);
     // Wrong security codes so far. The code itself is 12345 if there is none.
     eeprom[0x670] = 0;
     // The phone is not locked: 17 and the sum of the IMEI as text, which is this without one.
@@ -46,12 +61,12 @@ pub(crate) fn new_phone(size: usize) -> Vec<u8> {
     // What the user has not filled yet is 0, as in two used phones and in empty settings for service
     // shops: names, lists, picture messages, levels and scores of the games, text and picture at the
     // start. Erased memory there is a level beyond 9 of Snake, or a length that goes past the RAM.
-    eeprom[0x79C..0x4358].fill(0);
+    eeprom[0x79C..size.min(profiles + 0x820)].fill(0);
     eeprom[0xC50..0xCB0].fill(0xFF);
     // With 0 here the keys are locked.
-    eeprom[0x34E0] = 0xFF;
+    eeprom[profiles - 0x66C] = 0xFF;
     // Games: lights off, sounds and shakes on, as in a real phone that nobody had played on.
-    (eeprom[0x1661], eeprom[0x1662]) = (1, 1);
+    (eeprom[games + 1], eeprom[games + 2]) = (1, 1);
     // The rest is what "Restore factory settings" writes, but for pieces of its memory that end up there.
     for at in [0x67E, 0x67F, 0x685, 0x693, 0x699, 0x69B] {
         eeprom[at] = 0;
@@ -63,12 +78,11 @@ pub(crate) fn new_phone(size: usize) -> Vec<u8> {
         eeprom[0x711 + 16 * set..][..4].copy_from_slice(&[u8::from(set == 2), 0, 0, 0]);
     }
     (0..7).for_each(|tone| eeprom[0xCDF + 0x130 * tone] = 11);
-    eeprom[0x4358..0x436C].fill(0);
     // The service command that was sent last: none.
     eeprom[0x758] = 0;
     // The start is animation 1, the hands. 2 is for Orange, 3 for Itineris; 0 is none.
     eeprom[0x687] = 1;
-    eeprom[0x3B4C..][..72].copy_from_slice(PROFILES.as_flattened());
+    eeprom[profiles..][..72].copy_from_slice(PROFILES.as_flattened());
     // Two sums without which it says "contact service": identity, and tuning but for a word.
     let sum = |eeprom: &[u8], range: Range<usize>| eeprom[range].iter().fold(0u16, |sum, &b| sum.wrapping_add(b.into()));
     let identity = sum(&eeprom, 0..0x11C);
