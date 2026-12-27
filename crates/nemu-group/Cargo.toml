@@ -8,6 +8,7 @@ repository.workspace = true
 
 [dependencies]
 nemu-bluetooth = { path = "../nemu-bluetooth" }
+blake2 = { workspace = true }
 getrandom = { workspace = true }
 snow = { workspace = true }
 thiserror = { workspace = true }

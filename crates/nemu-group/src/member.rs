@@ -369,14 +369,15 @@ impl Participant {
         }
     }
 
-    /// Somebody says that a phone is there. It may be wrong, or meant to mislead: whoever
-    /// answers there must still know the key.
+    /// Somebody says that a phone is there. It may be wrong, or meant to mislead: a stranger can
+    /// send an old call again, under another address. So a phone only knocks at the ports of
+    /// other phones in its network, and whoever answers must know the key.
     fn heard_of(&mut self, id: Id, at: SocketAddrV4) {
         let near = self.doors.iter().any(|d| d.0.network != Network::HERE && d.0.network.contains(*at.ip()));
         // the phones on this computer are found without the network
         let here = self.doors.iter().any(|d| d.0.network.address == *at.ip());
         let known = id == self.id || self.peers.iter().any(|p| p.hello.as_ref().is_some_and(|h| h.id == id));
-        if near && !here && !known {
+        if near && !here && !known && PORTS.contains(&at.port()) {
             self.try_place(at);
         }
     }
@@ -643,6 +644,19 @@ impl Message {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_call_cannot_send_a_phone_anywhere() {
+        let mut a = Participant::new(Key::random(), Names::default());
+        let network = Network { address: [127, 0, 0, 2].into(), prefix: 24 };
+        a.doors.push((Door::open(network, [0]).unwrap(), None));
+        for to in ["127.0.0.9:80", "127.0.0.9:28469", "127.0.0.9:28478", "127.0.1.9:28470", "127.0.0.2:28470"] {
+            a.heard_of([1; 8], to.parse().unwrap());
+            assert!(a.places.is_empty(), "{to}");
+        }
+        a.heard_of([1; 8], "127.0.0.9:28477".parse().unwrap());
+        assert_eq!(a.places.len(), 1);
+    }
 
     #[test]
     fn messages_survive_the_way() {

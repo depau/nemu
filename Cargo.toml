@@ -23,6 +23,7 @@ license = "GPL-3.0-or-later"
 repository = "https://github.com/depau/nemu"
 
 [workspace.dependencies]
+blake2 = { version = "0.11", default-features = false }
 chacha20 = { version = "0.10", default-features = false, features = ["rng"] }
 getrandom = "0.4"
 kdl = "6"

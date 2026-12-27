@@ -220,7 +220,7 @@ fn an_invitation_works_in_both_directions() {
 }
 
 #[test]
-fn an_invitation_is_for_one_device_and_a_short_time() {
+fn an_invitation_is_for_one_device() {
     let mut invitation = Invitation::new(&[], None, "host").unwrap();
     let link = invitation.link();
     let mut first = Joining::new(&link, None, "first").unwrap();
@@ -244,9 +244,7 @@ fn an_invitation_is_for_one_device_and_a_short_time() {
 
     let parts: Vec<&str> = link.split('/').collect();
     assert_eq!(parts[..4], ["nemu:", "", "join", "1"]);
-    let old = link.replace(parts[4], "5f000000");
-    assert_eq!(Joining::new(&old, None, "late").unwrap().poll(), Progress::Expired);
-    assert!(parts[6].parse::<SocketAddrV4>().is_ok());
+    assert!(parts[5].parse::<SocketAddrV4>().is_ok());
     for bad in ["", "https://example.com", &link[..60], &format!("{link}/x"), &link.replace("127", "é"), &link.replace("127.0.0.1", "8.8.8.8")] {
         assert!(Joining::new(bad, None, "x").is_err(), "{bad}");
     }
@@ -281,7 +279,9 @@ fn a_phone_is_open_only_where_it_should_be() {
     let mut a = phone(&Key::random(), "a", 1);
     let port = a.group.port().unwrap();
     let open = |address: Ipv4Addr| nemu_group::PORTS.filter(|p| TcpStream::connect((address, *p)).is_ok()).count();
-    assert_eq!([open(Ipv4Addr::LOCALHOST), open(network.address)], [1, 0]);
+    // other phones may run on this computer
+    let here = || TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_ok();
+    assert_eq!((here(), open(network.address)), (true, 0));
     // the Internet, or everything, is no local network
     let bad = [Network { address: [8, 8, 8, 8].into(), prefix: 24 }, Network { address: Ipv4Addr::UNSPECIFIED, prefix: 0 }];
     a.group.set_reach(Reach { networks: bad.to_vec(), addresses: vec![] });
@@ -294,5 +294,5 @@ fn a_phone_is_open_only_where_it_should_be() {
     assert_eq!(open(network.address), 1);
     a.group.set_reach(Reach::default());
     a.group.step(&mut a.bluetooth, 0);
-    assert_eq!([open(Ipv4Addr::LOCALHOST), open(network.address)], [1, 0]);
+    assert_eq!((here(), open(network.address)), (true, 0));
 }

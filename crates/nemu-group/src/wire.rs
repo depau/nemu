@@ -8,6 +8,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddrV4, TcpStream};
 use std::time::{Duration, Instant};
 
+use blake2::{Blake2s256, Digest};
 use snow::{HandshakeState, TransportState};
 
 use crate::network::v4;
@@ -32,14 +33,25 @@ pub enum Purpose {
     Call,
 }
 
-fn noise(purpose: Purpose, secret: &[u8; 32]) -> snow::Builder<'_> {
-    let prologue: &[u8] = match purpose {
+/// The BLAKE2s hash of all parts. The first one names what it is for.
+pub fn hash(parts: &[&[u8]]) -> [u8; 32] {
+    let mut hash = Blake2s256::new();
+    parts.iter().for_each(|p| hash.update(p));
+    hash.finalize().into()
+}
+
+/// A side of a handshake, with a key that serves this purpose only.
+fn noise(purpose: Purpose, secret: &[u8; 32], begins: bool) -> HandshakeState {
+    let name: &[u8] = match purpose {
         Purpose::Group => b"nemu group",
         Purpose::Invitation => b"nemu invitation",
         Purpose::Call => b"nemu call",
     };
+    let key = hash(&[name, b" key", secret]);
     let builder = snow::Builder::new(PATTERN.parse().expect("a valid pattern"));
-    builder.prologue(prologue).and_then(|b| b.psk(0, secret)).expect("set once each")
+    let builder = builder.prologue(name).and_then(|b| b.psk(0, &key)).expect("set once each");
+    let noise = if begins { builder.build_initiator() } else { builder.build_responder() };
+    noise.expect("the pattern needs no other keys")
 }
 
 /// A message that everybody who knows the secret can read, and that looks random to all others.
@@ -47,7 +59,7 @@ fn noise(purpose: Purpose, secret: &[u8; 32]) -> snow::Builder<'_> {
 /// later, so it proves nothing about its sender.
 pub fn seal(message: &[u8], secret: &[u8; 32]) -> Vec<u8> {
     let mut sealed = vec![0; message.len() + 64];
-    let mut noise = noise(Purpose::Call, secret).build_initiator().expect(NO_KEYS);
+    let mut noise = noise(Purpose::Call, secret, true);
     let len = noise.write_message(message, &mut sealed).expect("messages are short");
     sealed.truncate(len);
     sealed
@@ -56,13 +68,11 @@ pub fn seal(message: &[u8], secret: &[u8; 32]) -> Vec<u8> {
 /// The message in what [`seal`] made.
 pub fn unseal(sealed: &[u8], secret: &[u8; 32]) -> Option<Vec<u8>> {
     let mut message = vec![0; sealed.len()];
-    let mut noise = noise(Purpose::Call, secret).build_responder().expect(NO_KEYS);
+    let mut noise = noise(Purpose::Call, secret, false);
     let len = noise.read_message(sealed, &mut message).ok()?;
     message.truncate(len);
     Some(message)
 }
-
-const NO_KEYS: &str = "the pattern needs no other keys";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Broken {
@@ -84,7 +94,7 @@ pub struct Wire {
     stream: TcpStream,
     stage: Stage,
     dialled: bool,
-    hash: u32,
+    hash: [u8; 32],
     version_seen: bool,
     since: Instant,
     received: Vec<u8>,
@@ -97,12 +107,10 @@ impl Wire {
     pub fn new(stream: TcpStream, dialled: bool, purpose: Purpose, secret: &[u8; 32]) -> std::io::Result<Self> {
         stream.set_nonblocking(true)?;
         stream.set_nodelay(true)?;
-        let builder = noise(purpose, secret);
-        let noise = if dialled { builder.build_initiator() } else { builder.build_responder() };
         let mut wire = Wire {
             stream,
-            stage: Stage::Handshake(Box::new(noise.expect(NO_KEYS))),
-            hash: 0,
+            stage: Stage::Handshake(Box::new(noise(purpose, secret, dialled))),
+            hash: [0; 32],
             dialled,
             version_seen: false,
             since: Instant::now(),
@@ -116,6 +124,28 @@ impl Wire {
         Ok(wire)
     }
 
+    /// Answer a connection as somebody who tries one key after the other, until the hash of the
+    /// handshake is as `wanted`.
+    #[cfg(test)]
+    pub fn search(mut stream: TcpStream, secret: &[u8; 32], wanted: impl Fn(&[u8; 32]) -> bool) -> Self {
+        stream.set_nonblocking(false).unwrap();
+        let mut head = [0; 3];
+        stream.read_exact(&mut head).unwrap();
+        let mut first = vec![0; u16::from_be_bytes([head[1], head[2]]).into()];
+        stream.read_exact(&mut first).unwrap();
+        loop {
+            let mut wire = Wire::new(stream.try_clone().unwrap(), false, Purpose::Invitation, secret).unwrap();
+            let Stage::Handshake(noise) = &mut wire.stage else { unreachable!() };
+            noise.read_message(&first, &mut [0; 128]).unwrap();
+            wire.version_seen = true;
+            wire.shake_hands();
+            wire.finish_handshake();
+            if wanted(&wire.hash) {
+                return wire;
+            }
+        }
+    }
+
     pub fn remote(&self) -> Option<SocketAddrV4> {
         v4(self.stream.peer_addr().ok()?)
     }
@@ -124,9 +154,10 @@ impl Wire {
         v4(self.stream.local_addr().ok()?)
     }
 
-    /// Six digits that are the same on both sides of this connection, and on no other one.
-    pub fn check(&self) -> u32 {
-        self.hash % 1_000_000
+    /// Of the handshake: the same on both sides of this open connection, and on no other one.
+    /// Not a secret.
+    pub fn hash(&self) -> &[u8; 32] {
+        &self.hash
     }
 
     pub fn is_open(&self) -> bool {
@@ -223,8 +254,7 @@ impl Wire {
     fn finish_handshake(&mut self) {
         self.stage = match std::mem::replace(&mut self.stage, Stage::Changing) {
             Stage::Handshake(noise) if noise.is_handshake_finished() => {
-                let hash = noise.get_handshake_hash().first_chunk().expect("32 bytes");
-                self.hash = u32::from_be_bytes(*hash);
+                self.hash = noise.get_handshake_hash().try_into().expect("32 bytes");
                 Stage::Open(Box::new(noise.into_transport_mode().expect("it is finished")))
             }
             stage => stage,
