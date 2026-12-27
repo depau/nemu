@@ -394,8 +394,10 @@ Wishes of the user that nobody works on yet, in no order.
   3.13): an interface that nobody has documented, raw sensor data made from
   finished pictures, and a tuning record that the factory writes. First a short
   look at whether Nemu can make that record itself, as it does with the
-  hardware version and the 3310's settings; if not, stop. Meanwhile a picture
-  taken with the device's own camera app can go into the phone's Gallery.
+  hardware version and the 3310's settings; if not, stop. The goal is the
+  phone's own camera application with the picture of the device's camera, not
+  copying photos into the phone: "the idea is to make the phone camera app
+  work with the device's camera, not just send pictures".
 - **Website** with a catalog of the phones, made from the profiles (decision
   14). Needs a place first.
 - **Optional proxy for https** (decision 10), after the internet connection.
