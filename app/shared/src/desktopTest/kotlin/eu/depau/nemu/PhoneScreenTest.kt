@@ -3,15 +3,19 @@ package eu.depau.nemu
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.test.v2.runComposeUiTest
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -41,6 +45,53 @@ class PhoneScreenTest {
         onNodeWithContentDescription("1").performTouchInput { down(0, center) }
         onNodeWithContentDescription("3").performTouchInput { down(1, center) }
         assertEquals(listOf("+1", "+3"), phone.log)
+    }
+
+    private fun ComposeUiTest.display() = onNodeWithTag("display")
+
+    @Test fun aFingerOnTheDisplayIsTheScrollKey() = show {
+        val step = with(density) { 20.dp.toPx() }
+        display().performTouchInput { down(center); up() }
+        assertEquals(emptyList(), phone.log) // a tap does nothing
+        display().performTouchInput { down(center); moveBy(Offset(step / 2, -step)) }
+        assertEquals(listOf("+up"), phone.log)
+        display().performTouchInput { moveBy(Offset(step / 2, 0f)) } // a diagonal is not another direction yet
+        assertEquals(listOf("+up"), phone.log)
+        display().performTouchInput { moveBy(Offset(step, 0f)) }
+        assertEquals(listOf("+up", "-up", "+right"), phone.log)
+        display().performTouchInput { moveBy(Offset(-2 * step, step)) } // back in the middle
+        assertEquals(listOf("+up", "-up", "+right", "-right"), phone.log)
+        display().performTouchInput { up() }
+        assertEquals(4, phone.log.size)
+    }
+
+    @Test fun turningBackDoesNotNeedTheWholeWay() = show {
+        val step = with(density) { 20.dp.toPx() }
+        display().performTouchInput { down(center); moveBy(Offset(0f, 7 * step)); moveBy(Offset(0f, -4 * step)); up() }
+        assertEquals(listOf("+down", "-down", "+up", "-up"), phone.log)
+    }
+
+    @Test fun aKeyAndTheDisplayTakeAFingerEach() = show {
+        val step = with(density) { 20.dp.toPx() }
+        onNodeWithContentDescription("5").performTouchInput { down(0, center) }
+        display().performTouchInput { down(1, center); moveBy(1, Offset(step, 0f)) }
+        assertEquals(listOf("+5", "+right"), phone.log)
+        display().performTouchInput { up(1) }
+        onNodeWithContentDescription("5").performTouchInput { up(0) }
+        assertEquals(listOf("+5", "+right", "-right", "-5"), phone.log)
+    }
+
+    @Test fun aPhoneWithTwoDirectionsOnlyGetsThese() {
+        val stick = Joystick(Density(1f), setOf(Key.UP, Key.DOWN), Offset.Zero)
+        assertEquals(null, stick.move(Offset(40f, 5f), null))
+        assertEquals(Key.DOWN, stick.move(Offset(40f, 20f), null))
+    }
+
+    @Test fun swipingCanBeSwitchedOff() = show {
+        preferences.set(SWIPE, false)
+        val step = with(density) { 20.dp.toPx() }
+        display().performTouchInput { down(center); moveBy(Offset(0f, step)); up() }
+        assertEquals(emptyList(), phone.log)
     }
 
     @Test fun aSleepingPhoneTakesKeysAndAPausedOneDoesNot() = show {

@@ -160,7 +160,7 @@ fun SkinFace(loaded: LoadedSkin, phone: Phone, keypad: Keypad, onDown: () -> Uni
             Spacer(Modifier.drawBehind { loaded.overlay?.takeIf { !phone.status.dark }?.let { picture(it) } })
             Spacer(Modifier.drawBehind { pressed(loaded, keypad.held) })
             Spacer(Modifier.drawBehind { loaded.lit?.takeIf { phone.status.light }?.let { picture(it) } })
-            Box(Modifier.wheel(keypad), content = sign)
+            Box(Modifier.swipe(keypad).wheel(keypad), content = sign)
             for (key in order) Spacer(Modifier.pointerHoverIcon(PointerIcon.Hand).keySemantics(key, keypad))
         },
     ) { parts, constraints ->
@@ -241,7 +241,7 @@ fun LargeKeys(phone: Phone, keypad: Keypad, onDown: () -> Unit, modifier: Modifi
                     .drawBehind {
                         drawRect(Unlit)
                         lcd(phone)
-                    }.keys(keypad, onDown, ::screenKey).wheel(keypad),
+                    }.swipe(keypad).wheel(keypad),
                 content = sign,
             )
         }
@@ -280,19 +280,6 @@ fun LargeKeys(phone: Phone, keypad: Keypad, onDown: () -> Unit, modifier: Modifi
                 for ((key, label) in row) FlatKey(key, keypad, onDown, Modifier.weight(1f)) { KeyLabel(label) }
             }
         }
-    }
-}
-
-/** The display works like a joystick; its very top is the centre key. */
-private fun screenKey(at: Offset, size: IntSize): Key {
-    val x = at.x / size.width
-    val y = at.y / size.height
-    return when {
-        y < 0.25f && x > 0.35f && x < 0.65f -> Key.CENTRE
-        x <= 0.35f -> Key.LEFT
-        x >= 0.65f -> Key.RIGHT
-        y < 0.6f -> Key.UP
-        else -> Key.DOWN
     }
 }
 

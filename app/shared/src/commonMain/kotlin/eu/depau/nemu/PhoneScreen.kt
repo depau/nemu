@@ -102,7 +102,7 @@ fun reason(error: String?) = when (error) {
 /** What the screen of the running phone keeps, for whoever handles Back and the keyboard. */
 @Stable
 class PhoneScreenState(val phone: Phone, val preferences: Preferences, haptics: Haptics) {
-    val keypad = Keypad(phone, haptics)
+    val keypad = Keypad(phone, haptics) { preferences.boolean(SWIPE, true) }
     var question by mutableStateOf<Question?>(null)
 
     /** The failure to save that the user has read. */

@@ -27,6 +27,7 @@ fun Settings(pages: Pages, store: Store, ways: Ways) = SettingsPage("Settings", 
     val preferences = ways.preferences
     var vibrates by remember { mutableStateOf(preferences.boolean(VIBRATION, true)) }
     var strength by remember { mutableStateOf(preferences.float(STRENGTH, 1f).toInt()) }
+    var swipe by remember { mutableStateOf(preferences.boolean(SWIPE, true)) }
     var quick by remember { mutableStateOf(preferences.boolean(QUICK_START, false)) }
     var showKeys by remember { mutableStateOf(false) }
     val haptics = ways.haptics
@@ -48,6 +49,10 @@ fun Settings(pages: Pages, store: Store, ways: Ways) = SettingsPage("Settings", 
                 }, SegmentedButtonDefaults.itemShape(i, names.size), enabled = vibrates) { Text(name) }
             }
         }
+    }
+    Toggle("Swipe on the display", "Works like the scroll key. Hold to repeat.", swipe) {
+        swipe = it
+        preferences.set(SWIPE, it)
     }
     Toggle("Quick start", "Skips the phone's startup tune.", quick) {
         quick = it

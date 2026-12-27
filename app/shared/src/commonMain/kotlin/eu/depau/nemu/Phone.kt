@@ -182,7 +182,7 @@ const val STRENGTH = "key_strength"
 const val QUICK_START = "quick_start"
 
 /** What fingers, mouse and keyboard press. */
-class Keypad(private val phone: Phone, private val haptics: Haptics) {
+class Keypad(private val phone: Phone, private val haptics: Haptics, private val swipeOn: () -> Boolean = { true }) {
     private val down = mutableStateSetOf<Key>()
 
     /** All that the phone has. */
@@ -204,6 +204,20 @@ class Keypad(private val phone: Phone, private val haptics: Haptics) {
         if (!down.remove(key)) return // let go already, by releaseAll
         haptics.tick()
         phone.key(key, false)
+    }
+
+    /** A finger on the display presses the scroll key now. */
+    fun swipes() = swipeOn() && phone.status.state.awake
+
+    /** Let go of one key and press another, with a single tick. Returns the one that is down then: none if the
+     *  phone takes no keys now, or if another finger has that one already. */
+    fun steer(from: Key?, to: Key?): Key? {
+        if (from == to) return to
+        if (from != null && down.remove(from)) phone.key(from, false)
+        if (to == null || !phone.status.state.awake || !down.add(to)) return null
+        haptics.tick()
+        phone.key(to, true)
+        return to
     }
 
     fun releaseAll() = down.toList().forEach(::release)
