@@ -161,8 +161,15 @@ impl CbusState {
 
     /// The firmware writes this with 0 in its seconds (0xF016E88A) \[M\]. That the
     /// chip restarts them, and keeps the day, is \[I\].
+    ///
+    /// The time comes in three writes: bit 15, the minutes, the hours. Until the second one the
+    /// minute is still that of the alarm, and 61 if there is none. With hour 23, that would be
+    /// the next day.
     fn set_clock(&mut self, value: u16) {
         let (hours, minutes) = (u64::from(value >> 8 & 0x1F), u64::from(value & 0x3F));
+        if minutes > 59 {
+            return;
+        }
         self.clock_base = self.seconds() / 86400 * 86400 + hours * 3600 + minutes * 60;
         self.clock_set = self.now;
     }
@@ -343,6 +350,15 @@ mod tests {
         assert!(pending());
         write(&mut c, AVILMA, 1, 8);
         assert!(!pending());
+
+        // the hour of the last alarm is still there when the clock is set to 00:30
+        for value in [0x897D, 0x977D, 0x975E, 0x805E] {
+            write(&mut c, AVILMA, 5, value);
+        }
+        assert_eq!(at(&mut c, 86400 + 3600 + 61 + 60), (0x100, 0x1E), "the same day");
+        for value in [0x805F, 0x895F] {
+            write(&mut c, AVILMA, 5, value);
+        }
 
         // 09:33, with bit 6 as the firmware writes it
         write(&mut c, AVILMA, 5, 0x0961);
