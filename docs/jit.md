@@ -1,8 +1,8 @@
 # JIT architecture
 
 Status: approved by the user on 2026-12-27, after an outside review whose findings are
-worked in. Steps 1 to 5 of the order of work are built: the JIT runs on x86-64 Linux and
-is off unless a caller attaches it. Decisions marked **[decision]** are the user's.
+worked in. Steps 1 to 6 of the order of work are built: the JIT runs on x86-64 and AArch64,
+on Linux and Android, and is off unless a caller attaches it. Decisions marked **[decision]** are the user's.
 
 Evidence tags: **measured** means on RM-561 v09.98 firmware, in the scripted
 Snake III run (10.7 G instructions), unless a line says otherwise. **[I]** means
@@ -835,7 +835,8 @@ Tested with the spike on 2026-12-27:
    and the gate is passed**, see "Results".
 6. What step 5 left out and costs time: compiling on another thread and shared
    checks. **Done.** One shared exit gave nothing.
-7. The same on the Pixel, behind the switch in the app.
+7. The same on the Pixel. **The backend is done**, see "Results". Next, behind the switch
+   in the app, with sound and the display.
 8. wasm backend, in a browser page.
 9. Saved profiles, then saved host code of the hottest
    functions.
@@ -902,6 +903,38 @@ generate it, gameplay 1.4 to 1.5 s instead of 1.5 to 1.8 s.
 
 One exit shared by all cold paths was tried and gave nothing: the paths have too little in
 common. Constant addresses without a check would concern 2% of the accesses.
+
+### On the Pixel 9 Pro
+
+The same code runs on AArch64. Only the arena differs: pages of 4 or 16 KB, and the
+instruction cache has to be flushed. State hashes are the same as on the desktop. All tests
+ran on the phone, and random keys on two saved phones for 8 G instructions each.
+
+| Phase | Interpreter | JIT |
+|---|---|---|
+| boot, first part | 3.5 s | 1.5 s |
+| boot to home | 11.2 s | 6.7 to 7.3 s |
+| menus | 2.0 s | 0.9 s |
+| starting the game | 2.4 s | 1.2 s |
+| gameplay | 5.1 s | 2.2 to 2.4 s |
+
+Generating code takes 12 s of the other thread, more than twice as long as on the desktop.
+Without Cranelift's optimiser it would be 10 s, but settled play about 5% slower [one
+comparison, two runs each]. It stays on.
+
+**Snake at normal speed**, screen off, started from `adb shell`, 150 s of the phone after 30 s
+to settle. Doing nothing draws 225 mA in the same state.
+
+| | Interpreter | JIT, two runs |
+|---|---|---|
+| Time needed for 150 s | 279 s | 149 and 150 s |
+| CPU time | 192 s | 94 and 87 s |
+| Current above doing nothing | 741 mA | 76 and 75 mA |
+| Battery temperature at the start and end | 34.8 and 33.7 °C | 34.8 and 34.8, 33.7 and 33.7 °C |
+
+With the JIT there are still moments when it is up to 0.8 s late, and up to 1.5 s in the
+first 30 s. Not explained yet. A process of the shell gets less from the scheduler than an
+app in front, so this must be measured again in the app.
 
 **Panics** in devices and hooks are caught where compiled code calls Rust, and go on when
 all compiled code has returned. So they end one phone and not the process.
