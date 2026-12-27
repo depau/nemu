@@ -59,6 +59,11 @@ impl Nor {
         Nor { array, status, cycle: Cycle::Command, erasing: false }
     }
 
+    /// What the chip holds.
+    pub fn array(&self) -> &[u8] {
+        &self.array
+    }
+
     pub fn read<const N: usize>(&mut self, offset: usize) -> [u8; N] {
         if !self.status[offset / BLOCK_SIZE] {
             return self.array[offset..offset + N].try_into().unwrap();

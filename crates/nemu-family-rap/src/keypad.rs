@@ -77,6 +77,11 @@ impl Key {
     pub const RIGHT: Key = Key(15);
     /// Code 0xE008, `V`.
     pub const DOWN: Key = Key(16);
+
+    /// The key of a digit, 0 to 9.
+    pub const fn digit(n: usize) -> Key {
+        Key([18, 2, 3, 4, 7, 8, 9, 12, 13, 14][n])
+    }
 }
 
 #[derive(Default)]

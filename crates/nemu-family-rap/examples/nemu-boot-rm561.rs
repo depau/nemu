@@ -5,6 +5,10 @@
 //! `cargo run --release --example nemu-boot-rm561 [path/to/rm561__09.98.mcusw [icount limit]]`
 //!
 //! The other flash files of the package ([`OTHER_FILES`]) must lie beside it.
+//!
+//! The phone's flash and clock are saved at the end, in a directory under `target/`
+//! ([`state_dir`]), and the next run goes on from them. Delete the directory for a first
+//! boot.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -13,7 +17,7 @@ use nemu_cpu_arm926::{uc_error, Reg, RegisterARM};
 use nemu_family_rap::{
     bootinfo::{rm561_boot_info, RM561_IMAGE_TABLE, RM561_TAGS},
     keypad::Key,
-    lcd, nor_from_fpsx, RapMachine, COUNTER_TICK_INSNS, ENTRY,
+    lcd, nor_from_fpsx, RapMachine, COUNTER_TICK_INSNS, ENTRY, NOR_SIZE,
 };
 use nemu_firmware::{load_fpsx, FpsxImage};
 use nemu_profile::Profile;
@@ -28,6 +32,11 @@ const PROFILE: &str = include_str!("../../../docs/models/rm561.kdl");
 const OTHER_FILES: [&str; 2] = ["ppm_mh", "image_mh_blac"];
 /// Where the frames go, as `rm561-<name>.ppm`; the last one is `rm561-frame.ppm`.
 const FRAMES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target");
+/// The saved chip: a plain dump, the byte at flash offset n at file offset n.
+const NOR_FILE: &str = "nor.bin";
+/// The registers of the clock ([`nemu_family_rap::cbus::CbusState::rtc`]), 16 bits each,
+/// little endian. nemu's own format \[I\].
+const RTC_FILE: &str = "rtc.bin";
 const CHUNK: usize = 100_000;
 /// Default limit, 37 s of the phone's time. By then Settings > Date and time is open; the
 /// home screen is up at 5500 M.
@@ -40,16 +49,22 @@ const STALL_BLOCKS: usize = 8;
 const STALL_PERIOD: usize = 1000;
 
 /// Keys to press, in order: when, which, and the name of the screen each goes to. That
-/// screen is saved first, so there is a frame of every step.
+/// screen is saved first, so there is a frame of every step; "" saves none.
 ///
 /// nemu has no SIM card, so the firmware asks "Start up phone without SIM card?" at 1373 M;
 /// the first press is "Accept". The second is "Save" in "Date and time settings". That is
 /// on the display before 3300 M, but gets its final theme only by 4400 M. The third opens
 /// the main menu, on "Messaging" (5). The arrows then go to 6, 9, 8, 5, 4 and 7, which is
 /// "Settings", and in there down to the sixth entry, "Date and time".
-const KEYS: [(u64, Key, &str); 16] = [
+///
+/// The default limit ends there. With 11500000000, the rest sets the phone to 25-12-2010,
+/// 12:34, which the next run then shows. The firmware needs 2.3 s after "Save" to finish.
+///
+/// A phone that knows the time from an earlier run goes straight to the home screen; then the
+/// key for [`FIRST_DATE_TIME`] is left out.
+const KEYS: [(u64, Key, &str); 31] = [
     (1_500_000_000, Key::CENTRE, "no-sim"),
-    (4_800_000_000, Key::CENTRE, "first-date-time"),
+    (4_800_000_000, Key::CENTRE, FIRST_DATE_TIME),
     (5_600_000_000, Key::CENTRE, "home"),
     (6_000_000_000, Key::RIGHT, "menu"),
     (6_200_000_000, Key::DOWN, "menu-gallery"),
@@ -64,7 +79,26 @@ const KEYS: [(u64, Key, &str); 16] = [
     (8_100_000_000, Key::DOWN, "submenu-lights"),
     (8_300_000_000, Key::DOWN, "submenu-display"),
     (8_500_000_000, Key::CENTRE, "submenu-date-time"),
+    (8_900_000_000, Key::CENTRE, "date-time"),
+    (9_200_000_000, Key::digit(2), "date-time-form"),
+    (9_300_000_000, Key::digit(5), ""),
+    (9_400_000_000, Key::digit(1), ""),
+    (9_500_000_000, Key::digit(2), ""),
+    (9_600_000_000, Key::digit(2), ""),
+    (9_700_000_000, Key::digit(0), ""),
+    (9_800_000_000, Key::digit(1), ""),
+    (9_900_000_000, Key::digit(0), ""),
+    (10_000_000_000, Key::DOWN, "date-time-date"),
+    (10_200_000_000, Key::digit(1), ""),
+    (10_300_000_000, Key::digit(2), ""),
+    (10_400_000_000, Key::digit(3), ""),
+    (10_500_000_000, Key::digit(4), ""),
+    (10_700_000_000, Key::CENTRE, "date-time-time"),
 ];
+const FIRST_DATE_TIME: &str = "first-date-time";
+/// The state of the clock in the firmware's time server, a virtual address: 2 = not set,
+/// from 0xF016E59A \[M\].
+const CLOCK_STATE: u32 = 0xD803_C140;
 /// A press of 100 ms.
 const KEY_HOLD: u64 = 23_500_000;
 
@@ -103,14 +137,23 @@ fn loops(m: &mut RapMachine, limit: u64) -> bool {
     repeats && m.run(STALL_PERIOD).is_ok()
 }
 
+/// Does the firmware ask for the date and time?
+fn clock_unset(m: &mut RapMachine) -> bool {
+    m.cpu.physical(CLOCK_STATE).is_some_and(|pa| m.cpu.bus_mut().read8(pa) == Ok(2))
+}
+
 fn run(m: &mut RapMachine, limit: u64) -> Stop {
     let stores = |m: &RapMachine| m.bus().windows.iter().map(|w| w.stores).sum::<u64>();
     let mut keys = KEYS.iter().flat_map(|&(at, key, screen)| [(at, key, Some(screen)), (at + KEY_HOLD, key, None)]).peekable();
     while m.cpu.icount < limit {
         let before = m.cpu.icount;
         while let Some((_, key, screen)) = keys.next_if(|k| k.0 <= before) {
+            if screen == Some(FIRST_DATE_TIME) && !clock_unset(m) {
+                keys.next(); // its release
+                continue;
+            }
             println!("  icount {before:>10}  {key:?} {}", if screen.is_some() { "down" } else { "up" });
-            if let Some(screen) = screen {
+            if let Some(screen) = screen.filter(|s| !s.is_empty()) {
                 save_frame(m, screen);
             }
             m.set_key(key, screen.is_some());
@@ -237,6 +280,47 @@ fn report(m: &RapMachine, stop: &Stop) {
     }
 }
 
+/// Where the state of this firmware's phone lives. What the firmware stored under the
+/// synthetic DRM key is of no use without it, so the name says so (docs/architecture.md,
+/// decision 5).
+fn state_dir(firmware: &Path, synthetic_drm_key: bool) -> PathBuf {
+    let name = firmware.file_stem().expect("the firmware was read from it").to_string_lossy();
+    let key = if synthetic_drm_key { "-synthetic-drm-key" } else { "" };
+    Path::new(FRAMES).join(format!("{name}-state{key}"))
+}
+
+/// The saved flash and clock.
+type State = (Vec<u8>, [u16; 4]);
+
+/// `None` if there is no saved state yet.
+fn load_state(dir: &Path) -> Result<Option<State>, String> {
+    if !dir.exists() {
+        return Ok(None);
+    }
+    let read = |name| {
+        let path = dir.join(name);
+        std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))
+    };
+    let (nor, rtc) = (read(NOR_FILE)?, read(RTC_FILE)?);
+    if nor.len() != NOR_SIZE || rtc.len() != 8 {
+        return Err(format!("{}: a file has the wrong size", dir.display()));
+    }
+    Ok(Some((nor, std::array::from_fn(|i| u16::from_le_bytes([rtc[2 * i], rtc[2 * i + 1]])))))
+}
+
+/// Save the flash and the clock. The directory is replaced as a whole, so that a run that is
+/// killed here leaves no half of it.
+fn save_state(m: &RapMachine, dir: &Path) -> std::io::Result<()> {
+    let new = PathBuf::from(format!("{}.new", dir.display()));
+    std::fs::create_dir_all(&new)?;
+    std::fs::write(new.join(NOR_FILE), &*m.flash())?;
+    std::fs::write(new.join(RTC_FILE), m.cbus.lock().unwrap().rtc().map(u16::to_le_bytes).concat())?;
+    if dir.exists() {
+        std::fs::remove_dir_all(dir)?;
+    }
+    std::fs::rename(new, dir)
+}
+
 fn load(path: &Path) -> Result<FpsxImage, String> {
     let bytes = std::fs::read(path).map_err(|e| {
         format!(
@@ -271,7 +355,21 @@ fn main() -> ExitCode {
     // profile leaves off; everything after that point ran with a synthetic DRM key.
     let profile = Profile { synthetic_drm_key: true, ..nemu_profile::load(PROFILE).expect("the profile is valid") };
 
-    let mut m = RapMachine::new(nor.clone(), &RAM);
+    let dir = state_dir(&path, profile.synthetic_drm_key);
+    let state = match load_state(&dir) {
+        Ok(state) => state,
+        Err(e) => {
+            eprintln!("error: {e}\ndelete the directory for a first boot");
+            return ExitCode::FAILURE;
+        }
+    };
+    println!("{}: {}", if state.is_some() { "going on from" } else { "first boot, no state in" }, dir.display());
+    let (nor, rtc) = state.map_or((nor, None), |(nor, rtc)| (nor.into(), Some(rtc)));
+
+    let mut m = RapMachine::new(nor, &RAM);
+    if let Some(rtc) = rtc {
+        m.cbus.lock().unwrap().set_rtc(rtc);
+    }
     m.synthetic_drm_key = profile.synthetic_drm_key;
     for (addr, data) in rm561_boot_info() {
         m.write_ram(addr, &data);
@@ -282,5 +380,10 @@ fn main() -> ExitCode {
     let stop = run(&mut m, limit);
     report(&m, &stop);
     save_frame(&m, "frame");
+    if let Err(e) = save_state(&m, &dir) {
+        eprintln!("error: cannot save {}: {e}", dir.display());
+        return ExitCode::FAILURE;
+    }
+    println!("  state: {}", dir.display());
     ExitCode::SUCCESS
 }

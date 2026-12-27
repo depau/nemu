@@ -52,6 +52,10 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
         // 0x2940000. Not in the table of contents. The erase range runs to 0x3FBFFFF.
         content-offset 0x2160000
         content-va 0xC2160000 evidence="M"  // lori47: erase buffer address
+        // Settings: 29 blocks of records, one of them in use, the next one when it is
+        // full. See the boot log for the format of a record.
+        settings-offset 0x1DC0000 evidence="M"
+        settings-size 0x3A0000 evidence="M"
         // ATF flashing log of one phone, and mcusw 09.98 has a driver for this
         // part (0xF01994CC). The IDs go into boot tag 0 and pick the driver.
         // lori47's harness reports a Samsung part (0xEC/0x220C); that is its
@@ -305,9 +309,12 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
         irq 216 evidence="M"
         // Clock (0xF016E950): register 3 = day << 8 | second, 4 = hour << 8 | minute.
         // Register 5 with bit 15 sets hours and minutes (0xF016E9C6), without it the
-        // alarm. nemu starts at day 0, 00:00.
+        // alarm. Writing register 3 sets the day (0xF016EA9C). nemu starts at day 0, 00:00.
         clock-registers "3 4" evidence="H"
         clock-set-register 5 evidence="M"
+        // These must outlive a power-off: if the alarm (5) or register 6 differs from
+        // the firmware's copy in flash, it asks for the time again (0xF016CE36).
+        clock-kept-registers "3 4 5 6" evidence="M"
         // Register 8: channel in bits 10..13, 10-bit result (0xF03D2118).
         adc-register 0x08 evidence="M"
         adc-channel-battery-voltage 8 evidence="M"

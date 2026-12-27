@@ -21,9 +21,10 @@
 //! | 0 of both | chip ID; bits 8 to 12 pick the type (table at 0xF0EC2A54) |
 //! | 1 of both | interrupt status, write 1 to clear; the only source is AVILMA's bit 3, a new minute |
 //! | AVILMA 2 | interrupt mask, 1 = off (0xF02A7A6A) |
-//! | AVILMA 3 | clock: seconds in bits 0 to 5, days in bits 8 to 15 (0xF016E950) |
+//! | AVILMA 3 | clock: seconds in bits 0 to 5, days in bits 8 to 15 (0xF016E950); a write sets the days |
 //! | AVILMA 4 | clock: minutes in bits 0 to 5, hours in bits 8 to 12 |
 //! | AVILMA 5 | with bit 15: sets the clock, minutes and hours as in 4 (0xF016E9C6); without: alarm, not modelled (0xF016EA2C) |
+//! | AVILMA 6 | calibration of the clock, as in Retu \[H\]; stored only (0xF016EA76) |
 //! | AVILMA 8 | ADC: channel in bits 10 to 13, result in bits 0 to 9 (0xF03D2118) |
 //! | AVILMA 0x0E, 0x18, 0x19, BETTY 7 | switches of the pin loops, see [`crate::gpio`] |
 //! | AVILMA 0x16 | status: bit 8 = battery present, bit 12 = charger present, bit 13 = SIM card detected |
@@ -116,8 +117,24 @@ impl CbusState {
         }
     }
 
-    /// The clock. It starts at 0 with the machine; no chip in nemu keeps time
-    /// while it is off.
+    /// AVILMA's clock block, registers 3 to 6. In a phone it runs on the battery while
+    /// the phone is off \[I\]. The firmware relies on that: if the alarm or register 6 is
+    /// not as it left them in flash, it asks for the date and time again (0xF016CE36) \[M\].
+    pub fn rtc(&self) -> [u16; 4] {
+        [3, 4, 5, 6].map(|register| self.chip_read(AVILMA, register))
+    }
+
+    /// Go on from an earlier [`CbusState::rtc`]. The time in between is not added \[I\].
+    pub fn set_rtc(&mut self, [day_second, hour_minute, alarm, calibration]: [u16; 4]) {
+        let [day, second, hour, minute] =
+            [day_second >> 8, day_second & 0x3F, hour_minute >> 8 & 0x1F, hour_minute & 0x3F].map(u64::from);
+        self.clock_base = day * 86400 + hour * 3600 + minute * 60 + second;
+        self.clock_set = self.now;
+        self.regs.insert((AVILMA, 5), alarm);
+        self.regs.insert((AVILMA, 6), calibration);
+    }
+
+    /// The clock. It starts at 0 with the machine, or where [`CbusState::set_rtc`] says.
     // ponytail: the firmware refuses day 255 and up, after 255 days of its time.
     fn seconds(&self) -> u64 {
         self.clock_base + (self.now - self.clock_set) / CPU_HZ as u64
@@ -129,6 +146,14 @@ impl CbusState {
         let (hours, minutes) = (u64::from(value >> 8 & 0x1F), u64::from(value & 0x3F));
         self.clock_base = self.seconds() / 86400 * 86400 + hours * 3600 + minutes * 60;
         self.clock_set = self.now;
+    }
+
+    /// The firmware moves the days into the date in its flash and writes 0 here, at the
+    /// start and at midnight (0xF016EA9C); it checks that they are gone (0xF016D91E) \[M\].
+    fn set_day(&mut self, value: u16) {
+        let seconds = self.seconds();
+        self.clock_set += (seconds - self.clock_base) * CPU_HZ as u64;
+        self.clock_base = u64::from(value >> 8) * 86400 + seconds % 86400;
     }
 
     /// Bring the clock up to `now`.
@@ -148,6 +173,9 @@ impl CbusState {
             self.interrupts &= !(self.data as u16);
         } else if write {
             self.regs.insert((device, register), self.data as u16);
+            if (device, register) == (AVILMA, 3) {
+                self.set_day(self.data as u16);
+            }
             if (device, register) == (AVILMA, 5) && self.data & 0x8000 != 0 {
                 self.set_clock(self.data as u16);
             }
@@ -273,6 +301,16 @@ mod tests {
         assert!(pending());
         write(&mut c, AVILMA, 1, 8);
         assert!(!pending());
+
+        // the days go back to 0, the time goes on
+        write(&mut c, AVILMA, 3, 0);
+        assert_eq!(at(&mut c, 86400 + 3600 + 61 + 121), (1, 0x920));
+
+        // another machine goes on from there
+        write(&mut c, AVILMA, 6, 0x12);
+        let mut next = CbusState::default();
+        next.set_rtc(c.state.lock().unwrap().rtc());
+        assert_eq!(next.rtc(), [1, 0x920, 0x093D, 0x12]);
     }
 
     #[test]

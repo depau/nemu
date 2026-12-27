@@ -5,7 +5,143 @@ first. Evidence tags as in [phones-as-data.md](../phones-as-data.md).
 
 Reproduce with `cargo run --release --example nemu-boot-rm561` (needs your own
 `rm561__09.98.mcusw`, with the `.ppm_mh` and `.image_mh_blac` files beside it; pass
-the path of the `.mcusw` if it is not in `firmware/`).
+the path of the `.mcusw` if it is not in `firmware/`). It goes on from the state that the
+last run left in `target/`; the first line it prints says where. Delete that directory for a
+first boot, which is what the entries before "settings survive" describe.
+
+## 2026-12-27 (later that morning): settings survive from one run to the next
+
+**Result:** the example saves the phone's flash and clock when it ends, and the next run goes
+on from them. In the test, run 1 sets the phone to 25-12-2010, 12:34. Run 2 asks for no date
+and time, goes straight to the home screen, and shows 12:34, "Sat 25-12-2010". As before,
+both run with the synthetic DRM key, and the frames and the directory's name say so.
+
+> **To know (user), nothing blocks:**
+>
+> - The state is in `target/rm561__09.98-state-synthetic-drm-key/`. `cargo clean` deletes it.
+>   Delete it yourself for a first boot; the menu frames of the entry below need one.
+> - The phone's clock stands still between runs. Adding the host's time would be more like a
+>   phone, but then two runs from one state would differ. This can be changed later.
+
+### Where "Save" writes
+
+There is no other memory for settings: everything goes to the NOR flash, through the commands
+nemu already had \[M, observed\]. After the press of "Save" at 4800 M, only block 0x1DE0000
+changes, with 77 programs up to 5400 M. It is one of the 29 blocks at 0x1DC0000 to 0x215FFFF
+(PMM, the "user area" of the entries below).
+
+A block starts with 12 bytes, `F0 F0 03 00 FF FF FF CC 00 00 00 00` in the one in use. Then
+come records, one after the other \[M, from the dumps\]:
+
+| Offset | Size | Meaning |
+|---|---|---|
+| 0 | 2 | state: 0x30FF = valid, 0x30CC = replaced; 0x30CF also occurs, on old ones \[I\] |
+| 2 | 2 | group |
+| 4 | 2 | record in the group |
+| 6 | 2 | 0xFFFF |
+| 8 | 4 | length of the data |
+| 12 | 4 | length with this header |
+| 16 | | the data, padded to an even length |
+
+There are 480 valid records after the first boot, each number once. A new version is
+appended and the old one marked, so there is no second copy and no checksum in the header.
+nemu needs none of this. It only keeps the chip, and the firmware reads its own format.
+
+"Date and time settings" writes group 8:
+
+| Record | Data | Before | After "Save", 01-10-2010 09:00 | After 25-12-2010 12:34 |
+|---|---|---|---|---|
+| 8.1, 8.2 | time in seconds | 0 | 0x7E90 | 0xB0B8 |
+| | date in seconds since 1980 | 0 | 0x39D67E80 | 0x3A468E00 |
+| | state at +12: 2 = not set (0xF016E59A) | 2 | 4 | 4 |
+| 8.8 | alarm, 0x1A5E0 = none | | 0x1A5E0 | 0x1A5E0 |
+
+### The clock has to survive too
+
+With the flash alone, run 2 still asked for the date and time. That is what a phone does after
+its battery was out \[I\]. At the start (0xF016CE36) the firmware compares two things in AVILMA
+with record 8.8: the alarm in register 5, and register 6, the clock's calibration. If one
+differs, it takes the clock as lost and clears the date (0xF016E548) \[M\]. nemu's registers
+started at 0, and "no alarm" is minute 61.
+
+So the state has two files:
+
+| File | Content |
+|---|---|
+| `nor.bin` | the whole chip, 64 MB, the byte at flash offset n at file offset n: the same as a dump of a real one |
+| `rtc.bin` | AVILMA's registers 3 to 6, 16 bits each, little endian; nemu's own format \[I\] |
+
+One fault in the clock's model would have shown with this. At each start and at midnight the
+firmware adds the days in register 3 to the date in flash, then writes 0 to them
+(0xF016EA9C) \[M\]. nemu ignored that write, so past midnight the date would have moved with
+every start. The write now works. A unit test covers it; no run has crossed midnight.
+
+### The two runs
+
+```sh
+rm -rf target/rm561__09.98-state-synthetic-drm-key
+cargo run --release --example nemu-boot-rm561 -- <mcusw> 11500000000  # run 1
+cargo run --release --example nemu-boot-rm561                         # run 2
+```
+
+Up to 8800 M run 1 is the default run, and all 17 of its frames are the same, byte for byte,
+as in the entry below. After that new keys open "Date & time settings", type the date and the
+time, and save. If run 1 has the default limit too, run 2 also goes straight home, but shows
+the default date, and 09:00.
+
+| Frame | Run 1 | Run 2 |
+|---|---|---|
+| `no-sim` | the SIM question | the same; there is still no card |
+| `first-date-time` | the form, 01-10-2010, 09:00 | not written: the form does not come |
+| `home` | 09:00, Fri 01-10-2010 | **12:34, Sat 25-12-2010** |
+| `date-time-form`, `-date`, `-time` | before, after the date, after the time | not reached |
+| `frame` | Date and time: 25-12-2010, 12:34 | the same |
+
+Run 2 does not delete the frames of run 1, so an old `first-date-time` may still be there.
+
+The flash, in blocks of 0x20000:
+
+| Between | Blocks changed | Where |
+|---|---|---|
+| firmware files and the end of run 1 | 216 | settings 0x1DC0000 to 0x215FFFF; content 0x2160000 to 0x21BFFFF, 0x27A0000, 0x2920000 and up; 0x3FC0000 and 0x3FE0000 |
+| end of run 1 and end of run 2 | 22 | settings 0x1DE0000; 20 of the content; 0x3FE0000 |
+
+Nothing below 0x1DC0000 changes, so the boot loader, the MCUSW and the PPM stay as they were.
+Most of the 216 are the first boot's own work: it formats the settings and the content area.
+
+### Also tried
+
+- Six more boots in a row from the same state. Each reached the home screen with the right
+  date. In them the settings block filled up, and the firmware went on in 0x1E00000.
+- A run that ends too soon after "Save" (300 M and 400 M; the last write comes after 536 M, 2.3 s). The alarm is
+  not written back yet, and the next run asks again. The firmware needs that time; a phone
+  that loses power then should do the same \[I\].
+- A first boot cut off at 1450 M. The next run shows the form, as it should. The example
+  presses "Save" there only if the firmware's clock is in state 2, so its keys fit both cases.
+
+### Open
+
+- The state is written at the end of a run only. A run that is killed saves nothing.
+- Other settings (profiles, themes) were not tried. They are in the same flash.
+- Run 2 writes about 0.7 MB to the content area again. Why was not read.
+
+### Transcript
+
+```text
+going on from: target/rm561__09.98-state-synthetic-drm-key
+reset, entry 0xF01003D0, tags at 0x18020000, image table at 0x18010800
+  icount 1500063652  Key(11) down
+  icount 5600035107  Key(11) down
+  ...
+  icount 8500065580  Key(11) down
+  stop: clean run, icount limit reached
+  pc 0xF044BEAC (Thumb, Flash), icount 8800065580
+  IRQs delivered 917, INTC pending None, timer-44 load 0xDF7
+  secure-ROM calls (HLE): 46
+  I2C transfers: 65
+  DSP messages: 82
+  LCD: 15382080 bytes of pixels
+```
 
 ## 2026-12-27 (morning): main menu and settings navigated with the arrow keys
 

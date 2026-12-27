@@ -856,6 +856,12 @@ impl RapMachine {
         self.bus.borrow()
     }
 
+    /// What the NOR chip holds now. A machine made from it starts with everything the
+    /// firmware saved, see also [`CbusState::rtc`].
+    pub fn flash(&self) -> Ref<'_, [u8]> {
+        Ref::map(self.bus.borrow(), |bus| bus.nor.array())
+    }
+
     /// Most recent distinct block addresses of the last run, oldest first.
     pub fn trail(&self) -> Vec<u32> {
         self.trail.borrow().iter().copied().collect()
