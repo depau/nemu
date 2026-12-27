@@ -21,6 +21,7 @@
 
 use std::collections::VecDeque;
 use std::io::{Read, Write};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::phonet::{Broken, Message, Phonet};
@@ -29,6 +30,9 @@ use crate::{Finished, Link};
 const FILES: u8 = 0x6D;
 /// The part of the phone's memory that belongs to the user, and that its Gallery shows.
 const GALLERY: &str = "predefgallery";
+/// Nokia PC Suite's settings for the phone, which the phone brings itself. They name the
+/// picture that PC Suite shows, a Windows icon in the same folder.
+const SUITE: &str = "predefhiddenfolder/SuiteConf.xml";
 /// Read or write at most this much in one message.
 const PIECE: usize = 8000;
 /// Without an answer for so long, a request fails.
@@ -112,6 +116,9 @@ pub enum Request {
     /// Copy a file to the phone. It must not exist there. If this fails or is cancelled, the
     /// part on the phone is deleted, if the phone is still there.
     Put(Place, Box<dyn Read + Send>),
+    /// The phone's picture of itself, a PNG with transparency: 256 x 256 on the 2700. It takes
+    /// about 0.2 s. [`Error::NotFound`] if the phone has none.
+    Picture(Box<dyn Write + Send>),
     MakeFolder(Place),
     Delete(Place),
     /// The folder must be empty.
@@ -171,9 +178,30 @@ enum Step {
     Change,
 }
 
+/// The files of [`Request::Picture`] go here; the second one is the icon.
+struct Picture {
+    file: Arc<Mutex<Vec<u8>>>,
+    icon: bool,
+    to: Box<dyn Write + Send>,
+}
+
+struct Buffer(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Buffer {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 struct Job {
     id: u64,
     request: Request,
+    picture: Option<Picture>,
     step: Step,
     bytes: u64,
 }
@@ -235,12 +263,33 @@ impl Request {
         match self {
             Request::List(p) | Request::MakeFolder(p) | Request::Delete(p) | Request::DeleteFolder(p) => p,
             Request::Get(p, _) | Request::Put(p, _) => p,
+            Request::Picture(_) => unreachable!("it is replaced before it starts"),
         }
     }
 
     fn changes(&self) -> bool {
         !matches!(self, Request::List(_) | Request::Get(..))
     }
+}
+
+/// The name of the phone's icon in PC Suite's settings: `<Property Name="DEV" Value="..."/>`.
+fn icon_name(settings: &str) -> Option<&str> {
+    let (_, rest) = settings.split_once("Name=\"DEV\"")?;
+    let (value, _) = rest.split_once("Value=\"")?.1.split_once('"')?;
+    (!value.contains('/')).then_some(value)
+}
+
+/// The largest picture in a Windows icon that is a PNG.
+fn largest_png(icon: &[u8]) -> Option<&[u8]> {
+    let count = usize::from(u16::from_le_bytes([*icon.get(4)?, *icon.get(5)?]));
+    let pictures = icon.get(6..)?.chunks_exact(16).take(count).filter_map(|entry| {
+        // 0 stands for 256
+        let side = |b: u8| if b == 0 { 256 } else { u32::from(b) };
+        let number = |at: usize| u32::from_le_bytes(entry[at..at + 4].try_into().expect("4 bytes")) as usize;
+        let data = icon.get(number(12)..)?.get(..number(8))?;
+        data.starts_with(b"\x89PNG").then_some((side(entry[0]) * side(entry[1]), data))
+    });
+    pictures.max_by_key(|p| p.0).map(|p| p.1)
 }
 
 fn error(status: u8) -> Error {
@@ -345,7 +394,15 @@ impl Files {
             let Some((id, request)) = self.waiting.pop_front() else {
                 break;
             };
-            self.job = Some(Job { id, request, step: Step::Change, bytes: 0 });
+            let (request, picture) = match request {
+                Request::Picture(to) => {
+                    let file = Arc::default();
+                    let get = Request::Get(Place::new(Store::Memory, SUITE), Box::new(Buffer(Arc::clone(&file))));
+                    (get, Some(Picture { file, icon: false, to }))
+                }
+                request => (request, None),
+            };
+            self.job = Some(Job { id, request, picture, step: Step::Change, bytes: 0 });
             self.start(link);
         }
         Ok(())
@@ -458,6 +515,27 @@ impl Files {
         }
     }
 
+    /// A file for [`Request::Picture`] is complete.
+    fn go_on_with_picture(&mut self, link: &mut dyn Link) {
+        let Some(Job { request, picture: Some(picture), .. }) = &mut self.job else {
+            return;
+        };
+        let file = std::mem::take(&mut *picture.file.lock().unwrap());
+        if picture.icon {
+            let written = largest_png(&file).ok_or(Error::NotFound).and_then(|png| Ok(picture.to.write_all(png)?));
+            return self.end(written.map(|()| Vec::new()));
+        }
+        let Some(name) = icon_name(&String::from_utf8_lossy(&file)).map(|name| SUITE.replace("SuiteConf.xml", name)) else {
+            return self.end(Err(Error::NotFound));
+        };
+        picture.icon = true;
+        *request = Request::Get(Place::new(Store::Memory, name), Box::new(Buffer(Arc::clone(&picture.file))));
+        if let Some(job) = &mut self.job {
+            job.bytes = 0;
+        }
+        self.start(link);
+    }
+
     fn answer(&mut self, message: Message, link: &mut dyn Link) {
         let Some(job) = &mut self.job else {
             return;
@@ -536,6 +614,7 @@ impl Files {
                     _ => Ok(()),
                 };
                 match flushed {
+                    Ok(()) if status == OK && job.picture.is_some() => self.go_on_with_picture(link),
                     Ok(()) if status == OK => self.end(Ok(Vec::new())),
                     Ok(()) => self.end(Err(error(status))),
                     Err(e) => self.end(Err(e.into())),

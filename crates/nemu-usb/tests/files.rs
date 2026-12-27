@@ -317,6 +317,44 @@ fn system_files_of_a_real_phone_are_only_read() {
 }
 
 #[test]
+fn a_phone_shows_its_own_picture() {
+    let small = b"\x89PNG small";
+    let large = b"\x89PNG large";
+    let bitmap = [5; 40];
+    let mut icon = vec![0, 0, 1, 0, 3, 0];
+    let mut at = 6 + 3 * 16;
+    for (side, data) in [(48, &small[..]), (0, &large[..]), (255, &bitmap[..])] {
+        icon.extend([side, side, 0, 0, 1, 0, 32, 0]);
+        icon.extend((data.len() as u32).to_le_bytes());
+        icon.extend((at as u32).to_le_bytes());
+        at += data.len();
+    }
+    icon.extend([&small[..], large, &bitmap].concat());
+
+    let settings = |name: &str| format!("<Phone Model=\"X\">\n\t<Property Name=\"PB\" Value=\"1\"/>\n\t<Property Name=\"DEV\" Value=\"{name}\"/>");
+    let mut b = Bench::new(Phone::Real);
+    let ask = |b: &mut Bench| {
+        let got = Shared::default();
+        let outcome = b.ask(Request::Picture(Box::new(got.clone())));
+        let bytes = got.0.lock().unwrap().clone();
+        outcome.map(|_| bytes)
+    };
+    assert!(matches!(ask(&mut b), Err(Error::NotFound)), "another phone may not have it");
+    let mut put = |path: &str, data: Vec<u8>| b.server.files.insert(format!("a:/predefhiddenfolder/{path}"), (Some(data), true));
+    put("SuiteConf.xml", settings("X.ico").into());
+    put("X.ico", icon.clone());
+    assert_eq!(ask(&mut b).unwrap(), large);
+
+    // what the phone says is not to be trusted
+    for (name, data) in [("../X.ico", icon.clone()), ("X.ico", icon[..40].to_vec()), ("X.ico", vec![0xFF; 100]), ("X.ico", Vec::new())] {
+        let mut put = |path: &str, data: Vec<u8>| b.server.files.insert(format!("a:/predefhiddenfolder/{path}"), (Some(data), true));
+        put("SuiteConf.xml", settings(name).into());
+        put("X.ico", data);
+        assert!(matches!(ask(&mut b), Err(Error::NotFound)));
+    }
+}
+
+#[test]
 fn a_phone_that_does_not_answer_fails_one_request_only() {
     let mut b = Bench::new(Phone::Emulated);
     b.server.silent = true;
