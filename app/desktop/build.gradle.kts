@@ -1,0 +1,44 @@
+import org.jetbrains.compose.desktop.application.dsl.TargetFormat
+
+plugins {
+    alias(libs.plugins.kotlin.jvm)
+    alias(libs.plugins.compose.compiler)
+    alias(libs.plugins.compose)
+}
+
+dependencies {
+    implementation(project(":shared"))
+}
+
+val native = layout.buildDirectory.dir("native")
+
+/** The Rust side of the app. */
+val cargo = tasks.register<Exec>("cargo") {
+    val root = rootDir.resolve("..")
+    val name = System.mapLibraryName("nemu_jni")
+    val library = root.resolve("target/release/$name")
+    val copy = native.map { it.file("common/$name").asFile }
+    inputs.files(fileTree(root) { include("crates/**/*.rs", "crates/**/*.toml", "models/**", "Cargo.*") })
+    outputs.file(copy)
+    workingDir = root
+    commandLine("cargo", "build", "--release", "--locked", "-p", "nemu-jni")
+    doLast { library.copyTo(copy.get(), overwrite = true) }
+}
+/** See nemu.firmware in gradle.properties. */
+val firmware = tasks.register<Sync>("firmware") {
+    providers.gradleProperty("nemu.firmware").orNull?.let { from(it) { include("rm561__*", "state/*.bin") } }
+    into(native.map { it.dir("common/firmware") })
+}
+tasks.configureEach { if (name == "prepareAppResources") dependsOn(cargo, firmware) }
+
+compose.desktop {
+    application {
+        mainClass = "eu.depau.nemu.MainKt"
+        nativeDistributions {
+            targetFormats(TargetFormat.Deb, TargetFormat.Rpm)
+            appResourcesRootDir = native
+            packageName = "nemu"
+            packageVersion = "0.1.0"
+        }
+    }
+}

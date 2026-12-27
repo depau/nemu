@@ -1,0 +1,168 @@
+package eu.depau.nemu
+
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.mutableStateSetOf
+import androidx.compose.ui.graphics.ImageBitmap
+import kotlinx.coroutines.flow.Flow
+
+/** What the phone does. The order is the one of the native side. */
+enum class PhoneState {
+    OFF,
+
+    /** Until the home screen comes. */
+    STARTING,
+    RUNNING,
+
+    /** The firmware has switched the display off. */
+    SLEEPING,
+    PAUSED,
+
+    /** During a restart or turning off. */
+    SAVING,
+    CRASHED;
+
+    val on get() = this != OFF && this != CRASHED
+
+    /** Runs at the target speed and takes keys. */
+    val awake get() = this == RUNNING || this == SLEEPING
+}
+
+/** The keys that phones can have, with their names in a skin and for the user. */
+enum class Key(val id: String, val label: String) {
+    N0("0", "0"), N1("1", "1"), N2("2", "2"), N3("3", "3"), N4("4", "4"),
+    N5("5", "5"), N6("6", "6"), N7("7", "7"), N8("8", "8"), N9("9", "9"),
+    STAR("star", "*"), HASH("hash", "#"),
+    UP("up", "Up"), DOWN("down", "Down"), LEFT("left", "Left"), RIGHT("right", "Right"),
+    CENTRE("centre", "Centre key"),
+    SOFT_LEFT("soft_left", "Left selection key"), SOFT_RIGHT("soft_right", "Right selection key"),
+    CALL("call", "Call key"),
+
+    /** Also the power key. */
+    END("end", "End key");
+
+    companion object {
+        private val byId = entries.associateBy { it.id }
+        fun of(id: String) = byId[id]
+    }
+}
+
+/** A kind of phone. Nothing about it is fixed in the screens. */
+@Immutable
+class Model(
+    /** "RM-561". */
+    val id: String,
+    /** "Nokia 2700 classic". */
+    val name: String,
+    /** The pixels of the display. */
+    val width: Int,
+    val height: Int,
+    /** The keys that it has, with the numbers of the native side. */
+    val keys: Map<Key, Int>,
+)
+
+/** No limit: as fast as the device can. */
+const val NO_LIMIT = 1000
+
+/** The speeds of the slider, in percent of a real phone. */
+val SPEEDS = listOf(50, 100, 200, NO_LIMIT)
+
+@Immutable
+data class PhoneStatus(
+    val state: PhoneState = PhoneState.OFF,
+    /** Of the processor, in percent of a real phone, over the last second. */
+    val speed: Int = 0,
+    /** Of the phone's clock, the same way. Below 100, time runs slow for the phone. */
+    val clock: Int = 100,
+    /** One of [SPEEDS]. */
+    val target: Int = 100,
+    /** Instructions in a second, as if each took one clock cycle. */
+    val megahertz: Int = 0,
+    /** How many pictures in the last second differed from the one before. */
+    val pictures: Int = 0,
+    /** Its display is on. While it starts, that begins some seconds after the start. */
+    val lit: Boolean = false,
+    /** It went off because it does not accept its IMEI. */
+    val refusesImei: Boolean = false,
+    /** Why the last save failed. */
+    val saveError: String? = null,
+    /** How often it stayed on because it could not be saved. */
+    val notSaved: Int = 0,
+)
+
+/** The phone that the screens show. All properties can be observed by Compose. */
+interface Phone {
+    val name: String
+    val model: Model
+    val status: PhoneStatus
+
+    /** The last picture. It is drawn into again; [serial] changes then. */
+    val picture: ImageBitmap
+
+    /** Read it where the picture is drawn: then a new one is drawn and nothing else happens. */
+    val serial: Long
+
+    /** Sentences to show once. */
+    val messages: Flow<String>
+
+    /** The id of its skin. */
+    val skin: String
+
+    /** "12 min ago", or null if it was never saved. */
+    fun savedAgo(): String?
+
+    /** What a crash costs: "Everything since 14:20 today is lost." */
+    fun lost(): String
+
+    fun key(key: Key, down: Boolean)
+    fun start()
+    fun resetImeiAndStart()
+    fun pause(paused: Boolean)
+    fun restart()
+    fun turnOff()
+    fun setTarget(percent: Int)
+    fun wear(skin: String)
+}
+
+/** Makes the keys feel like keys, where a device can. */
+interface Haptics {
+    fun click()
+    fun tick()
+
+    object None : Haptics {
+        override fun click() = Unit
+        override fun tick() = Unit
+    }
+}
+
+/** What fingers, mouse and keyboard press. */
+class Keypad(private val phone: Phone, private val haptics: Haptics) {
+    private val down = mutableStateSetOf<Key>()
+
+    /** The keys that are down now. */
+    val held: Set<Key> get() = down
+
+    /** False when the phone takes no keys now. */
+    fun press(key: Key): Boolean {
+        if (!phone.status.state.awake || key !in phone.model.keys) return false
+        if (!down.add(key)) return true
+        haptics.click()
+        phone.key(key, true)
+        return true
+    }
+
+    fun release(key: Key) {
+        if (!down.remove(key)) return // let go already, by releaseAll
+        haptics.tick()
+        phone.key(key, false)
+    }
+
+    fun releaseAll() = down.toList().forEach(::release)
+}
+
+/** The settings of the app, kept by the platform. */
+interface Preferences {
+    fun boolean(name: String, default: Boolean): Boolean
+    fun float(name: String, default: Float): Float
+    fun set(name: String, value: Boolean)
+    fun set(name: String, value: Float)
+}

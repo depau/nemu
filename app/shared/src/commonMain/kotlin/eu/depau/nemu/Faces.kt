@@ -1,0 +1,332 @@
+package eu.depau.nemu
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.changedToDown
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sign
+
+/** The shape of the phone's display. */
+
+/** Over the last picture while the phone stands still. */
+private val Dim = Color(0xA0000000)
+
+/** The phone's display fills the whole of `this`. A new picture only draws it again. */
+private fun DrawScope.lcd(phone: Phone) {
+    val state = phone.status.state
+    val still = state == PhoneState.PAUSED || state == PhoneState.CRASHED
+    val starts = state == PhoneState.STARTING && phone.status.lit // with the hands
+    if (!still && !starts && state != PhoneState.RUNNING) {
+        drawRect(Unlit)
+        return
+    }
+    phone.serial // draw again when it changes
+    drawImage(phone.picture, dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()))
+    if (still) drawRect(Dim)
+}
+
+/** Each finger holds the key below it when it came down, until it leaves; `keyAt` gets pixels. */
+private fun Modifier.keys(keypad: Keypad, onDown: () -> Unit, keyAt: (Offset, IntSize) -> Key?) =
+    pointerInput(keypad, keyAt) {
+        awaitEachGesture {
+            val held = mutableMapOf<PointerId, Key>()
+            try {
+                do {
+                    val event = awaitPointerEvent()
+                    for (change in event.changes) {
+                        if (change.changedToDown()) {
+                            change.consume()
+                            onDown()
+                            val key = keyAt(change.position, size) ?: continue
+                            if (key !in held.values && keypad.press(key)) held[change.id] = key
+                        } else if (change.changedToUpIgnoreConsumed()) {
+                            held.remove(change.id)?.let(keypad::release)
+                        }
+                    }
+                } while (event.changes.any { it.pressed })
+            } finally {
+                held.values.forEach(keypad::release)
+            }
+        }
+    }
+
+/** The wheel of a mouse over the display: Up or Down, once for each step. */
+private fun Modifier.wheel(keypad: Keypad) = pointerInput(keypad) {
+    awaitPointerEventScope {
+        var turned = 0f
+        while (true) {
+            val event = awaitPointerEvent()
+            if (event.type != PointerEventType.Scroll) continue
+            turned += event.changes[0].scrollDelta.y // a touchpad gives parts of a step
+            while (abs(turned) >= 1) {
+                val key = if (turned > 0) Key.DOWN else Key.UP
+                if (keypad.press(key)) keypad.release(key)
+                turned -= sign(turned)
+            }
+        }
+    }
+}
+
+/** For screen readers, which press and release in one. */
+private fun Modifier.keySemantics(key: Key, keypad: Keypad) = semantics {
+    contentDescription = key.label
+    role = Role.Button
+    onClick {
+        keypad.press(key).also { if (it) keypad.release(key) }
+    }
+}
+
+// ---- A skin ----
+
+/** The phone: a skin with the live display in its window. `sign` is laid over the display. */
+@Composable
+fun SkinFace(loaded: LoadedSkin, phone: Phone, keypad: Keypad, onDown: () -> Unit, modifier: Modifier = Modifier, sign: @Composable BoxScope.() -> Unit) {
+    val skin = loaded.skin
+    val keyAt = remember(skin) {
+        { at: Offset, area: IntSize ->
+            val fit = Fit(skin.size, area)
+            skin.keyAt((at - fit.corner) / fit.scale)
+        }
+    }
+    val order = remember(skin) { skin.keys.keys.toList() }
+    Layout(
+        modifier = modifier.fillMaxSize().keys(keypad, onDown, keyAt),
+        content = {
+            // Each layer is a node of its own, so that a new picture on the display draws only that.
+            Spacer(Modifier.drawBehind { picture(loaded.idle) })
+            Spacer(Modifier.drawBehind { lcd(phone) })
+            Spacer(Modifier.drawBehind { loaded.overlay?.let { picture(it) } })
+            Spacer(Modifier.drawBehind { pressed(loaded, keypad.held) })
+            Box(Modifier.wheel(keypad), content = sign)
+            for (key in order) Spacer(Modifier.pointerHoverIcon(PointerIcon.Hand).keySemantics(key, keypad))
+        },
+    ) { parts, constraints ->
+        val fit = Fit(skin.size, IntSize(constraints.maxWidth, constraints.maxHeight))
+        val front = Rect(Offset.Zero, skin.size)
+        val areas = listOf(skin.idle.area, skin.screen, skin.overlay?.area ?: skin.screen, front, skin.screen) +
+            order.map { skin.keys.getValue(it) }
+        val placed = parts.mapIndexed { i, part ->
+            val area = areas[i]
+            // From edge to edge, so that neighbours meet.
+            val left = (fit.corner.x + area.left * fit.scale).roundToInt()
+            val top = (fit.corner.y + area.top * fit.scale).roundToInt()
+            val right = (fit.corner.x + area.right * fit.scale).roundToInt()
+            val bottom = (fit.corner.y + area.bottom * fit.scale).roundToInt()
+            part.measure(Constraints.fixed(max(0, right - left), max(0, bottom - top))) to IntOffset(left, top)
+        }
+        layout(constraints.maxWidth, constraints.maxHeight) {
+            placed.forEach { (part, at) -> part.place(at) }
+        }
+    }
+}
+
+/** The skin as large as it fits, in the middle. */
+private class Fit(front: Size, area: IntSize) {
+    val scale = min(area.width / front.width, area.height / front.height)
+    val corner = Offset((area.width - front.width * scale) / 2, (area.height - front.height * scale) / 2)
+}
+
+/** The key at a point, or the nearest one within 1.6 mm of the real phone. */
+private fun Skin.keyAt(at: Offset): Key? = keys.entries
+    .map { (key, area) ->
+        val dx = max(0f, max(area.left - at.x, at.x - area.right))
+        val dy = max(0f, max(area.top - at.y, at.y - area.bottom))
+        key to max(dx, dy)
+    }
+    .minByOrNull { it.second }?.takeIf { it.second < size.width * 16 / 460 }?.first
+
+private fun DrawScope.picture(image: ImageBitmap) =
+    drawImage(image, dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()), filterQuality = FilterQuality.Medium)
+
+/** `this` is the whole front. */
+private fun DrawScope.pressed(loaded: LoadedSkin, held: Set<Key>) {
+    val image = loaded.pressed ?: return
+    val scale = size.width / loaded.skin.size.width
+    val area = loaded.skin.pressed!!.area
+    for (key in held) {
+        val r = loaded.skin.keys[key] ?: continue
+        clipRect(r.left * scale, r.top * scale, r.right * scale, r.bottom * scale) {
+            drawImage(
+                image,
+                dstOffset = IntOffset((area.left * scale).roundToInt(), (area.top * scale).roundToInt()),
+                dstSize = IntSize((area.width * scale).roundToInt(), (area.height * scale).roundToInt()),
+                filterQuality = FilterQuality.Medium,
+            )
+        }
+    }
+}
+
+// ---- The large keys ----
+
+private val Silver = Color(0xFFB8B8BC)
+private val KeyText = Color(0xFFE8E8EA)
+
+/** The face that fills the display, after photos of the real phone: the screen; the function keys,
+ *  with the square scroll key between them; a silver line; the number keys. It is there when a skin
+ *  cannot be loaded. The keys keep the typeface of the system. */
+@Composable
+fun LargeKeys(phone: Phone, keypad: Keypad, onDown: () -> Unit, modifier: Modifier = Modifier, sign: @Composable BoxScope.() -> Unit) {
+    Column(modifier.fillMaxSize().background(Color.Black)) {
+        Box(Modifier.weight(1f).fillMaxWidth(), Alignment.TopCenter) {
+            Box(
+                Modifier.aspectRatio(phone.model.width / phone.model.height.toFloat(), matchHeightConstraintsFirst = true)
+                    .drawBehind { lcd(phone) }.keys(keypad, onDown, ::screenKey).wheel(keypad),
+                content = sign,
+            )
+        }
+        Row(Modifier.fillMaxWidth().height(152.dp), verticalAlignment = Alignment.CenterVertically) {
+            @Composable
+            fun Side(soft: Key, below: Key, colour: Color) = Column(Modifier.weight(1f).fillMaxHeight()) {
+                FlatKey(soft, keypad, onDown, Modifier.weight(1f)) { KeyLabel("—") }
+                FlatKey(below, keypad, onDown, Modifier.weight(1f)) { Handset(colour, below == Key.END) }
+            }
+            Side(Key.SOFT_LEFT, Key.CALL, Color(0xFF35C04A))
+            ScrollKey(keypad, onDown)
+            Side(Key.SOFT_RIGHT, Key.END, Color(0xFFE53040))
+        }
+        Spacer(Modifier.fillMaxWidth().height(3.dp).background(Silver))
+        // Like on the phone, the digit is on the outer side in the right column.
+        val rows = listOf(
+            listOf(Key.N1 to "1 ∞", Key.N2 to "2 abc", Key.N3 to "def 3"),
+            listOf(Key.N4 to "4 ghi", Key.N5 to "5 jkl", Key.N6 to "mno 6"),
+            listOf(Key.N7 to "7 pqrs", Key.N8 to "8 tuv", Key.N9 to "wxyz 9"),
+            listOf(Key.STAR to "* +", Key.N0 to "0", Key.HASH to "⇧ #"),
+        )
+        rows.forEachIndexed { i, row ->
+            if (i > 0) Spacer(Modifier.fillMaxWidth().padding(horizontal = 40.dp).height(1.dp).background(Color(0xFF3A3A3E)))
+            Row(Modifier.fillMaxWidth().height(60.dp)) {
+                for ((key, label) in row) FlatKey(key, keypad, onDown, Modifier.weight(1f)) { KeyLabel(label) }
+            }
+        }
+    }
+}
+
+/** The display works like a joystick; its very top is the centre key. */
+private fun screenKey(at: Offset, size: IntSize): Key {
+    val x = at.x / size.width
+    val y = at.y / size.height
+    return when {
+        y < 0.25f && x > 0.35f && x < 0.65f -> Key.CENTRE
+        x <= 0.35f -> Key.LEFT
+        x >= 0.65f -> Key.RIGHT
+        y < 0.6f -> Key.UP
+        else -> Key.DOWN
+    }
+}
+
+@Composable
+private fun FlatKey(key: Key, keypad: Keypad, onDown: () -> Unit, modifier: Modifier, content: @Composable BoxScope.() -> Unit) {
+    val keyAt = remember(key) { { _: Offset, _: IntSize -> key } }
+    Box(
+        modifier.fillMaxSize().pointerHoverIcon(PointerIcon.Hand).keySemantics(key, keypad).keys(keypad, onDown, keyAt)
+            .drawBehind { if (key in keypad.held) drawRect(Color.White.copy(alpha = 0.24f)) },
+        Alignment.Center,
+        content = content,
+    )
+}
+
+/** The digit or sign is larger than the rest. */
+@Composable
+private fun KeyLabel(label: String) {
+    val text = remember(label) {
+        buildAnnotatedString {
+            for (c in label)
+                if (c in "0123456789*#—") withStyle(SpanStyle(fontSize = 22.4.sp)) { append(c) } else append(c)
+        }
+    }
+    Text(text, color = KeyText, fontSize = 14.sp, fontFamily = FontFamily.Default, maxLines = 1)
+}
+
+@Composable
+private fun ScrollKey(keypad: Keypad, onDown: () -> Unit) {
+    val outer = RoundedCornerShape(22.dp)
+    val inner = RoundedCornerShape(12.dp)
+    Column(Modifier.size(136.dp).clip(outer).background(Color(0xFF202022)).border(6.dp, Silver, outer)) {
+        FlatKey(Key.UP, keypad, onDown, Modifier.weight(2f)) { KeyLabel("▴") }
+        Row(Modifier.weight(5f)) {
+            FlatKey(Key.LEFT, keypad, onDown, Modifier.weight(2f)) { KeyLabel("◂") }
+            FlatKey(Key.CENTRE, keypad, onDown, Modifier.weight(5f).clip(inner).background(Color(0xFF0A0A0B))
+                .border(1.dp, Color(0xFF606064), inner)) {}
+            FlatKey(Key.RIGHT, keypad, onDown, Modifier.weight(2f)) { KeyLabel("▸") }
+        }
+        FlatKey(Key.DOWN, keypad, onDown, Modifier.weight(2f)) { KeyLabel("▾") }
+    }
+}
+
+/** A handset lying on its ears; the end key has the power sign below it. */
+@Composable
+private fun Handset(colour: Color, power: Boolean) = Spacer(
+    Modifier.size(32.dp, 20.dp).drawBehind {
+        val path = Path().apply {
+            moveTo(2f, 12f)
+            lineTo(2f, 8f)
+            quadraticTo(2f, 2f, 8f, 2f)
+            lineTo(24f, 2f)
+            quadraticTo(30f, 2f, 30f, 8f)
+            lineTo(30f, 12f)
+        }
+        scale(size.width / 32, Offset.Zero) {
+            drawPath(path, colour, style = Stroke(2.5f))
+            if (power) {
+                drawCircle(colour, 5f, Offset(16f, 12f), style = Stroke(2.5f))
+                drawLine(colour, Offset(16f, 10f), Offset(16f, 14f), 2.5f)
+            }
+        }
+    },
+)

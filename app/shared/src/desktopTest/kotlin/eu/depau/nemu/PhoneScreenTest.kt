@@ -1,0 +1,132 @@
+package eu.depau.nemu
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.test.ComposeUiTest
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.v2.runComposeUiTest
+import androidx.compose.ui.test.swipeRight
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+/** Only the large keys. */
+private object NoSkins : Skins {
+    override suspend fun all() = emptyList<Skin>()
+    override suspend fun load(id: String): LoadedSkin? = null
+    override suspend fun preview(skin: Skin, width: Int): ImageBitmap = throw AssertionError()
+}
+
+@OptIn(ExperimentalTestApi::class)
+class PhoneScreenTest {
+    private val phone = FakePhone().apply { skin = LARGE_KEYS }
+    private val preferences = FakePreferences("panel_known" to true)
+    private lateinit var screen: PhoneScreenState
+
+    private fun show(docked: Boolean = false, test: ComposeUiTest.() -> Unit) = runComposeUiTest {
+        screen = PhoneScreenState(phone, preferences, Haptics.None)
+        setContent { NemuTheme { PhoneScreen(screen, NoSkins, { docked }) } }
+        waitForIdle()
+        test()
+    }
+
+    @Test fun aKeyGoesDownAndUpWithTheFinger() = show {
+        onNodeWithContentDescription("5").performTouchInput { down(center) }
+        assertEquals(listOf("+5"), phone.log)
+        onNodeWithContentDescription("5").performTouchInput { up() }
+        assertEquals(listOf("+5", "-5"), phone.log)
+    }
+
+    @Test fun twoFingersHoldTwoKeys() = show {
+        onNodeWithContentDescription("1").performTouchInput { down(0, center) }
+        onNodeWithContentDescription("3").performTouchInput { down(1, center) }
+        assertEquals(listOf("+1", "+3"), phone.log)
+    }
+
+    @Test fun aSleepingPhoneTakesKeysAndAPausedOneDoesNot() = show {
+        phone.status = phone.status.copy(state = PhoneState.PAUSED)
+        waitForIdle()
+        onNodeWithContentDescription("5").performClick()
+        assertEquals(emptyList(), phone.log)
+        phone.status = phone.status.copy(state = PhoneState.SLEEPING)
+        waitForIdle()
+        onNodeWithContentDescription("5").performClick()
+        assertEquals(listOf("+5", "-5"), phone.log)
+    }
+
+    @Test fun theHandleOpensThePanelAndASwipeClosesIt() = show {
+        onNodeWithContentDescription("Open panel").performClick()
+        waitForIdle()
+        assertTrue(screen.covered)
+        onNodeWithText("Model RM-561").assertIsDisplayed()
+        onNodeWithText("Model RM-561").performTouchInput { swipeRight() }
+        waitForIdle()
+        assertFalse(screen.covered)
+        onNodeWithText("Model RM-561").assertDoesNotExist()
+        assertEquals(emptyList(), phone.log)
+    }
+
+    @Test fun aNarrowWindowHasThePanelClosedAndAWideOneAsItWas() = runComposeUiTest {
+        screen = PhoneScreenState(phone, preferences, Haptics.None)
+        var docked by mutableStateOf(true)
+        setContent { NemuTheme { PhoneScreen(screen, NoSkins, { docked }) } }
+        onNodeWithText("Model RM-561").assertIsDisplayed()
+        docked = false
+        waitForIdle()
+        onNodeWithText("Model RM-561").assertDoesNotExist()
+        docked = true
+        waitForIdle()
+        onNodeWithText("Model RM-561").assertIsDisplayed()
+    }
+
+    @Test fun nothingCoversTheHandsOfTheStart() = show {
+        phone.status = phone.status.copy(state = PhoneState.STARTING)
+        waitForIdle()
+        onNodeWithText("Starting…").assertIsDisplayed()
+        phone.status = phone.status.copy(lit = true)
+        waitForIdle()
+        onNodeWithText("Starting…").assertDoesNotExist()
+    }
+
+    @Test fun onlyAClosedPanelIsExplained() {
+        val hint = "Tap the handle at the right edge to open the panel"
+        preferences.values.clear()
+        show(docked = true) { onNodeWithText(hint).assertDoesNotExist() }
+        preferences.values.clear()
+        show { onNodeWithText(hint).assertIsDisplayed() }
+    }
+
+    @Test fun pausingLetsGoOfTheKeysFirst() = show(docked = true) {
+        onNodeWithContentDescription("5").performTouchInput { down(center) }
+        runOnIdle { screen.pauseOrResume() }
+        assertEquals(listOf("+5", "-5", "pause true"), phone.log)
+    }
+
+    @Test fun turningOffAsksFirst() = show(docked = true) {
+        onNodeWithText("Turn off").performClick()
+        assertEquals(emptyList(), phone.log)
+        assertTrue(screen.asks)
+        onNodeWithText("Cancel").performClick()
+        assertFalse(screen.asks)
+        runOnIdle { screen.question = Question.TURN_OFF }
+        onNodeWithText("Turn off the phone?").assertIsDisplayed()
+        onNodeWithText("Cancel").performClick()
+        assertEquals(emptyList(), phone.log)
+    }
+
+    @Test fun aFailureToSaveIsSaidUntilItIsRead() = show {
+        phone.status = phone.status.copy(notSaved = 1, saveError = "not enough space on this device")
+        waitForIdle()
+        onNodeWithText("There is not enough space on this device. The phone stays on.").assertIsDisplayed()
+        onNodeWithText("Close").performClick()
+        assertFalse(screen.asks)
+    }
+}

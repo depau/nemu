@@ -1,0 +1,174 @@
+package eu.depau.nemu
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.text.DateFormat
+import java.util.Calendar
+import java.util.Date
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
+
+/** A picture of the phone that can be drawn, filled from rows of red, green, blue and 255. */
+internal interface Lcd {
+    val bitmap: ImageBitmap
+    fun set(pixels: ByteBuffer)
+}
+
+internal expect fun newLcd(width: Int, height: Int): Lcd
+
+/** A phone that is open on the native side. It lives longer than the screen that shows it. */
+class NativePhone internal constructor(
+    internal val handle: Long,
+    private val entry: Entry,
+    private val phones: Phones,
+    private val scope: CoroutineScope,
+    private val device: PhoneDevice,
+) : Phone {
+    val id = entry.id
+    private fun entry() = phones.all.find { it.id == id } ?: entry
+    override val name get() = entry().name
+    override val model = entry.model
+
+    /** Until the list has it. */
+    private var chosen by mutableStateOf<String?>(null)
+    override val skin get() = chosen ?: entry().skin
+    override var status by mutableStateOf(PhoneStatus())
+        private set
+    override var serial by mutableLongStateOf(0)
+        private set
+    private val lcd = newLcd(model.width, model.height)
+    override val picture get() = lcd.bitmap
+    private val notices = Channel<String>(Channel.UNLIMITED)
+    override val messages = notices.receiveAsFlow()
+
+    private var savedAt = entry.savedAt
+    private val numbers = IntArray(Native.STATUS_SIZE)
+    private val pixels = ByteBuffer.allocateDirect(model.width * model.height * 4)
+    private var shown = 0
+    private var texts = 0
+
+    // For the pictures in a second.
+    private var second = 0L
+    private var then = 0
+
+    init {
+        read()
+        scope.launch {
+            for (change in changes("nemu-$handle") { Native.waitForChange(handle, it, 1000) }) {
+                try {
+                    read()
+                } catch (e: IllegalStateException) {
+                    break // it was closed just now
+                }
+                delay(5) // more often than any screen shows pictures is of no use
+            }
+        }
+    }
+
+    private fun read() {
+        Native.status(handle, numbers)
+        val flags = numbers[Native.FLAGS]
+        val state = PhoneState.entries[numbers[Native.STATE]]
+        device.status(numbers[Native.VIBRA], flags and Native.SOUNDS != 0, !state.awake)
+        if (numbers[Native.PICTURE] != shown) {
+            shown = Native.picture(handle, pixels, shown)
+            lcd.set(pixels)
+            serial++
+        }
+        var pictures = status.pictures
+        val now = System.nanoTime()
+        if (now - second >= 900_000_000) {
+            pictures = ((shown - then) * 1e9 / (now - second)).toInt().coerceIn(0, 999)
+            second = now
+            then = shown
+        }
+        var error = status.saveError
+        if (numbers[Native.TEXTS] != texts) {
+            texts = numbers[Native.TEXTS]
+            val new = Json.parseToJsonElement(Native.texts(handle)).jsonObject
+            error = new.textOrNull("saveError")
+            savedAt = new.long("savedAt")
+            new.textOrNull("startError")?.let { notices.trySend("The phone could not start: $it.") }
+            new.textOrNull("crash")?.let { println("${entry.id}: $it") }
+            new.textOrNull("notice")?.let {
+                notices.trySend(it)
+                Native.dismissNotice(handle)
+            }
+        }
+        status = PhoneStatus(
+            state, numbers[Native.SPEED], numbers[Native.CLOCK], numbers[Native.TARGET], numbers[Native.MEGAHERTZ],
+            pictures, flags and Native.LIT != 0, flags and Native.REFUSES_IMEI != 0, error, numbers[Native.NOT_SAVED],
+        )
+    }
+
+    /** What reads or writes files. Its errors are for the user. */
+    private fun slowly(work: () -> Unit) {
+        scope.launch(Dispatchers.IO) {
+            try {
+                work()
+            } catch (e: IOException) {
+                notices.trySend("That did not work: ${e.message}.")
+            }
+        }
+    }
+
+    override fun savedAgo(): String? {
+        if (savedAt == 0L) return null
+        val minutes = (System.currentTimeMillis() - savedAt) / 60_000
+        return when {
+            minutes < 1 -> "just now"
+            minutes < 60 -> "$minutes min ago"
+            minutes < 24 * 60 -> "${minutes / 60} h ago"
+            else -> "on ${DateFormat.getDateInstance().format(Date(savedAt))}"
+        }
+    }
+
+    override fun lost(): String {
+        if (savedAt == 0L) return if (entry().hasStorage) "It starts again as it came with the app." else "It starts again empty."
+        val midnight = Calendar.getInstance().apply {
+            for (field in listOf(Calendar.HOUR_OF_DAY, Calendar.MINUTE, Calendar.SECOND, Calendar.MILLISECOND)) set(field, 0)
+        }.timeInMillis
+        val time = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(savedAt))
+        val day = if (savedAt >= midnight) "today" else "on ${DateFormat.getDateInstance().format(Date(savedAt))}"
+        return "Everything since $time $day is lost."
+    }
+
+    override fun key(key: Key, down: Boolean) = Native.key(handle, model.keys.getValue(key), down)
+    override fun start() = Native.start(handle)
+    override fun resetImeiAndStart() = slowly {
+        Native.change(id, buildJsonObject { put("imei", Native.newIdentity(model.id)[0]) }.toString())
+        Native.start(handle)
+    }
+    override fun pause(paused: Boolean) = Native.pause(handle, paused)
+    override fun restart() = Native.restart(handle)
+    override fun turnOff() = Native.turnOff(handle)
+    override fun setTarget(percent: Int) = Native.setTarget(handle, percent)
+    override fun wear(skin: String) {
+        chosen = skin
+        slowly { Native.change(id, buildJsonObject { put("skin", skin) }.toString()) }
+    }
+
+    /** Before the app may be ended. A failure shows in [status]. */
+    fun save() {
+        scope.launch(Dispatchers.IO) {
+            try {
+                Native.save(handle)
+            } catch (e: IOException) {
+                println("$id is not saved: ${e.message}")
+            }
+        }
+    }
+}
