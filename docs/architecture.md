@@ -389,11 +389,19 @@ Wishes of the user that nobody works on yet, in no order.
   3.4: samples as an input of the machine, answer 0x37 to the DSP's client,
   and Android's microphone permission, asked for when the phone first wants
   samples. Refused = silence.
+- **Camera** (2026-12-27): "the camera too if it's not excessively complex".
+  It is the hardest of these ([feature report](research/2026-12-27-rm561-feature-inventory.md),
+  3.13): an interface that nobody has documented, raw sensor data made from
+  finished pictures, and a tuning record that the factory writes. First a short
+  look at whether Nemu can make that record itself, as it does with the
+  hardware version and the 3310's settings; if not, stop. Meanwhile a picture
+  taken with the device's own camera app can go into the phone's Gallery.
 - **Website** with a catalog of the phones, made from the profiles (decision
   14). Needs a place first.
 - **Optional proxy for https** (decision 10), after the internet connection.
 - **"Copy apps from my phone"**, with their saved games: facts in
   `android/design/panel-discovery.md`.
+
 ## Deferred, not current decisions
 
 - Add more phones later (other S40 editions, DCT4) via ngfxe-style profile data.
