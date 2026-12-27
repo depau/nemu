@@ -71,6 +71,8 @@ sealed interface Page {
     /** See [Pages.browser]. */
     data object Files : Page
     data object About : Page
+    data object Licences : Page
+    data class OneLicence(val name: String) : Page
 }
 
 /** What a window shows, where Back leads, and what is asked or said over it. */
@@ -279,6 +281,8 @@ fun PagesScreen(pages: Pages, store: Store, ways: Ways, phone: Phone?, modifier:
                         is Page.Variants -> model(page.model)?.let { Variants(it, pages, store) }
                         Page.Files -> pages.browser?.let { Files(it) { pages.back() } }
                         Page.About -> About(pages, ways.preferences)
+                        Page.Licences -> LicencesPage(pages)
+                        is Page.OneLicence -> OneLicence(page.name, pages)
                         Page.Running -> Unit
                     }
                     // Above the button in the corner.

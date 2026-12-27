@@ -38,3 +38,8 @@ where regular expressions are read differently: `./gradlew :shared:connectedAndr
 
 The native side tells its panics, and what goes wrong where no answer says it (`complain` in `nemu-host`), through
 `Native.waitForFault`. Crashes of native code are caught on Android only, by Sentry's NDK part.
+
+## Licences
+
+`licences.gradle.kts` makes the page "Licences and thanks" from `../docs/credits.md`, Cargo and the POM files at every
+build. A library with a licence that it does not know stops the build: add its text to `licences/`.

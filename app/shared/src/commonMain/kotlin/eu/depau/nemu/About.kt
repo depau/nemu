@@ -70,4 +70,5 @@ fun About(pages: Pages, preferences: Preferences) = SettingsPage("About Nemu", p
         Modifier.padding(16.dp, 4.dp),
     )
     if (BuildInfo.SOURCE.isNotEmpty()) Leads("Source code", BuildInfo.SOURCE.substringAfter("://")) { links.openUri(BuildInfo.SOURCE) }
+    Leads("Licences and thanks", "The work of others in Nemu, and what it learned from") { pages.go(Page.Licences) }
 }

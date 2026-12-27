@@ -36,7 +36,14 @@ val firmware = tasks.register<Sync>("firmware") {
     providers.gradleProperty("nemu.firmware").orNull?.let { from(it) { include("rm561__*", "*.fls", "state/*.bin") } }
     into(bundled.map { it.dir("firmware") })
 }
-tasks.named("preBuild") { dependsOn(cargo, firmware) }
+
+val about = layout.buildDirectory.dir("about")
+extra["licences.target"] = if (abi == "x86_64") "x86_64-linux-android" else "aarch64-linux-android"
+extra["licences.classpath"] = "releaseRuntimeClasspath"
+extra["licences.file"] = about.get().file("licences.json").asFile
+apply(from = "../licences.gradle.kts")
+tasks.named("licences") { dependsOn(cargo) }
+tasks.named("preBuild") { dependsOn(cargo, firmware, "licences") }
 
 android {
     namespace = "eu.depau.nemu"
@@ -45,6 +52,7 @@ android {
     sourceSets.getByName("main") {
         jniLibs.directories += native.get().asFile.path
         assets.directories += bundled.get().asFile.path
+        assets.directories += about.get().asFile.path
     }
     defaultConfig {
         // Beside the old app until this one does all that it does.

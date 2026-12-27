@@ -29,7 +29,13 @@ val firmware = tasks.register<Sync>("firmware") {
     providers.gradleProperty("nemu.firmware").orNull?.let { from(it) { include("rm561__*", "*.fls", "state/*.bin") } }
     into(native.map { it.dir("common/firmware") })
 }
-tasks.configureEach { if (name == "prepareAppResources") dependsOn(cargo, firmware) }
+
+extra["licences.target"] = providers.exec { commandLine("rustc", "--print", "host-tuple") }.standardOutput.asText.get().trim()
+extra["licences.classpath"] = "runtimeClasspath"
+extra["licences.file"] = native.get().file("common/licences.json").asFile
+apply(from = "../licences.gradle.kts")
+tasks.named("licences") { dependsOn(cargo) }
+tasks.configureEach { if (name == "prepareAppResources") dependsOn(cargo, firmware, "licences") }
 
 compose.desktop {
     application {
