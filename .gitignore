@@ -2,3 +2,7 @@
 **/*.rs.bk
 Cargo.lock
 firmware/
+# The APK's assets are firmware and a saved phone: never commit them.
+/android/app/assets/
+/android/build/
+/android/rust/target/
