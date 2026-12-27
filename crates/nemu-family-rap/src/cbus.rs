@@ -26,6 +26,7 @@
 //! | AVILMA 5 | with bit 15: sets the clock, minutes and hours as in 4 (0xF016E9C6); without: the alarm, minute 61 = none (0xF016EA2C) |
 //! | AVILMA 6 | calibration of the clock, as in Retu \[H\]; stored only (0xF016EA76) |
 //! | AVILMA 8 | ADC: channel in bits 10 to 13, result in bits 0 to 9 (0xF03D2118) |
+//! | BETTY 1, 2, 3 | bit 0 of each: the USB cable came or went, it is in (0xF01A66D4), and the interrupt's mask |
 //! | AVILMA 0x0E, 0x18, 0x19, BETTY 7 | switches of the pin loops, see [`crate::gpio`] |
 //! | AVILMA 0x16 | status: bit 5 = power key up (0xF017767C), bit 8 = battery present, bit 12 = charger present, bit 13 = SIM card detected |
 //! | AVILMA 0x17 | watchdog in bits 0 to 5: 0x20 = kick (0xF03D298C), 0 = switch off (0xF029A27E) |
@@ -87,6 +88,10 @@ fn adc(channel: u16) -> u16 {
 /// AVILMA's interrupt comes in at pin 0x4A, which has this line for itself
 /// (0xF02A7AE6) \[M\]. nemu skips the pin's own registers.
 const IRQ: u32 = 216;
+/// BETTY's comes in at pin 0x4B (0xF03D36D4) \[H\].
+const BETTY_IRQ: u32 = 217;
+/// The USB cable came or went \[H\], as in Linux's driver for Tahvo.
+const CABLE: u16 = 1 << 0;
 /// The power key went down or up (0xF0177728) \[M\]. The firmware needs only the press;
 /// that the chip reports both is \[I\], from Linux's driver for Retu.
 const POWER_KEY: u16 = 1 << 0;
@@ -127,6 +132,10 @@ pub struct CbusState {
     clock_set: u64,
     /// AVILMA's interrupt status.
     interrupts: u16,
+    /// The same of BETTY.
+    betty_interrupts: u16,
+    /// A USB cable is in, with a computer that gives power.
+    pub(crate) usb_power: bool,
     /// The power key, down at the start: it switched the phone on.
     power_key_up: bool,
     /// [`CbusState::set_power_key`] was used, so the key no longer goes up by itself.
@@ -147,7 +156,8 @@ impl CbusState {
             (AVILMA, 0) => AVILMA_ID,
             (BETTY, 0) => BETTY_ID,
             (AVILMA, 1) => self.interrupts,
-            (BETTY, 1) => 0,
+            (BETTY, 1) => self.betty_interrupts,
+            (BETTY, 2) => stored & !CABLE | if self.usb_power { CABLE } else { 0 },
             (AVILMA, 3) => clock_registers(seconds)[0],
             (AVILMA, 4) => clock_registers(seconds)[1],
             (AVILMA, 8) => stored & !0x3FF | adc(stored >> 10 & 0xF),
@@ -241,8 +251,18 @@ impl CbusState {
         }
     }
 
+    /// Put the USB cable in or take it out.
+    pub(crate) fn set_usb_power(&mut self, on: bool, intc: &mut IntcState) {
+        if self.usb_power != on {
+            self.usb_power = on;
+            self.betty_interrupts |= CABLE;
+            self.update_irq(intc);
+        }
+    }
+
     fn update_irq(&self, intc: &mut IntcState) {
         intc.set_line(IRQ, self.interrupts & !self.chip_read(AVILMA, 2) != 0);
+        intc.set_line(BETTY_IRQ, self.betty_interrupts & !self.chip_read(BETTY, 3) != 0);
     }
 
     /// Bring the clock up to `now`, and let go of the key that switched the phone on.
@@ -267,6 +287,8 @@ impl CbusState {
         let (device, register) = (command >> 6 & 7, command & 0x1F);
         if write && (device, register) == (AVILMA, 1) {
             self.interrupts &= !(self.data as u16);
+        } else if write && (device, register) == (BETTY, 1) {
+            self.betty_interrupts &= !(self.data as u16);
         } else if write {
             if device == AVILMA && [3, 5, 6].contains(&register) {
                 self.unsettle();

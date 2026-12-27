@@ -1,5 +1,7 @@
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use nemu_core::usb::{Answer, UsbDevice, UsbHost};
 use nemu_core::{block::BLOCK, fat::format_fat32, BlockDevice};
 use nemu_cpu_arm926::{uc_error, RegisterARM};
 use nemu_family_rap::{dsp::Output, identity::Identity, *};
@@ -1242,4 +1244,154 @@ fn a_new_card_is_fat32_at_every_size() {
         assert!(card.1.contains_key(&u64::from(8192 + 32 + fat)), "the second FAT");
     }
     assert!(format_fat32(&mut Sparse(30 << 11, Default::default()), 1).is_err());
+}
+
+const USB: u32 = 0x2003_6600;
+
+/// A computer that does one step whenever the phone is ready for it.
+#[derive(Default)]
+struct Steps {
+    /// To the phone: an endpoint and a packet.
+    send: Vec<(u8, Vec<u8>)>,
+    request: Option<[u8; 8]>,
+    /// Fetch from this endpoint until a packet is short.
+    fetch: Option<u8>,
+    got: Vec<u8>,
+    seen: bool,
+}
+
+impl UsbHost for Steps {
+    fn poll(&mut self, _: Duration, phone: &mut dyn UsbDevice) {
+        self.seen = phone.connected();
+        if self.request.is_some_and(|r| phone.setup(r) == Answer::Done) {
+            self.request = None;
+        }
+        if self.send.first().is_some_and(|(e, p)| phone.send(*e, p) == Answer::Done) {
+            self.send.remove(0);
+        }
+        if let Some(endpoint) = self.fetch {
+            let before = self.got.len();
+            if phone.receive(endpoint, &mut self.got) == Answer::Done && self.got.len() - before < 64 {
+                self.fetch = None;
+            }
+        }
+    }
+}
+
+/// The phone with its cable in and its pull-up on, as 0xF01A66D4 and 0xF01A815E leave it.
+fn usb_machine() -> (RapMachine, Arc<Mutex<Steps>>) {
+    let mut m = machine(vec![record(ENTRY_FLASH, &[0xEAFF_FFFE])], &[(0x1800_0000, 0x4_0000)]);
+    let computer = Arc::new(Mutex::new(Steps::default()));
+    m.plug_usb(computer.clone());
+    m.run(MS).unwrap();
+    assert!(!computer.lock().unwrap().seen, "the phone has not looked at the cable yet");
+    let bus = m.cpu.bus_mut();
+    for line in [0, 217, 153, 154] {
+        bus.write32(0x4000_000C, line).unwrap();
+    }
+    bus.write32(0x2003_0718, 2 << 6 | 0x20 | 2).unwrap(); // BETTY register 2
+    assert_eq!(bus.read32(0x2003_0720).unwrap() & 1, 1, "power from the computer");
+    bus.write32(0x2003_0720, 1).unwrap();
+    bus.write32(0x2003_071C, 2 << 6 | 1).unwrap();
+    for (reg, v) in [(0x28, 0xB9), (0x10C, 1 << 18), (0x30, 8), (0x18, 1)] {
+        bus.write32(USB + reg, v).unwrap();
+    }
+    m.run(MS).unwrap();
+    assert!(computer.lock().unwrap().seen);
+    (m, computer)
+}
+
+#[test]
+fn usb_requests_reach_the_firmware_except_the_address() {
+    let (mut m, computer) = usb_machine();
+    {
+        let mut c = computer.lock().unwrap();
+        (c.request, c.fetch) = (Some([0, 5, 9, 0, 0, 0, 0, 0]), Some(0));
+    }
+    m.run(MS).unwrap();
+    assert_eq!(m.cpu.bus_mut().read32(USB + 0x20), Ok(7), "addressed");
+    assert_eq!(m.cpu.bus_mut().read32(USB + 0x30), Ok(8));
+    assert_eq!(pending(&mut m), 153);
+    m.cpu.bus_mut().write32(USB + 0x30, 8).unwrap();
+
+    computer.lock().unwrap().request = Some([0x80, 6, 0, 1, 0, 0, 18, 0]);
+    computer.lock().unwrap().fetch = Some(0);
+    m.run(MS).unwrap();
+    let bus = m.cpu.bus_mut();
+    assert_eq!(bus.read32(USB + 0x30), Ok(4));
+    bus.write32(USB + 4, 0x40).unwrap();
+    let request: Vec<u8> = (0..8).map(|_| bus.read8(USB + 8).unwrap()).collect();
+    assert_eq!(request, [0x80, 6, 0, 1, 0, 0, 18, 0]);
+    // answer with 3 bytes: one halfword and one byte
+    bus.write32(USB + 4, 0x30).unwrap();
+    bus.write16(USB + 8, 0x0112).unwrap();
+    bus.write8(USB + 8, 0x77).unwrap();
+    bus.write32(USB + 0xC, 4).unwrap();
+    m.run(MS).unwrap();
+    assert_eq!(computer.lock().unwrap().got, [0x12, 1, 0x77]);
+    assert_eq!(m.cpu.bus_mut().read32(USB + 0x30), Ok(1), "sent");
+
+    // the cable goes: the computer knows at once, the phone by an interrupt
+    m.cpu.bus_mut().write32(USB + 0x30, 1).unwrap();
+    m.unplug_usb();
+    assert!(!computer.lock().unwrap().seen);
+    assert_eq!(pending(&mut m), 217);
+}
+
+#[test]
+fn usb_data_goes_through_the_fifo_or_dma() {
+    let (mut m, computer) = usb_machine();
+    // endpoint 8 without DMA, 65 bytes: a full packet and a short one
+    let data: Vec<u8> = (0..65).collect();
+    computer.lock().unwrap().send = data.chunks(64).map(|p| (8, p.to_vec())).collect();
+    m.run(MS).unwrap();
+    assert_eq!(pending(&mut m), u32::MAX, "the endpoint is not enabled");
+    let mut got = Vec::new();
+    for size in [64, 1] {
+        m.cpu.bus_mut().write32(USB + 4, 0x28).unwrap();
+        m.cpu.bus_mut().write32(USB + 0xC, 4).unwrap();
+        m.run(MS).unwrap();
+        assert_eq!(pending(&mut m), 154);
+        let bus = m.cpu.bus_mut();
+        assert_eq!(bus.read32(USB + 0x34).unwrap() >> 8 & 0xF, 8);
+        assert_eq!(bus.read32(USB + 0x14), Ok(size));
+        got.extend((0..size).map(|_| bus.read8(USB + 8).unwrap()));
+        bus.write32(USB + 0x30, 0x20).unwrap();
+    }
+    assert_eq!(got, data);
+
+    // DMA to the computer as 0xF01A6020 does it: 64 KB, then 3 bytes
+    let channel = |m: &mut RapMachine, source, dest, units: u32| {
+        for (offset, v) in [(0x0C, 0), (0x10, 0), (0x14, source), (0x1C, 8), (0x20, dest), (0x28, 8), (0x2C, units - 1), (0x08, 2)] {
+            m.cpu.bus_mut().write32(0x2004_0C00 + offset, v).unwrap();
+        }
+    };
+    let data: Vec<u8> = (0..65536 + 3).map(|i| (i % 249) as u8).collect();
+    m.write_ram(0x1800_1000, &data);
+    m.cpu.bus_mut().write32(USB + 0x44, 1).unwrap();
+    computer.lock().unwrap().got.clear();
+    computer.lock().unwrap().fetch = Some(1);
+    for (from, size, start) in [(0, 65536, 0x4000), (65536, 3, 0xC003)] {
+        channel(&mut m, 0x1800_1000 + from, USB + 0x48, size + 2);
+        m.cpu.bus_mut().write32(USB + 0x50, start).unwrap();
+        m.run(100 * MS).unwrap();
+        assert_eq!(m.cpu.bus_mut().read32(USB + 0x30), Ok(0x400));
+        assert_eq!(pending(&mut m), 154, "and no interrupt from the DMA controller: 2 bytes are left");
+        m.cpu.bus_mut().write32(USB + 0x30, 0x400).unwrap();
+    }
+    assert!(computer.lock().unwrap().got == data);
+
+    // DMA from the computer, ended early by a short packet
+    channel(&mut m, USB + 0x48, 0x1802_0000, 514);
+    for (reg, v) in [(0x40, 1), (0x60, 7), (4, 0x21), (0xC, 4)] {
+        m.cpu.bus_mut().write32(USB + reg, v).unwrap();
+    }
+    computer.lock().unwrap().send = data[..100].chunks(64).map(|p| (1, p.to_vec())).collect();
+    m.run(MS).unwrap();
+    let bus = m.cpu.bus_mut();
+    assert_eq!(bus.read32(USB + 0x30), Ok(0x100));
+    assert_eq!(bus.read32(0x2004_0C2C), Ok(513 - 100), "0xF01A628C calculates the length from this");
+    let mut got = [0; 100];
+    bus.read_block(0x1802_0000, &mut got).unwrap();
+    assert_eq!(got, data[..100]);
 }

@@ -411,12 +411,15 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
     // source (write 1 to clear), +0x34 and +0x38 endpoint numbers. lori47 calls this
     // block the DSP mailbox. Lines 153 and 154 share the handler.
     component "usb" evidence="H" base=0x20036600 va=0xFFD36600 irq=153 {
+        // TI's OMAP UDC with its OTG block; registers in crates/nemu-family-rap/src/udc.rs.
         irq-2 154 evidence="M"
-        // Bit 2 polled before the setup (0xF01A7C9E), answered as set.
+        // OTG_SYSCON_1: bit 2 = reset done (0xF01A7C9E).
         ready-addr 0x20036704 evidence="M"
+        // The cable: bit 0 of BETTY's registers 1 (interrupt) and 2 (level), line 217.
+        cable-irq 217 evidence="H"
         vendor-id 0x0421
-        product-id 0x028F           // other modes: 0x028E mass storage, 0x0290 unidentified
-        bcd-device 0x0997           // equals the firmware version, so 09.98 may differ
+        product-id 0x028F           // other modes: 0x028E data storage, 0x0290 printing and media
+        bcd-device 0x0997           // the firmware version: 0x0998 on 09.98
         bcd-usb 0x0200
         speed "full"
         device-class 0x02

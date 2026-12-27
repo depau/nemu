@@ -9,6 +9,36 @@ the path of the `.mcusw` if it is not in `firmware/`). It goes on from the state
 last run left in `target/`; the first line it prints says where. Delete that directory for a
 first boot, which is what the entries before "settings survive" describe.
 
+## 2026-12-27 (night): the USB cable
+
+**Result:** another computer can take the phone over USB/IP or usbredir. The phone asks "Select
+USB mode:" as with a real cable, and all it does over USB is its own firmware's work.
+
+> **To know (user):** neither protocol has a password or encryption. Whoever reaches the port can
+> use the phone and its files, as with a real cable. The example listens on 127.0.0.1 only.
+
+```sh
+cargo run --release --example nemu-boot-rm561 -- <mcusw> 300000000000 usb
+```
+
+At the home screen it puts the cable in and prints what to type on the other side. Seen with a
+Linux 7.3.9 guest in QEMU \[H\]:
+
+| What | Way | Result |
+|---|---|---|
+| PC Suite mode: gammu reads the version and the clock, lists the card | usbredir on UHCI; USB/IP | works before the phone's question is answered |
+| 200 KB to the card and back | both | identical, 40 KB/s back |
+| Data storage: mount the card, copy 200 KB, read it 10 times | usbredir on XHCI | identical, about 1.3 MB/s; `fsck.vfat` finds nothing wrong |
+| another USB mode chosen on the phone | usbredir | the guest sees the old device go and the new one come, on the same connection |
+| the same | USB/IP | the connection ends, as the protocol has nothing for this; attach again (only tested without the firmware) |
+| cable out, and in 4 s later | usbredir | both sides notice |
+
+- **DMA:** the driver sets up 2 bytes more than it sends (0xF01A6082), so the DMA controller must
+  never report the end. When it did, now and then a channel was freed twice and a read of the card
+  over USB stood still for 30 s.
+- **Not tried:** Windows, PC Suite itself, MTP with this version.
+- **Without a cable** nothing changes: the `java` run has the same state hash as before.
+
 ## 2026-12-27 (evening): a memory card
 
 **Result:** the phone reads and writes a memory card, notices when it goes in or out while it

@@ -2,7 +2,7 @@
 //! discovery). Runs from reset until something stops the firmware and reports
 //! the state there; the next model change comes from that report.
 //!
-//! `cargo run --release --example nemu-boot-rm561 [path/to/rm561__09.98.mcusw [icount limit [java|end|off|sim|bluetooth|card]]]`
+//! `cargo run --release --example nemu-boot-rm561 [path/to/rm561__09.98.mcusw [icount limit [java|end|off|sim|bluetooth|card|usb]]]`
 //!
 //! The other flash files of the package ([`OTHER_FILES`]) must lie beside it.
 //!
@@ -21,12 +21,19 @@
 //! ([`CARD_KEYS`]) starts it with a memory card, the image `target/`[`CARD_FILE`]; without
 //! one, an empty card of 4 GB is made.
 //!
+//! `usb` starts it like `card` and connects the USB cable at the home screen. Another computer
+//! can then take the phone, over USB/IP or usbredir, on this computer's own address only. The
+//! phone runs at its normal speed; a limit of 300000000000 gives 20 minutes.
+//!
 //! The IMEI, the Bluetooth address and the serial numbers are always the same ([`IDENTITY`]),
 //! and so are the phone's random numbers ([`RANDOM_SEED`]).
 
 use std::fs::File;
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use nemu_core::fat::format_fat32;
 use nemu_cpu_arm926::{uc_error, Reg, RegisterARM};
@@ -37,10 +44,11 @@ use nemu_family_rap::{
     keypad::Key,
     lcd,
     mmc::CardError,
-    nor_from_fpsx, RapMachine, COUNTER_TICK_INSNS, ENTRY, NOR_SIZE,
+    nor_from_fpsx, RapMachine, COUNTER_TICK_INSNS, CPU_HZ, ENTRY, NOR_SIZE,
 };
 use nemu_firmware::{load_fpsx, FpsxImage};
 use nemu_profile::Profile;
+use nemu_usb::{net::Server, redir, usbip, Protocol, Remote, State as CableState};
 
 const FIRMWARE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -236,6 +244,11 @@ const CARD_KEYS: [(u64, Key, &str); 9] = [
 const END: Key = Key(100);
 /// The same, held for [`LONG_HOLD`].
 const END_LONG: Key = Key(101);
+/// The keys for `usb`.
+const USB_KEYS: [(u64, Key, &str); 2] =
+    [(1_500_000_000, Key::CENTRE, "no-sim"), (4_800_000_000, Key::CENTRE, FIRST_DATE_TIME)];
+/// When the cable goes in for `usb`: at the home screen.
+const USB_AT: u64 = 6_000_000_000;
 /// The image of the memory card, in [`FRAMES`].
 const CARD_FILE: &str = "rm561-card.img";
 const CARD_SIZE: u64 = 4 << 30;
@@ -289,8 +302,52 @@ fn clock_unset(m: &mut RapMachine) -> bool {
     m.cpu.physical(CLOCK_STATE).is_some_and(|pa| m.cpu.bus_mut().read8(pa) == Ok(2))
 }
 
+/// The USB cable of `usb`, to another computer.
+struct Cable {
+    remote: Arc<Mutex<Remote>>,
+    server: Server,
+    /// When it went in, here and on the phone.
+    since: Option<(Instant, u64)>,
+    state: CableState,
+}
+
+impl Cable {
+    fn new() -> std::io::Result<Self> {
+        let ports = [(Protocol::UsbIp, usbip::TCP_PORT), (Protocol::Redir, redir::TCP_PORT)];
+        let server = Server::bind(ports.map(|(protocol, port)| (protocol, (Ipv4Addr::LOCALHOST, port))))?;
+        println!("USB/IP:   sudo modprobe vhci-hcd; sudo usbip attach -r 127.0.0.1 -b {}", usbip::BUS_ID);
+        println!(
+            "usbredir: qemu-system-x86_64 ... -device piix3-usb-uhci,id=nemu -chardev \
+             socket,id=nemu,host=127.0.0.1,port={},reconnect-ms=1000 -device usb-redir,chardev=nemu,bus=nemu.0",
+            redir::TCP_PORT
+        );
+        Ok(Cable { remote: Default::default(), server, since: None, state: CableState::Waiting })
+    }
+
+    fn poll(&mut self, m: &mut RapMachine) {
+        if m.guest_time() < USB_AT {
+            return;
+        }
+        let &mut (start, from) = self.since.get_or_insert_with(|| {
+            m.plug_usb(self.remote.clone());
+            println!("USB cable in");
+            (Instant::now(), m.guest_time())
+        });
+        let mut remote = self.remote.lock().unwrap();
+        self.server.poll(&mut remote);
+        if remote.state() != self.state {
+            self.state = remote.state();
+            println!("USB: {:?}, {:?}", self.state, self.server.peer());
+        }
+        drop(remote);
+        // the other computer lives in real time
+        let due = Duration::from_micros((m.guest_time() - from) / (CPU_HZ as u64 / 1_000_000));
+        std::thread::sleep(due.saturating_sub(start.elapsed()));
+    }
+}
+
 /// Press `keys` until `limit`. The names of the frames start with `prefix`.
-fn run(m: &mut RapMachine, limit: u64, keys: &[(u64, Key, &str)], prefix: &str, played: &mut Played) -> Stop {
+fn run(m: &mut RapMachine, limit: u64, keys: &[(u64, Key, &str)], prefix: &str, played: &mut Played, mut cable: Option<Cable>) -> Stop {
     let mut keys = keys.iter().flat_map(|&(at, key, screen)| {
         let hold = if key == END_LONG { LONG_HOLD } else { KEY_HOLD };
         [(at, key, Some(screen)), (at + hold, key, None)]
@@ -311,6 +368,9 @@ fn run(m: &mut RapMachine, limit: u64, keys: &[(u64, Key, &str)], prefix: &str, 
                 _ => m.set_key(key, screen.is_some()),
             }
         }
+        if let Some(cable) = &mut cable {
+            cable.poll(m);
+        }
         m.cpu.stored = false;
         if let Err(e) = m.run(CHUNK) {
             return Stop::Fault(e);
@@ -326,6 +386,7 @@ fn run(m: &mut RapMachine, limit: u64, keys: &[(u64, Key, &str)], prefix: &str, 
         if m.cpu.icount - before >= CHUNK as u64
             && m.trail().len() <= STALL_BLOCKS
             && !m.cpu.stored
+            && cable.is_none()
             // a key that waits for this would go down late, or down and up at once
             && loops(m, keys.peek().map_or(limit, |k| k.0.min(limit)))
         {
@@ -572,8 +633,9 @@ fn main() -> ExitCode {
         Some("sim") => (&SIM_KEYS[..], "sim-", "-sim"),
         Some("bluetooth") => (&BLUETOOTH_KEYS[..], "bluetooth-", "-bluetooth"),
         Some("card") => (&CARD_KEYS[..], "card-", "-card"),
+        Some("usb") => (&USB_KEYS[..], "usb-", "-usb"),
         Some(other) => {
-            eprintln!("error: the third argument can only be \"java\", \"end\", \"off\", \"sim\", \"bluetooth\" or \"card\", not {other:?}");
+            eprintln!("error: the third argument can only be \"java\", \"end\", \"off\", \"sim\", \"bluetooth\", \"card\" or \"usb\", not {other:?}");
             return ExitCode::FAILURE;
         }
     };
@@ -624,7 +686,7 @@ fn main() -> ExitCode {
     if script == "-sim" {
         m.insert_fake_sim();
     }
-    if script == "-card" {
+    if script == "-card" || script == "-usb" {
         let inserted = open_card().map_err(CardError::from).and_then(|card| m.insert_card(Box::new(card), false));
         if let Err(e) = inserted {
             eprintln!("error: {CARD_FILE}: {e}");
@@ -639,7 +701,14 @@ fn main() -> ExitCode {
     println!("reset, entry 0x{ENTRY:08X}, tags at 0x{RM561_TAGS:08X}, image table at 0x{RM561_IMAGE_TABLE:08X}");
 
     let mut played = Played::default();
-    let stop = run(&mut m, limit, keys, prefix, &mut played);
+    let cable = match (script == "-usb").then(Cable::new).transpose() {
+        Ok(cable) => cable,
+        Err(e) => {
+            eprintln!("error: cannot wait for another computer: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let stop = run(&mut m, limit, keys, prefix, &mut played, cable);
     report(&m, &stop, &played);
     save_frame(&m, &format!("{prefix}frame"));
     println!("  state hash: {:016x}", state_hash(&mut m));

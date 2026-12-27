@@ -1,0 +1,10 @@
+[package]
+name = "nemu-usb"
+description = "The computer's end of a phone's USB cable, and servers that lend the phone to another computer"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+nemu-core = { path = "../nemu-core" }

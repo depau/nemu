@@ -53,15 +53,20 @@ pub mod mmc;
 pub mod nor;
 mod requests;
 pub mod secure_rom;
+pub mod udc;
 
 use std::cell::{Cell, Ref, RefCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use chacha20::{rand_core::SeedableRng, ChaCha20Rng};
-use nemu_core::{BlockDevice, Component, Width};
+use nemu_core::{
+    usb::{Unplugged, UsbHost},
+    BlockDevice, Component, Width,
+};
 use nemu_cpu_arm926::{uc_error, Cpu, RegisterARM};
 use nemu_firmware::FpsxImage;
 
@@ -78,6 +83,7 @@ use lcd::{Lcd, LcdState};
 use mmc::{CardError, Mmc, MmcState};
 use nor::Nor;
 use secure_rom::SecureCall;
+use udc::{Port, Udc, UdcState};
 
 /// 64 MB Intel NOR \[H\].
 pub const NOR_SIZE: usize = 0x0400_0000;
@@ -159,7 +165,7 @@ impl Pace {
 /// window around the CBUS and I2C controllers, GPIO banks 1 and 2 and the DSP's
 /// start bit, the 0x20040000 window around the semaphore block, the DSP's
 /// doorbell and the DMA controller.
-pub const PERIPHERALS: [(&str, u32, u32); 35] = [
+pub const PERIPHERALS: [(&str, u32, u32); 37] = [
     ("block-14000000", 0x1400_0000, 0x1000),
     ("block-20010000", 0x2001_0000, 0x1000),
     ("block-20020000", 0x2002_0000, 0x2200),
@@ -184,7 +190,9 @@ pub const PERIPHERALS: [(&str, u32, u32); 35] = [
     ("mmc", mmc::BASE, mmc::SIZE),
     ("clock", 0x2003_2780, 0x598),
     ("dsp", dsp::START, 4),
-    ("clock/usb (0x20036600)", 0x2003_2D1C, 0x42E4),
+    ("clock-control", 0x2003_2D1C, 0x38E4),
+    ("usb", udc::BASE, udc::SIZE),
+    ("block-20036710", 0x2003_6710, 0x8F0),
     ("timers", TIMERS_BASE, 0x200),
     ("rap-semaphores", 0x2004_0200, 0x20),
     ("timers", 0x2004_0220, 0x60),
@@ -512,11 +520,12 @@ struct Devices<'a> {
     lcd: &'a Arc<Mutex<LcdState>>,
     keypad: &'a Arc<Mutex<KeypadState>>,
     mmc: &'a Arc<Mutex<MmcState>>,
+    udc: &'a Arc<Mutex<UdcState>>,
 }
 
 impl PhysBus {
     fn new(nor: Rc<[u8]>, devices: Devices) -> Self {
-        let Devices { log, timers, i2c, cbus, bt, dsp, lcd, keypad, mmc } = devices;
+        let Devices { log, timers, i2c, cbus, bt, dsp, lcd, keypad, mmc, udc } = devices;
         let intc = &bt.intc;
         let pins = Arc::new(Mutex::new(GpioState::default()));
         let mut regs = nemu_core::Bus::new();
@@ -550,6 +559,7 @@ impl PhysBus {
                     log: log.clone(),
                 }),
                 "mmc" => Box::new(Mmc { state: mmc.clone(), intc: intc.clone(), log: log.clone() }),
+                "usb" => Box::new(Udc { state: udc.clone(), intc: intc.clone() }),
                 "gpio-2" => Box::new(Gpio {
                     base,
                     state: pins.clone(),
@@ -575,13 +585,11 @@ impl PhysBus {
                     log: log.clone(),
                 }),
                 // Clock control: bit 0 of 0x20032D80 = ready [M, lori47 models it].
-                // USB: bit 2 of 0x20036704, polled at 0xF01A7C9E after a write
-                // of 2, before the controller is set up [M].
-                "clock/usb (0x20036600)" => Box::new(ReadyRegs {
+                "clock-control" => Box::new(ReadyRegs {
                     log: log.clone(),
                     base,
                     name,
-                    ready: &[(0x64, 0x1), (0x39E8, 0x4)],
+                    ready: &[(0x64, 0x1)],
                 }),
                 // Unknown block: the boot polls bit 1 of 0x20050014 in a
                 // bounded loop and dead-loops on timeout [M, observed];
@@ -800,6 +808,8 @@ pub struct RapMachine {
     pub lcd: Arc<Mutex<LcdState>>,
     keypad: Arc<Mutex<KeypadState>>,
     mmc: Arc<Mutex<MmcState>>,
+    /// The computer at the other end of the USB cable.
+    usb: Rc<RefCell<Option<Arc<Mutex<dyn UsbHost>>>>>,
     /// IRQ exception entries performed by [`RapMachine::run`].
     pub irq_count: u64,
     /// Every secure-ROM call so far, in order.
@@ -812,6 +822,11 @@ pub struct RapMachine {
     pace: Rc<Cell<Pace>>,
     /// Lets the devices act and sets the next `poll_at`.
     poll: Rc<dyn Fn(&mut Cpu<'static>)>,
+}
+
+/// A time in cycles of [`CPU_HZ`].
+fn duration(cycles: u64) -> Duration {
+    Duration::from_nanos((u128::from(cycles) * 1_000_000_000 / CPU_HZ) as u64)
 }
 
 impl RapMachine {
@@ -829,6 +844,8 @@ impl RapMachine {
         let lcd = Arc::new(Mutex::new(LcdState::default()));
         let keypad = Arc::new(Mutex::new(KeypadState::default()));
         let mmc = Arc::new(Mutex::new(MmcState::default()));
+        let udc = Arc::new(Mutex::new(UdcState::default()));
+        let usb: Rc<RefCell<Option<Arc<Mutex<dyn UsbHost>>>>> = Default::default();
         let devices = Devices {
             log: &mmio,
             timers: &timers,
@@ -839,6 +856,7 @@ impl RapMachine {
             lcd: &lcd,
             keypad: &keypad,
             mmc: &mmc,
+            udc: &udc,
         };
         let mut phys = PhysBus::new(nor, devices);
         for &(base, size) in ram {
@@ -852,6 +870,7 @@ impl RapMachine {
         let (clock, lines) = (timers.clone(), intc.clone());
         let (chip, coprocessor, display) = (bt, dsp.clone(), lcd.clone());
         let (i2c_bus, power, memory, card) = (i2c.clone(), cbus.clone(), bus.clone(), mmc.clone());
+        let (controller, cable) = (udc, usb.clone());
         // Devices act and interrupts are checked once per counter tick. Register accesses in
         // between get the time from `Bus::set_time`.
         let speed = pace.clone();
@@ -872,6 +891,15 @@ impl RapMachine {
                 &mut memory.borrow_mut(),
                 &mut lines.lock().unwrap(),
             );
+            if let Some(computer) = &*cable.borrow() {
+                let mut port = Port {
+                    udc: &mut controller.lock().unwrap(),
+                    dma: &mut chip.dma.lock().unwrap(),
+                    bus: &mut memory.borrow_mut(),
+                    intc: &mut lines.lock().unwrap(),
+                };
+                computer.lock().unwrap().poll(duration(now), &mut port);
+            }
             let mut avilma = power.lock().unwrap();
             avilma.poll(now, &mut lines.lock().unwrap());
             if avilma.powered_off {
@@ -902,7 +930,7 @@ impl RapMachine {
         })
         .unwrap();
         cpu.set_pc(ENTRY.into()).unwrap();
-        RapMachine { cpu, mmio, intc, timers, i2c, cbus, bluetooth, dsp, lcd, keypad, mmc, irq_count: 0, secure_calls: Vec::new(), synthetic_drm_key: false, identity: Identity::default(), random: None, bus, pace, poll }
+        RapMachine { cpu, mmio, intc, timers, i2c, cbus, bluetooth, dsp, lcd, keypad, mmc, usb, irq_count: 0, secure_calls: Vec::new(), synthetic_drm_key: false, identity: Identity::default(), random: None, bus, pace, poll }
     }
 
     fn pc_of(cpu: &Cpu) -> u32 {
@@ -974,6 +1002,26 @@ impl RapMachine {
     pub fn remove_card(&mut self) -> Option<Box<dyn BlockDevice>> {
         self.keypad.lock().unwrap().set_card(false, &mut self.intc.lock().unwrap());
         self.mmc.lock().unwrap().remove()
+    }
+
+    /// Connect the phone to a computer with the USB cable, before the start or while it runs.
+    /// Another computer that was connected loses it.
+    ///
+    /// The computer acts within [`RapMachine::run`]. What it takes in from the outside is an
+    /// input like a key press: for runs that can be repeated, give it that only between runs.
+    /// A real computer has timeouts, so run the phone at its normal speed.
+    pub fn plug_usb(&mut self, computer: Arc<Mutex<dyn UsbHost>>) {
+        self.unplug_usb();
+        *self.usb.borrow_mut() = Some(computer);
+        self.cbus.lock().unwrap().set_usb_power(true, &mut self.intc.lock().unwrap());
+    }
+
+    /// Pull the USB cable out. The computer hears about it before this returns.
+    pub fn unplug_usb(&mut self) {
+        self.cbus.lock().unwrap().set_usb_power(false, &mut self.intc.lock().unwrap());
+        if let Some(computer) = self.usb.borrow_mut().take() {
+            computer.lock().unwrap().poll(duration(self.guest_time()), &mut Unplugged);
+        }
     }
 
     /// Press or release a key.

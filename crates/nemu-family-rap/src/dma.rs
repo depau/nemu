@@ -1,5 +1,5 @@
-//! DMA controller at PA 0x20040780, as far as the Bluetooth UART, the display and
-//! the memory card use it.
+//! DMA controller at PA 0x20040780, as far as the Bluetooth UART, the display, the
+//! memory card and USB use it.
 //!
 //! Register map from the driver in mcusw 09.98 \[M\]. It has two kinds of
 //! channel:
@@ -38,7 +38,7 @@ use std::sync::{Arc, Mutex};
 
 use nemu_core::{Component, Width};
 
-use crate::{bluetooth, intc::IntcState, lcd, mmc, note, MmioLog, PhysBus};
+use crate::{bluetooth, intc::IntcState, lcd, mmc, note, udc, MmioLog, PhysBus};
 
 pub(crate) const BASE: u32 = 0x2004_0780;
 pub(crate) const SIZE: u32 = 0x2080;
@@ -118,23 +118,58 @@ impl DmaState {
         sent
     }
 
-    /// Run the one-shot channel that waits for `device`, if it has enough in `bytes`, and
-    /// return how many the channel took.
+    /// Take the next `count` bytes from the one-shot channel that brings `device` data. `None`
+    /// if there is no such channel, or it has less. The channel stays open until all is taken.
+    pub(crate) fn take(&mut self, device: u32, count: usize, bus: &mut PhysBus, intc: &mut IntcState) -> Option<Vec<u8>> {
+        let n = (0..self.one_shot.len()).find(|&n| self.started[n] && self.one_shot[n][DEST] == device)?;
+        let r = &mut self.one_shot[n];
+        let unit = (r[DEST_BITS] / 8).max(1) as usize;
+        let units = count.div_ceil(unit);
+        if units > r[COUNT] as usize + 1 {
+            return None;
+        }
+        let head = (r[HEAD_BITS] / 8).min(4) as usize;
+        let first = r[HEAD].to_le_bytes().into_iter().skip(4 - head).map(Some);
+        let rest = (0..).map(|i| bus.load_memory(r[SOURCE].wrapping_add(i)));
+        let bytes = first.chain(rest).take(count).collect::<Option<Vec<u8>>>()?;
+        r[HEAD_BITS] = 8 * head.saturating_sub(count) as u32;
+        r[SOURCE] += count.saturating_sub(head) as u32;
+        if units > r[COUNT] as usize {
+            r[COUNT] = 0;
+            self.started[n] = false;
+            intc.set_line(n as u32, true);
+        } else {
+            r[COUNT] -= units as u32;
+        }
+        Some(bytes)
+    }
+
+    /// Give the one-shot channel that waits for `device` what fits of `bytes`, and return how
+    /// many it took. If the device has no more, the channel stays open; its count then says how
+    /// much is missing (0xF03D3098).
     pub(crate) fn run_from(&mut self, device: u32, bytes: &[u8], bus: &mut PhysBus, intc: &mut IntcState) -> usize {
-        let len = |r: &[u32; 16]| (r[COUNT] as usize + 1) * r[SOURCE_BITS] as usize / 8;
-        let ready = |&n: &usize| self.started[n] && self.one_shot[n][SOURCE] == device && len(&self.one_shot[n]) <= bytes.len();
-        let Some(n) = (0..self.one_shot.len()).find(ready) else {
+        let waits = |&n: &usize| self.started[n] && self.one_shot[n][SOURCE] == device;
+        let Some(n) = (0..self.one_shot.len()).find(waits) else {
             return 0;
         };
-        let r = &self.one_shot[n];
-        for (&b, addr) in bytes[..len(r)].iter().zip(r[DEST]..) {
+        let r = &mut self.one_shot[n];
+        let unit = (r[SOURCE_BITS] as usize / 8).max(1);
+        let units = bytes.len().div_ceil(unit).min(r[COUNT] as usize + 1);
+        let len = bytes.len().min(units * unit);
+        for (&b, addr) in bytes[..len].iter().zip(r[DEST]..) {
             if !bus.store_ram(addr, b) {
                 return 0; // like a target nothing answers at: it never completes
             }
         }
-        self.started[n] = false;
-        intc.set_line(n as u32, true);
-        len(r)
+        r[DEST] += len as u32;
+        if units > r[COUNT] as usize {
+            r[COUNT] = 0;
+            self.started[n] = false;
+            intc.set_line(n as u32, true);
+        } else {
+            r[COUNT] -= units as u32;
+        }
+        len
     }
 
     /// Store `bytes` from `device` in the ring that listens to it. False if
@@ -205,7 +240,8 @@ impl Component for Dma {
                 s.done_at[n] = None;
                 intc.set_line(n as u32, false);
                 let (source, dest) = (s.one_shot[n][SOURCE], s.one_shot[n][DEST]);
-                let known = [bluetooth::TX_DATA, lcd::DATA, mmc::DATA].contains(&dest) || source == mmc::DATA;
+                let known = [bluetooth::TX_DATA, lcd::DATA, mmc::DATA, udc::DATA].contains(&dest)
+                    || [mmc::DATA, udc::DATA].contains(&source);
                 if value != 0 && !known {
                     let register = BASE + offset + 4 * (DEST - START) as u32;
                     note(&self.log, register, true, dest, "dma, never completes");

@@ -8,6 +8,7 @@ members = [
     "crates/nemu-profile",
     "crates/nemu-firmware",
     "crates/nemu-family-rap",
+    "crates/nemu-usb",
 ]
 
 [workspace.package]

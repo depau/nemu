@@ -10,6 +10,7 @@ pub mod bus;
 pub mod event;
 pub mod fat;
 pub mod machine;
+pub mod usb;
 
 pub use block::BlockDevice;
 pub use bus::{Bus, Component, Width};

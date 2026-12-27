@@ -16,3 +16,4 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 nemu-profile = { path = "../nemu-profile" }
+nemu-usb = { path = "../nemu-usb" }
