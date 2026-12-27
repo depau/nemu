@@ -15,8 +15,12 @@ first boot, which is what the entries before "settings survive" describe.
 [rm561-camera.md](../research/2026-12-27-rm561-camera.md). Before, it said "Camera on standby".
 
 - A phone that exists gets the tuning record at its next start, and has its camera from then on.
-- **The reference is new:** the `java` run from a first boot ends with state hash 81b3bbee65d74be8 instead of
-  233b4e1bf1e40ddb, because the firmware finds the sensor at its start and the record is in its flash.
+- **The reference is new:** the `java` run ends with state hash f70cfda48a00a4b1 instead of
+  1968f004f05bc71c, because the firmware finds the sensor at its start and the record is in its flash.
+- **The reference run** in all entries here is a first boot with a limit of 10700000000: delete
+  `target/rm561__09.98-state-synthetic-drm-key-java`, then
+  `cargo run --release --example nemu-boot-rm561 -- <mcusw> 10700000000 java`. Another limit or a saved state gives
+  another hash; the example now says both behind it.
 
 ## 2026-12-27 (night): PC Suite synchronises
 

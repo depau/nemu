@@ -723,6 +723,7 @@ fn main() -> ExitCode {
         }
     };
     println!("{}: {}", if state.is_some() { "going on from" } else { "first boot, no state in" }, dir.display());
+    let began = if state.is_some() { "a saved state" } else { "a first boot" };
     let (nor, rtc) = state.map_or((nor, None), |(nor, rtc)| (nor.into(), Some(rtc)));
 
     let mut m = match RapMachine::new(&board, nor) {
@@ -776,7 +777,9 @@ fn main() -> ExitCode {
     let stop = run(&mut m, limit, keys, prefix, &mut played, cable);
     report(&m, &stop, &played);
     save_frame(&m, &format!("{prefix}frame"));
-    println!("  state hash: {:016x}", state_hash(&mut m));
+    // Only runs that agree in this line can be compared.
+    let script = script.strip_prefix('-').unwrap_or("no script");
+    println!("  state hash: {:016x} ({script}, limit {limit}, from {began})", state_hash(&mut m));
     if let Err(e) = save_state(&m, &dir) {
         eprintln!("error: cannot save {}: {e}", dir.display());
         return ExitCode::FAILURE;
