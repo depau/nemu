@@ -49,8 +49,8 @@ class NemuApp : Application() {
         isSetUp = true
         val bundled = withContext(Dispatchers.IO) { bundled() }
         phones.setUp(dataDir, bundled, File(filesDir, "skins"), null)
-        // It is in the phones' own folder now. The empty one says that this was done.
-        withContext(Dispatchers.IO) { bundled?.walk()?.filter { it.isFile }?.forEach(File::delete) }
+        // The firmware is in the phones' own folder now. The storage of the phone is taken at its first start.
+        withContext(Dispatchers.IO) { bundled?.listFiles(File::isFile)?.forEach(File::delete) }
         scope.launch { followDevice() }
         // Where Android has to translate this app itself, on a computer with an x86 processor, code that is
         // made while it runs is very slow.
