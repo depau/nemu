@@ -932,9 +932,15 @@ to settle. Doing nothing draws 225 mA in the same state.
 | Current above doing nothing | 741 mA | 76 and 75 mA |
 | Battery temperature at the start and end | 34.8 and 33.7 °C | 34.8 and 34.8, 33.7 and 33.7 °C |
 
-With the JIT there are still moments when it is up to 0.8 s late, and up to 1.5 s in the
-first 30 s. Not explained yet. A process of the shell gets less from the scheduler than an
-app in front, so this must be measured again in the app.
+With the JIT there were still moments when it was up to 0.8 s late. They are not nemu's:
+in slices of 300 ms the thread used 2 to 17 ms of the CPU and did not wait for a core, and a
+program that only counts and sleeps is stopped for about 280 ms just as often. Android does
+that to a phone with its screen off, probably while it tries to suspend [I].
+
+What does concern nemu: at normal speed Android keeps the cores at about 1 GHz, and there it
+runs 200 to 280 M instructions a second of those that are not skipped. A slice of 10 ms then
+takes 4 to 6 ms in the middle and 20 to 28 ms at worst, so sound needs a buffer of more than
+30 ms. To be measured again in the app, in front and with the screen on.
 
 **Panics** in devices and hooks are caught where compiled code calls Rust, and go on when
 all compiled code has returned. So they end one phone and not the process.
