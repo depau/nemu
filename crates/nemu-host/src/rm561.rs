@@ -7,8 +7,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::SystemTime;
 
+use chrono::Local;
 use nemu_cpu_arm926::RegisterARM;
-use nemu_family_rap::{keypad, lcd, nor_from_fpsx, RapMachine};
+use nemu_family_rap::{keypad, lcd, nor_from_fpsx, Network, RapMachine};
 use nemu_firmware::load_fpsx;
 
 use crate::storage::{Saved, Settings};
@@ -34,7 +35,7 @@ const DISPLAY_ON: u64 = 0x29;
 const STARTED_BY: u64 = 2_100_000_000;
 
 /// What the phone can do, and which identifiers it has, by the names of `Native.kt`.
-pub(crate) const CAN: [&str; 4] = ["card", "cable", "bluetooth", "fakeSim"];
+pub(crate) const CAN: [&str; 5] = ["card", "cable", "bluetooth", "fakeSim", "fakeNetwork"];
 pub(crate) const IDENTIFIERS: [&str; 4] = ["imei", "bluetooth", "serial", "longSerial"];
 /// All that [`Rm561::set_key`] knows.
 pub(crate) const KEYS: [Key; 21] = Key::ALL;
@@ -102,6 +103,13 @@ impl Rm561 {
         machine.set_random_seed(seed);
         if settings.fake_sim {
             machine.insert_fake_sim();
+            if settings.fake_network {
+                machine.start_network(Network::default());
+                // The phone takes the time only if its user wants that.
+                let now = Local::now();
+                let zone = now.offset().local_minus_utc() / (15 * 60);
+                machine.set_network_clock(now.timestamp().max(0) as u64, zone as i8);
+            }
         }
         let panel_on = Rc::new(Cell::new(true));
         let panel = panel_on.clone();

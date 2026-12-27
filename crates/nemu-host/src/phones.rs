@@ -60,10 +60,11 @@ fn number(d: &Description, key: &str) -> u64 {
 }
 
 /// The names in the file, by those in [`Phones::list`] and [`Phones::change`].
-const FIELDS: [(&str, &str); 9] = [
+const FIELDS: [(&str, &str); 10] = [
     ("name", "name"),
     ("skin", "skin"),
     ("fakeSim", "fake_sim"),
+    ("fakeNetwork", "fake_network"),
     ("imei", "imei"),
     ("bluetooth", "bluetooth"),
     ("serial", "serial"),
@@ -88,6 +89,7 @@ fn describe(name: &str, skin: &str, settings: &Settings) -> Description {
     d.insert("firmware".into(), VERSION.into());
     d.insert("skin".into(), skin.into());
     d.insert("fake_sim".into(), settings.fake_sim.into());
+    d.insert("fake_network".into(), settings.fake_network.into());
     for key in ["sim_used", "packed", "failed", "moving"] {
         d.insert(key.into(), false.into());
     }
@@ -95,6 +97,11 @@ fn describe(name: &str, skin: &str, settings: &Settings) -> Description {
     d.insert("started".into(), 0.into());
     set_identity(&mut d, settings);
     d
+}
+
+/// Every phone has it, also those from before there was one.
+fn network(d: &Description) -> bool {
+    d.get("fake_network").and_then(Value::as_bool).unwrap_or(true)
 }
 
 /// What the phone reads at its start. It keeps what it has for a part that it cannot take.
@@ -105,7 +112,9 @@ fn settings(d: &Description) -> Settings {
         serial: text(d, "serial").parse().ok(),
         long_serial: text(d, "long_serial").parse().ok(),
     };
-    Settings { identity, fake_sim: flag(d, "fake_sim") }
+    // It needs the SIM. Without one, changing it changes nothing for the phone.
+    let fake_sim = flag(d, "fake_sim");
+    Settings { identity, fake_sim, fake_network: fake_sim && network(d) }
 }
 
 fn read(dir: &Path) -> Option<Description> {
@@ -218,6 +227,7 @@ struct Folder {
     seen: Mutex<(u64, u64)>,
     bell: Condvar,
     jit: AtomicBool,
+    quick_start: AtomicBool,
 }
 
 impl Folder {
@@ -374,6 +384,10 @@ impl Owner for Keeper {
         Some((key.inspect_err(|e| eprintln!("range.key: {e}")).ok()?, names))
     }
 
+    fn quick_start(&self) -> bool {
+        self.folder.quick_start.load(Ordering::Relaxed)
+    }
+
     fn started(&self, well: bool) {
         let before = self.folder.dir(&self.id).ok().and_then(|dir| read(&dir)).map(|d| flag(&d, "failed"));
         if before != Some(!well) {
@@ -408,6 +422,7 @@ impl Phones {
             seen: Mutex::new((0, 0)),
             bell: Condvar::new(),
             jit: AtomicBool::new(true),
+            quick_start: AtomicBool::new(false),
         };
         let lock = folder.lock()?;
         let (firmware, before) = (folder.firmware(), data.join("app_firmware"));
@@ -425,7 +440,7 @@ impl Phones {
         }
         folder.take_app_state(legacy)?;
         if first && folder.dirs().is_empty() && folder.bundled_state().is_some() {
-            let mut d = describe(NAME, BUILT_IN, &Settings { identity: new_identity()?, fake_sim: true });
+            let mut d = describe(NAME, BUILT_IN, &Settings { identity: new_identity()?, fake_sim: true, fake_network: true });
             d.insert("packed".into(), true.into());
             folder.create(&d)?;
         }
@@ -439,6 +454,11 @@ impl Phones {
     /// each phone; on at first.
     pub fn set_jit(&self, on: bool) {
         self.folder.jit.store(on, Ordering::Relaxed);
+    }
+
+    /// Start as fast as possible, in silence. It counts from the next start of each phone; off at first.
+    pub fn set_quick_start(&self, on: bool) {
+        self.folder.quick_start.store(on, Ordering::Relaxed);
     }
 
     // ---- Open phones ----
@@ -543,6 +563,7 @@ impl Phones {
             for (name, key) in FIELDS {
                 shown[name] = d.get(key).cloned().unwrap_or(Value::Null);
             }
+            shown["fakeNetwork"] = network(&d).into();
             let (inside, file) = card(&dir, &d);
             shown["card"] = inside.into();
             shown["cardFile"] = file.unwrap_or_default().to_string_lossy().into();
@@ -555,7 +576,7 @@ impl Phones {
     pub fn add(&self, model: &str, name: &str, skin: &str) -> Result<String, String> {
         known(model)?;
         let _lock = self.folder.lock()?;
-        let d = describe(name, skin, &Settings { identity: new_identity()?, fake_sim: true });
+        let d = describe(name, skin, &Settings { identity: new_identity()?, fake_sim: true, fake_network: true });
         let id = self.folder.create(&d)?;
         self.folder.look();
         Ok(id)
@@ -564,7 +585,7 @@ impl Phones {
     /// `fields` has some of the names in [`FIELDS`].
     pub fn change(&self, id: &str, fields: &Map<String, Value>) -> Result<(), String> {
         for (name, value) in fields {
-            let fits = if name == "fakeSim" || name == "card" { value.is_boolean() } else { value.is_string() };
+            let fits = if ["fakeSim", "fakeNetwork", "card"].contains(&&name[..]) { value.is_boolean() } else { value.is_string() };
             if !fits || !FIELDS.iter().any(|f| f.0 == name) {
                 return Err(format!("{name} cannot be {value}"));
             }
@@ -785,7 +806,7 @@ impl Folder {
     /// A copy of the phone in `from`, whose storage nobody writes now.
     fn copy(&self, from: &Path, name: &str) -> Result<String, String> {
         let old = read(from).ok_or("its description is damaged")?;
-        let settings = Settings { identity: new_identity()?, fake_sim: flag(&old, "fake_sim") };
+        let settings = Settings { identity: new_identity()?, fake_sim: flag(&old, "fake_sim"), fake_network: network(&old) };
         let mut d = old.clone();
         d.extend(describe(name, text(&old, "skin"), &settings));
         d.remove("card");
@@ -840,7 +861,7 @@ impl Folder {
         }
         let settings = match desktop {
             Some(settings) => settings,
-            None => Settings { identity: new_identity()?, fake_sim: false },
+            None => Settings { identity: new_identity()?, fake_sim: false, fake_network: true },
         };
         self.adopt(dir, NAME, &settings)
     }
@@ -899,7 +920,7 @@ impl Folder {
             Some(begun) => begun,
             None => {
                 let skin = legacy.skin.as_deref().unwrap_or(BUILT_IN);
-                let mut d = describe(NAME, skin, &Settings { identity: new_identity()?, fake_sim: false });
+                let mut d = describe(NAME, skin, &Settings { identity: new_identity()?, fake_sim: false, fake_network: true });
                 let started = if legacy.started { now() } else { 0 };
                 d.insert("started".into(), started.into());
                 d.insert("failed".into(), legacy.failed.into());
@@ -1132,7 +1153,7 @@ mod tests {
         assert_eq!(all(&phones(&temp), "name"), ["Pixel"], "a window has the other one");
         drop(used);
         let phones = phones(&temp);
-        assert!(described(&taken_over(&temp.0).unwrap()).is_some_and(|s| made.contains(&s)));
+        assert!(described(&taken_over(&temp.0).unwrap()).is_some_and(|s| made.iter().any(|m| m.identity == s.identity)));
         let mut names = all(&phones, "name");
         names.sort_by_key(|n| n.to_string());
         assert_eq!(names, [NAME, "Pixel"]);

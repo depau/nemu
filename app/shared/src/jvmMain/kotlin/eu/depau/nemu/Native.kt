@@ -43,6 +43,12 @@ internal object Native {
      */
     external fun setJit(on: Boolean)
 
+    /**
+     * Start phones as fast as possible, without their tune: until a phone is awake, nothing is heard or
+     * felt. It counts from the next start of each phone. Off at first.
+     */
+    external fun setQuickStart(on: Boolean)
+
     // ---- An open phone. `phone` is its handle. ----
 
     /**
@@ -342,6 +348,7 @@ internal object Native {
      * {"id": "…", "name": "Snake phone", "model": "RM-561", "firmware": "9.98", "skin": "…",
      *  "open": true, "handle": 3, "used": 1798…, "started": 1798…, "savedAt": 1798…, "failed": false,
      *  "hasStorage": true, "canStart": true, "fakeSim": true, "simUsed": true,
+     *  "fakeNetwork": true,
      *  "imei": "…", "bluetooth": "…", "serial": "…", "longSerial": "…",
      *  "card": true, "cardFile": "", "ownCard": true}
      * ```
@@ -350,6 +357,8 @@ internal object Native {
      * - `failed`: its last start did not get to a phone that can be used; do not open the app on it.
      * - `hasStorage`: it has contents that could be lost. Without them it needs the firmware to start.
      * - `simUsed`: it was on with the fake SIM, so its call log is gone already.
+     * - `fakeNetwork`: the phone finds a GSM network called Nemu that leads nowhere. True for all phones at
+     *   first, but nothing happens without the fake SIM.
      * - `card`: the memory card is in the phone. If that did not work, [CARD] is not set and there is a
      *   `cardError`.
      * - `cardFile`: the image that the user has chosen as the card, or "" for the phone's own.
@@ -373,8 +382,8 @@ internal object Native {
     external fun add(model: String, name: String, skin: String): String
 
     /**
-     * Change what [fields] names, a JSON object with some of `name`, `skin`, `fakeSim`, `imei`, `bluetooth`,
-     * `serial`, `longSerial`, `card`, `cardFile`. `fakeSim` and the identifiers count from the phone's next start,
+     * Change what [fields] names, a JSON object with some of `name`, `skin`, `fakeSim`, `fakeNetwork`, `imei`, `bluetooth`,
+     * `serial`, `longSerial`, `card`, `cardFile`. `fakeSim`, `fakeNetwork` and the identifiers count from the phone's next start,
      * see [NEEDS_RESTART]. Slow.
      *
      * The card goes in or out at once, as with a real phone: what the phone is writing then is lost. If
@@ -442,7 +451,7 @@ internal object Native {
      * [{"model": "RM-561", "name": "Nokia 2700 classic", "width": 240, "height": 320,
      *   "keys": {"0": 0, …, "9": 9, "star": 10, "hash": 11, "up": 12, "down": 13, "left": 14, "right": 15,
      *            "centre": 16, "soft_left": 17, "soft_right": 18, "call": 19, "end": 20},
-     *   "can": ["card", "cable", "bluetooth", "fakeSim"],
+     *   "can": ["card", "cable", "bluetooth", "fakeSim", "fakeNetwork"],
      *   "identifiers": ["imei", "bluetooth", "serial", "longSerial"],
      *   "firmware": {"version": "9.98", "added": false,
      *                "files": [{"name": "rm561__09.98.mcusw", "there": true}, …]}}]

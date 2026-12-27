@@ -41,6 +41,8 @@ pub(crate) struct Saved {
 pub(crate) struct Settings {
     pub identity: Identity,
     pub fake_sim: bool,
+    /// A GSM network that leads nowhere, for a phone with the fake SIM.
+    pub fake_network: bool,
 }
 
 const SETTINGS: &str = "phone.txt";
@@ -69,11 +71,12 @@ impl Settings {
         line("serial", self.identity.serial.map(|v| v.to_string()));
         line("long-serial", self.identity.long_serial.map(|v| v.to_string()));
         line("fake-sim", Some(if self.fake_sim { "yes" } else { "no" }.into()));
+        line("fake-network", Some(if self.fake_network { "yes" } else { "no" }.into()));
         text
     }
 
     fn from_text(text: &str) -> Result<Self, String> {
-        let mut settings = Settings { identity: Identity::default(), fake_sim: false };
+        let mut settings = Settings { identity: Identity::default(), fake_sim: false, fake_network: true };
         for line in text.lines().filter(|l| !l.is_empty()) {
             let (name, value) = line.split_once(" = ").ok_or_else(|| format!("not \"name = value\": {line}"))?;
             let unfit = |e: identity::Unfit| format!("{line}: {e}");
@@ -84,6 +87,8 @@ impl Settings {
                 ("long-serial", v) => settings.identity.long_serial = Some(v.parse().map_err(unfit)?),
                 ("fake-sim", "yes") => settings.fake_sim = true,
                 ("fake-sim", "no") => settings.fake_sim = false,
+                ("fake-network", "yes") => settings.fake_network = true,
+                ("fake-network", "no") => settings.fake_network = false,
                 _ => return Err(format!("unknown: {line}")),
             }
         }
@@ -175,7 +180,7 @@ impl Storage {
         if let Some(settings) = Settings::read(&self.folder)? {
             return Ok(settings);
         }
-        let settings = Settings { identity: new_identity()?, fake_sim: self.is_new() };
+        let settings = Settings { identity: new_identity()?, fake_sim: self.is_new(), fake_network: true };
         let path = self.folder.join(SETTINGS);
         replace(&path, settings.to_text().as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
         Ok(settings)

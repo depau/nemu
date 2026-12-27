@@ -153,6 +153,11 @@ fn setJit(env, on: jboolean) -> () {
     Ok(())
 }
 
+fn setQuickStart(env, on: jboolean) -> () {
+    list()?.set_quick_start(on != 0);
+    Ok(())
+}
+
 fn openPhone(env, id: JString<'l>) -> jlong {
     let id = text(env, &id)?;
     Ok(list()?.open(&id)?)
@@ -272,7 +277,8 @@ fn sound(env, phone: jlong, out: JShortArray<'l>) -> jint {
         mixer.render(part, 48_000.0);
         env.set_short_array_region(&out, start as jsize, part)?;
     }
-    Ok(flags(&[(mixer.sounds(), SOUNDS), (mixer.streams(), MUSIC)]))
+    let (sounds, music) = mixer.heard();
+    Ok(flags(&[(sounds, SOUNDS), (music, MUSIC)]))
 }
 
 fn playSound(env, phone: jlong, on: jboolean) -> () {

@@ -13,6 +13,7 @@ nemu-family-rap = { path = "../nemu-family-rap" }
 nemu-firmware = { path = "../nemu-firmware" }
 nemu-group = { path = "../nemu-group" }
 nemu-usb = { path = "../nemu-usb" }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 getrandom = { workspace = true }
 if-addrs = "0.16"
 serde_json = "1"

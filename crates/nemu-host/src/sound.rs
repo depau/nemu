@@ -87,6 +87,8 @@ pub struct Mixer {
     pub vibra: i16,
     /// The phone stands still, and so does its sound.
     pub(crate) still: bool,
+    /// Nobody is to hear or feel what the phone does, see [`Mixer::skip`].
+    pub(crate) quiet: bool,
 }
 
 impl Mixer {
@@ -103,6 +105,7 @@ impl Mixer {
             phases: [0.0; 4],
             vibra: 0,
             still: false,
+            quiet: false,
         }
     }
 
@@ -113,6 +116,23 @@ impl Mixer {
 
     pub fn sounds(&self) -> bool {
         self.streams() || !self.tones.is_empty() || self.loudness > 0.0 || self.faded > 0.0
+    }
+
+    /// What there is to hear: anything, and music or voice.
+    pub fn heard(&self) -> (bool, bool) {
+        (!self.quiet && self.sounds(), !self.quiet && self.streams())
+    }
+
+    /// While it is quiet: leave out all that the phone has played up to now. If it `may_end`, the
+    /// quiet does so, as soon as nothing plays that began in it.
+    pub(crate) fn skip(&mut self, may_end: bool) {
+        self.place = self.now as f64;
+        self.music.forget(self.place);
+        self.voice.forget(self.place);
+        while let Some((_, loudness, hz)) = self.tones.pop_front_if(|t| t.0 as f64 <= self.place) {
+            (self.loudness, self.hz) = (loudness, hz);
+        }
+        self.quiet = !may_end || self.sounds() || self.vibra != 0;
     }
 
     /// The phone has run up to `now` and has played this.
@@ -150,7 +170,7 @@ impl Mixer {
 
     /// The next samples for a device that plays `rate` in a second, left and right in turn.
     pub fn render(&mut self, out: &mut [i16], rate: f64) {
-        if self.still || !self.sounds() {
+        if self.still || self.quiet || !self.sounds() {
             return out.fill(0);
         }
         let behind = (self.now as f64 - self.place).max(0.0);
@@ -295,5 +315,27 @@ mod tests {
             mixer.push(at, [Event { at, output: Output::Samples { voice: false, samples: vec![1; 3840] } }]);
         }
         assert!(mixer.music.samples.len() < 48_000);
+    }
+
+    #[test]
+    fn quiet_ends_between_two_sounds() {
+        let mut mixer = Mixer::new();
+        mixer.quiet = true;
+        let tone = |at, level| Event { at, output: Output::Tone { level, quarter_hz: [4000, 0, 0, 0] } };
+        let mut block = [0; 2 * BLOCK];
+        mixer.push(1000, [tone(500, 8000)]);
+        mixer.skip(true);
+        mixer.render(&mut block, RATE);
+        assert!(mixer.quiet && block == [0; 2 * BLOCK] && mixer.heard() == (false, false));
+        mixer.push(2000, [tone(1500, 0)]);
+        mixer.skip(false);
+        assert!(mixer.quiet, "the phone is not ready");
+        mixer.push(3000, []);
+        mixer.skip(true);
+        mixer.push(10_000, [tone(9000, 8000)]);
+        for _ in 0..20 {
+            mixer.render(&mut block, RATE);
+        }
+        assert!(mixer.heard().0 && block.iter().any(|&s| s > 1000));
     }
 }

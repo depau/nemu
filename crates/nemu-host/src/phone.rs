@@ -148,6 +148,8 @@ pub(crate) trait Owner: Send + Sync {
     fn boots(&self) -> Result<Settings, String>;
     /// Translate hot code of the phone, where the computer can?
     fn jit(&self) -> bool;
+    /// Start as fast as possible, in silence?
+    fn quick_start(&self) -> bool;
     /// Did the start get to a phone that can be used?
     fn started(&self, _well: bool) {}
     /// Whose Bluetooth range is it in, and as what? `None`: nobody's.
@@ -160,6 +162,7 @@ pub(crate) trait Owner: Send + Sync {
 struct Alone<F> {
     settings: Settings,
     jit: bool,
+    quick_start: bool,
     changed: F,
 }
 
@@ -174,6 +177,10 @@ impl<F: Fn() + Send + Sync> Owner for Alone<F> {
 
     fn jit(&self) -> bool {
         self.jit
+    }
+
+    fn quick_start(&self) -> bool {
+        self.quick_start
     }
 }
 
@@ -272,6 +279,8 @@ pub struct Files {
     pub card: Option<PathBuf>,
     /// Never translate code, which is slower and needs nothing special of the computer.
     pub no_jit: bool,
+    /// Start as fast as possible, in silence.
+    pub quick_start: bool,
 }
 
 /// A saved phone, on or off. Dropping it ends the phone without saving it.
@@ -297,7 +306,8 @@ impl Phone {
             return Err("found no firmware for a new phone".into());
         }
         let (settings, jit) = (described(folder).map_or_else(|| storage.settings(), Ok)?, !files.no_jit);
-        Self::of(storage, files, Box::new(Alone { settings, jit, changed }))
+        let quick_start = files.quick_start;
+        Self::of(storage, files, Box::new(Alone { settings, jit, quick_start, changed }))
     }
 
     pub(crate) fn of(storage: Storage, files: Files, owner: Box<dyn Owner>) -> Result<Self, String> {
@@ -687,7 +697,9 @@ impl Runner {
             (s.error, s.start_error, s.save_error, s.crash) = (None, None, None, None);
             (s.off_by_itself, s.refuses_imei, s.needs_restart) = (false, false, false);
         });
-        *self.shared.mixer.lock().unwrap() = Mixer::new(); // its clock starts again too
+        let mut mixer = Mixer::new(); // its clock starts again too
+        mixer.quiet = self.shared.owner.quick_start();
+        *self.shared.mixer.lock().unwrap() = mixer;
         self.shared.set(State::Starting);
         let settings = self.shared.owner.boots()?;
         *self.shared.booted.lock().unwrap() = Some(settings.clone());
@@ -1010,7 +1022,11 @@ impl Runner {
             let outputs = phone.machine.take_outputs();
             let mut mixer = self.shared.mixer.lock().unwrap();
             mixer.push(samples_at(guest), outputs);
-            let (vibra, sounds, music) = (mixer.vibra, mixer.sounds(), mixer.streams());
+            if mixer.quiet {
+                mixer.skip(phone.state().awake());
+            }
+            let vibra = if mixer.quiet { 0 } else { mixer.vibra };
+            let (sounds, music) = mixer.heard();
             drop(mixer);
             let mut frame = self.shared.frame.lock().unwrap();
             let new = phone.new_picture(&mut frame.pixels);
