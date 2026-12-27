@@ -16,7 +16,7 @@ mod storage;
 
 pub use cable::{Cable, Ports, BUS_ID};
 pub use phone::{Files, Frame, Phone, State, Status};
-pub use phones::{Legacy, Phones};
+pub use phones::{taken_over, Legacy, Phones};
 pub use rm561::{find_firmware, MODEL, NAME, SCREEN};
 pub use sound::Mixer;
 pub use storage::{new_identity, reason};

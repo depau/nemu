@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui;
-use nemu_host::{find_firmware, Files, Phone, MODEL};
+use nemu_host::{find_firmware, taken_over, Files, Phone, MODEL};
 
 const HELP: &str = "\
 Usage: nemu [FIRMWARE] [--phone FOLDER] [--card FILE] [--no-jit]
@@ -94,6 +94,11 @@ fn run() -> Result<(), String> {
     let data = data_folder();
     let folder = arguments.phone.or_else(|| data.as_ref().map(|data| data.join(MODEL)));
     let folder = folder.ok_or("found no data folder; give one with --phone")?;
+    // The app for several phones has moved it.
+    let moved = data.as_deref().filter(|data| folder == data.join(MODEL) && !folder.exists()).and_then(taken_over);
+    if let Some(moved) = &moved {
+        println!("this phone is in {} now", moved.display());
+    }
     let firmware = match arguments.firmware {
         Some(given) => Some(find_firmware(&given).ok_or_else(|| {
             format!("{}: the firmware files of the RM-561 9.98 are not there", given.display())
@@ -104,7 +109,7 @@ fn run() -> Result<(), String> {
     let context = egui::Context::default();
     context.set_embed_viewports(false); // eframe does this only for a context of its own
     let repaint = context.clone();
-    let phone = Arc::new(Phone::open(&folder, Files { firmware, card: arguments.card, no_jit: arguments.no_jit }, move || repaint.request_repaint())?);
+    let phone = Arc::new(Phone::open(moved.as_ref().unwrap_or(&folder), Files { firmware, card: arguments.card, no_jit: arguments.no_jit }, move || repaint.request_repaint())?);
     phone.start();
     let _save = SaveAtEnd(phone.clone());
     window::show(context, phone, &folder).map_err(|e| e.to_string())

@@ -173,6 +173,18 @@ fn is_open(dir: &Path) -> bool {
     File::open(dir.join("lock")).is_ok_and(|f| matches!(f.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
 }
 
+/// The phone of `nemu-desktop` after [`Phones`] has taken it over, so that this window still finds it.
+pub fn taken_over(data: &Path) -> Option<PathBuf> {
+    let dirs = fs::read_dir(data.join("phones")).ok()?.flatten().map(|e| e.path());
+    let its = dirs.filter(|dir| is_phone(dir) && dir.join("phone.txt").exists());
+    its.max_by_key(|dir| read(dir).map_or(0, |d| number(&d, "used")))
+}
+
+/// What the description of a phone says, if it has one.
+pub(crate) fn described(dir: &Path) -> Option<Settings> {
+    read(dir).as_ref().map(settings)
+}
+
 /// What the Java app knew about its only phone.
 #[derive(Default)]
 pub struct Legacy {
@@ -1031,6 +1043,7 @@ mod tests {
         assert_eq!(all(&phones(&temp), "name"), ["Pixel"], "a window has the other one");
         drop(used);
         let phones = phones(&temp);
+        assert!(described(&taken_over(&temp.0).unwrap()).is_some_and(|s| made.contains(&s)));
         let mut names = all(&phones, "name");
         names.sort_by_key(|n| n.to_string());
         assert_eq!(names, [NAME, "Pixel"]);

@@ -11,6 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 use nemu_family_rap::{clock::ClockAdvance, dsp::samples_at, identity::Oddity, CPU_HZ};
 
 use crate::cable::{Cable, Plugged};
+use crate::phones::described;
 use crate::rm561::Rm561;
 use crate::saver::Saver;
 use crate::speed::{time, Governor, STARTING};
@@ -238,7 +239,7 @@ impl Phone {
         if storage.is_new() && files.firmware.is_none() {
             return Err("found no firmware for a new phone".into());
         }
-        let (settings, jit) = (storage.settings()?, !files.no_jit);
+        let (settings, jit) = (described(folder).map_or_else(|| storage.settings(), Ok)?, !files.no_jit);
         Self::of(storage, files, Box::new(Alone { settings, jit, changed }))
     }
 
