@@ -250,8 +250,18 @@ model name="NHM-5" family="dct3" alias="3310" firmware="5.79" {
 
 ## 5. Firmware and EEPROM sourcing
 
-**Answered 2026-12-27.** Only the listings were read; none of the files was
-downloaded or tried.
+**Answered 2026-12-27.** Later that day the user had the images downloaded. They are
+in `firmware/nhm5/`, which git ignores, with a list of sources and hashes. 5.13, 5.79,
+6.07 and the empty EEPROM area have MAME's CRC32; 6.39 is there with all 22 language
+packs. 5.79 is in a MAME set on archive.org, no longer at mobile-mp3.narod.ru.
+
+**First program on our CPU:** MADos, a free operating system for the 3310 (LGPL, built
+from [source](https://github.com/g3gg0/mados)), ran on `Cpu<Arm7tdmiBe>` in a throwaway
+machine of 130 lines, up to its main screen with the battery voltage. It needed RAM, flash, the
+LCD, FIQ 4 and 8, the CCONT's ADC, the slow counter (registers 4 and 5) and bit 7 of register
+0x18 to clear itself, but no DSP and no EEPROM. That makes it a good first goal for the machine.
+Its delays are counted loops that it calibrates with the slow counter. Stock 5.79
+started there too, but showed nothing.
 
 - **archive.org `Nokia_DCT3_firmwares` is alive, but its NHM-5 files are
   Windows `.exe` self-installers only** — `nhm5_579.exe`, `nhm5_mcu0639.exe`,
@@ -262,8 +272,8 @@ downloaded or tried.
   `N3310 v6.39 [EDITED OPER. LIST].fls`, plus `Nokia 3310 v6.39 (MCU + all
   PPM).zip` [H — index read 2026-12-27].
 - **A public 3310 virgin EEPROM exists**: `Nokia 3310 virgin EEPROM.pmm`,
-  192 KB (the size of the EEPROM area), same site [H]. Whether it is the
-  image that MAME lists is not checked: compare the CRC32 below.
+  same site [H]. It is the image that MAME lists, in 24 records of 0x2000 bytes with a
+  header of 9 bytes each (0x0B, three bytes of address, ...).
 - **MAME driver re-verified from current source** (`src/mame/nokia/
   nokia_3310.cpp`, BSD-3) [H]: v5.79 CRC32 `26b4f0df` SHA-1 `649de05e…`;
   virgin EEPROM loaded at chip offset **0x1D0000**, 0x30000 bytes, CRC32
@@ -284,24 +294,26 @@ downloaded or tried.
   and a public virgin EEPROM reference exists. nemu's support path — raw
   `.fls` via `load_fls`, optional user EEPROM via `load_fls_at(path,
   0x1D0000)`, synthesized template otherwise — then needs nothing that
-  nemu would have to ship [I: no file was tried, no template exists yet].
+  nemu would have to ship [I: no template exists yet].
 
 ### What an image says about itself
 
 A profile names no firmware version, so the family's crate has to read it from the image. All
-numbers in the image are big-endian. Not tried yet, because we have no image.
+numbers in the image are big-endian. All of this was checked with the images of 5.13, 5.79, 6.07 and
+6.39, except where it says otherwise.
 
 - **Version, date and model:** the word at flash offset 0x3C is the CPU address of a second word,
   which is the CPU address of the record: 32 bytes of text with the version, the date and the
   product type (`NHM-5`) on a line each. Subtract 0x200000 for the offset. In 3310 v5.79 the record
-  is at 0x2001FC [M, djr's [board-profiles.md](https://github.com/djr-747/nokia-dct3-emulator/blob/main/docs/board-profiles.md)].
+  is at 0x2001FC, as in all of ours [H, djr's [board-profiles.md](https://github.com/djr-747/nokia-dct3-emulator/blob/main/docs/board-profiles.md)].
   Without it, the image is not recognised.
 - **Language pack:** it starts with `PPM` and a 0 byte, then at +4 text in the same form:
-  version, date, product type, copyright. A few bytes further, its letter and a 0 byte: +0x28 in the
-  [source](https://nokiaport.de/RE/?p=ppm), whose offsets do not quite add up [M]. Its version and
-  date can differ from the program's.
+  version, date, product type, copyright. Its letter and a 0 byte are at +0x28
+  [H, [source](https://nokiaport.de/RE/?p=ppm)]. Its version and date can differ from the program's.
+  Modified images may have no mark: RetroHack 1.00 and ShadoW 8.1 have none at a 64 KB boundary,
+  and their version records say `V 01.00` and `MOD 8.1`.
 - **Where the language pack starts** depends on the version: 0x120000 before 3.24, 0x130000 from
-  4.06, 0x140000 from 5.47 [M, [table](http://www.nokia-tuning.net/index.php?s=flashadress)]. It fits the two single addresses that we
+  4.06, 0x140000 from 5.47 [H for 5.13 and later, [table](http://www.nokia-tuning.net/index.php?s=flashadress)]. It fits the two single addresses that we
   had. Look for the `PPM` at each 64 KB and do not rely on the table.
 - **Settings:** at 0x1D0000 in all versions [H, the same table and MAME].
 
