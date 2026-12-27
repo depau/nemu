@@ -153,6 +153,25 @@ Other documents refer to these numbers.
    played, with no model change; it makes no sound.
    See the boot log.
 
+7. **User sequencing, 2026-12-27 (user).** After the skinned Android app,
+   the next slices in order: (1) an emulator-management UI — a side panel
+   always shown (collapsible) on desktop/tablet folds, collapsed by default
+   on phones; the skin/face switch moves there, because the end key's
+   long-press is the power menu on the real phone and cannot be reused for
+   app functions. (2) audio and firmware-driven vibration (haptics channel
+   B). (3) modem emulation far enough that the phone reaches the internet —
+   only after a checkpoint and a written plan (explicit user stop). Later
+   milestone: the emulated USB cable — PC Suite filesystem browsing, SD
+   card exposure. Inputs to (1), same date: the sleeping phone renders a
+   white screen (expected: black, or a sleeping indicator); the end key
+   sends no key and its long-press currently switches the face — remove
+   that behaviour when the panel exists.
+8. **Same date, user.** The management UI also selects and loads device
+   profiles and their firmware — as a screen of its own, not necessarily
+   inside the running emulator: a profile list (today only RM-561; the
+   concept must show), firmware status per profile, and a per-profile
+   state slot. This generalizes the app's hardcoded firmware paths.
+
 ## Validation plan
 
 1. CPU: ARM926 SingleStepTests; interpreter is the oracle for any later JIT. ARMv4T suite for the 3310 core (adapted BE).
