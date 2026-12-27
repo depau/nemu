@@ -92,6 +92,7 @@ impl Settings {
         line("fake-sim", Some(if self.fake_sim { "yes" } else { "no" }.into()));
         line("fake-network", Some(if self.fake_network { "yes" } else { "no" }.into()));
         line("internet", Some(if self.internet { "yes" } else { "no" }.into()));
+        line("adapter", self.adapter.clone());
         text
     }
 
@@ -111,6 +112,7 @@ impl Settings {
                 ("fake-network", "no") => settings.fake_network = false,
                 ("internet", "yes") => settings.internet = true,
                 ("internet", "no") => settings.internet = false,
+                ("adapter", v) => settings.adapter = Some(v.into()),
                 _ => return Err(format!("unknown: {line}")),
             }
         }
