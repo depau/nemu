@@ -573,11 +573,16 @@ impl Message {
                 let fixed = [&[1], &s.address[..], &s.class, &[s.connectable.into(), s.access_codes.len() as u8]];
                 [&fixed.concat(), codes, &s.name].concat()
             }
-            Message::Air(Air::Page) => vec![2],
-            Message::Air(Air::Answer { status }) => vec![3, *status],
+            Message::Air(Air::Page { secure }) => vec![2, (*secure).into()],
+            Message::Air(Air::Answer { status, secure }) => vec![3, *status, (*secure).into()],
             Message::Air(Air::Hangup { reason }) => vec![4, *reason],
             Message::Air(Air::Data { flags, bytes }) => [&[5, *flags], &bytes[..]].concat(),
             Message::Air(Air::Delivered { count }) => [&[6][..], &count.to_be_bytes()].concat(),
+            Message::Air(Air::Pin(pin)) => [&[10], &pin[..]].concat(),
+            Message::Air(Air::Paired(key)) => [&[11], &key[..]].concat(),
+            Message::Air(Air::Proof(key)) => [&[12], &key[..]].concat(),
+            Message::Air(Air::Authenticated { status }) => vec![13, *status],
+            Message::Air(Air::Encrypted(on)) => vec![14, (*on).into()],
             Message::Alive => vec![7],
             Message::Status(s) => [&[8, s.paused.into()], s.links.as_flattened()].concat(),
             Message::Others(others) => {
@@ -609,11 +614,16 @@ impl Message {
                 let access_codes = codes.as_chunks().0.to_vec();
                 Message::State(State { address, class, name, connectable: connectable != 0, access_codes })
             }
-            (2, []) => Message::Air(Air::Page),
-            (3, &[status]) => Message::Air(Air::Answer { status }),
+            (2, &[secure]) => Message::Air(Air::Page { secure: secure != 0 }),
+            (3, &[status, secure]) => Message::Air(Air::Answer { status, secure: secure != 0 }),
             (4, &[reason]) => Message::Air(Air::Hangup { reason }),
             (5, [flags @ 0..=15, bytes @ ..]) => Message::Air(Air::Data { flags: *flags, bytes: bytes.to_vec() }),
             (6, &[a, b]) => Message::Air(Air::Delivered { count: u16::from_be_bytes([a, b]) }),
+            (10, pin) if pin.len() <= 16 => Message::Air(Air::Pin(pin.to_vec())),
+            (11, key) => Message::Air(Air::Paired(key.try_into().ok()?)),
+            (12, key) => Message::Air(Air::Proof(key.try_into().ok()?)),
+            (13, &[status]) => Message::Air(Air::Authenticated { status }),
+            (14, &[on]) => Message::Air(Air::Encrypted(on != 0)),
             (7, []) => Message::Alive,
             (8, [paused, links @ ..]) => {
                 Message::Status(Status { paused: *paused != 0, links: links.as_chunks().0.to_vec() })
@@ -648,11 +658,16 @@ mod tests {
             Message::Hello { id: [7; 8], port: 28471, age: 123_456, names: names() },
             Message::State(state),
             Message::State(State::default()),
-            Message::Air(Air::Page),
-            Message::Air(Air::Answer { status: 4 }),
+            Message::Air(Air::Page { secure: true }),
+            Message::Air(Air::Answer { status: 4, secure: false }),
             Message::Air(Air::Hangup { reason: 0x13 }),
             Message::Air(Air::Data { flags: 2, bytes: vec![0; 1021] }),
             Message::Air(Air::Delivered { count: 300 }),
+            Message::Air(Air::Pin(b"1234".to_vec())),
+            Message::Air(Air::Paired([5; 16])),
+            Message::Air(Air::Proof([6; 16])),
+            Message::Air(Air::Authenticated { status: 5 }),
+            Message::Air(Air::Encrypted(true)),
             Message::Alive,
             Message::Status(Status { paused: true, links: vec![[1; 6], [2; 6]] }),
             Message::Others(vec![([3; 8], "192.168.1.20:28470".parse().unwrap()), ([4; 8], "10.0.0.1:1".parse().unwrap())]),

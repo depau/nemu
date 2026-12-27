@@ -229,7 +229,99 @@ fn a_phone_that_floods_loses_its_link() {
     pair.connect();
     for _ in 0..10_000 {
         pair.0[1].from_air(pair.1, A, data(1021));
-        pair.0[1].from_air(pair.1, A, Air::Page);
+        pair.0[1].from_air(pair.1, A, Air::Page { secure: false });
     }
     assert!(pair.0[1].queue.len() < 2 * WAITING);
+}
+
+#[test]
+fn phones_pair_with_a_pin_and_know_each_other_later() {
+    let request = |event, of: Address| vec![[&[4, event, 6], &of[..]].concat()];
+    let done = |status| vec![vec![4, AUTHENTICATION_COMPLETE, 3, status, 1, 0]];
+    let pin = |to: Address, pin: &[u8; 4]| [&to[..], &[4], pin, &[0; 12]].concat();
+    let mut pair = Pair::new();
+    pair.connect();
+    let mut key = [0; 16];
+    for (typed, status) in [(b"4321", AUTHENTICATION_FAILED), (b"1234", 0)] {
+        pair.send(0, 0x0411, &[1, 0]);
+        assert_eq!(pair.run(5000), [request(LINK_KEY_REQUEST, B), vec![]]);
+        pair.send(0, 0x040C, &B);
+        assert_eq!(pair.run(5000), [request(PIN_REQUEST, B), vec![]]);
+        pair.send(0, 0x040D, &pin(B, b"1234"));
+        assert_eq!(pair.run(5000), [vec![], request(PIN_REQUEST, A)]);
+        pair.send(1, 0x040D, &pin(A, typed));
+        let [mut a, b] = pair.run(5000);
+        assert_eq!(a.pop(), done(status).pop());
+        if status == 0 {
+            key = a[0][9..25].try_into().unwrap();
+            let told = |of: Address| vec![[&[4, LINK_KEY, 23], &of[..], &key, &[0]].concat()];
+            assert_eq!([a, b], [told(B), told(A)]);
+        } else {
+            assert!(a.is_empty() && b.is_empty());
+        }
+    }
+    // later, the other way round
+    pair.send(1, 0x0406, &[1, 0, 0x13]);
+    pair.run(5000);
+    pair.connect();
+    let with_key = |of: Address, key: [u8; 16]| [&of[..], &key].concat();
+    for (theirs, status) in [(Some(key), 0), (Some([9; 16]), AUTHENTICATION_FAILED), (None, KEY_MISSING)] {
+        pair.send(1, 0x0411, &[1, 0]);
+        assert_eq!(pair.run(5000), [vec![], request(LINK_KEY_REQUEST, A)]);
+        pair.send(1, 0x040B, &with_key(A, key));
+        assert_eq!(pair.run(5000), [request(LINK_KEY_REQUEST, B), vec![]]);
+        match theirs {
+            Some(key) => pair.send(0, 0x040B, &with_key(B, key)),
+            None => pair.send(0, 0x040C, &B),
+        }
+        assert_eq!(pair.run(5000), [vec![], done(status)]);
+    }
+    pair.send(1, 0x0413, &[1, 0, 1]);
+    let encrypted = vec![vec![4, ENCRYPTION_CHANGE, 4, 0, 1, 0, 1]];
+    assert_eq!(pair.run(5000), [encrypted.clone(), encrypted]);
+}
+
+#[test]
+fn a_connection_that_must_be_secure_waits_for_the_pin() {
+    let complete = |status, of: Address| [&[4, 3, 11, status, 1, 0], &of[..], &[1, 0]].concat();
+    let pin = |to: Address, pin: &[u8; 4]| [&to[..], &[4], pin, &[0; 12]].concat();
+    for (secure, caller_asks) in [([1, 0], true), ([0, 1], false), ([1, 1], true)] {
+        for (typed, status) in [(b"1234", 0), (b"4321", AUTHENTICATION_FAILED)] {
+            let mut pair = Pair::new();
+            pair.send(1, 0x0C1A, &[2]);
+            (0..2).for_each(|i| pair.send(i, 0x0C20, &[secure[i]]));
+            pair.run(5000);
+            pair.send(0, 0x0405, &[&B[..], &[0x18, 0xCC, 1, 0, 0, 0, 1]].concat());
+            pair.run(5000);
+            pair.send(1, 0x0409, &[&A[..], &[1]].concat());
+            let (asks, asked) = if caller_asks { (0, 1) } else { (1, 0) };
+            let of = [B, A];
+            let got = pair.run(5000);
+            assert_eq!(got[asks], [[&[4, LINK_KEY_REQUEST, 6], &of[asks][..]].concat()], "{secure:?}");
+            assert!(got[asked].is_empty(), "nobody is connected yet");
+            pair.send(asks, 0x040C, &of[asks]);
+            pair.run(5000);
+            pair.send(asks, 0x040D, &pin(of[asks], b"1234"));
+            assert_eq!(pair.run(5000)[asked], [[&[4, PIN_REQUEST, 6], &of[asked][..]].concat()]);
+            pair.send(asked, 0x040D, &pin(of[asked], typed));
+            let got = pair.run(5000);
+            assert_eq!(got.each_ref().map(|g| g.last()), [Some(&complete(status, B)), Some(&complete(status, A))]);
+            assert_eq!(got.map(|g| g.len()), [if status == 0 { 2 } else { 1 }; 2], "with a key");
+            assert_eq!(pair.0[0].needs_real_time(), status == 0);
+        }
+    }
+
+    // the user does not want to type one
+    let mut pair = Pair::new();
+    pair.send(1, 0x0C1A, &[2]);
+    pair.send(0, 0x0C20, &[1]);
+    pair.run(5000);
+    pair.send(0, 0x0405, &[&B[..], &[0x18, 0xCC, 1, 0, 0, 0, 1]].concat());
+    pair.run(5000);
+    pair.send(1, 0x0409, &[&A[..], &[1]].concat());
+    pair.run(5000);
+    pair.send(0, 0x040C, &B);
+    pair.run(5000);
+    pair.send(0, 0x040E, &B);
+    assert_eq!(pair.run(5000), [vec![complete(KEY_MISSING, B)], vec![complete(KEY_MISSING, A)]]);
 }

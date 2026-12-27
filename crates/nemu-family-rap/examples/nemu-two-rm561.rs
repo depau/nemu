@@ -1,6 +1,6 @@
-//! Two RM-561 phones play a game over Bluetooth.
+//! Two RM-561 phones play a game, pair, or send a file over Bluetooth.
 //!
-//! `cargo run --release --example nemu-two-rm561 snake|rally [path/to/rm561__09.98.mcusw [icount limit [host|guest|replay-host|replay-guest]]]`
+//! `cargo run --release --example nemu-two-rm561 snake|rally|pair|file [path/to/rm561__09.98.mcusw [icount limit [host|guest|replay-host|replay-guest]]]`
 //!
 //! Each phone has a thread. They wait for each other after every slice of guest time to
 //! exchange the messages of their controllers, so every run is the same.
@@ -84,7 +84,7 @@ const SNAKE_GUEST: &Keys = &[
     (24_000_000_000, Key::DOWN, "play"),
     (25_000_000_000, Key::RIGHT, "down"),
 ];
-const SNAKE: Game = Game { host: SNAKE_HOST, guest: SNAKE_GUEST, meet: 12_400_000_000, end: 26_500_000_000 };
+const SNAKE: Game = Game { before: GAMES, host: SNAKE_HOST, guest: SNAKE_GUEST, meet: 12_400_000_000, end: 26_500_000_000 };
 const RALLY_HOST: &Keys = &[
     (7_700_000_000, Key::CENTRE, "rally"),
     (9_800_000_000, Key::CENTRE, "rally-menu"),
@@ -115,12 +115,120 @@ const RALLY_GUEST: &Keys = &[
     (31_000_000_000, Key::digit(1), "race"),
     (33_000_000_000, Key::SOFT_RIGHT, "race-later"),
 ];
-const RALLY: Game = Game { host: RALLY_HOST, guest: RALLY_GUEST, meet: 15_400_000_000, end: 36_000_000_000 };
+const RALLY: Game = Game { before: GAMES, host: RALLY_HOST, guest: RALLY_GUEST, meet: 15_400_000_000, end: 36_000_000_000 };
 
 /// What one phone tells the other after each slice.
 type Messages = (State, Vec<Air>);
 
+/// The end key. It is not in the matrix, so this is a name for [`Phone::run`] only.
+const END: Key = Key(100);
+/// Settings > Connectivity > Bluetooth > On, visible.
+const BLUETOOTH_ON: &Keys = &[
+    (1_500_000_000, Key::CENTRE, ""),
+    (4_800_000_000, Key::CENTRE, ""),
+    (6_000_000_000, Key::CENTRE, ""),
+    (6_300_000_000, Key::DOWN, ""),
+    (6_450_000_000, Key::LEFT, ""),
+    (6_600_000_000, Key::CENTRE, ""),
+    (7_000_000_000, Key::DOWN, ""),
+    (7_150_000_000, Key::DOWN, ""),
+    (7_300_000_000, Key::DOWN, ""),
+    (7_450_000_000, Key::DOWN, ""),
+    (7_600_000_000, Key::DOWN, ""),
+    (7_750_000_000, Key::DOWN, ""),
+    (7_900_000_000, Key::DOWN, ""),
+    (8_050_000_000, Key::DOWN, ""),
+    (8_250_000_000, Key::CENTRE, ""),
+    (8_600_000_000, Key::CENTRE, ""),
+    (9_000_000_000, Key::CENTRE, ""),
+    (9_400_000_000, Key::UP, ""),
+    (9_600_000_000, Key::CENTRE, ""),
+    (10_500_000_000, Key::CENTRE, ""),
+];
+/// The host is at its home screen: only there it says what it has received.
+const PAIR_HOST: &Keys = &[
+    (11_600_000_000, END, ""),
+    (20_300_000_000, Key::CENTRE, "accept-pairing"),
+    (20_900_000_000, Key::digit(1), "passcode"),
+    (21_100_000_000, Key::digit(2), ""),
+    (21_300_000_000, Key::digit(3), ""),
+    (21_500_000_000, Key::digit(4), ""),
+    (21_800_000_000, Key::CENTRE, ""),
+];
+/// Paired devices > Add new device, and the same passcode.
+const PAIR_GUEST: &Keys = &[
+    (11_600_000_000, Key::DOWN, ""),
+    (11_800_000_000, Key::DOWN, ""),
+    (12_000_000_000, Key::CENTRE, "paired-devices"),
+    (13_200_000_000, Key::CENTRE, ""),
+    (16_400_000_000, Key::digit(1), ""),
+    (16_800_000_000, Key::CENTRE, "devices-found"),
+    (18_000_000_000, Key::digit(1), "passcode"),
+    (18_200_000_000, Key::digit(2), ""),
+    (18_400_000_000, Key::digit(3), ""),
+    (18_600_000_000, Key::digit(4), ""),
+    (19_000_000_000, Key::CENTRE, ""),
+];
+const PAIR: Game =
+    Game { before: BLUETOOTH_ON, host: PAIR_HOST, guest: PAIR_GUEST, meet: 12_400_000_000, end: 23_500_000_000 };
+const FILE_HOST: &Keys = &[
+    (1_500_000_000, Key::CENTRE, ""),
+    (4_800_000_000, Key::CENTRE, ""),
+    (6_000_000_000, Key::CENTRE, ""),
+    (6_300_000_000, Key::DOWN, ""),
+    (6_450_000_000, Key::LEFT, ""),
+    (6_600_000_000, Key::CENTRE, ""),
+    (7_000_000_000, Key::DOWN, ""),
+    (7_150_000_000, Key::DOWN, ""),
+    (7_300_000_000, Key::DOWN, ""),
+    (7_450_000_000, Key::DOWN, ""),
+    (7_600_000_000, Key::DOWN, ""),
+    (7_750_000_000, Key::DOWN, ""),
+    (7_900_000_000, Key::DOWN, ""),
+    (8_050_000_000, Key::DOWN, ""),
+    (8_250_000_000, Key::CENTRE, ""),
+    (8_600_000_000, Key::CENTRE, ""),
+    (9_000_000_000, Key::CENTRE, ""),
+    (9_400_000_000, Key::UP, ""),
+    (9_600_000_000, Key::CENTRE, ""),
+    (10_500_000_000, Key::CENTRE, ""),
+    (11_600_000_000, END, ""),
+    (18_000_000_000, Key::CENTRE, "receive-from"),
+    (23_000_000_000, Key::CENTRE, "received"),
+    (24_500_000_000, Key::CENTRE, "received-files"),
+];
+/// Gallery > Tones > Alert tones, the first one, Send > Via Bluetooth.
+const FILE_GUEST: &Keys = &[
+    (1_500_000_000, Key::CENTRE, ""),
+    (4_800_000_000, Key::CENTRE, ""),
+    (5_600_000_000, Key::CENTRE, ""),
+    (6_000_000_000, Key::RIGHT, ""),
+    (6_200_000_000, Key::CENTRE, ""),
+    (6_700_000_000, Key::DOWN, ""),
+    (6_850_000_000, Key::DOWN, ""),
+    (7_000_000_000, Key::DOWN, ""),
+    (7_150_000_000, Key::DOWN, ""),
+    (7_500_000_000, Key::DOWN, ""),
+    (7_800_000_000, Key::CENTRE, ""),
+    (8_300_000_000, Key::DOWN, ""),
+    (8_450_000_000, Key::DOWN, ""),
+    (8_700_000_000, Key::CENTRE, ""),
+    (9_300_000_000, Key::SOFT_LEFT, "tones"),
+    (9_800_000_000, Key::DOWN, ""),
+    (9_950_000_000, Key::DOWN, ""),
+    (10_100_000_000, Key::DOWN, ""),
+    (10_300_000_000, Key::CENTRE, "options"),
+    (10_900_000_000, Key::UP, ""),
+    (11_800_000_000, Key::CENTRE, "send"),
+    (15_200_000_000, Key::CENTRE, "devices-found"),
+    (20_500_000_000, Key::digit(1), "sent"),
+];
+const FILE: Game =
+    Game { before: &[], host: FILE_HOST, guest: FILE_GUEST, meet: 12_400_000_000, end: 26_000_000_000 };
+
 struct Game {
+    /// What both do first.
+    before: &'static Keys,
     host: &'static Keys,
     guest: &'static Keys,
     /// By then both phones have switched Bluetooth on. The guest has just begun to search.
@@ -129,8 +237,8 @@ struct Game {
 }
 
 impl Game {
-    fn keys(&self, name: &str) -> &'static Keys {
-        if name == "host" { self.host } else { self.guest }
+    fn keys(&self, name: &str) -> Vec<(u64, Key, &'static str)> {
+        [self.before, if name == "host" { self.host } else { self.guest }].concat()
     }
 }
 
@@ -186,7 +294,7 @@ impl Phone {
         machine.set_identity(Identity::from_random(identity));
         machine.set_random_seed(*b"two nemu phones, never random!!!");
         let press = |&(at, key, screen): &_| [(at, key, Some(screen)), (at + KEY_HOLD, key, None)];
-        let mut keys: Vec<_> = GAMES.iter().chain(keys).flat_map(press).collect();
+        let mut keys: Vec<_> = keys.iter().flat_map(press).collect();
         keys.reverse();
         Ok(Phone { name: name.into(), machine, keys })
     }
@@ -198,7 +306,10 @@ impl Phone {
                 if let Some(screen) = screen.filter(|s| !s.is_empty()) {
                     save_frame(&self.machine, &format!("{}-{screen}", self.name));
                 }
-                self.machine.set_key(key, screen.is_some());
+                match key {
+                    END => self.machine.set_power_key(screen.is_some()),
+                    _ => self.machine.set_key(key, screen.is_some()),
+                }
             }
             // a slice ends a bit late, at a different point for each phone
             let left = until.saturating_sub(self.machine.cpu.icount);
@@ -230,7 +341,7 @@ fn exchange(machine: &RapMachine, to: &Sender<Messages>, from: &Receiver<Message
 
 /// Run both phones in this process.
 fn both(firmware: &Path, game: &Game, end: u64) -> Result<(), String> {
-    let keys = [("host", game.host), ("guest", game.guest)];
+    let keys = ["host", "guest"].map(|name| (name, game.keys(name)));
     let (to_guest, from_host) = channel();
     let (to_host, from_guest) = channel();
     let ends = [(to_guest, from_guest), (to_host, from_host)];
@@ -241,7 +352,7 @@ fn both(firmware: &Path, game: &Game, end: u64) -> Result<(), String> {
             .map(|((name, keys), (to, from))| {
                 scope.spawn(move || {
                     let stopped = || format!("{name}: the other phone has stopped");
-                    Phone::new(name, firmware, keys)?.run(end, |m| exchange(m, &to, &from).ok_or_else(stopped))
+                    Phone::new(name, firmware, &keys)?.run(end, |m| exchange(m, &to, &from).ok_or_else(stopped))
                 })
             })
             .collect();
@@ -257,7 +368,7 @@ fn one(firmware: &Path, game: &Game, end: u64, name: &str) -> Result<(), String>
         key.map_err(|e| format!("{}: {e}", path.display()))?,
         Names { phone: name.into(), ..Default::default() },
     );
-    let mut phone = Phone::new(name, firmware, game.keys(name))?;
+    let mut phone = Phone::new(name, firmware, &game.keys(name))?;
     phone.machine.record_bluetooth();
     let (mut met, mut paced) = (false, None);
     phone.run(end, |m| {
@@ -314,7 +425,7 @@ fn replay(firmware: &Path, game: &Game, end: u64, name: &str) -> Result<(), Stri
         Some(Input { time: time.parse().ok()?, packet })
     };
     let inputs = text.lines().map(read).collect::<Option<_>>().ok_or("the recording is damaged")?;
-    let mut phone = Phone::new(name, firmware, game.keys(name))?;
+    let mut phone = Phone::new(name, firmware, &game.keys(name))?;
     phone.machine.replay_bluetooth(inputs);
     phone.run(end, |_| Ok(()))
 }
@@ -327,8 +438,10 @@ fn main() -> ExitCode {
     let game = match &game[..] {
         "snake" => SNAKE,
         "rally" => RALLY,
+        "pair" => PAIR,
+        "file" => FILE,
         _ => {
-            eprintln!("error: the game can be \"snake\" or \"rally\", not {game:?}");
+            eprintln!("error: it can be \"snake\", \"rally\", \"pair\" or \"file\", not {game:?}");
             return ExitCode::FAILURE;
         }
     };

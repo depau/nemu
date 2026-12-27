@@ -103,7 +103,7 @@ fn a_copy_of_a_phone_stays_out_of_range() {
     assert_eq!(copy.group.same_address(own).map(|n| &n.device[..]), Some("a"));
     assert_eq!((a.group.same_address(own), members(&a), members(&b)), (None, vec!["b"], vec!["a"]));
     // b's messages still go to a
-    b.bluetooth.from_air(0, own, Air::Answer { status: 0 });
+    b.bluetooth.from_air(0, own, Air::Answer { status: 0, secure: false });
     a.bluetooth.from_phone(0, &[1, 0x01, 0x04, 5, 0x33, 0x8B, 0x9E, 8, 1]);
     assert!(std::iter::from_fn(|| a.bluetooth.to_phone(3_000_000)).any(|p| p[1] == 2 && p[4] == 2), "a finds b");
 }

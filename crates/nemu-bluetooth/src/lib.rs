@@ -35,6 +35,7 @@ const ACL_SIZE: u16 = 1021;
 const UNKNOWN_COMMAND: u8 = 0x01;
 const NO_CONNECTION: u8 = 0x02;
 const PAGE_TIMEOUT: u8 = 0x04;
+const AUTHENTICATION_FAILED: u8 = 0x05;
 const KEY_MISSING: u8 = 0x06;
 const LINK_LOST: u8 = 0x08;
 const TOO_MANY_LINKS: u8 = 0x09;
@@ -43,6 +44,7 @@ const DISALLOWED: u8 = 0x0C;
 const ACCEPT_TIMEOUT: u8 = 0x10;
 const PEER_POWER_OFF: u8 = 0x15;
 const ENDED_HERE: u8 = 0x16;
+const COLLISION: u8 = 0x23;
 
 // events
 const INQUIRY_COMPLETE: u8 = 0x01;
@@ -52,11 +54,15 @@ const CONNECTION_REQUEST: u8 = 0x04;
 const DISCONNECTION_COMPLETE: u8 = 0x05;
 const AUTHENTICATION_COMPLETE: u8 = 0x06;
 const NAME_COMPLETE: u8 = 0x07;
+const ENCRYPTION_CHANGE: u8 = 0x08;
 const REMOTE_FEATURES: u8 = 0x0B;
 const REMOTE_VERSION: u8 = 0x0C;
 const COMMAND_COMPLETE: u8 = 0x0E;
 const COMMAND_STATUS: u8 = 0x0F;
 const COMPLETED_PACKETS: u8 = 0x13;
+const PIN_REQUEST: u8 = 0x16;
+const LINK_KEY_REQUEST: u8 = 0x17;
+const LINK_KEY: u8 = 0x18;
 const PACKET_TYPE_CHANGED: u8 = 0x1D;
 const INQUIRY_RESULT_WITH_RSSI: u8 = 0x22;
 
@@ -88,16 +94,43 @@ pub struct State {
 /// both are in range.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Air {
-    /// "I want a connection."
-    Page,
-    /// To a page: 0 for yes, or the reason for no.
-    Answer { status: u8 },
+    /// "I want a connection." With `secure`, its controller first wants to know who is there.
+    Page { secure: bool },
+    /// To a page: 0 for yes, or the reason for no. With `secure`, the called side wants to know
+    /// who calls.
+    Answer { status: u8, secure: bool },
     /// The connection ends, for this reason.
     Hangup { reason: u8 },
     /// An ACL packet; `flags` are the four bits above the handle.
     Data { flags: u8, bytes: Vec<u8> },
     /// The phone has taken this many packets.
     Delivered { count: u16 },
+    /// "My user has typed this. Ask yours." PIN and key go as they are: what carries the
+    /// messages must keep them secret, and the phones trust each other's controllers.
+    Pin(Vec<u8>),
+    /// Both have typed the same: the key that they share from now on.
+    Paired(LinkKey),
+    /// "I know you from before. Do you have this key?"
+    Proof(LinkKey),
+    /// The end of a pairing that failed, or the answer to a proof, 0 for yes.
+    Authenticated { status: u8 },
+    /// The phones think that their link is encrypted from now on, or no longer.
+    Encrypted(bool),
+}
+
+pub type LinkKey = [u8; 16];
+
+/// How far a link is with proving who is at its ends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Proving {
+    /// This phone began, and its firmware looks for a key or asks for the PIN.
+    OwnKey,
+    OwnPin,
+    /// The other phone has to answer.
+    Sent,
+    /// The other phone began; the firmware here must have the same.
+    Proof(LinkKey),
+    Pin(Vec<u8>),
 }
 
 /// What the firmware has set. The defaults are those of the specification after a reset.
@@ -111,6 +144,8 @@ struct Settings {
     access_codes: Vec<[u8; 3]>,
     page_timeout: Time,
     accept_timeout: Time,
+    /// Every new connection must be secure.
+    secure: bool,
     /// Search results come with the signal strength.
     rssi: bool,
     /// How many ACL packets the phone can still take, if it wants to be asked.
@@ -128,6 +163,7 @@ impl Default for Settings {
             access_codes: vec![[0x33, 0x8B, 0x9E]],
             page_timeout: 0x2000 * SLOT,
             accept_timeout: 0x1F40 * SLOT,
+            secure: false,
             rssi: false,
             room: None,
             host_packets: u16::MAX,
@@ -139,8 +175,11 @@ impl Default for Settings {
 enum Stage {
     /// This phone calls, until then.
     Calling(Time),
-    /// The other one calls; the firmware has until then to decide.
-    Called(Time),
+    /// The other one calls; the firmware has until then to decide. With its `secure`.
+    Called(Time, bool),
+    /// Both want it, and it opens when they have proved who they are. The firmware only hears
+    /// the requests for key and PIN until then.
+    Securing,
     /// The firmware knows it since then.
     Open(Time),
 }
@@ -150,6 +189,7 @@ struct Link {
     peer: Address,
     handle: u16,
     stage: Stage,
+    proving: Option<Proving>,
 }
 
 #[derive(Debug)]
@@ -286,7 +326,7 @@ impl Controller {
         let link = self.links.iter().position(|l| l.peer == peer);
         let stage = link.map(|i| self.links[i].stage);
         match (message, stage) {
-            (Air::Page, stage) => {
+            (Air::Page { secure }, stage) => {
                 // Both call: the lower address wins, and the other one has to take the call.
                 if matches!(stage, Some(Stage::Calling(_))) && self.address < peer {
                     return;
@@ -301,16 +341,18 @@ impl Controller {
                     return; // it gets no answer, like from a real phone
                 }
                 let until = now + self.settings.accept_timeout;
-                if self.add_link(peer, Stage::Called(until)) {
+                if self.add_link(peer, Stage::Called(until, secure)) {
                     let class = self.peers.get(&peer).map_or([0; 3], |p| p.class);
                     self.event(now, CONNECTION_REQUEST, &[&peer[..], &class, &[1]].concat());
                 } else {
-                    self.air.push_back((peer, Air::Answer { status: TOO_MANY_LINKS }));
+                    self.air.push_back((peer, Air::Answer { status: TOO_MANY_LINKS, secure: false }));
                 }
             }
-            (Air::Answer { status }, Some(Stage::Calling(_))) => self.connected(now, link.unwrap(), status),
+            (Air::Answer { status, secure }, Some(Stage::Calling(_))) => {
+                self.agreed(now, link.unwrap(), status, self.settings.secure, secure);
+            }
             // too late: this phone has given up
-            (Air::Answer { status: 0 }, None) => {
+            (Air::Answer { status: 0, .. }, None) => {
                 self.air.push_back((peer, Air::Hangup { reason: LINK_LOST }));
             }
             (Air::Hangup { reason }, Some(_)) => self.hung_up(now, peer, reason),
@@ -325,18 +367,122 @@ impl Controller {
                 let [c, d] = count.to_le_bytes();
                 self.event(now, COMPLETED_PACKETS, &[1, a, b, c, d]);
             }
+            (message, Some(Stage::Open(_) | Stage::Securing)) => self.prove(now, link.unwrap(), message),
             _ => {}
+        }
+    }
+
+    /// A message about who the phones are, for an open link.
+    fn prove(&mut self, now: Time, link: usize, message: Air) {
+        let Link { peer, handle, ref proving, .. } = self.links[link];
+        let [lo, hi] = handle.to_le_bytes();
+        let (own, event) = match (message, proving) {
+            (Air::Pin(pin), None) => (Some(Proving::Pin(pin)), PIN_REQUEST),
+            (Air::Proof(key), None) => (Some(Proving::Proof(key)), LINK_KEY_REQUEST),
+            // both began
+            (Air::Pin(_) | Air::Proof(_), Some(_)) => {
+                return self.air.push_back((peer, Air::Authenticated { status: COLLISION }));
+            }
+            (Air::Paired(key), Some(Proving::Sent)) => {
+                self.event(now, LINK_KEY, &[&peer[..], &key, &[0]].concat());
+                return self.settled(now, link, 0, true);
+            }
+            (Air::Authenticated { status }, Some(Proving::Sent)) => return self.settled(now, link, status, true),
+            (Air::Encrypted(on), _) if matches!(self.links[link].stage, Stage::Open(_)) => return self.event(now, ENCRYPTION_CHANGE, &[0, lo, hi, on.into()]),
+            _ => return,
+        };
+        self.links[link].proving = own;
+        self.event(now, event, &peer);
+    }
+
+    /// The firmware has answered a request for a key or a PIN. `None`: it has none.
+    fn proved(&mut self, now: Time, peer: Address, key: Option<LinkKey>, pin: Option<&[u8]>) {
+        let Some(i) = self.links.iter().position(|l| l.peer == peer) else { return };
+        // for the other phone, and what this one is told: a status, and whether it asked
+        let (answer, settled) = match (self.links[i].proving.take(), key, pin) {
+            (Some(Proving::OwnKey), Some(key), _) => {
+                self.links[i].proving = Some(Proving::Sent);
+                (Air::Proof(key), None)
+            }
+            (Some(Proving::OwnKey), None, _) => {
+                self.links[i].proving = Some(Proving::OwnPin);
+                return self.event(now, PIN_REQUEST, &peer);
+            }
+            (Some(Proving::OwnPin), _, Some(pin)) => {
+                self.links[i].proving = Some(Proving::Sent);
+                (Air::Pin(pin.to_vec()), None)
+            }
+            // The other phone has heard nothing yet, except that this one would ask.
+            (Some(Proving::OwnPin), _, None) => {
+                if self.links[i].stage == Stage::Securing {
+                    self.air.push_back((peer, Air::Hangup { reason: KEY_MISSING }));
+                }
+                return self.settled(now, i, KEY_MISSING, true);
+            }
+            (Some(Proving::Pin(theirs)), _, Some(ours)) if theirs == ours => {
+                // It only has to differ from others; no secret depends on it.
+                let mut key = [0u8; 16];
+                let source = [&self.address[..], &peer, ours, &now.to_le_bytes()].concat();
+                source.iter().enumerate().for_each(|(i, b)| key[i % 16] = key[i % 16].wrapping_mul(31).wrapping_add(*b));
+                self.event(now, LINK_KEY, &[&peer[..], &key, &[0]].concat());
+                (Air::Paired(key), Some(0))
+            }
+            (Some(Proving::Proof(theirs)), Some(ours), _) if theirs == ours => {
+                (Air::Authenticated { status: 0 }, Some(0))
+            }
+            (Some(Proving::Pin(_)), _, Some(_)) | (Some(Proving::Proof(_)), Some(_), _) => {
+                (Air::Authenticated { status: AUTHENTICATION_FAILED }, Some(AUTHENTICATION_FAILED))
+            }
+            (Some(Proving::Pin(_) | Proving::Proof(_)), ..) => {
+                (Air::Authenticated { status: KEY_MISSING }, Some(KEY_MISSING))
+            }
+            // nobody has asked
+            (other, ..) => {
+                self.links[i].proving = other;
+                return;
+            }
+        };
+        self.air.push_back((peer, answer));
+        if let Some(status) = settled {
+            self.settled(now, i, status, false);
         }
     }
 
     /// Room for a link to `peer`? Then begin one.
     fn add_link(&mut self, peer: Address, stage: Stage) -> bool {
         let handle = (1..=LINKS as u16).find(|h| self.links.iter().all(|l| l.handle != *h));
-        self.links.extend(handle.map(|handle| Link { peer, handle, stage }));
+        self.links.extend(handle.map(|handle| Link { peer, handle, stage, proving: None }));
         handle.is_some()
     }
 
-    /// A call was answered, by whichever side.
+    /// A call was answered, by whichever side. If one side wants it, the phones first prove who
+    /// they are; if this one does, or both, the caller begins.
+    fn agreed(&mut self, at: Time, link: usize, status: u8, begin: bool, other: bool) {
+        if status != 0 || !(begin || other) {
+            return self.connected(at, link, status);
+        }
+        let l = &mut self.links[link];
+        l.stage = Stage::Securing;
+        if begin {
+            l.proving = Some(Proving::OwnKey);
+            let peer = l.peer;
+            self.event(at, LINK_KEY_REQUEST, &peer);
+        }
+    }
+
+    /// The phones have proved who they are, or not. Who asked for that hears of it; a link that
+    /// waited for it opens or fails on both sides.
+    fn settled(&mut self, at: Time, link: usize, status: u8, asked: bool) {
+        self.links[link].proving = None;
+        if self.links[link].stage == Stage::Securing {
+            self.connected(at, link, status);
+        } else if asked {
+            let [lo, hi] = self.links[link].handle.to_le_bytes();
+            self.event(at, AUTHENTICATION_COMPLETE, &[status, lo, hi]);
+        }
+    }
+
+    /// A call was answered and is secure, or failed.
     fn connected(&mut self, at: Time, link: usize, status: u8) {
         let l = &mut self.links[link];
         l.stage = Stage::Open(at);
@@ -412,12 +558,12 @@ impl Controller {
     fn give_up(&mut self, now: Time) {
         let late = |l: &Link| match l.stage {
             Stage::Calling(until) if until <= now => Some((until, PAGE_TIMEOUT)),
-            Stage::Called(until) if until <= now => Some((until, ACCEPT_TIMEOUT)),
+            Stage::Called(until, _) if until <= now => Some((until, ACCEPT_TIMEOUT)),
             _ => None,
         };
         while let Some((i, (at, status))) = self.links.iter().enumerate().find_map(|(i, l)| Some((i, late(l)?))) {
             if status == ACCEPT_TIMEOUT {
-                self.air.push_back((self.links[i].peer, Air::Answer { status }));
+                self.air.push_back((self.links[i].peer, Air::Answer { status, secure: false }));
             }
             self.connected(at, i, status);
         }
@@ -461,7 +607,7 @@ impl Controller {
                 } else if !self.add_link(peer, Stage::Calling(until)) {
                     TOO_MANY_LINKS
                 } else {
-                    self.air.push_back((peer, Air::Page));
+                    self.air.push_back((peer, Air::Page { secure: self.settings.secure }));
                     0
                 };
                 return started(self, status);
@@ -479,25 +625,60 @@ impl Controller {
             // ponytail: the role is not switched when the phone asks for it here.
             (0x0409 | 0x040A, &[a, b, c, d, e, f, reason]) => {
                 let peer = [a, b, c, d, e, f];
-                let called = |l: &Link| l.peer == peer && matches!(l.stage, Stage::Called(_));
-                let Some(i) = self.links.iter().position(called) else {
+                let called = |(i, l): (usize, &Link)| match l.stage {
+                    Stage::Called(_, secure) if l.peer == peer => Some((i, secure)),
+                    _ => None,
+                };
+                let Some((i, caller)) = self.links.iter().enumerate().find_map(called) else {
                     return started(self, NO_CONNECTION);
                 };
+                let own = settings.secure;
                 let status = if opcode == 0x0409 { 0 } else { reason };
                 started(self, 0);
-                self.air.push_back((peer, Air::Answer { status }));
-                return self.connected(at, i, status);
+                self.air.push_back((peer, Air::Answer { status, secure: own }));
+                return self.agreed(at, i, status, own && !caller, caller);
             }
-            // about a connection: packet types, authentication, remote features and version
-            (0x040F | 0x0411 | 0x041B | 0x041D, &[lo, hi, ref rest @ ..]) => {
+            // Link key or PIN, or none. These are confirmed with the address.
+            (0x040B..=0x040E, &[a, b, c, d, e, f, ref rest @ ..]) => {
+                let peer = [a, b, c, d, e, f];
+                self.event(at, COMMAND_COMPLETE, &[&[1, lo, hi, 0], &peer[..]].concat());
+                let (key, pin) = match (opcode, rest) {
+                    (0x040B, rest) => (rest.first_chunk().copied(), None),
+                    (0x040D, &[len, ref pin @ ..]) => (None, pin.get(..len.min(16).into())),
+                    _ => (None, None),
+                };
+                return self.proved(at, peer, key, pin);
+            }
+            // authentication
+            (0x0411, &[lo, hi, ..]) => {
+                let Some(peer) = self.open_link(&[lo, hi]).map(|l| l.peer) else {
+                    return started(self, NO_CONNECTION);
+                };
+                let link = self.links.iter_mut().find(|l| l.peer == peer).expect("it is open");
+                if link.proving.is_some() {
+                    return started(self, DISALLOWED);
+                }
+                link.proving = Some(Proving::OwnKey);
+                started(self, 0);
+                return self.event(at, LINK_KEY_REQUEST, &peer);
+            }
+            // encryption
+            (0x0413, &[lo, hi, on]) => {
+                let Some(peer) = self.open_link(&[lo, hi]).map(|l| l.peer) else {
+                    return started(self, NO_CONNECTION);
+                };
+                started(self, 0);
+                self.air.push_back((peer, Air::Encrypted(on != 0)));
+                return self.event(at, ENCRYPTION_CHANGE, &[0, lo, hi, on]);
+            }
+            // about a connection: packet types, remote features and version
+            (0x040F | 0x041B | 0x041D, &[lo, hi, ref rest @ ..]) => {
                 if self.open_link(&[lo, hi]).is_none() {
                     return started(self, NO_CONNECTION);
                 }
                 started(self, 0);
                 let (event, status, answer): (_, _, &[u8]) = match opcode {
                     0x040F => (PACKET_TYPE_CHANGED, 0, rest),
-                    // ponytail: no pairing between emulated phones yet
-                    0x0411 => (AUTHENTICATION_COMPLETE, KEY_MISSING, &[]),
                     0x041B => (REMOTE_FEATURES, 0, &FEATURES),
                     _ => (REMOTE_VERSION, 0, &VERSION),
                 };
@@ -571,6 +752,11 @@ impl Controller {
                 settings.accept_timeout = Time::from(u16::from_le_bytes([lo, hi])) * SLOT;
                 vec![0]
             }
+            // Authenticate every connection. The 2700 sets it before it calls a phone to pair.
+            (0x0C20, &[on]) => {
+                settings.secure = on != 0;
+                vec![0]
+            }
             (0x0C45, &[mode]) => {
                 settings.rssi = mode != 0;
                 vec![0]
@@ -582,8 +768,8 @@ impl Controller {
                 vec![if self.open_link(&[lo, hi]).is_some() { 0 } else { NO_CONNECTION }, lo, hi]
             }
             // Accepted, and without a meaning where there is no radio: event mask and filter,
-            // scan timing, authentication and encryption for everyone, scan types, channels.
-            (0x0C01 | 0x0C05 | 0x0C1C | 0x0C1E | 0x0C20 | 0x0C22 | 0x0C26 | 0x0C3F | 0x0C43 | 0x0C47 | 0x0C49, _) => {
+            // scan timing, encryption for everyone, scan types, channels.
+            (0x0C01 | 0x0C05 | 0x0C1C | 0x0C1E | 0x0C22 | 0x0C26 | 0x0C3F | 0x0C43 | 0x0C47 | 0x0C49, _) => {
                 vec![0]
             }
             (0x1001, _) => [&[0, VERSION[0], 0, 0], &VERSION[..]].concat(),

@@ -209,6 +209,8 @@ pub struct BtState {
     /// When it will be clear to send.
     clear_at: Option<u64>,
     answers: VecDeque<(u64, Vec<u8>)>,
+    /// How many bytes of the first one the host has already.
+    given: usize,
     /// Pin interrupts: enabled, and wanted level.
     pub(crate) irq_enabled: u32,
     pub(crate) irq_on_high: u32,
@@ -233,6 +235,7 @@ impl BtState {
             self.clear_to_send = false;
             self.clear_at = None;
             self.answers.clear();
+            self.given = 0;
             self.controller.power_off();
         }
     }
@@ -300,7 +303,19 @@ impl Bluetooth {
             }
             s.answers.push_back((now, packet));
         }
-        while s.answers.front().is_some_and(|a| a.0 <= now && dma.receive(RX_DATA, &a.1, bus, &mut intc)) {
+        // A packet of 1021 bytes of data is longer than the firmware's ring, so it goes in parts.
+        while let Some((_, packet)) = s.answers.front().filter(|a| a.0 <= now) {
+            let (given, len) = (s.given, packet.len());
+            let part = &packet[given..len.min(given + dma.room(RX_DATA))];
+            let end = given + part.len();
+            if part.is_empty() || !dma.receive(RX_DATA, part, bus, &mut intc) {
+                break;
+            }
+            s.given = end;
+            if end < len {
+                break;
+            }
+            s.given = 0;
             let bytes = s.answers.pop_front().unwrap().1;
             if bytes[0] == 6 {
                 // It changes speed now. The driver waits for CTS to go away and

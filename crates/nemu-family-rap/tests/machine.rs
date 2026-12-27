@@ -735,6 +735,24 @@ fn the_bluetooth_chip_answers_its_makers_commands_and_passes_on_the_others() {
 }
 
 #[test]
+fn a_bluetooth_packet_may_be_longer_than_the_ring() {
+    let mut m = bluetooth_machine();
+    m.run(20 * MS).unwrap();
+    m.cpu.bus_mut().write32(0x2003_1DD4, 0x20).unwrap();
+    // the ring is as good as full: 100 of 1024 bytes are free
+    m.cpu.bus_mut().write32(0x2004_2480, 100).unwrap();
+    bluetooth_send(&mut m, &[1, 0x14, 0x0C, 0]); // read name: 256 bytes
+    m.run(3 * MS).unwrap();
+    let free = |m: &mut RapMachine| m.cpu.bus_mut().read32(0x2004_2480).unwrap();
+    assert_eq!(free(&mut m), 0);
+    for (taken, left) in [(100, 0), (50, 0), (100, 94)] {
+        m.cpu.bus_mut().write32(0x2004_24C0, taken).unwrap();
+        m.run(MS).unwrap();
+        assert_eq!(free(&mut m), left);
+    }
+}
+
+#[test]
 fn a_recorded_bluetooth_controller_can_be_replayed() {
     let run = |replay: Option<Vec<bluetooth::Input>>| {
         let mut m = bluetooth_machine();

@@ -172,6 +172,12 @@ impl DmaState {
         len
     }
 
+    /// How many bytes the ring takes that listens to `device`; 0 if there is none.
+    pub(crate) fn room(&self, device: u32) -> usize {
+        let listens = |n: &usize| self.ring[MODE][*n] == FROM_DEVICE && self.ring[DEVICE][*n] == device;
+        (0..4).find(listens).map_or(0, |n| self.ring[FREE][n] as usize)
+    }
+
     /// Store `bytes` from `device` in the ring that listens to it. False if
     /// there is none, or no room: the device keeps them.
     pub(crate) fn receive(&mut self, device: u32, bytes: &[u8], bus: &mut PhysBus, intc: &mut IntcState) -> bool {
