@@ -1404,6 +1404,17 @@ impl RapMachine {
         f(&mut self.bluetooth.lock().unwrap().controller, self.board.hz.count(self.guest_time(), 1_000_000))
     }
 
+    /// Use a real Bluetooth adapter from now on, or Nemu's own controller again. Before the first
+    /// [`RapMachine::run`].
+    pub fn set_bluetooth_adapter(&self, adapter: Option<nemu_bluetooth::Adapter>) {
+        self.bluetooth.lock().unwrap().adapter = adapter;
+    }
+
+    /// The same as [`RapMachine::with_bluetooth`] for that adapter. `None` if there is none.
+    pub fn with_adapter<T>(&self, f: impl FnOnce(&mut nemu_bluetooth::Adapter) -> T) -> Option<T> {
+        self.bluetooth.lock().unwrap().adapter.as_mut().map(f)
+    }
+
     /// Keep the packets of the Bluetooth controller from now on, for
     /// [`RapMachine::replay_bluetooth`]. Before the first [`RapMachine::run`].
     pub fn record_bluetooth(&mut self) {

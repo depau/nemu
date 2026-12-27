@@ -6,12 +6,18 @@
 //! between them, in one program or over a network. Being in range means that messages get
 //! through; whether a phone can be found or called is decided by its firmware.
 //!
+//! [`Adapter`] is for a real controller in its place.
+//!
 //! No sockets, no threads and no clock: every call gets the guest's time in microseconds, so
 //! the same calls give the same packets.
 //!
 //! Layouts and numbers are from the Bluetooth Core Specification, volume "Host Controller
 //! Interface". The commands are those that the Nokia 2700 classic uses
 //! (docs/research/2026-12-27-rm561-bluetooth.md, 4.1).
+
+mod adapter;
+
+pub use adapter::{Adapter, Parts};
 
 use std::collections::{BTreeMap, VecDeque};
 

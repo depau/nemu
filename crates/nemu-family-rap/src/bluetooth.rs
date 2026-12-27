@@ -1,5 +1,5 @@
 //! Bluetooth chip (BCM2048): three pins, its transport and its maker's commands. Standard
-//! commands go to a [`Controller`], which is the same for every chip.
+//! commands go to a [`Controller`], which is the same for every chip, or to a real [`Adapter`].
 //!
 //! The link is the one Linux's `hci_nokia` driver calls H4+: H4 packets, padded
 //! to an even length, plus Nokia's own types 6 (negotiation) and 7 (alive).
@@ -30,7 +30,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use nemu_bluetooth::Controller;
+use nemu_bluetooth::{Adapter, Controller};
 
 use crate::{board::BluetoothChip, dma::DmaState, intc::IntcState, Board, Hz, PhysBus};
 
@@ -195,6 +195,8 @@ pub struct BtState {
     pub(crate) replay: Option<VecDeque<Input>>,
     /// See [`crate::RapMachine::with_bluetooth`].
     pub(crate) controller: Controller,
+    /// Takes the controller's place, see [`crate::RapMachine::set_bluetooth_adapter`].
+    pub(crate) adapter: Option<Adapter>,
     /// Out of reset, so it holds the host awake. It never lets go: the firmware
     /// would only use that to switch the receiver off.
     running: bool,
@@ -239,7 +241,10 @@ impl BtState {
             self.clear_at = None;
             self.answers.clear();
             self.given = 0;
-            self.controller.power_off();
+            match &mut self.adapter {
+                Some(adapter) => adapter.power_off(),
+                None => self.controller.power_off(),
+            }
         }
     }
 
@@ -248,7 +253,11 @@ impl BtState {
         if let Some(replay) = &mut self.replay {
             return replay.pop_front_if(|i| i.time <= now).map(|i| i.packet);
         }
-        let mut packet = self.controller.to_phone(self.hz.count(now, 1_000_000))?;
+        let time = self.hz.count(now, 1_000_000);
+        let mut packet = match &mut self.adapter {
+            Some(adapter) => adapter.to_phone(time),
+            None => self.controller.to_phone(time),
+        }?;
         if packet.len() % 2 == 1 {
             packet.push(0);
         }
@@ -287,7 +296,11 @@ impl Bluetooth {
         }
         for (sent_at, bytes) in dma.run_to(TX_DATA, hz.0 * 10 / BAUD, now, bus, &mut intc) {
             if let Some(packet) = standard(&bytes) {
-                s.controller.from_phone(hz.count(sent_at, 1_000_000), packet);
+                let time = hz.count(sent_at, 1_000_000);
+                match &mut s.adapter {
+                    Some(adapter) => adapter.from_phone(time, packet),
+                    None => s.controller.from_phone(time, packet),
+                }
             } else if let Some(a) = answer(&bytes, maker) {
                 if let [1, 0x01, 0xFC, 6, a, b, c, d, e, f, ..] = bytes[..] {
                     s.controller.set_address([a, b, c, d, e, f]);
