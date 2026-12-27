@@ -113,19 +113,21 @@ fallback, and the experiment below settles it.
 ### 1.5 Does 3310 firmware depend on instruction-level cycle counts?
 
 nemu's clock is one tick per retired instruction; a real ARM7TDMI takes
-several cycles for many instructions. Reviewed 2026-12-28, no code [H
-unless noted]:
+several cycles for many instructions. Reviewed 2026-12-27 from other
+projects' documents and MAME's source. **The firmware itself was not
+searched for delay loops.**
 
 - djr runs stock firmware on a cycle-approximate mGBA core (GBA waitstate
   numbers, empirically calibrated to ~2.7 cycles/instruction) and calls
   the result "faithful-relative, approximate-absolute" — the full UI runs
   [H, architecture-3310.md].
-- The 3310 firmware's absolute-time dependencies go through devices, not
-  instruction counts: MAD2 programmable timer (MAME models 33055/256 Hz
-  and 1057 Hz), the 1 kHz FIQ8, CCONT RTC, watchdogs, LCD serial rate
-  [H, MAME driver]. In nemu those advance by icount deltas — same
-  machinery as the 2700's timers. Delay loops against them stay
-  deterministic under any effective-CPI constant.
+- The phone has clocks of its own: MAD2 programmable timer (MAME models
+  33055/256 Hz and 1057 Hz), FIQ8 (1 kHz in MAME, 100 Hz per bitplane),
+  CCONT RTC, watchdogs [M, MAME driver]. In nemu those advance by icount
+  deltas, as the 2700's timers do. That the firmware takes all its times
+  from them is an assumption [I]: a delay made of counted instructions
+  would last wrong by the ratio of the real cost of its loop to the
+  average.
 - Only counter-example found: bitplane's LLE-DSP stall at a provisional
   13 MHz rate — native ROM6 code, out of M3 scope (HLE responder) [H].
 - ngfxe times instructions differently per core (ARM9TDMI cycle classes
@@ -133,8 +135,9 @@ unless noted]:
   core) and phones run on both: the CPI is a family-layer modeling
   constant, not a core property [H].
 
-Answer: nothing in M3 scope depends on instruction-level cycle counts,
-and the question is identical for both cores. The DCT3 family converts
+Answer: no dependence on instruction-level cycle counts is known, but the
+first boot has to show it. The question is the same for both cores, so it
+does not decide between them. The DCT3 family converts
 icount to guest time with an effective-CPI constant (djr's ~2.7 is the
 starting value); the 2700's speed machinery is untouched. Backstop if a
 hidden dependency appears: a hash-pinned boot-to-idle instruction-count
@@ -215,9 +218,9 @@ anchor). Do not treat as final until the open items resolve.
 
 ```kdl
 model name="NHM-5" family="dct3" alias="3310" firmware="5.79" {
-    // Entry: flash mapped at 0x200000, code at 0x2000040 after the boot ROM
+    // Entry: flash mapped at 0x200000, code at 0x200040 after the boot ROM
     // (or mad_reset.S) hands off. First four bytes 20 65 0F 59.
-    entry 0x2000040 evidence="H"
+    entry 0x200040 evidence="H"
 
     component "cpu" id="arm7tdmi" evidence="H" core="arm7tdmi" endian="big" {
         clock-hz 13000000 evidence="H"
@@ -247,18 +250,20 @@ model name="NHM-5" family="dct3" alias="3310" firmware="5.79" {
 
 ## 5. Firmware and EEPROM sourcing
 
-**Answered 2026-12-28.**
+**Answered 2026-12-27.** Only the listings were read; none of the files was
+downloaded or tried.
 
 - **archive.org `Nokia_DCT3_firmwares` is alive, but its NHM-5 files are
   Windows `.exe` self-installers only** — `nhm5_579.exe`, `nhm5_mcu0639.exe`,
   `nhm-5_5.13.exe`, `nhm5_mcu0633.exe` and more; no plain `.fls` for the
-  3310 in the full 4000-line listing [H — listing read 2026-12-28].
+  3310 in the full listing [H — listing read 2026-12-27].
 - **cosconor.fr hosts raw `.fls` in a browsable index**: `3310 v6.39
   Converted MCU+PPM B.fls` (1.8 MB), `FuBu3310 v6.39 (PPM B).fls` (2.0 MB),
   `N3310 v6.39 [EDITED OPER. LIST].fls`, plus `Nokia 3310 v6.39 (MCU + all
-  PPM).zip` [H — index read 2026-12-28].
+  PPM).zip` [H — index read 2026-12-27].
 - **A public 3310 virgin EEPROM exists**: `Nokia 3310 virgin EEPROM.pmm`,
-  192 KB (`0x30000` bytes — exactly the EEPROM area size), same site [H].
+  192 KB (the size of the EEPROM area), same site [H]. Whether it is the
+  image that MAME lists is not checked: compare the CRC32 below.
 - **MAME driver re-verified from current source** (`src/mame/nokia/
   nokia_3310.cpp`, BSD-3) [H]: v5.79 CRC32 `26b4f0df` SHA-1 `649de05e…`;
   virgin EEPROM loaded at chip offset **0x1D0000**, 0x30000 bytes, CRC32
@@ -269,8 +274,7 @@ model name="NHM-5" family="dct3" alias="3310" firmware="5.79" {
   bitplane's capture is a private 8210 ROM6, its 3310 trials note "the
   NHM-5 mask is not acquired" [H]; djr boots with an HLE responder and no
   ROM6. Not a blocker for M3 (HLE path).
-- **Takedown climate: none found.** Both indexes verified live 2026-12-28;
-  no takedown reports surfaced.
+- Both indexes were online on 2026-12-27. Takedowns were not researched.
 - djr's compiled-in factory EEPROM defaults are GPL-2-derived data — nemu
   ships nothing of them; it synthesizes its own template under the
   documented records grammar (version 3, base record 0x4800 for NHM-5,
@@ -279,8 +283,27 @@ model name="NHM-5" family="dct3" alias="3310" firmware="5.79" {
   v6.39; a v5.79 rar of matching size exists at mobile-mp3.narod.ru [M])
   and a public virgin EEPROM reference exists. nemu's support path — raw
   `.fls` via `load_fls`, optional user EEPROM via `load_fls_at(path,
-  0x1D0000)`, synthesized template otherwise — is fully reproducible
-  from public sources without shipping anything [H].
+  0x1D0000)`, synthesized template otherwise — then needs nothing that
+  nemu would have to ship [I: no file was tried, no template exists yet].
+
+### What an image says about itself
+
+A profile names no firmware version, so the family's crate has to read it from the image. All
+numbers in the image are big-endian. Not tried yet, because we have no image.
+
+- **Version, date and model:** the word at flash offset 0x3C is the CPU address of a second word,
+  which is the CPU address of the record: 32 bytes of text with the version, the date and the
+  product type (`NHM-5`) on a line each. Subtract 0x200000 for the offset. In 3310 v5.79 the record
+  is at 0x2001FC [M, djr's [board-profiles.md](https://github.com/djr-747/nokia-dct3-emulator/blob/main/docs/board-profiles.md)].
+  Without it, the image is not recognised.
+- **Language pack:** it starts with `PPM` and a 0 byte, then at +4 text in the same form:
+  version, date, product type, copyright. A few bytes further, its letter and a 0 byte: +0x28 in the
+  [source](https://nokiaport.de/RE/?p=ppm), whose offsets do not quite add up [M]. Its version and
+  date can differ from the program's.
+- **Where the language pack starts** depends on the version: 0x120000 before 3.24, 0x130000 from
+  4.06, 0x140000 from 5.47 [M, [table](http://www.nokia-tuning.net/index.php?s=flashadress)]. It fits the two single addresses that we
+  had. Look for the `PPM` at each 64 KB and do not rely on the table.
+- **Settings:** at 0x1D0000 in all versions [H, the same table and MAME].
 
 ### Privacy rule
 
@@ -299,14 +322,23 @@ Only the synthesized template ships.
    parameter of `Cpu` — no runtime switches on memory accesses or in
    handlers. Evidence bar for "the 2700 does not notice": state hashes
    unchanged, boot and gameplay timing within noise over ≥3 interleaved
-   runs (the four hashes of main are the
-   reference). Overturning conditions: measurable slowdown, changed
+   runs (with the hashes of the base
+   commit as the reference). Overturning conditions: measurable slowdown, changed
    hashes, special cases spreading through handlers, or 3310 firmware
-   depending on cycle timing — the last reviewed and answered 2026-12-28
-   (see section 1.5). nemu-jit may stay ARMv5TE-only and must refuse
+   depending on cycle timing (no case known, see section 1.5).
+   nemu-jit may stay ARMv5TE-only and must refuse
    other variants by type. docs/architecture.md's separate-core entry changes,
    with the date, when the experiment settles it.
-2. **EEPROM strategy — both.** nemu
+   **Result of the experiment, 2026-12-27**: the hashes of the
+   2700 are unchanged, with and without the JIT. The interpreter runs 1.1 % fewer host instructions
+   than before, the JIT about as many. In cycles, the JIT shows no difference beyond
+   that between two copies of the old program; the interpreter alone needs about 3 % more at boot in the
+   normal build, but 0.6 % fewer if all functions are aligned to 64 bytes and 4 % more at 32, which
+   points to the place of the code, not to more work. All 2.25 million vectors of
+   SingleStepTests/ARM7TDMI pass, except for 87 437 in which the architecture leaves the result open.
+   The big-endian accessors needed one helper, and ARMv4T about 15 small conditions.
+2. **EEPROM strategy — both, proposed 2026-12-27;
+   the user has not decided.** nemu
    synthesizes its own journal template (version 3, base record 0x4800
    for NHM-5, checksummed headers; the public `.pmm` at cosconor.fr and
    MAME's hashes are references to validate against) so a new 3310 just
