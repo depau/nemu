@@ -141,6 +141,12 @@ const LONG_STEP: u32 = 0x40;
 /// Enough for the longest message.
 const LONG_AREA: u32 = 0x2_0000;
 
+/// The highest place for the shared memory at which all of the above is below the end.
+const HIGHEST: u32 = u32::MAX - DSP_OFFSET - LONG_AT - LONG_AREA;
+/// Messages for the CPU that may wait. It takes them within milliseconds, so with that many it does
+/// not listen any more, and later ones are lost.
+const OUTBOX: usize = 4096;
+
 type Cell = [u8; 16];
 
 /// The buffers for long messages that the CPU has not given back: where each begins and ends in
@@ -319,6 +325,9 @@ impl DspState {
     }
 
     fn queue(&mut self, at: u64, out: Out) {
+        if self.outbox.len() == OUTBOX {
+            return;
+        }
         let i = self.outbox.partition_point(|o| o.0 <= at);
         self.outbox.insert(i, (at, out));
     }
@@ -419,7 +428,7 @@ impl DspState {
             // Its own first message to it would come only after 33 s, so the DSP
             // must speak first [M]. That it says it is alive is a guess [I].
             (1, 0x18) => {
-                self.shared = u32::from_le_bytes(cell[12..].try_into().unwrap());
+                self.shared = u32::from_le_bytes(cell[12..].try_into().unwrap()).min(HIGHEST);
                 self.send(now + self.hz.millis(DELAY), &[MEDIUM, 0, DEVICE, ALIVE, 0, 4, 0, 0, 0, 0]);
                 return Some(());
             }
@@ -670,6 +679,13 @@ mod tests {
         };
         assert_eq!(block(0x24, 0x0E, -0x7FFF), Some(Output::Vibra { level: -0x7FFF }));
         assert_eq!(block(0x1D, 0x0C, 3), None);
+    }
+
+    #[test]
+    fn a_cpu_that_does_not_listen_loses_messages() {
+        let mut dsp = DspState::default();
+        (0..OUTBOX as u64 + 10).for_each(|at| dsp.send(at, &[0; 20]));
+        assert_eq!((dsp.outbox.len(), dsp.outbox[0].0), (OUTBOX, 0));
     }
 
     #[test]

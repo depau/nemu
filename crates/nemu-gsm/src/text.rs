@@ -132,7 +132,7 @@ fn submitted(message: &[u8]) -> Option<Sent> {
 #[derive(Debug, Default)]
 pub(crate) struct Mail {
     pub link: Link,
-    /// The network brings a message. Otherwise the phone does.
+    /// The network brings a message, and the phone has not taken it yet.
     brings: bool,
     /// The phone's dialogue, and the number of its message, which wait for an answer.
     open: Option<(u8, u8)>,
@@ -162,12 +162,13 @@ impl Mail {
 
     /// Bring the phone a message.
     pub fn bringing(message: &[u8]) -> Self {
-        let mut mail = Mail { link: Link::to_messages(true), brings: true, ..Default::default() };
+        let mut mail = Mail { link: Link::to_messages(true), ..Default::default() };
         mail.bring(message);
         mail
     }
 
     pub fn bring(&mut self, message: &[u8]) {
+        self.brings = true;
         // from a message centre with Nemu's number, to the phone
         let relay = [&[1, 0, 3, 0x81, 0x36, 0x86, 0, message.len() as u8], message].concat();
         self.link.send([&[SMS, 0x01, relay.len() as u8], &relay[..]].concat());
@@ -202,8 +203,8 @@ impl Mail {
             (0x01, [_, relay @ ..]) => {
                 self.link.send(vec![dialogue, 0x04]);
                 match *relay {
-                    [2, ..] if self.brings => Heard::Taken(Ok(())),
-                    [4, _, _, cause, ..] if self.brings => Heard::Taken(Err(cause & 0x7F)),
+                    [2, ..] if std::mem::take(&mut self.brings) => Heard::Taken(Ok(())),
+                    [4, _, _, cause, ..] if std::mem::take(&mut self.brings) => Heard::Taken(Err(cause & 0x7F)),
                     // a message: from nobody, to a message centre
                     [0, number, 0, digits, ref rest @ ..] => {
                         self.open = Some((dialogue, number));

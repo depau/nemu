@@ -9,6 +9,9 @@ use crate::Block;
 const PART: usize = 20;
 /// The longest message there can be.
 const LONGEST: usize = 251;
+/// Parts that may wait for the phone. A text message has 9, and what a phone gets at once is less
+/// than two of them.
+const WAITING: usize = 64;
 const FILL: u8 = 0x2B;
 
 // Address: extension bit, the bit that tells commands from responses, service access point.
@@ -76,7 +79,11 @@ impl Link {
         !self.calling && self.reply.is_none() && self.confirm.is_none() && (!self.up || self.sent || self.queue.is_empty())
     }
 
+    /// Lost if the phone fetches nothing.
     pub fn send(&mut self, message: Vec<u8>) {
+        if self.queue.len() >= WAITING {
+            return;
+        }
         let parts = message.chunks(PART);
         let last = parts.len() - 1;
         self.queue.extend(parts.enumerate().map(|(i, part)| (part.to_vec(), i < last)));

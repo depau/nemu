@@ -174,6 +174,9 @@ fn options(mut elements: &[u8]) -> Vec<u8> {
         elements = after;
         let mut options = if *kind == 0x27 { value.get(1..).unwrap_or(&[]) } else { &[] };
         while let [a, b, length, rest @ ..] = options {
+            if answer.len() > 200 {
+                break; // the length is one octet; phones have 3 or 4 wishes
+            }
             let (value, after) = rest.split_at(rest.len().min((*length).into()));
             options = after;
             match ([*a, *b], value) {

@@ -59,6 +59,9 @@ pub const BLOCKS: u8 = 4;
 const HYPERFRAME: u64 = 26 * 51 * 2048;
 /// Frames for the phone that may wait: about 16 KB, or 6 s.
 const WAITING: usize = 32;
+/// Assignments that may wait; more bursts are not heard, and a phone sends them again. One in need
+/// of a channel sends three.
+const ASSIGNMENTS: usize = 8;
 /// The phone comes to the packet channel within this many frames, or not at all: 2 s.
 const COMES: u64 = 434;
 /// A phone listens once in 9 groups of 51 frames. If it does not answer, it is called again
@@ -244,7 +247,7 @@ impl Cell {
     /// it goes out in, which is the present one. The phone must learn the same number.
     pub fn access(&mut self, now: Time, reference: u8) -> u32 {
         let frame = frame_number(now);
-        if self.tuned == Tuned::Common {
+        if self.tuned == Tuned::Common && self.assignments.len() < ASSIGNMENTS {
             // one of the 8 references for a flow of packets, on 8 bits (TS 44.018 9.1.8)
             let assignment = if reference >> 3 == 0b01111 {
                 self.packets.open_up();
@@ -346,6 +349,8 @@ impl Cell {
     pub fn packet_from_phone(&mut self, data: &[u8]) {
         for frame in self.packets.from_phone(data) {
             self.gprs.hear(&frame, &self.network.routing_area(), &mut self.packets.queue);
+            // answers do not look for room; a phone waits for each before it asks for more
+            self.packets.queue.truncate(2 * WAITING);
         }
     }
 
@@ -387,6 +392,7 @@ impl Cell {
         }
         if let Some(page) = self.page.take() {
             let settings = operator::settings(self.network.name(), &page, self.identity.get(1..).unwrap_or_default());
+            self.texts.drain(..self.settings); // those of an earlier page
             self.settings = settings.len();
             settings.into_iter().rev().for_each(|part| self.texts.push_front(part));
         }
