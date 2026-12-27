@@ -6,6 +6,7 @@
 //! | `state/sim.bin` | what the phone wrote to a SIM card that Nemu made, if it has one |
 //! | `state/nor.hashes` | tells the next save whether the flash has changed |
 //! | `card.img` | the memory card, if the phone has one |
+//! | `offered` | the phone has got the settings for the internet; empty |
 //! | `phone.txt` | the identity and the fake SIM, see [`Settings`] |
 //! | `lock` | locked while a Nemu uses the folder |
 //!
@@ -55,9 +56,13 @@ pub(crate) struct Settings {
     pub fake_sim: bool,
     /// A GSM network that leads nowhere, for a phone with the fake SIM.
     pub fake_network: bool,
+    /// Let that network lead to the internet.
+    pub internet: bool,
 }
 
 const SETTINGS: &str = "phone.txt";
+/// See [`Storage::was_offered`].
+pub(crate) const OFFERED: &str = "offered";
 
 impl Settings {
     /// `None` if the folder has none.
@@ -84,11 +89,12 @@ impl Settings {
         line("long-serial", self.identity.long_serial.map(|v| v.to_string()));
         line("fake-sim", Some(if self.fake_sim { "yes" } else { "no" }.into()));
         line("fake-network", Some(if self.fake_network { "yes" } else { "no" }.into()));
+        line("internet", Some(if self.internet { "yes" } else { "no" }.into()));
         text
     }
 
     fn from_text(text: &str) -> Result<Self, String> {
-        let mut settings = Settings { identity: Identity::default(), fake_sim: false, fake_network: true };
+        let mut settings = Settings { identity: Identity::default(), fake_sim: false, fake_network: true, internet: false };
         for line in text.lines().filter(|l| !l.is_empty()) {
             let (name, value) = line.split_once(" = ").ok_or_else(|| format!("not \"name = value\": {line}"))?;
             let unfit = |e: identity::Unfit| format!("{line}: {e}");
@@ -101,6 +107,8 @@ impl Settings {
                 ("fake-sim", "no") => settings.fake_sim = false,
                 ("fake-network", "yes") => settings.fake_network = true,
                 ("fake-network", "no") => settings.fake_network = false,
+                ("internet", "yes") => settings.internet = true,
+                ("internet", "no") => settings.internet = false,
                 _ => return Err(format!("unknown: {line}")),
             }
         }
@@ -167,6 +175,17 @@ impl Storage {
         self.folder.join("card.img")
     }
 
+    /// Has the phone got the settings for the internet since its user switched that on?
+    pub fn was_offered(&self) -> bool {
+        self.folder.join(OFFERED).exists()
+    }
+
+    /// If this fails, the phone gets them once more.
+    pub fn set_offered(&self, offered: bool) {
+        let path = self.folder.join(OFFERED);
+        let _ = if offered { fs::write(path, []) } else { fs::remove_file(path) };
+    }
+
     pub fn is_new(&self) -> bool {
         saved_dir(&self.folder).is_none()
     }
@@ -203,7 +222,7 @@ impl Storage {
         if let Some(settings) = Settings::read(&self.folder)? {
             return Ok(settings);
         }
-        let settings = Settings { identity: new_identity()?, fake_sim: self.is_new(), fake_network: true };
+        let settings = Settings { identity: new_identity()?, fake_sim: self.is_new(), fake_network: true, internet: false };
         let path = self.folder.join(SETTINGS);
         replace(&path, settings.to_text().as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
         Ok(settings)

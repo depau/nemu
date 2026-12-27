@@ -85,7 +85,7 @@ nemu/                    (workspace)
     nemu-cpu-arm926/     # ARM926EJ-S + MMU + CP15 (c3emu-derived), and ARM7TDMI BE32 as a variant
     nemu-bluetooth/      # Bluetooth controller without a radio, for the firmwares that speak HCI
     nemu-group/          # groups of emulators: who is in Bluetooth range, over the network
-    nemu-gsm/            # GSM network of one cell without a radio, connected to nothing
+    nemu-gsm/            # GSM network of one cell without a radio; gives IP packets to the host
     nemu-family-rap/     # BB5/RAP bits: secure-ROM HLE, IRQ ctl, AVILMA/BETTY, DSP mailbox HLE, NOR
     nemu-family-dct3/    # MAD2, CCONT, COBBA-stub, PCD8544, DSP HLE, EEPROM-in-flash
     nemu-profile/        # reads the profiles in models/, which are part of it

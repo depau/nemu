@@ -809,7 +809,15 @@ impl Runner {
             *frame = Frame { size: [width, height], pixels: vec![0; width * height * 3], serial: frame.serial + 1 };
         }
         drop(frame);
-        let phone = Machine::new(&model, saved, || self.shared.owner.firmware(), &settings, self.shared.owner.jit(), self.storage.learned())?;
+        let mut phone = Machine::new(&model, saved, || self.shared.owner.firmware(), &settings, self.shared.owner.jit(), self.storage.learned())?;
+        // Switching it off and on again sends the settings again.
+        if !settings.internet {
+            self.storage.set_offered(false);
+        } else if !self.storage.was_offered() {
+            if let Some(machine) = phone.machine.rap_mut() {
+                machine.send_settings("http://nemu/");
+            }
+        }
         Ok(self.drive(phone))
     }
 
@@ -956,6 +964,7 @@ impl Runner {
         let (mut wall, mut base, mut paced) = (Instant::now(), 0, false);
         let mut heard = false;
         let mut looks = false;
+        let mut offering = phone.machine.rap().is_some_and(|m| m.is_sending_settings());
         // The start of the second over which the speeds are measured.
         let (mut second, mut time_then, mut work_then) = (wall, 0, 0);
         loop {
@@ -1167,6 +1176,10 @@ impl Runner {
             }
             phone.exchange_packets();
             let machine = &mut phone.machine;
+            if offering && !machine.rap().is_some_and(|m| m.is_sending_settings()) {
+                offering = false;
+                self.storage.set_offered(true);
+            }
             let work = (machine.icount() - icount) - (machine.skipped() - skipped);
             let guest = machine.guest_time();
             let target = self.shared.status.lock().unwrap().target;

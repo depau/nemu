@@ -168,6 +168,7 @@ pub(crate) fn can(model: &Model) -> Vec<&'static str> {
         ("fakeSim", model.fake_sim),
         // a phone without a SIM does not look for one
         ("fakeNetwork", model.fake_sim && matches!(model.board, Board::Rap(_))),
+        ("internet", model.fake_sim && matches!(model.board, Board::Rap(_))), // over that network
     ];
     can.into_iter().filter(|c| c.1).map(|c| c.0).collect()
 }

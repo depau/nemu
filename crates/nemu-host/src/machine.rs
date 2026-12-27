@@ -285,9 +285,13 @@ impl Machine {
                 let now = Local::now();
                 let zone = now.offset().local_minus_utc() / (15 * 60);
                 machine.set_network_clock(now.timestamp().max(0) as u64, zone as i8);
+                if settings.internet {
+                    // Certificates need the right date, and that setting is off in a new phone.
+                    machine.correct_clock((now.timestamp() + i64::from(now.offset().local_minus_utc())).max(0) as u64);
+                }
             }
         }
-        Ok(Self { machine: Rap(Box::new(machine)), internet: Internet::new(false), started: false, received: 0 })
+        Ok(Self { machine: Rap(Box::new(machine)), internet: Internet::new(settings.internet), started: false, received: 0 })
     }
 
     /// Pass on what the phone sends and gets over its data connection. After every run.
