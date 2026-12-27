@@ -39,6 +39,7 @@ class NemuApp : Application() {
 
     /** When this version of the app was installed. */
     private val installed get() = packageManager.getPackageInfo(packageName, 0).lastUpdateTime
+    val adapters by lazy { UsbAdapters(this, scope) }
     val haptics by lazy { KeyHaptics(this, preferences) { current?.device?.vibrates == true } }
 
     private var opened by mutableStateOf<OpenPhone?>(null)
@@ -63,6 +64,7 @@ class NemuApp : Application() {
         withContext(Dispatchers.IO) { bundled?.listFiles(File::isFile)?.forEach(File::delete) }
         settings.edit().putLong(BUNDLED, installed).apply()
         scope.launch { followDevice() }
+        adapters.follow()
         // Where Android has to translate this app itself, on a computer with an x86 processor, code that is
         // made while it runs is very slow.
         val foreign = applicationInfo.nativeLibraryDir.endsWith("arm64") && Build.SUPPORTED_ABIS[0] != "arm64-v8a"
