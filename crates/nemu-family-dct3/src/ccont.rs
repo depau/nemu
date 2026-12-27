@@ -38,9 +38,13 @@ pub(crate) struct Ccont {
     answer: Option<u8>,
     /// Values of the ADC's inputs, 10 bits.
     inputs: [u16; 8],
+    /// The one with the voltage of the battery.
+    voltage: usize,
     /// What the clock showed when the phone started, in seconds.
     clock: u64,
     now: u64,
+    /// The clock at the last look, for its interrupts.
+    seen: u64,
     status: u8,
     alarm: bool,
     /// The phone goes off at this cycle.
@@ -57,8 +61,10 @@ impl Ccont {
             writing: None,
             answer: None,
             inputs: board.adc,
+            voltage: board.voltage_channel,
             clock: 0,
             now: 0,
+            seen: 0,
             status: 0x03,
             alarm: false,
             deadline: u64::MAX,
@@ -68,6 +74,21 @@ impl Ccont {
 
     fn seconds(&self, now: u64) -> u64 {
         self.clock + now / CLOCK
+    }
+
+    pub(crate) fn set_battery(&mut self, percent: u8) {
+        // 3.5 V to 4.1 V as MADos counts, (value + 22) * 6.25 mV: 5.79 shows 1 to 4 bars [M]
+        self.inputs[self.voltage] = 538 + 96 * u16::from(percent.min(100)) / 100;
+    }
+
+    /// The clock in seconds, from the start of its day 0.
+    pub(crate) fn time(&self) -> u64 {
+        self.seconds(self.now)
+    }
+
+    /// The phone was off or stood still for so long. An alarm in this time rings now.
+    pub(crate) fn advance(&mut self, seconds: u64) {
+        self.clock += seconds;
     }
 
     /// IRQ 2, as long as there is a reason.
@@ -105,7 +126,7 @@ impl Ccont {
             SECONDS => 0x80 | (time % 60) as u8,
             MINUTES => (time / 60 % 60) as u8,
             HOURS => (time / 3600 % 24) as u8,
-            DAYS => (time / DAY) as u8,
+            DAYS => (time / DAY) as u8, // it goes round after 256
             STATUS => self.status,
             _ => self.regs[usize::from(register)],
         }
@@ -128,20 +149,25 @@ impl Ccont {
         }
     }
 
-    fn set_time(&mut self, seconds: u64) {
+    pub(crate) fn set_time(&mut self, seconds: u64) {
         // before its start the phone was off, so that no time of day needs a negative number
         self.clock = (seconds + 256 * DAY - self.now / CLOCK % (256 * DAY)) % (256 * DAY);
+        self.seen = self.time();
     }
 
     pub(crate) fn poll(&mut self, now: u64) {
-        let (before, time) = (self.seconds(self.now), self.seconds(now));
         self.now = now;
+        let time = self.time();
+        let before = std::mem::replace(&mut self.seen, time);
         if time != before {
             self.status |= EVERY_SECOND;
             if time / 60 != before / 60 {
                 self.status |= EVERY_MINUTE;
                 let alarm = [ALARM_HOURS, ALARM_MINUTES].map(|r| u64::from(self.regs[usize::from(r)]));
-                if self.alarm && time / 60 % (24 * 60) == alarm[0] * 60 + alarm[1] {
+                // the next time that it is so late, after the last look
+                let minutes = before / 60 + 1;
+                let next = minutes + (alarm[0] * 60 + alarm[1] + 24 * 60 - minutes % (24 * 60)) % (24 * 60);
+                if self.alarm && next <= time / 60 {
                     self.alarm = false;
                     self.status |= ALARM;
                 }
@@ -187,6 +213,13 @@ mod tests {
         assert!(c.irq());
         write(&mut c, now, STATUS, ALARM);
         assert!(!c.irq());
+
+        // an alarm while the phone was off for two days, at the next look
+        write(&mut c, now, ALARM_HOURS, 12);
+        c.advance(2 * DAY);
+        c.poll(now + 1);
+        assert_eq!([DAYS, HOURS, MINUTES].map(|r| read(&mut c, now, r)), [7, 0, 1]);
+        assert!(c.irq());
 
         write(&mut c, now, WATCHDOG, 0x20);
         c.poll(now + 32 * CLOCK - 1);

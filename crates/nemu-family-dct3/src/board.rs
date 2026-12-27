@@ -38,6 +38,8 @@ pub struct Board {
     pub(crate) power_key: String,
     /// What the ADC reads at its inputs.
     pub(crate) adc: [u16; 8],
+    /// The channel with the voltage of the battery.
+    pub(crate) voltage_channel: usize,
 }
 
 fn error<T>(line: u32, reason: impl Into<String>) -> Result<T, ProfileError> {
@@ -153,7 +155,7 @@ impl Board {
         let (model, name) = (p.model.clone(), p.name.clone());
         let firmware_links = std::mem::take(&mut p.firmware_links);
         p.finish(&COMPONENTS)?;
-        Ok(Board { model, name, firmware_links, version, flash, flash_ids, flash_blocks, settings, ram, row_lines, column_lines, keys, power_key, adc })
+        Ok(Board { model, name, firmware_links, version, flash, flash_ids, flash_blocks, settings, ram, row_lines, column_lines, keys, power_key, adc, voltage_channel: channels[0] })
     }
 
     /// Width and height of the display.

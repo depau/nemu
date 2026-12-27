@@ -38,7 +38,7 @@ pub mod mad2;
 mod settings;
 mod simi;
 
-use std::{cell::RefCell, collections::VecDeque, ops::Range, rc::Rc, time::Duration};
+use std::{cell::RefCell, collections::VecDeque, ops::Range, rc::Rc};
 
 use nemu_core::Event;
 use nemu_cpu_arm926::{uc_error, Arm7tdmiBe, Bus, Cpu, RegisterARM};
@@ -77,6 +77,7 @@ struct Hardware {
     control: [[u8; 4]; 2],
     mad2: Mad2,
     now: u64,
+    pace: Pace,
     /// Bytes that changed at another address than the CPU stored to, see
     /// [`Bus::take_code_changes`].
     changes: Vec<Range<u32>>,
@@ -87,8 +88,18 @@ struct Hardware {
     interrupt: Option<(u32, u32)>,
 }
 
-fn cycles(icount: u64) -> u64 {
-    icount * CYCLES.0 / CYCLES.1
+/// Which time it is at an instruction: it was `cycles` at `icount`, and since then the CPU has
+/// run at `percent` of its speed.
+struct Pace {
+    icount: u64,
+    cycles: u64,
+    percent: u64,
+}
+
+impl Pace {
+    fn cycles(&self, icount: u64) -> u64 {
+        self.cycles + (icount - self.icount) * CYCLES.0 * 100 / (CYCLES.1 * self.percent)
+    }
 }
 
 impl Hardware {
@@ -108,11 +119,11 @@ impl Hardware {
 
     /// Let the time pass until now and look for interrupts. True if the CPU has to stop.
     fn poll(&mut self, cpu: &mut Cpu<'static, Arm7tdmiBe>) -> bool {
-        let now = cycles(cpu.icount);
+        let now = self.pace.cycles(cpu.icount);
         self.mad2.poll(now);
         let lines = self.dsp.poll(now);
         self.mad2.raise(lines);
-        cpu.poll_at = cpu.icount + POLL;
+        cpu.poll_at = cpu.icount + POLL * self.pace.percent / 100;
         // ponytail: an interrupt that the guest unmasks waits for the next poll, at most 30 µs, and
         // so does going to sleep
         let cpsr = cpu.reg_read(RegisterARM::CPSR).unwrap();
@@ -139,8 +150,9 @@ impl Hardware {
         if NOTHING.contains(&at) {
             return Ok([0xFF; N]);
         }
-        let (memory, _) = self.memory(at).ok_or(uc_error::READ_UNMAPPED)?;
-        Ok(memory[..N].try_into().unwrap())
+        // [I] Nothing stops the CPU where there is no memory. 5.79 reads there after the shortcut
+        // Menu 8 6, which it does not have.
+        Ok(self.memory(at).map_or([0; N], |(memory, _)| memory[..N].try_into().unwrap()))
     }
 
     fn write(&mut self, at: u32, bytes: &[u8]) -> Result<(), uc_error> {
@@ -163,7 +175,7 @@ impl Hardware {
                 _ => self.write_flash(at & !1, u16::from_le_bytes([bytes[0]; 2])),
             };
         }
-        let Some((memory, true)) = self.memory(at) else { return Err(uc_error::WRITE_UNMAPPED) };
+        let Some((memory, true)) = self.memory(at) else { return Ok(()) };
         memory[..bytes.len()].copy_from_slice(bytes);
         match at >> 16 {
             // the guest's address of the halfword
@@ -241,7 +253,8 @@ impl Bus for Shared {
     }
 
     fn set_time(&mut self, icount: u64) {
-        self.0.borrow_mut().now = cycles(icount);
+        let mut hardware = self.0.borrow_mut();
+        hardware.now = hardware.pace.cycles(icount);
     }
 }
 
@@ -273,6 +286,7 @@ impl Dct3Machine {
             control: [[0; 4]; 2],
             mad2: Mad2::new(&board),
             now: 0,
+            pace: Pace { icount: 0, cycles: 0, percent: 100 },
             changes: Vec::new(),
             remap: false,
             reboots: 0,
@@ -313,9 +327,66 @@ impl Dct3Machine {
     }
 
     /// Put a SIM card into it that Nemu makes, before the first [`Dct3Machine::run`]. It belongs
-    /// to a test network, has no PIN, and forgets names and messages with the machine.
-    pub fn insert_fake_sim(&mut self) {
-        self.hardware.borrow_mut().mad2.simi.card = Some(Card::new());
+    /// to a test network and has no PIN. `saved` is what [`Dct3Machine::sim`] returned, for a card
+    /// that was used before.
+    pub fn insert_fake_sim(&mut self, saved: Option<&[u8]>) {
+        let mut card = Card::new();
+        card.restore(saved.unwrap_or_default());
+        self.hardware.borrow_mut().mad2.simi.card = Some(card);
+    }
+
+    /// What the phone wrote to the SIM card, such as names and messages. `None` without one.
+    pub fn sim(&self) -> Option<Vec<u8>> {
+        self.hardware.borrow().mad2.simi.card.as_ref().map(Card::saved)
+    }
+
+    /// The flash, from the start of the chip on, for [`Dct3Machine::new`]. Can be read at any
+    /// moment: the firmware writes so that a loss of power does no harm.
+    pub fn flash(&self) -> Vec<u8> {
+        let mut flash = self.hardware.borrow().flash.array.clone();
+        for word in flash.chunks_exact_mut(4) {
+            word.reverse();
+        }
+        flash
+    }
+
+    /// How often the flash or the SIM card changed.
+    pub fn changes(&self) -> u64 {
+        let h = self.hardware.borrow();
+        h.flash.changes + h.mad2.simi.card.as_ref().map_or(0, |card| card.changes)
+    }
+
+    /// The phone's clock in seconds. It goes on while the phone is off, see
+    /// [`Dct3Machine::advance_clock`].
+    pub fn clock(&self) -> u64 {
+        self.hardware.borrow().mad2.ccont.time()
+    }
+
+    /// What [`Dct3Machine::clock`] returned, before the first [`Dct3Machine::run`].
+    pub fn set_clock(&mut self, seconds: u64) {
+        self.hardware.borrow_mut().mad2.ccont.set_time(seconds);
+    }
+
+    /// Move the clock forward, after the phone was off or stood still. An alarm that was due in
+    /// this time rings then.
+    pub fn advance_clock(&mut self, seconds: u64) {
+        self.hardware.borrow_mut().mad2.ccont.advance(seconds);
+    }
+
+    /// How full the battery is, never so empty that the phone warns. Its bars show it from the
+    /// next start on: 5.79 did not take a change within 15 minutes \[M\].
+    pub fn set_battery(&mut self, percent: u8) {
+        self.hardware.borrow_mut().mad2.ccont.set_battery(percent);
+    }
+
+    /// Let the CPU run this many percent of its normal instructions in the same time of the
+    /// phone. 100 in a new machine.
+    pub fn set_cpu_speed(&mut self, percent: u32) {
+        assert!(percent > 0, "time would stand still");
+        let mut h = self.hardware.borrow_mut();
+        let icount = self.cpu.icount;
+        h.pace = Pace { icount, cycles: h.pace.cycles(icount), percent: percent.into() };
+        self.cpu.poll_at = icount;
     }
 
     /// Run this many instructions, or until the phone switches itself off.
@@ -357,9 +428,13 @@ impl Dct3Machine {
         self.hardware.borrow().reboots
     }
 
-    /// How long the phone has been on.
-    pub fn guest_time(&self) -> Duration {
-        Duration::from_nanos((cycles(self.cpu.icount) as u128 * 1_000_000_000 / mad2::CLOCK as u128) as u64)
+    /// How long the phone has been on, in cycles of [`mad2::CLOCK`].
+    pub fn guest_time(&self) -> u64 {
+        self.hardware.borrow().pace.cycles(self.cpu.icount)
+    }
+
+    pub fn pc(&self) -> u32 {
+        self.cpu.reg_read(RegisterARM::PC).unwrap() as u32
     }
 
     /// Did the phone switch itself off? Then [`Dct3Machine::run`] does nothing.

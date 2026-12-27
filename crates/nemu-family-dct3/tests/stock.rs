@@ -34,7 +34,7 @@ fn waits_for_a_sim_and_takes_keys() {
     let Some(mut phone) = phone(false) else { return };
     let mut picture = |key: &str, ms: u64| press(&mut phone, key, ms);
     // it asks for the card, with the battery at the right edge
-    let insert = picture("end", 14_500);
+    let insert = picture("clear", 14_500);
     assert!(insert.lines().filter(|line| line.chars().count() > 80).count() > 10, "{insert}");
     let volume = picture("up", 200);
     assert_ne!(volume, insert);
@@ -46,9 +46,9 @@ fn waits_for_a_sim_and_takes_keys() {
 #[test]
 fn a_new_phone_starts_to_standby() {
     let Some(mut phone) = phone(true) else { return };
-    phone.insert_fake_sim();
+    phone.insert_fake_sim(None);
     // no "contact service", no question for the security code
-    let standby = press(&mut phone, "end", 19_500);
+    let standby = press(&mut phone, "clear", 19_500);
     let text = |picture: &str| picture.lines().map(|line| line.chars().take(78).collect::<String>().trim_end().to_string()).collect::<Vec<_>>();
     // only "Menu" and a small antenna, which says that there is no network
     assert!(text(&standby)[..13].iter().all(String::is_empty) && !text(&standby)[21].is_empty(), "{standby}");
@@ -65,8 +65,8 @@ fn a_new_phone_starts_to_standby() {
 #[test]
 fn a_used_phone_asks_for_the_time() {
     let Some(mut phone) = phone(false) else { return };
-    phone.insert_fake_sim();
-    let time = press(&mut phone, "end", 14_500);
+    phone.insert_fake_sim(None);
+    let time = press(&mut phone, "clear", 14_500);
     for key in ["1", "2", "3", "4", "menu"] {
         press(&mut phone, key, 1000);
     }
@@ -74,4 +74,45 @@ fn a_used_phone_asks_for_the_time() {
     // it remembers a channel, and asks the DSP for that one first
     phone.run(130_000 * MS).unwrap();
     assert_eq!(phone.reboots(), 0);
+}
+
+#[test]
+fn a_saved_phone_goes_on() {
+    let Some(mut phone) = phone(true) else { return };
+    phone.insert_fake_sim(None);
+    phone.run(15_000 * MS).unwrap();
+    // each is held for 300 ms; two digits of a menu's number must follow each other soon
+    let keys = |phone: &mut Dct3Machine, keys: &[(&str, u64)]| {
+        for &(key, wait) in keys {
+            assert!(phone.set_key(key, true));
+            phone.run(300 * MS).unwrap();
+            phone.set_key(key, false);
+            phone.run(wait * MS).unwrap();
+        }
+        phone.lcd().to_string()
+    };
+    let slowly = |phone: &mut Dct3Machine, names: &[&str]| keys(phone, &names.iter().map(|&name| (name, 1700)).collect::<Vec<_>>());
+    let new = phone.lcd().to_string();
+    // Phone book, Add name: "A", 12
+    let added = slowly(&mut phone, &["menu", "menu", "down", "menu", "2", "menu", "1", "2", "menu", "clear"]);
+    assert_eq!(slowly(&mut phone, &["clear"; 3]), new);
+    // Phone book, Search: a big "A"
+    let search = ["menu"; 4];
+    assert_eq!(slowly(&mut phone, &search), added);
+    assert_eq!(slowly(&mut phone, &["clear"; 4]), new);
+    // 12, the profiles. Silent, Activate
+    let silent = keys(&mut phone, &[("menu", 700), ("1", 200), ("2", 1700), ("2", 1700), ("1", 5000)]);
+    assert_ne!(silent, new);
+
+    let (flash, sim, clock) = (phone.flash(), phone.sim().unwrap(), phone.clock());
+    assert!(phone.changes() > 0);
+    let mut again = Dct3Machine::new(Board::nhm5(), &flash);
+    assert!(again.flash() == flash);
+    again.insert_fake_sim(Some(&sim));
+    again.set_clock(clock);
+    again.advance_clock(3600);
+    // the profile's name comes some time after the rest
+    again.run(60_000 * MS).unwrap();
+    assert_eq!((again.lcd().to_string(), again.clock()), (silent, clock + 3660));
+    assert_eq!(slowly(&mut again, &search), added);
 }

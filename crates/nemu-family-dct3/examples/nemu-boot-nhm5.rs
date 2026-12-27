@@ -2,11 +2,10 @@
 //!
 //! `cargo run --release -p nemu-family-dct3 --example nemu-boot-nhm5 -- <file.fls> <seconds> [sim] [ms:key]…`
 //!
-//! `sim` puts a SIM card in. `900:menu` presses the menu key for 300 ms at 0.9 s. The end key is held for the first second,
-//! which switches the phone on.
+//! `sim` puts a SIM card in. `900:menu` presses the menu key for 300 ms at 0.9 s.
 
 use nemu_cpu_arm926::RegisterARM as R;
-use nemu_family_dct3::{Board, Dct3Machine};
+use nemu_family_dct3::{mad2::CLOCK, Board, Dct3Machine};
 
 /// Instructions in 1 ms.
 const MS: u64 = 4815;
@@ -15,7 +14,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let image = std::fs::read(&args[0]).expect("the firmware");
     let end: u64 = 1000 * args[1].parse::<u64>().expect("seconds");
-    let mut keys = vec![(0, "end", true), (1000, "end", false)];
+    let mut keys = Vec::new();
     for arg in args[2..].iter().filter(|arg| *arg != "sim") {
         let (ms, key) = arg.split_once(':').expect("ms:key");
         let ms: u64 = ms.parse().expect("milliseconds");
@@ -24,7 +23,7 @@ fn main() {
     let mut phone = Dct3Machine::new(Board::nhm5(), &image);
     phone.set_outputs(true);
     if args.iter().any(|arg| arg == "sim") {
-        phone.insert_fake_sim();
+        phone.insert_fake_sim(None);
     }
     let mut seen = String::new();
     for ms in 0..end {
@@ -54,5 +53,6 @@ fn main() {
             seen = picture;
         }
     }
-    println!("{:?} of the phone's time, {} instructions, {} reboots", phone.guest_time(), phone.cpu.icount, phone.reboots());
+    let seconds = phone.guest_time() as f64 / CLOCK as f64;
+    println!("{seconds:.3} s of the phone's time, {} instructions, {} reboots", phone.cpu.icount, phone.reboots());
 }

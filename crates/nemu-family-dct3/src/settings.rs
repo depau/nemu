@@ -25,6 +25,14 @@ pub(crate) fn new_phone(size: usize) -> Vec<u8> {
     // The phone is not locked: 17 and the sum of the IMEI as text, which is this without one.
     let not_locked: u16 = 17 + b"??????????????4".iter().map(|&c| u16::from(c)).sum::<u16>();
     eeprom[0x672..0x674].copy_from_slice(&not_locked.to_be_bytes());
+    // The user has given no name to the profiles from "Silent" on, 10 letters of UCS-2 each.
+    (0..5).for_each(|profile| eeprom[0x1534 + 0x14 * profile..][..2].fill(0));
+    // There are no picture messages: no number, no text, a width of 0. Otherwise it reads a length
+    // from erased memory and goes on behind the end of the RAM.
+    (0..8).for_each(|picture| eeprom[0x1670 + 0x190 * picture..][..8].fill(0));
+    (0..6).for_each(|picture| eeprom[0x22F0 + 0x100 * picture..][..8].fill(0));
+    // The service command that was sent last: none.
+    eeprom[0x758] = 0;
     // Two sums without which it says "contact service": identity, and tuning but for a word.
     let sum = |eeprom: &[u8], range: Range<usize>| eeprom[range].iter().fold(0u16, |sum, &b| sum.wrapping_add(b.into()));
     let identity = sum(&eeprom, 0..0x11C);

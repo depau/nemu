@@ -36,11 +36,13 @@ pub(crate) struct Flash {
     next: Next,
     /// An erase that nobody has seen running yet.
     erasing: bool,
+    /// How often the array changed.
+    pub(crate) changes: u64,
 }
 
 impl Flash {
     pub(crate) fn new(array: Vec<u8>, ids: [u16; 2], blocks: Vec<(u32, u32)>) -> Self {
-        Flash { array, ids, blocks, reads: Reads::Array, next: Next::Command, erasing: false }
+        Flash { array, ids, blocks, reads: Reads::Array, next: Next::Command, erasing: false, changes: 0 }
     }
 
     pub(crate) fn reads_array(&self) -> bool {
@@ -112,6 +114,7 @@ impl Flash {
                 Next::Command
             }
         };
+        self.changes += u64::from(!changed.is_empty());
         Some(changed)
     }
 

@@ -40,6 +40,8 @@ pub(crate) struct Card {
     received: Vec<u8>,
     /// What GET RESPONSE will get.
     response: Vec<u8>,
+    /// How often the phone wrote to it.
+    pub(crate) changes: u64,
 }
 
 /// Two digits in a byte, the first one in the low half.
@@ -77,7 +79,28 @@ impl Card {
         add(TELECOM, 0x6F3C, 176, true, message.repeat(15));
         add(TELECOM, 0x6F42, 40, true, vec![0xFF; 40]); // message centre
         add(TELECOM, 0x6F43, 0, true, vec![0xFF; 2]); // number of the last message
-        Card { files, directory: MF, file: None, record: 0, received: Vec::new(), response: Vec::new() }
+        Card { files, directory: MF, file: None, record: 0, received: Vec::new(), response: Vec::new(), changes: 0 }
+    }
+
+    /// Everything that a phone can write: for each file its directory, name and length, 2 bytes
+    /// each, and its content.
+    pub(crate) fn saved(&self) -> Vec<u8> {
+        let files = self.files.iter().filter(|f| f.writable);
+        files.flat_map(|f| [&[f.directory, f.id, f.data.len() as u16].map(u16::to_be_bytes).concat()[..], &f.data].concat()).collect()
+    }
+
+    /// Put back what [`Card::saved`] returned. A file that this card does not have with the same
+    /// length is left out.
+    pub(crate) fn restore(&mut self, mut saved: &[u8]) {
+        while let Some((&[d0, d1, i0, i1, l0, l1], rest)) = saved.split_first_chunk() {
+            let [directory, id, length] = [[d0, d1], [i0, i1], [l0, l1]].map(u16::from_be_bytes);
+            let Some((data, rest)) = rest.split_at_checked(length.into()) else { return };
+            let file = self.files.iter_mut().find(|f| f.writable && (f.directory, f.id, f.data.len()) == (directory, id, data.len()));
+            if let Some(file) = file {
+                file.data.copy_from_slice(data);
+            }
+            saved = rest;
+        }
     }
 
     /// Switched on. It says that it could go faster, which phones do not take up.
@@ -180,8 +203,9 @@ impl Card {
 
     fn write_binary(&mut self, high: u8, low: u8, data: &[u8]) -> Result<Vec<u8>, [u8; 2]> {
         let at = usize::from(u16::from_be_bytes([high, low]));
-        let file = self.selected(false)?;
-        file.write(at, data)
+        let answer = self.selected(false)?.write(at, data)?;
+        self.changes += 1;
+        Ok(answer)
     }
 
     /// The bytes of the record that the parameters mean. 2: next, 3: previous, 4: this number, or
@@ -217,7 +241,9 @@ impl Card {
 
     fn write_record(&mut self, number: u8, mode: u8, data: &[u8]) -> Result<Vec<u8>, [u8; 2]> {
         let at = self.find_record(number, mode, data.len())?;
-        self.selected(true)?.write(at, data)
+        let answer = self.selected(true)?.write(at, data)?;
+        self.changes += 1;
+        Ok(answer)
     }
 }
 
@@ -273,6 +299,16 @@ mod tests {
         }
         assert_eq!(send(&mut card, &[0xA0, 0xB2, 101, 4, 32]), OUT_OF_RANGE);
         assert_eq!(send(&mut card, &[0xA0, 0xB2, 1, 4, 31]), WRONG_LENGTH);
+        // a new card with the same content
+        let (mut other, saved) = (Card::new(), card.saved());
+        assert_eq!(card.changes, 1);
+        other.restore(&saved[..saved.len() - 1]); // the last file is cut off
+        for command in [&[0xA0, 0xA4, 0, 0, 2, 0x7F, 0x10][..], &[0xA0, 0xA4, 0, 0, 2, 0x6F, 0x3A]] {
+            send(&mut other, command);
+        }
+        assert_eq!(send(&mut other, &[0xA0, 0xB2, 2, 4, 32]), [&[0xB2][..], &[7; 32], &OK].concat());
+        assert_eq!(other.saved().len(), saved.len());
+
         // nothing that the phone sends may stop the card
         assert_eq!(send(&mut card, &[0, 0xA4, 0, 0, 2]), UNKNOWN_CLASS);
         assert_eq!(send(&mut card, &[0xA0, 0x77, 0, 0, 0]), UNKNOWN_COMMAND);

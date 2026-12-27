@@ -57,6 +57,8 @@ pub(crate) struct Mad2 {
     pressed: Vec<u8>,
     row_lines: Vec<u32>,
     power_key: bool,
+    /// It is held for the first second, or the phone would not be on.
+    switched_on: bool,
     /// The line that the power key pulls low, whatever row is driven.
     power_line: u8,
     /// The lines of the keypad that were low.
@@ -85,6 +87,7 @@ impl Mad2 {
             pressed: vec![0; board.row_lines.len()],
             row_lines: board.row_lines.clone(),
             power_key: false,
+            switched_on: true,
             power_line: 1 << board.column_lines[0],
             low: 0,
             asleep: false,
@@ -197,6 +200,10 @@ impl Mad2 {
         let (start, end) = steps(PERIODIC);
         self.periodic |= start != end && self.regs[0x16] & 1 != 0;
         self.ccont.poll(now);
+        if self.switched_on && now >= CLOCK {
+            self.switched_on = false;
+            self.scan();
+        }
         self.fiq |= u8::from(self.simi.poll(now)) * FIQ_SIM;
         if self.asleep && self.wakes() {
             self.asleep = false;
@@ -248,7 +255,7 @@ impl Mad2 {
     fn columns(&self) -> u8 {
         let driven = |line: u32| self.regs[0x28] >> line & 1 == 0;
         let keys = self.row_lines.iter().zip(&self.pressed).filter(|(&line, _)| driven(line));
-        let power = if self.power_key { self.power_line } else { 0 };
+        let power = if self.power_key || self.switched_on { self.power_line } else { 0 };
         keys.fold(power, |low, (_, &pressed)| low | pressed)
     }
 
@@ -337,6 +344,7 @@ mod tests {
     #[test]
     fn keys_pull_their_line_low_while_their_row_is_driven() {
         let (mut m, board) = (mad2(), Board::nhm5());
+        m.poll(CLOCK); // the power key is up
         assert!(m.set_key(&board, "5", true) && !m.set_key(&board, "call", true) && !m.set_key(&board, "", true));
         let mut scan = || [0u8, 1, 2, 3, 4].map(|row| {
             m.write(0x28, !(1 << row), 0);
