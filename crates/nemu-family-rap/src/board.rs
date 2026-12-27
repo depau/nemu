@@ -181,6 +181,7 @@ impl Board {
         if p.family != "rap" {
             return error(p.line, format!("the family must be \"rap\", not \"{}\"", p.family));
         }
+        p.check_kinds(&COMPONENTS)?;
 
         let mut c = p.take("cpu")?;
         // the timers need some cycles for each of their ticks
@@ -345,7 +346,7 @@ impl Board {
             i2c,
             bluetooth,
         };
-        p.finish(&COMPONENTS)?;
+        p.finish()?;
         Ok(board)
     }
 

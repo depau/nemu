@@ -381,6 +381,7 @@ internal object Native {
      * ```
      * {"id": "…", "name": "Snake phone", "model": "RM-561", "skin": "…",
      *  "firmware": "9.98", "languages": "MH", "content": "mh_black", "firmwareId": "5f0c13aa",
+     *  "hardware": "", "hardwareMissing": false,
      *  "open": true, "handle": 3, "used": 1798…, "started": 1798…, "savedAt": 1798…, "failed": false,
      *  "hasStorage": true, "canStart": true, "fakeSim": true, "simUsed": true,
      *  "fakeNetwork": true,
@@ -394,6 +395,8 @@ internal object Native {
      * - `firmware`, `languages`, `content`: of the firmware that it was made with, or will be at its first
      *   start; see [models]. Each can be "": there was no firmware yet, or Nemu could not read it.
      * - `firmwareId`: that firmware, or "" if it is not in Nemu (any more). A phone with contents does not need it.
+     * - `hardware`: the user's model file that it uses, see [addModelFile], or "" for the one of Nemu.
+     *   `hardwareMissing`: that file is gone, so `canStart` is false. Nemu never takes another one instead.
      * - `simUsed`: it was on with the fake SIM, so its call log is gone already.
      * - `fakeNetwork`: the phone finds a GSM network called Nemu that leads nowhere. True for all phones at
      *   first, but nothing happens without the fake SIM.
@@ -418,12 +421,13 @@ internal object Native {
     external fun cardSpace(id: String, out: LongArray)
 
     /**
-     * Add a phone of this model, with the fake SIM and identifiers of its own. [firmware] is the `id` of one
+     * Add a phone of this model, with the fake SIM and identifiers of its own. [hardware] is the name of one of
+     * the user's files for this model, or null for the one of Nemu, or the first if Nemu has none. [firmware] is the `id` of one
      * for this model, or null for the newest. If there is none at all, the phone cannot start until one is
      * added. Returns its id. Slow.
      */
     @Throws(IOException::class)
-    external fun add(model: String, firmware: String?, name: String, skin: String): String
+    external fun add(model: String, hardware: String?, firmware: String?, name: String, skin: String): String
 
     /**
      * Let a phone start with another firmware. Only for one without contents, see `hasStorage`: a phone
@@ -485,10 +489,14 @@ internal object Native {
      * ```
      * {"name": "Snake phone", "model": "RM-561", "modelName": "Nokia 2700 classic", "firmware": "9.98",
      *  "exported": 1798…, "size": 67108864, "card": 1073741824, "same": [{"id": "…", "name": "Snake phone"}],
+     *  "hardware": "", "otherHardware": false, "hardwarePhones": [],
      *  "problem": "", "needsModel": ""}
      * ```
      * - `size`: what it takes on this device, in bytes. `card`: how large the memory card is, or 0.
      * - `same`: phones here with the same IMEI or Bluetooth address, which cannot meet it.
+     * - `hardware`: the name of the user's model file that the phone has, or "". It goes to the user's own ones.
+     *   `otherHardware`: there is another one of this name here, which `hardwarePhones` use: ask as for
+     *   [addModelFile], and import with `replaceHardware`, or not at all.
      * - `problem`: a sentence why it cannot be imported. Then the others are missing, but `needsModel` is
      *   the name of the model if Nemu does not know that.
      */
@@ -501,8 +509,9 @@ internal object Native {
      * @param newIdentity give it identifiers of its own instead of those in the file.
      * @param replaces the id of a phone that is deleted when all is done, or null. Not one that is on. If
      *   the file has no memory card, the new phone gets the card of that one. A `cardFile` is never deleted.
+     * @param replaceHardware see `otherHardware` in [lookIntoPhone]. Without it, the job fails in that case.
      */
-    external fun importPhone(from: String, name: String, newIdentity: Boolean, replaces: String?): Long
+    external fun importPhone(from: String, name: String, newIdentity: Boolean, replaces: String?, replaceHardware: Boolean): Long
 
     /**
      * How far a job is: one of the JOB_ values, and into [out], which has room for 2, how many bytes are done
@@ -563,8 +572,20 @@ internal object Native {
      *   "identifiers": ["imei", "bluetooth", "serial", "longSerial"],
      *   "firmwares": [{"id": "5f0c13aa", "version": "9.98", "date": "2010-09-06", "languages": "MH",
      *                  "content": "mh_black", "products": ["0579811"], "bundled": true, "phones": ["…"]}, …],
-     *   "firmwareLinks": [{"address": "https://…", "host": "archive.org", "label": "Internet Archive, …"}, …]}]
+     *   "firmwareLinks": [{"address": "https://…", "host": "archive.org", "label": "Internet Archive, …"}, …],
+     *   "builtIn": true,
+     *   "files": [{"name": "rm561-test.kdl", "differs": ["memory", "processor"], "missing": ["memory card"], "phones": ["…"],
+     *              "error": null, "width": 240, "height": 320, "pixelShape": …, "keys": …, "can": …, "identifiers": …,
+     *              "firmwareParts": …, "firmwareLinks": …}, …]}, …]
      * ```
+     * - `builtIn`: Nemu has a model file for it. If not, it is there because of the user's, and what is said about
+     *   the model is from the first of them.
+     * - `files`: the user's own model files for it, see [addModelFile]. What stands here instead of above counts for
+     *   the phones with that file.
+     *   - `differs`, `missing`: the parts of the phone that are not as in the file of Nemu, in English. Both empty:
+     *     it is the same.
+     *   - `phones`: the ids of the phones that use it.
+     *   - `error`: null, or as in [addModelFile] if this Nemu cannot use the file. Then the rest is empty.
      * - `width`, `height`: of the display in pixels, with its border. `pixelShape`: width and height of one
      *   pixel in relation to each other, such as [4, 5].
      * - `keys`: the keys that it has, by the names that skins use, with the numbers for [key]. A name
@@ -585,6 +606,43 @@ internal object Native {
      *   - `phones`: the ids of the phones that were made with it, and are to start with it once they are erased.
      */
     external fun models(): String
+
+    /**
+     * Check a model file and add it to the user's own. Its name must end with .kdl and stays, so [path] must have
+     * the real name. Returns one of these:
+     * ```
+     * {"name": "rm561-test.kdl", "model": "RM-561", "modelName": "Nokia 2700 classic", "newModel": false}
+     * {"exists": true, "name": "rm561-test.kdl", "model": "RM-561", "phones": ["…"]}
+     * {"error": {"line": 42, "reason": "…", "text": "component \"lcdd\" {"}}
+     * ```
+     * - `newModel`: there was no such model before.
+     * - `exists`: there is another file with this name for this model, which `phones` use. Nothing has changed; ask
+     *   the user, and call it again with [replace]. The same file again is no question.
+     * - `error`: the first mistake, with its line, or 0 if it is about the whole file.
+     *
+     * Its phones have it from their next start; until then [NEEDS_RESTART] is set for those that are on. If it does
+     * not fit the storage of a phone, that does not start, and says why in `startError`. Slow.
+     */
+    @Throws(IOException::class)
+    external fun addModelFile(path: String, replace: Boolean): String
+
+    /**
+     * Remove one of the user's model files. Its phones have the one of Nemu from their next start. If Nemu has none
+     * for this model, they stay but cannot start, see `hardwareMissing`. Slow.
+     */
+    @Throws(IOException::class)
+    external fun removeModelFile(model: String, name: String)
+
+    /** The text of a model file, to save a copy; with null for [name], of the one of Nemu. */
+    @Throws(IOException::class)
+    external fun modelFile(model: String, name: String?): String
+
+    /**
+     * Let a phone have the hardware in one of the user's files for its model, or in the one of Nemu with null, from its
+     * next start. A wrong file can damage what is stored on the phone, so ask before. Slow.
+     */
+    @Throws(IOException::class)
+    external fun setHardware(id: String, name: String?)
 
     /**
      * Add the firmwares in these files, and in these folders and those inside them. Which files each needs is in

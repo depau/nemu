@@ -7,6 +7,7 @@ A model of phone is a KDL file, its *profile*. Nemu builds the phone from it. Ou
 - [Add a phone to Nemu](#add-a-phone-to-nemu)
 - [Firmware](#firmware)
 - [Phones that are already there](#phones-that-are-already-there)
+- [Your files in the app](#your-files-in-the-app)
 - [Why it is like this](#why-it-is-like-this)
 
 ## What belongs in a profile
@@ -96,6 +97,16 @@ A saved phone keeps no copy of its profile. It remembers which one it uses and r
 Only the size of the flash has to fit what is stored. If it does not, the start is refused with the reason and nothing is written. Another size of the memory, another matrix or another display change nothing in the storage, because the phone builds all that again at each start.
 
 A file of yours never replaces one of ours. Several files can describe the same model, and their names tell them apart.
+
+## Your files in the app
+
+Nemu checks a model file when you add it, and keeps it in its data folder, in `models/<model>/`. If Nemu has no file of its own for that model, but knows its family, the model is there from then on.
+
+- **A phone names its file and reads it at each start.** A phone that is on keeps the hardware it was started with.
+- **Nemu never takes another file instead.** If the file is gone or wrong, the phone does not start and says so. Only if you remove the file in Nemu do its phones get Nemu's own back.
+- An exported phone has its model file with it.
+
+In the code: `crates/nemu-host/src/catalog.rs` keeps the files, `crates/nemu-host/src/phones/hardware.rs` gives them to the phones.
 
 ## Why it is like this
 

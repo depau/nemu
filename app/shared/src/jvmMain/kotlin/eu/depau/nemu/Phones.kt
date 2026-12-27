@@ -164,7 +164,7 @@ class Phones(private val scope: CoroutineScope) : Store {
     }
 
     override suspend fun add(model: Model, firmware: Firmware?, name: String, skin: String) {
-        slowly { Native.add(model.id, firmware?.id, name, skin) }
+        slowly { Native.add(model.id, null, firmware?.id, name, skin) }
         read()
     }
 
@@ -231,7 +231,7 @@ class Phones(private val scope: CoroutineScope) : Store {
 
     override suspend fun import(file: PhoneFile, asCopy: Boolean, replaces: Entry?, progress: (Float) -> Unit) {
         val name = if (asCopy) freeName(file.name) else file.name
-        val id = job(progress) { Native.importPhone(file.path, name, asCopy, replaces?.id) }
+        val id = job(progress) { Native.importPhone(file.path, name, asCopy, replaces?.id, false) }
         read()
         // Its skin may not be here.
         val new = find(id) ?: return

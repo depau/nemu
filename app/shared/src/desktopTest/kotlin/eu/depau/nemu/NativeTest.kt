@@ -83,7 +83,7 @@ class NativeTest {
             val keys = model.jsonObject.getValue("keys").jsonObject.mapValues { it.value.jsonPrimitive.int }
             assertEquals(21, keys.size)
 
-            val id = Native.add(model.text("model"), null, "Snake phone", "skin")
+            val id = Native.add(model.text("model"), null, null, "Snake phone", "skin")
             assertEquals("Snake phone 2", Native.freeName("Snake phone"))
             val phone = Native.openPhone(id)
             assertFailsWith<IOException> { Native.openPhone(id) }
@@ -113,7 +113,7 @@ class NativeTest {
         assertEquals(listOf("fakeSim"), model.getValue("can").jsonArray.map { it.jsonPrimitive.content })
         val menu = model.getValue("keys").jsonObject.getValue("menu").jsonPrimitive.int
 
-        val id = Native.add("NHM-5", null, "Old phone", "skin")
+        val id = Native.add("NHM-5", null, null, "Old phone", "skin")
         val first = Running(Native.openPhone(id))
         Native.start(first.phone)
         first.until("a picture", 10) { first.state() == Native.RUNNING }
@@ -130,7 +130,7 @@ class NativeTest {
 
         val file = File(folder, "Old phone.nemu")
         assertEquals(Native.JOB_DONE, jobIsOver(Native.exportPhone(id, file.path, true)))
-        val import = Native.importPhone(file.path, "Older phone", false, null)
+        val import = Native.importPhone(file.path, "Older phone", false, null, false)
         assertEquals(Native.JOB_DONE, jobIsOver(import))
         val again = Running(Native.openPhone(Native.jobResult(import)))
         Native.start(again.phone)
@@ -316,15 +316,15 @@ class NativeTest {
         val seen = Json.parseToJsonElement(Native.lookIntoPhone(file.path))
         assertEquals(listOf("Snake phone", "", id), listOf(seen.text("name"), seen.text("problem"), seen.jsonObject.getValue("same").jsonArray.single().text("id")))
         assertTrue(Json.parseToJsonElement(Native.lookIntoPhone(File(folder, "here.jpg").path)).text("problem").endsWith("."))
-        val stopped = Native.importPhone(file.path, "Stopped", true, null)
+        val stopped = Native.importPhone(file.path, "Stopped", true, null, false)
         Native.cancelJob(stopped)
         assertEquals(Native.JOB_CANCELLED, jobIsOver(stopped))
-        val refused = Native.importPhone(file.path, "x", false, id)
+        val refused = Native.importPhone(file.path, "x", false, id, false)
         assertEquals(Native.JOB_FAILED, jobIsOver(refused))
         println(assertFailsWith<IOException> { Native.jobResult(refused) }.message)
         assertEquals(1, list().size)
 
-        val import = Native.importPhone(file.path, "From a file", true, null)
+        val import = Native.importPhone(file.path, "From a file", true, null, false)
         assertEquals(Native.JOB_DONE, jobIsOver(import))
         println("exported and imported after ${(System.nanoTime() - began) / 1_000_000} ms")
         val copy = Native.jobResult(import)
@@ -420,8 +420,21 @@ class NativeTest {
         assertTrue(!closed.isAlive, "who waits hears that it is closed")
         assertFailsWith<IllegalStateException> { other.state() }
         assertEquals(Native.RUNNING, one.state())
-        assertFailsWith<IOException> { Native.add("XYZ-1", null, "Old", "skin") }
-        Native.delete(Native.add(model, null, "Never started", "skin"))
+        assertFailsWith<IOException> { Native.add("XYZ-1", null, null, "Old", "skin") }
+        Native.delete(Native.add(model, null, null, "Never started", "skin"))
+
+        // The user's own model file.
+        val file = File.createTempFile("mine", ".kdl").apply { writeText(Native.modelFile(model, null)) }
+        val added = Json.parseToJsonElement(Native.addModelFile(file.path, false))
+        assertEquals(listOf(file.name, model), listOf(added.text("name"), added.text("model")))
+        Native.setHardware(list()[0].text("id"), file.name)
+        assertEquals(file.name, list()[0].text("hardware"))
+        Native.setHardware(list()[0].text("id"), null)
+        file.writeText("model")
+        assertTrue("reason" in Native.addModelFile(file.path, true))
+        Native.removeModelFile(model, file.name)
+        assertFailsWith<IOException> { Native.modelFile(model, file.name) }
+        file.delete()
     }
 
     private fun mistakesAreExceptions(phone: Long) {

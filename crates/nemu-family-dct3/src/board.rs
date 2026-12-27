@@ -7,7 +7,7 @@ use crate::lcd::{HEIGHT, WIDTH};
 const COMPONENTS: [&str; 8] = ["soc", "nor-flash", "settings", "sram", "lcd", "keypad", "ccont", "battery"];
 
 /// Where the firmware keeps what other phones have in an EEPROM, as offsets in the flash.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Settings {
     pub(crate) start: usize,
     /// The part with the EEPROM's journal, and the size of the EEPROM.
@@ -15,7 +15,7 @@ pub(crate) struct Settings {
     pub(crate) size: usize,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Board {
     pub model: String,
     pub name: String,
@@ -66,6 +66,7 @@ impl Board {
         if p.family != "dct3" {
             return error(p.line, format!("the family must be \"dct3\", not \"{}\"", p.family));
         }
+        p.check_kinds(&COMPONENTS)?;
 
         let mut c = p.take("soc")?;
         let version = c.number("version", 0..=0xFF)? as u8;
@@ -167,7 +168,7 @@ impl Board {
 
         let (model, name) = (p.model.clone(), p.name.clone());
         let firmware_links = std::mem::take(&mut p.firmware_links);
-        p.finish(&COMPONENTS)?;
+        p.finish()?;
         Ok(Board { model, name, firmware_links, version, flash, flash_ids, flash_blocks, settings, ram, row_lines, column_lines, keys, power_key, adc, colours, pixel_shape, border, voltage_channel: channels[0] })
     }
 

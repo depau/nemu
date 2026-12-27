@@ -5,6 +5,7 @@
 //! |---|---|
 //! | `phone.json` | format, model, name, settings; which firmware is in the flash |
 //! | `flash.bin` | the flash |
+//! | `model.kdl` | the hardware, if the phone has a model file of the user's own |
 //! | `clock.bin` | the four registers of the clock, at the time `saved` in `phone.json` |
 //! | `sim.bin` | what the phone wrote to Nemu's SIM card, if it has one |
 //! | `learned.bin` | what the JIT learned about the program, if there is any. Only hints |
@@ -26,6 +27,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 use std::convert::From;
 
 use super::*;
+use crate::catalog::{self, AddedModel};
 use crate::model::Model;
 
 /// Of the file. A later one says that this Nemu cannot read it.
@@ -41,6 +43,9 @@ const LONGEST: usize = 200;
 const JSON: &str = "phone.json";
 const FLASH: &str = "flash.bin";
 const CLOCK: &str = "clock.bin";
+const MODEL: &str = "model.kdl";
+/// Of a model file; a profile must be shorter.
+const LARGEST_MODEL: u64 = 1 << 20;
 const LEARNED: &str = "learned.bin";
 const SIM: &str = storage::SIM;
 
@@ -169,6 +174,8 @@ struct Contents {
     zip: ZipArchive<BufReader<File>>,
     json: Description,
     model: Arc<Model>,
+    /// The user's model file that the phone has: its name and its text.
+    hardware: Option<(String, String)>,
     /// The size of the memory card, and the pieces that are not all zeros.
     card: Option<(u64, Vec<u32>)>,
 }
@@ -201,10 +208,24 @@ impl Contents {
             _ => return Err(stop(FOREIGN).into()),
         }
         let code = short(&json, "model");
-        let model = known(&code).map_err(|_| {
-            let name = Some(short(&json, "modelName")).filter(|n| !n.is_empty()).unwrap_or(code.clone());
-            Refused(stop(format!("This Nemu does not know the model {name}.")), name)
-        })?;
+        let name = short(&json, "hardware");
+        let (model, hardware) = if name.is_empty() {
+            let model = known(&code).map_err(|_| {
+                let name = Some(short(&json, "modelName")).filter(|n| !n.is_empty()).unwrap_or(code.clone());
+                Refused(stop(format!("This Nemu does not know the model {name}.")), name)
+            })?;
+            (model, None)
+        } else {
+            let mut source = String::new();
+            let entry = zip.by_name(MODEL).map_err(|_| stop("The file is damaged."))?;
+            entry.take(LARGEST_MODEL).read_to_string(&mut source).map_err(|_| stop("The file is damaged."))?;
+            let model = catalog::check_name(&name).and_then(|_| catalog::load(&source));
+            let model = model.map_err(|m| stop(format!("Its model file {name} cannot be used: {m}.")))?;
+            if model.model != code {
+                return Err(stop("The file is damaged.").into());
+            }
+            (model, Some((name, source)))
+        };
         let damaged = || stop("The file is damaged.");
         let size = |name: &str, zip: &mut ZipArchive<_>| zip.by_name(name).map(|e| e.size()).ok();
         if size(FLASH, &mut zip) != Some(model.flash_size() as u64) || size(CLOCK, &mut zip) != Some(8) {
@@ -218,7 +239,7 @@ impl Contents {
             let all = 0..bytes.div_ceil(PIECE as u64) as u32;
             card = Some((bytes, all.filter(|&n| zip.index_for_name(&piece_name(n)).is_some()).collect()));
         }
-        Ok(Self { zip, json, model, card })
+        Ok(Self { zip, json, model, hardware, card })
     }
 
     /// An entry of exactly this size, whatever its head says.
@@ -290,7 +311,8 @@ impl Phones {
     fn write_file<T>(&self, dir: &Path, to: &Path, card: Option<File>, held: T, progress: &Progress) -> Result<(), Stopped> {
         self.folder.prepare(dir)?;
         let d = read(dir).ok_or(stop("The description of the phone is damaged."))?;
-        let model = known(&code(&d))?;
+        let model = self.folder.model(&d)?;
+        let hardware = self.folder.catalog().find(&model.model, text(&d, "hardware"));
         let saved = saved_dir(dir).ok_or(stop("The phone was never on, so there is nothing to export."))?;
         let mut flash = File::open(saved.join("nor.bin"))?;
         let clock = fs::read(saved.join("rtc.bin"))?;
@@ -309,6 +331,7 @@ impl Phones {
             "nemu": FORMAT, "model": model.model, "modelName": model.name, "name": text(&d, "name"),
             "exported": now(), "saved": at, "content": text(&d, "content"), "simUsed": flag(&d, "sim_used"),
             "cardSize": card.as_ref().map(|c| c.1), "cardInside": self::super::card(dir, &d).0,
+            "hardware": text(&d, "hardware"),
         });
         for key in KEPT {
             let ours = FIELDS.iter().find(|f| f.0 == key).map_or(key, |f| f.1);
@@ -321,6 +344,10 @@ impl Phones {
         let packed = SimpleFileOptions::default().unix_permissions(0o600).compression_method(CompressionMethod::Deflated);
         zip.start_file(JSON, packed)?;
         zip.write_all(&serde_json::to_vec_pretty(&json).expect("it has only texts as keys"))?;
+        if let Some(file) = hardware {
+            zip.start_file(MODEL, packed)?;
+            zip.write_all(file.source.as_bytes())?;
+        }
         zip.start_file(CLOCK, packed)?;
         zip.write_all(&clock)?;
         if let Ok(sim) = fs::read(saved.join(SIM)) {
@@ -369,6 +396,10 @@ impl Phones {
             Ok(contents) => {
                 let json = &contents.json;
                 let theirs = settings(&description(json));
+                let hardware = contents.hardware.as_ref();
+                let name = hardware.map_or("", |h| &h.0);
+                let ours = self.folder.catalog().same_name(&contents.model.model, name);
+                let other = ours.filter(|ours| Some(&ours.source) != hardware.map(|h| &h.1));
                 let same: Vec<_> = self.folder.dirs().into_iter().filter(|(_, dir)| is_phone(dir)).filter_map(|(id, dir)| {
                     let d = read(&dir)?;
                     let ours = settings(&d).identity;
@@ -379,7 +410,10 @@ impl Phones {
                 json!({
                     "name": short(json, "name"), "model": contents.model.model, "modelName": contents.model.name,
                     "firmware": short(json, "firmware"), "exported": number(json, "exported"), "size": contents.size(),
-                    "card": contents.card.as_ref().map_or(0, |c| c.0), "same": same, "problem": "", "needsModel": "",
+                    "card": contents.card.as_ref().map_or(0, |c| c.0), "same": same,
+                    "hardware": name, "otherHardware": other.is_some(),
+                    "hardwarePhones": other.map_or(Vec::new(), |f| self.folder.users(&contents.model.model, &f.name)),
+                    "problem": "", "needsModel": "",
                 })
             }
         }
@@ -389,8 +423,9 @@ impl Phones {
     /// gets identifiers of its own.
     ///
     /// The phone `replaces` is deleted after that. If the file has no memory card, the new phone
-    /// gets that one's.
-    pub fn import(&self, from: &Path, name: &str, new_ones: bool, replaces: Option<&str>, progress: &Progress) -> Result<String, Stopped> {
+    /// gets that one's. Its model file goes to the others; one of the same name with another text is
+    /// replaced only with `replace_hardware`.
+    pub fn import(&self, from: &Path, name: &str, new_ones: bool, replaces: Option<&str>, replace_hardware: bool, progress: &Progress) -> Result<String, Stopped> {
         let mut contents = Contents::open(from).map_err(|r| r.0)?;
         let old = replaces.map(|id| self.replaceable(id)).transpose()?;
         let size = contents.size();
@@ -402,7 +437,7 @@ impl Phones {
         let dir = self.folder.root().join(&id);
         // While it has this, it is no phone.
         fs::create_dir_all(dir.join(COPY))?;
-        let made = self.unpack(&mut contents, &dir, name, new_ones, old.as_deref(), progress);
+        let made = self.unpack(&mut contents, &dir, name, new_ones, old.as_deref(), replace_hardware, progress);
         if let Err(e) = made {
             let _ = fs::remove_dir_all(&dir);
             return Err(e);
@@ -428,7 +463,7 @@ impl Phones {
         }
     }
 
-    fn unpack(&self, contents: &mut Contents, dir: &Path, name: &str, new_ones: bool, old: Option<&Path>, progress: &Progress) -> Result<(), Stopped> {
+    fn unpack(&self, contents: &mut Contents, dir: &Path, name: &str, new_ones: bool, old: Option<&Path>, replace_hardware: bool, progress: &Progress) -> Result<(), Stopped> {
         let storage = Storage::open(dir)?;
         let mut d = description(&contents.json);
         d.insert("name".into(), name.into());
@@ -464,6 +499,14 @@ impl Phones {
                 d.insert(key.into(), before.get(key).cloned().unwrap_or(Value::Null));
             }
             d.retain(|_, value| !value.is_null());
+        }
+        if let Some((name, source)) = &contents.hardware {
+            let _lock = self.folder.lock()?;
+            match self.folder.catalog().add_text(name, source, replace_hardware)? {
+                AddedModel::Added { name, .. } => d.insert("hardware".into(), name.into()),
+                AddedModel::Exists { name, .. } => return Err(stop(format!("There is another model file {name}."))),
+                AddedModel::Wrong(mistake) => return Err(stop(format!("Its model file cannot be used: {mistake}."))),
+            };
         }
         write(dir, &d)?;
         self.folder.recognise(dir)?;
@@ -518,7 +561,7 @@ mod tests {
 
     /// A phone with contents and a card that has something in two places.
     fn phone(phones: &Phones, temp: &Temp) -> String {
-        let id = phones.add("RM-561", None, "Snake phone", BUILT_IN).unwrap();
+        let id = phones.add("RM-561", None, None, "Snake phone", BUILT_IN).unwrap();
         fake(&dir(temp, &id).join("state"), 7);
         let mut card = open_card(&own_card(&dir(temp, &id))).unwrap();
         card.seek(SeekFrom::Start(500 << 20)).unwrap();
@@ -566,7 +609,7 @@ mod tests {
         assert_eq!((&seen["card"], &seen["same"]), (&json!(1 << 30), &json!([{"id": id, "name": "Snake phone"}])));
 
         for new_ones in [false, true] {
-            let copy = phones.import(&to, "Again", new_ones, None, &Progress::default()).unwrap();
+            let copy = phones.import(&to, "Again", new_ones, None, false, &Progress::default()).unwrap();
             let list = phones.list();
             let find = |id: &str| list.as_array().unwrap().iter().find(|p| p["id"] == *id).unwrap().clone();
             let (old, new) = (find(&id), find(&copy));
@@ -597,9 +640,9 @@ mod tests {
         fake(&dir(&temp, &id).join("state"), 9);
         let broken = temp.0.join("broken.nemu");
         fs::write(&broken, &fs::read(&to).unwrap()[..2000]).unwrap();
-        failed_with(phones.import(&broken, "x", false, Some(&id), &Progress::default()), "not a phone");
+        failed_with(phones.import(&broken, "x", false, Some(&id), false, &Progress::default()), "not a phone");
         assert!(dir(&temp, &id).exists());
-        let new = phones.import(&to, "Snake phone", false, Some(&id), &Progress::default()).unwrap();
+        let new = phones.import(&to, "Snake phone", false, Some(&id), false, &Progress::default()).unwrap();
         let list = phones.list();
         assert_eq!((list.as_array().unwrap().len(), &list[0]["id"], &list[0]["ownCard"], &list[0]["card"]), (1, &json!(new), &json!(true), &json!(true)));
         let mut card = File::open(own_card(&dir(&temp, &new))).unwrap();
@@ -612,8 +655,39 @@ mod tests {
         let image = temp.0.join("mine.img");
         fs::copy(own_card(&dir(&temp, &new)), &image).unwrap();
         phones.change(&new, json!({"cardFile": image.to_str().unwrap()}).as_object().unwrap()).unwrap();
-        phones.import(&to, "Snake phone", false, Some(&new), &Progress::default()).unwrap();
+        phones.import(&to, "Snake phone", false, Some(&new), false, &Progress::default()).unwrap();
         assert!(image.exists() && phones.list()[0]["cardFile"] == image.to_str().unwrap());
+    }
+
+    #[test]
+    fn the_model_file_goes_along() {
+        let (temp, other) = (Temp::new("export-model"), Temp::new("export-model-to"));
+        let from = phones(&temp);
+        let id = phone(&from, &temp);
+        let mine = nemu_profile::RM561.replace("size=0x2000000", "size=0x4000000");
+        let file = temp.0.join("mine.kdl");
+        fs::write(&file, &mine).unwrap();
+        from.add_model_file(&file, false).unwrap();
+        from.set_hardware(&id, Some("mine.kdl")).unwrap();
+        let to = temp.0.join("x.nemu");
+        from.export(&id, &to, false, &Progress::default()).unwrap();
+
+        let there = phones(&other);
+        let seen = there.look_into(&to);
+        assert_eq!((&seen["hardware"], &seen["otherHardware"], &seen["problem"]), (&json!("mine.kdl"), &json!(false), &json!("")));
+        there.import(&to, "First", true, None, false, &Progress::default()).unwrap();
+        assert_eq!(there.model_file("RM-561", Some("mine.kdl")).unwrap(), mine);
+        let first = there.list()[0].clone();
+        assert_eq!((&first["hardware"], &first["hardwareMissing"]), (&json!("mine.kdl"), &json!(false)));
+
+        fs::write(&file, nemu_profile::RM561).unwrap();
+        there.add_model_file(&file, true).unwrap();
+        let seen = there.look_into(&to);
+        assert_eq!((&seen["otherHardware"], &seen["hardwarePhones"]), (&json!(true), &json!([first["id"]])));
+        failed_with(there.import(&to, "Second", true, None, false, &Progress::default()), "another model file mine.kdl");
+        assert_eq!(there.list().as_array().unwrap().len(), 1);
+        there.import(&to, "Second", true, None, true, &Progress::default()).unwrap();
+        assert_eq!(there.model_file("RM-561", Some("mine.kdl")).unwrap(), mine);
     }
 
     #[test]
@@ -626,9 +700,9 @@ mod tests {
         assert_eq!(phones.export(&id, &to, true, &stopped()), Err(Stopped::Cancelled));
         assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 1);
         phones.export(&id, &to, true, &Progress::default()).unwrap();
-        assert_eq!(phones.import(&to, "x", false, None, &stopped()), Err(Stopped::Cancelled));
+        assert_eq!(phones.import(&to, "x", false, None, false, &stopped()), Err(Stopped::Cancelled));
         assert_eq!(fs::read_dir(temp.0.join("data/phones")).unwrap().count(), 1);
-        let empty = phones.add("RM-561", None, "Empty", BUILT_IN).unwrap();
+        let empty = phones.add("RM-561", None, None, "Empty", BUILT_IN).unwrap();
         failed_with(phones.export(&empty, &to, true, &Progress::default()), "never on");
     }
 
@@ -649,7 +723,7 @@ mod tests {
             write_zip(&file, &[(JSON, json.as_bytes()), (CLOCK, clock), (FLASH, flash), ("../../evil", b"x"), ("card/99999", b"x")]);
             let problem = phones.look_into(&file)["problem"].clone();
             assert!(problem.as_str().unwrap().contains(words) && problem != "", "{problem} {words}");
-            failed_with(phones.import(&file, "x", false, None, &Progress::default()), words);
+            failed_with(phones.import(&file, "x", false, None, false, &Progress::default()), words);
         };
         check(with("nemu", json!(2)), &flash, &clock, "newer Nemu");
         check(with("nemu", json!("1")), &flash, &clock, "not a phone");
@@ -659,17 +733,17 @@ mod tests {
         check(with("cardSize", json!(1u64 << 40)), &flash, &clock, "damaged");
         check(with("name", json!("x".repeat(70_000))), &flash, &clock, "not a phone");
         write_zip(&file, &[("other.txt", b"hello")]);
-        failed_with(phones.import(&file, "x", false, None, &Progress::default()), "not a phone");
+        failed_with(phones.import(&file, "x", false, None, false, &Progress::default()), "not a phone");
         write_zip(&file, &[(JSON, with("modelName", json!("Nokia 1234")).replace("RM-561", "XYZ-1").as_bytes())]);
         assert_eq!(phones.look_into(&file)["needsModel"], "Nokia 1234");
         // A piece of the card that is longer than it can be.
         let long = vec![1; PIECE + 1];
         write_zip(&file, &[(JSON, with("cardSize", json!(4 << 20)).as_bytes()), (CLOCK, &clock), (FLASH, &flash), ("card/00001", &long)]);
-        failed_with(phones.import(&file, "x", false, None, &Progress::default()), "damaged");
+        failed_with(phones.import(&file, "x", false, None, false, &Progress::default()), "damaged");
         // Too much of what helps the JIT is left out.
         let much = vec![1; (256 << 10) + 1];
         write_zip(&file, &[(JSON, good.to_string().as_bytes()), (CLOCK, &clock), (FLASH, &flash), (LEARNED, &much)]);
-        let id = phones.import(&file, "x", false, None, &Progress::default()).unwrap();
+        let id = phones.import(&file, "x", false, None, false, &Progress::default()).unwrap();
         assert!(!dir(&temp, &id).join(LEARNED).exists());
         phones.delete(&id).unwrap();
         // One wrong bit.
@@ -678,12 +752,12 @@ mod tests {
         let middle = bytes.len() / 2;
         bytes[middle] ^= 0x10;
         fs::write(&file, bytes).unwrap();
-        failed_with(phones.import(&file, "x", false, None, &Progress::default()), "damaged");
+        failed_with(phones.import(&file, "x", false, None, false, &Progress::default()), "damaged");
         assert_eq!(fs::read_dir(temp.0.join("data/phones")).unwrap().count(), 0);
         assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 2);
 
         write_zip(&file, &[(JSON, good.to_string().as_bytes()), (CLOCK, &clock), (FLASH, &flash)]);
         assert_eq!(phones.look_into(&file)["name"], "xy");
-        phones.import(&file, "Fine", false, None, &Progress::default()).unwrap();
+        phones.import(&file, "Fine", false, None, false, &Progress::default()).unwrap();
     }
 }

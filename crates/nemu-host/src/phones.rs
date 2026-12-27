@@ -32,6 +32,7 @@ use crate::Key;
 use crate::storage::{self, complete, new_identity, reason, saved_dir, Settings, Storage};
 
 mod export;
+mod hardware;
 
 pub use export::{Progress, Stopped};
 
@@ -96,10 +97,10 @@ fn set_firmware(d: &mut Description, firmware: &Firmware) {
 }
 
 /// A description with everything that a new phone has, but its firmware.
-fn describe(model: &Model, name: &str, skin: &str, settings: &Settings) -> Description {
+fn describe(model: &str, name: &str, skin: &str, settings: &Settings) -> Description {
     let mut d = Description::new();
     d.insert("name".into(), name.into());
-    d.insert("model".into(), model.model[..].into());
+    d.insert("model".into(), model.into());
     d.insert("skin".into(), skin.into());
     d.insert("fake_sim".into(), settings.fake_sim.into());
     d.insert("fake_network".into(), settings.fake_network.into());
@@ -294,8 +295,9 @@ impl Folder {
             let time = |name| fs::metadata(dir.join(name)).and_then(|m| m.modified()).ok();
             (id, time(FILE), time("state/rtc.bin"), is_open(dir), own_card(dir).exists()).hash(&mut h);
         }
-        for model in models() {
-            self.store().list(&model.model).iter().for_each(|f| (&f.id, f.products.len()).hash(&mut h));
+        for code in self.codes() {
+            self.store().list(&code).iter().for_each(|f| (&f.id, f.products.len()).hash(&mut h));
+            self.catalog().stamps(&code).hash(&mut h);
         }
         let now = h.finish();
         let mut seen = self.seen.lock().unwrap();
@@ -310,7 +312,7 @@ impl Folder {
     }
 
     fn store(&self) -> Store {
-        Store(self.data.join("firmware"))
+        Store { folder: self.data.join("firmware"), models: self.models() }
     }
 
     /// The firmware for a start without contents.
@@ -347,7 +349,8 @@ impl Folder {
             let packed = || flag(&d, "packed").then(|| self.bundled_state()).flatten();
             let Some(saved) = saved_dir(dir).or_else(packed) else { return Ok(()) };
             let flash = fs::read(saved.join("nor.bin")).map_err(failed)?;
-            let found = known(&code(&d)).map_or_else(|_| Default::default(), |model| model.firmware_in(&flash));
+            let model = self.models().into_iter().find(|m| m.model == code(&d));
+            let found = model.map_or_else(Default::default, |model| model.firmware_in(&flash));
             for (key, value) in ["firmware", "languages", "content"].into_iter().zip(found) {
                 d.insert(key.into(), value.into());
             }
@@ -420,6 +423,10 @@ impl Owner for Keeper {
         Ok(self.folder.store().files(&self.folder.firmware(&d)?))
     }
 
+    fn model(&self) -> Result<Arc<Model>, String> {
+        self.folder.model(&read(&self.folder.dir(&self.id)?).ok_or("its description is damaged")?)
+    }
+
     fn jit(&self) -> bool {
         self.folder.jit.load(Ordering::Relaxed)
     }
@@ -427,7 +434,7 @@ impl Owner for Keeper {
     fn range(&self) -> Option<(nemu_group::Key, Names)> {
         let d = read(&self.folder.dir(&self.id).ok()?)?;
         let phone = d.get("name").and_then(Value::as_str).unwrap_or_default().into();
-        let names = Names { phone, model: known(&code(&d)).ok()?.name.clone(), device: range::HERE.into() };
+        let names = Names { phone, model: self.folder.model(&d).ok()?.name.clone(), device: range::HERE.into() };
         Some((range::key(&self.folder.data.join(range::FILE))?, names))
     }
 
@@ -493,7 +500,7 @@ impl Phones {
         }
         folder.take_app_state(legacy)?;
         if first && folder.dirs().is_empty() && folder.bundled_state().is_some() {
-            let mut d = describe(&model::first(), &model::first().name, BUILT_IN, &Settings { identity: new_identity()?, fake_sim: true, fake_network: true });
+            let mut d = describe(&model::first().model, &model::first().name, BUILT_IN, &Settings { identity: new_identity()?, fake_sim: true, fake_network: true });
             d.insert("packed".into(), true.into());
             folder.create(&d)?;
         }
@@ -525,7 +532,9 @@ impl Phones {
     /// Returns a handle, a number that is never used again.
     pub fn open(&self, id: &str) -> Result<i64, String> {
         let dir = self.folder.dir(id)?;
-        let model = known(&code(&read(&dir).ok_or("its description is damaged")?))?;
+        let d = read(&dir).ok_or("its description is damaged")?;
+        // If its model file is missing, it can be open, but the start says so.
+        let model = self.folder.model(&d).or_else(|e| known(&code(&d)).map_err(|_| e))?;
         if self.handle(id) != 0 {
             return Err("this phone is open already".into());
         }
@@ -594,7 +603,7 @@ impl Phones {
         for (id, phone) in open {
             let Ok(dir) = self.folder.dir(&id) else { continue };
             if let Some(d) = read(&dir) {
-                phone.compare(&settings(&d));
+                phone.compare(&settings(&d), self.folder.model(&d).ok().as_deref());
                 let (inside, file) = card(&dir, &d);
                 phone.set_card(inside, file);
             }
@@ -603,7 +612,7 @@ impl Phones {
 
     /// The one used last first.
     pub fn list(&self) -> Value {
-        let sets: Vec<_> = models().iter().flat_map(|m| self.folder.store().list(&m.model)).collect();
+        let sets: Vec<_> = self.folder.codes().iter().flat_map(|code| self.folder.store().list(code)).collect();
         let dirs = self.folder.dirs().into_iter().filter(|(_, dir)| is_phone(dir));
         let mut phones: Vec<_> = dirs.filter_map(|(id, dir)| Some((read(&dir)?, id, dir))).collect();
         phones.sort_by_key(|p| std::cmp::Reverse(number(&p.0, "used")));
@@ -611,9 +620,11 @@ impl Phones {
             let (handle, storage) = (self.handle(&id), Folder::has_storage(&dir, &d));
             let code = code(&d);
             let set = sets.iter().find(|f| f.model == code && f.id == text(&d, "set"));
-            let can_start = known(&code).is_ok() && (storage || set.is_some());
+            let hardware = text(&d, "hardware");
+            let can_start = self.folder.model(&d).is_ok() && (storage || set.is_some());
             let mut shown = json!({
                 "id": id, "model": code, "firmware": text(&d, "firmware"), "languages": text(&d, "languages"),
+                "hardware": hardware, "hardwareMissing": hardware != "" && self.folder.catalog().find(&code, hardware).is_none(),
                 "content": text(&d, "content"), "firmwareId": set.map_or("", |f| &f.id),
                 "open": handle != 0 || is_open(&dir), "handle": handle,
                 "used": number(&d, "used"), "started": number(&d, "started"),
@@ -635,11 +646,17 @@ impl Phones {
     }
 
     /// Add a phone with this firmware, or with the newest that there is. It can be added without any,
-    /// but not start then.
-    pub fn add(&self, model: &str, firmware: Option<&str>, name: &str, skin: &str) -> Result<String, String> {
-        let model = known(model)?;
+    /// but not start then. `hardware` is the name of a model file; without it, the phone gets
+    /// Nemu's own, or the first one that there is.
+    pub fn add(&self, model: &str, hardware: Option<&str>, firmware: Option<&str>, name: &str, skin: &str) -> Result<String, String> {
         let _lock = self.folder.lock()?;
-        let mut d = describe(&model, name, skin, &Settings { identity: new_identity()?, fake_sim: true, fake_network: true });
+        let hardware = match hardware {
+            None if known(model).is_err() => self.folder.catalog().list(model).into_iter().find(|f| f.model.is_ok()).map(|f| f.name),
+            hardware => hardware.map(Into::into),
+        }.unwrap_or_default();
+        let model = self.folder.hardware(model, &hardware)?;
+        let mut d = describe(&model.model, name, skin, &Settings { identity: new_identity()?, fake_sim: true, fake_network: true });
+        d.insert("hardware".into(), hardware.into());
         let sets = self.folder.store().list(&model.model);
         let set = match firmware {
             Some(id) => Some(sets.iter().find(|f| f.id == id).ok_or("this firmware is not there any more")?),
@@ -777,28 +794,35 @@ impl Phones {
 
     /// The models that there are, with all that an app has to know about them.
     pub fn models(&self) -> Value {
-        let number = |key: Key| Key::ALL.iter().position(|k| *k == key);
-        let show = |model: &Model| {
-            let keys: Map<_, _> = model::keys(model).map(|key| (key.name(), number(key).into())).collect();
-            let [width, height] = model.display();
-            json!({
-                "model": model.model, "name": model.name, "width": width, "height": height,
-                "pixelShape": model.pixel_shape(), "keys": keys,
-                "can": model::can(model), "identifiers": model::identifiers(model),
-                "firmwareParts": model.firmware_parts().iter().map(|(name, ending)| json!({"name": name, "ending": ending})).collect::<Vec<_>>(),
-                "firmwares": self.firmwares(model),
-                "firmwareLinks": model.firmware_links.iter().map(|l| {
-                    json!({"address": l.address, "host": l.host(), "label": l.label})
-                }).collect::<Vec<_>>(),
-            })
-        };
-        models().iter().map(|m| show(m)).collect()
+        let dirs = self.folder.dirs().into_iter().filter(|(_, dir)| is_phone(dir));
+        let phones: Vec<_> = dirs.filter_map(|(id, dir)| Some((id, read(&dir)?))).collect();
+        self.folder.codes().iter().map(|code| self.show_model(code, &phones)).collect()
+    }
+
+    fn show_model(&self, code: &str, phones: &[(String, Description)]) -> Value {
+        let own = known(code).ok();
+        let model = own.clone().or_else(|| self.folder.models().into_iter().find(|m| m.model == code));
+        let files = self.folder.catalog().list(code).into_iter().map(|file| {
+            let used = phones.iter().filter(|(_, d)| self::code(d) == code && text(d, "hardware") == file.name);
+            let (differs, missing) = model::source(code).map_or_else(Default::default, |source| file.compare(source));
+            let mut shown = hardware(file.model.as_deref().ok());
+            shown["phones"] = used.map(|p| &p.0[..]).collect();
+            shown["name"] = file.name.into();
+            (shown["differs"], shown["missing"]) = (differs.into(), missing.into());
+            shown["error"] = file.model.err().map_or(Value::Null, |m| json!({"line": m.line, "reason": m.reason, "text": m.text}));
+            shown
+        });
+        let mut shown = hardware(model.as_deref());
+        shown["model"] = code.into();
+        shown["name"] = model.as_ref().map_or(code, |m| &m.name).into();
+        shown["builtIn"] = own.is_some().into();
+        shown["files"] = files.collect();
+        shown["firmwares"] = self.firmwares(code, phones);
+        shown
     }
 
     /// The firmwares for a model, the newest version first, and which phones were made with each.
-    fn firmwares(&self, model: &Model) -> Value {
-        let dirs = self.folder.dirs().into_iter().filter(|(_, dir)| is_phone(dir));
-        let phones: Vec<_> = dirs.filter_map(|(id, dir)| Some((id, read(&dir)?))).collect();
+    fn firmwares(&self, model: &str, phones: &[(String, Description)]) -> Value {
         let show = |set: Firmware| {
             let made = phones.iter().filter(|(_, d)| code(d) == set.model && text(d, "set") == set.id);
             json!({
@@ -806,7 +830,7 @@ impl Phones {
                 "content": set.content, "products": set.products, "bundled": set.bundled, "phones": made.map(|p| &p.0).collect::<Vec<_>>(),
             })
         };
-        self.folder.store().list(&model.model).into_iter().map(show).collect()
+        self.folder.store().list(model).into_iter().map(show).collect()
     }
 
     /// Add the firmwares in these files, and in these folders and those inside them. Files that are
@@ -822,7 +846,7 @@ impl Phones {
     /// Phones that have contents go on without it.
     pub fn remove_firmware(&self, model: &str, id: &str) -> Result<(), String> {
         let _lock = self.folder.lock()?;
-        self.folder.store().remove(&known(model)?.model, id)?;
+        self.folder.store().remove(model, id)?;
         self.folder.look();
         Ok(())
     }
@@ -841,6 +865,26 @@ impl Phones {
         self.folder.look();
         Ok(())
     }
+}
+
+/// What an app has to know about a model or a file of it. All is empty for a file that is not right.
+fn hardware(model: Option<&Model>) -> Value {
+    let Some(model) = model else {
+        return json!({
+            "width": 0, "height": 0, "pixelShape": [1, 1], "keys": {}, "can": [], "identifiers": [], "firmwareParts": [], "firmwareLinks": [],
+        });
+    };
+    let number = |key: Key| Key::ALL.iter().position(|k| *k == key);
+    let keys: Map<_, _> = model::keys(model).map(|key| (key.name(), number(key).into())).collect();
+    let [width, height] = model.display();
+    json!({
+        "width": width, "height": height, "pixelShape": model.pixel_shape(), "keys": keys,
+        "can": model::can(model), "identifiers": model::identifiers(model),
+        "firmwareParts": model.firmware_parts().iter().map(|(name, ending)| json!({"name": name, "ending": ending})).collect::<Vec<_>>(),
+        "firmwareLinks": model.firmware_links.iter().map(|l| {
+            json!({"address": l.address, "host": l.host(), "label": l.label})
+        }).collect::<Vec<_>>(),
+    })
 }
 
 /// The code of a phone's model. The first descriptions had none.
@@ -863,7 +907,7 @@ impl Folder {
         let old = read(from).ok_or("its description is damaged")?;
         let settings = Settings { identity: new_identity()?, fake_sim: flag(&old, "fake_sim"), fake_network: network(&old) };
         let mut d = old.clone();
-        d.extend(describe(&*known(&code(&old))?, name, text(&old, "skin"), &settings));
+        d.extend(describe(&code(&old), name, text(&old, "skin"), &settings));
         d.remove("card");
         d.remove("card_file");
         for key in ["sim_used", "packed"] {
@@ -924,7 +968,7 @@ impl Folder {
 
     /// Describe a phone that was used without a description.
     fn adopt(&self, dir: &Path, name: &str, settings: &Settings) -> Result<(), String> {
-        let mut d = describe(&model::first(), name, BUILT_IN, settings);
+        let mut d = describe(&model::first().model, name, BUILT_IN, settings);
         let saved = saved_dir(dir).and_then(|s| fs::metadata(s.join("rtc.bin")).ok()?.modified().ok());
         let used = saved.map_or(0, milliseconds);
         d.insert("used".into(), used.into());
@@ -977,7 +1021,7 @@ impl Folder {
             Some(begun) => begun,
             None => {
                 let skin = legacy.skin.as_deref().unwrap_or(BUILT_IN);
-                let mut d = describe(&model::first(), &model::first().name, skin, &Settings { identity: new_identity()?, fake_sim: false, fake_network: true });
+                let mut d = describe(&model::first().model, &model::first().name, skin, &Settings { identity: new_identity()?, fake_sim: false, fake_network: true });
                 let started = if legacy.started { now() } else { 0 };
                 d.insert("started".into(), started.into());
                 d.insert("failed".into(), legacy.failed.into());
@@ -1005,11 +1049,11 @@ mod tests {
     use super::*;
     use crate::firmware;
 
-    const MODEL: &str = "RM-561";
+    pub const MODEL: &str = "RM-561";
     const NAME: &str = "Nokia 2700 classic";
     use crate::storage::testing::*;
 
-    fn phones(temp: &Temp) -> Phones {
+    pub fn phones(temp: &Temp) -> Phones {
         Phones::new(&temp.0, None, Legacy::default()).unwrap()
     }
 
@@ -1018,7 +1062,7 @@ mod tests {
         phones.list().as_array().unwrap().iter().map(|p| p[key].clone()).collect()
     }
 
-    fn dir(temp: &Temp, id: &str) -> PathBuf {
+    pub fn dir(temp: &Temp, id: &str) -> PathBuf {
         temp.0.join("phones").join(id)
     }
 
@@ -1032,7 +1076,7 @@ mod tests {
     fn a_change_keeps_what_it_does_not_know() {
         let temp = Temp::new("change");
         let phones = phones(&temp);
-        let id = phones.add(MODEL, None, "Work", "skin").unwrap();
+        let id = phones.add(MODEL, None, None, "Work", "skin").unwrap();
         let file = dir(&temp, &id).join(FILE);
         let mut d = read(&dir(&temp, &id)).unwrap();
         d.insert("from_the_future".into(), json!([1]));
@@ -1051,7 +1095,7 @@ mod tests {
     fn a_phone_of_a_later_nemu_is_left_alone() {
         let temp = Temp::new("model");
         let phones = phones(&temp);
-        assert!(phones.add("XYZ-1", None, "Old", "skin").is_err());
+        assert!(phones.add("XYZ-1", None, None, "Old", "skin").is_err());
         fake(&dir(&temp, "x").join("state"), 1);
         fs::write(dir(&temp, "x").join(FILE), "{\"model\": \"XYZ-1\", \"name\": \"Old\"}").unwrap();
         assert_eq!((all(&phones, "model"), all(&phones, "canStart")), (vec![json!("XYZ-1")], vec![json!(false)]));
@@ -1063,7 +1107,7 @@ mod tests {
     fn a_card_stays_in_or_out_and_its_space_is_known() {
         let temp = Temp::new("cards");
         let phones = phones(&temp);
-        let id = phones.add(MODEL, None, "Work", "skin").unwrap();
+        let id = phones.add(MODEL, None, None, "Work", "skin").unwrap();
         let object = |value: Value| value.as_object().unwrap().clone();
         assert_eq!((phones.list()[0]["card"].clone(), phones.card_space(&id).unwrap()), (json!(false), None));
         drop(storage::open_card(&own_card(&dir(&temp, &id))).unwrap());
@@ -1098,7 +1142,7 @@ mod tests {
     fn an_id_leads_nowhere_else() {
         let temp = Temp::new("id");
         let phones = phones(&temp);
-        let id = phones.add(MODEL, None, "Work", "skin").unwrap();
+        let id = phones.add(MODEL, None, None, "Work", "skin").unwrap();
         for bad in ["..", "", ".", "../phones", &format!("../phones/{id}"), "nothing"] {
             assert!(phones.delete(bad).is_err() && phones.open(bad).is_err(), "{bad}");
         }
@@ -1110,7 +1154,7 @@ mod tests {
         let temp = Temp::new("names");
         let phones = phones(&temp);
         for name in ["Snake", "Snake 2", "Nokia 1234"] {
-            phones.add(MODEL, None, name, "skin").unwrap();
+            phones.add(MODEL, None, None, name, "skin").unwrap();
         }
         for (wanted, free) in [("Work", "Work"), ("Snake", "Snake 3"), ("Snake 2", "Snake 3"), ("Nokia 1234", "Nokia 1234 2")] {
             assert_eq!(phones.free_name(wanted), free);
@@ -1121,7 +1165,7 @@ mod tests {
     fn a_copy_is_another_phone_with_the_same_contents() {
         let temp = Temp::new("copy");
         let phones = phones(&temp);
-        let id = phones.add(MODEL, None, "Work", "skin").unwrap();
+        let id = phones.add(MODEL, None, None, "Work", "skin").unwrap();
         fake(&dir(&temp, &id).join("state"), 7);
         let then = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
         File::options().write(true).open(dir(&temp, &id).join("state/rtc.bin")).unwrap().set_modified(then).unwrap();
@@ -1236,7 +1280,7 @@ mod tests {
     fn erasing_keeps_the_card_and_deleting_leaves_nothing() {
         let temp = Temp::new("erase");
         let phones = phones(&temp);
-        let id = phones.add(MODEL, None, "Work", "skin").unwrap();
+        let id = phones.add(MODEL, None, None, "Work", "skin").unwrap();
         let dir = dir(&temp, &id);
         for open in [false, true] {
             fake(&dir.join("state"), 1);
@@ -1259,7 +1303,7 @@ mod tests {
         let temp = Temp::new("two");
         let (one, other) = (phones(&temp), phones(&temp));
         let seen = other.wait(0, Duration::ZERO);
-        let id = one.add(MODEL, None, "Work", "skin").unwrap();
+        let id = one.add(MODEL, None, None, "Work", "skin").unwrap();
         let now = other.wait(seen, Duration::from_secs(5));
         assert_ne!(now, seen);
         assert_eq!(other.wait(now, Duration::ZERO), now, "nothing new");
@@ -1305,7 +1349,7 @@ mod tests {
         let temp = Temp::new("sets");
         let phones = phones(&temp);
         let chosen = temp.0.join("chosen");
-        let waiting = phones.add(MODEL, None, "Waiting", "skin").unwrap();
+        let waiting = phones.add(MODEL, None, None, "Waiting", "skin").unwrap();
         let shown = |id: &str, key: &str| {
             let list = phones.list();
             list.as_array().unwrap().iter().find(|p| p["id"] == id).unwrap()[key].clone()
@@ -1320,10 +1364,10 @@ mod tests {
         assert_eq!((&sets[0]["phones"], &sets[1]["phones"]), (&json!([]), &json!([waiting])));
 
         let id = |n: usize| sets[n]["id"].as_str().unwrap();
-        let old = phones.add(MODEL, Some(id(1)), "Old", "skin").unwrap();
-        let new = phones.add(MODEL, None, "New", "skin").unwrap();
+        let old = phones.add(MODEL, None, Some(id(1)), "Old", "skin").unwrap();
+        let new = phones.add(MODEL, None, None, "New", "skin").unwrap();
         assert_eq!((shown(&old, "content"), shown(&new, "content")), (json!("red"), json!("black")));
-        assert!(phones.add(MODEL, Some("none"), "None", "skin").is_err());
+        assert!(phones.add(MODEL, None, Some("none"), "None", "skin").is_err());
 
         fake(&dir(&temp, &old).join("state"), 1);
         phones.remove_firmware(MODEL, id(1)).unwrap();
@@ -1343,7 +1387,7 @@ mod tests {
         let id = {
             let phones = phones(&temp);
             phones.add_firmware(&firmware::testing::set(&temp.0.join("a"), "9.98", "black")).unwrap();
-            phones.add(MODEL, None, "Old", "skin").unwrap()
+            phones.add(MODEL, None, None, "Old", "skin").unwrap()
         };
         let folder = dir(&temp, &id);
         let mut d = read(&folder).unwrap();

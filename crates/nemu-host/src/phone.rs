@@ -158,6 +158,8 @@ pub(crate) trait Owner: Send + Sync {
     fn changed(&self) {}
     /// The phone is about to boot: with what?
     fn boots(&self) -> Result<Settings, String>;
+    /// The hardware of the phone, for this start.
+    fn model(&self) -> Result<Arc<Model>, String>;
     /// It has no contents: the files of its firmware.
     fn firmware(&self) -> Result<Vec<PathBuf>, String>;
     /// Translate hot code of the phone, where the computer can?
@@ -175,9 +177,9 @@ pub(crate) trait Owner: Send + Sync {
 /// The owner of a phone that is alone.
 struct Alone<F> {
     settings: Settings,
-    /// The folder with the firmware, and for which model.
+    /// The folder with the firmware.
     firmware: Option<PathBuf>,
-    model: String,
+    model: Arc<Model>,
     jit: bool,
     quick_start: bool,
     /// The key file of its Bluetooth range, and what others see there.
@@ -192,6 +194,10 @@ impl<F: Fn() + Send + Sync> Owner for Alone<F> {
 
     fn boots(&self) -> Result<Settings, String> {
         Ok(self.settings.clone())
+    }
+
+    fn model(&self) -> Result<Arc<Model>, String> {
+        Ok(self.model.clone())
     }
 
     fn firmware(&self) -> Result<Vec<PathBuf>, String> {
@@ -229,7 +235,7 @@ struct Shared {
     /// The results of requests that nobody has taken yet.
     results: Mutex<Vec<Value>>,
     /// What the phone was booted with last.
-    booted: Mutex<Option<Settings>>,
+    booted: Mutex<Option<(Settings, Arc<Model>)>>,
     owner: Box<dyn Owner>,
     /// Counts the changes of status and frame. `None` = closed.
     changes: Mutex<Option<u64>>,
@@ -349,8 +355,8 @@ impl Phone {
         let name = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let names = Names { phone: name, model: model.name.clone(), device: range::HERE.into() };
         let range = files.range.clone().map(|file| (file, names));
-        let (firmware, code) = (files.firmware.clone(), model.model.clone());
-        Self::of(model, storage, files, Box::new(Alone { settings, firmware, model: code, jit, quick_start, range, changed }))
+        let firmware = files.firmware.clone();
+        Self::of(model.clone(), storage, files, Box::new(Alone { settings, firmware, model, jit, quick_start, range, changed }))
     }
 
     pub(crate) fn of(model: Arc<Model>, storage: Storage, files: Files, owner: Box<dyn Owner>) -> Result<Self, String> {
@@ -405,7 +411,7 @@ impl Phone {
         let (orders, inbox) = mpsc::channel();
         let storage = Arc::new(storage);
         let runner = Runner {
-            model: model.clone(),
+            model: RefCell::new(model.clone()),
             shared: shared.clone(),
             storage: storage.clone(),
             inbox,
@@ -419,6 +425,7 @@ impl Phone {
         Ok(Self { shared, orders, thread: Mutex::new(thread), storage, model, requests: AtomicU64::new(0) })
     }
 
+    /// The one that it was opened with. [`crate::Phones`] can give it another one for its next start.
     pub fn model(&self) -> &Model {
         &self.model
     }
@@ -515,9 +522,10 @@ impl Phone {
         read()
     }
 
-    /// Does it run with these settings?
-    pub(crate) fn compare(&self, settings: &Settings) {
-        let other = self.shared.booted.lock().unwrap().as_ref().is_some_and(|b| b != settings);
+    /// Does it run with these settings and this hardware?
+    pub(crate) fn compare(&self, settings: &Settings, model: Option<&Model>) {
+        let booted = self.shared.booted.lock().unwrap().clone();
+        let other = booted.is_some_and(|b| b.0 != *settings || Some(&*b.1) != model);
         self.shared.update(|s| s.needs_restart = other && s.state.on());
     }
 
@@ -684,7 +692,8 @@ enum Ended {
 
 /// Everything that lives in the phone's thread. The machine is made there, and never leaves it.
 struct Runner {
-    model: Arc<Model>,
+    /// As at the last start.
+    model: RefCell<Arc<Model>>,
     shared: Arc<Shared>,
     storage: Arc<Storage>,
     inbox: Receiver<Order>,
@@ -738,7 +747,7 @@ impl Runner {
                 Ok(_) => (State::Off, None),
                 Err(e) => (State::Off, Some(format!("Could not start: {e}"))),
             };
-            let locks = |s: &Settings| s.identity.oddities().contains(&Oddity::ImeiLocks);
+            let locks = |(s, _): &(Settings, Arc<Model>)| s.identity.oddities().contains(&Oddity::ImeiLocks);
             let refuses_imei = matches!(end, Ok(Ended::OffByItself))
                 && self.shared.booted.lock().unwrap().as_ref().is_some_and(locks);
             if end.is_err() || refuses_imei {
@@ -771,15 +780,28 @@ impl Runner {
         *self.shared.mixer.lock().unwrap() = mixer;
         self.shared.set(State::Starting);
         let settings = self.shared.owner.boots()?;
-        *self.shared.booted.lock().unwrap() = Some(settings.clone());
-        let phone = Machine::new(&self.model, self.storage.load()?, || self.shared.owner.firmware(), &settings, self.shared.owner.jit(), self.storage.learned())?;
+        let model = self.shared.owner.model()?;
+        let saved = self.storage.load()?;
+        if let Some(has) = saved.as_ref().map(|s| s.flash.len()).filter(|&has| has != model.flash_size()) {
+            let [has, says] = [has, model.flash_size()].map(|bytes| bytes >> 20);
+            return Err(format!("The model file does not fit this phone: its storage has {has} MB, the file says {says} MB."));
+        }
+        *self.shared.booted.lock().unwrap() = Some((settings.clone(), model.clone()));
+        *self.model.borrow_mut() = model.clone();
+        let [width, height] = model.display();
+        let mut frame = self.shared.frame.lock().unwrap();
+        if frame.size != [width, height] {
+            *frame = Frame { size: [width, height], pixels: vec![0; width * height * 3], serial: frame.serial + 1 };
+        }
+        drop(frame);
+        let phone = Machine::new(&model, saved, || self.shared.owner.firmware(), &settings, self.shared.owner.jit(), self.storage.learned())?;
         Ok(self.drive(phone))
     }
 
     /// Put the wanted card into the phone, which has none.
     fn card(&self, phone: &mut Machine) {
         let (inside, file) = self.shared.card.lock().unwrap().clone();
-        let inside = inside && self.model.card_slot();
+        let inside = inside && self.model.borrow().card_slot();
         self.shared.update(|s| (s.card, s.card_error) = (inside, None));
         let Some(machine) = phone.machine.rap_mut().filter(|_| inside) else { return };
         let inserted = open_card(&file.unwrap_or_else(|| self.storage.card()))
@@ -890,13 +912,14 @@ impl Runner {
     }
 
     fn drive(&self, mut phone: Machine) -> Ended {
+        let model = self.model.borrow().clone();
         // Presses and releases that the phone has not seen yet. A release waits until the key
         // was down for KEY_HOLD, and what comes after it waits behind it.
         let mut keys = VecDeque::new();
         // The keys that are down, for the frontend; and when they went down, for the phone.
         let mut held: Vec<Key> = Vec::new();
         let mut pressed: Vec<(Key, u64)> = Vec::new();
-        let mut governor = Governor::new(self.model.hz);
+        let mut governor = Governor::new(model.hz);
         // The battery and the signal that the phone has been told.
         let mut shown = device::FULL;
         self.card(&mut phone);
@@ -911,7 +934,7 @@ impl Runner {
         let (mut seen, mut behind, mut resumed) = (SystemTime::now(), 0, Instant::now());
         let mut advance = phone.machine.clock_advance();
         let (mut paused, mut started) = (false, false);
-        let mut range = self.shared.owner.range().filter(|_| self.model.bluetooth()).map(|(key, names)| Range::new(key, names));
+        let mut range = self.shared.owner.range().filter(|_| model.bluetooth()).map(|(key, names)| Range::new(key, names));
         // A phone that this one is connected with stands still, so this one does, too.
         let mut waits = false;
         // The phone's time at `wall` was `base`. Its clock runs like ours from there.
@@ -993,7 +1016,7 @@ impl Runner {
                         let inside = self.shared.card.lock().unwrap().0;
                         self.shared.update(|s| (s.card, s.card_error) = (inside, None));
                         if phone.machine.rap_mut().and_then(RapMachine::remove_card).is_some() {
-                            card_at = Some(phone.machine.guest_time() + self.model.hz.millis(NO_CARD));
+                            card_at = Some(phone.machine.guest_time() + model.hz.millis(NO_CARD));
                         } else if card_at.is_none() {
                             card_at = Some(0);
                         }
@@ -1062,7 +1085,7 @@ impl Runner {
                     pressed.push((key, before));
                 } else {
                     let i = pressed.iter().position(|p| p.0 == key).expect("it was pressed before");
-                    if before < pressed[i].1 + self.model.hz.millis(KEY_HOLD) {
+                    if before < pressed[i].1 + model.hz.millis(KEY_HOLD) {
                         break;
                     }
                     pressed.swap_remove(i);
@@ -1079,7 +1102,7 @@ impl Runner {
                 machine.set_signal(device.1);
             }
             let (icount, skipped) = (machine.icount(), machine.skipped());
-            let count = self.model.hz.micros(SLICE) * u64::from(governor.percent) / 100;
+            let count = model.hz.micros(SLICE) * u64::from(governor.percent) / 100;
             let began = Instant::now();
             let ran = catch_unwind(AssertUnwindSafe(|| machine.run(count)));
             let took = began.elapsed();
@@ -1105,7 +1128,7 @@ impl Runner {
             }
             if let Some(Restart { reason, from, fault }) = machine.restart() {
                 let why = fault.map_or_else(|| format!("reason 0x{reason:X} from 0x{from:08X}"), |fault| fault.to_string());
-                let lived = self.model.hz.duration(machine.guest_time());
+                let lived = model.hz.duration(machine.guest_time());
                 let after = lived.as_secs_f64();
                 eprintln!("{}: the phone restarted itself: {why}, {after:.3} s after its start", Local::now().format("%F %T"));
                 if self.restarted.get() && lived < AGAIN {
@@ -1141,7 +1164,7 @@ impl Runner {
 
             let outputs = phone.machine.take_outputs();
             let mut mixer = self.shared.mixer.lock().unwrap();
-            mixer.push(self.model.hz.samples(guest), outputs);
+            mixer.push(model.hz.samples(guest), outputs);
             if mixer.quiet {
                 mixer.skip(phone.state().awake());
             }
@@ -1194,7 +1217,7 @@ impl Runner {
                 }
                 if measured >= Duration::from_secs(1) {
                     let icount = phone.machine.icount();
-                    let percent = |cycles| (self.model.hz.duration(cycles).as_secs_f64() / measured.as_secs_f64() * 100.0).round() as u32;
+                    let percent = |cycles| (model.hz.duration(cycles).as_secs_f64() / measured.as_secs_f64() * 100.0).round() as u32;
                     (s.speed, s.clock) = (percent(icount - work_then), percent(guest - time_then));
                     s.megahertz = ((icount - work_then) as f64 / measured.as_secs_f64() / 1e6).round() as u32;
                     (second, time_then, work_then) = (now, guest, icount);
@@ -1204,7 +1227,7 @@ impl Runner {
             // A start does not wait before the phone can be heard, and the clock counts from there.
             heard |= sounds || vibra != 0;
             let waits = heard || state.awake();
-            let due = wall + self.model.hz.duration(guest - base);
+            let due = wall + model.hz.duration(guest - base);
             if !paced || !waits || now > due + BEHIND {
                 paced = waits;
                 (wall, base) = (now, guest);

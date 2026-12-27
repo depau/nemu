@@ -17,11 +17,12 @@
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use nemu_firmware::{about_file, about_fls, is_fls, load_fpsx, About, Part};
 use serde_json::{json, Value};
 
-use crate::model::known;
+use crate::model::Model;
 use crate::storage::{self, reason};
 
 /// No file of a firmware is longer: twice the largest flash.
@@ -122,8 +123,9 @@ fn part_of(mut bytes: Vec<u8>, size: usize) -> Vec<u8> {
 }
 
 /// What there is in some files and folders.
-#[derive(Default)]
-struct Look {
+struct Look<'a> {
+    /// Those that there are, one for each code.
+    models: &'a [Arc<Model>],
     files: Vec<Found>,
     /// The lists of packages (.vpl): product code, and the CRC-32 of all files.
     lists: Vec<(String, Vec<u32>)>,
@@ -131,9 +133,9 @@ struct Look {
     problems: Vec<String>,
 }
 
-impl Look {
-    fn at(paths: &[PathBuf]) -> Self {
-        let mut look = Look::default();
+impl<'a> Look<'a> {
+    fn at(models: &'a [Arc<Model>], paths: &[PathBuf]) -> Self {
+        let mut look = Look { models, files: Vec::new(), lists: Vec::new(), problems: Vec::new() };
         for path in paths {
             if path.is_dir() {
                 look.folder(path, DEPTH);
@@ -189,7 +191,7 @@ impl Look {
         };
         match about {
             Some(about) => {
-                let Ok(model) = known(&about.model) else {
+                let Some(model) = self.models.iter().find(|m| m.model == about.model) else {
                     return problem(&format!("it is for the {}, which Nemu does not know.", about.model));
                 };
                 let bytes = part_of(bytes, model.firmware_size());
@@ -203,13 +205,18 @@ impl Look {
         }
     }
 
+    /// The files that make a firmware for this model: what each has, and how its name ends.
+    fn parts(&self, model: &str) -> &'static [(&'static str, &'static str)] {
+        self.models.iter().find(|m| m.model == model).map_or(&[], |m| m.firmware_parts())
+    }
+
     /// The sets that these files make. Files of another version never belong together. If a list
     /// names a content, then only with the program and texts that it names.
     fn sets(&self) -> Vec<(Firmware, Vec<&Found>)> {
         let of = |part| self.files.iter().filter(move |f| f.about.part == part);
         let mut sets = Vec::new();
         for program in of(Part::Program) {
-            if parts(&program.about.model).len() == 1 {
+            if self.parts(&program.about.model).len() == 1 {
                 sets.push((Firmware::new(&[program], Vec::new()), vec![program]));
                 continue;
             }
@@ -241,7 +248,8 @@ impl Look {
                 continue;
             }
             let of = |part| move |f: &&Found| f.about.part == part && f.about.model == *model && f.about.version == *version;
-            let files = Part::ALL.into_iter().zip(parts(model)).map(|(part, _)| self.files.iter().find(of(part)).map(|f| f.path.clone())).collect();
+            let file = |part| self.files.iter().find(of(part)).map(|f| f.path.clone());
+            let files = Part::ALL.into_iter().zip(self.parts(model)).map(|(part, &(name, ending))| (name, ending, file(part))).collect();
             all.push(Incomplete { model: model.clone(), version: version.clone(), files });
         }
         all
@@ -253,19 +261,15 @@ impl Look {
 pub struct Incomplete {
     pub model: String,
     pub version: String,
-    /// In the order of [`parts`]. If none is `None`, the list of the package names other files.
-    pub files: Vec<Option<PathBuf>>,
-}
-
-/// The files that make a firmware for this model: what each has, and how its name ends.
-pub fn parts(model: &str) -> &'static [(&'static str, &'static str)] {
-    known(model).map_or(&[], |m| m.firmware_parts())
+    /// For each part of a firmware: what it is, how its name ends, and the file. If none is `None`,
+    /// the list of the package names other files.
+    pub files: Vec<(&'static str, &'static str, Option<PathBuf>)>,
 }
 
 impl std::fmt::Display for Incomplete {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        let missing = self.files.iter().zip(parts(&self.model)).filter(|(file, _)| file.is_none());
-        let missing: Vec<_> = missing.map(|(_, (name, ending))| format!("{name} ({ending})")).collect();
+        let missing = self.files.iter().filter(|(_, _, file)| file.is_none());
+        let missing: Vec<_> = missing.map(|(name, ending, _)| format!("{name} ({ending})")).collect();
         let missing = if missing.is_empty() { "the other files of its list (.vpl)".into() } else { missing.join(", ") };
         write!(f, "Version {} for the {} is not complete. Missing: {missing}.", self.version, self.model)
     }
@@ -334,8 +338,9 @@ pub fn has_firmware(folder: &Path) -> bool {
 }
 
 /// The files of the newest firmware for this model in a folder, or in one inside it.
-pub(crate) fn newest_in(folder: &Path, model: &str) -> Result<Vec<PathBuf>, String> {
-    let look = Look::at(&[folder.into()]);
+pub(crate) fn newest_in(folder: &Path, model: &Arc<Model>) -> Result<Vec<PathBuf>, String> {
+    let look = Look::at(std::slice::from_ref(model), &[folder.into()]);
+    let model = &model.model[..];
     let mut sets = look.sets();
     sets.retain(|s| s.0.model == model);
     sets.sort_by(|a, b| a.0.order().cmp(&b.0.order()));
@@ -366,11 +371,15 @@ pub(crate) enum From {
 }
 
 /// All firmwares. Whoever changes something has the lock of the list of phones.
-pub(crate) struct Store(pub PathBuf);
+pub(crate) struct Store {
+    pub folder: PathBuf,
+    /// One for each code.
+    pub models: Vec<Arc<Model>>,
+}
 
 impl Store {
     fn folder(&self, model: &str) -> PathBuf {
-        self.0.join(model)
+        self.folder.join(model)
     }
 
     fn part(&self, model: &str, crc: u32) -> PathBuf {
@@ -397,7 +406,7 @@ impl Store {
 
     /// Add the sets in these files and folders, together with the files that are here already.
     pub fn add(&self, paths: &[PathBuf], from: From) -> Result<Added, String> {
-        let mut look = Look::at(paths);
+        let mut look = Look::at(&self.models, paths);
         let new: Vec<u32> = look.files.iter().map(|f| f.crc).collect();
         let mut models: Vec<_> = look.files.iter().map(|f| f.about.model.clone()).collect();
         models.sort();
@@ -475,7 +484,7 @@ impl Store {
         }
         let known: Vec<_> = found.iter().map(|f| f.path.clone()).collect();
         let others = fs::read_dir(self.folder(model).join("parts")).into_iter().flatten().flatten().map(|e| e.path());
-        found.extend(Look::at(&others.filter(|p| !known.contains(p)).collect::<Vec<_>>()).files);
+        found.extend(Look::at(&self.models, &others.filter(|p| !known.contains(p)).collect::<Vec<_>>()).files);
         found
     }
 
@@ -514,12 +523,12 @@ impl Store {
         let mut files = Vec::new();
         names(bundled, DEPTH, &mut files);
         files.sort();
-        let (seen, now) = (self.0.join("bundled"), files.join("\n"));
+        let (seen, now) = (self.folder.join("bundled"), files.join("\n"));
         if fs::read_to_string(&seen).is_ok_and(|before| before == now) {
             return Ok(());
         }
         self.add(&[bundled.into()], From::App)?;
-        fs::create_dir_all(&self.0).and_then(|()| storage::replace(&seen, now.as_bytes())).map_err(|e| reason(&e))
+        fs::create_dir_all(&self.folder).and_then(|()| storage::replace(&seen, now.as_bytes())).map_err(|e| reason(&e))
     }
 }
 
@@ -594,7 +603,12 @@ pub(crate) mod testing {
 mod tests {
     use super::testing::*;
     use super::*;
+    use crate::model::{self, known};
     use crate::storage::testing::Temp;
+
+    fn store(temp: &Temp) -> Store {
+        Store { folder: temp.0.join("firmware"), models: model::models().to_vec() }
+    }
 
     const MODEL: &str = "RM-561";
 
@@ -618,7 +632,7 @@ mod tests {
     #[test]
     fn sets_share_files_and_the_last_one_takes_them_along() {
         let temp = Temp::new("firmware-share");
-        let (chosen, store) = (temp.0.join("chosen"), Store(temp.0.join("firmware")));
+        let (chosen, store) = (temp.0.join("chosen"), store(&temp));
         let files = set(&chosen, "9.98", "black");
         let added = store.add(&files, From::User).unwrap();
         assert_eq!((added.added.len(), added.known.len(), added.problems.len()), (1, 0, 0));
@@ -642,7 +656,7 @@ mod tests {
     #[test]
     fn what_does_not_fit_is_named() {
         let temp = Temp::new("firmware-wrong");
-        let (chosen, store) = (temp.0.join("chosen"), Store(temp.0.join("firmware")));
+        let (chosen, store) = (temp.0.join("chosen"), store(&temp));
         let [_, texts, _] = set(&chosen, "9.98", "black");
         let [program, ..] = set(&chosen, "9.97", "black");
         let other = part(&chosen, "rm561__09.98.mcusw", Part::Program, "RM-356", "9.98", "");
@@ -666,7 +680,7 @@ mod tests {
     #[test]
     fn the_image_of_a_3310_is_a_set_without_its_settings() {
         let temp = Temp::new("firmware-image");
-        let (chosen, store) = (temp.0.join("chosen"), Store(temp.0.join("firmware")));
+        let (chosen, store) = (temp.0.join("chosen"), store(&temp));
         // the same firmware from two phones, and one with their settings in a folder from before
         let files = [image(&chosen.join("a.fls"), "5.79", 1), image(&chosen.join("b.bin"), "5.79", 2)];
         let added = store.add(&files, From::User).unwrap();
@@ -679,13 +693,13 @@ mod tests {
             assert_eq!(fs::metadata(&store.files(set)[0]).unwrap().len(), 0x1D_0000);
         }
         assert_eq!(store.add(&files[1..], From::User).unwrap().known.len(), 1);
-        assert_eq!(newest_in(&chosen, "NHM-5").unwrap().len(), 1);
+        assert_eq!(newest_in(&chosen, &known("NHM-5").unwrap()).unwrap().len(), 1);
     }
 
     #[test]
     fn a_list_says_which_files_belong_together() {
         let temp = Temp::new("firmware-list");
-        let (chosen, store) = (temp.0.join("chosen"), Store(temp.0.join("firmware")));
+        let (chosen, store) = (temp.0.join("chosen"), store(&temp));
         let [program, texts, black] = set(&chosen, "9.98", "black");
         let other = part(&chosen, "ppm_e", Part::Texts, MODEL, "9.98", "E");
         let crc = |path: &Path| format!("<File><Crc>{:08X}</Crc></File>", crc32(&fs::read(path).unwrap()));
@@ -704,7 +718,7 @@ mod tests {
     #[test]
     fn the_files_from_before_move_and_those_of_the_app_come_once() {
         let temp = Temp::new("firmware-before");
-        let (app, store) = (temp.0.join("app"), Store(temp.0.join("firmware")));
+        let (app, store) = (temp.0.join("app"), store(&temp));
         let old = set(&store.folder(MODEL), "9.98", "black");
         // killed after the first file
         let first = fs::read(&old[0]).unwrap();
@@ -730,8 +744,8 @@ mod tests {
         set(&temp.0.join("a"), "9.98", "black");
         set(&temp.0.join("b"), "9.100", "black");
         assert!(has_firmware(&temp.0));
-        assert_eq!(newest_in(&temp.0, MODEL).unwrap()[0], temp.0.join("b/9.100.mcusw"));
+        assert_eq!(newest_in(&temp.0, &model::first()).unwrap()[0], temp.0.join("b/9.100.mcusw"));
         fs::create_dir_all(temp.0.join("c")).unwrap();
-        assert_eq!(newest_in(&temp.0.join("c"), MODEL).unwrap_err(), "there is no firmware for the RM-561");
+        assert_eq!(newest_in(&temp.0.join("c"), &model::first()).unwrap_err(), "there is no firmware for the RM-561");
     }
 }

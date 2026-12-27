@@ -125,7 +125,7 @@ fn main() -> Result<(), String> {
         if only.as_ref().is_some_and(|o| o != name) {
             continue;
         }
-        let id = phones.add(MODEL, None, name, "")?;
+        let id = phones.add(MODEL, None, None, name, "")?;
         let Value::Object(no_sim) = json!({"fakeSim": false}) else { unreachable!() };
         phones.change(&id, &no_sim)?;
         let phone = phones.phone(phones.open(&id)?).expect("it is open");

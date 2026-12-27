@@ -329,6 +329,21 @@ impl Profile {
         Ok(Profile { model: code, name, family, line, firmware_links, components })
     }
 
+    /// The ids of the components that are not as in `other`, or are only here, and of those that are
+    /// only there. The order of the facts, comments and evidence do not matter.
+    pub fn compare(&self, other: &Profile) -> (Vec<String>, Vec<String>) {
+        fn find<'a>(profile: &'a Profile, id: &str) -> Option<&'a Component> {
+            profile.components.iter().find(|c| c.id == id)
+        }
+        let same = |a: &Component, b: &Component| {
+            let has = |fact: &Fact| b.facts.iter().any(|f| (&f.name, &f.values) == (&fact.name, &fact.values));
+            a.kind == b.kind && a.facts.len() == b.facts.len() && a.facts.iter().all(has)
+        };
+        let differs = self.components.iter().filter(|c| !find(other, &c.id).is_some_and(|o| same(c, o)));
+        let missing = other.components.iter().filter(|c| find(self, &c.id).is_none());
+        (differs.map(|c| c.id.clone()).collect(), missing.map(|c| c.id.clone()).collect())
+    }
+
     /// Take a component out, if there is one.
     pub fn find(&mut self, kind: &str) -> Option<Component> {
         let i = self.components.iter().position(|c| c.kind == kind)?;
@@ -340,13 +355,21 @@ impl Profile {
         self.find(kind).map_or_else(|| error(self.line, format!("the model has no component `{kind}`")), Ok)
     }
 
-    /// Everything was taken. `known` are the kinds that the family has.
-    pub fn finish(self, known: &[&str]) -> Result<(), ProfileError> {
-        let Some(c) = self.components.first() else { return Ok(()) };
-        if known.contains(&&c.kind[..]) {
-            return error(c.line, format!("a phone of this family has only one `{}`", c.kind));
+    /// The family has only these kinds of components. Ask first: a misspelt one would show as a
+    /// missing one otherwise, without its line.
+    pub fn check_kinds(&self, known: &[&str]) -> Result<(), ProfileError> {
+        match self.components.iter().find(|c| !known.contains(&&c.kind[..])) {
+            Some(c) => error(c.line, format!("Nemu does not know the component `{}`. This family has {}", short(&c.kind), known.join(", "))),
+            None => Ok(()),
         }
-        error(c.line, format!("Nemu does not know the component `{}`. This family has {}", short(&c.kind), known.join(", ")))
+    }
+
+    /// Everything was taken.
+    pub fn finish(self) -> Result<(), ProfileError> {
+        match self.components.first() {
+            Some(c) => error(c.line, format!("a phone of this family has only one `{}`", short(&c.kind))),
+            None => Ok(()),
+        }
     }
 }
 
@@ -443,6 +466,15 @@ mod tests {
             refused(&body);
         }
         profile(&format!("firmware-links {{ {} }}", link.repeat(16))).unwrap();
+    }
+
+    #[test]
+    fn a_comparison_sees_facts_and_nothing_else() {
+        let ours = profile("component \"a\" { x 1; y 2 3; }\ncomponent \"b\" z=1\ncomponent \"c\"").unwrap();
+        let same = profile("component \"c\" evidence=\"I\"\ncomponent \"b\" { z 1; }\n// new\ncomponent \"a\" { y 0x2 3; x 1 evidence=\"H\"; }").unwrap();
+        assert_eq!(same.compare(&ours), (vec![], vec![]));
+        let other = profile("component \"a\" { x 1; y 3 2; }\ncomponent \"b\"\ncomponent \"d\"").unwrap();
+        assert_eq!(other.compare(&ours), (vec!["a".into(), "b".into(), "d".into()], vec!["c".into()]));
     }
 
     /// Files that make a parser slow, or that make one that calls itself overflow the stack.

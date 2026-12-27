@@ -10,7 +10,7 @@ use nemu_profile::{Link, Profile, ProfileError};
 use crate::Key;
 
 /// A model, from its profile.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Model {
     /// The maker's code, such as RM-561.
     pub model: String,
@@ -26,7 +26,7 @@ pub struct Model {
 }
 
 /// What only its family knows. [`crate::machine`] has the machines for it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Board {
     Rap(nemu_family_rap::Board),
     Dct3(nemu_family_dct3::Board),
@@ -130,7 +130,7 @@ impl Model {
     }
 }
 
-/// Those that are part of the program. They are read once.
+/// Those that are part of the program. They are read once. The user's own are in [`crate::catalog`].
 static MODELS: LazyLock<Vec<Arc<Model>>> = LazyLock::new(|| {
     nemu_profile::MODELS.iter().map(|source| Arc::new(Model::load(source).expect("a test loads them"))).collect()
 });
@@ -147,6 +147,11 @@ pub fn first() -> Arc<Model> {
 pub(crate) fn known(code: &str) -> Result<Arc<Model>, String> {
     let found = MODELS.iter().find(|m| m.model == code);
     found.cloned().ok_or_else(|| format!("this Nemu does not know the model {code}"))
+}
+
+/// The model file that is part of the program.
+pub(crate) fn source(code: &str) -> Option<&'static str> {
+    MODELS.iter().zip(nemu_profile::MODELS).find(|(m, _)| m.model == code).map(|(_, source)| source)
 }
 
 /// What the phone can do, by the names of `Native.kt`.

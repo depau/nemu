@@ -16,7 +16,7 @@ use jni::objects::{JByteBuffer, JIntArray, JLongArray, JObject, JObjectArray, JS
 use jni::sys::{jboolean, jint, jlong, jsize};
 use jni::JNIEnv;
 use nemu_host::{
-    contact_request, contacts, new_identity, Added, Cable, End, firmware_parts, Firmware, Identity, Key, Legacy,
+    contact_request, contacts, new_identity, Added, Cable, End, Firmware, Identity, Key, Legacy,
     Oddity, Offer, Phone, Phones, Place, Progress, RangeProblem, Request, State, Stopped, Store,
 };
 use serde_json::{json, Map, Value};
@@ -484,10 +484,10 @@ fn phones(env) -> JString<'l> {
     Ok(env.new_string(list()?.list().to_string())?)
 }
 
-fn add(env, model: JString<'l>, firmware: JString<'l>, name: JString<'l>, skin: JString<'l>) -> JString<'l> {
+fn add(env, model: JString<'l>, hardware: JString<'l>, firmware: JString<'l>, name: JString<'l>, skin: JString<'l>) -> JString<'l> {
     let (model, name, skin) = (text(env, &model)?, text(env, &name)?, text(env, &skin)?);
-    let firmware = text_or_null(env, &firmware)?;
-    Ok(env.new_string(list()?.add(&model, firmware.as_deref(), &name, &skin)?)?)
+    let (hardware, firmware) = (text_or_null(env, &hardware)?, text_or_null(env, &firmware)?);
+    Ok(env.new_string(list()?.add(&model, hardware.as_deref(), firmware.as_deref(), &name, &skin)?)?)
 }
 
 fn change(env, id: JString<'l>, fields: JString<'l>) -> () {
@@ -521,10 +521,10 @@ fn lookIntoPhone(env, from: JString<'l>) -> JString<'l> {
     Ok(env.new_string(list()?.look_into(Path::new(&from)).to_string())?)
 }
 
-fn importPhone(env, from: JString<'l>, name: JString<'l>, new_identity: jboolean, replaces: JString<'l>) -> jlong {
+fn importPhone(env, from: JString<'l>, name: JString<'l>, new_identity: jboolean, replaces: JString<'l>, replace_hardware: jboolean) -> jlong {
     let (phones, from, name) = (list()?, text(env, &from)?, text(env, &name)?);
     let replaces = text_or_null(env, &replaces)?;
-    begin(move |progress| phones.import(Path::new(&from), &name, new_identity != 0, replaces.as_deref(), progress))
+    begin(move |progress| phones.import(Path::new(&from), &name, new_identity != 0, replaces.as_deref(), replace_hardware != 0, progress))
 }
 
 fn job(env, job: jlong, out: JLongArray<'l>) -> jint {
@@ -616,8 +616,7 @@ fn addFirmware(env, paths: JObjectArray<'l>) -> JString<'l> {
     let ids = |sets: Vec<Firmware>| sets.into_iter().map(|f| json!({"model": f.model, "id": f.id})).collect::<Vec<_>>();
     let incomplete = incomplete.into_iter().map(|i| {
         let file = |f: Option<PathBuf>| f.map(|f| f.file_name().unwrap_or_default().to_string_lossy().into_owned());
-        let parts = i.files.into_iter().zip(firmware_parts(&i.model));
-        let parts = parts.map(|(f, (name, ending))| json!({"name": name, "ending": ending, "file": file(f)}));
+        let parts = i.files.into_iter().map(|(name, ending, f)| json!({"name": name, "ending": ending, "file": file(f)}));
         json!({"model": i.model, "version": i.version, "parts": parts.collect::<Vec<_>>()})
     });
     let done = json!({
@@ -629,6 +628,26 @@ fn addFirmware(env, paths: JObjectArray<'l>) -> JString<'l> {
 fn removeFirmware(env, model: JString<'l>, id: JString<'l>) -> () {
     let (model, id) = (text(env, &model)?, text(env, &id)?);
     Ok(list()?.remove_firmware(&model, &id)?)
+}
+
+fn addModelFile(env, path: JString<'l>, replace: jboolean) -> JString<'l> {
+    let path = text(env, &path)?;
+    Ok(env.new_string(list()?.add_model_file(Path::new(&path), replace != 0)?.to_string())?)
+}
+
+fn removeModelFile(env, model: JString<'l>, name: JString<'l>) -> () {
+    let (model, name) = (text(env, &model)?, text(env, &name)?);
+    Ok(list()?.remove_model_file(&model, &name)?)
+}
+
+fn modelFile(env, model: JString<'l>, name: JString<'l>) -> JString<'l> {
+    let (model, name) = (text(env, &model)?, text_or_null(env, &name)?);
+    Ok(env.new_string(list()?.model_file(&model, name.as_deref())?)?)
+}
+
+fn setHardware(env, id: JString<'l>, name: JString<'l>) -> () {
+    let (id, name) = (text(env, &id)?, text_or_null(env, &name)?);
+    Ok(list()?.set_hardware(&id, name.as_deref())?)
 }
 
 fn setFirmware(env, id: JString<'l>, firmware: JString<'l>) -> () {
