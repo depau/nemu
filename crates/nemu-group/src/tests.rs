@@ -162,7 +162,7 @@ fn a_copy_of_a_phone_stays_out_of_range() {
     let mut a = phone(&key, "a", 1);
     let mut b = phone(&key, "b", 2);
     until(&mut [&mut a, &mut b], |p| p.iter().all(|p| p.group.members(&p.bluetooth).count() == 1));
-    std::thread::sleep(Duration::from_millis(50)); // two starts in the same instant are not decided
+    std::thread::sleep(Duration::from_millis(5)); // for the clock
     let mut copy = phone(&key, "copy", 1);
     until(&mut [&mut a, &mut b, &mut copy], |p| p[2].group.same_address(own).is_some());
     let begin = Instant::now();

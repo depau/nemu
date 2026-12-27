@@ -239,14 +239,16 @@ internal object Native {
 
     /**
      * Freeze the phone, with its sound and its clock, or let it go on. Its clock is put right afterwards.
-     * Ignored while it starts.
+     * Ignored while it starts. With nobody in Bluetooth range, a paused phone closes its network ports.
+     * They reopen automatically when it goes on, if Bluetooth is on and the network is allowed.
      */
     external fun pause(phone: Long, on: Boolean)
 
     /**
      * Let the phone stand still while nobody needs it, or let it go on, apart from the user's [pause]: it stands
      * still for either. This also works while it starts. It is saved before, and [RESTS] says when all is done; if it
-     * cannot be saved, there is a `saveError`, and it rests all the same.
+     * cannot be saved, there is a `saveError`, and it rests all the same. With nobody in Bluetooth range it closes
+     * its network ports, as with [pause]; they reopen automatically when it goes on.
      *
      * The phone does not rest as long as an alarm is due in the next 15 minutes, or rings. One that rests while it
      * starts has never said when that is, so there is no `rings`. To let a later one ring, see

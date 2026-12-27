@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpStream};
 use std::ops::RangeInclusive;
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use nemu_bluetooth::{Address, Air, Controller, State, Time};
 
@@ -83,8 +83,9 @@ struct Hello {
     id: Id,
     /// Where it can be reached in the network of this connection.
     port: u16,
-    /// When that phone started, by this computer's clock.
-    started: Instant,
+    /// When that phone started, in milliseconds since 1970 by the clock of its computer. For phones on the
+    /// same one: both compare the same two numbers, so exactly one of them started later.
+    started: u64,
     names: Names,
 }
 
@@ -158,7 +159,8 @@ pub struct Participant {
     key: Key,
     names: Names,
     id: Id,
-    started: Instant,
+    /// As in [`Hello`].
+    started: u64,
     /// On this computer, and in the networks of `reach`.
     doors: Vec<(Door, Option<Voice>)>,
     reach: Reach,
@@ -181,7 +183,7 @@ impl Participant {
             key,
             names,
             id: random(),
-            started: Instant::now(),
+            started: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |t| t.as_millis() as u64),
             doors: Vec::new(),
             reach: Reach::default(),
             peers: Vec::new(),
@@ -541,8 +543,7 @@ impl Participant {
         let messages = peer.wire.poll(budget).ok()?;
         if peer.wire.is_open() && !peer.greeted {
             peer.greeted = true;
-            let age = self.started.elapsed().as_millis() as u64;
-            peer.say(&Message::Hello { id: self.id, port, age, names: self.names.clone() });
+            peer.say(&Message::Hello { id: self.id, port, started: self.started, names: self.names.clone() });
         }
         if !messages.is_empty() {
             peer.heard = Instant::now();
@@ -552,8 +553,7 @@ impl Participant {
         for message in messages {
             let peer = &mut self.peers[i];
             match (Message::read(&message)?, &peer.state) {
-                (Message::Hello { id, port, age, names }, _) if peer.hello.is_none() => {
-                    let started = Instant::now().checked_sub(Duration::from_millis(age)).unwrap_or(self.started);
+                (Message::Hello { id, port, started, names }, _) if peer.hello.is_none() => {
                     peer.hello = Some(Hello { id, port, started, names });
                     if self.peers.iter().filter(|p| p.hello.is_some()).count() > PHONES {
                         return None;
@@ -653,8 +653,7 @@ impl Peer {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Message {
-    /// `age`: how long the phone has been running, in milliseconds.
-    Hello { id: Id, port: u16, age: u64, names: Names },
+    Hello { id: Id, port: u16, started: u64, names: Names },
     State(State),
     Air(Air),
     Alive,
@@ -668,9 +667,9 @@ enum Message {
 impl Message {
     fn write(&self) -> Vec<u8> {
         match self {
-            Message::Hello { id, port, age, names } => {
+            Message::Hello { id, port, started, names } => {
                 let names = [&names.phone, &names.model, &names.device].map(|n| n.as_str()).join("\0");
-                [&[0], &id[..], &port.to_be_bytes(), &age.to_be_bytes(), names.as_bytes()].concat()
+                [&[0], &id[..], &port.to_be_bytes(), &started.to_be_bytes(), names.as_bytes()].concat()
             }
             Message::State(s) => {
                 let codes = s.access_codes.as_flattened();
@@ -704,10 +703,10 @@ impl Message {
             (0, rest) => {
                 let (&id, rest) = rest.split_first_chunk()?;
                 let (&port, rest) = rest.split_first_chunk()?;
-                let (&age, names) = rest.split_first_chunk()?;
+                let (&started, names) = rest.split_first_chunk()?;
                 let mut names = names.splitn(3, |&b| b == 0).map(tidy);
                 let names = Names { phone: names.next()?, model: names.next()?, device: names.next()? };
-                Message::Hello { id, port: u16::from_be_bytes(port), age: u64::from_be_bytes(age), names }
+                Message::Hello { id, port: u16::from_be_bytes(port), started: u64::from_be_bytes(started), names }
             }
             (1, rest) => {
                 let (&address, rest) = rest.split_first_chunk()?;
@@ -773,7 +772,7 @@ mod tests {
             a.step(bluetooth, 0);
             wire.poll(&mut Budget::new()).unwrap();
         }
-        wire.send(&Message::Hello { id, port: 1, age: 0, names: Names::default() }.write());
+        wire.send(&Message::Hello { id, port: 1, started: u64::MAX, names: Names::default() }.write());
         wire.send(&Message::State(State { address, connectable: true, ..State::default() }).write());
         wire.flush().unwrap();
         for _ in 0..20 {
@@ -836,7 +835,7 @@ mod tests {
             let mut b = member(&mut a, &mut bluetooth, [2; 8], B);
             let _other = member(&mut a, &mut bluetooth, [0; 8], own);
             let other = a.peers.iter_mut().find(|p| p.hello.as_ref().is_some_and(|h| h.id == [0; 8])).unwrap();
-            other.hello.as_mut().unwrap().started -= Duration::from_secs(1000);
+            other.hello.as_mut().unwrap().started = 0;
             if !here {
                 other.wire.pretend_from([192, 168, 1, 7].into());
             }
@@ -863,7 +862,7 @@ mod tests {
             let other = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
             a.add(TcpStream::connect(other.local_addr().unwrap()).unwrap(), true);
             let new = a.peers.len() - 1;
-            a.peers[new].hello = Some(Hello { id, port: 1, started: Instant::now(), names: Names::default() });
+            a.peers[new].hello = Some(Hello { id, port: 1, started: 0, names: Names::default() });
             assert_eq!(a.only_one(new).is_none(), settled);
             assert_eq!(a.peers[first].replaced, !settled);
         }
@@ -931,7 +930,7 @@ mod tests {
         };
         let names = || Names { phone: "Anna's phone".into(), model: "Nokia 2700 classic".into(), device: "Pixel 9".into() };
         for message in [
-            Message::Hello { id: [7; 8], port: 28471, age: 123_456, names: names() },
+            Message::Hello { id: [7; 8], port: 28471, started: 123_456, names: names() },
             Message::State(state),
             Message::State(State::default()),
             Message::Air(Air::Page { secure: true }),
@@ -962,7 +961,7 @@ mod tests {
     fn nothing_that_a_member_sends_ends_the_phone() {
         let state = State { address: B, name: b"b".to_vec(), connectable: true, access_codes: vec![[1; 3]; 2], ..State::default() };
         let valid = [
-            Message::Hello { id: [7; 8], port: 28471, age: u64::MAX, names: Names::default() },
+            Message::Hello { id: [7; 8], port: 28471, started: u64::MAX, names: Names::default() },
             Message::State(state.clone()),
             Message::Status(Status { paused: true, links: vec![B; 2] }),
             Message::Others(vec![([3; 8], "192.168.1.20:28470".parse().unwrap()); 2]),

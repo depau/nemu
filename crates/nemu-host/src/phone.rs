@@ -1138,6 +1138,12 @@ impl Runner {
                     self.shared.update(|s| s.rests = true);
                 }
                 let listens = waits || paused && range.as_ref().is_some_and(|r| r.0.must_answer());
+                if paused && !listens {
+                    // It is out of range, and does not hear when the user closes the network.
+                    if let (Some((range, _)), Some(machine)) = (&mut range, phone.machine.rap()) {
+                        range.leave(machine);
+                    }
+                }
                 let order = if listens {
                     self.background_save(&mut saver, &mut phone);
                     match self.inbox.recv_timeout(LISTEN) {
@@ -1167,10 +1173,6 @@ impl Runner {
                         order => order.map_err(|_| TryRecvError::Disconnected),
                     }
                 } else if paused {
-                    // It is out of range, and does not hear when the user closes the network.
-                    if let (Some((range, _)), Some(machine)) = (&mut range, phone.machine.rap()) {
-                        range.leave(machine);
-                    }
                     self.inbox.recv().map_err(|_| TryRecvError::Disconnected)
                 } else {
                     self.inbox.try_recv()
