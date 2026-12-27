@@ -16,17 +16,17 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use nemu_firmware::colour;
-use nemu_group::Names;
 use serde_json::{json, Map, Value};
 
 use crate::downloads;
-use crate::range;
+use crate::sharing::{Membership, Sharing};
 use crate::code;
 use crate::phone::{milliseconds, Files, Owner, Phone};
 use crate::firmware::{Added, Firmware, From, Store};
@@ -265,6 +265,7 @@ struct Folder {
     quick_start: AtomicBool,
     /// For compiled code, if the app gave a private folder.
     code: Option<Arc<code::Cache>>,
+    sharing: Arc<Sharing>,
 }
 
 impl Folder {
@@ -451,11 +452,13 @@ impl Owner for Keeper {
         self.folder.jit.load(Ordering::Relaxed)
     }
 
-    fn range(&self) -> Option<(nemu_group::Key, Names)> {
+    fn range(&self) -> Option<(Membership, String)> {
         let d = read(&self.folder.dir(&self.id).ok()?)?;
-        let phone = d.get("name").and_then(Value::as_str).unwrap_or_default().into();
-        let names = Names { phone, model: self.folder.model(&d).ok()?.name.clone(), device: range::HERE.into() };
-        Some((range::key(&self.folder.data.join(range::FILE))?, names))
+        Some((self.folder.sharing.place()?, text(&d, "name").into()))
+    }
+
+    fn met(&self, addresses: &[Ipv4Addr]) {
+        self.folder.sharing.met(addresses);
     }
 
     fn needs_date(&self) -> bool {
@@ -523,6 +526,7 @@ impl Phones {
             jit: AtomicBool::new(true),
             quick_start: AtomicBool::new(false),
             code: cache.and_then(code::Cache::new).map(Arc::new),
+            sharing: Sharing::new(data.into()),
         };
         let lock = folder.lock()?;
         let (firmware, before) = (data.join("firmware").join(&model::first().model), data.join("app_firmware"));
@@ -565,6 +569,11 @@ impl Phones {
         drop(lock);
         folder.look();
         Ok(Self { folder: Arc::new(folder), open: Mutex::default(), packages: Mutex::default() })
+    }
+
+    /// The Bluetooth range that all these phones are in.
+    pub fn sharing(&self) -> &Arc<Sharing> {
+        &self.folder.sharing
     }
 
     /// Translate hot code of the phones, where the computer can. It counts from the next start of

@@ -311,6 +311,27 @@ Other documents refer to these numbers.
       Built in `nemu-host`, `phones/export.rs`: a ZIP file with the ending `.nemu`, with
       the flash (so the firmware, contacts and messages, too), the clock, and the card if
       wanted. A phone of a model that this Nemu does not know is refused by the model's name.
+15. **2026-12-27, user — in which networks phones find each other.** On whether
+    Nemu opens itself in every Wi-Fi, or only in networks that he allowed: "i'd
+    do b, and make the location permission required, unless we want to do it
+    with wifi direct. why not a vpn?"
+    - Nemu uses a network only if he has allowed it. The one in which a device
+      is added counts as allowed; about any other he is asked once, and there
+      is a list to remove from. Before the answer nothing listens there.
+    - On Android a Wi-Fi is recognised by its name, which needs the permission
+      for the precise location, and location switched on. It is asked for only
+      when he adds a device. Without it nothing is opened, and phones on the
+      same device still see each other. Nemu stores no position.
+    - On a computer: a Wi-Fi by its name from NetworkManager, others by the
+      hardware address of the router. What cannot be recognised is asked about
+      after each change.
+    - A VPN counts as a network that he is asked about, with the hint that
+      others in it can see that Nemu runs.
+    - No Wi-Fi Direct: in practice only between Android devices, with another
+      permission, and it does not reach a computer.
+    - One switch closes Nemu to all networks and keeps the devices added.
+      Built in `nemu-host`, `sharing.rs` and `network.rs`; the design is in
+      section 8 of `docs/research/2026-12-27-rm561-bluetooth.md`.
 
 
 ## Validation plan

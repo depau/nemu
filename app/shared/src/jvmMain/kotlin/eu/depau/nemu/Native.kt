@@ -171,15 +171,17 @@ internal object Native {
      * - `cable`: while it goes to a computer, `{"address": "192.168.1.20", "usbip": 3240, "usbredir": 4000,
      *   "computer": "192.168.1.5"}`: the address and the ports of this device for the texts to copy, and who
      *   is connected, or null.
-     * - `inRange`: the other phones in Bluetooth range, `[{"phone": "Snake phone", "model": "Nokia 2700 classic",
-     *   "device": "This device", "paused": false, "connected": true}, …]`: those that are on in the same data
-     *   folder. `connected`: their Bluetooth has a connection with this phone's.
+     * - `inRange`: the other phones in Bluetooth range, those of this device first:
+     *   `[{"id": "3f…", "phone": "Snake phone", "model": "Nokia 2700 classic", "device": "Pixel 9", "here": true,
+     *   "paused": false, "connected": true}, …]`. `id` tells phones with the same names apart, and is another one
+     *   after each start. `here`: it runs on this device. `connected`: their Bluetooth has a connection with
+     *   this phone's.
      * - `rangeProblem`: why the phone does not see others over Bluetooth that should be there. `{"kind": "full"}`:
      *   eight others run on this device already. `{"kind": "sameAddress", "phone": "Snake phone"}`: that phone
      *   on this device has the same Bluetooth address and was first. In both cases this one is out of range.
      *   `{"kind": "sameAddressElsewhere", "phone": …, "device": …}`: the same on another device; only these two
      *   cannot see each other.
-     * - `waitsFor`: with [WAITS], `{"phone": "Snake phone", "device": "This device", "paused": true}`. If it
+     * - `waitsFor`: with [WAITS], `{"phone": "Snake phone", "device": "Pixel 9", "paused": true}`. If it
      *   is not `paused`, nothing is heard from the other phone any more.
      * - `crash`: why the phone crashed, for a log.
      * - `notice`: a whole sentence to show once, such as "The alarm at 07:00 was missed." It stays
@@ -329,6 +331,138 @@ internal object Native {
      * this computer), `vpn` and `other`. Mobile data is left out. Takes less than a millisecond.
      */
     external fun addresses(): String
+
+    // ---- The Bluetooth range: which devices share it ----
+    //
+    // Phones of this device are always in range of each other. Nemu uses a network only after another device
+    // was added, only if the user has allowed that network, and only while a phone with its Bluetooth on is
+    // running, or a code is shown. Everything is encrypted. Networks are Wi-Fi, Ethernet, a hotspot of this
+    // device, and VPNs; mobile data is never used. On a computer Nemu finds and recognises them by itself.
+    // On Android see [giveNetworks]; the app needs the permission INTERNET.
+    //
+    // All these functions are for a thread of their own: they read or write files.
+
+    /** The name of this device as the system tells it, for as long as the user has not chosen one. After each [setUp]. */
+    external fun deviceName(name: String)
+
+    /**
+     * What is set up, as JSON:
+     * ```
+     * {"device": "Pixel 9", "shared": true, "on": true,
+     *  "networks": [{"id": "wifi:Home", "name": "Home", "kind": "wifi", "address": "192.168.1.20", "allowed": true}],
+     *  "known": [{"id": "wifi:Home", "name": "Home", "kind": "wifi", "allowed": true}, …],
+     *  "entered": ["192.168.1.7"]}
+     * ```
+     * - `shared`: another device was added.
+     * - `on`: see [setRangeOn]. It says nothing without `shared`.
+     * - `networks`: those that this device is in now. None: no device can be added. `kind` is `wifi`, `ethernet`,
+     *   `sharing` (a hotspot of this device) or `vpn`. If `allowed` is null, the user was not asked yet, and
+     *   nothing is open there. With `shared` and `on`, ask now, see [allowNetwork]. For a VPN say that others
+     *   in it can see that Nemu runs.
+     * - `known`: all that the user has answered about, for a list to remove from. A network without an `id` cannot be
+     *   recognised later: it is not here, and is asked about again after each change.
+     * - `entered`: see [enterAddress].
+     *
+     * Who is in range is in the [texts] of the phones that run.
+     */
+    @Throws(IOException::class)
+    external fun range(): String
+
+    /**
+     * The networks that this device is in, for Android, which tells only the app the name of a Wi-Fi. Without
+     * this call Nemu uses none there but its own hotspot. Again after each change, all of them each time; an empty
+     * list when the permission is gone. JSON: `[{"id": "wifi:Home", "name": "Home", "kind": "wifi", "address": "192.168.1.20"}]`,
+     * with the IPv4 address of this device. `id` has to be the same for the same network at another time, and another
+     * one for every other: for Wi-Fi made from the SSID. Leave out one that has none, and mobile data.
+     */
+    external fun giveNetworks(networks: String)
+
+    /**
+     * The user's answer, whether phones may use a network: one of `networks` in [range] by its `address`, or one of
+     * `known` by its `id`. Counts within seconds. The network in which a device is added is allowed without this; a VPN
+     * must be allowed before a code can be used in it.
+     */
+    @Throws(IOException::class)
+    external fun allowNetwork(network: String, yes: Boolean)
+
+    /** Remove a network from `known`. The user is asked again when this device is in it. */
+    @Throws(IOException::class)
+    external fun forgetNetwork(id: String)
+
+    /** The name that others see for this device; "" for that of the system. Phones that are connected show it later. */
+    @Throws(IOException::class)
+    external fun setDeviceName(name: String)
+
+    /**
+     * Turn the network off or on. Off, nothing outside this device can reach the phones, and connections with
+     * phones there end; the devices stay added. Counts within a second. Adding a device turns it on.
+     */
+    @Throws(IOException::class)
+    external fun setRangeOn(on: Boolean)
+
+    /**
+     * Look for a device of the range at this address, too, for networks that keep devices apart. Throws a
+     * sentence if it is not an address in a local network. The last 8 are kept, until [leaveRange].
+     */
+    @Throws(IOException::class)
+    external fun enterAddress(address: String)
+
+    /**
+     * Leave the range. This device can only come back by being added again. All Bluetooth connections of its
+     * phones end, also those among themselves; they find each other again at once. The answers about networks stay.
+     */
+    @Throws(IOException::class)
+    external fun leaveRange()
+
+    /**
+     * Show a code with which another device can be added, see [exchange]. A new one takes the place of the old
+     * one. Throws a sentence if this device is in no network, or only in ones that are not allowed.
+     */
+    @Throws(IOException::class)
+    external fun showCode()
+
+    /**
+     * Use the code that another device shows, scanned or as a link. **Ask the user first if it came as a link**: this
+     * already contacts the other device. False if the text is no code from Nemu. Throws as [showCode].
+     */
+    @Throws(IOException::class)
+    external fun useCode(link: String): Boolean
+
+    /**
+     * How [showCode] or [useCode] goes on, as JSON, or "" if there is nothing. It is quick; ask some times a second
+     * while the page is open, from any thread.
+     * ```
+     * {"state": "waiting", "link": "nemu://join/…", "secondsLeft": 272}
+     * {"state": "met", "device": "Pixel 9", "number": "482913"}
+     * ```
+     * - `waiting`: nobody is there yet. `link` and `secondsLeft` only for the side that shows the code. The
+     *   link is also the text for the QR code. The other side goes on trying for five minutes.
+     * - `met`: the other device is there. Show its name and the number, and ask whether both show the same:
+     *   [answerExchange]. The user has two minutes.
+     * - `agreed`: this user has said yes, the other one not yet.
+     * - `leave`: both have said yes, but this device already shares another range. Ask whether to leave that:
+     *   [answerExchange].
+     *
+     * The rest is the end. It stays until [endExchange] or the next code:
+     * - `added`. The phones here have lost their connections once.
+     * - `kept`: the user did not want to leave the present range.
+     * - `refused`, with `byUser` if it was this user and not the other one.
+     * - `contested`: two devices used the code. Nobody was added.
+     * - `lost`: the connection broke.
+     * - `expired`: the code, or the time to compare the numbers.
+     * - `otherVersion`: the two versions of Nemu do not fit together.
+     * - `networkChanged`: the code is of no use any more; show a new one.
+     * - `notAllowed`: the way to the other device leads through a VPN that the user has not allowed, or a network
+     *   that he has refused: `network`, its name, if Nemu knows it.
+     * - `notSaved`: both have said yes, but the storage of this device is full or broken.
+     */
+    external fun exchange(): String
+
+    /** The user's answer to `met` or `leave` in [exchange]. */
+    external fun answerExchange(yes: Boolean)
+
+    /** The user has left the page. What is not finished ends, also for the other device. */
+    external fun endExchange()
 
     // ---- Files and contacts over the cable, with [CABLE_FILES] ----
     //

@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui;
-use nemu_host::{first_model, has_firmware, models, taken_over, Files, Model, Phone, RANGE_FILE};
+use nemu_host::{first_model, has_firmware, models, taken_over, Files, Model, Phone, Sharing};
 
 const HELP: &str = "\
 Usage: nemu [FIRMWARE] [--model CODE] [--phone FOLDER] [--card FILE] [--no-jit] [--quick-start]
@@ -117,7 +117,7 @@ fn run() -> Result<(), String> {
     };
 
     // Two windows of this user are in Bluetooth range of each other, whatever phones they show.
-    let range = data.as_ref().map(|data| data.join(RANGE_FILE));
+    let range = data.as_ref().map(|data| Sharing::new(data.clone()));
     let context = egui::Context::default();
     context.set_embed_viewports(false); // eframe does this only for a context of its own
     let repaint = context.clone();

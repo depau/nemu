@@ -336,7 +336,10 @@ fn texts(env, phone: jlong) -> JString<'l> {
         }
         if !s.in_range.is_empty() {
             let phones = s.in_range.iter().map(|p| {
-                json!({"phone": p.phone, "model": p.model, "device": p.device, "paused": p.paused, "connected": p.connected})
+                json!({
+                    "id": format!("{:016x}", p.id), "phone": p.phone, "model": p.model, "device": p.device,
+                    "here": p.here, "paused": p.paused, "connected": p.connected,
+                })
             });
             texts.insert("inRange".into(), phones.collect());
         }
@@ -470,6 +473,79 @@ fn plugCable(env, phone: jlong, end: jint, address: JString<'l>) -> () {
         _ => return Err(Fault::Caller("the cable has no such end")),
     };
     open(phone)?.plug_cable(end);
+    Ok(())
+}
+
+fn deviceName(env, name: JString<'l>) -> () {
+    let name = text(env, &name)?;
+    list()?.sharing().set_system_name(&name);
+    Ok(())
+}
+
+fn range(env) -> JString<'l> {
+    Ok(env.new_string(list()?.sharing().list()?.to_string())?)
+}
+
+fn giveNetworks(env, networks: JString<'l>) -> () {
+    let wrong = || Fault::Caller("this is not a list of networks");
+    let given: Vec<Value> = serde_json::from_str(&text(env, &networks)?).map_err(|_| wrong())?;
+    let network = |n: &Value| {
+        let text = |key: &str| Some(n.get(key)?.as_str()?.to_owned());
+        Some((text("id")?, text("name")?, text("kind")?, text("address")?.parse().ok()?))
+    };
+    list()?.sharing().give_networks(given.iter().map(network).collect::<Option<_>>().ok_or_else(wrong)?);
+    Ok(())
+}
+
+fn allowNetwork(env, network: JString<'l>, yes: jboolean) -> () {
+    let network = text(env, &network)?;
+    Ok(list()?.sharing().allow(&network, yes != 0)?)
+}
+
+fn forgetNetwork(env, id: JString<'l>) -> () {
+    let id = text(env, &id)?;
+    Ok(list()?.sharing().forget(&id)?)
+}
+
+fn setDeviceName(env, name: JString<'l>) -> () {
+    let name = text(env, &name)?;
+    Ok(list()?.sharing().set_name(&name)?)
+}
+
+fn setRangeOn(env, on: jboolean) -> () {
+    Ok(list()?.sharing().set_on(on != 0)?)
+}
+
+fn enterAddress(env, address: JString<'l>) -> () {
+    let address = text(env, &address)?;
+    Ok(list()?.sharing().enter(&address)?)
+}
+
+fn leaveRange(env) -> () {
+    Ok(list()?.sharing().leave()?)
+}
+
+fn showCode(env) -> () {
+    Ok(list()?.sharing().show_code()?)
+}
+
+fn useCode(env, link: JString<'l>) -> jboolean {
+    let link = text(env, &link)?;
+    Ok(list()?.sharing().use_code(&link)?.into())
+}
+
+fn exchange(env) -> JString<'l> {
+    let state = list()?.sharing().exchange_state().map_or_else(String::new, |s| s.to_string());
+    Ok(env.new_string(state)?)
+}
+
+fn answerExchange(env, yes: jboolean) -> () {
+    list()?.sharing().answer(yes != 0);
+    Ok(())
+}
+
+fn endExchange(env) -> () {
+    list()?.sharing().end_exchange();
     Ok(())
 }
 

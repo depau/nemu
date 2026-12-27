@@ -4,6 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::fs::File;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
@@ -14,7 +15,6 @@ use std::time::{Duration, Instant, SystemTime};
 use chrono::Local;
 use nemu_core::{CameraFrame, Plane};
 use nemu_family_rap::{clock::ClockAdvance, identity::Oddity, RapMachine, Restart};
-use nemu_group::Names;
 use nemu_usb::files::{Error, Place, Request};
 use serde_json::Value;
 
@@ -27,8 +27,9 @@ use crate::machine::{local_time, Machine};
 use crate::phones::Mail;
 use crate::model::{self, Model};
 use crate::phones::described;
-use crate::range::{self, InRange, RangeProblem, Range, View, Waiting};
+use crate::range::{InRange, RangeProblem, Range, View, Waiting, FOLLOW};
 use crate::saver::Saver;
+use crate::sharing::{Membership, Sharing};
 use crate::speed::{Governor, STARTING};
 use crate::storage::{open_card, reason, Settings, Storage};
 use crate::{Key, Mixer};
@@ -210,10 +211,12 @@ pub(crate) trait Owner: Send + Sync {
     fn mail(&self) -> Option<Mail> {
         None
     }
-    /// Whose Bluetooth range is it in, and as what? `None`: nobody's.
-    fn range(&self) -> Option<(nemu_group::Key, Names)> {
+    /// Whose Bluetooth range is it in, and under which name? `None`: nobody's. Asked every second.
+    fn range(&self) -> Option<(Membership, String)> {
         None
     }
+    /// Phones of other devices in this range are at these addresses.
+    fn met(&self, _addresses: &[Ipv4Addr]) {}
 }
 
 /// The owner of a phone that is alone.
@@ -224,8 +227,8 @@ struct Alone<F> {
     model: Arc<Model>,
     jit: bool,
     quick_start: bool,
-    /// The key file of its Bluetooth range, and what others see there.
-    range: Option<(PathBuf, Names)>,
+    /// Its Bluetooth range, and its name there.
+    range: Option<(Arc<Sharing>, String)>,
     changed: F,
 }
 
@@ -254,9 +257,13 @@ impl<F: Fn() + Send + Sync> Owner for Alone<F> {
         self.quick_start
     }
 
-    fn range(&self) -> Option<(nemu_group::Key, Names)> {
-        let (file, names) = self.range.as_ref()?;
-        Some((range::key(file)?, names.clone()))
+    fn range(&self) -> Option<(Membership, String)> {
+        let (sharing, name) = self.range.as_ref()?;
+        Some((sharing.place()?, name.clone()))
+    }
+
+    fn met(&self, addresses: &[Ipv4Addr]) {
+        self.range.iter().for_each(|(sharing, _)| sharing.met(addresses));
     }
 }
 
@@ -371,9 +378,8 @@ pub struct Files {
     pub no_jit: bool,
     /// Start as fast as possible, in silence.
     pub quick_start: bool,
-    /// The file with the key of its Bluetooth range, made if it does not exist. All phones with
-    /// the same key are in range of each other. Without it, the phone is alone.
-    pub range: Option<PathBuf>,
+    /// The Bluetooth range that it is in with others. Without it, the phone is alone.
+    pub range: Option<Arc<Sharing>>,
 }
 
 /// A saved phone, on or off. Dropping it ends the phone without saving it.
@@ -403,8 +409,7 @@ impl Phone {
         let (settings, jit) = (described(folder).map_or_else(|| storage.settings(), Ok)?, !files.no_jit);
         let quick_start = files.quick_start;
         let name = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let names = Names { phone: name, model: model.name.clone(), device: range::HERE.into() };
-        let range = files.range.clone().map(|file| (file, names));
+        let range = files.range.clone().map(|sharing| (sharing, name));
         let firmware = files.firmware.clone();
         Self::of(model.clone(), storage, files, Box::new(Alone { settings, firmware, model, jit, quick_start, range, changed }))
     }
@@ -1016,8 +1021,15 @@ impl Runner {
 
     /// Exchange messages with the phones in Bluetooth range. True if this one has to wait for one
     /// of them; the user hears of it only if that takes longer.
-    fn range(&self, range: &mut Option<Range>, phone: &mut Machine, paused: bool) -> bool {
-        let (Some(range), Some(machine)) = (range, phone.machine.rap()) else { return false };
+    fn range(&self, range: &mut Option<(Range, Instant)>, phone: &mut Machine, paused: bool) -> bool {
+        let (Some((range, followed)), Some(machine)) = (range, phone.machine.rap()) else { return false };
+        if followed.elapsed() >= FOLLOW {
+            *followed = Instant::now();
+            if let Some((place, name)) = self.shared.owner.range() {
+                range.follow(machine, place, name);
+            }
+            self.shared.owner.met(range.elsewhere());
+        }
         let waits = range.step(machine, paused);
         let View { bluetooth, in_range, waiting, problem } = range.view();
         // the user's own pause comes first
@@ -1093,7 +1105,8 @@ impl Runner {
         // The save before it rests, and whether the answer about the next alarm is still to come.
         let (mut rest_saved, mut alarm_asked) = (None::<Receiver<Result<(), String>>>, false);
         let mut started = false;
-        let mut range = self.shared.owner.range().filter(|_| model.bluetooth()).map(|(key, names)| Range::new(key, names));
+        let place = self.shared.owner.range().filter(|_| model.bluetooth());
+        let mut range = place.map(|(place, name)| (Range::new(place, name, model.name.clone()), Instant::now()));
         // A phone that this one is connected with stands still, so this one does, too.
         let mut waits = false;
         // The phone's time at `wall` was `base`. Its clock runs like ours from there.
@@ -1124,7 +1137,7 @@ impl Runner {
                 if rest_saved.take_if(|r| r.try_recv() != Err(TryRecvError::Empty)).is_some() {
                     self.shared.update(|s| s.rests = true);
                 }
-                let listens = waits || paused && range.as_ref().is_some_and(Range::must_answer);
+                let listens = waits || paused && range.as_ref().is_some_and(|r| r.0.must_answer());
                 let order = if listens {
                     self.background_save(&mut saver, &mut phone);
                     match self.inbox.recv_timeout(LISTEN) {
@@ -1252,7 +1265,7 @@ impl Runner {
                         }
                     }
                     Ok(Order::ContinueAlone) => {
-                        if let (Some(range), Some(machine)) = (&mut range, phone.machine.rap()) {
+                        if let (Some((range, _)), Some(machine)) = (&mut range, phone.machine.rap()) {
                             range.continue_alone(machine);
                         }
                     }
