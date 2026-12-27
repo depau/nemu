@@ -336,6 +336,6 @@ Only the synthesized template ships.
   2026-12-26-dct3-prior-art.md, 2026-12-26-firmware-formats.md,
   docs/reviews/2026-12-27-phone-ism-audit.md, crates/nemu-cpu-arm926/src
   (lib.rs, arm.rs, thumb.rs), crates/nemu-family-rap/src/lib.rs,
-  crates/nemu-firmware/src/dct3.rs, docs/models/rm561.kdl
+  crates/nemu-firmware/src/dct3.rs, models/rm561.kdl
 - AlexD's listing of the boot ROM (via djr's doc): web.archive.org —
   http://nokix.sourceforge.net/help/blacksphere/.../sub_bootrom.htm

@@ -168,7 +168,7 @@ A JAR on the card shows its own name and icon in Gallery, and "Open" starts it. 
 | 490 and more | 3.86 V | 4 |
 
 - A change while the phone runs shows up slowly; it was visible after less than 3 minutes.
-- Below 3.3 V the phone switches off ([profile](../models/rm561.kdl)). Keep the host's level inside 440 to 506.
+- Below 3.3 V the phone switches off ([profile](../../models/rm561.kdl)). Keep the host's level inside 440 to 506.
 
 **Charger:** status bit 12 with interrupt bit 1 (0xF01649FA) makes the phone say **"Charger not supported"** \[H, probe\]. It measures something nemu does not model. Changing BETTY's register 0x0D, ADC channels 0 and 3, or the battery voltage made no difference. If the bit is set before the start, there is no message and no charging picture either.
 
@@ -375,7 +375,7 @@ New addresses for `rm561.kdl`, if the steps are approved:
 
 ## 10. References
 
-- nemu: [boot log](../bringup/rm561-boot-log.md), [profile](../models/rm561.kdl), [internet report](2026-12-27-rm561-internet.md), [Bluetooth report](2026-12-27-rm561-bluetooth.md), [real phone's files](2026-12-27-real-phone-filesystem.md).
+- nemu: [boot log](../bringup/rm561-boot-log.md), [profile](../../models/rm561.kdl), [internet report](2026-12-27-rm561-internet.md), [Bluetooth report](2026-12-27-rm561-bluetooth.md), [real phone's files](2026-12-27-real-phone-filesystem.md).
 - [Taurus](https://github.com/thorstenduval/Taurus) at e5adaa1, GPL-3.0-or-later.
 - Android: [foreground service types](https://developer.android.com/develop/background-work/services/fg-service-types), [exact alarms](https://developer.android.com/about/versions/14/changes/schedule-exact-alarms), [full-screen notifications](https://source.android.com/docs/core/permissions/fsi-limits).
 - Test content: [j2me-100-games](https://github.com/agneay/j2me-100-games), [2048 for J2ME](https://github.com/jsmucr/2048-for-J2ME).

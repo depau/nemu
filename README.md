@@ -36,7 +36,7 @@ On x86-64 Linux, Nemu translates the phone's code while it runs, which makes gam
 ## Docs
 
 - docs/scope.md — which phones are in (DCT3 → BB5/S40 → Asha), which are out (Symbian/S60 = EKA2L1's turf, Linux experiments, Android era) and why
-- docs/phones-as-data.md — the KDL profile format exploration (phones described as hardware trees, dts-style)
+- docs/phones-as-data.md — a phone is a KDL file: how to write your own, and how to add a model
 - docs/findings.md — synthesis of the 2026-12-26 prior-art research
 - docs/architecture.md — architecture decisions and roadmap
 - docs/android-haptics.md — haptics design (buttons + firmware vibra)

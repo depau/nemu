@@ -334,6 +334,11 @@ audio until then \[I\].
 The ringing volume plays a sample of the ringing tone. In the first run that ended in a data
 abort at 0xF0454070, FAR 0xFF004000, the end of the IRAM.
 
+This also settles its size. The firmware maps the 16 KB that boot tag 5 gives it, and the DSP's
+rings fill the last 2 KB of them. nemu had 1 MB there until 2026-12-27, from the time when the boot
+info lay in it. With 16 KB the reference run ends in the same state, 688fcfad783b8399, so nothing
+used the rest \[H\].
+
 A tune is samples in memory shared with the DSP. To find the place, 0xF045404A looks for a
 number in a table at the start of the IRAM: a version, the number of entries, 8 bytes for each
 \[M\]. The DSP has to write it. nemu's did not, so the firmware took old exception vectors for
