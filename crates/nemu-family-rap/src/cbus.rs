@@ -19,7 +19,11 @@
 //! | Register | Meaning |
 //! |---|---|
 //! | 0 of both | chip ID; bits 8 to 12 pick the type (table at 0xF0EC2A54) |
-//! | 1 of both | interrupt status, write 1 to clear; no source is modelled |
+//! | 1 of both | interrupt status, write 1 to clear; the only source is AVILMA's bit 3, a new minute |
+//! | AVILMA 2 | interrupt mask, 1 = off (0xF02A7A6A) |
+//! | AVILMA 3 | clock: seconds in bits 0 to 5, days in bits 8 to 15 (0xF016E950) |
+//! | AVILMA 4 | clock: minutes in bits 0 to 5, hours in bits 8 to 12 |
+//! | AVILMA 5 | with bit 15: sets the clock, minutes and hours as in 4 (0xF016E9C6); without: alarm, not modelled (0xF016EA2C) |
 //! | AVILMA 8 | ADC: channel in bits 10 to 13, result in bits 0 to 9 (0xF03D2118) |
 //! | AVILMA 0x0E, 0x18, 0x19, BETTY 7 | switches of the pin loops, see [`crate::gpio`] |
 //! | AVILMA 0x16 | status: bit 8 = battery present, bit 12 = charger present, bit 13 = SIM card detected |
@@ -29,7 +33,7 @@ use std::sync::{Arc, Mutex};
 
 use nemu_core::Component;
 
-use crate::{note, MmioLog};
+use crate::{intc::IntcState, note, MmioLog, TimersState, CPU_HZ};
 
 pub(crate) const BASE: u32 = 0x2003_0700;
 
@@ -71,11 +75,25 @@ fn adc(channel: u16) -> u16 {
     }
 }
 
+/// AVILMA's interrupt comes in at pin 0x4A, which has this line for itself
+/// (0xF02A7AE6) \[M\]. nemu skips the pin's own registers.
+const IRQ: u32 = 216;
+/// A new minute (0xF016EB2C) \[M\], as in Retu \[H\]. The clock on the display moves
+/// with it.
+const MINUTE: u16 = 1 << 3;
+
 #[derive(Default)]
 pub struct CbusState {
     /// Last value written, by (device, register).
     regs: BTreeMap<(u32, u32), u16>,
     data: u32,
+    /// Current time, in retired instructions.
+    now: u64,
+    /// The clock showed `clock_base` seconds at time `clock_set`.
+    clock_base: u64,
+    clock_set: u64,
+    /// AVILMA's interrupt status.
+    interrupts: u16,
     /// Transactions by (device, register, is-write): count and last value.
     pub log: BTreeMap<(u32, u32, bool), (u64, u16)>,
 }
@@ -84,21 +102,55 @@ impl CbusState {
     /// What a read of this register returns.
     pub(crate) fn chip_read(&self, device: u32, register: u32) -> u16 {
         let stored = self.regs.get(&(device, register)).copied().unwrap_or(0);
+        let seconds = self.seconds();
         match (device, register) {
             (AVILMA, 0) => AVILMA_ID,
             (BETTY, 0) => BETTY_ID,
-            (AVILMA | BETTY, 1) => 0,
+            (AVILMA, 1) => self.interrupts,
+            (BETTY, 1) => 0,
+            (AVILMA, 3) => (((seconds / 86400) << 8) | (seconds % 60)) as u16,
+            (AVILMA, 4) => (((seconds / 3600 % 24) << 8) | (seconds / 60 % 60)) as u16,
             (AVILMA, 8) => stored & !0x3FF | adc(stored >> 10 & 0xF),
             (AVILMA, 0x16) => AVILMA_STATUS,
             _ => stored,
         }
     }
 
+    /// The clock. It starts at 0 with the machine; no chip in nemu keeps time
+    /// while it is off.
+    // ponytail: the firmware refuses day 255 and up, after 255 days of its time.
+    fn seconds(&self) -> u64 {
+        self.clock_base + (self.now - self.clock_set) / CPU_HZ as u64
+    }
+
+    /// The firmware writes this with 0 in its seconds (0xF016E88A) \[M\]. That the
+    /// chip restarts them, and keeps the day, is \[I\].
+    fn set_clock(&mut self, value: u16) {
+        let (hours, minutes) = (u64::from(value >> 8 & 0x1F), u64::from(value & 0x3F));
+        self.clock_base = self.seconds() / 86400 * 86400 + hours * 3600 + minutes * 60;
+        self.clock_set = self.now;
+    }
+
+    /// Bring the clock up to `now`.
+    pub(crate) fn poll(&mut self, now: u64, intc: &mut IntcState) {
+        let minute = self.seconds() / 60;
+        self.now = now;
+        if self.seconds() / 60 != minute {
+            self.interrupts |= MINUTE;
+        }
+        intc.set_line(IRQ, self.interrupts & !self.chip_read(AVILMA, 2) != 0);
+    }
+
     /// Run the transaction that a write to `+0x18` or `+0x1C` starts.
     fn transfer(&mut self, command: u32, write: bool) {
         let (device, register) = (command >> 6 & 7, command & 0x1F);
-        if write {
+        if write && (device, register) == (AVILMA, 1) {
+            self.interrupts &= !(self.data as u16);
+        } else if write {
             self.regs.insert((device, register), self.data as u16);
+            if (device, register) == (AVILMA, 5) && self.data & 0x8000 != 0 {
+                self.set_clock(self.data as u16);
+            }
         } else {
             self.data = self.chip_read(device, register).into();
         }
@@ -110,6 +162,8 @@ impl CbusState {
 /// Host side of the bus.
 pub(crate) struct Cbus {
     pub state: Arc<Mutex<CbusState>>,
+    pub timers: Arc<Mutex<TimersState>>,
+    pub intc: Arc<Mutex<IntcState>>,
     pub log: MmioLog,
 }
 
@@ -128,9 +182,14 @@ impl Component for Cbus {
 
     fn write(&mut self, offset: u32, value: u32) {
         let mut s = self.state.lock().unwrap();
+        let now = self.timers.lock().unwrap().now;
+        s.poll(now, &mut self.intc.lock().unwrap());
         match offset {
             0x18 => s.transfer(value, false),
-            0x1C => s.transfer(value, true),
+            0x1C => {
+                s.transfer(value, true);
+                s.poll(now, &mut self.intc.lock().unwrap());
+            }
             0x20 => s.data = value,
             0x04 | 0x2C => {}
             _ => note(&self.log, BASE + offset, true, value, "cbus"),
@@ -167,7 +226,7 @@ mod tests {
 
     #[test]
     fn battery_passes_the_startup_checks() {
-        let mut c = Cbus { state: Default::default(), log: Default::default() };
+        let mut c = Cbus { state: Default::default(), timers: Default::default(), intc: Default::default(), log: Default::default() };
         assert_eq!(read(&mut c, AVILMA, 0x16) & 0x1100, 0x100, "battery, no charger");
         let mv = 2581.0 + 1.9767 * convert(&mut c, 8);
         assert!((3890.0..3910.0).contains(&mv), "{mv}");
@@ -183,8 +242,42 @@ mod tests {
     }
 
     #[test]
+    fn the_clock_can_be_set_and_reports_each_minute() {
+        let mut c = Cbus {
+            state: Default::default(),
+            timers: Default::default(),
+            intc: Default::default(),
+            log: Default::default(),
+        };
+        let (timers, intc) = (c.timers.clone(), c.intc.clone());
+        crate::intc::RapIntc::new(intc.clone(), &MmioLog::default()).write(0x0C, IRQ);
+        let pending = || intc.lock().unwrap().pending() == Some(IRQ);
+        let at = |c: &mut Cbus, seconds: u64| {
+            timers.lock().unwrap().now = seconds * CPU_HZ as u64;
+            (read(c, AVILMA, 3), read(c, AVILMA, 4))
+        };
+        write(&mut c, AVILMA, 2, 0xFFFF);
+        assert_eq!(at(&mut c, 86400 + 3600 + 61), (0x101, 0x101));
+        assert!(!pending(), "masked");
+        write(&mut c, AVILMA, 1, 0xFFFF);
+
+        // as 0xF016E9C6: the switch, the minutes, then the hours
+        write(&mut c, AVILMA, 2, 0xF754);
+        for value in [0x803D, 0x801E, 0x891E] {
+            write(&mut c, AVILMA, 5, value);
+        }
+        write(&mut c, AVILMA, 5, 0x093D); // the alarm does not move it
+        assert_eq!(at(&mut c, 86400 + 3600 + 61 + 59), (0x13B, 0x91E));
+        assert!(!pending());
+        assert_eq!(at(&mut c, 86400 + 3600 + 61 + 60), (0x100, 0x91F));
+        assert!(pending());
+        write(&mut c, AVILMA, 1, 8);
+        assert!(!pending());
+    }
+
+    #[test]
     fn registers_are_per_device_and_interrupt_status_does_not_store() {
-        let mut c = Cbus { state: Default::default(), log: Default::default() };
+        let mut c = Cbus { state: Default::default(), timers: Default::default(), intc: Default::default(), log: Default::default() };
         write(&mut c, AVILMA, 5, 0x7D);
         assert_eq!(read(&mut c, AVILMA, 5), 0x7D);
         assert_eq!(read(&mut c, BETTY, 5), 0);

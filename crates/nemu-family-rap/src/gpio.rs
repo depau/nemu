@@ -157,7 +157,7 @@ mod tests {
                 intc: Default::default(),
                 log: Default::default(),
             };
-            Board { gpio, cbus: Cbus { state: chips, log: Default::default() } }
+            Board { gpio, cbus: Cbus { state: chips, timers: Default::default(), intc: Default::default(), log: Default::default() } }
         }
 
         fn chip(&mut self, device: u32, register: u32, value: u32) {

@@ -143,6 +143,11 @@ Other documents refer to these numbers.
    key (NVRAM/NAND images, golden frames) must be marked "synthetic DRM key"
    since it won't survive a key change. Queued for the user to confirm or
    revert — including whether the opt-in should become the default.
+   **Result of the probe:** no non-asserting path exists. A missing PA_CRYPT, a
+   bad status and an empty answer all end as length 0, and 0xF0750830 accepts
+   nothing below 16 \[M\]. The setting is `synthetic-drm-key` in the profile
+   (`#false`); the boot example turns it on and marks its frame.
+
 ## Validation plan
 
 1. CPU: ARM926 SingleStepTests; interpreter is the oracle for any later JIT. ARMv4T suite for the 3310 core (adapted BE).

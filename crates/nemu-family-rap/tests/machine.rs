@@ -287,6 +287,33 @@ fn secure_rom_call_succeeds_and_returns_to_its_caller() {
     }
 }
 
+/// PA_CRYPT asked for the DRM key, as 0xF0401BBE does it. Returns status, length and
+/// the buffer.
+fn ask_for_drm_key(item: u32, opt_in: bool) -> (u32, u32, [u8; 16]) {
+    let mut m = gateway_caller(true);
+    m.synthetic_drm_key |= opt_in;
+    m.write_ram(0x1800_010E, &0x12u16.to_le_bytes());
+    let words = |w: &[u32]| w.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>();
+    let (command, result, buffer) = (0x1800_0300, 0x1800_0340, 0x1800_0400);
+    m.write_ram(command, &words(&[0xAA0C_BBCC, item, 1, 0x1800_0500, 16, 0x30]));
+    m.write_ram(result, &words(&[0, buffer, 0]));
+    m.write_ram(0x1800_0800, &words(&[command, result, 1]));
+    m.reg_write(68, 0x0005_01D0).unwrap();
+    m.reg_write(12, 0x1800_0800).unwrap(); // sp
+    m.run(10).unwrap();
+    assert_eq!(m.secure_calls[0].service, Some(0x12));
+    let mut word = |addr| m.cpu.bus_mut().read32(addr).unwrap();
+    let key: Vec<u8> = (0..4).flat_map(|i| word(buffer + 4 * i).to_le_bytes()).collect();
+    (word(result), word(result + 8), key.try_into().unwrap())
+}
+
+#[test]
+fn the_drm_key_is_opt_in_and_answers_nothing_else() {
+    assert_eq!(ask_for_drm_key(15, false), (0, 0, [0; 16]));
+    assert_eq!(ask_for_drm_key(15, true), (1, 16, secure_rom::SYNTHETIC_DRM_KEY));
+    assert_eq!(ask_for_drm_key(0x65, true), (0, 0, [0; 16]));
+}
+
 #[test]
 fn only_the_thumb_gateway_is_answered() {
     let mut m = gateway_caller(false);

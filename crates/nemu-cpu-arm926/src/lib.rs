@@ -710,6 +710,11 @@ impl<'a> Cpu<'a> {
         Ok((pa, perm, page, tlbable))
     }
 
+    /// The physical address of `va` in the current translation, if it is mapped.
+    pub fn physical(&mut self, va: u32) -> Option<u32> {
+        self.walk(va).ok().map(|w| w.0)
+    }
+
     /// Slow path of a guest access: translate (filling the TLB), check permissions.
     /// Err: the access faulted (abort recorded) or failed.
     fn translate(&mut self, va: u32, need: u8, fetch: bool) -> R<u32> {

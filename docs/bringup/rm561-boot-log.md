@@ -7,6 +7,139 @@ Reproduce with `cargo run --release --example nemu-boot-rm561` (needs your own
 `rm561__09.98.mcusw`, with the `.ppm_mh` and `.image_mh_blac` files beside it; pass
 the path of the `.mcusw` if it is not in `firmware/`).
 
+## 2026-12-27 (third night): all 24 service groups done, date and time screen, home screen
+
+> **To confirm or revert (user):** this boot runs with a **synthetic DRM key** that nemu made
+> up. The phone's own key is in no firmware file, and without one the firmware resets in
+> group 24. The setting is `synthetic-drm-key` in the profile. It is off by default; only the
+> boot example turns it on. Content that a real phone encrypted stays unreadable, and what
+> the firmware stores under this key is lost if the key changes. Taking it out again: remove
+> the opt-in from the example, and the boot stops where the entry below stops.
+
+**Result:** groups 24, NORMAL_UI, and 25, MTC_DEFAULT, complete at 3245.7 M instructions.
+The phone shows "Date and time settings". The example presses "Save", and the home screen
+follows: "No SIM card", 09:00, Fri 01-10-2010, and the keys "Go to", "Menu" and "Life
+tools". This is milestone M1, and past the furthest public result for this phone, lori47's
+date and time screen. The run ends idle at its new limit of 5500 M.
+
+### Iterations
+
+| Item | 1 | 2 | 3 | 4 |
+|---|---|---|---|---|
+| Change | synthetic DRM key | the panel has an ID | key "Save" at 4800 M | AVILMA's clock runs and can be set |
+| End | idle, date and time screen | the same | idle, home screen | the same |
+| Self-test of the display | fails | passes | passes | passes |
+| Clock on the home screen | | | stays at 09:00 | moves |
+| Groups done | all 24 | all 24 | all 24 | all 24 |
+
+### The DRM key
+
+The caller has no way to go on without a key \[M\]:
+
+1. 0xF03F2986 returns length 0 if PA_CRYPT is missing, if the call fails, if the status is
+   not 1, and if the answer is empty.
+2. 0xF0750830 takes 16 bytes or more. For anything less it calls the assert (0xF04CEF3E,
+   reset reason 13).
+3. Nothing turns this off. The start of service 0xAF calls 0xF07507FC without a condition
+   (0xF07565B8).
+4. The step after it does tolerate errors: if the database cannot be opened (0xF088E378),
+   the firmware sets a flag and goes on.
+
+So an honest failure is not possible here, and the key it is. nemu answers with the 16 ASCII
+bytes "nemu fake DRMkey" \[I\]. It answers this one request only: PA_CRYPT, operation 12,
+item 0xF, variant 1, 16 bytes. The firmware asks once in each boot.
+
+- The frame that the example writes carries the comment "synthetic DRM key".
+- 322 more calls up to 4600 M ask for item 0x65, variant 0x25, and still get nothing. The
+  caller (0xF0BA537E) mixes the answer into a digest and works with an empty one \[M\]. Those
+  digests are then not bound to the phone.
+
+### The display's self-test
+
+The test (0xF04794A8) passes if the driver has seen a panel. The driver decides that at 38.9 M
+(0xF022264C): it sends the commands 0xDA, 0xDB and 0xDC and reads a dummy and one byte for
+each. None of the three may be 0, 0xFF or the command itself \[M\]. nemu returned 0.
+
+The real panel of the 2700 is unknown. The driver has a table of 98 at 0xF0E2A160, with
+wildcards, and each entry names a start sequence. nemu now returns 0x01, 0x80, 0x52 \[I\]: this
+entry has the sequence that an unknown panel gets too, so only the test changes. 0x83 as
+the first byte would make the driver poll a status that nemu does not model.
+
+### The clock
+
+The time in the power chip AVILMA always read as 0, so the clock stood still. Three things
+were missing:
+
+1. The time. Register 3 holds the day and the second, register 4 the hour and the minute
+   (0xF016E950) \[M\], as in Linux's driver for Retu \[H\].
+2. An interrupt for each new minute. The clock on the display moves only with it. It is
+   status bit 3 of AVILMA, whose interrupt comes in at line 216 (0xF02A7AE6) \[M\].
+3. Setting it. "Save" writes hours and minutes to register 5 with bit 15 set (0xF016E9C6)
+   \[M\]. Without that the home screen went from 09:00 to 00:01 at the next minute. That
+   the chip starts the minute anew at that moment is \[I\].
+
+Without bit 15 register 5 is the alarm. It is not modelled.
+
+### Keys
+
+- "Date and time settings" is up before 3300 M, first in a plain theme; the final theme
+  follows between 3900 M and 4400 M. A press at 4000 M had no effect, one at 4800 M works.
+- In a run with a third press, at 5600 M, the main menu opened, with all its icons.
+- About 20 s after the last key the firmware saves power: it sends a white frame and turns
+  the display off (0x28 and 0x10, at 9514 M). nemu goes on showing that white frame.
+- A run to 19400 M with a key at 18950 M: the display comes back and shows 09:01. The DSP's
+  alive polls every 32 s are answered, and there is no reset.
+
+### Open
+
+- nemu keeps no time while it is off. The default, 1 October 2010, 09:00, is the firmware's.
+- The flash is not saved, so every boot is a first boot.
+- No golden frames of a real phone yet to compare with.
+
+No blocker is known. Next is M2.
+
+### Transcript
+
+From the default run, 5500 M instructions. The camera's lines, the Bluetooth patch and most
+calls are left out.
+
+```text
+reset, entry 0xF01003D0, tags at 0x18020000, image table at 0x18010800
+  ...
+  icount 1500080578  Key(11) down
+  icount 1530691394  Key(11) up
+  icount 4800052367  Key(11) down
+  icount 4830667462  Key(11) up
+  stop: clean run, icount limit reached
+  pc 0xF044BEAE (Thumb, Flash), icount 5500067462
+  r0-r12: 1 D80AABA4 D800D108 D8D19A00 1D F0EE4D0E F0EE4D2B 0 0 0 0 0 D80AD29C
+  sp D8D19A30 lr F044B7B7 cpsr A000013F sctlr 0009317F
+  IRQs delivered 656, INTC pending None, timer-44 load 0x1B15
+  secure-ROM calls (HLE): 351
+    service 0x12 r0=30ECDF0C r1=1F r2=000501D0 r3=0 [r2]=83B2662F -> 1 to F0401C43, icount 3003689967
+    service 0x12 r0=30ECDF0C r1=1F r2=000501D0 r3=0 [r2]=83B2662F -> 1 to F0401C43, icount 3369060148
+    ...
+    service 0x12 r0=30ECDF0C r1=1F r2=000501D0 r3=0 [r2]=83B2662F -> 1 to F0401C43, icount 4444006689
+  I2C transfers: 81
+  Bluetooth packets: 106
+  DSP messages: 54
+    to DSP  : resource 0x15: 12 FF 00 15 00 06 00 3A 00 C0 01 04, no answer, icount 3245809443
+    to DSP  : resource 0xE6: 12 7C 00 E6 00 06 00 39 40 02 00 01, no answer, icount 3247753890
+    to DSP  : resource 0xF3: 12 7C 00 F3 00 18 06 49 01 00 00 E1 20 13 15 D4 00 00 00 00 00 00 00 00 ... 30 bytes, no answer, icount 4824058616
+    to DSP  : resource 0xF3: 12 7C 00 F3 00 18 06 49 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 ... 30 bytes, no answer, icount 4882945402
+  CBUS registers used: 52
+  LCD: 10368000 bytes of pixels
+  recent blocks: F044B732 F044B7B6 F044B728 F044B7BA F044B7B2 F044BEA6
+  Flash 0xF0100000+0x1152000: 7712 loads, 0 stores
+  Flash 0x00000000+0x4000000: 11279576 loads, 1850541 stores
+  Flash 0x30100000+0x1152000: 397029698 loads, 0 stores
+  Flash 0x314E0000+0x8A0000: 3217576 loads, 0 stores
+  Ram 0x08000000+0x100000: 32576 loads, 11391 stores
+  Ram 0x18000000+0x2000000: 3098932898 loads, 749123350 stores
+  registers touched: 244
+  last frame: target/rm561-frame.ppm
+```
+
 ## 2026-12-27 (second night): first dialog; 22 of 24 service groups done
 
 **Result:** the phone shows its first dialog, "Start up phone without SIM card?". The

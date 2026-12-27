@@ -55,6 +55,9 @@ pub struct Profile {
     pub entry: Option<Fact<u32>>,
     pub certificates: Vec<CertificateSpec>,
     pub components: Vec<ComponentSpec>,
+    /// Setting, not a fact: answer the firmware's request for a DRM key with a key
+    /// that nemu made up. Off unless the profile says `synthetic-drm-key #true`.
+    pub synthetic_drm_key: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -169,6 +172,7 @@ pub fn load(source: &str) -> Result<Profile, ProfileError> {
     let mut entry = None;
     let mut certificates = Vec::new();
     let mut components = Vec::new();
+    let mut synthetic_drm_key = false;
     for node in model_children.nodes() {
         match node.name().value() {
             "entry" => {
@@ -184,6 +188,12 @@ pub fn load(source: &str) -> Result<Profile, ProfileError> {
                 copies: as_u32("copies", node.get("copies"))?,
                 evidence: evidence_of(node)?,
             }),
+            "synthetic-drm-key" => {
+                synthetic_drm_key = node
+                    .get(0)
+                    .and_then(|v| v.as_bool())
+                    .ok_or_else(|| shape("`synthetic-drm-key` needs #true or #false"))?;
+            }
             "component" => components.push(ComponentSpec::parse(node)?),
             other => return Err(shape(format!("unknown node `{other}`"))),
         }
@@ -200,6 +210,7 @@ pub fn load(source: &str) -> Result<Profile, ProfileError> {
         entry,
         certificates,
         components,
+        synthetic_drm_key,
     })
 }
 
@@ -257,6 +268,14 @@ model name="RM-561" family="rap" {
     }
 
     #[test]
+    fn synthetic_drm_key_is_opt_in() {
+        let profile = |line| load(&RM561_MINIMAL.replacen('{', &format!("{{ {line}"), 1));
+        assert!(!profile("").unwrap().synthetic_drm_key);
+        assert!(profile("synthetic-drm-key #true;").unwrap().synthetic_drm_key);
+        assert!(profile("synthetic-drm-key \"no\";").is_err());
+    }
+
+    #[test]
     fn rejects_facts_it_would_otherwise_lose() {
         for body in [
             "component \"a\" base=0x100000000",
@@ -277,6 +296,7 @@ model name="RM-561" family="rap" {
     fn rm561_profile_states_the_boot_layout() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/models/rm561.kdl");
         let p = load(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert!(!p.synthetic_drm_key, "must stay opt-in");
         assert_eq!((p.model.as_str(), p.family.as_str()), ("RM-561", "rap"));
         let entry = p.entry.unwrap().value;
         assert_eq!(entry, 0xF010_03D0);

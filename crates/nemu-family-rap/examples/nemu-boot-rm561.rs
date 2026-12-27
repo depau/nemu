@@ -16,19 +16,21 @@ use nemu_family_rap::{
     lcd, nor_from_fpsx, RapMachine, COUNTER_TICK_INSNS, ENTRY,
 };
 use nemu_firmware::{load_fpsx, FpsxImage};
+use nemu_profile::Profile;
 
 const FIRMWARE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../firmware/rm561/files/Nokia 2700 (RM-561) 9.98/RM-561/rm561__09.98.mcusw"
 );
+const PROFILE: &str = include_str!("../../../docs/models/rm561.kdl");
 /// Extensions of the PPM (texts and fonts) and the content image. The package has
 /// three content images; this one belongs to product code 0579811 (its .vpl).
 const OTHER_FILES: [&str; 2] = ["ppm_mh", "image_mh_blac"];
 /// Where the last frame goes.
 const FRAME: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/rm561-frame.ppm");
 const CHUNK: usize = 100_000;
-/// Default limit, 17 s of the phone's time. The boot gets to about 3000 M.
-const CLEAN_ICOUNT: u64 = 4_000_000_000;
+/// Default limit, 23 s of the phone's time. By then the home screen is up.
+const CLEAN_ICOUNT: u64 = 5_500_000_000;
 /// A whole chunk inside this few distinct blocks, without a store to memory
 /// (a memset or memcpy makes progress), may be a stall.
 const STALL_BLOCKS: usize = 8;
@@ -36,9 +38,11 @@ const STALL_BLOCKS: usize = 8;
 /// instructions (a delay loop counts down).
 const STALL_PERIOD: usize = 1000;
 
-/// Keys to press, in order, and when. nemu has no SIM card, so the firmware asks
-/// "Start up phone without SIM card?" at 1373 M; the first key is "Accept".
-const KEYS: [(u64, Key); 1] = [(1_500_000_000, Key(11))];
+/// Keys to press, in order, and when: the centre key twice. nemu has no SIM card,
+/// so the firmware asks "Start up phone without SIM card?" at 1373 M; the first press
+/// is "Accept". The second is "Save" in "Date and time settings". That is on the
+/// display before 3300 M but takes no key at 4000 M, while the theme loads.
+const KEYS: [(u64, Key); 2] = [(1_500_000_000, Key(11)), (4_800_000_000, Key(11))];
 /// A press of 100 ms.
 const KEY_HOLD: u64 = 23_500_000;
 
@@ -224,7 +228,12 @@ fn main() -> ExitCode {
         }
     };
 
+    // The boot needs a DRM key in group 24. This opts in to nemu's own, which the
+    // profile leaves off; everything after that point ran with a synthetic DRM key.
+    let profile = Profile { synthetic_drm_key: true, ..nemu_profile::load(PROFILE).expect("the profile is valid") };
+
     let mut m = RapMachine::new(nor.clone(), &RAM);
+    m.synthetic_drm_key = profile.synthetic_drm_key;
     for (addr, data) in rm561_boot_info() {
         m.write_ram(addr, &data);
     }
@@ -233,7 +242,9 @@ fn main() -> ExitCode {
 
     let stop = run(&mut m, limit);
     report(&m, &stop);
-    let image = [format!("P6 {} {} 255\n", lcd::WIDTH, lcd::HEIGHT).as_bytes(), &m.lcd.lock().unwrap().frame].concat();
+    // The key's origin stays with the picture (docs/architecture.md, decision 5).
+    let origin = if m.synthetic_drm_key { "# synthetic DRM key\n" } else { "" };
+    let image = [format!("P6\n{origin}{} {}\n255\n", lcd::WIDTH, lcd::HEIGHT).as_bytes(), &m.lcd.lock().unwrap().frame].concat();
     match std::fs::write(FRAME, image) {
         Ok(()) => println!("  last frame: {FRAME}"),
         Err(e) => eprintln!("warning: cannot write {FRAME}: {e}"),

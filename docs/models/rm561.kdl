@@ -11,6 +11,12 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
     // MCUSW header +0x148 = 0x3D0, plus the 0xF0100000 link address (mcusw 09.98, lori47).
     entry 0xF01003D0 evidence="H"
 
+    // Setting, not a fact, and off. The boot stops in service group 24 without a DRM
+    // key from the secure ROM (0xF0750834). #true gives it one that nemu made up:
+    // nothing a real phone encrypted can be read with it, and what the firmware
+    // stores under it does not survive a change of the key. The boot example opts in.
+    synthetic-drm-key #false
+
     component "cpu" id="arm926" evidence="H" core="arm926ej-s" endian="little" {
         clock-hz 235000000 evidence="M"  // LPCwiki; Wikipedia says 203 MHz, unresolved
     }
@@ -106,6 +112,11 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
         // The callers compare with 1; lori47 returns 1, Taurus does for 0x14.
         hle "return-1" evidence="M"
         service-offset 0x0E evidence="H"
+        // Service 0x12 runs an application from PASUBTOC. The first two stack words
+        // point to its command and its result (0xF0401BBE). Operation 12 of PA_CRYPT,
+        // item 15, variant 1 is the key of the DRM database (0xF07507FC). See
+        // synthetic-drm-key. Items such as 0x65 are asked for too and not answered.
+        pa-crypt-flash 0x501D0 evidence="H"
     }
 
     // ---- RAP peripherals ----
@@ -146,7 +157,11 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
         commands "MIPI DCS" evidence="H"
         bytes-per-pixel 3 evidence="M"
         byte-time-ns 100 evidence="I"
-        // Panel ID unknown. The display's self-test fails, without effect so far.
+        // Commands 0xDA, 0xDB and 0xDC return the ID, after a dummy byte (0xF022264C).
+        // 0, 0xFF and the command itself count as "no panel" and fail the self-test.
+        // The panel of the 2700 is unknown: this is one entry of the driver's table of
+        // 98 (0xF0E2A160), chosen because its start sequence is the default one.
+        panel-id "0x01 0x80 0x52" evidence="I"
     }
 
     // Message link to the DSP, "MDI" in the firmware's own strings. The base is a
@@ -284,6 +299,15 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
         // SIM card detected (0xF0421100). Without 0x2000 the reader's driver stays
         // silent and the boot waits forever, so nemu sets it with no card behind it.
         status 0x2100 evidence="I"
+        // Interrupt at pin 0x4A of GPIO bank 2, line 216 (0xF02A7AE6). Register 1 =
+        // status, 2 = mask, bits as in Retu: 2 second, 3 minute, 4 day, 5 alarm
+        // (0xF016EB2C). Bit 3 moves the clock on the display; nemu raises no other.
+        irq 216 evidence="M"
+        // Clock (0xF016E950): register 3 = day << 8 | second, 4 = hour << 8 | minute.
+        // Register 5 with bit 15 sets hours and minutes (0xF016E9C6), without it the
+        // alarm. nemu starts at day 0, 00:00.
+        clock-registers "3 4" evidence="H"
+        clock-set-register 5 evidence="M"
         // Register 8: channel in bits 10..13, 10-bit result (0xF03D2118).
         adc-register 0x08 evidence="M"
         adc-channel-battery-voltage 8 evidence="M"

@@ -7,12 +7,12 @@
 //! | `+0x04` | transfer: bits 0 to 17 = bytes - 1, bit 18 = data (else a command) |
 //! | `+0x08` | status, bit 3 = ready |
 //! | `+0x0C`, `+0x14` | word format; the driver sets a byte swap, so that the byte at the lowest address goes out first |
-//! | `+0x10` | data, by the CPU or by DMA channel 0 |
+//! | `+0x10` | data, by the CPU or by DMA channel 0; when read, a dummy and then the panel's answer (0xF021FAB8) |
 //!
 //! The panel takes MIPI DCS commands \[H\]: 0x2A and 0x2B set the window, 0x2C
 //! writes pixels to it. The firmware sets pixel format 6 and sends 3 bytes for each
-//! pixel \[M\], red first as DCS has it for address mode 0 \[H\]. The panel's
-//! other commands have no effect here, and its ID reads as 0.
+//! pixel \[M\], red first as DCS has it for address mode 0 \[H\]. 0xDA to 0xDC read
+//! the panel's ID. The other commands have no effect here, and read as 0.
 
 use std::sync::{Arc, Mutex};
 
@@ -35,6 +35,15 @@ const SET_COLUMNS: u8 = 0x2A;
 const SET_ROWS: u8 = 0x2B;
 const WRITE_PIXELS: u8 = 0x2C;
 
+/// The first of the three commands that read the ID \[H, DCS manufacturers' use\].
+const READ_ID1: u8 = 0xDA;
+/// What they return. The driver wants none of 0, 0xFF and the command itself
+/// (0xF0222774); otherwise the display's self-test fails (0xF04794A8) \[M\]. Its
+/// table at 0xF0E2A160 knows 98 panels. Which one the 2700 has is unknown. This
+/// entry (1, any, 0x52) gets the same start sequence as an unknown panel, and
+/// the second byte is free \[I\].
+const ID: [u8; 3] = [0x01, 0x80, 0x52];
+
 /// 100 ns per byte, 23 ms for a frame \[I\]. The driver gives up after 80 ms
 /// ("QVGA LCD DMA TIMEOUT!!!") \[M\].
 const BYTE_INSNS: u64 = (CPU_HZ / 10_000_000) as u64;
@@ -43,6 +52,8 @@ pub struct LcdState {
     transfer: u32,
     /// Bytes of the transfer that the CPU still has to write.
     left: usize,
+    /// Reads of the data register since the transfer started.
+    reads: u32,
     command: u8,
     params: Vec<u8>,
     /// First and last column and row of the window.
@@ -61,6 +72,7 @@ impl Default for LcdState {
         LcdState {
             transfer: 0,
             left: 0,
+            reads: 0,
             command: 0,
             params: Vec::new(),
             columns: (0, WIDTH - 1),
@@ -107,6 +119,13 @@ impl LcdState {
         }
     }
 
+    /// Next byte from the panel. The first one is a dummy.
+    fn receive(&mut self) -> u8 {
+        self.reads += 1;
+        let id = ID.get(usize::from(self.command.wrapping_sub(READ_ID1)));
+        id.copied().filter(|_| self.reads == 2).unwrap_or(0)
+    }
+
     /// Take what the DMA controller moves to the panel.
     pub(crate) fn poll(&mut self, now: u64, dma: &mut DmaState, bus: &mut PhysBus, intc: &mut IntcState) {
         for (_, bytes) in dma.run_to(DATA, BYTE_INSNS, now, bus, intc) {
@@ -126,6 +145,7 @@ impl Component for Lcd {
         match offset {
             // transfers by the CPU finish at once
             0x08 => READY,
+            0x10 => self.state.lock().unwrap().receive().into(),
             _ => {
                 note(&self.log, BASE + offset, false, 0, "lcd");
                 0
@@ -138,6 +158,7 @@ impl Component for Lcd {
         match offset {
             0x04 => {
                 s.transfer = value;
+                s.reads = 0;
                 s.left = (value & COUNT) as usize + 1;
             }
             0x08 => {}
@@ -170,6 +191,23 @@ mod tests {
             w[..word.len()].copy_from_slice(word);
             l.write(0x10, u32::from_le_bytes(w));
         }
+    }
+
+    /// As 0xF022264C does it, with the driver's own check.
+    #[test]
+    fn the_id_passes_the_drivers_check() {
+        let mut l = Lcd { state: Default::default(), log: Default::default() };
+        for command in [0xDA, 0xDB, 0xDC] {
+            send(&mut l, 0, &[command]);
+            l.write(0x04, 0x0BB4_0000);
+            l.read(0x10);
+            let id = l.read(0x10);
+            assert!(![0, u32::from(command), 0xFF].contains(&id), "{command:X}: {id:X}");
+        }
+        // status, not modelled
+        send(&mut l, 0, &[0x0F]);
+        l.write(0x04, 0x0BB4_0000);
+        assert_eq!([l.read(0x10), l.read(0x10)], [0, 0]);
     }
 
     #[test]

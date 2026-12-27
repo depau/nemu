@@ -523,7 +523,7 @@ impl PhysBus {
                     intc: intc.clone(),
                     log: log.clone(),
                 }),
-                "cbus" => Box::new(Cbus { state: cbus.clone(), log: log.clone() }),
+                "cbus" => Box::new(Cbus { state: cbus.clone(), timers: timers.clone(), intc: intc.clone(), log: log.clone() }),
                 "i2c" => Box::new(RapI2c {
                     state: i2c.clone(),
                     timers: timers.clone(),
@@ -724,6 +724,8 @@ pub struct RapMachine {
     pub irq_count: u64,
     /// Every secure-ROM call so far, in order.
     pub secure_calls: Vec<SecureCall>,
+    /// Give the DRM database [`secure_rom::SYNTHETIC_DRM_KEY`]. Off by default.
+    pub synthetic_drm_key: bool,
     bus: Rc<RefCell<PhysBus>>,
     trail: Rc<RefCell<VecDeque<u32>>>,
 }
@@ -763,7 +765,7 @@ impl RapMachine {
         let trail = Rc::new(RefCell::new(VecDeque::with_capacity(TRAIL)));
         let (t, clock, lines) = (trail.clone(), timers.clone(), intc.clone());
         let (chip, coprocessor, display) = (bt, dsp.clone(), lcd.clone());
-        let (i2c_bus, memory) = (i2c.clone(), bus.clone());
+        let (i2c_bus, power, memory) = (i2c.clone(), cbus.clone(), bus.clone());
         let mut poll_at = 0;
         cpu.add_block_hook(1, 0, move |cpu, pc, _| {
             // Counter reads need the time inside a run; interrupts are only
@@ -778,6 +780,7 @@ impl RapMachine {
                     &mut memory.borrow_mut(),
                     &mut lines.lock().unwrap(),
                 );
+                power.lock().unwrap().poll(cpu.icount, &mut lines.lock().unwrap());
                 i2c_bus.lock().unwrap().poll(cpu.icount, &mut lines.lock().unwrap());
                 coprocessor.lock().unwrap().poll(cpu.icount, &mut memory.borrow_mut(), &mut lines.lock().unwrap());
                 cpu.irq_request(irq_level(&clock, &lines, cpu.icount));
@@ -810,7 +813,7 @@ impl RapMachine {
         })
         .unwrap();
         cpu.set_pc(ENTRY.into()).unwrap();
-        RapMachine { cpu, mmio, intc, timers, i2c, cbus, bluetooth, dsp, lcd, keypad, irq_count: 0, secure_calls: Vec::new(), bus, trail }
+        RapMachine { cpu, mmio, intc, timers, i2c, cbus, bluetooth, dsp, lcd, keypad, irq_count: 0, secure_calls: Vec::new(), synthetic_drm_key: false, bus, trail }
     }
 
     fn pc_of(cpu: &Cpu) -> u32 {

@@ -11,3 +11,6 @@ nemu-core = { path = "../nemu-core" }
 nemu-cpu-arm926 = { path = "../nemu-cpu-arm926" }
 nemu-firmware = { path = "../nemu-firmware" }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+nemu-profile = { path = "../nemu-profile" }

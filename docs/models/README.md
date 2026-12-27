@@ -30,6 +30,7 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
 - `certificate`: a certified flash partition. `flash-addr` is an offset into the chip, not a CPU address.
 - `component`: `base` and `size` are 32-bit integers. Every other parameter is a string or an integer.
 - `hle` on a component: nemu replaces it with a stand-in; the value says what the stand-in does.
+- `synthetic-drm-key`: a setting, not a fact, `#false` if missing. `#true` lets nemu answer the firmware's request for a DRM key with a made-up one. See decision 5 in [architecture.md](../architecture.md#decisions).
 - A component's tag covers all its facts. Put a fact with a different tag in a child node.
 
 ## Profiles
