@@ -253,6 +253,11 @@ Other documents refer to these numbers.
     - The bar that leads back to a running phone shows on every page, Home
       included.
     - A desktop window comes now, simple at first.
+    - The mockups for phone settings, leaving Nemu, Home and several phones are
+      approved, and a swipe up moves the selection up.
+    - Alarms of a paused phone: if the firmware shows when the next one is due,
+      Nemu sets an Android alarm for it, with the permission that needs. This
+      replaces the decision in item 10 to do nothing about them.
 
 ## Validation plan
 
