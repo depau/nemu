@@ -139,7 +139,8 @@ impl Mad2 {
             0x10 => (self.fast(now) >> 8) as u8,
             0x11 => self.fast(now) as u8,
             0x16 => self.regs[0x16] | (self.periodic as u8) << 1,
-            0x2A => !self.columns(),
+            // Seven lines, high while no key is pressed [H]: three changed firmwares wait for exactly 0x7F.
+            0x2A => 0x7F & !self.columns(),
             0x36..=0x3F => self.simi.read(r),
             0x6C => self.ccont.answer(),
             // the line is never busy
@@ -351,14 +352,14 @@ mod tests {
             m.write(0x28, !(1 << row), 0);
             m.read(0x2A, 0)
         });
-        assert_eq!(scan(), [0xFF, 0xFF, 0xF7, 0xFF, 0xFF]);
+        assert_eq!(scan(), [0x7F, 0x7F, 0x77, 0x7F, 0x7F]);
         m.set_key(&board, "5", false);
         m.set_key(&board, "end", true);
         let mut scan = || [0u8, 1, 2, 3, 4].map(|row| {
             m.write(0x28, !(1 << row), 0);
             m.read(0x2A, 0)
         });
-        assert_eq!(scan(), [0xFD; 5]);
+        assert_eq!(scan(), [0x7D; 5]);
     }
 
     #[test]

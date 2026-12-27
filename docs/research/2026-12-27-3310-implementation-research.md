@@ -375,7 +375,7 @@ Only the synthesized template ships.
 | 5.13, 5.79, 6.07, 6.39, RetroHack 1.00, with Nemu's settings | standby after 10 s, in English |
 | 5.79 with the settings in MAME's image | asks for time and date, then standby |
 | the same with the public empty settings (CRC 8393b1f7) | asks for the security code and refuses 12345: they are locked to another IMEI |
-| 6.07 Mod4, 6.33 Mod3, 8.1 ShadoW | nothing on the display; not looked into |
+| 6.07 Mod4, 6.33 Mod3, 8.1, all by ShadoW | start animation of their own, standby, menus, games; with their own settings, too. They wait at the start until register 0x2A of the keypad reads exactly 0x7F, so it has seven lines \[H\] |
 
 **Settings of our own.** On an erased area the firmware formats the journal and the rest itself. It then only misses what
 the factory writes. Five values over erased memory are enough (`settings.rs`), offsets in the EEPROM:
@@ -388,6 +388,21 @@ the factory writes. Five values over erased memory are enough (`settings.rs`), o
 | 0x670 | wrong security codes so far; from 5 on every code is wrong |
 | 0x672, 16 bits | sum of the IMEI as text, and 17 if the phone is not locked (0x2E7DEA in 5.79; 36 and 57 are kinds of lock); else it asks for the security code at each start |
 
+With only these it runs, but shows what a new phone does not have, or reads past the end of the RAM. So these are empty:
+
+| Offset | What |
+|---|---|
+| 0x687 | animation at the start: 1 = the hands, 2 = Orange, 3 = Itineris; 0 = none |
+| 0x758 | last service command, up to 0x1F bytes |
+| 0x7A0 | the user's text at the start: length and up to 0x24 letters |
+| 0x7C5 | the operator's text at the start, 0x25 bytes |
+| 0x7EA | the picture at the start, 504 bytes as the display takes them |
+| 0x1534 | names of the profiles from "Silent" on, 5 of 0x14 bytes |
+| 0x1670 | picture messages, 8 of 0x190 bytes and, from 0x22F0 on, 6 of 0x100: length of the number, number, type, length of the text (2 bytes), text, then 0, width, height, 1, picture. A new phone from Nokia has some |
+
+All menus of 5.79 were tried that way, 1327 pictures. The profile in use is 0x682. The reading routine of 5.79 is
+0x2EF2C4 (offset, address, size), the writing one 0x2EF294.
+
 The code is stored at 0x66C, mixed with the last four digits of the IMEI, as bitplane found; the firmware makes 12345 if there
 is none. The phone has no IMEI: `*#06#` shows question marks and the check digit 4. 0x67C and 0x68E are the language.
 
@@ -398,8 +413,14 @@ found by trying.
 What the DSP answers, the CCONT and the SIM reader are from bitplane's documents; its code is BSD-3-Clause, contrary to
 djr's. The card is ours (`card.rs`, GSM 11.11): network 001 01, no PIN, 100 names, 15 messages, no secret key.
 
-Not there yet: an IMEI, a network and sound of the DSP, saving flash and card, the charger, the serial port. The apps cannot
-start it yet.
+**The light** \[H, MADos' lights.c\]: bit 1 of register 0x33 for the display, bit 3 of 0x20 for the keys if the same bit of 0x24
+is set. 5.79 switches both off 30 s after the last key.
+
+**The battery's bars** follow the voltage only at the start: 3.5 to 4.1 V are 1 to 4 bars. While the phone runs, 5.79 did not
+take a change within 15 minutes.
+
+The host runs it, saves it (flash, clock, SIM card) and imports its firmware. Not there yet: an IMEI, a network and sound of
+the DSP, the charger, the serial port, and the settings of the user's own phone.
 
 What Nokia's firmware 5.79 says about the hardware \[M\]: it switches off at the start if the ADC reads the battery's
 type as something other than 0 to 140, 205 to 292 or 490 to 999 (0x2E0B26). A resistor of 75 kOhm falls in there only with
