@@ -68,7 +68,7 @@ class Model(
     /** Where its firmware can be found. */
     val links: List<Link> = emptyList(),
     /** The shape of one pixel, width to height. */
-    pixel: Float = 1f,
+    val pixel: Float = 1f,
     /** What else it has: "card", "cable", "bluetooth", "fakeSim", "fakeNetwork". */
     val can: Set<String> = emptySet(),
 ) {
@@ -116,6 +116,8 @@ data class PhoneStatus(
     val lent: Lent? = null,
     /** Why the cable is not where the user wanted it. */
     val cableError: String? = null,
+    /** The memory card is in the phone. */
+    val card: Boolean = false,
 ) {
     /** The display shows the picture. One without a light of its own does so also while the phone sleeps. */
     val shows get() = state == PhoneState.RUNNING || lit && (state == PhoneState.STARTING || state == PhoneState.SLEEPING)
@@ -166,6 +168,9 @@ interface Phone {
     /** Plug its cable into something else, as the user wants it. With an [address], **everybody who reaches that gets
      *  the phone.** */
     fun plug(end: End, address: String?)
+
+    /** They work while its cable is with Nemu. */
+    val files: PhoneFiles
 }
 
 /** Makes the keys feel like keys, where a device can. */

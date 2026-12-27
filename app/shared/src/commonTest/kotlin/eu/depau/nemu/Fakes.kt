@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.emptyFlow
 
 val RM561 = Model("RM-561", "Nokia 2700 classic", 240, 320, (Key.entries - Key.MENU - Key.CLEAR).associateWith { it.ordinal },
@@ -41,9 +42,64 @@ class FakePhone(state: PhoneState = PhoneState.RUNNING) : Phone {
         val cable = listOf(Cable.OUT, Cable.WAITING, Cable.CONNECTING)[end.ordinal]
         status = status.copy(cable = cable, lent = address?.let { Lent(it, 3240, 4000, null) })
     }
+    override val files = FakeFiles()
     override fun wear(skin: String) {
         log += "wear $skin"
         this.skin = skin
+    }
+}
+
+/** The files of a phone in memory: paths with a / at the end are folders. */
+class FakeFiles : PhoneFiles {
+    val log = mutableListOf<String>()
+    override var copying by mutableStateOf(false)
+    val memory = mutableSetOf("predefgallery/predefphotos/", "predefgallery/predefphotos/holiday.jpg", "predefjava/")
+    val card = mutableSetOf("Old.jpg")
+    var people = listOf<Contact>()
+
+    /** The next call but [list] fails with this. */
+    var refuses: Refused? = null
+
+    /** Copying waits for this. */
+    var gate = CompletableDeferred(Unit)
+
+    private fun of(place: Place) = if (place.card) card else memory
+    private fun work(what: String) {
+        log += what
+        refuses?.let { refuses = null; throw it }
+    }
+
+    override suspend fun list(folder: Place) = of(folder).mapNotNull {
+        val inside = it.removePrefix(if (folder.path.isEmpty()) "" else "${folder.path}/")
+        if (folder.path.isNotEmpty() && inside == it || inside.isEmpty()) null else inside.substringBefore('/')
+    }.distinct().map { name ->
+        val path = (folder / name).path
+        Item(name, "$path/" in of(folder) || of(folder).any { it.startsWith("$path/") }, 412_300, "2010-08-14T09:02:50", !folder.card && !path.startsWith("predefgallery"))
+    }
+    override suspend fun get(file: Place, size: Long, to: String, progress: (Float) -> Unit) {
+        progress(0.4f)
+        gate.await()
+        work("get ${file.path} $to")
+    }
+    override suspend fun put(from: String, file: Place, progress: (Float) -> Unit) {
+        progress(0.4f)
+        gate.await()
+        work("put $from ${file.path}")
+        of(file) += file.path
+    }
+    override suspend fun makeFolder(folder: Place) {
+        work("folder ${folder.path}")
+        of(folder) += "${folder.path}/"
+    }
+    override suspend fun delete(place: Place, folder: Boolean) {
+        work("delete ${place.path}")
+        of(place) -= if (folder) "${place.path}/" else place.path
+    }
+    override suspend fun contacts() = people
+    override suspend fun write(old: Contact?, new: Contact?) {
+        work("write ${old?.name} ${new?.name}")
+        if (old != null && people.none { it.origin == old.origin }) throw Refused("the contact is no longer what it was on the phone", "contact")
+        people = people.filter { it.origin != old?.origin } + listOfNotNull(new?.copy(origin = "new", place = old?.place ?: 99))
     }
 }
 

@@ -66,6 +66,9 @@ sealed interface Page {
     /** What is in the files that the user has chosen, see [Pages.files]. */
     data class Installers(val model: String) : Page
     data class Variants(val model: String) : Page
+
+    /** See [Pages.browser]. */
+    data object Files : Page
 }
 
 /** What a window shows, where Back leads, and what is asked or said over it. */
@@ -106,6 +109,19 @@ class Pages(first: Page, private val scope: CoroutineScope) {
     internal var useSkin: ((String) -> Unit)? = null
         private set
 
+    /** The files of a phone, on a page or beside the phone. */
+    var browser by mutableStateOf<Browser?>(null)
+        private set
+
+    fun browse(phone: Phone, ways: Ways, beside: Boolean) {
+        val now = browser?.takeIf { it.phone === phone } ?: Browser(phone, ways, scope).also {
+            browser?.cancel()
+            browser = it
+        }
+        now.beside = beside
+        if (!beside) go(Page.Files)
+    }
+
     fun add(store: Store) {
         draft = Draft(store.models, store.all.firstOrNull()?.model ?: store.models.first())
         go(Page.Add)
@@ -144,6 +160,7 @@ class Pages(first: Page, private val scope: CoroutineScope) {
     }
 
     private fun leave() {
+        if (page == Page.Files) browser?.leave()
         useSkin = null
         // Its button belongs to the page.
         snackbar.currentSnackbarData?.takeIf { it.visuals.actionLabel != null }?.dismiss()
@@ -152,6 +169,12 @@ class Pages(first: Page, private val scope: CoroutineScope) {
     /** False if there is nowhere to go back to. */
     fun back(): Boolean {
         if (page == Page.Add && draft!!.back()) return true
+        val files = browser?.takeIf { page == Page.Files || page == Page.Running && it.beside }
+        if (files?.back() == true) return true
+        if (files?.beside == true) {
+            files.leave()
+            return true
+        }
         leave()
         page = before.removeLastOrNull() ?: if (page == Page.Home) return false else Page.Home
         closeFiles()
@@ -209,6 +232,8 @@ data class Ways(
     val forget: () -> Unit,
     /** Let the user choose where a file of this name goes, and write it to the path. False if he did not. */
     val save: suspend (String, suspend (String) -> Unit) -> Boolean,
+    /** Write a file of this name to the path, and show it in the app of this device that opens such files. */
+    val view: suspend (String, suspend (String) -> Unit) -> Unit,
     val preferences: Preferences,
     val haptics: Haptics,
     val quickStart: (Boolean) -> Unit,
@@ -248,6 +273,7 @@ fun PagesScreen(pages: Pages, store: Store, ways: Ways, phone: Phone?, modifier:
                         is Page.AllVersions -> model(page.model)?.let { AllVersions(it, pages, store) }
                         is Page.Installers -> model(page.model)?.let { Installers(it, pages, store) }
                         is Page.Variants -> model(page.model)?.let { Variants(it, pages, store) }
+                        Page.Files -> pages.browser?.let { Files(it) { pages.back() } }
                         Page.Running -> Unit
                     }
                     // Above the button in the corner.

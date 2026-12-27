@@ -1,12 +1,21 @@
 package eu.depau.nemu
 
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.ClipEntry
 
 /** A drag that begins here at the edge of the screen must not go Back. */
 expect fun Modifier.excludeSystemGestures(): Modifier
 
 expect fun clipOf(text: String): ClipEntry
+
+/** Or throw [Refused]. */
+expect fun writeFile(path: String, bytes: ByteArray)
+
+/** For the name of a file: "2026-12-27 14.32.05". */
+expect fun now(): String
+
+expect fun ImageBitmap.png(): ByteArray
 
 /** Not Android. */
 expect val onComputer: Boolean

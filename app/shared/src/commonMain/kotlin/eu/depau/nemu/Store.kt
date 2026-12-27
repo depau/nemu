@@ -156,8 +156,8 @@ data class Entry(
     val identity: Identity = Identity("", "", "", ""),
 )
 
-/** Something that could not be done, with the reason in words for the user. */
-class Refused(val reason: String) : Exception(reason)
+/** Something that could not be done, with the reason in words for the user. [error] is a word for the app, if it makes a difference there. */
+class Refused(val reason: String, val error: String = "") : Exception(reason)
 
 /** All the user's phones. The properties can be observed by Compose; what is `suspend` throws [Refused]. */
 interface Store {

@@ -36,6 +36,7 @@ import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowState
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import java.awt.Desktop
 import java.awt.Dimension
 import java.awt.FileDialog
 import java.awt.Frame
@@ -45,14 +46,17 @@ import java.net.StandardProtocolFamily
 import java.net.UnixDomainSocketAddress
 import java.nio.channels.ServerSocketChannel
 import java.nio.channels.SocketChannel
+import java.nio.file.Files
 import javax.swing.JOptionPane
 import kotlin.concurrent.thread
 import kotlin.system.exitProcess
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.jetbrains.skiko.MainUIDispatcher
 
 private val mac = System.getProperty("os.name").startsWith("Mac")
@@ -159,7 +163,7 @@ private class Desk(private val data: File) {
 
     fun closeAll() {
         nemu = null
-        windows.forEach { it.screen.closing = true }
+        windows.forEach(PhoneWindow::close)
     }
 
     /** What the pages of a window can ask for. */
@@ -178,6 +182,7 @@ private class Desk(private val data: File) {
         look = { pick(true).map(::FileChosen) },
         forget = {}, // they are the user's own files
         save = ::save,
+        view = ::view,
         preferences = preferences,
         haptics = Haptics.None,
         quickStart = phones::quickStart,
@@ -199,6 +204,23 @@ private suspend fun save(name: String, write: suspend (String) -> Unit): Boolean
     dialog.isVisible = true
     write((dialog.files.firstOrNull() ?: return false).path)
     return true
+}
+
+/** Files that other programs show, until Nemu ends. */
+private val opened by lazy { Files.createTempDirectory("nemu").toFile().apply { deleteOnExit() } }
+
+private suspend fun view(name: String, write: suspend (String) -> Unit) {
+    val file = File(opened, File(name).name)
+    file.deleteOnExit()
+    write(file.path)
+    withContext(Dispatchers.IO) {
+        try {
+            Desktop.getDesktop().open(file)
+        } catch (e: Exception) { // it is not there, or no program opens such files
+            println("open: $e")
+            throw Refused("no program on this computer opens such files")
+        }
+    }
 }
 
 /** A window of the system. */
@@ -264,6 +286,13 @@ private class PhoneWindow(val phone: NativePhone, desk: Desk) : Front() {
     var error by mutableStateOf<String?>(null)
     var showKeys by mutableStateOf(false)
 
+    /** The user wants to close it while files are being copied. */
+    var stops by mutableStateOf(false)
+
+    fun close() {
+        if (phone.files.copying) stops = true else screen.closing = true
+    }
+
     /** Tab has led from the phone into the panel. */
     var inPanel = false
     val focus = FocusRequester()
@@ -271,7 +300,7 @@ private class PhoneWindow(val phone: NativePhone, desk: Desk) : Front() {
     /** Everything that is not for a dialog, a text field or the panel. */
     fun key(event: KeyEvent, closeAll: () -> Unit): Boolean {
         val pressed = event.type == KeyEventType.KeyDown
-        if (pressed && (showKeys || error != null || screen.asks)) return false
+        if (pressed && (showKeys || error != null || stops || screen.asks || (pages.browser?.holds ?: 0) > 0)) return false
         val state = phone.status.state
         if (event.command) {
             if (pressed) when (event.key) {
@@ -316,7 +345,7 @@ private fun PhoneWindow(window: PhoneWindow, desk: Desk) {
     val gone = { desk.windows -= window }
     val state = rememberSize(preferences, phone.id)
     Window(
-        { screen.closing = true }, state, title = "${phone.name} – Nemu", onPreviewKeyEvent = { window.key(it, desk::closeAll) },
+        window::close, state, title = "${phone.name} – Nemu", onPreviewKeyEvent = { window.key(it, desk::closeAll) },
     ) {
         Nemu(window) {
             val pages = window.pages
@@ -339,7 +368,7 @@ private fun PhoneWindow(window: PhoneWindow, desk: Desk) {
                 ) {
                     PhoneScreen(
                         screen, phones.skins(phone.model), { it.width >= 720.dp }, desk::home, { pages.go(Page.PhoneSettings(phone.id)) },
-                        { pages.skins(phone::wear) },
+                        { pages.skins(phone::wear) }, { pages.browse(phone, ways, it) }, pages.browser, ways.save,
                     )
                 }
                 val running = phone.status.state == PhoneState.RUNNING
@@ -355,6 +384,7 @@ private fun PhoneWindow(window: PhoneWindow, desk: Desk) {
             }
             if (window.showKeys) KeyboardDialog(listOf(phone.model)) { window.showKeys = false }
 
+            if (window.stops) Ask("Close Nemu?", "Copying stops.", "Close", { window.stops = false }) { screen.closing = true }
             window.error?.let { error ->
                 val cancel = {
                     window.error = null

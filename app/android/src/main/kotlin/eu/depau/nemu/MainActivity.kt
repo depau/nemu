@@ -1,6 +1,7 @@
 package eu.depau.nemu
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
@@ -10,6 +11,7 @@ import android.os.Bundle
 import android.provider.DocumentsContract
 import android.provider.Settings
 import android.view.WindowManager
+import android.webkit.MimeTypeMap
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -34,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.core.content.FileProvider
 import androidx.core.content.edit
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -104,6 +107,23 @@ class MainActivity : ComponentActivity() {
             }
         }
         return true
+    }
+
+    /** Another app reads the file from the cache, where it stays until the next one. */
+    private suspend fun view(name: String, write: suspend (String) -> Unit) {
+        val folder = File(cacheDir, "opened")
+        withContext(Dispatchers.IO) { folder.deleteRecursively(); folder.mkdirs() }
+        val file = File(folder, File(name).name)
+        write(file.path)
+        val type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase()) ?: "application/octet-stream"
+        try {
+            startActivity(
+                Intent(Intent.ACTION_VIEW).setDataAndType(FileProvider.getUriForFile(this, "$packageName.opened", file), type)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
+            )
+        } catch (_: ActivityNotFoundException) {
+            throw Refused("no app on this device opens such files")
+        }
     }
 
     private var allowed = CompletableDeferred<Boolean>()
@@ -179,6 +199,7 @@ class MainActivity : ComponentActivity() {
             look = { look(true) },
             forget = { picked(this).deleteRecursively() },
             save = ::save,
+            view = ::view,
             preferences = app.preferences,
             haptics = app.haptics,
             quickStart = app.phones::quickStart,
@@ -199,6 +220,7 @@ class MainActivity : ComponentActivity() {
             PhoneScreen(
                 screen, app.phones.skins(screen.phone.model), { docks }, ways.home,
                 { pages.go(Page.PhoneSettings(app.current!!.phone.id)) }, { pages.skins(screen.phone::wear) },
+                { pages.browse(screen.phone, ways, it) }, pages.browser, ::save,
             )
         }
         asked?.let { entry ->

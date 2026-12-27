@@ -155,13 +155,13 @@ private fun Keys(what: String, keys: String, note: String? = null) = Row(
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
-/** On a computer, a tooltip: what this is, with the letter of its shortcut. */
+/** On a computer, a tooltip: what this is, with the letter of its shortcut if it has one. */
 @Composable
-fun Hint(text: String, letter: Char, content: @Composable () -> Unit) {
+fun Hint(text: String, letter: Char? = null, content: @Composable () -> Unit) {
     val command = LocalShortcuts.current
     TooltipBox(
         TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Below),
-        { PlainTooltip { Text("$text ($command+$letter)") } },
+        { PlainTooltip { Text(if (letter == null) text else "$text ($command+$letter)") } },
         rememberTooltipState(),
         enableUserInput = command != null,
         content = content,

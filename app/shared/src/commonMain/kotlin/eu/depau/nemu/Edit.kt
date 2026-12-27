@@ -35,6 +35,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -49,7 +50,7 @@ fun NameDialog(title: String, verb: String, first: String, text: String?, close:
     Ask(title, null, verb, close, enabled = name.text.isNotBlank(), content = {
         OutlinedTextField(
             name, Modifier.fillMaxWidth().focusRequester(focus), label = { Text("Name") }, lineLimits = TextFieldLineLimits.SingleLine,
-            keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences),
+            keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
             onKeyboardAction = {
                 if (name.text.isNotBlank()) {
                     close()

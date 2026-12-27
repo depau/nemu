@@ -1,0 +1,150 @@
+package eu.depau.nemu
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
+import java.io.File
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+
+/** The files of an open phone. The suspending functions may be called from any thread. */
+internal class NativeFiles(private val phone: Long) : PhoneFiles {
+    private class Request(val progress: (Long) -> Unit) {
+        val result = CompletableDeferred<JsonObject>()
+    }
+
+    private val requests = HashMap<Long, Request>()
+    private var seen = 0
+    private val now = LongArray(2)
+    private var copies by mutableIntStateOf(0)
+    override val copying get() = copies > 0
+
+    /** Look for what has come, after something has changed; [count] is [Native.RESULTS]. Only one thread may do so. */
+    fun look(count: Int) {
+        if (count != seen) {
+            seen = count
+            for (result in Json.parseToJsonElement(Native.results(phone)).jsonArray) {
+                synchronized(requests) { requests.remove(result.jsonObject.long("request")) }?.result?.complete(result.jsonObject)
+            }
+        }
+        if (synchronized(requests) { requests.isEmpty() }) return
+        Native.progress(phone, now)
+        synchronized(requests) { requests[now[0]] }?.progress?.invoke(now[1])
+    }
+
+    /** The phone is closed. */
+    fun end() {
+        val open = synchronized(requests) { requests.values.toList().also { requests.clear() } }
+        for (request in open) request.result.completeExceptionally(gone())
+    }
+
+    private fun gone() = Refused("the phone is no longer connected", "gone")
+
+    private suspend fun ask(progress: (Long) -> Unit = {}, begin: () -> Long): JsonObject {
+        val request = Request(progress)
+        val number = withContext(NonCancellable + Dispatchers.IO) {
+            try {
+                // The result may come before this returns, and has to wait for the lock then.
+                synchronized(requests) { begin().also { requests[it] = request } }
+            } catch (e: IOException) {
+                throw Refused(e.message.orEmpty(), "here")
+            } catch (_: IllegalStateException) {
+                throw gone() // it was closed just now
+            }
+        }
+        val result = try {
+            request.result.await()
+        } catch (e: CancellationException) {
+            withContext(NonCancellable) {
+                try {
+                    Native.cancelRequest(phone, number)
+                } catch (_: IllegalStateException) {
+                    // It is closed.
+                }
+                // Then nothing is left, here or there. A paused phone does that when it goes on.
+                withTimeoutOrNull(3000) { request.result.join() }
+            }
+            throw e
+        }
+        result.textOrNull("error")?.let { error ->
+            throw Refused(if (error == "full") "the phone is full" else result.text("reason"), error)
+        }
+        return result
+    }
+
+    private suspend fun copy(size: Long, progress: (Float) -> Unit, begin: () -> Long) {
+        fun count(by: Int) = synchronized(now) { copies += by }
+        count(1)
+        try {
+            ask({ if (size > 0) progress((it.toFloat() / size).coerceAtMost(1f)) }, begin)
+        } finally {
+            count(-1)
+        }
+    }
+
+    override suspend fun list(folder: Place) = ask { Native.listFiles(phone, folder.card, folder.path) }.array("entries").map {
+        Item(it.text("name"), it.boolean("folder"), it.long("size"), it.textOrNull("changed"), it.boolean("system"))
+    }
+
+    override suspend fun get(file: Place, size: Long, to: String, progress: (Float) -> Unit) =
+        copy(size, progress) { Native.copyFromPhone(phone, file.card, file.path, to) }
+
+    override suspend fun put(from: String, file: Place, progress: (Float) -> Unit) =
+        copy(File(from).length(), progress) { Native.copyToPhone(phone, from, file.card, file.path) }
+
+    override suspend fun makeFolder(folder: Place) {
+        ask { Native.makeFolder(phone, folder.card, folder.path) }
+    }
+
+    override suspend fun delete(place: Place, folder: Boolean) {
+        ask { if (folder) Native.deleteFolder(phone, place.card, place.path) else Native.deleteFile(phone, place.card, place.path) }
+    }
+
+    override suspend fun contacts() = ask { Native.listContacts(phone) }.array("contacts").map { json ->
+        fun texts(name: String) = (json[name] as? JsonArray).orEmpty().map { it.jsonPrimitive.content }
+        Contact(
+            json.text("name"), json.text("first"), json.text("last"),
+            json.array("numbers").map { NumberKind.of(it.text("kind")) to it.text("number") },
+            texts("mails"), texts("webs"), texts("notes"), json.boolean("more"), json.long("place").toInt(), json.toString(),
+        )
+    }
+
+    override suspend fun write(old: Contact?, new: Contact?) {
+        ask { Native.writeContact(phone, old?.origin, new?.let(::json)) }
+    }
+
+    private fun json(contact: Contact) = buildJsonObject {
+        fun JsonObjectBuilder.texts(name: String, all: List<String>) = putJsonArray(name) { all.forEach { add(it) } }
+        put("name", contact.name)
+        put("first", contact.first)
+        put("last", contact.last)
+        putJsonArray("numbers") {
+            for ((kind, number) in contact.numbers) addJsonObject {
+                put("kind", kind.id)
+                put("number", number)
+            }
+        }
+        texts("mails", contact.mails)
+        texts("webs", contact.webs)
+        texts("notes", contact.notes)
+    }.toString()
+}
+
+private fun JsonObject.array(name: String) = (this[name] as? JsonArray).orEmpty().map { it.jsonObject }

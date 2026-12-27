@@ -16,7 +16,7 @@ class CableCardTest {
 
     private fun show(test: suspend ComposeUiTest.() -> Unit) = runComposeUiTest {
         val screen = PhoneScreenState(phone, FakePreferences("panel_known" to true), Haptics.None)
-        setContent { NemuTheme { PhoneScreen(screen, NoSkins, { true }, {}, {}, {}) } }
+        setContent { NemuTheme { PhoneScreen(screen, NoSkins, { true }, {}, {}, {}, {}, null, { _, _ -> true }) } }
         test()
     }
 

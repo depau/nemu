@@ -112,7 +112,14 @@ class CableState(private val phone: Phone) {
     /** On a computer this one comes first, on Android last. */
     fun addresses(): List<Address> = phone.addresses().let { all -> if (onComputer) all else all.sortedBy { it.here } }
 
+    /** Where the user wants the cable, though files are being copied. */
+    var instead by mutableStateOf<End?>(null)
+
     fun plug(end: End) {
+        if (end != this.end && phone.files.copying) instead = end else move(end)
+    }
+
+    fun move(end: End) {
         asked = end == End.COMPUTER
         if (end == this.end) return
         adb = onComputer
@@ -132,7 +139,7 @@ class CableState(private val phone: Phone) {
 private const val LOCALHOST = "127.0.0.1"
 
 @Composable
-fun CableCard(cable: CableState) = PanelCard(0.dp) {
+fun CableCard(cable: CableState, files: () -> Unit) = PanelCard(0.dp) {
     val status = cable.status
     val error = status.cableError
     Unfolding(Modifier.padding(16.dp), {
@@ -155,6 +162,7 @@ fun CableCard(cable: CableState) = PanelCard(0.dp) {
         }
     }
     if (cable.end == End.COMPUTER) CableButton("How to connect") { cable.explain(true) }
+    if (status.cable == Cable.FILES) CableButton("Files", files)
 }
 
 @Composable
@@ -167,7 +175,7 @@ private val CableState.said get() = when (status.cable) {
     Cable.CONNECTED -> "Connected to ${status.lent?.computer}"
     Cable.CONNECTING -> "Connecting…"
     Cable.FILES -> "Connected"
-    Cable.STORAGE -> "Data storage"
+    Cable.STORAGE -> "Data storage. Nothing to show."
     Cable.MEDIA -> "Printing & media. Nothing to show."
     Cable.UNKNOWN -> "Nothing to show."
 }

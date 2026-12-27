@@ -29,7 +29,7 @@ class PhoneScreenTest {
 
     private fun show(docked: Boolean = false, test: ComposeUiTest.() -> Unit) = runComposeUiTest {
         screen = PhoneScreenState(phone, preferences, Haptics.None)
-        setContent { NemuTheme { PhoneScreen(screen, NoSkins, { docked }, {}, {}, {}) } }
+        setContent { NemuTheme { PhoneScreen(screen, NoSkins, { docked }, {}, {}, {}, {}, null, { _, _ -> true }) } }
         waitForIdle()
         test()
     }
@@ -120,7 +120,7 @@ class PhoneScreenTest {
     @Test fun aNarrowWindowHasThePanelClosedAndAWideOneAsItWas() = runComposeUiTest {
         screen = PhoneScreenState(phone, preferences, Haptics.None)
         var docked by mutableStateOf(true)
-        setContent { NemuTheme { PhoneScreen(screen, NoSkins, { docked }, {}, {}, {}) } }
+        setContent { NemuTheme { PhoneScreen(screen, NoSkins, { docked }, {}, {}, {}, {}, null, { _, _ -> true }) } }
         onNodeWithText("Model RM-561").assertIsDisplayed()
         docked = false
         waitForIdle()

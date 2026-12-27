@@ -38,7 +38,7 @@ class PagesTest {
         pages = Pages(first, CoroutineScope(Dispatchers.Unconfined))
         val ways = Ways({ log += "start ${it.id}" }, { log += "open ${it.id}" }, { pages.go(Page.Home) }, { log += "restart ${it.id}" },
             { listOf("/a.bin") }, { chosen }, { log += "forget" },
-            { name, write -> write("/$name"); true }, preferences, Haptics.None, { log += "quick $it" })
+            { name, write -> write("/$name"); true }, { name, _ -> log += "view $name" }, preferences, Haptics.None, { log += "quick $it" })
         setContent { NemuTheme { PagesScreen(pages, store, ways, null) {} } }
         waitForIdle()
         test()

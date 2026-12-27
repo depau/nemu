@@ -72,12 +72,14 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
+private val FILES_WIDTH = 400.dp
 private const val OVERLAY = "show_speed"
 private const val PANEL_DOCKED = "panel_docked"
 private const val PANEL_KNOWN = "panel_known"
@@ -116,7 +118,7 @@ class PhoneScreenState(val phone: Phone, val preferences: Preferences, haptics: 
     }
 
     /** There is a dialog, which gets the keyboard. */
-    val asks get() = question != null || notSaved || cable.explains
+    val asks get() = question != null || notSaved || cable.explains || cable.instead != null
     val cable = CableState(phone)
 
     var overlay by mutableStateOf(preferences.boolean(OVERLAY, false))
@@ -157,7 +159,11 @@ class PhoneScreenState(val phone: Phone, val preferences: Preferences, haptics: 
 @Composable
 fun PhoneScreen(
     screen: PhoneScreenState, skins: Skins, docks: (DpSize) -> Boolean, home: () -> Unit, settings: () -> Unit, library: () -> Unit,
-    modifier: Modifier = Modifier,
+    /** Show the files, beside the phone where the panel is docked. */
+    files: (Boolean) -> Unit,
+    /** They take the place of the panel. */
+    browser: Browser?,
+    save: suspend (String, suspend (String) -> Unit) -> Boolean, modifier: Modifier = Modifier,
 ) {
     val phone = screen.phone
     val preferences = screen.preferences
@@ -172,13 +178,15 @@ fun PhoneScreen(
 
     BoxWithConstraints(modifier.fillMaxSize().background(Color.Black)) {
         val docked = docks(DpSize(maxWidth, maxHeight))
-        val width = with(LocalDensity.current) { PANEL_WIDTH.toPx() }
+        val shown = browser?.takeIf { it.beside && it.phone === phone }
+        val pane = if (shown != null) FILES_WIDTH.coerceAtMost(maxWidth) else PANEL_WIDTH
+        val width = with(LocalDensity.current) { pane.toPx() }
         remember(width) {
             val anchors = DraggableAnchors {
                 false at width
                 true at 0f
             }
-            screen.panel.updateAnchors(anchors, docked && preferences.boolean(PANEL_DOCKED, true))
+            screen.panel.updateAnchors(anchors, shown != null || docked && preferences.boolean(PANEL_DOCKED, true))
         }
         screen.docked = docked
         LaunchedEffect(docked) {
@@ -200,7 +208,17 @@ fun PhoneScreen(
             val state = phone.status.state
             if (screen.overlay && (state.awake || state == PhoneState.STARTING)) Overlay(phone.status, preferences)
         }
-        PanelLayer(screen, all, skins, leaving(home), leaving(settings), leaving(library)) { scope.launch(block = it) }
+        val picture: () -> Unit = {
+            scope.launch {
+                try {
+                    if (savePicture(phone, save)) screen.snackbar.showSnackbar("Picture saved")
+                } catch (e: Refused) {
+                    screen.snackbar.showSnackbar("The picture was not saved: ${e.reason}.")
+                }
+            }
+        }
+        val show = { if (screen.docked) files(true) else leaving({ files(false) })() }
+        PanelLayer(screen, all, skins, shown, pane, leaving(home), leaving(settings), leaving(library), show, picture) { scope.launch(block = it) }
         SnackbarHost(
             screen.snackbar,
             // It leaves the handle free.
@@ -209,7 +227,8 @@ fun PhoneScreen(
     }
 
     screen.question?.let { question ->
-        Ask(question.title, question.text, question.yes, { screen.question = null }) {
+        val text = question.text + if (phone.files.copying) " Copying stops." else ""
+        Ask(question.title, text, question.yes, { screen.question = null }) {
             screen.keypad.releaseAll()
             if (!screen.docked) scope.launch { screen.openPanel(false) }
             if (question == Question.RESTART) phone.restart() else phone.turnOff()
@@ -217,6 +236,7 @@ fun PhoneScreen(
     }
 
     if (screen.cable.explains) HowToConnect(screen.cable)
+    screen.cable.instead?.let { Ask("Unplug the cable?", "Copying stops.", "Unplug", { screen.cable.instead = null }) { screen.cable.move(it) } }
 
     // It was to restart or turn off, and stayed on.
     val status = phone.status
@@ -335,13 +355,13 @@ private fun Notice(icon: ImageVector, colour: Color, title: String, text: String
 
 @Composable
 private fun BoxScope.PanelLayer(
-    screen: PhoneScreenState, all: List<Skin>, skins: Skins, home: () -> Unit, settings: () -> Unit, library: () -> Unit,
-    launch: (suspend CoroutineScope.() -> Unit) -> Unit,
+    screen: PhoneScreenState, all: List<Skin>, skins: Skins, browser: Browser?, pane: Dp, home: () -> Unit, settings: () -> Unit, library: () -> Unit,
+    files: () -> Unit, picture: () -> Unit, launch: (suspend CoroutineScope.() -> Unit) -> Unit,
 ) {
     val panel = screen.panel
     val phone = screen.phone
     val docked = screen.docked
-    val width = with(LocalDensity.current) { PANEL_WIDTH.toPx() }
+    val width = with(LocalDensity.current) { pane.toPx() }
     fun open(on: Boolean) = launch { screen.openPanel(on) }
     // A flick decides, or a fifth of the way.
     val fling = AnchoredDraggableDefaults.flingBehavior(panel, { it * 0.2f }, tween(250, easing = Motion.Decelerate))
@@ -353,7 +373,10 @@ private fun BoxScope.PanelLayer(
         Modifier.matchParentSize().then(drag).clickable(null, null) { open(false) }
             .drawBehind { drawRect(Color.Black, alpha = 0.5f * (1 - panel.requireOffset() / width)) },
     )
-    if (visible) Panel(
+    val place = Modifier.align(Alignment.CenterEnd).fillMaxHeight().graphicsLayer { translationX = panel.requireOffset() }.then(drag)
+    if (visible && browser != null) Surface(place.width(pane), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+        Files(browser) { browser.leave() }
+    } else if (visible) Panel(
         phone, screen.cable, all, skins::preview, screen.overlay,
         remember(screen) {
             PanelActions(
@@ -362,11 +385,10 @@ private fun BoxScope.PanelLayer(
                     if (!screen.docked) open(false)
                     phone.start()
                 },
-                phone::wear, screen::showOverlay, home, settings, library,
+                phone::wear, screen::showOverlay, home, settings, library, files, picture,
             )
         },
-        docked,
-        Modifier.align(Alignment.CenterEnd).fillMaxHeight().graphicsLayer { translationX = panel.requireOffset() }.then(drag),
+        docked, place,
     )
     Handle(
         panel.targetValue, { open(!panel.targetValue) },

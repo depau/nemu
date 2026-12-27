@@ -52,6 +52,8 @@ class NativePhone internal constructor(
         private set
     private val lcd = newLcd(model.width, model.height)
     override val picture get() = lcd.bitmap
+    private val nativeFiles = NativeFiles(handle)
+    override val files: PhoneFiles get() = nativeFiles
     private val notices = Channel<String>(Channel.UNLIMITED)
     override val messages = notices.receiveAsFlow()
 
@@ -76,11 +78,13 @@ class NativePhone internal constructor(
                 }
                 delay(5) // more often than any screen shows pictures is of no use
             }
+            nativeFiles.end()
         }
     }
 
     private fun read() {
         Native.status(handle, numbers)
+        nativeFiles.look(numbers[Native.RESULTS])
         val flags = numbers[Native.FLAGS]
         val state = PhoneState.entries[numbers[Native.STATE]]
         device.status(numbers[Native.VIBRA], flags and Native.SOUNDS != 0, !state.awake)
@@ -118,7 +122,7 @@ class NativePhone internal constructor(
             pictures, flags and Native.LIT != 0, flags and Native.LIGHT != 0,
             flags and Native.WANTS_CAMERA != 0,
             flags and Native.REFUSES_IMEI != 0, flags and Native.NEEDS_RESTART != 0,
-            startError, error, numbers[Native.NOT_SAVED], Cable.entries[numbers[Native.CABLE]], lent, cableError,
+            startError, error, numbers[Native.NOT_SAVED], Cable.entries[numbers[Native.CABLE]], lent, cableError, flags and Native.CARD != 0,
         )
     }
 

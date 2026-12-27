@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,6 +23,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -81,6 +83,8 @@ class PanelActions(
     val settings: () -> Unit,
     /** To the page with all skins. */
     val library: () -> Unit,
+    val files: () -> Unit,
+    val picture: () -> Unit,
 )
 
 @Composable
@@ -100,7 +104,7 @@ fun Panel(phone: Phone, cable: CableState, skins: List<Skin>, preview: suspend (
             ) {
                 PhoneCard(phone, status, actions)
                 SkinCard(phone, skins, preview, actions.library, actions.wear)
-                if ("cable" in phone.model.can && status.state.on) CableCard(cable)
+                if ("cable" in phone.model.can && status.state.on) CableCard(cable, actions.files)
                 if (status.state.awake || status.state == PhoneState.STARTING) SpeedCard(phone, status, overlay, actions.overlay)
             }
             HorizontalDivider()
@@ -161,8 +165,16 @@ fun SignLine(icon: ImageVector?, colour: Color, text: AnnotatedString, style: Te
 private fun PhoneCard(phone: Phone, status: PhoneStatus, actions: PanelActions) = PanelCard {
     val state = status.state
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
-    PanelTitle(phone.name)
-    Text("Model ${phone.model.id}", Modifier.padding(top = 4.dp), dim, style = MaterialTheme.typography.bodyMedium)
+    Row {
+        Column(Modifier.weight(1f)) {
+            PanelTitle(phone.name)
+            Text("Model ${phone.model.id}", Modifier.padding(top = 4.dp), dim, style = MaterialTheme.typography.bodyMedium)
+        }
+        // Its sign is as far from the corner as the text.
+        Hint("Save picture of the display") {
+            IconButton(actions.picture, Modifier.offset(12.dp, (-12).dp), !status.dark) { Icon(Icons.Picture, "Save picture of the display") }
+        }
+    }
     Condition(status.said, Modifier.padding(top = 10.dp, bottom = 6.dp))
     val note = when (state) {
         PhoneState.CRASHED -> phone.lost()
