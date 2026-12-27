@@ -48,8 +48,13 @@ class NemuApp : Application() {
     val current get() = opened?.takeIf { phones.running(it.phone.id) === it.phone }
     private var isSetUp = false
 
+    /** What the page about Nemu shows, and where problems are reported. */
+    lateinit var about: App
+        private set
+
     override fun onCreate() {
         super.onCreate()
+        about = describeApp(this, preferences)
         System.loadLibrary("nemu_jni")
     }
 

@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.CAMERA" />
-    <!-- For a computer that takes the phone over USB. Nothing listens before the user plugs the cable in there. -->
+    <!-- For a computer that takes the phone over USB. Nothing listens before the user plugs the cable in there.
+         And for problem reports and feedback. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
     <uses-feature android:name="android.hardware.usb.host" android:required="false" />
@@ -26,5 +27,9 @@
             android:exported="false" android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/opened" />
         </provider>
+        <!-- NemuApp starts Sentry, and only if the build has a DSN and the user lets it. -->
+        <provider android:name="io.sentry.android.core.SentryInitProvider" android:authorities="${applicationId}.SentryInitProvider" tools:node="remove" />
+        <provider android:name="io.sentry.android.core.SentryPerformanceProvider" android:authorities="${applicationId}.SentryPerformanceProvider" tools:node="remove" />
+        <provider android:name="io.sentry.ndk.SentryNdkPreloadProvider" android:authorities="${applicationId}.SentryNdkPreloadProvider" tools:node="remove" />
     </application>
 </manifest>

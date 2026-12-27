@@ -62,6 +62,7 @@ class NativePhone internal constructor(
     private val pixels = ByteBuffer.allocateDirect(model.width * model.height * 4)
     private var shown = 0
     private var texts = 0
+    private var crash: String? = null
 
     // For the pictures in a second.
     private var second = 0L
@@ -111,12 +112,15 @@ class NativePhone internal constructor(
             startError = new.textOrNull("startError")?.also { notices.trySend("The phone could not start: $it.") }
             lent = (new["cable"] as? JsonObject)?.let { Lent(it.text("address"), it.long("usbip").toInt(), it.long("usbredir").toInt(), it.textOrNull("computer")) }
             cableError = new.textOrNull("cableError")
-            new.textOrNull("crash")?.let { println("${entry.id}: $it") }
+            val why = new.textOrNull("crash")
+            if (why != crash && why != null) Faults.crashed(model.id, why)
+            crash = why
             new.textOrNull("notice")?.let {
                 notices.trySend(it)
                 Native.dismissNotice(handle)
             }
         }
+        if (state != status.state) crumb("phone", "${model.id} $state")
         status = PhoneStatus(
             state, numbers[Native.SPEED], numbers[Native.CLOCK], numbers[Native.TARGET], numbers[Native.MEGAHERTZ],
             pictures, flags and Native.LIT != 0, flags and Native.LIGHT != 0,

@@ -17,3 +17,24 @@ is called "-private" and must never be published. The APK is signed with the key
 "Android Debug". Without this key no update can be installed over the app, so keep a copy of the file and the password. An
 app that is still signed with the debug key is changed once with `rotate.sh`, which proves to Android that both keys belong
 together; its phones stay. After that every release installs over it, and the published ones need no proof.
+
+## Problem reports
+
+Crashes, errors and feedback go to a project at [Sentry](https://sentry.io), if the build has its DSN; without
+it, Nemu has no switch for them and sends nothing.
+
+1. Create a project of its own for Nemu there, platform Android, in the EU region. Never use the one of another app.
+2. Put its DSN into `~/.gradle/gradle.properties`: `nemu.sentryDsn=https://…@….ingest.de.sentry.io/…`
+3. After each `:android:assembleRelease`, run `./upload-mapping.sh` with `SENTRY_AUTH_TOKEN`, `SENTRY_ORG` and
+   `SENTRY_PROJECT` set, or nobody can read the names in the traces of that release.
+
+The environment is `private` for builds with firmware, `development` for debug builds and `:desktop:run`, else `production`.
+The user can switch reports off in "About Nemu"; feedback works all the same, and then holds only what he chose to send.
+
+**What must never leave the device** goes through `Censor.kt`: rules for everything that looks like a number, name of a file,
+address, key or quoted text, then the values that Nemu knows. So call `keepSecret(…)` for every new value that a user gives
+the app or that belongs to him, and never put one into the text of an exception. After a change, run its test on Android too,
+where regular expressions are read differently: `./gradlew :shared:connectedAndroidDeviceTest`.
+
+The native side tells its panics, and what goes wrong where no answer says it (`complain` in `nemu-host`), through
+`Native.waitForFault`. Crashes of native code are caught on Android only, by Sentry's NDK part.

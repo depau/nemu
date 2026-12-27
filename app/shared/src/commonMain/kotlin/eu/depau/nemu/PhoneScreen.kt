@@ -308,6 +308,7 @@ private fun BoxScope.Sign(phone: Phone) {
             } else BigButton(Icons.Power, "Start", phone::start)
             PhoneState.CRASHED -> Notice(Icons.Error, MaterialTheme.colorScheme.error, "The phone crashed", phone.lost()) {
                 Button(phone::start, Modifier.fillMaxWidth()) { Text("Start") }
+                ReportButton()
             }
             PhoneState.RUNNING, null -> Unit
         }

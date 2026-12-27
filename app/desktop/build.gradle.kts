@@ -39,6 +39,8 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Deb, TargetFormat.Rpm)
             appResourcesRootDir = native
+            // For the memory of the computer in problem reports.
+            modules("java.management", "jdk.management")
             packageName = "nemu"
             packageVersion = "0.1.0"
             // The firmware is not ours to give away.

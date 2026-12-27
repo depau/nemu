@@ -88,6 +88,7 @@ fun main(arguments: Array<String>) {
     if (!onlyOne(File(data, "nemu.socket")) { desk.scope.launch { desk.front() } }) return
 
     val resources = System.getProperty("compose.application.resources.dir")
+    desk.about = describeApp(File(resources), desk.preferences)
     System.load(File(resources, System.mapLibraryName("nemu_jni")).path)
     val bundled = arguments.firstOrNull()?.let(::File) ?: File(resources, "firmware").takeIf { it.exists() }
     try {
@@ -134,6 +135,9 @@ private class Desk(private val data: File) {
     val phones = Phones(scope)
     val preferences = FilePreferences(File(data, "app.properties"))
     val windows = mutableStateListOf<PhoneWindow>()
+
+    /** What the page about Nemu shows, and where problems are reported. */
+    var about = App("")
 
     /** The window with Home and the other pages, or null. */
     var nemu by mutableStateOf<NemuWindow?>(null)
@@ -251,12 +255,12 @@ private fun rememberSize(preferences: Preferences, name: String): WindowState {
 
 /** What all windows have in common. */
 @Composable
-private fun FrameWindowScope.Nemu(window: Front, content: @Composable () -> Unit) {
+private fun FrameWindowScope.Nemu(window: Front, desk: Desk, content: @Composable () -> Unit) {
     LaunchedEffect(Unit) {
         window.awt = this@Nemu.window
         this@Nemu.window.minimumSize = Dimension(360, 560)
     }
-    CompositionLocalProvider(LocalShortcuts provides COMMAND) { NemuTheme(content) }
+    CompositionLocalProvider(LocalShortcuts provides COMMAND) { NemuTheme { WithApp(desk.about, desk.preferences, content) } }
 }
 
 private val KeyEvent.command get() = if (mac) isMetaPressed else isCtrlPressed
@@ -269,7 +273,7 @@ private fun NemuWindow(window: NemuWindow, desk: Desk) {
         if (it.type == KeyEventType.KeyDown) if (quit) desk.closeAll() else if (it.key == Key.F1) showKeys = true
         quit || it.key == Key.F1
     }) {
-        Nemu(window) {
+        Nemu(window, desk) {
             PagesScreen(window.pages, desk.phones, remember { desk.ways(window.pages) }, null) {}
             if (showKeys) KeyboardDialog(desk.phones.models) { showKeys = false }
         }
@@ -347,7 +351,7 @@ private fun PhoneWindow(window: PhoneWindow, desk: Desk) {
     Window(
         window::close, state, title = "${phone.name} – Nemu", onPreviewKeyEvent = { window.key(it, desk::closeAll) },
     ) {
-        Nemu(window) {
+        Nemu(window, desk) {
             val pages = window.pages
             val ways = remember {
                 val ways = desk.ways(pages)

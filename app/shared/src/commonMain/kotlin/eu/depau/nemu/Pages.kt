@@ -32,6 +32,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -69,6 +70,7 @@ sealed interface Page {
 
     /** See [Pages.browser]. */
     data object Files : Page
+    data object About : Page
 }
 
 /** What a window shows, where Back leads, and what is asked or said over it. */
@@ -243,6 +245,8 @@ data class Ways(
  *  other pages, while it is on. */
 @Composable
 fun PagesScreen(pages: Pages, store: Store, ways: Ways, phone: Phone?, modifier: Modifier = Modifier, running: @Composable () -> Unit) {
+    val reports = LocalApp.current.reports
+    LaunchedEffect(pages.page) { reports?.saw(pages.page) }
     // The old page fades out, then the new one in.
     AnimatedContent(pages.page, modifier.fillMaxSize(), {
         fadeIn(tween(210, 90, Motion.Standard)) togetherWith fadeOut(tween(90, easing = Motion.Standard))
@@ -274,6 +278,7 @@ fun PagesScreen(pages: Pages, store: Store, ways: Ways, phone: Phone?, modifier:
                         is Page.Installers -> model(page.model)?.let { Installers(it, pages, store) }
                         is Page.Variants -> model(page.model)?.let { Variants(it, pages, store) }
                         Page.Files -> pages.browser?.let { Files(it) { pages.back() } }
+                        Page.About -> About(pages, ways.preferences)
                         Page.Running -> Unit
                     }
                     // Above the button in the corner.

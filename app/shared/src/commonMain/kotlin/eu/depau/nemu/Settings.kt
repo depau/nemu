@@ -1,6 +1,7 @@
 package eu.depau.nemu
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -63,15 +64,19 @@ fun Settings(pages: Pages, store: Store, ways: Ways) = SettingsPage("Settings", 
     Leads("Skins") { pages.go(Page.Skins) }
     // A list with a single model would have nothing to decide.
     Leads("Models and firmware") { pages.go(store.models.singleOrNull()?.let { Page.OneModel(it.id) } ?: Page.Models) }
+    Leads("About Nemu") { pages.go(Page.About) }
     if (showKeys) KeyboardDialog(store.models) { showKeys = false }
 }
 
 /** A row that leads to another page. */
 @Composable
-private fun Leads(label: String, open: () -> Unit) = Row(
-    Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = open).heightIn(min = 56.dp).padding(horizontal = 16.dp),
+fun Leads(label: String, about: String? = null, open: () -> Unit) = Row(
+    Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = open).heightIn(min = 56.dp).padding(16.dp, 8.dp),
     verticalAlignment = Alignment.CenterVertically,
 ) {
-    Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+    Column(Modifier.weight(1f)) {
+        Text(label, style = MaterialTheme.typography.bodyLarge)
+        if (about != null) Dim(about)
+    }
     Icon(Icons.Next, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
 }

@@ -169,7 +169,7 @@ class MainActivity : ComponentActivity() {
                 val screen = remember(current) {
                     current?.let { PhoneScreenState(it.phone, app.preferences, app.haptics) }.also { screen = it }
                 }
-                Content(screen)
+                WithApp(app.about, app.preferences) { Content(screen) }
             }
         }
     }

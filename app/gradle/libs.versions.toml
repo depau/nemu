@@ -4,6 +4,8 @@ compose = "1.13.0"
 agp = "9.4.1"
 json = "1.12.0"
 activity = "1.13.1"
+test-runner = "1.7.0"
+sentry = "8.61.0"
 
 [libraries]
 runtime = { module = "org.jetbrains.compose.runtime:runtime", version.ref = "compose" }
@@ -15,6 +17,11 @@ ui-test = { module = "org.jetbrains.compose.ui:ui-test-junit4", version.ref = "c
 # The manifest of a skin; Android's own reader is not there on a computer.
 json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "json" }
 activity = { module = "androidx.activity:activity-compose", version.ref = "activity" }
+# Problem reports. For Android without the part that films the screen.
+sentry = { module = "io.sentry:sentry", version.ref = "sentry" }
+sentry-android = { module = "io.sentry:sentry-android-core", version.ref = "sentry" }
+sentry-android-ndk = { module = "io.sentry:sentry-android-ndk", version.ref = "sentry" }
+test-runner = { module = "androidx.test:runner", version.ref = "test-runner" }
 
 [plugins]
 multiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref = "kotlin" }

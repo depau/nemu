@@ -1,3 +1,5 @@
+import java.util.UUID
+
 plugins {
     alias(libs.plugins.android.app)
     alias(libs.plugins.compose.compiler)
@@ -73,6 +75,23 @@ android {
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
+}
+
+/** Names the mapping of R8 that belongs to this build, for upload-mapping.sh and Sentry: without it, nobody can read
+ *  the traces of a release. Made from the mapping itself, so that no two builds are mixed up. */
+abstract class MappingId : DefaultTask() {
+    @get:InputFile abstract val mapping: RegularFileProperty
+    @get:OutputDirectory abstract val folder: DirectoryProperty
+
+    @TaskAction
+    fun write() {
+        val id = UUID.nameUUIDFromBytes(mapping.get().asFile.readBytes())
+        folder.get().file("sentry-debug-meta.properties").asFile.writeText("io.sentry.ProguardUuids=$id\n")
+    }
+}
+androidComponents.onVariants(androidComponents.selector().withBuildType("release")) { variant ->
+    val id = tasks.register<MappingId>("mappingId") { mapping = variant.artifacts.get(com.android.build.api.artifact.SingleArtifact.OBFUSCATION_MAPPING_FILE) }
+    variant.sources.assets?.addGeneratedSourceDirectory(id, MappingId::folder)
 }
 
 dependencies {

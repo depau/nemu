@@ -139,6 +139,7 @@ class Phones(private val scope: CoroutineScope) : Store {
     suspend fun setUp(data: File, cache: File?, bundled: File?, addedSkins: File, legacy: String?) {
         this.addedSkins = addedSkins
         slowly { Native.setUp(data.path, cache?.path, bundled?.path, legacy) }
+        Faults.follow()
         read()
         scope.launch {
             for (change in changes("nemu-phones") { Native.waitForPhones(it, 60_000) }) read()
@@ -157,7 +158,7 @@ class Phones(private val scope: CoroutineScope) : Store {
     private suspend fun read() {
         val (models, phones) = slowly { Native.models() to Native.phones() }
         this.models = Json.parseToJsonElement(models).jsonArray.map { model(it.jsonObject) }
-        entries = Json.parseToJsonElement(phones).jsonArray.map { entry(it.jsonObject, this.models) }
+        entries = Json.parseToJsonElement(phones).jsonArray.map { entry(it.jsonObject, this.models) }.onEach(::keepSecret)
     }
 
     fun find(id: String) = entries.find { it.id == id }

@@ -8,6 +8,25 @@ plugins {
     alias(libs.plugins.compose)
 }
 
+/** What the build knows and the app says or needs; see gradle.properties. */
+val buildInfo = tasks.register("buildInfo") {
+    val to = layout.buildDirectory.dir("buildInfo")
+    fun property(name: String) = providers.gradleProperty(name).orElse("")
+    val commit = providers.exec {
+        commandLine("git", "rev-parse", "--short", "HEAD")
+        isIgnoreExitValue = true
+    }.standardOutput.asText.map { it.trim().ifEmpty { "unknown" } }
+    val values = mapOf("SENTRY_DSN" to property("nemu.sentryDsn"), "SOURCE" to property("nemu.source"), "COMMIT" to commit)
+    val private = providers.gradleProperty("nemu.firmware").map { true }.orElse(false)
+    for ((name, value) in values) inputs.property(name, value)
+    inputs.property("private", private)
+    outputs.dir(to)
+    doLast {
+        val lines = values.map { (name, value) -> "    val $name = \"${value.get()}\"" } + "    val PRIVATE = ${private.get()}"
+        to.get().file("BuildInfo.kt").asFile.writeText("package eu.depau.nemu\n\ninternal object BuildInfo {\n${lines.joinToString("\n")}\n}\n")
+    }
+}
+
 kotlin {
     android {
         namespace = "eu.depau.nemu.shared"
@@ -15,6 +34,8 @@ kotlin {
         minSdk = 29
         androidResources { enable = true }
         compilerOptions { jvmTarget = JvmTarget.JVM_17 }
+        // The tests in commonTest, on a device or emulator.
+        withDeviceTestBuilder { sourceSetTreeName = "test" }.configure { instrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
     }
     jvm("desktop") {
         compilerOptions { jvmTarget = JvmTarget.JVM_17 }
@@ -33,9 +54,20 @@ kotlin {
             implementation(kotlin("test"))
         }
         // Both targets have the Java library: files, zip and the native side.
-        val jvmMain = create("jvmMain") { dependsOn(commonMain.get()) }
+        val jvmMain = create("jvmMain") {
+            dependsOn(commonMain.get())
+            dependencies { implementation(libs.sentry) }
+        }
         androidMain.get().dependsOn(jvmMain)
+        androidMain.get().dependencies {
+            implementation(libs.sentry.android)
+            implementation(libs.sentry.android.ndk)
+        }
+        commonMain.get().kotlin.srcDir(buildInfo)
         getByName("desktopMain").dependsOn(jvmMain)
+        getByName("androidDeviceTest").dependencies {
+            implementation(libs.test.runner)
+        }
         getByName("desktopTest").dependencies {
             implementation(libs.ui.test)
         }

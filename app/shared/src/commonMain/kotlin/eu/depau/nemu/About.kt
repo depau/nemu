@@ -1,0 +1,73 @@
+package eu.depau.nemu
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+
+/** What the platform knows about this app. [licences] reads the file that licences.gradle.kts has made. */
+class App(val version: String, val reports: Reports? = null, val licences: () -> String = { "" })
+
+val LocalApp = staticCompositionLocalOf { App("") }
+
+/** Version, licences and where to write. */
+@Composable
+fun About(pages: Pages, preferences: Preferences) = SettingsPage("About Nemu", pages) {
+    val app = LocalApp.current
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    val links = LocalUriHandler.current
+    val build = "Nemu ${app.version}\nBuild: ${if (BuildInfo.PRIVATE) "private, with firmware" else "without firmware"}\nCommit: ${BuildInfo.COMMIT}"
+    Row(
+        Modifier.fillMaxWidth().clickable(onClickLabel = "Copy", role = Role.Button) {
+            scope.launch {
+                clipboard.setClipEntry(clipOf(build))
+                if (!saysCopied) pages.say("Copied")
+            }
+        }.padding(16.dp, 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(build, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+        Icon(Icons.Copy, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    app.reports?.let { reports ->
+        Line()
+        Section("Privacy", Modifier.padding(16.dp, 16.dp, 16.dp, 4.dp))
+        Toggle("Send crash reports", "Error and device details, without your contacts, messages, numbers or files.", reports.on) { reports.on = it }
+        Line()
+        Section("Feedback", Modifier.padding(16.dp, 16.dp, 16.dp, 4.dp))
+        val form = LocalFeedback.current
+        Leads("Send feedback", "Report a problem or suggest an idea") { form?.open() }
+        if (reports.canShake) {
+            var shake by remember { mutableStateOf(preferences.boolean(SHAKE, true)) }
+            Toggle("Shake to send feedback", "Shake your phone anywhere in the app.", shake) {
+                shake = it
+                preferences.set(SHAKE, it)
+            }
+        }
+    }
+    Line()
+    Section("Free software", Modifier.padding(16.dp, 16.dp, 16.dp, 4.dp))
+    Dim(
+        "You may use, study, share and change Nemu under the GNU General Public License, version 3 or later. It comes without any warranty.",
+        Modifier.padding(16.dp, 4.dp),
+    )
+    if (BuildInfo.SOURCE.isNotEmpty()) Leads("Source code", BuildInfo.SOURCE.substringAfter("://")) { links.openUri(BuildInfo.SOURCE) }
+}
