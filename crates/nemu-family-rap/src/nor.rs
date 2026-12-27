@@ -83,8 +83,8 @@ impl Nor {
         }
         // ponytail: an erase takes one status read. The driver (0xFE001410)
         // waits to see the chip busy first, so "always ready" would hang it.
-        // Use a duration if erase timing or suspension starts to matter: it may be why the
-        // content "ctv IN v4" crashes (docs/phones-as-data.md, Firmware).
+        // Real times were tried and cost too much, see docs/bringup/rm561-boot-log.md, "NOR
+        // commands".
         let status = if std::mem::take(&mut self.erasing) { 0 } else { READY };
         std::array::from_fn(|i| status.to_le_bytes()[(offset + i) & 1])
     }

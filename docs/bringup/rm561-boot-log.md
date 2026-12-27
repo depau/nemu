@@ -2007,6 +2007,16 @@ single-halfword programs). It never erases: the area is already 0xFF.
 
 - **"Always ready" would hang an erase.** The loop at 0xFE00142E ends only after
   it has seen the chip busy.
+- **Real times were tried on 2026-12-27 and dropped.** The typical values of the
+  Numonyx P33-65nm datasheet (0.8 s to erase a block, 150 µs for a halfword, 396 µs
+  for the 256 halfwords that the driver sends at once, 20 µs to suspend an erase)
+  with suspend and resume; the datasheet of this chip, "NU48F512", was not found
+  \[I\]. The firmware worked with them. But the first start of a new phone took
+  166 s instead of 15.6 s, because the firmware erases 180 blocks that are empty
+  already. Every other start took 13.5 s instead of 10.9 s with 50 % more
+  instructions, and copying 1 MB to the phone 5.1 s instead of 2.7 s, the first
+  time 28 s. They were meant to cure the crash with the content "ctv IN v4", and
+  only moved it from 24 s to 60 s.
 - Block locks are accepted and not enforced.
 - Programming or erasing drops the decoded code of the changed range at all four
   addresses of the chip, not just at the address of the store.

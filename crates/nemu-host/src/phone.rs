@@ -1080,7 +1080,10 @@ impl Runner {
                         self.shared.owner.started(false);
                     }
                     return Ended::Crashed(match failed {
-                        Ok(Err(e)) => format!("{e} at 0x{:08X}", machine.pc()),
+                        Ok(Err(e)) => match machine.fault() {
+                            Some(fault) => format!("{fault}, then {e} at 0x{:08X}", machine.pc()),
+                            None => format!("{e} at 0x{:08X}", machine.pc()),
+                        },
                         _ => FAULT.into(), // told on stderr
                     });
                 }
@@ -1093,16 +1096,17 @@ impl Runner {
                 self.shared.set(State::Paused);
                 continue;
             }
-            if let Some(Restart { reason, from }) = machine.restart() {
+            if let Some(Restart { reason, from, fault }) = machine.restart() {
+                let why = fault.map_or_else(|| format!("reason 0x{reason:X} from 0x{from:08X}"), |fault| fault.to_string());
                 let lived = machine.duration(machine.guest_time());
                 let after = lived.as_secs_f64();
-                eprintln!("{}: the phone restarted itself: reason 0x{reason:X} from 0x{from:08X}, {after:.3} s after its start", Local::now().format("%F %T"));
+                eprintln!("{}: the phone restarted itself: {why}, {after:.3} s after its start", Local::now().format("%F %T"));
                 if self.restarted.get() && lived < AGAIN {
                     if !started {
                         self.shared.owner.started(false);
                     }
                     self.shared.update(|s| s.notice = None); // it did not help
-                    return Ended::Crashed(format!("it restarts itself again and again, reason 0x{reason:X}"));
+                    return Ended::Crashed(format!("it restarts itself again and again, {why}"));
                 }
                 behind += passed(&mut seen);
                 phone.machine.advance_clock(std::mem::take(&mut behind));

@@ -83,9 +83,9 @@ Tried on 2026-12-27 with the three contents of the 9.98 package:
 |---|---|---|
 | `mh_black` | 0579811 | reaches the home screen |
 | `CTV IN v3` | 059B0G7 | reaches the home screen |
-| `ctv IN v4` | 0588814 | **crashes at "Date and time settings"**, about 25 seconds after the start |
+| `ctv IN v4` | 0588814 | restarts itself once, 15 to 40 seconds after the start, and then reaches the home screen |
 
-`ctv IN v4` has 54 licences for music, which the phone puts into a database at its first start. Meanwhile another task has begun something in a second database, and waits. Both keep the current command in the same variable (0xF088E3F8), so the waiting task goes on with one that is no longer there. The time decides whether they meet: with the CPU at 60 to 95 % of its speed the same phone does not crash (at 90 % it was followed to the home screen), at 98 to 200 % it does. It also goes on if erasing a block of the flash takes much longer. Nemu erases at once, and a real chip does not, so that is the likely cause \[I\].
+The restart comes from a mistake in the firmware. `ctv IN v4` has 54 licences for music, which the phone puts into a database at its first start. Meanwhile another task has begun something in a second database, and waits. Each database has a lock of its own, but both tasks keep the current command in the same variable (written at 0xF088E3F8), so the waiting task goes on with one that is no longer there. The CPU then finds an address that does not exist, and the firmware's handler restarts the phone. After that the licences are in place. Whether a real phone does the same is not known: with the CPU at 60 to 95 % of its speed the tasks do not meet.
 
 In the code: `crates/nemu-firmware/src/about.rs` reads the files, `crates/nemu-host/src/firmware.rs` keeps them.
 

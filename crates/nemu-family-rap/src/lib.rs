@@ -109,6 +109,11 @@ pub const NOR_BASE: u32 = 0xC000_0000;
 pub const NOR_PA_BASE: u32 = 0x0000_0000;
 /// The architectural IRQ vector (high vectors).
 const IRQ_VECTOR: u32 = 0xFFFF_0018;
+/// What the CPU calls these exceptions.
+const SWI: u32 = 2;
+const PREFETCH_ABORT: u32 = 3;
+const DATA_ABORT: u32 = 4;
+const BKPT: u32 = 7;
 /// The IRQ-44 timer's interrupt line \[M, lori47\].
 pub const TIMER_IRQ: u32 = 44;
 /// Base of the timers block \[M\]; [`RapTimers`] offsets count from here.
@@ -192,6 +197,57 @@ pub const PERIPHERALS: [(&str, u32, u32); 38] = [
 /// The firmware restarts the phone with a write here (0xF029A268) \[M\]: 4 for reason 12, else 2.
 const RESET: u32 = 0x2003_2D14;
 
+/// What the CPU could not do, see [`RapMachine::fault`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Fault {
+    pub kind: FaultKind,
+    /// The instruction.
+    pub pc: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FaultKind {
+    /// No instruction can be read there, or it is a breakpoint.
+    Fetch,
+    /// It may not read or write this address.
+    Access(u32),
+    /// There is no such instruction.
+    Undefined,
+}
+
+impl std::fmt::Display for Fault {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self.kind {
+            FaultKind::Fetch => write!(f, "no instruction at 0x{:08X}", self.pc),
+            FaultKind::Access(address) => write!(f, "no access to 0x{address:08X} at 0x{:08X}", self.pc),
+            FaultKind::Undefined => write!(f, "undefined instruction at 0x{:08X}", self.pc),
+        }
+    }
+}
+
+/// More faults than this in one start are a chain without an end: the handler has one itself.
+const MOST_FAULTS: u32 = 16;
+
+/// The first fault, which caused the others, and their number.
+#[derive(Clone, Copy, Default)]
+struct Faults {
+    first: Option<Fault>,
+    count: u32,
+}
+
+impl Faults {
+    fn and(self, cpu: &mut Cpu<'static>, kind: FaultKind, pc: u32) -> Self {
+        let (fault, count) = (Fault { kind, pc }, self.count + 1);
+        if count <= 4 {
+            eprintln!("warning: {fault}"); // it can be nemu's own
+        }
+        if count > MOST_FAULTS {
+            cpu.emu_stop().unwrap();
+        }
+        Faults { first: self.first.or(Some(fault)), count }
+    }
+}
+
 /// See [`RapMachine::restart`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Restart {
@@ -199,6 +255,8 @@ pub struct Restart {
     pub reason: u32,
     /// Where it was decided.
     pub from: u32,
+    /// The fault that led to it. The other fields say nothing then.
+    pub fault: Option<Fault>,
 }
 
 /// A flash record lies outside the chip.
@@ -833,6 +891,15 @@ impl nemu_cpu_arm926::Bus for CpuPort {
     }
 }
 
+/// Enter an exception: LR as given, SPSR = CPSR, the mode in ARM state with I set, pc = the vector.
+fn enter(cpu: &mut Cpu<'static>, mode: u32, vector: u32, lr: u32) {
+    let cpsr = cpu.reg_read(RegisterARM::CPSR).unwrap() as u32;
+    cpu.reg_write(RegisterARM::CPSR, ((cpsr & !0x3F) | 0x80 | mode).into()).unwrap();
+    cpu.reg_write(RegisterARM::SPSR, cpsr.into()).unwrap();
+    cpu.reg_write(RegisterARM::LR, lr.into()).unwrap();
+    cpu.set_pc(vector.into()).unwrap();
+}
+
 /// Distinct code blocks remembered for the transcript.
 const TRAIL: usize = 16;
 
@@ -873,6 +940,7 @@ pub struct RapMachine {
     pace: Rc<Cell<Pace>>,
     /// The firmware has restarted the phone.
     reset: Arc<AtomicBool>,
+    faults: Rc<Cell<Faults>>,
     /// Lets the devices act and sets the next `poll_at`.
     poll: Rc<dyn Fn(&mut Cpu<'static>)>,
 }
@@ -937,6 +1005,7 @@ impl RapMachine {
         let udc = Arc::new(Mutex::new(UdcState::default()));
         let usb: Rc<RefCell<Option<Arc<Mutex<dyn UsbHost>>>>> = Default::default();
         let reset: Arc<AtomicBool> = Default::default();
+        let faults: Rc<Cell<Faults>> = Default::default();
         let devices = Devices {
             log: &mmio,
             timers: &timers,
@@ -1013,26 +1082,51 @@ impl RapMachine {
         });
         let hook = poll.clone();
         cpu.add_block_hook(1, 0, move |cpu, _, _| hook(cpu)).unwrap();
-        // Without a hook the CPU silently skips every undefined instruction,
-        // so runaway execution would look like progress. Skip only CP14
-        // (trace configuration, which the firmware expects to work [M]).
+        // Without a hook the CPU silently skips every undefined instruction. Skip only CP14 (trace
+        // configuration, which the firmware expects to work [M]). A register of CP15 that the CPU
+        // does not know is nemu's gap and ends the run.
         // ponytail: reads the opcode at pc as a physical address; needs a CPU
         // translate API once the MMU maps code elsewhere.
-        cpu.add_insn_invalid_hook(|cpu| {
+        let taken = faults.clone();
+        cpu.add_insn_invalid_hook(move |cpu| {
             let pc = Self::pc_of(cpu);
             let thumb = Self::thumb_of(cpu);
-            let cp14 = !thumb
-                && cpu.bus_mut().read32(pc).is_ok_and(|i| i >> 28 != 0xF && i & 0x0F00_0F00 == 0x0E00_0E00);
-            if cp14 {
+            let transfer = cpu.bus_mut().read32(pc).ok().filter(|i| !thumb && i >> 28 != 0xF).map(|i| i & 0x0F00_0F00);
+            if transfer == Some(0x0E00_0F00) && cpu.reg_read(RegisterARM::CPSR).unwrap() & 0x1F != 0x10 {
+                return false;
+            }
+            if transfer == Some(0x0E00_0E00) {
                 eprintln!("warning: skipped CP14 access at 0x{pc:08X}");
                 cpu.set_pc(u64::from(pc.wrapping_add(4))).unwrap();
+            } else {
+                taken.set(taken.get().and(cpu, FaultKind::Undefined, pc));
+                enter(cpu, 0x1B, 0xFFFF_0004, pc.wrapping_add(if thumb { 2 } else { 4 }));
             }
-            cp14
+            true
+        })
+        .unwrap();
+        // The firmware's own handlers write down what happened and restart the phone.
+        let taken = faults.clone();
+        cpu.add_intr_hook(move |cpu, number| {
+            let pc = Self::pc_of(cpu);
+            match number {
+                SWI => enter(cpu, 0x13, 0xFFFF_0008, pc), // pc is at the next instruction already
+                PREFETCH_ABORT | BKPT => {
+                    taken.set(taken.get().and(cpu, FaultKind::Fetch, pc));
+                    enter(cpu, 0x17, 0xFFFF_000C, pc.wrapping_add(4));
+                }
+                DATA_ABORT => {
+                    let address = cpu.cp15(6, 0, 0).expect("it has this register");
+                    taken.set(taken.get().and(cpu, FaultKind::Access(address), pc));
+                    enter(cpu, 0x17, 0xFFFF_0010, pc.wrapping_add(8));
+                }
+                n => unreachable!("the CPU has no exception {n}"),
+            }
         })
         .unwrap();
         cpu.set_pc((board.program_va + layout.entry).into()).unwrap();
         let applications = secure_rom::Applications { crypt: layout.pa_crypt, esn: layout.pa_esn };
-        RapMachine { board: board.clone(), applications, cpu, mmio, intc, timers, i2c, cbus, bluetooth, dsp, lcd, keypad, mmc, usb, irq_count: 0, secure_calls: Vec::new(), synthetic_drm_key: board.synthetic_drm_key, identity: Identity::default(), random: None, bus, pace, reset, poll }
+        RapMachine { board: board.clone(), applications, cpu, mmio, intc, timers, i2c, cbus, bluetooth, dsp, lcd, keypad, mmc, usb, irq_count: 0, secure_calls: Vec::new(), synthetic_drm_key: board.synthetic_drm_key, identity: Identity::default(), random: None, bus, pace, reset, faults, poll }
     }
 
     /// What it was made from.
@@ -1241,7 +1335,14 @@ impl RapMachine {
         }
         // 0xF029A214 keeps the reason in r4, and pushed its own r4 and return address [M]
         let [reason, stack] = [RegisterARM::R4, RegisterARM::SP].map(|r| self.cpu.reg_read(r).unwrap() as u32);
-        Some(Restart { reason, from: self.cpu.peek(stack.wrapping_add(4)).unwrap_or(0) & !1 })
+        Some(Restart { reason, from: self.cpu.peek(stack.wrapping_add(4)).unwrap_or(0) & !1, fault: self.fault() })
+    }
+
+    /// The first instruction since the start that the CPU could not do. As on a real phone, the
+    /// firmware's handler decides what follows: it restarts the phone. [`RapMachine::run`] ends
+    /// with [`uc_error::EXCEPTION`] only if the faults do not stop.
+    pub fn fault(&self) -> Option<Fault> {
+        self.faults.get().first
     }
 
     /// Move the phone's clock forward by this many seconds, for example after a pause in which
@@ -1429,6 +1530,9 @@ impl RapMachine {
                 }
                 r => r?,
             }
+            if self.faults.get().count > MOST_FAULTS {
+                return Err(uc_error::EXCEPTION);
+            }
         }
     }
 
@@ -1436,18 +1540,11 @@ impl RapMachine {
         self.cpu.reg_read(RegisterARM::CPSR).unwrap() & 0x80 != 0
     }
 
-    /// The architectural IRQ entry. The CPU core leaves it to
-    /// the machine: LR_irq = next instruction + 4 in both ARM and Thumb state
-    /// (handlers return with `subs pc, lr, #4`), SPSR_irq = CPSR, IRQ mode in
-    /// ARM state with I set, pc = the IRQ vector.
+    /// The architectural IRQ entry; the CPU core leaves it to the machine. LR_irq = next instruction
+    /// + 4 in both ARM and Thumb state (handlers return with `subs pc, lr, #4`).
     fn enter_irq(&mut self) {
-        let cpsr = self.cpu.reg_read(RegisterARM::CPSR).unwrap() as u32;
         let lr = self.pc().wrapping_add(4);
-        let irq_mode = (cpsr & !0x3F) | 0x80 | 0x12;
-        self.cpu.reg_write(RegisterARM::CPSR, irq_mode.into()).unwrap();
-        self.cpu.reg_write(RegisterARM::SPSR, cpsr.into()).unwrap();
-        self.cpu.reg_write(RegisterARM::LR, lr.into()).unwrap();
-        self.cpu.set_pc(IRQ_VECTOR.into()).unwrap();
+        enter(&mut self.cpu, 0x12, IRQ_VECTOR, lr);
         self.irq_count += 1;
     }
 }

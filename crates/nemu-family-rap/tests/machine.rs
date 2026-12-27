@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use nemu_core::usb::{Answer, UsbDevice, UsbHost};
 use nemu_core::{block::BLOCK, fat::format_fat32, BlockDevice, Output};
-use nemu_cpu_arm926::{uc_error, RegisterARM};
+use nemu_cpu_arm926::{uc_error, Reg, RegisterARM};
 use nemu_family_rap::{clock::ClockAdvance, identity::Identity, *};
 use nemu_firmware::{load_fpsx, FpsxImage, FpsxRecord};
 
@@ -153,8 +153,47 @@ fn unmapped_ram_faults_with_its_address_until_mapped() {
 fn only_cp14_undefs_are_skipped() {
     // mcr p14,0,r0,c0,c0,0; then erased flash
     let mut m = machine(vec![record(ENTRY_FLASH, &[0xEE00_0E10])], &[]);
-    assert_eq!(m.run(100), Err(uc_error::INSN_INVALID));
-    assert_eq!(m.pc(), ENTRY + 4);
+    assert!(m.run(100).is_err(), "there is no handler");
+    assert_eq!(m.fault(), Some(Fault { kind: FaultKind::Undefined, pc: ENTRY + 4 }));
+}
+
+#[test]
+fn faults_go_to_the_firmware() {
+    // the MMU goes on with two sections, for the code and the vectors
+    let code = [
+        0xE3A0_0306, // mov r0, #0x18000000
+        0xE380_0901, // orr r0, #0x4000
+        0xEE02_0F10, // mcr p15, 0, r0, c2, c0, 0
+        0xE3E0_0000, // mvn r0, #0
+        0xEE03_0F10, // mcr p15, 0, r0, c3, c0, 0
+        0xEE11_0F10, // mrc p15, 0, r0, c1, c0, 0
+        0xE380_0001, // orr r0, #1
+        0xEE01_0F10, // mcr p15, 0, r0, c1, c0, 0
+        0xE3A0_1306, // mov r1, #0x18000000
+        0xE5B1_2004, // ldr r2, [r1, #4]!
+        0xEAFF_FFFE, // b .
+    ];
+    let start = |handler: &[u32]| {
+        let mut m = machine(vec![record(ENTRY_FLASH, &code)], &[(0x1800_0000, 0x8000), (0xFFFF_0000, 0x1000)]);
+        for section in [0xF010_0000u32, 0xFFF0_0000] {
+            m.write_ram(0x1800_4000 + (section >> 20) * 4, &(section | 0xC12).to_le_bytes());
+        }
+        m.write_ram(0xFFFF_0010, &handler.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>());
+        let before = m.cpu.reg_read(RegisterARM::CPSR).unwrap();
+        (m.run(100), before, m)
+    };
+    let fault = Some(Fault { kind: FaultKind::Access(0x1800_0004), pc: ENTRY + 36 });
+
+    // mov r5, lr; mrs r6, spsr; subs pc, lr, #4: on with the next instruction
+    let (end, before, m) = start(&[0xE1A0_500E, 0xE14F_6000, 0xE25E_F004]);
+    let reg = |i| m.cpu.reg_read(Reg(66 + i)).unwrap();
+    assert_eq!((end, m.pc(), m.fault()), (Ok(()), ENTRY + 40, fault));
+    assert_eq!((reg(1), reg(5), reg(6)), (0x1800_0000, u64::from(ENTRY) + 44, before));
+    assert_eq!(m.cpu.reg_read(RegisterARM::CPSR), Ok(before));
+
+    // ldr r2, [r1]: the handler has a fault itself
+    let (end, _, m) = start(&[0xE591_2000]);
+    assert_eq!((end, m.fault()), (Err(uc_error::EXCEPTION), fault));
 }
 
 #[test]
@@ -655,14 +694,14 @@ fn flash_writes_drop_decoded_code_in_every_window() {
         m.cpu.set_pc(0x1800_0000).unwrap();
         let end = m.run(50);
         assert_eq!(m.cpu.reg_read(RegisterARM::R5), Ok(3), "ran before the write");
-        (end, m.cpu.reg_read(RegisterARM::R0).unwrap(), m.pc())
+        (end, m.cpu.reg_read(RegisterARM::R0).unwrap(), m.fault())
     };
     // program the immediate from 3 to 1 through another window
     let (end, r0, _) = run(function, 0x40, 1);
     assert_eq!((end, r0), (Ok(()), 1));
     // erase the block by its first address, in another page
-    let (end, _, pc) = run(function & !0x1_FFFF, 0x20, 0xD0);
-    assert_eq!((end, pc), (Err(uc_error::INSN_INVALID), MCUSW_BASE + function - MCUSW_FLASH));
+    let (_, _, fault) = run(function & !0x1_FFFF, 0x20, 0xD0);
+    assert_eq!(fault, Some(Fault { kind: FaultKind::Undefined, pc: MCUSW_BASE + function - MCUSW_FLASH }));
 }
 
 /// Reset the Bluetooth chip and set up DMA for it as the firmware does.
