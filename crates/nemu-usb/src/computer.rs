@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use nemu_core::usb::{UsbDevice, UsbHost};
 
-use crate::files::{Error, Files, Outcome, Phone, Request};
+use crate::files::{Client, Error, Outcome, Phone, Request};
 use crate::{Link, Port, Status, Transfer};
 
 /// The request that chooses the first configuration.
@@ -43,7 +43,7 @@ enum Stage {
     Absent,
     Configuring,
     Ready(Offer),
-    Files(Box<Files>),
+    Files(Box<Client>),
 }
 
 impl Computer {
@@ -77,7 +77,8 @@ impl Computer {
         }
     }
 
-    /// The request that is running, and how many bytes it has copied. Do not pause the phone
+    /// The request that is running, and how many bytes it has copied, or contacts
+    /// read. Do not pause the phone
     /// for the user while there is one.
     pub fn progress(&self) -> Option<(u64, u64)> {
         let Stage::Files(files) = &self.stage else {
@@ -111,7 +112,7 @@ impl Computer {
             [6, 1, 1] => Offer::Media,
             _ => offer,
         });
-        let files = Files::open(Phone::Emulated, parts.iter().map(|(kind, d)| (*kind, &d[..])), &mut self.port);
+        let files = Client::open(Phone::Emulated, parts.iter().map(|(kind, d)| (*kind, &d[..])), &mut self.port);
         self.stage = files.map_or(Stage::Ready(offer), |f| Stage::Files(Box::new(f)));
     }
 }

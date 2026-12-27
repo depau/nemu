@@ -1,6 +1,7 @@
-//! The files of a Nokia phone, through the file server at Phonet resource 0x6D.
+//! The files of a Nokia phone, through the file server at Phonet resource 0x6D, and the queue
+//! that they share with its [`contacts`].
 //!
-//! One [`Files`] works on an emulated phone and on a real one. Requests wait in a queue and
+//! One [`Client`] works on an emulated phone and on a real one. Requests wait in a queue and
 //! are done one after the other; nothing here blocks.
 //!
 //! Messages \[H, on 09.98\]; answers have the next number and begin with a status:
@@ -24,6 +25,7 @@ use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::contacts::{self, Next};
 use crate::phonet::{Broken, Message, Phonet};
 use crate::{Finished, Link};
 
@@ -69,7 +71,7 @@ const FOLDER: u8 = 0x10;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phone {
     Emulated,
-    /// There is no undo: system files can only be read.
+    /// There is no undo: system files and contacts can only be read.
     Real,
 }
 
@@ -123,6 +125,7 @@ pub enum Request {
     Delete(Place),
     /// The folder must be empty.
     DeleteFolder(Place),
+    Contacts(contacts::Request),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -139,8 +142,10 @@ pub enum Error {
     NoCard,
     #[error("the folder is not empty")]
     NotEmpty,
-    #[error("system files of a real phone cannot be changed")]
+    #[error("system files and contacts of a real phone cannot be changed")]
     System,
+    #[error(transparent)]
+    Contact(#[from] contacts::Refusal),
     /// With the phone's status.
     #[error("the phone refuses this ({0:#04x})")]
     Refused(u8),
@@ -155,8 +160,19 @@ pub enum Error {
     Io(#[from] std::io::Error),
 }
 
-/// What came of a request. Entries only for [`Request::List`].
-pub type Outcome = Result<Vec<Entry>, Error>;
+/// What came of a request.
+pub type Outcome = Result<Reply, Error>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reply {
+    Done,
+    /// For [`Request::List`].
+    Entries(Vec<Entry>),
+    /// For [`contacts::Request::List`].
+    Contacts(Vec<contacts::Entry>),
+    /// Where a contact was written.
+    Contact(u16),
+}
 
 /// What the running request does now.
 enum Step {
@@ -176,6 +192,8 @@ enum Step {
     Remove(Error),
     /// The change itself.
     Change,
+    /// The message that a request for contacts has sent.
+    Contacts(u8, contacts::Job),
 }
 
 /// The files of [`Request::Picture`] go here; the second one is the icon.
@@ -206,7 +224,8 @@ struct Job {
     bytes: u64,
 }
 
-pub struct Files {
+/// Everything that Nemu asks a phone, in one queue.
+pub struct Client {
     phone: Phone,
     phonet: Phonet,
     waiting: VecDeque<(u64, Request)>,
@@ -263,12 +282,15 @@ impl Request {
         match self {
             Request::List(p) | Request::MakeFolder(p) | Request::Delete(p) | Request::DeleteFolder(p) => p,
             Request::Get(p, _) | Request::Put(p, _) => p,
-            Request::Picture(_) => unreachable!("it is replaced before it starts"),
+            Request::Picture(_) | Request::Contacts(_) => unreachable!("it has no place"),
         }
     }
 
     fn changes(&self) -> bool {
-        !matches!(self, Request::List(_) | Request::Get(..))
+        match self {
+            Request::Contacts(request) => request.changes(),
+            request => !matches!(request, Request::List(_) | Request::Get(..)),
+        }
     }
 }
 
@@ -328,11 +350,11 @@ fn entry(content: &[u8], place: &Place) -> Option<Entry> {
     })
 }
 
-impl Files {
+impl Client {
     /// Open the phone's Phonet function. `None` if the configuration has none, as when the
     /// phone is in another USB mode.
     pub fn open<'a>(phone: Phone, parts: impl Iterator<Item = (u8, &'a [u8])>, link: &mut dyn Link) -> Option<Self> {
-        Some(Files {
+        Some(Client {
             phone,
             phonet: Phonet::open(parts, link)?,
             waiting: VecDeque::new(),
@@ -363,7 +385,7 @@ impl Files {
         }
     }
 
-    /// The request that is running, and how many bytes it has copied.
+    /// The request that is running, and how many bytes it has copied, or contacts read.
     pub fn progress(&self) -> Option<(u64, u64)> {
         self.job.as_ref().map(|j| (j.id, j.bytes))
     }
@@ -409,9 +431,13 @@ impl Files {
     }
 
     fn send(&mut self, kind: u8, content: &[u8], link: &mut dyn Link) {
+        self.send_to(FILES, kind, content, link);
+    }
+
+    fn send_to(&mut self, resource: u8, kind: u8, content: &[u8], link: &mut dyn Link) {
         self.transaction = self.transaction.wrapping_add(1);
         self.deadline = None;
-        self.phonet.send(FILES, self.transaction, kind, content, link);
+        self.phonet.send(resource, self.transaction, kind, content, link);
     }
 
     fn end(&mut self, outcome: Outcome) {
@@ -443,7 +469,7 @@ impl Files {
                 };
                 (kind, place.encode(""))
             }
-            Step::Copy(_) | Step::Close | Step::Abandon(_) => unreachable!("these need the handle"),
+            Step::Copy(_) | Step::Close | Step::Abandon(_) | Step::Contacts(..) => unreachable!("these are sent elsewhere"),
         };
         job.step = step;
         self.send(kind, &content, link);
@@ -453,6 +479,14 @@ impl Files {
         let Some(job) = &self.job else {
             return;
         };
+        if let Request::Contacts(request) = &job.request {
+            if request.changes() && self.phone == Phone::Real {
+                return self.end(Err(Error::System));
+            }
+            let mut contacts = contacts::Job::new(request.clone());
+            let next = contacts.start();
+            return self.go_on_with_contacts(contacts, next, link);
+        }
         let (place, changes) = (job.request.place(), job.request.changes());
         if !place.is_valid() || changes && place.path.is_empty() {
             return self.end(Err(Error::Name));
@@ -515,6 +549,29 @@ impl Files {
         }
     }
 
+    fn go_on_with_contacts(&mut self, contacts: contacts::Job, next: Next, link: &mut dyn Link) {
+        // between two messages the phone has no half-written contact
+        if std::mem::take(&mut self.cancel) && matches!(next, Next::Send(..)) {
+            return self.end(Err(Error::Cancelled));
+        }
+        match next {
+            Next::Send(kind, content) => {
+                if let Some(job) = &mut self.job {
+                    job.bytes = contacts.progress();
+                    job.step = Step::Contacts(kind, contacts);
+                    self.send_to(contacts::PHONEBOOK, kind, &content, link);
+                }
+            }
+            Next::Done(_, Some(place)) => self.end(Ok(Reply::Contact(place))),
+            Next::Done(found, None) => {
+                let listed = matches!(self.job, Some(Job { request: Request::Contacts(contacts::Request::List), .. }));
+                self.end(Ok(if listed { Reply::Contacts(found) } else { Reply::Done }));
+            }
+            Next::Refused(refusal) => self.end(Err(refusal.into())),
+            Next::Failed(reason) => self.end(Err(Error::Refused(reason))),
+        }
+    }
+
     /// A file for [`Request::Picture`] is complete.
     fn go_on_with_picture(&mut self, link: &mut dyn Link) {
         let Some(Job { request, picture: Some(picture), .. }) = &mut self.job else {
@@ -523,7 +580,7 @@ impl Files {
         let file = std::mem::take(&mut *picture.file.lock().unwrap());
         if picture.icon {
             let written = largest_png(&file).ok_or(Error::NotFound).and_then(|png| Ok(picture.to.write_all(png)?));
-            return self.end(written.map(|()| Vec::new()));
+            return self.end(written.map(|()| Reply::Done));
         }
         let Some(name) = icon_name(&String::from_utf8_lossy(&file)).map(|name| SUITE.replace("SuiteConf.xml", name)) else {
             return self.end(Err(Error::NotFound));
@@ -541,13 +598,18 @@ impl Files {
             return;
         };
         // late answers to a request that has failed
-        if message.resource != FILES || message.transaction != self.transaction {
+        let resource = if matches!(job.step, Step::Contacts(..)) { contacts::PHONEBOOK } else { FILES };
+        if message.resource != resource || message.transaction != self.transaction {
             return;
         }
         let content = &message.content[..];
         let status = content.first().copied().unwrap_or(REFUSED);
         self.deadline = None;
         match std::mem::replace(&mut job.step, Step::Change) {
+            Step::Contacts(asked, mut contacts) => {
+                let next = contacts.answer(asked, content);
+                self.go_on_with_contacts(contacts, next, link);
+            }
             Step::Check(count) => {
                 let found = entry(content, job.request.place()).filter(|_| looked(content) == OK);
                 let names = job.request.place().path.split('/').count();
@@ -573,7 +635,7 @@ impl Files {
                 }
                 match status {
                     MORE => job.step = Step::List(entries),
-                    OK | EMPTY if !job.request.changes() => self.end(Ok(entries)),
+                    OK | EMPTY if !job.request.changes() => self.end(Ok(Reply::Entries(entries))),
                     OK | EMPTY if entries.is_empty() => self.go(Step::Change, link),
                     OK | EMPTY => self.end(Err(Error::NotEmpty)),
                     _ => self.end(Err(error(status))),
@@ -615,7 +677,7 @@ impl Files {
                 };
                 match flushed {
                     Ok(()) if status == OK && job.picture.is_some() => self.go_on_with_picture(link),
-                    Ok(()) if status == OK => self.end(Ok(Vec::new())),
+                    Ok(()) if status == OK => self.end(Ok(Reply::Done)),
                     Ok(()) => self.end(Err(error(status))),
                     Err(e) => self.end(Err(e.into())),
                 }
@@ -623,7 +685,7 @@ impl Files {
             // the phone closes a file by itself when it is full, so the status does not matter
             Step::Abandon(e) if job.request.changes() => self.go(Step::Remove(e), link),
             Step::Abandon(e) | Step::Remove(e) => self.end(Err(e)),
-            Step::Change if status == OK => self.end(Ok(Vec::new())),
+            Step::Change if status == OK => self.end(Ok(Reply::Done)),
             Step::Change => self.end(Err(error(status))),
         }
     }

@@ -5,7 +5,7 @@ use std::io::{Cursor, Write};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use nemu_usb::files::{Error, Files, Outcome, Phone, Place, Request, Store, Time};
+use nemu_usb::files::{Client, Entry, Error, Outcome, Phone, Place, Reply, Request, Store, Time};
 use nemu_usb::{Finished, Link, Status, Transfer};
 
 /// The Phonet function of the 2700 between two others: (type, content).
@@ -157,7 +157,7 @@ impl Server {
 }
 
 struct Bench {
-    files: Files,
+    files: Client,
     server: Server,
     now: Duration,
 }
@@ -178,7 +178,7 @@ impl Bench {
         ] {
             server.files.insert(path.into(), (content, hidden));
         }
-        let files = Files::open(phone, PARTS.into_iter(), &mut server).unwrap();
+        let files = Client::open(phone, PARTS.into_iter(), &mut server).unwrap();
         Bench { files, server, now: Duration::ZERO }
     }
 
@@ -202,6 +202,13 @@ impl Bench {
         self.server.kinds.clear();
         self.files.request(request);
         self.wait()
+    }
+}
+
+fn entries(outcome: Outcome) -> Vec<Entry> {
+    match outcome {
+        Ok(Reply::Entries(entries)) => entries,
+        other => panic!("{other:?}"),
     }
 }
 
@@ -234,9 +241,9 @@ impl Write for Shared {
 #[test]
 fn lists_and_copies() {
     let mut b = Bench::new(Phone::Emulated);
-    let top = b.ask(Request::List(memory(""))).unwrap();
+    let top = entries(b.ask(Request::List(memory(""))));
     assert_eq!(top.iter().map(|e| (&e.name[..], e.folder, e.system)).collect::<Vec<_>>(), [("predefgallery", true, false), ("predefjava", true, true)]);
-    let trip = b.ask(Request::List(card("trip"))).unwrap();
+    let trip = entries(b.ask(Request::List(card("trip"))));
     assert_eq!((&trip[0].name[..], trip[0].size, trip[0].folder), ("z", 20_000, false));
     assert_eq!(trip[0].changed, Some(Time { year: 2026, month: 12, day: 27, hour: 16, minute: 10, second: 5 }));
 
@@ -360,7 +367,7 @@ fn a_phone_that_does_not_answer_fails_one_request_only() {
     b.server.silent = true;
     assert!(matches!(b.ask(Request::List(card(""))), Err(Error::NoAnswer)));
     b.server.silent = false;
-    assert_eq!(b.ask(Request::List(card(""))).unwrap().len(), 2);
+    assert_eq!(entries(b.ask(Request::List(card("")))).len(), 2);
 
     b.files.request(Request::List(card("")));
     b.files.request(Request::List(card("")));
@@ -373,6 +380,6 @@ fn a_phone_that_does_not_answer_fails_one_request_only() {
 fn other_modes_have_no_files() {
     let storage: [(u8, &[u8]); 3] = [(4, &[0, 0, 2, 8, 6, 0x50, 0]), (5, &[0x81, 2, 64, 0, 0]), (5, &[0x01, 2, 64, 0, 0])];
     let mut server = Server::default();
-    assert!(Files::open(Phone::Real, storage.into_iter(), &mut server).is_none());
+    assert!(Client::open(Phone::Real, storage.into_iter(), &mut server).is_none());
     assert!(server.waiting.is_empty());
 }
