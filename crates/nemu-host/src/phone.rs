@@ -84,6 +84,8 @@ pub struct Status {
     pub crash: Option<String>,
     /// When it was saved, in milliseconds since 1970; 0 = never by Nemu.
     pub saved_at: u64,
+    /// The serial of the frame.
+    pub pictures: u64,
     /// Counts the changes of the texts and of `saved_at`.
     pub texts: u32,
     /// How often a save has failed since [`Phone::open`]. A frontend that waits for a phone to
@@ -251,6 +253,7 @@ impl Phone {
             save_error: None,
             crash: None,
             saved_at: storage.saved_at(),
+            pictures: 0,
             texts: 0,
             failed_saves: 0,
             error: None,
@@ -298,6 +301,11 @@ impl Phone {
         let changes = self.shared.changes.lock().unwrap();
         let same = |count: &mut Option<u64>| *count == Some(seen);
         *self.shared.bell.wait_timeout_while(changes, most, same).unwrap().0
+    }
+
+    /// Let [`Phone::wait_for_change`] return, for something that the frontend adds.
+    pub fn wake(&self) {
+        self.shared.changed();
     }
 
     /// Save the phone and turn it off, if it is on. An error means that it stays on.
@@ -745,10 +753,8 @@ impl Runner {
             let mut frame = self.shared.frame.lock().unwrap();
             let new = phone.new_picture(&mut frame.pixels);
             frame.serial += u64::from(new);
+            let pictures = frame.serial;
             drop(frame);
-            if new {
-                self.shared.changed();
-            }
             if !started && phone.state().awake() {
                 started = true;
                 self.shared.owner.started(true);
@@ -779,7 +785,7 @@ impl Runner {
             self.shared.update(|s| {
                 s.state = state;
                 (s.vibra, s.sounds, s.music) = (vibra, sounds, music);
-                s.vibrating = vibra > 0;
+                (s.vibrating, s.pictures) = (vibra > 0, pictures);
                 s.cable = cable;
                 if measured >= Duration::from_secs(1) {
                     let icount = phone.machine.cpu.icount;
