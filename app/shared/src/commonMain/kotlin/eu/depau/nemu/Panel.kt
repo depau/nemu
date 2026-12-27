@@ -79,6 +79,8 @@ class PanelActions(
     val overlay: (Boolean) -> Unit,
     val home: () -> Unit,
     val settings: () -> Unit,
+    /** To the page with all skins. */
+    val library: () -> Unit,
 )
 
 @Composable
@@ -97,7 +99,7 @@ fun Panel(phone: Phone, skins: List<Skin>, preview: suspend (Skin, Int) -> Image
                 Arrangement.spacedBy(8.dp),
             ) {
                 PhoneCard(phone, status, actions)
-                SkinCard(phone, skins, preview, actions.wear)
+                SkinCard(phone, skins, preview, actions.library, actions.wear)
                 if (status.state.awake || status.state == PhoneState.STARTING) SpeedCard(phone, status, overlay, actions.overlay)
             }
             HorizontalDivider()
@@ -229,11 +231,13 @@ private fun Control(icon: ImageVector, label: String, enabled: Boolean, modifier
 // ---- The skin ----
 
 @Composable
-private fun SkinCard(phone: Phone, skins: List<Skin>, preview: suspend (Skin, Int) -> ImageBitmap, wear: (String) -> Unit) = Card(0.dp) {
+private fun SkinCard(
+    phone: Phone, skins: List<Skin>, preview: suspend (Skin, Int) -> ImageBitmap, library: () -> Unit, wear: (String) -> Unit,
+) = Card(0.dp) {
     Unfolding(Modifier.padding(16.dp), {
         Title("Skin")
         Text(skinName(skins, phone.skin), Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodyMedium)
-    }) { SkinChoice(phone.skin, skins, preview, wear) }
+    }) { SkinChoice(phone.skin, skins, preview, library, choose = wear) }
 }
 
 // ---- The speed ----

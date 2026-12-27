@@ -42,18 +42,23 @@ fun Home(pages: Pages, store: Store, ways: Ways) {
         val side = if (wide) 24.dp else 16.dp
         val columns = GridCells.Adaptive(min(360.dp, maxWidth - side * 2))
         Column {
-            Row(Modifier.padding(start = side - 16.dp)) { PageBar("Nemu", null) {} }
+            Row(Modifier.padding(start = side - 16.dp)) { PageBar("Nemu", null) { Sign(Icons.Gear, "Settings") { pages.go(Page.Settings) } } }
             if (phones.isEmpty()) Box(Modifier.fillMaxSize(), Alignment.Center) {
-                Text("No phones yet", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Text("No phones yet", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
+                    Button({ pages.add(store) }) { Text("Add a phone") }
+                    TextButton({ pages.import(store, ways) }) { Text("Import a phone") }
+                }
             }
             val gap = Arrangement.spacedBy(if (wide) 16.dp else 12.dp)
             LazyVerticalGrid(
                 columns, horizontalArrangement = gap, verticalArrangement = gap,
-                contentPadding = PaddingValues(side, 8.dp, side, 16.dp),
+                contentPadding = PaddingValues(side, 8.dp, side, 88.dp), // clear of the button
             ) {
                 items(phones, { it.id }) { PhoneCard(it, pages, store, ways, Modifier.animateItem()) }
             }
         }
+        if (phones.isNotEmpty()) AddButton(Icons.Add, "Add a phone") { pages.add(store) }
     }
 }
 

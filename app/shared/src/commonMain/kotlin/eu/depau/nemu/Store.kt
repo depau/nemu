@@ -18,9 +18,33 @@ data class Firmware(
     val content: String,
     /** It came with the app. */
     val bundled: Boolean = true,
+    /** The ids of the phones that were made with it. */
+    val phones: List<String> = emptyList(),
 ) {
     val name get() = firmwareName(version, content)
 }
+
+/** One of the files of a firmware: "Program", and how its name usually ends, ".mcusw". */
+@Immutable
+data class Part(val name: String, val ending: String)
+
+/** A page with firmware. The label is only what the author of the model wrote, so [host] is always shown with it. */
+@Immutable
+data class Link(val label: String, val host: String, val address: String)
+
+/** What became of files that were to be firmware. */
+class AddedFirmware(
+    /** The model and the name of each new one. */
+    val added: List<Pair<Model, String>>,
+    /** These were there before. */
+    val known: List<Pair<Model, String>>,
+    /** For a model and a version that lack something: the names of the parts that were found. */
+    val incomplete: List<Incomplete>,
+    /** Sentences for the user. */
+    val problems: List<String>,
+)
+
+class Incomplete(val model: Model, val version: String, val found: Set<String>)
 
 /** "9.98 · mh_black", or "" if nothing is known. */
 fun firmwareName(version: String, content: String) = listOf(version, content).filter { it.isNotEmpty() }.joinToString(" · ")
@@ -37,6 +61,7 @@ data class Entry(
     val firmwareId: String = "",
     /** Milliseconds since 1970, or 0. */
     val savedAt: Long = 0,
+    val startedAt: Long = 0,
     /** It has contents that could be lost. */
     val hasStorage: Boolean = true,
     /** It has what it needs to start. */
@@ -49,6 +74,8 @@ data class Entry(
     val fakeNetwork: Boolean = true,
     /** A memory card that is deleted with it. */
     val ownCard: Boolean = false,
+    /** What the card would take in a file, in bytes. 0 without one. */
+    val cardSize: Long = 0,
     val identity: Identity = Identity("", "", "", ""),
 )
 
@@ -65,6 +92,13 @@ interface Store {
     fun running(id: String): Phone?
     fun skins(model: Model): Skins
 
+    /** Returns when it is in [all]. Without a [firmware] it gets the newest. */
+    suspend fun add(model: Model, firmware: Firmware?, name: String, skin: String)
+
+    /** Files on this device, whose names do not matter. */
+    suspend fun addFirmware(paths: List<String>): AddedFirmware
+    suspend fun removeFirmware(model: Model, firmware: Firmware)
+
     /** What has another value there than now. */
     suspend fun change(entry: Entry)
 
@@ -74,6 +108,16 @@ interface Store {
     /** It starts again with this firmware, or with its own. */
     suspend fun erase(entry: Entry, firmware: Firmware?)
     suspend fun delete(entry: Entry)
+
+    /** Write it to a file, with its contents. Can be cancelled, then nothing is left of the file. */
+    suspend fun export(entry: Entry, to: String, card: Boolean, progress: (Float) -> Unit)
+
+    /** "Snake phone 2026-12-27.nemu" */
+    fun exportName(entry: Entry): String
+    suspend fun lookInto(path: String): PhoneFile
+
+    /** Returns when it is in [all]. A copy gets a name and identifiers of its own; [replaces] is deleted. */
+    suspend fun import(file: PhoneFile, asCopy: Boolean, replaces: Entry?, progress: (Float) -> Unit)
 
     /** A name like this one that no phone has. */
     suspend fun freeName(wanted: String): String

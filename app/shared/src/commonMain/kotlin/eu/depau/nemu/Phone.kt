@@ -63,6 +63,10 @@ class Model(
     val firmwares: List<Firmware> = emptyList(),
     /** "imei", "bluetooth", "serial", "longSerial". */
     val identifiers: Set<String> = emptySet(),
+    /** The files that a firmware for it needs. */
+    val parts: List<Part> = emptyList(),
+    /** Where its firmware can be found. */
+    val links: List<Link> = emptyList(),
 )
 
 /** No limit: as fast as the device can. */
@@ -96,7 +100,10 @@ data class PhoneStatus(
     val saveError: String? = null,
     /** How often it stayed on because it could not be saved. */
     val notSaved: Int = 0,
-)
+) {
+    /** The display shows the picture. One without a light of its own does so also while the phone sleeps. */
+    val shows get() = state == PhoneState.RUNNING || lit && (state == PhoneState.STARTING || state == PhoneState.SLEEPING)
+}
 
 /** The phone that the screens show. All properties can be observed by Compose. */
 interface Phone {
@@ -134,6 +141,15 @@ interface Phone {
 
 /** Makes the keys feel like keys, where a device can. */
 interface Haptics {
+    /** The device can vibrate at all. */
+    val there: Boolean get() = false
+
+    /** Weaker and stronger make a difference on it. */
+    val hasStrength: Boolean get() = false
+
+    /** After [VIBRATION] or [STRENGTH] has changed. */
+    fun configure() = Unit
+
     fun click()
     fun tick()
 
@@ -142,6 +158,11 @@ interface Haptics {
         override fun tick() = Unit
     }
 }
+
+/** The names of the settings: whether keys vibrate, and 0, 1 or 2 for how much. */
+const val VIBRATION = "key_vibration"
+const val STRENGTH = "key_strength"
+const val QUICK_START = "quick_start"
 
 /** What fingers, mouse and keyboard press. */
 class Keypad(private val phone: Phone, private val haptics: Haptics) {

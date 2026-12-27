@@ -70,22 +70,33 @@ fun Unfolding(modifier: Modifier, head: @Composable ColumnScope.() -> Unit, cont
 
 /** The skins of a model, without the large keys; empty until they are read. */
 @Composable
-fun allSkins(skins: Skins): List<Skin> = produceState(emptyList<Skin>(), skins) { value = skins.all() }.value
+fun allSkins(skins: Skins): List<Skin> = produceState(emptyList<Skin>(), skins, skins.changes) { value = skins.all() }.value
 
 fun skinName(skins: List<Skin>, id: String) = skins.find { it.id == id }?.name ?: "Large keys"
 
 @Composable
-fun SkinChoice(chosen: String, skins: List<Skin>, preview: suspend (Skin, Int) -> ImageBitmap, choose: (String) -> Unit) =
-    Column(Modifier.selectableGroup().padding(bottom = 8.dp)) {
-        // The large keys stand between the built-in skins and those of the user.
-        for (skin in skins) SkinRow(skin.name, chosen == skin.id, { choose(skin.id) }) { SmallPhone(skin, preview, 20.dp) }
-        SkinRow("Large keys", chosen == LARGE_KEYS, { choose(LARGE_KEYS) }) { SmallPhone(null, preview, 20.dp) }
+fun SkinChoice(
+    chosen: String, skins: List<Skin>, preview: suspend (Skin, Int) -> ImageBitmap, library: () -> Unit, side: Dp = 16.dp,
+    choose: (String) -> Unit,
+) = Column(Modifier.selectableGroup().padding(bottom = 8.dp)) {
+    // The large keys stand between the built-in skins and those of the user.
+    val (own, added) = skins.partition { it.builtIn }
+    for (skin in own) SkinRow(skin.name, chosen == skin.id, { choose(skin.id) }, side) { SmallPhone(skin, preview, 20.dp) }
+    SkinRow("Large keys", chosen == LARGE_KEYS, { choose(LARGE_KEYS) }, side) { SmallPhone(null, preview, 20.dp) }
+    for (skin in added) SkinRow(skin.name, chosen == skin.id, { choose(skin.id) }, side) { SmallPhone(skin, preview, 20.dp) }
+    Row(
+        Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = library).heightIn(min = 48.dp).padding(horizontal = side),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("Add or remove skins", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        Icon(Icons.Next, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
+}
 
 @Composable
-private fun SkinRow(name: String, chosen: Boolean, choose: () -> Unit, picture: @Composable () -> Unit) = Row(
+private fun SkinRow(name: String, chosen: Boolean, choose: () -> Unit, side: Dp, picture: @Composable () -> Unit) = Row(
     Modifier.fillMaxWidth().selectable(chosen, role = Role.RadioButton, onClick = choose)
-        .heightIn(min = 56.dp).padding(horizontal = 16.dp),
+        .heightIn(min = 56.dp).padding(horizontal = side),
     Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
 ) {
     Box(Modifier.size(28.dp, 48.dp), Alignment.Center) { picture() }

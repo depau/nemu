@@ -9,7 +9,8 @@ import androidx.compose.ui.graphics.ImageBitmap
 import kotlinx.coroutines.flow.emptyFlow
 
 val RM561 = Model("RM-561", "Nokia 2700 classic", 240, 320, (Key.entries - Key.MENU - Key.CLEAR).associateWith { it.ordinal },
-    listOf(Firmware("a", "9.98", "mh_black")), setOf("imei", "bluetooth", "serial", "longSerial"))
+    listOf(Firmware("a", "9.98", "mh_black")), setOf("imei", "bluetooth", "serial", "longSerial"),
+    listOf(Part("Program", ".mcusw"), Part("Content", ".image_…")), listOf(Link("Firmware collection", "archive.org", "https://archive.org/x")))
 
 /** A phone without the native side. What it is told to do is in [log]. */
 class FakePhone(state: PhoneState = PhoneState.RUNNING) : Phone {
@@ -49,7 +50,11 @@ class FakePreferences(vararg known: Pair<String, Any>) : Preferences {
 
 /** Only the large keys. */
 object NoSkins : Skins {
+    override val changes = 0
     override suspend fun all() = emptyList<Skin>()
+    override suspend fun check(path: String) = SkinCandidate("holiday.zip", null, listOf("holiday.zip is not a skin."), null)
+    override suspend fun install(candidate: SkinCandidate) = throw AssertionError()
+    override suspend fun remove(skin: Skin) = throw AssertionError()
     override suspend fun load(id: String): LoadedSkin? = null
     override suspend fun preview(skin: Skin, width: Int): ImageBitmap = throw AssertionError()
 }
@@ -59,7 +64,10 @@ class FakeStore(vararg entries: Entry) : Store {
     val log = mutableListOf<String>()
     val on = mutableStateMapOf<String, FakePhone>()
     override var all by mutableStateOf(entries.toList())
-    override val models get() = all.map { it.model }.distinct()
+    override var models by mutableStateOf(entries.map { it.model }.distinct().ifEmpty { listOf(RM561) })
+
+    /** What the next files turn out to be. */
+    var files = AddedFirmware(emptyList(), emptyList(), emptyList(), emptyList())
 
     /** The next call fails with this. */
     var refuses: String? = null
@@ -71,6 +79,23 @@ class FakeStore(vararg entries: Entry) : Store {
 
     override fun running(id: String) = on[id]
     override fun skins(model: Model) = NoSkins
+    override suspend fun add(model: Model, firmware: Firmware?, name: String, skin: String) {
+        work("add ${model.id} ${firmware?.id} $name $skin")
+        all = listOf(Entry("new", name, model, skin)) + all
+    }
+    override suspend fun addFirmware(paths: List<String>): AddedFirmware {
+        work("files $paths")
+        return files
+    }
+    override suspend fun removeFirmware(model: Model, firmware: Firmware) = work("remove ${firmware.id}")
+    override suspend fun export(entry: Entry, to: String, card: Boolean, progress: (Float) -> Unit) = work("export ${entry.id} $to $card")
+    override fun exportName(entry: Entry) = "${entry.name}.nemu"
+
+    /** What the next file has in it. */
+    lateinit var file: PhoneFile
+    override suspend fun lookInto(path: String) = file
+    override suspend fun import(file: PhoneFile, asCopy: Boolean, replaces: Entry?, progress: (Float) -> Unit) =
+        work("import ${file.name} copy=$asCopy replaces=${replaces?.id}")
     override suspend fun change(entry: Entry) {
         work("change")
         all = all.map { if (it.id == entry.id) entry else it }

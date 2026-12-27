@@ -37,6 +37,7 @@ import androidx.compose.ui.window.WindowState
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import java.awt.Dimension
+import java.awt.FileDialog
 import java.awt.Frame
 import java.io.File
 import java.io.IOException
@@ -129,8 +130,8 @@ private class Desk(private val data: File) {
     /** Set up the phones, and open the window of the one that ran last, or Home. */
     suspend fun open(bundled: File?) {
         phones.setUp(data, bundled, File(data, "skins"), null)
-        val last = phones.last()
-        if (last.canStart && !last.failed) show(last, start = true) else home()
+        phones.quickStart(preferences.boolean(QUICK_START, false))
+        phones.last?.let { show(it, start = true) } ?: home()
     }
 
     fun home() {
@@ -166,7 +167,30 @@ private class Desk(private val data: File) {
                 screen.question = Question.RESTART
             }
         },
+        pick = ::pick,
+        forget = {}, // they are the user's own files
+        save = ::save,
+        preferences = preferences,
+        haptics = Haptics.None,
+        quickStart = phones::quickStart,
     )
+}
+
+/** The system's dialog for opening files. */
+private fun pick(several: Boolean): List<String> {
+    val dialog = FileDialog(null as Frame?, "Nemu", FileDialog.LOAD)
+    dialog.isMultipleMode = several
+    dialog.isVisible = true // returns when it is closed, and lets the other windows go on
+    return dialog.files.map { it.path }
+}
+
+/** The system's dialog for saving a file. */
+private suspend fun save(name: String, write: suspend (String) -> Unit): Boolean {
+    val dialog = FileDialog(null as Frame?, "Nemu", FileDialog.SAVE)
+    dialog.file = name
+    dialog.isVisible = true
+    write((dialog.files.firstOrNull() ?: return false).path)
+    return true
 }
 
 /** A window of the system. */
@@ -290,7 +314,7 @@ private fun PhoneWindow(window: PhoneWindow, desk: Desk) {
             val pages = window.pages
             val ways = remember {
                 val ways = desk.ways(pages)
-                Ways(ways.start, ways.open, { pages.go(Page.Running); ways.home() }, ways.restart)
+                ways.copy(home = { pages.go(Page.Running); ways.home() })
             }
             PagesScreen(pages, phones, ways, phone) {
                 Box(
@@ -307,6 +331,7 @@ private fun PhoneWindow(window: PhoneWindow, desk: Desk) {
                 ) {
                     PhoneScreen(
                         screen, phones.skins(phone.model), { it.width >= 720.dp }, desk::home, { pages.go(Page.PhoneSettings(phone.id)) },
+                        { pages.skins(phone::wear) },
                     )
                 }
                 val running = phone.status.state == PhoneState.RUNNING

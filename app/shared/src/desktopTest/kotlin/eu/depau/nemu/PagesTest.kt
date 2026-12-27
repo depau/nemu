@@ -10,6 +10,8 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -28,11 +30,14 @@ class PagesTest {
     private val work = snake.copy(id = "work", name = "Work phone")
     private val store = FakeStore(snake, work)
     private val log = mutableListOf<String>()
+    private val preferences = FakePreferences()
     private lateinit var pages: Pages
 
     private fun show(first: Page, test: suspend ComposeUiTest.() -> Unit) = runComposeUiTest {
         pages = Pages(first, CoroutineScope(Dispatchers.Unconfined))
-        val ways = Ways({ log += "start ${it.id}" }, { log += "open ${it.id}" }, { pages.go(Page.Home) }, { log += "restart ${it.id}" })
+        val ways = Ways({ log += "start ${it.id}" }, { log += "open ${it.id}" }, { pages.go(Page.Home) }, { log += "restart ${it.id}" },
+            { listOf("/a.bin") }, { log += "forget" },
+            { name, write -> write("/$name"); true }, preferences, Haptics.None, { log += "quick $it" })
         setContent { NemuTheme { PagesScreen(pages, store, ways, null) {} } }
         waitForIdle()
         test()
@@ -138,5 +143,108 @@ class PagesTest {
             waitForIdle()
             assertEquals(listOf("erase b"), store.log)
         }
+    }
+
+    @Test fun withOneModelAddingIsOnePage() = show(Page.Home) {
+        onNodeWithText("Add a phone").performClick()
+        waitForIdle()
+        onNodeWithText("Step 1 of", substring = true).assertDoesNotExist()
+        onNodeWithText("Nokia 2700 classic 2").assertIsDisplayed()
+        onNodeWithText("Add").performClick()
+        waitForIdle()
+        assertEquals(listOf("add RM-561 null Nokia 2700 classic 2 $LARGE_KEYS"), store.log)
+        assertEquals(Page.Home, pages.page)
+    }
+
+    @Test fun aModelWithoutFirmwareWaitsForIt() {
+        val bare = Model("NHM-5", "Nokia 3310", 84, 48, RM561.keys, parts = RM561.parts)
+        store.models = listOf(RM561, bare)
+        show(Page.Home) {
+            onNodeWithText("Add a phone").performClick()
+            waitForIdle()
+            onNodeWithText("Nokia 3310").performClick()
+            onNodeWithText("Step 1 of 3").assertIsDisplayed()
+            onNodeWithText("Next").performClick()
+            onNodeWithText("Next").assertIsNotEnabled()
+            onNodeWithText("missing").assertDoesNotExist()
+
+            store.files = AddedFirmware(emptyList(), emptyList(), listOf(Incomplete(bare, "6.39", setOf("Program"))), emptyList())
+            onNodeWithText("Choose files").performClick()
+            waitForIdle()
+            onNodeWithText("6.39").assertIsDisplayed()
+            onNodeWithText("missing").assertIsDisplayed()
+            onNodeWithText("Next").assertIsNotEnabled()
+
+            val full = Model("NHM-5", "Nokia 3310", 84, 48, RM561.keys, listOf(Firmware("f", "6.39", "", bundled = false)), parts = RM561.parts)
+            store.files = AddedFirmware(listOf(full to "6.39"), emptyList(), emptyList(), emptyList())
+            store.models = listOf(RM561, full)
+            onNodeWithText("Choose files").performClick()
+            waitForIdle()
+            onNodeWithText("Step 2 of 3").assertIsDisplayed()
+            onNodeWithText("Next").performClick()
+            waitForIdle()
+            onNodeWithText("Nokia 3310 2").assertIsDisplayed()
+            onNodeWithText("Back").performClick()
+            onNodeWithText("Add its firmware").assertIsDisplayed()
+        }
+    }
+
+    @Test fun aFileThatIsNoSkinIsRefused() = show(Page.Skins) {
+        onNodeWithText("Add skin").performClick()
+        waitForIdle()
+        onNodeWithText("holiday.zip was not added").assertIsDisplayed()
+        onNodeWithText("holiday.zip is not a skin.").assertIsDisplayed()
+    }
+
+    @Test fun settingsAreKeptAndLeadStraightToTheOnlyModel() = show(Page.Settings) {
+        onNodeWithText("Key vibration").assertDoesNotExist() // not on a computer
+        onNodeWithText("Quick start").performClick()
+        assertEquals(listOf("quick true"), log)
+        assertEquals(true, preferences.boolean(QUICK_START, false))
+        onNodeWithText("Models and firmware").performClick()
+        waitForIdle()
+        assertEquals(Page.OneModel("RM-561"), pages.page)
+        onNodeWithText("9.98 · mh_black").assertIsDisplayed()
+    }
+
+    private fun fileOf(same: List<Entry>, problem: String? = null) =
+        PhoneFile("/a.bin", "a.nemu", "Snake phone", "Nokia 2700 classic", "27 Dec 2026", false, same, problem)
+
+    @Test fun aPhoneThatIsNotHereIsImportedAsItIs() = show(Page.Home) {
+        onNodeWithText("Add a phone").performClick()
+        waitForIdle()
+        store.file = fileOf(emptyList())
+        onNodeWithText("Import").performClick()
+        waitForIdle()
+        onNodeWithText("Nokia 2700 classic, exported 27 Dec 2026.").assertIsDisplayed()
+        onAllNodesWithText("Import").onLast().performClick()
+        waitForIdle()
+        assertEquals(listOf("import Snake phone copy=false replaces=null"), store.log)
+        assertEquals(listOf("forget"), log)
+        assertEquals(Page.Home, pages.page)
+    }
+
+    @Test fun aPhoneThatIsHereCanBeReplacedOnlyWhileItIsOff() = show(Page.Home) {
+        onNodeWithText("Add a phone").performClick()
+        waitForIdle()
+        store.file = fileOf(listOf(store.all[0]))
+        onNodeWithText("Import").performClick()
+        waitForIdle()
+        onNodeWithText("Replace deletes what is on it now for good.").assertIsDisplayed()
+        onNodeWithText("Replace").performClick()
+        waitForIdle()
+        assertEquals(listOf("import Snake phone copy=false replaces=${store.all[0].id}"), store.log)
+    }
+
+    @Test fun withTwoPhonesThatClashOnlyACopyIsPossible() = show(Page.Home) {
+        onNodeWithText("Add a phone").performClick()
+        waitForIdle()
+        store.file = fileOf(listOf(store.all[0], store.all[0].copy(id = "other")))
+        onNodeWithText("Import").performClick()
+        waitForIdle()
+        onNodeWithText("Replace").assertDoesNotExist()
+        onNodeWithText("Add as a copy").performClick()
+        waitForIdle()
+        assertEquals(listOf("import Snake phone copy=true replaces=null"), store.log)
     }
 }

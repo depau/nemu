@@ -34,6 +34,8 @@ class Skin(
     val overlay: Layer?,
     val keys: Map<Key, Rect>,
 ) {
+    val builtIn get() = id == BUILT_IN_SKIN
+
     /** The picture in `file` fills `area`. */
     class Layer(val file: String, val area: Rect)
 
@@ -43,16 +45,37 @@ class Skin(
 /** A skin with its pictures decoded, ready to draw. */
 class LoadedSkin(val skin: Skin, val idle: ImageBitmap, val pressed: ImageBitmap?, val overlay: ImageBitmap?)
 
-/** The skins that are there. */
+/** A skin that the user wants to add. */
+class SkinCandidate(
+    /** Of the skin, or of the file if that is no skin. */
+    val name: String,
+    /** Null if it cannot be used; then [problems] says why, in sentences. */
+    val skin: Skin?,
+    val problems: List<String>,
+    /** The added skin with the same id. */
+    val replaces: Skin?,
+)
+
+/** The skins that are there for a model. */
 interface Skins {
+    /** Another number after each change, to be observed by Compose. */
+    val changes: Int
+
     /** Without the large keys. The built-in ones come first. */
     suspend fun all(): List<Skin>
 
     /** Null for the large keys. Throws if a picture cannot be read. */
     suspend fun load(id: String): LoadedSkin?
 
-    /** A small picture with an unlit display, about `width` pixels wide. */
+    /** The front with an unlit display, about `width` pixels wide. */
     suspend fun preview(skin: Skin, width: Int): ImageBitmap
+
+    /** Check everything about a file. Nothing is installed yet. */
+    suspend fun check(path: String): SkinCandidate
+
+    /** One that was checked last and has no problems. */
+    suspend fun install(candidate: SkinCandidate)
+    suspend fun remove(skin: Skin)
 }
 
 /** What stands in `skin.json`, or what is wrong with it. A skin comes from strangers. */

@@ -31,6 +31,8 @@ class NemuApp : Application() {
     val scope: CoroutineScope = MainScope()
     val phones = Phones(scope)
     val pages = Pages(Page.Home, scope)
+    val preferences by lazy { AppPreferences(getSharedPreferences("app", MODE_PRIVATE)) }
+    val haptics by lazy { KeyHaptics(this, preferences) { current?.device?.vibrates == true } }
 
     /** The only phone that can be on. */
     var current by mutableStateOf<OpenPhone?>(null)
@@ -56,8 +58,8 @@ class NemuApp : Application() {
         // made while it runs is very slow.
         val foreign = applicationInfo.nativeLibraryDir.endsWith("arm64") && Build.SUPPORTED_ABIS[0] != "arm64-v8a"
         phones.translate(jit && !foreign)
-        val last = phones.last()
-        if (last.canStart && !last.failed) start(last)
+        phones.quickStart(preferences.boolean(QUICK_START, false))
+        phones.last?.let { start(it) }
     }
 
     /** The phones show the battery and the signal of this device. */

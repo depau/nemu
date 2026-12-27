@@ -25,7 +25,7 @@ class PhoneScreenTest {
 
     private fun show(docked: Boolean = false, test: ComposeUiTest.() -> Unit) = runComposeUiTest {
         screen = PhoneScreenState(phone, preferences, Haptics.None)
-        setContent { NemuTheme { PhoneScreen(screen, NoSkins, { docked }, {}, {}) } }
+        setContent { NemuTheme { PhoneScreen(screen, NoSkins, { docked }, {}, {}, {}) } }
         waitForIdle()
         test()
     }
@@ -69,7 +69,7 @@ class PhoneScreenTest {
     @Test fun aNarrowWindowHasThePanelClosedAndAWideOneAsItWas() = runComposeUiTest {
         screen = PhoneScreenState(phone, preferences, Haptics.None)
         var docked by mutableStateOf(true)
-        setContent { NemuTheme { PhoneScreen(screen, NoSkins, { docked }, {}, {}) } }
+        setContent { NemuTheme { PhoneScreen(screen, NoSkins, { docked }, {}, {}, {}) } }
         onNodeWithText("Model RM-561").assertIsDisplayed()
         docked = false
         waitForIdle()
@@ -86,6 +86,15 @@ class PhoneScreenTest {
         phone.status = phone.status.copy(lit = true)
         waitForIdle()
         onNodeWithText("Starting…").assertDoesNotExist()
+    }
+
+    @Test fun aSleepingPhoneIsCoveredOnlyIfItsDisplayIsOff() = show {
+        phone.status = phone.status.copy(state = PhoneState.SLEEPING)
+        waitForIdle()
+        onNodeWithText("Sleeping").assertIsDisplayed()
+        phone.status = phone.status.copy(lit = true) // a 3310
+        waitForIdle()
+        onNodeWithText("Sleeping").assertDoesNotExist()
     }
 
     @Test fun onlyAClosedPanelIsExplained() {

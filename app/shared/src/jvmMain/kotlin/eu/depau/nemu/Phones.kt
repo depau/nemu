@@ -6,10 +6,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.io.File
 import java.io.IOException
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -35,18 +43,47 @@ private fun model(json: JsonObject) = Model(
     json.getValue("keys").jsonObject.entries.mapNotNull { (id, number) -> Key.of(id)?.let { it to number.jsonPrimitive.int } }.toMap(),
     json.list("firmwares").map {
         val firmware = it.jsonObject
-        Firmware(firmware.text("id"), firmware.text("version"), firmware.text("content"), firmware.boolean("bundled"))
-    },
+        Firmware(
+            firmware.text("id"), firmware.text("version"), firmware.text("content"), firmware.boolean("bundled"),
+            firmware.list("phones").map { id -> id.jsonPrimitive.content },
+        )
+    }.sortedBy { !it.bundled },
     json.list("identifiers").map { it.jsonPrimitive.content }.toSet(),
+    json.list("firmwareParts").map { Part(it.jsonObject.text("name"), it.jsonObject.text("ending")) },
+    json.list("firmwareLinks").map { Link(it.jsonObject.text("label"), it.jsonObject.text("host"), it.jsonObject.text("address")) },
 )
 
 private fun entry(json: JsonObject, models: List<Model>) = Entry(
     json.text("id"), json.text("name"), models.first { it.id == json.text("model") }, json.text("skin"),
-    firmwareName(json.text("firmware"), json.text("content")), json.text("firmwareId"), json.long("savedAt"),
+    firmwareName(json.text("firmware"), json.text("content")), json.text("firmwareId"), json.long("savedAt"), json.long("started"),
     json.boolean("hasStorage"), json.boolean("canStart"), json.boolean("failed"),
-    json.boolean("fakeSim"), json.boolean("simUsed"), json.boolean("fakeNetwork"), json.boolean("ownCard"),
+    json.boolean("fakeSim"), json.boolean("simUsed"), json.boolean("fakeNetwork"), json.boolean("ownCard"), json.long("cardSize"),
     Identity(json.text("imei"), json.text("bluetooth"), json.text("serial"), json.text("longSerial")),
 )
+
+/** Wait for a job of the native side and return its result. If this is cancelled, so is the job. */
+private suspend fun job(progress: (Float) -> Unit, begin: () -> Long): String {
+    val job = slowly(begin)
+    val bytes = LongArray(2)
+    try {
+        while (Native.job(job, bytes) == Native.JOB_RUNS) {
+            if (bytes[1] > 0) progress(bytes[0].toFloat() / bytes[1])
+            delay(100)
+        }
+    } catch (e: CancellationException) {
+        Native.cancelJob(job)
+        withContext(NonCancellable) {
+            while (Native.job(job, bytes) == Native.JOB_RUNS) delay(20)
+            try {
+                slowly { Native.jobResult(job) }
+            } catch (_: Refused) {
+                // It says that it was cancelled.
+            }
+        }
+        throw e
+    }
+    return slowly { Native.jobResult(job) }
+}
 
 /** What the native side does with files, or while it waits for a phone. */
 private suspend fun <T> slowly(work: () -> T): T = withContext(Dispatchers.IO) {
@@ -81,6 +118,9 @@ class Phones(private val scope: CoroutineScope) : Store {
     /** Translate the phones' code into the device's own. For phones that start afterwards. */
     fun translate(on: Boolean) = Native.setJit(on)
 
+    /** Without the startup tune. For phones that start afterwards. */
+    fun quickStart(on: Boolean) = Native.setQuickStart(on)
+
     /** What the phones show as their battery, in percent, and as their signal, from 0 to 4; -1 = not known. */
     fun setDevice(battery: Int, signal: Int) = Native.setDevice(battery, signal)
 
@@ -94,14 +134,8 @@ class Phones(private val scope: CoroutineScope) : Store {
     override fun running(id: String): NativePhone? = open[id]
     override fun skins(model: Model) = skins.getOrPut(model.id) { FileSkins(addedSkins, model) }
 
-    /** The phone that the app shows first. Makes one if there is none, until there is a page to add one. */
-    suspend fun last(): Entry {
-        if (entries.isEmpty()) {
-            slowly { models[0].let { Native.add(it.id, null, it.name, BUILT_IN_SKIN) } }
-            read()
-        }
-        return entries.first()
-    }
+    /** The one started last, with which the app opens, or null if nothing should start by itself. */
+    val last get() = entries.filter { it.hasStorage }.maxByOrNull { it.startedAt }?.takeIf { it.canStart && !it.failed }
 
     /** To start it, or to show that it is off. The same one if it is open already.
      *  [device] gets the sound and the vibration. */
@@ -129,6 +163,33 @@ class Phones(private val scope: CoroutineScope) : Store {
         }
     }
 
+    override suspend fun add(model: Model, firmware: Firmware?, name: String, skin: String) {
+        slowly { Native.add(model.id, firmware?.id, name, skin) }
+        read()
+    }
+
+    override suspend fun addFirmware(paths: List<String>): AddedFirmware {
+        val answer = Json.parseToJsonElement(slowly { Native.addFirmware(paths.toTypedArray()) }).jsonObject
+        read()
+        fun model(json: JsonObject) = models.first { it.id == json.text("model") }
+        fun names(list: String) = answer.list(list).map { it.jsonObject }.map { json ->
+            model(json).let { model -> model to model.firmwares.find { it.id == json.text("id") }?.name.orEmpty() }
+        }
+        return AddedFirmware(
+            names("added"), names("known"),
+            answer.list("incomplete").map { it.jsonObject }.map { json ->
+                val found = json.list("parts").map { it.jsonObject }.filter { it.textOrNull("file") != null }
+                Incomplete(model(json), json.text("version"), found.map { it.text("name") }.toSet())
+            },
+            answer.list("problems").map { it.jsonPrimitive.content },
+        )
+    }
+
+    override suspend fun removeFirmware(model: Model, firmware: Firmware) {
+        slowly { Native.removeFirmware(model.id, firmware.id) }
+        read()
+    }
+
     override suspend fun change(entry: Entry) {
         val before = find(entry.id) ?: return
         val fields = buildJsonObject {
@@ -149,6 +210,33 @@ class Phones(private val scope: CoroutineScope) : Store {
         } finally {
             read()
         }
+    }
+
+    override suspend fun export(entry: Entry, to: String, card: Boolean, progress: (Float) -> Unit) {
+        job(progress) { Native.exportPhone(entry.id, to, card) }
+    }
+
+    override fun exportName(entry: Entry) = "${entry.name.replace(Regex("[/\\\\:*?\"<>|\\p{Cntrl}]"), " ")} ${LocalDate.now()}.nemu"
+
+    override suspend fun lookInto(path: String): PhoneFile {
+        val json = Json.parseToJsonElement(slowly { Native.lookIntoPhone(path) }).jsonObject
+        val same = json.list("same").map { it.jsonObject.text("id") }
+        val exported = Instant.ofEpochMilli(json.long("exported")).atZone(ZoneId.systemDefault())
+        return PhoneFile(
+            path, File(path).name, json.text("name"), json.text("modelName"),
+            DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH).format(exported), json.long("card") > 0,
+            entries.filter { it.id in same }, json.text("problem").ifEmpty { null },
+        )
+    }
+
+    override suspend fun import(file: PhoneFile, asCopy: Boolean, replaces: Entry?, progress: (Float) -> Unit) {
+        val name = if (asCopy) freeName(file.name) else file.name
+        val id = job(progress) { Native.importPhone(file.path, name, asCopy, replaces?.id) }
+        read()
+        // Its skin may not be here.
+        val new = find(id) ?: return
+        val there = skins(new.model).all().map { it.id }
+        if (new.skin !in there && new.skin != LARGE_KEYS) change(new.copy(skin = there.firstOrNull() ?: LARGE_KEYS))
     }
 
     override suspend fun duplicate(entry: Entry, name: String): Boolean {

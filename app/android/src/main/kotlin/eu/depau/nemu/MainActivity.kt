@@ -2,7 +2,10 @@ package eu.depau.nemu
 
 import android.content.SharedPreferences
 import android.media.AudioManager
+import android.net.Uri
 import android.os.Bundle
+import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -10,6 +13,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.ReportDrawnWhen
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.MaterialTheme
@@ -25,26 +29,92 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.core.content.edit
+import java.io.File
+import java.io.IOException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** The only window. What lives longer is in [NemuApp]. */
 class MainActivity : ComponentActivity() {
     private val app get() = application as NemuApp
     private var screen: PhoneScreenState? = null
 
+    /** What waits for the files that the user chooses. */
+    private var picked = CompletableDeferred<List<Uri>>()
+    private val one = registerForActivityResult(ActivityResultContracts.OpenDocument()) { picked.complete(listOfNotNull(it)) }
+    private val several = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { picked.complete(it) }
+
+    /** Files that the user chooses, as copies that the native side can read. */
+    private suspend fun pick(many: Boolean): List<String> {
+        picked.cancel()
+        picked = CompletableDeferred()
+        if (many) several.launch(arrayOf("*/*")) else one.launch(arrayOf("*/*"))
+        val chosen = picked.await()
+        return withContext(Dispatchers.IO) {
+            val folder = File(cacheDir, "picked").apply { deleteRecursively(); mkdirs() }
+            try {
+                chosen.map { uri ->
+                    val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                        ?.use { if (it.moveToFirst()) it.getString(0) else null }
+                    val to = File(folder, File(name ?: "file").name)
+                    contentResolver.openInputStream(uri)!!.use { from -> to.outputStream().use(from::copyTo) }
+                    to.path
+                }
+            } catch (e: IOException) {
+                println("picked: $e")
+                throw Refused("the file cannot be read")
+            }
+        }
+    }
+
+    private var place = CompletableDeferred<Uri?>()
+    private val create = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { place.complete(it) }
+
+    /** Write a file in the cache first, because the native side needs a path, then to where the user wants it. */
+    private suspend fun save(name: String, write: suspend (String) -> Unit): Boolean {
+        place.cancel()
+        place = CompletableDeferred()
+        create.launch(name)
+        val to = place.await() ?: return false
+        val file = File(cacheDir, "saved")
+        var complete = false
+        try {
+            write(file.path)
+            withContext(Dispatchers.IO) {
+                file.inputStream().use { from -> contentResolver.openOutputStream(to, "wt")!!.use { from.copyTo(it) } }
+            }
+            complete = true
+        } catch (e: IOException) {
+            println("save: $e")
+            throw Refused("the file cannot be written")
+        } finally {
+            withContext(NonCancellable + Dispatchers.IO) {
+                file.delete()
+                if (!complete) try {
+                    DocumentsContract.deleteDocument(contentResolver, to)
+                } catch (e: Exception) { // what the app that keeps it does not allow
+                    println("save: $e")
+                }
+            }
+        }
+        return true
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val clear = SystemBarStyle.dark(Color.Transparent.toArgb())
         enableEdgeToEdge(clear, clear)
         volumeControlStream = AudioManager.STREAM_MUSIC // also while the phone is quiet
-        val preferences = AppPreferences(getSharedPreferences("app", MODE_PRIVATE))
         // For measurements: am start -S --ez jit false -n eu.depau.nemu.next/eu.depau.nemu.MainActivity
         app.scope.launch { app.setUp(intent.getBooleanExtra("jit", true)) }
         setContent {
             NemuTheme {
                 val current = app.current
                 val screen = remember(current) {
-                    current?.let { PhoneScreenState(it.phone, preferences, KeyHaptics(this, it.device)) }.also { screen = it }
+                    current?.let { PhoneScreenState(it.phone, app.preferences, app.haptics) }.also { screen = it }
                 }
                 Content(screen)
             }
@@ -72,6 +142,12 @@ class MainActivity : ComponentActivity() {
                 pages.go(Page.Running)
                 screen?.question = Question.RESTART
             },
+            pick = ::pick,
+            forget = { File(cacheDir, "picked").deleteRecursively() },
+            save = ::save,
+            preferences = app.preferences,
+            haptics = app.haptics,
+            quickStart = app.phones::quickStart,
         )
         val runs = pages.page == Page.Running
         BackHandler(pages.page != Page.Home) {
@@ -88,7 +164,7 @@ class MainActivity : ComponentActivity() {
             ReportDrawnWhen { screen.drawn } // so that Android learns what to prepare for a start
             PhoneScreen(
                 screen, app.phones.skins(screen.phone.model), { docks }, ways.home,
-                { pages.go(Page.PhoneSettings(app.current!!.phone.id)) },
+                { pages.go(Page.PhoneSettings(app.current!!.phone.id)) }, { pages.skins(screen.phone::wear) },
             )
         }
         asked?.let { entry ->
@@ -125,7 +201,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private class AppPreferences(private val values: SharedPreferences) : Preferences {
+class AppPreferences(private val values: SharedPreferences) : Preferences {
     override fun boolean(name: String, default: Boolean) = values.getBoolean(name, default)
     override fun float(name: String, default: Float) = values.getFloat(name, default)
     override fun set(name: String, value: Boolean) = values.edit { putBoolean(name, value) }

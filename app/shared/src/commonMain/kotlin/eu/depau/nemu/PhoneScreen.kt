@@ -154,7 +154,8 @@ class PhoneScreenState(val phone: Phone, val preferences: Preferences, haptics: 
 
 @Composable
 fun PhoneScreen(
-    screen: PhoneScreenState, skins: Skins, docks: (DpSize) -> Boolean, home: () -> Unit, settings: () -> Unit, modifier: Modifier = Modifier,
+    screen: PhoneScreenState, skins: Skins, docks: (DpSize) -> Boolean, home: () -> Unit, settings: () -> Unit, library: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val phone = screen.phone
     val preferences = screen.preferences
@@ -197,7 +198,7 @@ fun PhoneScreen(
             val state = phone.status.state
             if (screen.overlay && (state.awake || state == PhoneState.STARTING)) Overlay(phone.status, preferences)
         }
-        PanelLayer(screen, all, skins, leaving(home), leaving(settings)) { scope.launch(block = it) }
+        PanelLayer(screen, all, skins, leaving(home), leaving(settings), leaving(library)) { scope.launch(block = it) }
         SnackbarHost(
             screen.snackbar,
             // It leaves the handle free.
@@ -239,9 +240,8 @@ private fun Face(screen: PhoneScreenState, skins: Skins) {
     val phone = screen.phone
     // Null until the first one is read. It stays while the next one is read.
     var face by remember { mutableStateOf<Pair<String, LoadedSkin?>?>(null) }
-    LaunchedEffect(phone.skin) {
+    LaunchedEffect(phone.skin, skins.changes) {
         val id = phone.skin
-        if (id == face?.first) return@LaunchedEffect
         val before = face
         face = try {
             id to skins.load(id)
@@ -270,8 +270,8 @@ private fun Face(screen: PhoneScreenState, skins: Skins) {
 @Composable
 private fun BoxScope.Sign(phone: Phone) {
     val fade = tween<Float>(150, easing = LinearEasing)
-    // Nothing covers the hands of the start.
-    val state = phone.status.state.takeUnless { it == PhoneState.STARTING && phone.status.lit }
+    // Nothing covers a picture, for example the hands of the start.
+    val state = phone.status.state.takeUnless { phone.status.shows }
     AnimatedContent(state, Modifier.align(Alignment.Center), { fadeIn(fade) togetherWith fadeOut(fade) }, Alignment.Center) { state ->
         when (state) {
             PhoneState.STARTING, PhoneState.SAVING, PhoneState.SLEEPING -> Chip(state)
@@ -331,7 +331,7 @@ private fun Notice(icon: ImageVector, colour: Color, title: String, text: String
 
 @Composable
 private fun BoxScope.PanelLayer(
-    screen: PhoneScreenState, all: List<Skin>, skins: Skins, home: () -> Unit, settings: () -> Unit,
+    screen: PhoneScreenState, all: List<Skin>, skins: Skins, home: () -> Unit, settings: () -> Unit, library: () -> Unit,
     launch: (suspend CoroutineScope.() -> Unit) -> Unit,
 ) {
     val panel = screen.panel
@@ -358,7 +358,7 @@ private fun BoxScope.PanelLayer(
                     if (!screen.docked) open(false)
                     phone.start()
                 },
-                phone::wear, screen::showOverlay, home, settings,
+                phone::wear, screen::showOverlay, home, settings, library,
             )
         },
         docked,

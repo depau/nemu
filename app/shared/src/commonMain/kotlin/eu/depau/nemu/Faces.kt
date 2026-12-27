@@ -74,8 +74,7 @@ private fun DrawScope.lcd(phone: Phone) = display(phone, Rect(Offset.Zero, size)
 fun DrawScope.display(phone: Phone, at: Rect) {
     val state = phone.status.state
     val still = state == PhoneState.PAUSED || state == PhoneState.CRASHED
-    val starts = state == PhoneState.STARTING && phone.status.lit // with the hands
-    if (!still && !starts && state != PhoneState.RUNNING) {
+    if (!still && !phone.status.shows) {
         drawRect(Unlit, at.topLeft, at.size)
         return
     }

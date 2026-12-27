@@ -47,22 +47,31 @@ class AndroidDevice(context: Context, phone: Long) : PhoneDevice {
 }
 
 /** A click on the way down, a weaker tick on the way up: channel A in docs/android-haptics.md. */
-class KeyHaptics(context: Context, private val device: AndroidDevice) : Haptics {
+class KeyHaptics(context: Context, private val preferences: Preferences, private val phoneVibrates: () -> Boolean) : Haptics {
     private val vibrator = context.getSystemService(Vibrator::class.java).takeIf { it.hasVibrator() }
-    private val click: VibrationEffect?
-    private val tick: VibrationEffect?
+    // A composition with one unsupported primitive is silent, so ask for both.
+    private val primitives = vibrator != null && Build.VERSION.SDK_INT >= 33 &&
+        vibrator.areAllPrimitivesSupported(Composition.PRIMITIVE_CLICK, Composition.PRIMITIVE_TICK)
+    private var click: VibrationEffect? = null
+    private var tick: VibrationEffect? = null
+    override val there get() = vibrator != null
+    override val hasStrength get() = primitives || vibrator?.hasAmplitudeControl() == true
 
     init {
-        // The best effects that the device says it has, at medium strength. A composition with one
-        // unsupported primitive is silent, so ask for both.
-        if (vibrator == null) {
-            click = null
-            tick = null
-        } else if (Build.VERSION.SDK_INT >= 33 &&
-            vibrator.areAllPrimitivesSupported(Composition.PRIMITIVE_CLICK, Composition.PRIMITIVE_TICK)
-        ) {
-            click = VibrationEffect.startComposition().addPrimitive(Composition.PRIMITIVE_CLICK, 0.85f).compose()
-            tick = VibrationEffect.startComposition().addPrimitive(Composition.PRIMITIVE_TICK, 0.4f).compose()
+        configure()
+    }
+
+    /** Choose the best effects that the device says it has. */
+    override fun configure() {
+        click = null
+        tick = null
+        if (vibrator == null || !preferences.boolean(VIBRATION, true)) return
+        val strength = preferences.float(STRENGTH, 1f).toInt()
+        if (primitives) {
+            click = VibrationEffect.startComposition()
+                .addPrimitive(Composition.PRIMITIVE_CLICK, floatArrayOf(0.5f, 0.85f, 1f)[strength]).compose()
+            tick = VibrationEffect.startComposition()
+                .addPrimitive(Composition.PRIMITIVE_TICK, floatArrayOf(0.2f, 0.4f, 0.7f)[strength]).compose()
         } else if (!vibrator.hasAmplitudeControl() && (Build.VERSION.SDK_INT < 30 || vibrator.areAllEffectsSupported(
                 VibrationEffect.EFFECT_CLICK, VibrationEffect.EFFECT_TICK) != Vibrator.VIBRATION_EFFECT_SUPPORT_NO)
         ) {
@@ -70,8 +79,8 @@ class KeyHaptics(context: Context, private val device: AndroidDevice) : Haptics 
             tick = VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK)
         } else {
             // Without amplitude control only the length makes the release weaker.
-            click = VibrationEffect.createOneShot(15, 180)
-            tick = VibrationEffect.createOneShot(7, 80)
+            click = VibrationEffect.createOneShot(15, intArrayOf(90, 180, 255)[strength])
+            tick = VibrationEffect.createOneShot(7, intArrayOf(40, 80, 140)[strength])
         }
     }
 
@@ -80,6 +89,6 @@ class KeyHaptics(context: Context, private val device: AndroidDevice) : Haptics 
 
     // It would end the phone's own vibration, under which nobody feels it anyway.
     private fun play(effect: VibrationEffect?) {
-        if (effect != null && !device.vibrates) vibrator!!.vibrate(effect)
+        if (effect != null && !phoneVibrates()) vibrator!!.vibrate(effect)
     }
 }

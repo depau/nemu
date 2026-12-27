@@ -4,6 +4,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -43,7 +44,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
 /** What is open over the page. */
-private enum class Over { RENAME, SIM, IMEI, BLUETOOTH, SERIAL, RESET, DUPLICATE, ERASE, DELETE }
+private enum class Over { RENAME, SIM, IMEI, BLUETOOTH, SERIAL, RESET, DUPLICATE, EXPORT, ERASE, DELETE }
 
 private const val FAILED = "That did not work"
 
@@ -66,7 +67,9 @@ fun PhoneSettings(entry: Entry, pages: Pages, store: Store, ways: Ways) {
                 Unfolding(Modifier.heightIn(min = 64.dp).padding(16.dp, 8.dp), {
                     Section("Skin")
                     Text(skinName(all, entry.skin), style = MaterialTheme.typography.bodyLarge)
-                }) { SkinChoice(entry.skin, all, skins::preview) { change(entry.copy(skin = it)) } }
+                }) { SkinChoice(entry.skin, all, skins::preview, { pages.skins { change(entry.copy(skin = it)) } }) {
+                    change(entry.copy(skin = it))
+                } }
                 Line()
 
                 Section("SIM card", Modifier.padding(16.dp, 16.dp, 16.dp, 4.dp))
@@ -86,7 +89,10 @@ fun PhoneSettings(entry: Entry, pages: Pages, store: Store, ways: Ways) {
                     Text("Firmware ${entry.firmware}", Modifier.padding(16.dp), style = MaterialTheme.typography.bodyLarge)
                     HorizontalDivider(Modifier.padding(horizontal = 16.dp))
                 }
-                OutlinedButton({ over = Over.DUPLICATE }, Modifier.padding(16.dp, 12.dp, 16.dp, 0.dp)) { Text("Duplicate") }
+                FlowRow(Modifier.padding(16.dp, 12.dp, 16.dp, 0.dp), Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton({ over = Over.DUPLICATE }) { Text("Duplicate") }
+                    OutlinedButton({ over = Over.EXPORT }, enabled = entry.hasStorage) { Text("Export phone") }
+                }
                 Line()
                 Row(Modifier.padding(4.dp, 8.dp), Arrangement.spacedBy(8.dp)) {
                     val red = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
@@ -126,6 +132,7 @@ fun PhoneSettings(entry: Entry, pages: Pages, store: Store, ways: Ways) {
                 }
             }
         }
+        Over.EXPORT -> ExportDialog(entry, pages, store, ways, close)
         Over.ERASE -> EraseDialog(entry, close) { firmware ->
             pages.work("Erasing…", "The phone was not erased") {
                 store.erase(entry, firmware)
@@ -224,7 +231,7 @@ fun Line() = HorizontalDivider(Modifier.padding(16.dp, 12.dp, 16.dp, 0.dp))
 
 /** A switch with what it does below it. All of it is one button. */
 @Composable
-fun Toggle(label: String, about: String, on: Boolean, enabled: Boolean = true, set: (Boolean) -> Unit) = Column(
+fun Toggle(label: String, about: String?, on: Boolean, enabled: Boolean = true, set: (Boolean) -> Unit) = Column(
     Modifier.fillMaxWidth().toggleable(on, enabled, Role.Switch, onValueChange = set).padding(16.dp, 4.dp).alpha(if (enabled) 1f else 0.38f),
 ) {
     Row(Modifier.heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -232,5 +239,5 @@ fun Toggle(label: String, about: String, on: Boolean, enabled: Boolean = true, s
         // The whole row is dim already.
         Switch(on, null, thumbContent = if (on) ({ Icon(Icons.Check, null, Modifier.size(16.dp)) }) else null)
     }
-    Dim(about)
+    if (about != null) Dim(about)
 }

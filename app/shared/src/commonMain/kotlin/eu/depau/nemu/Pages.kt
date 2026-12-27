@@ -7,6 +7,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -22,6 +24,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -41,7 +44,10 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 sealed interface Page {
@@ -49,6 +55,12 @@ sealed interface Page {
     data object Running : Page
     data object Home : Page
     data class PhoneSettings(val id: String) : Page
+    data object Add : Page
+    data object Skins : Page
+    data object Settings : Page
+    data object Models : Page
+    data class OneModel(val id: String) : Page
+    data class AddFirmware(val model: String) : Page
 }
 
 /** What a window shows, where Back leads, and what is asked or said over it. */
@@ -62,18 +74,55 @@ class Pages(first: Page, private val scope: CoroutineScope) {
     /** What takes a moment, "Erasing…". */
     internal var busy by mutableStateOf<String?>(null)
 
+    /** How much of it is done, if that is known. */
+    internal var part by mutableStateOf<Float?>(null)
+
+    /** Stops it, if that is possible. */
+    internal var stop by mutableStateOf<(() -> Unit)?>(null)
+
+    /** The phone that is to be imported. */
+    internal var found by mutableStateOf<PhoneFile?>(null)
+
     /** Title and reason. */
     internal var failure by mutableStateOf<Pair<String, String>?>(null)
+
+    /** The phone that is being added. */
+    internal var draft by mutableStateOf<Draft?>(null)
+        private set
+
+    /** Puts a skin on the phone from which the page Skins was opened, or null. */
+    internal var useSkin: ((String) -> Unit)? = null
+        private set
+
+    fun add(store: Store) {
+        draft = Draft(store.models, store.all.firstOrNull()?.model ?: store.models.first())
+        go(Page.Add)
+    }
+
+    /** To the skins; [use] puts one on a phone. */
+    fun skins(use: (String) -> Unit) {
+        go(Page.Skins)
+        useSkin = use
+    }
 
     /** Go to a page, from which Back leads here again. */
     fun go(to: Page) {
         if (to == page) return
+        leave()
         if (to == Page.Running || to == Page.Home) before.clear() else before += page
         page = to
     }
 
+    private fun leave() {
+        useSkin = null
+        // Its button belongs to the page.
+        snackbar.currentSnackbarData?.takeIf { it.visuals.actionLabel != null }?.dismiss()
+    }
+
     /** False if there is nowhere to go back to. */
     fun back(): Boolean {
+        if (page == Page.Add && draft!!.back()) return true
+        leave()
         page = before.removeLastOrNull() ?: if (page == Page.Home) return false else Page.Home
         return true
     }
@@ -88,6 +137,10 @@ class Pages(first: Page, private val scope: CoroutineScope) {
 
     /** Do something that can fail. If it takes a moment, [what] stands on the screen meanwhile. */
     fun work(what: String?, failure: String, work: suspend () -> Unit) {
+        run(what, failure, work)
+    }
+
+    private fun run(what: String?, failure: String, work: suspend () -> Unit): Job =
         scope.launch {
             busy = what
             try {
@@ -96,13 +149,20 @@ class Pages(first: Page, private val scope: CoroutineScope) {
                 fail(failure, reason(e.reason))
             } finally {
                 busy = null
+                part = null
+                stop = null
             }
         }
+
+    /** The same for what takes long: it says how far it is, and the user can cancel it. */
+    fun transfer(what: String, failure: String, work: suspend (progress: (Float) -> Unit) -> Unit) {
+        val job = run(what, failure) { work { part = it } }
+        if (job.isActive) stop = { job.cancel() }
     }
 }
 
 /** What the pages ask for that is different on Android and on a computer. */
-class Ways(
+data class Ways(
     /** Boot this phone and show it. */
     val start: (Entry) -> Unit,
     /** Show this phone, which is on. */
@@ -110,6 +170,15 @@ class Ways(
     val home: () -> Unit,
     /** Restart it, after the question. */
     val restart: (Entry) -> Unit,
+    /** Let the user choose files, one or several. The paths of real files, or none. */
+    val pick: suspend (Boolean) -> List<String>,
+    /** They are not needed any more. Only copies are deleted. */
+    val forget: () -> Unit,
+    /** Let the user choose where a file of this name goes, and write it to the path. False if he did not. */
+    val save: suspend (String, suspend (String) -> Unit) -> Boolean,
+    val preferences: Preferences,
+    val haptics: Haptics,
+    val quickStart: (Boolean) -> Unit,
 )
 
 /** The page of a window. [running] draws the phone; [phone] is the one to which a bar leads back from all
@@ -123,21 +192,44 @@ fun PagesScreen(pages: Pages, store: Store, ways: Ways, phone: Phone?, modifier:
         if (page == Page.Running) return@AnimatedContent running()
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
             Column {
-                Box(Modifier.weight(1f)) {
+                BoxWithConstraints(Modifier.weight(1f)) {
+                    val wide = maxWidth >= 600.dp
+                    fun model(id: String) = store.models.find { it.id == id }
                     when (page) {
                         Page.Home -> Home(pages, store, ways)
                         is Page.PhoneSettings -> store.all.find { it.id == page.id }?.let { PhoneSettings(it, pages, store, ways) }
+                        Page.Add -> if (wide) {
+                            Home(pages, store, ways)
+                            Dialog({ pages.back() }, DialogProperties(dismissOnClickOutside = false, usePlatformDefaultWidth = false)) {
+                                Surface(
+                                    Modifier.padding(24.dp).width(560.dp), MaterialTheme.shapes.extraLarge,
+                                    MaterialTheme.colorScheme.surfaceContainerHigh,
+                                ) { AddPhone(pages, store, ways, dialog = true) }
+                            }
+                        } else AddPhone(pages, store, ways, dialog = false)
+                        Page.Skins -> Library(pages, store, ways)
+                        Page.Settings -> Settings(pages, store, ways)
+                        Page.Models -> Models(pages, store)
+                        is Page.OneModel -> model(page.id)?.let { OneModel(it, pages, store) }
+                        is Page.AddFirmware -> model(page.model)?.let { AddFirmware(it, pages, store, ways) }
                         Page.Running -> Unit
                     }
-                    SnackbarHost(pages.snackbar, Modifier.align(Alignment.BottomCenter).widthIn(max = 600.dp))
+                    // Above the button in the corner.
+                    val up = if (page == Page.Home || page == Page.Skins) 72.dp else 0.dp
+                    SnackbarHost(pages.snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = up).widthIn(max = 600.dp))
                 }
                 if (phone != null && phone.status.state.on) PhoneBar(phone, store) { pages.go(Page.Running) }
             }
         }
     }
+    pages.found?.let { ImportDialog(it, pages, store, ways) }
     pages.busy?.let { what ->
-        AlertDialog({}, confirmButton = {}, text = {
-            Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+        val part = pages.part
+        AlertDialog({}, confirmButton = { pages.stop?.let { TextButton(it) { Text("Cancel") } } }, text = {
+            if (part != null) Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("$what ${(part * 100).toInt()} %")
+                LinearProgressIndicator({ part }, Modifier.fillMaxWidth())
+            } else Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 3.dp)
                 Text(what)
             }
