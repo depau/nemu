@@ -288,6 +288,20 @@ Other documents refer to these numbers.
       from the start. On Android too, with several windows of the app, but that
       is not urgent; picture-in-picture shows only one there. So nothing below
       the screens may assume that there is one running phone.
+14. **2026-12-27, user — firmware links, distribution, backups.** "i'm not
+    publishing the app to any store, just obtainium. i'm planning to add a
+    public page anyway, so i'd actually do both a and b (i was thinking the
+    website could have a catalog of the phones and the hardware)", and
+    "backups: yes, export/import only works".
+    - The profiles that come with Nemu carry links to places that have
+      firmware, and so may a user's own file. "Add firmware" shows them, and a
+      link to the phone's page on the website.
+    - The website has a catalog of the phones and their hardware, made from
+      the profiles.
+    - Nemu itself still contains no firmware (firmware-sourcing.md). A build
+      with `nemu.firmware` is private and never becomes a release.
+    - Android does not back up the app's data to the user's Google account.
+      Phones leave the device only by export.
 
 
 ## Validation plan

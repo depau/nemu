@@ -4,6 +4,7 @@ Not legal advice. Working position shared by every surveyed project; nothing her
 
 ## Position
 
+- **Nemu links to places that have firmware** (user, 2026-12-27; architecture.md, decision 14). Stores may refuse such an app; it is not meant for one.
 - **nemu ships no firmware, ever.** Users run dumps of their own devices or firmware update packages they lawfully obtained, converted with our tooling into a loadable image. Same as virtually all preservation-oriented emulator projects.
 - Firmware remains Nokia copyright; there is no known Nokia/HMD takedown against emulators or firmware archives, but do not rely on that. All target firmware is unencrypted (DCT3 was checksums-only; S40-era `.mcusw` never encrypted).
 - Dumping your own phone's flash over its service port is standard device-owner maintenance (backup), akin to ripping your own game cartridges — done with user-owned hardware, outside nemu.
