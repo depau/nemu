@@ -123,6 +123,7 @@ North-star interaction (user's): plug nemu into a Windows VM running **Nokia PC 
 - Unknown to research when we get there: which USB controller RM-561 has (likely MUSB/OTG-class or NXP ISP-derived).
 - **Corrected 2026-12-27 by live-phone probe** ([live 2700 probe](research/2026-12-27-live-2700-probe.md)): the phone does NOT multiplex services over one serial stream. It exposes a CDC-WHCM composite with **seven separate channels**: AT modem, three OBEX, vendor serial, Phonet, and one unidentified (15 USB interfaces; VID `0421:028f`, bcdDevice 9.97). Phase A therefore means emulating each service protocol *on its own channel*, each mapped to a host pty or TCP socket. Same trick as djr's FBUS PTY (Gammu connects today on 3310), just per-channel.
 - Phase A note: the DKU-2-era single-stream description above is kept for history; it was wrong for RM-561.
+- **Settled 2026-12-27** ([USB report](research/2026-12-27-rm561-usb.md)): the controller is TI's OMAP USB device controller with its OTG block. With it modelled in a probe, the unmodified firmware served all channels itself to a Linux guest. So full USB (phase B) comes first and is cheaper than one stand-in per protocol (phase A). The bullets about an unidentified controller are kept for history.
 - **USB controller still unidentified, constrained**: needs 9 IN + 7 OUT endpoints, which makes ISP1362 unlikely; MUSB/OTG-class or TI's OMAP full-speed controller remain candidates. Cheap next probe: find the descriptor strings in the MCUSW image and trace the code that sends them.
 
 ## Decisions
@@ -186,6 +187,38 @@ Other documents refer to these numbers.
    The UI becomes Material Design with Nokia flavor allowed through a
    legally usable near-Nokia typeface (Nokia Sans/Pure themselves are
    proprietary); future features stay unwired but the IA reserves space.
+
+10. **2026-12-27, user — connectivity and identity** (evidence and plans:
+    the [internet](research/2026-12-27-rm561-internet.md),
+    [Bluetooth](research/2026-12-27-rm561-bluetooth.md) and
+    [feature](research/2026-12-27-rm561-feature-inventory.md) reports).
+    - Order: sound and vibration, memory card, Bluetooth between emulators,
+      then SIM and network. This approves work on the network, which item 7
+      had put behind a checkpoint.
+    - A test SIM is on by default, for every phone, with a switch: it avoids
+      the question at the start, and the 3310 needs a card.
+    - Bluetooth between two nemus runs over the network. The proxy on
+      Android's own Bluetooth is dropped for now, not forbidden; the report
+      keeps what was found, in case it is explored later. A real Nokia is
+      reached through a USB adapter.
+    - Identifiers (Bluetooth address, serial number, IMEI and the like) are
+      random, kept with each saved phone, and can be reset in the settings of
+      that phone. This replaces the rule against invented device identity in
+      item 3, for these values. The synthetic DRM key stays
+      a separate decision.
+    - An HTTPS proxy inside nemu is acceptable if it is optional and off by
+      default.
+    - Emergency calls: nemu never places real calls, and says so.
+    - Memory card: if nemu is killed while the phone writes, that is the same
+      as pulling the battery.
+    - nemu does not start a phone for an alarm. Whether a phone goes on running
+      while the app is not in front is a setting, on by default, through a
+      foreground service that runs until the user stops it. With the device's
+      screen off the phone is paused by default, because it would otherwise keep
+      the processor awake. Going home from a running phone shows its display as
+      picture-in-picture and the phone goes on: a setting, on by default.
+    - Emulators form groups over Wi-Fi or on one computer: after joining once,
+      the members see each other as if in Bluetooth range.
 
 ## Validation plan
 
