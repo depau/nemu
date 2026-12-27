@@ -215,12 +215,26 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
         cts-offset 0x134 evidence="M"
         dma-request 0xB evidence="M"
     }
-    // Pins 0x40 to 0x4D. Output set/clear at PA 0x20031CD4/0x20031CD8. At the base:
+    // Pins 0x40 up. Output set/clear at PA 0x20031CD4/0x20031CD8 (driver table at
+    // 0xF0EC2DAC). At the base:
     // +0x08 level, +0x10/+0x14 interrupt enable/disable, +0x20 clear, +0x34/+0x38
     // interrupt on high/low (0xF03D38F0..0xF03D39CE). Line 215 serves the whole
     // bank, 207 only pin 0x45 (table at 0xF0EC35B8).
     component "gpio" id="gpio-2" evidence="M" base=0x20031DC0 va=0xFFD31DC0 irq=215 {
         pin-45-irq 207 evidence="M"
+        // Bit n: pin 0x4F + n follows the output register instead of its own
+        // function. The self-tests set it before they drive a pin (0xF0479694).
+        function-addr 0x20031CA0 evidence="I"
+        // Test loops inside AVILMA and BETTY, from the self-tests (0xF0479752 to
+        // 0xF0479B54). Unless these pass, the phone starts in mode 8, "self-test
+        // failed". The first three also check that an open loop is dead.
+        // "input" is a bit of +0x08; it is not the read-back of the pin with the
+        // same number.
+        loop-ear-1 "pin 0x50 to input 16: avilma 0x19 bit 13 = 1, 0x18 bits 5..7 = 0" evidence="M"
+        loop-ear-2 "pin 0x4F to input 16: avilma 0x19 bit 13 = 1, 0x18 bits 5..7 = 4" evidence="M"
+        loop-sim "pin 0x51 to input 17: avilma 0x0E bit 13 = 1, pin 0x52 high" evidence="M"
+        // With other chips than AVILMA the firmware uses betty 7 bit 2 (0xF0479A7A).
+        loop-sleep "pin 0x54 to input 18: avilma 0x0E bit 13 = 1, betty 7 bit 4 = 1" evidence="I"
     }
     // Six one-shot channels at +0x480 + 0x400 * n, lines 0 to 5 (0xF03D2DEE), and
     // four ring-buffer channels at +0x1C80, lines 6 to 9 (0xF03D30B4). nemu runs
@@ -276,6 +290,14 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
     // LED driver. Address and registers from the boot's writes: 0xAF to registers
     // 5..7 (their reset value on this chip), then reset, enable, currents, config.
     component "lp5521" evidence="M" bus="i2c0" addr=0x32
+    // Headphone amplifier. The writes of its init (0xF011CCFE) fit the registers in
+    // Linux's tpa6130a2.h, and so does the address. Without an answer the audio
+    // task waits forever, and with it the start of all services. Pin 0x2D is
+    // toggled before the first access (0xF011CD6C), probably its shutdown input.
+    component "tpa6130a2" evidence="H" bus="i2c0" addr=0x60 {
+        version-register 4 evidence="H"
+        version 2 evidence="I"  // Linux knows 1 and 2; the firmware checks bits 4..7 only
+    }
     // Bluetooth/FM. The patch the firmware loads into it says "BCM2048A1". If it
     // stays silent for 2.5 s, the firmware resets (docs/bringup/rm561-boot-log.md).
     // Pins in GPIO bank 2: 0x40 = reset (low), 0x43 = holds the host awake, 0x45 =

@@ -21,6 +21,7 @@
 //! | 0 of both | chip ID; bits 8 to 12 pick the type (table at 0xF0EC2A54) |
 //! | 1 of both | interrupt status, write 1 to clear; no source is modelled |
 //! | AVILMA 8 | ADC: channel in bits 10 to 13, result in bits 0 to 9 (0xF03D2118) |
+//! | AVILMA 0x0E, 0x18, 0x19, BETTY 7 | switches of the pin loops, see [`crate::gpio`] |
 //! | AVILMA 0x16 | status: bit 8 = battery present, bit 12 = charger present |
 
 use std::collections::BTreeMap;
@@ -32,8 +33,8 @@ use crate::{note, MmioLog};
 
 pub(crate) const BASE: u32 = 0x2003_0700;
 
-const AVILMA: u32 = 1;
-const BETTY: u32 = 2;
+pub(crate) const AVILMA: u32 = 1;
+pub(crate) const BETTY: u32 = 2;
 
 /// The IDs the check at 0xF0479B56 expects for this pair: 0x2xx with bit 7 set
 /// (which Linux calls the Vilma bit) and 0xBxx \[M\]. The revision bits are
@@ -75,7 +76,8 @@ pub struct CbusState {
 }
 
 impl CbusState {
-    fn chip_read(&self, device: u32, register: u32) -> u16 {
+    /// What a read of this register returns.
+    pub(crate) fn chip_read(&self, device: u32, register: u32) -> u16 {
         let stored = self.regs.get(&(device, register)).copied().unwrap_or(0);
         match (device, register) {
             (AVILMA, 0) => AVILMA_ID,

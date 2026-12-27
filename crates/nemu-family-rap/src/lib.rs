@@ -42,6 +42,7 @@ pub mod bootinfo;
 pub mod cbus;
 pub mod dma;
 pub mod dsp;
+pub mod gpio;
 pub mod i2c;
 pub mod intc;
 pub mod nor;
@@ -57,10 +58,11 @@ use nemu_core::Component;
 use nemu_cpu_arm926::{uc_error, Cpu, RegisterARM};
 use nemu_firmware::FpsxImage;
 
-use bluetooth::{Bluetooth, BtState, Gpio};
+use bluetooth::{Bluetooth, BtState};
 use cbus::{Cbus, CbusState};
 use dma::{Dma, DmaState};
 use dsp::{Dsp, DspState};
+use gpio::{Gpio, GpioState};
 use i2c::{I2cState, RapI2c};
 use intc::{IntcState, RapIntc};
 use nor::Nor;
@@ -117,16 +119,18 @@ const CPU_HZ: u128 = 235_000_000;
 /// 0x20030000 window is split around the CBUS and I2C controllers, GPIO bank 2
 /// and the DSP's start bit, the 0x20040000 window around the semaphore block,
 /// the DSP's doorbell and the DMA controller.
-pub const PERIPHERALS: [(&str, u32, u32); 24] = [
+pub const PERIPHERALS: [(&str, u32, u32); 26] = [
     ("block-14000000", 0x1400_0000, 0x1000),
     ("block-20010000", 0x2001_0000, 0x1000),
     ("lcd (0x20022200)", 0x2002_0000, 0x3000),
     ("block-20030000", 0x2003_0000, 0x700),
     ("cbus", cbus::BASE, 0x40),
-    ("pin-mux (0x20031C00)", 0x2003_0740, 0x1590),
-    ("gpio-2", bluetooth::OUTPUT_BASE, 0x10),
+    ("pin-mux (0x20031C00)", 0x2003_0740, 0x1560),
+    ("gpio-2", gpio::FUNCTION, 4),
+    ("pin-mux (0x20031C00)", 0x2003_1CA4, 0x2C),
+    ("gpio-2", gpio::OUTPUT_BASE, 0x10),
     ("pin-mux (0x20031C00)", 0x2003_1CE0, 0xE0),
-    ("gpio-2", bluetooth::INPUT_BASE, 0x40),
+    ("gpio-2", gpio::INPUT_BASE, 0x40),
     ("pin-mux (0x20031C00)", 0x2003_1E00, 0x400),
     ("i2c", i2c::BASE, 0x40),
     ("clock", 0x2003_2240, 0xAD8),
@@ -305,6 +309,13 @@ impl TimersState {
         }
     }
 
+    /// When the next running timer expires, in retired instructions.
+    pub fn next_expiry(&self) -> Option<u64> {
+        let timer44 = self.armed.then(|| self.loaded_at + u64::from(self.load) * TIMER44_TICK_INSNS);
+        let timer36 = self.timer36_zero.map(|zero| (zero.max(0) as u128 * CPU_HZ).div_ceil(TIMER36_HZ) as u64);
+        timer44.into_iter().chain(timer36).filter(|&t| t > self.now).min()
+    }
+
     fn timer36_now(&self) -> i64 {
         (u128::from(self.now) * TIMER36_HZ / CPU_HZ) as i64
     }
@@ -437,6 +448,7 @@ impl PhysBus {
         dsp: &Arc<Mutex<DspState>>,
     ) -> Self {
         let intc = &bt.intc;
+        let pins = Arc::new(Mutex::new(GpioState::default()));
         let mut regs = nemu_core::Bus::new();
         for (name, base, size) in PERIPHERALS {
             let comp: Box<dyn Component> = match name {
@@ -468,7 +480,15 @@ impl PhysBus {
                     name,
                     ready: &[(0x2208, 0x8)],
                 }),
-                "gpio-2" => Box::new(Gpio { base, chip: bt.clone(), timers: timers.clone(), log: log.clone() }),
+                "gpio-2" => Box::new(Gpio {
+                    base,
+                    state: pins.clone(),
+                    bluetooth: bt.state.clone(),
+                    cbus: cbus.clone(),
+                    timers: timers.clone(),
+                    intc: intc.clone(),
+                    log: log.clone(),
+                }),
                 "dma" => Box::new(Dma { state: bt.dma.clone(), intc: intc.clone(), log: log.clone() }),
                 "dsp" => Box::new(Dsp {
                     base,
@@ -684,7 +704,7 @@ impl RapMachine {
         let mmio = MmioLog::default();
         let intc = Arc::new(Mutex::new(IntcState::default()));
         let timers = Arc::new(Mutex::new(TimersState::default()));
-        let i2c = Arc::new(Mutex::new(I2cState::new(vec![i2c::LP5521])));
+        let i2c = Arc::new(Mutex::new(I2cState::new(&[i2c::LP5521, i2c::TPA6130A2])));
         let cbus = Arc::new(Mutex::new(CbusState::default()));
         let bluetooth = Arc::new(Mutex::new(BtState::default()));
         let dma = Arc::new(Mutex::new(DmaState::default()));

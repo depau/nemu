@@ -22,9 +22,9 @@
 //! once, then for each bit runs its routine and *afterwards* clears the bit. So
 //! the next event is raised by the clear, not by the data access.
 //!
-//! The only client so far is the LP5521 LED driver, which the firmware only
-//! writes to. So a target is just an address that acknowledges: it takes any
-//! write and reads as 0. Other addresses do not acknowledge.
+//! A target is a file of byte registers. The first byte of a write selects a
+//! register, and the pointer moves on with every byte after it, in both
+//! directions. Other addresses do not acknowledge.
 
 use std::sync::{Arc, Mutex};
 
@@ -39,6 +39,15 @@ pub const IRQ: u32 = 123;
 /// the LP5521's current registers, then resets, enables and configures it in the
 /// order Linux's leds-lp5521 driver does \[M\].
 pub const LP5521: u16 = 0x32;
+/// Headphone amplifier. The init at 0xF011CD6C writes 0xC0 to registers 1 and 2,
+/// 3 to register 3 and 1 to register 1. On the TPA6130A2 that is: both channels
+/// on, both muted, outputs high-impedance, shutdown (Linux's tpa6130a2.h). The
+/// address is that chip's as well \[H\].
+pub const TPA6130A2: u16 = 0x60;
+/// Its version register, which Linux expects to read 1 or 2 \[H\]. The firmware
+/// wants bits 4 to 7 clear; with 1 in the top two it takes the chip for another
+/// type, and it asserts on anything else (0xF011CD32) \[M\].
+const TPA6130A2_VERSION: (u8, u8) = (4, 2);
 /// One of the revisions the driver accepts; the real value is unknown \[I\].
 const REVISION: u32 = 0x32;
 
@@ -95,6 +104,9 @@ impl std::fmt::Display for Transfer {
         for b in &self.bytes {
             write!(f, " {b:02X}")?;
         }
+        if self.target == TPA6130A2 {
+            write!(f, " (TPA6130A2)")?;
+        }
         if let (LP5521, false, Some(reg)) = (self.target, self.read, self.bytes.first()) {
             let name = match reg {
                 0x00 => "enable",
@@ -111,21 +123,44 @@ impl std::fmt::Display for Transfer {
     }
 }
 
+struct Target {
+    address: u16,
+    pointer: u8,
+    regs: [u8; 256],
+}
+
+impl Target {
+    fn new(address: u16) -> Self {
+        let mut regs = [0; 256];
+        if address == TPA6130A2 {
+            regs[TPA6130A2_VERSION.0 as usize] = TPA6130A2_VERSION.1;
+        }
+        Self { address, pointer: 0, regs }
+    }
+
+    /// The register at the pointer, which moves on.
+    fn next(&mut self) -> &mut u8 {
+        let r = &mut self.regs[self.pointer as usize];
+        self.pointer = self.pointer.wrapping_add(1);
+        r
+    }
+}
+
 #[derive(Default)]
 pub struct I2cState {
     regs: [u32; 16],
     stat: u32,
     /// Bytes of the current transfer still to move.
     left: u32,
-    /// Addresses that acknowledge.
-    targets: Vec<u16>,
+    targets: Vec<Target>,
     /// Every transfer so far, in order.
     pub transfers: Vec<Transfer>,
 }
 
 impl I2cState {
-    pub fn new(targets: Vec<u16>) -> Self {
-        Self { targets, ..Self::default() }
+    /// A bus with chips at these addresses.
+    pub fn new(targets: &[u16]) -> Self {
+        Self { targets: targets.iter().map(|&a| Target::new(a)).collect(), ..Self::default() }
     }
 
     fn irq(&self) -> bool {
@@ -134,7 +169,7 @@ impl I2cState {
 
     fn start(&mut self, icount: u64, control: u32) {
         let target = self.regs[SA as usize / 4] as u16;
-        let acked = self.targets.contains(&target);
+        let acked = self.targets.iter().any(|t| t.address == target);
         let read = control & TRANSMIT == 0;
         self.transfers.push(Transfer { icount, target, read, acked, bytes: Vec::new() });
         self.left = self.regs[CNT as usize / 4];
@@ -161,10 +196,20 @@ impl I2cState {
     fn data(&mut self, value: u32) -> u32 {
         let n = self.left.min(2);
         self.left -= n;
-        if let Some(t) = self.transfers.last_mut() {
-            t.bytes.extend_from_slice(&value.to_le_bytes()[..n as usize]);
+        let mut bytes = value.to_le_bytes();
+        let Some(t) = self.transfers.last_mut() else { return value };
+        let Some(chip) = self.targets.iter_mut().find(|c| c.address == t.target) else { return value };
+        for b in &mut bytes[..n as usize] {
+            if t.read {
+                *b = *chip.next();
+            } else if t.bytes.is_empty() {
+                chip.pointer = *b;
+            } else {
+                *chip.next() = *b;
+            }
+            t.bytes.push(*b);
         }
-        value
+        u32::from_le_bytes(bytes)
     }
 
     fn read(&mut self, offset: u32) -> u32 {
@@ -252,7 +297,7 @@ mod tests {
     fn controller() -> (RapI2c, Arc<Mutex<IntcState>>) {
         let intc = Arc::new(Mutex::new(IntcState::default()));
         let c = RapI2c {
-            state: Arc::new(Mutex::new(I2cState::new(vec![LP5521]))),
+            state: Arc::new(Mutex::new(I2cState::new(&[LP5521, TPA6130A2]))),
             timers: Default::default(),
             intc: intc.clone(),
             log: Default::default(),
@@ -337,6 +382,26 @@ mod tests {
         service(&mut c, &intc, &mut vec![]);
         assert_eq!(c.read(STAT) & (SINGLE | EVENTS), DONE);
         assert_eq!(c.state.lock().unwrap().transfers[1].bytes.len(), 3);
+    }
+
+    /// The two ways the amplifier's driver reads its version register: five bytes
+    /// without choosing a register (0xF011CBBC), and one after writing its number.
+    #[test]
+    fn amplifier_registers_read_from_the_pointer_and_keep_writes() {
+        let (mut c, intc) = controller();
+        init(&mut c);
+        let mut transfer = |count, control, mut tx: Vec<u8>| {
+            begin(&mut c, TPA6130A2, count, control | START);
+            while service(&mut c, &intc, &mut tx) != DONE {}
+            c.write(CON, ENABLE | STOP);
+            c.write(STAT, DONE);
+            c.write(CON, ENABLE);
+            c.state.lock().unwrap().transfers.last().unwrap().bytes.clone()
+        };
+        assert_eq!(transfer(5, 0x400, vec![]), [0, 0, 0, 0, 2]);
+        transfer(2, 0x600, vec![2, 0xC0]);
+        transfer(1, 0x600, vec![2]);
+        assert_eq!(transfer(3, 0x400, vec![]), [0xC0, 0, 2]);
     }
 
     #[test]

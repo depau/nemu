@@ -6,6 +6,163 @@ first. Evidence tags as in [phones-as-data.md](../phones-as-data.md).
 Reproduce with `cargo run --example nemu-boot-rm561` (needs your own
 `rm561__09.98.mcusw`; pass its path if it is not in `firmware/`).
 
+## 2026-12-27 (afternoon): self-tests pass, normal mode; stops at the missing PPM image
+
+**Result:** the four pin-loop self-tests pass and the start mode is 1, normal. The
+firmware starts its services group by group. Groups 0 and 1 complete; while it creates
+group 2 it reads the PPM image (texts and fonts) at VA 0xF14E0000, which is not mapped,
+and takes a data abort at icount 224.4 M. This is a new stop, earlier in time than the
+idle below but further into the boot.
+
+### Iterations
+
+| Item | 1 | 2 | 3 |
+|---|---|---|---|
+| Change | pin loops | stall detector waits for the next timer | headphone amplifier at I2C address 0x60 |
+| Start mode | 1 | 1 | 1 |
+| End | reported as a stall at 122.0 M | idle, limit 4000 M | data abort, pc 0xF061FD84 (Thumb), icount 224417271 |
+| Cause | false alarm: 0xF01777A4 waits 500 ms for a keypad scan by timer 36 | the audio task waits forever for the amplifier | PPM not mapped |
+| IRQs delivered | 0 | 140 | 29 |
+| Service groups done | | 0 | 0, 1 |
+
+### The self-tests
+
+All four use one routine, 0xF04796F2: set an output, wait 50 us, the input must be
+high; clear the output, wait 50 us, the input must be low. The return value is 1 if both
+hold. The tests differ in how they connect the two \[M\]:
+
+| Test | Output | Input bit | Connection | Counter-check |
+|---|---|---|---|---|
+| EAR_DATA, 1st half (0xF04797A0) | 0x50 | 16 | AVILMA 0x19 bit 13, with 0x18 bits 5 to 7 = 0 | bit 13 = 0 |
+| EAR_DATA, 2nd half (0xF0479862) | 0x4F | 16 | the same bit, with 0x18 bits 5 to 7 = 4 | bit 13 = 0 |
+| SIM_CLK (0xF047990C) | 0x51 | 17 | AVILMA 0x0E bit 13, output 0x52 high | bit 13 = 0 |
+| SIM_IO_CTRL (0xF04799B0) | 0x51 | 17 | the same | output 0x52 low |
+| SLEEP_X (0xF0479A46) | 0x54 | 18 | AVILMA 0x0E bit 13 and BETTY 7 bit 4 | none |
+
+- In a counter-check the input must **not** follow. So a constant pass, or an input that
+  reads back the output with the same number, fails the tests. An open input reads low
+  \[I\].
+- Results: 0 = passed, 6 = the loop is dead, 5 = it follows although it is open.
+  SIM_IO_CTRL reports both failures as 6, SLEEP_X as 1. SLEEP_X
+  also wants BETTY register 2 bit 7 clear.
+- 0x20031CA0 bit n is set before pin 0x4F + n is driven and restored after it. nemu
+  drives these pins only while the bit is set \[I\].
+- **SLEEP_X depends on the power chips.** With an AVILMA (ID 0x2xx, bit 7 set), or with
+  the ID 0x35x in the second chip, the firmware uses BETTY 7 bit 4, otherwise bit 2
+  (0xF0479A7A). Our IDs select bit 4. The test is skipped as "4" for two values
+  of the ASIC ID.
+- The tests also set AVILMA 0x18 bit 4 and 0x1A bits 12 and 13 and clear 0x1C bit 3.
+  No check depends on them, so the model ignores them.
+
+All four now return 0. ST_UEM_CBUS_IF and ST_BACKLIGHT still pass and ST_TAHVOINT still
+fails, which gives the combined verdict 0xA. 0xF044BA46 leaves the mode alone for 0,
+0xA and 0xB. **lori47's switches (AVILMA 0x0E and 0x19, bit 13) are right** but not
+complete: the route in 0x18, output 0x52 and BETTY 7 are needed as well.
+
+### How the services start
+
+Task 52 (entry 0xF0B7C320, state at 0xD80AAB10) goes through a list of groups for the
+mode, for normal mode at 0xF0ED42A0: 0 to 15, 17 and 19 to 25. Mode 8 has only 0, 1
+and 2 \[M, lori47\]. For each group it asks the owners to create their services
+(command 0x80), waits for all answers (0x81), starts them (0x82, answer 0x83) and goes
+on (0x84). One service that does not answer stops everything after it. The sender is
+0xF0463368.
+
+### The amplifier
+
+In iteration 2 the first owner in group 1, CM_AUDIO, never answered. Its init
+(0xF011CD6C) reads I2C address 0x60 and then waits for a semaphore (0x47) for good. This
+corrects the entry below: the client at 0x60 did not "give up". It hung in mode 8 too,
+only nothing showed it.
+
+The chip is a **TPA6130A2 headphone amplifier** \[H\]: the address and the init values
+fit the registers in Linux's `tpa6130a2.h` (0xC0 to control, 0xC0 to volume and mute, 3
+to output impedance, then 1 = shutdown). The firmware reads register 4, the version, and
+wants bits 4 to 7 clear. nemu answers with 2 \[I\]. lori47 took this client for the
+keypad light.
+
+I2C targets are now byte registers behind a pointer, for the LED driver as well.
+
+### New DSP messages
+
+Three to resource 0xF3 from the audio service (0x64, 0x1B, 0x30) got no answer, and the
+start of group 1 completed without one.
+
+### Why it stops
+
+1. 0xF061FD7C loads the word at 0xF14E0000 and compares it with 0x50504D00 (the bytes
+   00 "MPP") or 0x50504D56. The address is a constant in the code (0xF061FEB8).
+2. 0xF14E0000 is flash offset 0x1520000 seen through the window of the MCUSW. The boot
+   info gives that window the size of the MCUSW, so it ends at 0xF1252000. Above it
+   the firmware's page table has only the filler 0x00000072: domain 3, to which the
+   domain register (0x14) gives no access. Hence DFSR 0x39, a domain fault. The
+   linear window at 0xC1520000 is mapped.
+3. The flash is empty there too. The PPM is a file of its own,
+   `rm561__09.98.ppm_mh`, and the boot example loads only the `.mcusw`.
+
+### Next fix
+
+Load the PPM file into the flash: 399 records from 0x1520000 to 0x1B592C0. The first
+bytes are 00 "MPPV 09.98", as the check wants. Then map it at 0xF14E0000. The
+probable way is a type-8 boot tag that reaches beyond the MCUSW; how the real boot
+loader lists it is unknown. The content image (0x2160000, at 0xF2120000 by the same
+rule) will be next in line.
+
+No decision by the user is needed.
+
+### Stall detector
+
+The boot example takes a tight loop for a stall. With IRQs on it now runs to the expiry
+of the next timer before it decides.
+
+### How this maps onto the proposed bus schema
+
+The loops connect a pin of one component to a pin of the same one, under the control of
+registers of two others. An `irq`-like single reference cannot say that, so the profile
+lists them as text and the wiring stays in Rust.
+
+### Transcript
+
+Parts that match the entry below left out.
+
+```text
+reset, entry 0xF01003D0, tags at 0x18020000, image table at 0x18010800
+  ...
+  stop: fault EXCEPTION
+  pc 0xF061FD84 (Thumb, Flash), icount 224417271
+  exception: DFSR 0x39 IFSR 0x0 FAR 0xF14E0000
+  r0-r12: F14E0000 0 50504D00 0 D8D170D8 53494E44 4E455854 D8D170D8 0 0 0 0 53494E44
+  sp D8D17094 lr F061FDBB cpsr 6000013F sctlr 0009317F
+  IRQs delivered 29, INTC pending None, timer-44 load 0x1EC6
+  secure-ROM calls (HLE): 11
+  I2C transfers: 21
+    0x60 read 00 00 00 00 02 (TPA6130A2), icount 223244869
+    0x60 write 04 (TPA6130A2), icount 223274374
+    0x60 read 02 (TPA6130A2), icount 223287231
+    0x60 write 01 C0 (TPA6130A2), icount 223288864
+    0x60 write 02 C0 (TPA6130A2), icount 223295562
+    0x60 write 03 03 (TPA6130A2), icount 223317082
+    0x60 write 01 01 (TPA6130A2), icount 223324258
+    0x60 write 02 00 (TPA6130A2), icount 223331508
+    0x60 write 02 (TPA6130A2), icount 223374496
+    0x60 read 00 (TPA6130A2), icount 223380485
+    0x60 write 02 C0 (TPA6130A2), icount 223382100
+    0x60 write 01 00 (TPA6130A2), icount 223426413
+  Bluetooth packets: 0
+  DSP messages: 11
+    to DSP  : resource 0xF3: 12 7C 00 F3 00 08 06 49 00 64 05 06 04 18, no answer, icount 223444630
+    to DSP  : resource 0xF3: 12 7C 00 F3 00 9E 06 49 00 1B 00 0D 00 00 00 0C 00 01 00 00 00 00 00 00 ... 164 bytes, no answer, icount 223451811
+    to DSP  : resource 0xF3: 12 7C 00 F3 00 06 06 49 00 30 00 00, no answer, icount 223466166
+  CBUS registers used: 48
+  recent blocks: F061FD84
+  Flash 0xF0100000+0x1152000: 6718 loads, 0 stores
+  Flash 0x00000000+0x4000000: 1026165 loads, 10141 stores
+  Flash 0x30100000+0x1152000: 1226711 loads, 0 stores
+  Ram 0x08000000+0x100000: 28047 loads, 9752 stores
+  Ram 0x18000000+0x2000000: 40246420 loads, 5796739 stores
+  registers touched: 191
+```
+
 ## 2026-12-27 (noon): the DSP registers; boots to a stable idle in self-test-fail mode
 
 **Result:** device 0x7C registers at icount 123.79 M and the reset at 1353.9 M is

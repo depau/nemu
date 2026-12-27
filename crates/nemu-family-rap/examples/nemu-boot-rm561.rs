@@ -41,14 +41,19 @@ enum Stop {
 }
 
 /// Do pc, CPSR and all registers come back to their current values?
-fn loops(m: &mut RapMachine) -> bool {
+fn loops(m: &mut RapMachine, limit: u64) -> bool {
     let state = |m: &RapMachine| {
         let regs = (66..=78).map(Reg).chain([RegisterARM::SP, RegisterARM::LR, RegisterARM::CPSR]);
         (m.pc(), regs.map(|r| m.cpu.reg_read(r).unwrap()).collect::<Vec<_>>())
     };
     let start = state(m);
-    // two counter ticks, so that a wait on the counter does not look stuck
-    if m.run(2 * COUNTER_TICK_INSNS as usize).is_err() {
+    // Two counter ticks, so that a wait on the counter does not look stuck. With
+    // IRQs on, the loop may wait for the handler of the next timer (0xF01777A2).
+    let irqs_on = m.cpu.reg_read(RegisterARM::CPSR).unwrap() & 0x80 == 0;
+    let expiry = m.timers.lock().unwrap().next_expiry().filter(|_| irqs_on);
+    let wait = expiry.map_or(0, |t| t.saturating_sub(m.cpu.icount)) + 2 * COUNTER_TICK_INSNS;
+    let left = limit.saturating_sub(m.cpu.icount);
+    if m.run(wait.min(left) as usize).is_err() || wait >= left {
         return false;
     }
     // an error here comes back in the next chunk
@@ -70,11 +75,12 @@ fn run(m: &mut RapMachine, limit: u64) -> Stop {
         }
         println!("  icount {:>10}  pc 0x{:08X}", m.cpu.icount, m.pc());
         // ponytail: a poll that stores to memory is not detected and runs to
-        // the instruction limit; a loop waiting for an interrupt is reported
+        // the instruction limit; a loop waiting for an interrupt
+        // other than a timer's is reported
         if m.cpu.icount - before == CHUNK as u64
             && m.trail().len() <= STALL_BLOCKS
             && stores(m) == stores_before
-            && loops(m)
+            && loops(m, limit)
         {
             return Stop::Stall;
         }

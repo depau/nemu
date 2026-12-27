@@ -16,7 +16,7 @@
 //! | `0x20020124` | transmit data |
 //! | `0x20020134` | low byte: nonzero = clear to send, under hardware flow control |
 //!
-//! Pins, all in GPIO bank 2:
+//! Pins, all in GPIO bank 2 ([`crate::gpio`]):
 //!
 //! | Pin | Meaning |
 //! |---|---|
@@ -30,23 +30,10 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use nemu_core::Component;
+use crate::{dma::DmaState, intc::IntcState, PhysBus, CPU_HZ};
 
-use crate::{dma::DmaState, intc::IntcState, note, MmioLog, PhysBus, TimersState, CPU_HZ};
-
-/// Output registers of GPIO bank 2: `+0x04` sets pins, `+0x08` clears them.
-pub(crate) const OUTPUT_BASE: u32 = 0x2003_1CD0;
-const SET: u32 = OUTPUT_BASE + 0x04;
-const CLEAR: u32 = OUTPUT_BASE + 0x08;
-/// Input and interrupt registers of GPIO bank 2 (0xF03D38F0..0xF03D39CE \[M\]).
-pub(crate) const INPUT_BASE: u32 = 0x2003_1DC0;
-const LEVEL: u32 = INPUT_BASE + 0x08;
-const IRQ_ENABLE: u32 = INPUT_BASE + 0x10;
-const IRQ_DISABLE: u32 = INPUT_BASE + 0x14;
-const IRQ_ON_HIGH: u32 = INPUT_BASE + 0x34;
-const IRQ_ON_LOW: u32 = INPUT_BASE + 0x38;
-
-const RESET: u32 = 1 << 0;
+// Bits of GPIO bank 2.
+pub(crate) const RESET: u32 = 1 << 0;
 const HOST_WAKE: u32 = 1 << 3;
 const CTS: u32 = 1 << 5;
 
@@ -162,20 +149,33 @@ pub struct BtState {
     clear_at: Option<u64>,
     answers: VecDeque<(u64, Vec<u8>)>,
     /// Pin interrupts: enabled, and wanted level.
-    irq_enabled: u32,
-    irq_on_high: u32,
+    pub(crate) irq_enabled: u32,
+    pub(crate) irq_on_high: u32,
     /// Every packet so far, in order.
     pub packets: Vec<Packet>,
 }
 
 impl BtState {
-    fn pins(&self) -> u32 {
+    /// The bits of GPIO bank 2 that the chip drives.
+    pub(crate) fn pins(&self) -> u32 {
         (if self.running { HOST_WAKE } else { 0 }) | if self.clear_to_send { 0 } else { CTS }
+    }
+
+    /// The reset pin changed; low = reset.
+    pub(crate) fn reset_pin(&mut self, high: bool, now: u64) {
+        self.running = high;
+        if high {
+            self.clear_at = Some(now + START_INSNS);
+        } else {
+            self.clear_to_send = false;
+            self.clear_at = None;
+            self.answers.clear();
+        }
     }
 
     /// The driver always arms the level the pin does not have, so level and
     /// edge triggers give the same interrupts.
-    fn update_irq(&self, intc: &mut IntcState) {
+    pub(crate) fn update_irq(&self, intc: &mut IntcState) {
         let wanted = !(self.pins() ^ self.irq_on_high);
         intc.set_line(CTS_IRQ, self.irq_enabled & wanted & CTS != 0);
     }
@@ -217,51 +217,5 @@ impl Bluetooth {
             }
             s.packets.push(Packet { icount: now, to_chip: false, bytes });
         }
-    }
-}
-
-/// Registers of GPIO bank 2, in two windows.
-pub(crate) struct Gpio {
-    pub base: u32,
-    pub chip: Bluetooth,
-    pub timers: Arc<Mutex<TimersState>>,
-    pub log: MmioLog,
-}
-
-impl Component for Gpio {
-    fn read(&mut self, offset: u32) -> u32 {
-        let addr = self.base + offset;
-        if addr == LEVEL {
-            return self.chip.state.lock().unwrap().pins();
-        }
-        note(&self.log, addr, false, 0, "gpio-2");
-        0
-    }
-
-    fn write(&mut self, offset: u32, value: u32) {
-        let addr = self.base + offset;
-        let mut s = self.chip.state.lock().unwrap();
-        match addr {
-            CLEAR if value == RESET => {
-                s.running = false;
-                s.clear_to_send = false;
-                s.clear_at = None;
-                s.answers.clear();
-            }
-            SET if value == RESET => {
-                s.running = true;
-                s.clear_at = Some(self.timers.lock().unwrap().now + START_INSNS);
-            }
-            IRQ_ENABLE => s.irq_enabled |= value,
-            IRQ_DISABLE => s.irq_enabled &= !value,
-            IRQ_ON_HIGH => s.irq_on_high |= value,
-            IRQ_ON_LOW => s.irq_on_high &= !value,
-            _ => note(&self.log, addr, true, value, "gpio-2"),
-        }
-        s.update_irq(&mut self.chip.intc.lock().unwrap());
-    }
-
-    fn name(&self) -> &str {
-        "gpio-2"
     }
 }
