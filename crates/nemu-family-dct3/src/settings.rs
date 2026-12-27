@@ -45,6 +45,8 @@ pub(crate) fn new_phone(size: usize) -> Vec<u8> {
     eeprom[0xC50..0xCB0].fill(0xFF);
     // With 0 here the keys are locked.
     eeprom[0x34E0] = 0xFF;
+    // Games: lights off, sounds and shakes on, as in a real phone that nobody had played on.
+    (eeprom[0x1661], eeprom[0x1662]) = (1, 1);
     // The service command that was sent last: none.
     eeprom[0x758] = 0;
     // The start is animation 1, the hands. 2 is for Orange, 3 for Itineris; 0 is none.

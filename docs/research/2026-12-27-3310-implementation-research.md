@@ -399,7 +399,7 @@ RAM. The user's part, 0x79C to 0x4357, has to be **0**, as in two used phones an
 | 0x7A0, 0x7C5, 0x7EA | the user's text, the operator's text and the picture at the start |
 | 0xC50 to 0xCAF, 0x34E0 | stay 0xFF. With 0 in the second, the keys are locked |
 | 0x1534 | names of the profiles from "Silent" on, 5 of 0x14 bytes |
-| 0x1598 to 0x166F | the games. 0x159A is the level of Snake, 0 to 8 |
+| 0x1598 to 0x166F | the games. 0x159A is the level of Snake, 0 to 8; 0x1660, 0x1661 and 0x1662 are lights, sounds and shakes. In a real phone that nobody had played on: off, on, on |
 | 0x1670, 0x22F0 | picture messages, 8 of 0x190 and 6 of 0x100 bytes. A new phone from Nokia has some |
 | 0x3B4C | how the 6 profiles sound, 12 bytes each, see `settings.rs`. "Restore factory settings" writes Nokia's own \[H\] |
 

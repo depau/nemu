@@ -160,13 +160,17 @@ fn keys_click_and_the_nokia_tune_plays() {
 fn the_snake_of_a_new_phone_starts_slowly() {
     let Some(mut phone) = phone(true) else { return };
     phone.insert_fake_sim(None);
+    phone.set_outputs(true);
     phone.run(15_000 * MS).unwrap();
-    for (key, wait) in [("menu", 700), ("8", 1500), ("menu", 2000), ("down", 500), ("menu", 300)] {
-        phone.set_key(key, true);
-        phone.run(200 * MS).unwrap();
-        phone.set_key(key, false);
-        phone.run(wait * MS).unwrap();
-    }
+    let play = |phone: &mut Dct3Machine, keys: &[(&str, u64)]| {
+        for &(key, wait) in keys {
+            phone.set_key(key, true);
+            phone.run(200 * MS).unwrap();
+            phone.set_key(key, false);
+            phone.run(wait * MS).unwrap();
+        }
+    };
+    play(&mut phone, &[("menu", 700), ("8", 1500), ("menu", 2000), ("down", 500), ("menu", 300)]);
     let mut steps = 0;
     for _ in 0..100 {
         let before = phone.picture_serial();
@@ -175,4 +179,10 @@ fn the_snake_of_a_new_phone_starts_slowly() {
     }
     // 10 s, in which it hits no wall
     assert!((14..=17).contains(&steps), "{steps}");
+    // around the corner into itself: it beeps and shakes
+    phone.take_outputs();
+    play(&mut phone, &[("2", 500), ("4", 500), ("8", 3000)]);
+    let outputs = phone.take_outputs();
+    let heard = |wanted: fn(&Output) -> bool| outputs.iter().any(|event| wanted(&event.output));
+    assert!(heard(|o| matches!(o, Output::Tone { level: 1.., .. })) && heard(|o| matches!(o, Output::Vibra { level: 1.. })));
 }
