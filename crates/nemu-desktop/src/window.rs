@@ -11,7 +11,7 @@ use eframe::egui::{
     KeyboardShortcut, Layout, MenuBar, Modal, Modifiers, Panel, Popup, Rect, RichText, TextureHandle, TextureOptions,
     Ui, ViewportBuilder, ViewportCommand,
 };
-use nemu_host::{Cable, Phone, State, Status, MODEL, NAME, NO_LIMIT, SCREEN};
+use nemu_host::{Cable, Phone, State, Status, NO_LIMIT};
 
 use crate::cable;
 use crate::keys::{Keyboard, KEYS, OTHER_KEYS};
@@ -68,9 +68,9 @@ struct Window {
 
 /// Show the phone until the user closes the window.
 pub fn show(context: egui::Context, phone: Arc<Phone>, folder: &Path) -> eframe::Result {
-    let name = folder.file_name().map_or(MODEL.into(), |n| n.to_string_lossy());
-    let title = format!("{name} – {NAME} – Nemu");
-    let [width, height] = SCREEN.map(|n| n as f32);
+    let name = folder.file_name().map_or(phone.model().model[..].into(), |n| n.to_string_lossy());
+    let title = format!("{name} – {} – Nemu", phone.model().name);
+    let [width, height] = phone.model().display().map(|n| n as f32);
     let viewport = ViewportBuilder::default()
         .with_title(title)
         .with_app_id("eu.depau.nemu")
@@ -240,7 +240,7 @@ impl Window {
 
     fn display(&mut self, ui: &mut Ui, status: &Status) {
         let (area, scale) = (ui.max_rect(), ui.ctx().pixels_per_point());
-        let size = egui::vec2(SCREEN[0] as f32, SCREEN[1] as f32);
+        let size = egui::Vec2::from(self.phone.model().display().map(|n| n as f32));
         let fit = (area.size() * scale / size).min_elem();
         // A window that is too small shows less than one pixel for each of the display's.
         let sharp = self.whole && fit >= 1.0;

@@ -12,6 +12,7 @@ nemu-cpu-arm926 = { path = "../nemu-cpu-arm926" }
 nemu-family-rap = { path = "../nemu-family-rap" }
 nemu-firmware = { path = "../nemu-firmware" }
 nemu-group = { path = "../nemu-group" }
+nemu-profile = { path = "../nemu-profile" }
 nemu-usb = { path = "../nemu-usb" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 getrandom = { workspace = true }

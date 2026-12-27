@@ -1,4 +1,5 @@
-//! GPIO bank 1 (pins 0x20 to 0x3F) with the key matrix and the memory card's switch.
+//! GPIO bank 1 (pins 0x20 to 0x3F) with the key matrix and the memory card's switch. Which pin is
+//! which comes from the profile; what is said about pins here is that of the RM-561.
 //!
 //! Registers, from the driver's table at 0xF0EC2D84 and the interrupt code at
 //! 0xF03D37E8..0xF03D39CE (mcusw 09.98 \[M\]):
@@ -16,18 +17,18 @@
 //! The five rows are pins 0x20 to 0x24 and the four columns pins 0x27 to 0x2A
 //! (0xF0E17F20). The scan (0xF017749E) pulls one row low at a time and reads the
 //! columns; low = pressed. Between scans all rows are low, and a low column raises
-//! line 200. The columns must read high without a key: the "keyboard stuck" test
+//! the line of the bank. The columns must read high without a key: the "keyboard stuck" test
 //! overruns its stack when it finds all 20 keys down (found by lori47).
 //!
-//! Pin 0x2E is high while a memory card is in (0xF0185B7C) and has line 204 (table at
-//! 0xF0EC35B8). The firmware waits for the other level each time. The other inputs of the
+//! Pin 0x2E is high while a memory card is in (0xF0185B7C) and has a line for itself
+//! ([`crate::gpio::line`]). The firmware waits for the other level each time. The other inputs of the
 //! bank read low.
 
 use std::sync::{Arc, Mutex};
 
 use nemu_core::{Component, Width};
 
-use crate::{intc::IntcState, note, MmioLog};
+use crate::{board::Matrix, gpio, intc::IntcState, note, Board, MmioLog};
 
 pub(crate) const OUTPUT_BASE: u32 = 0x2003_1CC4;
 const SET: u32 = OUTPUT_BASE;
@@ -47,58 +48,18 @@ const IRQ_ON_HIGH: u32 = 0x2003_1DB4;
 const IRQ_ON_LOW: u32 = 0x2003_1DB8;
 const PENDING: u32 = 0x2003_1DBC;
 
-const IRQ: u32 = 200;
-const ROWS: u32 = 5;
-/// Bit of the first column.
-const COLUMN_SHIFT: u32 = 7;
-const COLUMNS: u32 = 4;
-const CARD_IRQ: u32 = 204;
-const CARD: u32 = 1 << 14;
-
-/// A key by its place in the matrix, column * 5 + row, which is the index the
-/// firmware uses.
-///
-/// 0xF0177C40 turns the index into a key code: the first halfword of entry
-/// `index` in the table at 0xF0E17F96, 20 bytes each \[M\]. What a code means follows
-/// from the firmware's AT+CKPD handler (0xF0548170). Its table at 0xF0EE0562 has a code
-/// for each keypad character \[M\], and 3GPP TS 27.007 names the characters \[H\].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Key(pub u8);
-
-impl Key {
-    /// Left selection key: code 0xE003, `[`.
-    pub const SOFT_LEFT: Key = Key(0);
-    /// Call key: code 0xE005, `S`.
-    pub const SEND: Key = Key(1);
-    /// Code 0xE00D, `<`.
-    pub const LEFT: Key = Key(5);
-    /// Code 0xE007, `^`.
-    pub const UP: Key = Key(6);
-    /// Right selection key: code 0xE004, `]`.
-    pub const SOFT_RIGHT: Key = Key(10);
-    /// Middle selection key: code 0xE00C, `M`.
-    pub const CENTRE: Key = Key(11);
-    /// Code 0xE00E, `>`.
-    pub const RIGHT: Key = Key(15);
-    /// Code 0xE008, `V`.
-    pub const DOWN: Key = Key(16);
-
-    pub const STAR: Key = Key(17);
-    pub const HASH: Key = Key(19);
-
-    /// The key of a digit, 0 to 9.
-    pub const fn digit(n: usize) -> Key {
-        Key([18, 2, 3, 4, 7, 8, 9, 12, 13, 14][n])
-    }
-}
-
-#[derive(Default)]
+/// The key in column `c` and row `r` has the number `c` * rows + `r`, which is also the index the
+/// firmware uses. 0xF0177C40 turns it into a key code: the first halfword of the entry in the
+/// table at 0xF0E17F96, 20 bytes each \[M\].
 pub struct KeypadState {
+    matrix: Matrix,
+    /// The pins that nemu knows the level of, by their interrupt line.
+    lines: Vec<(u32, u32)>,
     outputs: u32,
     /// Pins that are inputs.
     inputs: u32,
-    /// Pressed keys, by index.
-    pressed: u32,
+    /// Pressed keys, by number.
+    pressed: u64,
     mask: u32,
     irq_enabled: u32,
     irq_on_high: u32,
@@ -106,22 +67,37 @@ pub struct KeypadState {
 }
 
 impl KeypadState {
+    pub(crate) fn new(board: &Board) -> Self {
+        let matrix = board.matrix.clone();
+        let mut lines = Vec::<(u32, u32)>::new();
+        for pin in matrix.columns.iter().chain(&matrix.card) {
+            let line = gpio::line(0x20 + pin.trailing_zeros());
+            match lines.iter_mut().find(|l| l.0 == line) {
+                Some((_, pins)) => *pins |= pin,
+                None => lines.push((line, *pin)),
+            }
+        }
+        KeypadState { matrix, lines, outputs: 0, inputs: 0, pressed: 0, mask: 0, irq_enabled: 0, irq_on_high: 0, card: false }
+    }
+
     fn levels(&self) -> u32 {
-        let low_rows = !self.inputs & !self.outputs & ((1 << ROWS) - 1);
-        (0..COLUMNS)
-            .filter(|c| self.pressed >> (c * ROWS) & low_rows == 0)
-            .fold(if self.card { CARD } else { 0 }, |levels, c| levels | 1 << (COLUMN_SHIFT + c))
+        let low = !self.inputs & !self.outputs;
+        let card = self.matrix.card.filter(|_| self.card).unwrap_or(0);
+        let rows = &self.matrix.rows;
+        self.matrix.columns.iter().enumerate().fold(card, |levels, (c, column)| {
+            let connected = rows.iter().enumerate().any(|(r, row)| self.pressed >> (c * rows.len() + r) & 1 != 0 && low & row != 0);
+            if connected { levels } else { levels | column }
+        })
     }
 
     fn pending(&self) -> u32 {
-        // the levels that nemu knows
-        const KNOWN: u32 = ((1 << COLUMNS) - 1) << COLUMN_SHIFT | CARD;
-        !(self.levels() ^ self.irq_on_high) & self.irq_enabled & KNOWN
+        let known = self.lines.iter().fold(0, |all, (_, pins)| all | pins);
+        !(self.levels() ^ self.irq_on_high) & self.irq_enabled & known
     }
 
-    /// Press or release a key.
-    pub fn set(&mut self, key: Key, down: bool, intc: &mut IntcState) {
-        self.pressed = self.pressed & !(1 << key.0) | u32::from(down) << key.0;
+    /// Press or release a key, by its number.
+    pub(crate) fn set(&mut self, key: usize, down: bool, intc: &mut IntcState) {
+        self.pressed = self.pressed & !(1 << key) | u64::from(down) << key;
         self.update_irq(intc);
     }
 
@@ -133,8 +109,9 @@ impl KeypadState {
 
     fn update_irq(&self, intc: &mut IntcState) {
         let pending = self.pending();
-        intc.set_line(IRQ, pending & !CARD != 0);
-        intc.set_line(CARD_IRQ, pending & CARD != 0);
+        for &(line, pins) in &self.lines {
+            intc.set_line(line, pending & pins != 0);
+        }
     }
 }
 
@@ -194,6 +171,15 @@ mod tests {
     use super::*;
     use crate::intc::RapIntc;
 
+    const IRQ: u32 = 200;
+    const CARD_IRQ: u32 = 204;
+    const CARD: u32 = 1 << 14;
+
+    fn keypad() -> Keypad {
+        let state = Arc::new(Mutex::new(KeypadState::new(&Board::rm561())));
+        Keypad { base: 0, state, intc: Default::default(), log: Default::default() }
+    }
+
     fn write(k: &mut Keypad, addr: u32, value: u32) {
         k.write(addr.wrapping_sub(k.base), value, Width::Word);
     }
@@ -216,9 +202,9 @@ mod tests {
 
     #[test]
     fn a_pressed_key_raises_the_line_and_is_found_by_the_scan() {
-        let mut k = Keypad { base: 0, state: Default::default(), intc: Default::default(), log: Default::default() };
+        let mut k = keypad();
         let (state, intc) = (k.state.clone(), k.intc.clone());
-        let press = |key, down| state.lock().unwrap().set(Key(key), down, &mut intc.lock().unwrap());
+        let press = |key, down| state.lock().unwrap().set(key, down, &mut intc.lock().unwrap());
         RapIntc::new(intc.clone(), &MmioLog::default()).write(0x0C, IRQ, Width::Word);
         let pending = || intc.lock().unwrap().pending();
 
@@ -241,7 +227,7 @@ mod tests {
 
     #[test]
     fn the_card_switch_has_its_own_line_and_reports_both_changes() {
-        let mut k = Keypad { base: 0, state: Default::default(), intc: Default::default(), log: Default::default() };
+        let mut k = keypad();
         let (state, intc) = (k.state.clone(), k.intc.clone());
         for line in [IRQ, CARD_IRQ] {
             RapIntc::new(intc.clone(), &MmioLog::default()).write(0x0C, line, Width::Word);

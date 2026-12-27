@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use nemu_family_rap::CPU_HZ;
+use nemu_family_rap::Hz;
 
 /// In percent of a real phone. Slower than this, the clock has to lag: the phone's
 /// watchdog may not wait that long.
@@ -21,6 +21,7 @@ const AIM: f64 = 0.97;
 const BAND: f64 = 0.05;
 
 pub(crate) struct Governor {
+    hz: Hz,
     pub percent: u32,
     /// What this device can do, in percent; the average over about 100 ms of work.
     able: f64,
@@ -29,14 +30,9 @@ pub(crate) struct Governor {
     covered: Duration,
 }
 
-/// The phone's cycles as time.
-pub(crate) fn time(cycles: u64) -> Duration {
-    Duration::from_nanos((u128::from(cycles) * 1_000_000_000 / CPU_HZ) as u64)
-}
-
 impl Governor {
-    pub fn new() -> Self {
-        Self { percent: 100, able: 100.0, took: Duration::ZERO, covered: Duration::ZERO }
+    pub fn new(hz: Hz) -> Self {
+        Self { hz, percent: 100, able: 100.0, took: Duration::ZERO, covered: Duration::ZERO }
     }
 
     /// A slice of `cycles` has executed `work` instructions, without those that were skipped
@@ -44,7 +40,7 @@ impl Governor {
     pub fn slice(&mut self, cycles: u64, work: u64, took: Duration, target: u32) -> bool {
         // A slice that mostly waited says nothing about the device.
         if work > cycles / 10 {
-            let able = time(work).as_secs_f64() / took.as_secs_f64().max(1e-9) * 100.0;
+            let able = self.hz.duration(work).as_secs_f64() / took.as_secs_f64().max(1e-9) * 100.0;
             self.able += (able - self.able) * (took.as_secs_f64() / 0.1).min(1.0);
         }
         if target == STARTING {
@@ -52,7 +48,7 @@ impl Governor {
             return std::mem::replace(&mut self.percent, 100) != 100;
         }
         self.took += took;
-        self.covered += time(cycles);
+        self.covered += self.hz.duration(cycles);
         let most = if target >= NO_LIMIT { self.able.clamp(100.0, f64::from(NO_LIMIT)) } else { f64::from(target) };
         let mut percent = f64::from(self.percent).min(most);
         if self.took.max(self.covered) >= WINDOW {
@@ -71,6 +67,8 @@ impl Governor {
 mod tests {
     use super::*;
 
+    const HZ: Hz = Hz(235_000_000);
+
     /// Runs a phone that is busy for the part `busy` of its time on a device that can do
     /// `able` percent, for 3 s. Returns the speeds in the last second.
     fn run(governor: &mut Governor, target: u32, able: f64, busy: f64) -> Vec<u32> {
@@ -78,7 +76,7 @@ mod tests {
         (0..900)
             .map(|_| {
                 let work = (cycles as f64 * f64::from(governor.percent) / 100.0 * busy) as u64;
-                governor.slice(cycles, work, time(work).mul_f64(100.0 / able), target);
+                governor.slice(cycles, work, HZ.duration(work).mul_f64(100.0 / able), target);
                 governor.percent
             })
             .skip(600)
@@ -99,14 +97,14 @@ mod tests {
             (NO_LIMIT, 60.0, 1.0, 55..=61),
             (STARTING, 60.0, 1.0, 100..=100),
         ] {
-            let speeds = run(&mut Governor::new(), target, able, busy);
+            let speeds = run(&mut Governor::new(HZ), target, able, busy);
             assert!(speeds.iter().all(|s| expected.contains(s)), "{target} {able} {busy}: {speeds:?}");
         }
     }
 
     #[test]
     fn it_recovers_after_a_heavy_phase() {
-        let mut governor = Governor::new();
+        let mut governor = Governor::new(HZ);
         run(&mut governor, 100, 60.0, 1.0);
         assert_eq!(run(&mut governor, 100, 200.0, 1.0)[0], 100);
         run(&mut governor, NO_LIMIT, 200.0, 0.0);

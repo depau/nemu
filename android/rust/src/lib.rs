@@ -28,34 +28,21 @@ use jni::objects::{JClass, JPrimitiveArray, ReleaseMode, JString};
 use jni::sys::{jboolean, jint, jlong, jbyte, jshort, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use nemu_family_rap::{
-    bootinfo::{rm561_boot_info, RM561_TAGS},
-    dsp::samples_at,
     identity::{Identity, Oddity, RANDOM},
-    keypad::Key,
-    nor::BLOCK_SIZE,
-    nor_from_fpsx, RapMachine, NOR_SIZE,
+    nor_from_fpsx, Board, RapMachine,
 };
-use nemu_cpu_arm926::RegisterARM;
 use nemu_firmware::load_fpsx;
 use sound::Mixer;
 use speed::Governor;
 
-/// IRAM (tag 5) and SDRAM (tag 4), as the host example has them.
-const RAM: [(u32, u32); 2] = [(0x0800_0000, 0x10_0000), (0x1800_0000, 0x0200_0000)];
-const FRAME_BYTES: usize = nemu_family_rap::lcd::WIDTH * nemu_family_rap::lcd::HEIGHT * 3;
+/// Hashed at a time, to see whether the flash has changed.
+const BLOCK_SIZE: usize = 0x2_0000;
 
 /// What the panel shows, for `Nemu.display`: no picture yet, a picture, or nothing
 /// because the firmware switched it off to save power.
 const DARK: u8 = 0;
 const LIT: u8 = 1;
 const ASLEEP: u8 = 2;
-
-/// Where mcusw 09.98 sends a command (r0) to the panel \[M\].
-// ponytail: an address of this one firmware, like the boot info; belongs into
-// LcdState once that keeps whether the display is on.
-const LCD_COMMAND: u64 = 0xF021_FA9C;
-const DISPLAY_OFF: u64 = 0x28;
-const DISPLAY_ON: u64 = 0x29;
 
 /// What `Nemu.drive` returns instead of the time.
 const NO_MACHINE: jlong = -1;
@@ -98,12 +85,12 @@ static THREAD: Mutex<Option<Thread>> = Mutex::new(None);
 /// The keypad in the order the activity numbers its buttons: soft-left, call,
 /// the digits with up/down/left/right among them, soft-right, centre, then
 /// *, 2 and #. That is the whole matrix. The end key comes after it, see [`END`].
-const KEYS: [Key; 20] = [
-    Key::SOFT_LEFT, Key::SEND, Key::digit(1), Key::UP, Key::digit(3),
-    Key::LEFT, Key::digit(4), Key::digit(5), Key::digit(6), Key::RIGHT,
-    Key::SOFT_RIGHT, Key::CENTRE, Key::digit(0), Key::digit(7), Key::digit(8),
-    Key::DOWN, Key::digit(9),
-    Key(17), Key::digit(2), Key(19),
+const KEYS: [&str; 20] = [
+    "soft_left", "call", "1", "up", "3",
+    "left", "4", "5", "6", "right",
+    "soft_right", "centre", "0", "7", "8",
+    "down", "9",
+    "star", "2", "hash",
 ];
 
 /// The activity's number for the end key. It is the power key and hangs on the power chip.
@@ -180,14 +167,14 @@ fn reason(e: &io::Error) -> String {
 }
 
 /// The flash of a first boot, from the firmware files.
-fn first_flash(dir: &Path) -> Result<Rc<[u8]>, String> {
+fn first_flash(board: &Board, dir: &Path) -> Result<Rc<[u8]>, String> {
     let mut images = Vec::new();
-    for name in ["rm561__09.98.mcusw", "rm561__09.98.ppm_mh", "rm561__09.98.image_mh_blac"] {
+    for name in &board.files {
         let p = dir.join(name);
         let bytes = fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
         images.push(load_fpsx(&bytes).map_err(|e| format!("{}: {e}", p.display()))?);
     }
-    nor_from_fpsx(&images).map_err(|e| e.to_string())
+    nor_from_fpsx(board, &images).map_err(|e| e.to_string())
 }
 
 /// From the system's secure generator.
@@ -199,12 +186,13 @@ fn random<const N: usize>() -> io::Result<[u8; N]> {
 
 fn start_machine(dir: PathBuf, state: PathBuf, identity: Identity, fake_sim: bool) -> Result<Thread, String> {
     // A saved flash wins; a first boot starts from the pristine image.
+    let board = Board::rm561();
     let nor = match fs::read(state.join("nor.bin")) {
-        Ok(saved) if saved.len() == NOR_SIZE => saved.into(),
-        _ => first_flash(&dir)?,
+        Ok(saved) if saved.len() == board.flash_size() => saved.into(),
+        _ => first_flash(&board, &dir)?,
     };
 
-    let mut machine = RapMachine::new(nor, &RAM);
+    let mut machine = RapMachine::new(&board, nor).map_err(|e| e.to_string())?;
     if let Ok(b) = fs::read(state.join("rtc.bin")) {
         if b.len() == 8 {
             machine.cbus.lock().unwrap().set_rtc(std::array::from_fn(|i| {
@@ -223,28 +211,8 @@ fn start_machine(dir: PathBuf, state: PathBuf, identity: Identity, fake_sim: boo
         machine.insert_fake_sim();
     }
     let display = Arc::new(AtomicU8::new(DARK));
-    // The first LIT comes from `machine_loop`: the panel is on long before there is a picture.
-    let panel = display.clone();
-    machine
-        .cpu
-        .add_code_hook(LCD_COMMAND, LCD_COMMAND, move |cpu, _, _| {
-            let next = match cpu.reg_read(RegisterARM::R0) {
-                Ok(DISPLAY_ON) => LIT,
-                Ok(DISPLAY_OFF) => ASLEEP,
-                _ => return,
-            };
-            if panel.load(Ordering::Relaxed) != DARK {
-                panel.store(next, Ordering::Relaxed);
-            }
-        })
-        .map_err(|e| format!("{e:?}"))?;
-    for (addr, data) in rm561_boot_info() {
-        machine.write_ram(addr, &data);
-    }
-    let _ = machine.reg_write(68, RM561_TAGS);
-
     let (tx, rx) = mpsc::channel::<Order>();
-    let frame = Arc::new(Mutex::new(vec![0; FRAME_BYTES]));
+    let frame = Arc::new(Mutex::new(machine.lcd.lock().unwrap().frame.clone()));
     let mixer = Arc::new(Mutex::new(Mixer::new()));
     let instructions = Arc::new(AtomicU64::new(0));
     let (frame_out, panel, player, count) = (frame.clone(), display.clone(), mixer.clone(), instructions.clone());
@@ -262,9 +230,6 @@ fn start_machine(dir: PathBuf, state: PathBuf, identity: Identity, fake_sim: boo
 /// thread when that ends. That makes the forced Send sound.
 struct SendMachine(RapMachine);
 unsafe impl Send for SendMachine {}
-
-/// The phone has started by then, 9 s of its time, whatever it shows.
-const STARTED_BY: u64 = 2_100_000_000;
 
 /// While it starts, the firmware shows a logo for a moment and then white for 4 s. The first
 /// screen after that, the question about the SIM card, is mostly grey.
@@ -286,7 +251,7 @@ fn machine_loop(
     // Presses and releases that the phone has not seen yet. A release waits until the key was
     // down for KEY_HOLD, and what comes after it waits behind it.
     let mut keys = VecDeque::new();
-    let mut governor = Governor::new();
+    let mut governor = Governor::new(machine.board().hz);
     loop {
         let Ok(order) = rx.recv() else { return };
         match order {
@@ -303,8 +268,8 @@ fn machine_loop(
                     }
                     match KEYS.get(i) {
                         Some(&key) => machine.set_key(key, down),
-                        None => machine.set_power_key(down),
-                    }
+                        None => machine.set_key("end", down),
+                    };
                 }
                 let (icount, skipped) = (machine.cpu.icount, machine.cpu.skipped);
                 let count = cycles.max(0) as u64 * u64::from(governor.percent) / 100;
@@ -323,15 +288,17 @@ fn machine_loop(
                     }
                     instructions.store(machine.cpu.icount, Ordering::Relaxed);
                     let lcd = machine.lcd.lock().unwrap();
-                    if display.load(Ordering::Relaxed) == DARK
-                        && (machine.guest_time() > STARTED_BY || is_picture(&lcd.frame))
+                    // The panel is on long before there is a picture.
+                    if display.load(Ordering::Relaxed) != DARK
+                        || machine.guest_time() > machine.board().started_after
+                        || is_picture(&lcd.frame)
                     {
-                        display.store(LIT, Ordering::Relaxed);
+                        display.store(if lcd.on { LIT } else { ASLEEP }, Ordering::Relaxed);
                     }
                     frame_out.lock().unwrap().copy_from_slice(&lcd.frame);
                     drop(lcd);
                     let outputs = machine.take_outputs();
-                    mixer.lock().unwrap().push(samples_at(machine.guest_time()), outputs);
+                    mixer.lock().unwrap().push(machine.board().hz.samples(machine.guest_time()), outputs);
                     machine.guest_time() as jlong
                 };
                 let _ = reply.send(result);

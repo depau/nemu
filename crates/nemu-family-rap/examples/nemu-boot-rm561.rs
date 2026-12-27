@@ -4,11 +4,13 @@
 //!
 //! `cargo run --release --example nemu-boot-rm561 [path/to/rm561__09.98.mcusw [icount limit [java|end|off|sim|network|bluetooth|card|usb]]]`
 //!
-//! The other flash files of the package ([`OTHER_FILES`]) must lie beside it.
+//! The other files that the profile names must lie beside it.
 //!
 //! The phone's flash and clock are saved at the end, in a directory under `target/`
 //! ([`state_dir`]), and the next run goes on from them. Delete the directory for a first
 //! boot.
+//!
+//! `NEMU_PROFILE=my-phone.kdl` builds the phone from another profile than ours (`models/`).
 //!
 //! The guest's idle loop is skipped; `NEMU_NO_IDLE_SKIP=1` runs it instead. The report, with its
 //! state hash, must be the same either way, except for the recent blocks.
@@ -34,31 +36,24 @@ use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use nemu_core::fat::format_fat32;
 use nemu_cpu_arm926::{uc_error, Reg, RegisterARM};
 use nemu_family_rap::{
-    bootinfo::{RM561_IMAGE_TABLE, RM561_RAM, RM561_TAGS},
+    bootinfo::IRAM,
     dsp::{Event, Output, SAMPLE_RATE},
     identity::Identity,
-    keypad::Key,
-    lcd,
     mmc::CardError,
-    nor_from_fpsx, Network, RapMachine, COUNTER_TICK_INSNS, CPU_HZ, ENTRY, NOR_SIZE,
+    nor_from_fpsx, Board, Network, RapMachine, Region,
 };
 use nemu_firmware::{load_fpsx, FpsxImage};
-use nemu_profile::Profile;
 use nemu_usb::{net::Server, redir, usbip, Protocol, Remote, State as CableState};
 
 const FIRMWARE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../firmware/rm561/files/Nokia 2700 (RM-561) 9.98/RM-561/rm561__09.98.mcusw"
 );
-const PROFILE: &str = include_str!("../../../docs/models/rm561.kdl");
-/// Extensions of the PPM (texts and fonts) and the content image. The package has
-/// three content images; this one belongs to product code 0579811 (its .vpl).
-const OTHER_FILES: [&str; 2] = ["ppm_mh", "image_mh_blac"];
 /// Where the frames go, as `rm561-<name>.ppm`; the last one is `rm561-frame.ppm`.
 const FRAMES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target");
 /// The saved chip: a plain dump, the byte at flash offset n at file offset n.
@@ -98,176 +93,176 @@ const STALL_PERIOD: usize = 1000;
 ///
 /// A phone that knows the time from an earlier run goes straight to the home screen; then the
 /// key for [`FIRST_DATE_TIME`] is left out.
-const KEYS: [(u64, Key, &str); 44] = [
-    (1_500_000_000, Key::CENTRE, "no-sim"),
-    (4_800_000_000, Key::CENTRE, FIRST_DATE_TIME),
-    (5_600_000_000, Key::CENTRE, "home"),
-    (6_000_000_000, Key::RIGHT, "menu"),
-    (6_200_000_000, Key::DOWN, "menu-gallery"),
-    (6_400_000_000, Key::LEFT, "menu-media"),
-    (6_600_000_000, Key::UP, "menu-life-tools"),
-    (6_800_000_000, Key::LEFT, "menu-messaging"),
-    (7_000_000_000, Key::DOWN, "menu-web"),
-    (7_200_000_000, Key::CENTRE, "menu-settings"),
-    (7_500_000_000, Key::DOWN, "submenu"),
-    (7_700_000_000, Key::DOWN, "submenu-themes"),
-    (7_900_000_000, Key::DOWN, "submenu-tones"),
-    (8_100_000_000, Key::DOWN, "submenu-lights"),
-    (8_300_000_000, Key::DOWN, "submenu-display"),
-    (8_500_000_000, Key::CENTRE, "submenu-date-time"),
-    (8_900_000_000, Key::CENTRE, "date-time"),
-    (9_200_000_000, Key::digit(2), "date-time-form"),
-    (9_300_000_000, Key::digit(5), ""),
-    (9_400_000_000, Key::digit(1), ""),
-    (9_500_000_000, Key::digit(2), ""),
-    (9_600_000_000, Key::digit(2), ""),
-    (9_700_000_000, Key::digit(0), ""),
-    (9_800_000_000, Key::digit(1), ""),
-    (9_900_000_000, Key::digit(0), ""),
-    (10_000_000_000, Key::DOWN, "date-time-date"),
-    (10_200_000_000, Key::digit(1), ""),
-    (10_300_000_000, Key::digit(2), ""),
-    (10_400_000_000, Key::digit(3), ""),
-    (10_500_000_000, Key::digit(4), ""),
-    (10_700_000_000, Key::CENTRE, "date-time-time"),
-    (11_700_000_000, Key::SOFT_RIGHT, ""),
-    (11_900_000_000, Key::UP, ""),
-    (12_050_000_000, Key::UP, ""),
-    (12_200_000_000, Key::UP, ""),
-    (12_350_000_000, Key::UP, ""),
-    (12_500_000_000, Key::UP, ""),
-    (12_650_000_000, Key::CENTRE, "submenu-profiles"),
-    (12_900_000_000, Key::CENTRE, "profiles"),
-    (13_150_000_000, Key::DOWN, "profile"),
-    (13_300_000_000, Key::CENTRE, ""),
-    (13_550_000_000, Key::DOWN, "personalise"),
-    (13_650_000_000, Key::DOWN, ""),
-    (13_800_000_000, Key::RIGHT, "ringing-volume"),
+const KEYS: [(u64, &str, &str); 44] = [
+    (1_500_000_000, "centre", "no-sim"),
+    (4_800_000_000, "centre", FIRST_DATE_TIME),
+    (5_600_000_000, "centre", "home"),
+    (6_000_000_000, "right", "menu"),
+    (6_200_000_000, "down", "menu-gallery"),
+    (6_400_000_000, "left", "menu-media"),
+    (6_600_000_000, "up", "menu-life-tools"),
+    (6_800_000_000, "left", "menu-messaging"),
+    (7_000_000_000, "down", "menu-web"),
+    (7_200_000_000, "centre", "menu-settings"),
+    (7_500_000_000, "down", "submenu"),
+    (7_700_000_000, "down", "submenu-themes"),
+    (7_900_000_000, "down", "submenu-tones"),
+    (8_100_000_000, "down", "submenu-lights"),
+    (8_300_000_000, "down", "submenu-display"),
+    (8_500_000_000, "centre", "submenu-date-time"),
+    (8_900_000_000, "centre", "date-time"),
+    (9_200_000_000, "2", "date-time-form"),
+    (9_300_000_000, "5", ""),
+    (9_400_000_000, "1", ""),
+    (9_500_000_000, "2", ""),
+    (9_600_000_000, "2", ""),
+    (9_700_000_000, "0", ""),
+    (9_800_000_000, "1", ""),
+    (9_900_000_000, "0", ""),
+    (10_000_000_000, "down", "date-time-date"),
+    (10_200_000_000, "1", ""),
+    (10_300_000_000, "2", ""),
+    (10_400_000_000, "3", ""),
+    (10_500_000_000, "4", ""),
+    (10_700_000_000, "centre", "date-time-time"),
+    (11_700_000_000, "soft_right", ""),
+    (11_900_000_000, "up", ""),
+    (12_050_000_000, "up", ""),
+    (12_200_000_000, "up", ""),
+    (12_350_000_000, "up", ""),
+    (12_500_000_000, "up", ""),
+    (12_650_000_000, "centre", "submenu-profiles"),
+    (12_900_000_000, "centre", "profiles"),
+    (13_150_000_000, "down", "profile"),
+    (13_300_000_000, "centre", ""),
+    (13_550_000_000, "down", "personalise"),
+    (13_650_000_000, "down", ""),
+    (13_800_000_000, "right", "ringing-volume"),
 ];
 
 /// The keys for `java`. They open "Apps." (10 in the main menu), then "Games", and start
 /// "Snake III" there, the third entry. The next key ends its splash screen, which also goes
 /// away by itself. The rest starts a new game, "Classic" and "1 player", and turns the snake
 /// up and then right. With a limit of 13000000000 it is in the wall at the end.
-const JAVA_KEYS: [(u64, Key, &str); 16] = [
-    (1_500_000_000, Key::CENTRE, "no-sim"),
-    (4_800_000_000, Key::CENTRE, FIRST_DATE_TIME),
-    (5_600_000_000, Key::CENTRE, "home"),
-    (6_000_000_000, Key::DOWN, "menu"),
-    (6_200_000_000, Key::DOWN, "menu-life-tools"),
-    (6_400_000_000, Key::CENTRE, "menu-apps"),
-    (6_800_000_000, Key::CENTRE, "applications"),
-    (7_300_000_000, Key::DOWN, "games"),
-    (7_500_000_000, Key::DOWN, "games-rally-3d"),
-    (7_700_000_000, Key::CENTRE, "games-snake"),
-    (8_300_000_000, Key::CENTRE, "snake-splash"),
-    (8_800_000_000, Key::CENTRE, "snake-menu"),
-    (9_100_000_000, Key::CENTRE, "snake-new-game"),
-    (9_400_000_000, Key::CENTRE, "snake-player"),
-    (10_300_000_000, Key::UP, "snake-play"),
-    (10_600_000_000, Key::RIGHT, "snake-up"),
+const JAVA_KEYS: [(u64, &str, &str); 16] = [
+    (1_500_000_000, "centre", "no-sim"),
+    (4_800_000_000, "centre", FIRST_DATE_TIME),
+    (5_600_000_000, "centre", "home"),
+    (6_000_000_000, "down", "menu"),
+    (6_200_000_000, "down", "menu-life-tools"),
+    (6_400_000_000, "centre", "menu-apps"),
+    (6_800_000_000, "centre", "applications"),
+    (7_300_000_000, "down", "games"),
+    (7_500_000_000, "down", "games-rally-3d"),
+    (7_700_000_000, "centre", "games-snake"),
+    (8_300_000_000, "centre", "snake-splash"),
+    (8_800_000_000, "centre", "snake-menu"),
+    (9_100_000_000, "centre", "snake-new-game"),
+    (9_400_000_000, "centre", "snake-player"),
+    (10_300_000_000, "up", "snake-play"),
+    (10_600_000_000, "right", "snake-up"),
 ];
 
 /// The keys for `end`. In the main menu, a short press of the end key goes back to the home
 /// screen.
-const END_KEYS: [(u64, Key, &str); 4] = [
-    (1_500_000_000, Key::CENTRE, "no-sim"),
-    (4_800_000_000, Key::CENTRE, FIRST_DATE_TIME),
-    (5_600_000_000, Key::CENTRE, "home"),
+const END_KEYS: [(u64, &str, &str); 4] = [
+    (1_500_000_000, "centre", "no-sim"),
+    (4_800_000_000, "centre", FIRST_DATE_TIME),
+    (5_600_000_000, "centre", "home"),
     (6_000_000_000, END, "menu"),
 ];
 /// The keys for `off`. A long press on the home screen switches the phone off.
-const OFF_KEYS: [(u64, Key, &str); 3] = [
-    (1_500_000_000, Key::CENTRE, "no-sim"),
-    (4_800_000_000, Key::CENTRE, FIRST_DATE_TIME),
+const OFF_KEYS: [(u64, &str, &str); 3] = [
+    (1_500_000_000, "centre", "no-sim"),
+    (4_800_000_000, "centre", FIRST_DATE_TIME),
     (5_600_000_000, END_LONG, "home"),
 ];
 /// The keys for `sim`: the home screen, then `*#06#`, which shows the IMEI. They need a limit of
 /// 10500000000. Until the user dismisses it once, "My Nokia" opens by itself at the start; the
 /// first two keys close it. Without it they go to the main menu, and the third one back.
-const SIM_KEYS: [(u64, Key, &str); 9] = [
-    (4_800_000_000, Key::CENTRE, FIRST_DATE_TIME),
+const SIM_KEYS: [(u64, &str, &str); 9] = [
+    (4_800_000_000, "centre", FIRST_DATE_TIME),
     (7_500_000_000, END, "start"),
-    (7_900_000_000, Key::CENTRE, ""),
+    (7_900_000_000, "centre", ""),
     (8_500_000_000, END, ""),
-    (9_000_000_000, Key::STAR, "home"),
-    (9_150_000_000, Key::HASH, ""),
-    (9_300_000_000, Key::digit(0), ""),
-    (9_450_000_000, Key::digit(6), ""),
-    (9_600_000_000, Key::HASH, ""),
+    (9_000_000_000, "star", "home"),
+    (9_150_000_000, "hash", ""),
+    (9_300_000_000, "0", ""),
+    (9_450_000_000, "6", ""),
+    (9_600_000_000, "hash", ""),
 ];
 
 /// The keys for `network`: the home screen with the network's name, then an emergency call and
 /// a normal one, which both fail. They need a limit of 12500000000. The first four are those of
 /// [`SIM_KEYS`].
-const NETWORK_KEYS: [(u64, Key, &str); 14] = [
-    (4_800_000_000, Key::CENTRE, FIRST_DATE_TIME),
+const NETWORK_KEYS: [(u64, &str, &str); 14] = [
+    (4_800_000_000, "centre", FIRST_DATE_TIME),
     (7_500_000_000, END, "start"),
-    (7_900_000_000, Key::CENTRE, ""),
+    (7_900_000_000, "centre", ""),
     (8_500_000_000, END, ""),
-    (9_000_000_000, Key::digit(1), "home"),
-    (9_150_000_000, Key::digit(1), ""),
-    (9_300_000_000, Key::digit(2), ""),
-    (9_450_000_000, Key::SEND, ""),
+    (9_000_000_000, "1", "home"),
+    (9_150_000_000, "1", ""),
+    (9_300_000_000, "2", ""),
+    (9_450_000_000, "call", ""),
     (9_800_000_000, END, "emergency-call"),
-    (10_500_000_000, Key::digit(5), ""),
-    (10_650_000_000, Key::digit(5), ""),
-    (10_800_000_000, Key::digit(5), ""),
-    (10_950_000_000, Key::SEND, ""),
+    (10_500_000_000, "5", ""),
+    (10_650_000_000, "5", ""),
+    (10_800_000_000, "5", ""),
+    (10_950_000_000, "call", ""),
     (11_550_000_000, END, "call"),
 ];
 
 /// The keys for `bluetooth`: Settings > Connectivity > Bluetooth > On, visible, then "Paired
 /// devices" > "Add new device", which searches. They need a limit of 18000000000. A digit
 /// only switches the display's light on again.
-const BLUETOOTH_KEYS: [(u64, Key, &str); 24] = [
-    (1_500_000_000, Key::CENTRE, "no-sim"),
-    (4_800_000_000, Key::CENTRE, FIRST_DATE_TIME),
-    (5_600_000_000, Key::CENTRE, "home"),
-    (6_300_000_000, Key::DOWN, "menu"),
-    (6_450_000_000, Key::LEFT, ""),
-    (6_600_000_000, Key::CENTRE, "menu-settings"),
-    (7_000_000_000, Key::DOWN, "submenu"),
-    (7_150_000_000, Key::DOWN, ""),
-    (7_300_000_000, Key::DOWN, ""),
-    (7_450_000_000, Key::DOWN, ""),
-    (7_600_000_000, Key::DOWN, ""),
-    (7_750_000_000, Key::DOWN, ""),
-    (7_900_000_000, Key::DOWN, ""),
-    (8_050_000_000, Key::DOWN, ""),
-    (8_250_000_000, Key::CENTRE, "submenu-connectivity"),
-    (8_600_000_000, Key::CENTRE, "connectivity"),
-    (9_000_000_000, Key::CENTRE, "off"),
-    (9_400_000_000, Key::UP, "on-off"),
-    (9_600_000_000, Key::CENTRE, "on"),
-    (10_500_000_000, Key::CENTRE, "visible"),
-    (11_600_000_000, Key::DOWN, "switched-on"),
-    (11_800_000_000, Key::DOWN, ""),
-    (12_000_000_000, Key::CENTRE, "paired-devices"),
-    (13_200_000_000, Key::CENTRE, "add-device"),
+const BLUETOOTH_KEYS: [(u64, &str, &str); 24] = [
+    (1_500_000_000, "centre", "no-sim"),
+    (4_800_000_000, "centre", FIRST_DATE_TIME),
+    (5_600_000_000, "centre", "home"),
+    (6_300_000_000, "down", "menu"),
+    (6_450_000_000, "left", ""),
+    (6_600_000_000, "centre", "menu-settings"),
+    (7_000_000_000, "down", "submenu"),
+    (7_150_000_000, "down", ""),
+    (7_300_000_000, "down", ""),
+    (7_450_000_000, "down", ""),
+    (7_600_000_000, "down", ""),
+    (7_750_000_000, "down", ""),
+    (7_900_000_000, "down", ""),
+    (8_050_000_000, "down", ""),
+    (8_250_000_000, "centre", "submenu-connectivity"),
+    (8_600_000_000, "centre", "connectivity"),
+    (9_000_000_000, "centre", "off"),
+    (9_400_000_000, "up", "on-off"),
+    (9_600_000_000, "centre", "on"),
+    (10_500_000_000, "centre", "visible"),
+    (11_600_000_000, "down", "switched-on"),
+    (11_800_000_000, "down", ""),
+    (12_000_000_000, "centre", "paired-devices"),
+    (13_200_000_000, "centre", "add-device"),
 ];
 
 /// The keys for `card`. They open the Gallery and the card in it, the first entry, and add a
 /// folder "A" there. They need a limit of 8800000000, the default.
-const CARD_KEYS: [(u64, Key, &str); 9] = [
-    (1_500_000_000, Key::CENTRE, "no-sim"),
-    (4_800_000_000, Key::CENTRE, FIRST_DATE_TIME),
-    (5_600_000_000, Key::CENTRE, "home"),
-    (6_000_000_000, Key::RIGHT, "menu"),
-    (6_200_000_000, Key::CENTRE, "menu-gallery"),
-    (6_700_000_000, Key::CENTRE, "gallery"),
-    (7_200_000_000, Key::CENTRE, "card"),
-    (7_600_000_000, Key::digit(2), "folder-name"),
-    (7_900_000_000, Key::CENTRE, ""),
+const CARD_KEYS: [(u64, &str, &str); 9] = [
+    (1_500_000_000, "centre", "no-sim"),
+    (4_800_000_000, "centre", FIRST_DATE_TIME),
+    (5_600_000_000, "centre", "home"),
+    (6_000_000_000, "right", "menu"),
+    (6_200_000_000, "centre", "menu-gallery"),
+    (6_700_000_000, "centre", "gallery"),
+    (7_200_000_000, "centre", "card"),
+    (7_600_000_000, "2", "folder-name"),
+    (7_900_000_000, "centre", ""),
 ];
 
 /// The end key. It is not in the matrix, so these two are names for [`run`] only.
-const END: Key = Key(100);
+const END: &str = "end";
 /// The same, held for [`LONG_HOLD`].
-const END_LONG: Key = Key(101);
+const END_LONG: &str = "end, held";
 /// The keys for `usb`.
-const USB_KEYS: [(u64, Key, &str); 2] =
-    [(1_500_000_000, Key::CENTRE, "no-sim"), (4_800_000_000, Key::CENTRE, FIRST_DATE_TIME)];
+const USB_KEYS: [(u64, &str, &str); 2] =
+    [(1_500_000_000, "centre", "no-sim"), (4_800_000_000, "centre", FIRST_DATE_TIME)];
 /// When the cable goes in for `usb`: at the home screen.
 const USB_AT: u64 = 6_000_000_000;
 /// The image of the memory card, in [`FRAMES`].
@@ -302,7 +297,7 @@ fn loops(m: &mut RapMachine, limit: u64) -> bool {
     // IRQs on, the loop may wait for the handler of the next timer (0xF01777A2).
     let irqs_on = m.cpu.reg_read(RegisterARM::CPSR).unwrap() & 0x80 == 0;
     let expiry = m.timers.lock().unwrap().next_expiry().filter(|_| irqs_on);
-    let wait = expiry.map_or(0, |t| t.saturating_sub(m.guest_time())) + 2 * COUNTER_TICK_INSNS;
+    let wait = expiry.map_or(0, |t| t.saturating_sub(m.guest_time())) + 2 * m.board().hz.counter_tick();
     let left = limit.saturating_sub(m.cpu.icount);
     if wait >= left || m.run(wait as usize).is_err() {
         return false;
@@ -358,13 +353,13 @@ impl Cable {
         }
         drop(remote);
         // the other computer lives in real time
-        let due = Duration::from_micros((m.guest_time() - from) / (CPU_HZ as u64 / 1_000_000));
+        let due = m.duration(m.guest_time() - from);
         std::thread::sleep(due.saturating_sub(start.elapsed()));
     }
 }
 
 /// Press `keys` until `limit`. The names of the frames start with `prefix`.
-fn run(m: &mut RapMachine, limit: u64, keys: &[(u64, Key, &str)], prefix: &str, played: &mut Played, mut cable: Option<Cable>) -> Stop {
+fn run(m: &mut RapMachine, limit: u64, keys: &[(u64, &str, &str)], prefix: &str, played: &mut Played, mut cable: Option<Cable>) -> Stop {
     let mut keys = keys.iter().flat_map(|&(at, key, screen)| {
         let hold = if key == END_LONG { LONG_HOLD } else { KEY_HOLD };
         [(at, key, Some(screen)), (at + hold, key, None)]
@@ -380,9 +375,8 @@ fn run(m: &mut RapMachine, limit: u64, keys: &[(u64, Key, &str)], prefix: &str, 
             if let Some(screen) = screen.filter(|s| !s.is_empty()) {
                 save_frame(m, &format!("{prefix}{screen}"));
             }
-            match key {
-                END | END_LONG => m.set_power_key(screen.is_some()),
-                _ => m.set_key(key, screen.is_some()),
+            if !m.set_key(if key == END_LONG { END } else { key }, screen.is_some()) {
+                eprintln!("warning: this phone has no such key");
             }
         }
         if let Some(cable) = &mut cable {
@@ -457,7 +451,8 @@ impl Played {
 fn save_frame(m: &RapMachine, name: &str) {
     // The DRM key's origin stays with the picture (docs/architecture.md, decision 5).
     let origin = if m.synthetic_drm_key { "# synthetic DRM key\n" } else { "" };
-    let header = format!("P6\n{origin}{} {}\n255\n", lcd::WIDTH, lcd::HEIGHT);
+    let [width, height] = m.board().display();
+    let header = format!("P6\n{origin}{width} {height}\n255\n");
     let path = format!("{FRAMES}/rm561-{name}.ppm");
     match std::fs::write(&path, [header.as_bytes(), &m.lcd.lock().unwrap().frame].concat()) {
         Ok(()) => println!("  frame: {path}"),
@@ -560,9 +555,11 @@ fn state_hash(m: &mut RapMachine) -> u64 {
     (m.pc(), m.cpu.icount, m.irq_count).hash(&mut h);
     m.lcd.lock().unwrap().frame.hash(&mut h);
     m.flash().hash(&mut h);
-    for (base, size) in RM561_RAM {
-        let mut bytes = vec![0; size as usize];
-        m.cpu.bus_mut().read_block(base, &mut bytes).expect("RAM is mapped");
+    let ram: Vec<_> = m.bus().windows.iter().filter(|w| w.region() == Region::Ram).map(|w| (w.base, w.size as usize)).collect();
+    for (base, size) in ram {
+        // The IRAM once had 1 MB here, and the hashes in the documents count the rest as 0.
+        let mut bytes = vec![0; if base == IRAM.0 { 1 << 20 } else { size }];
+        m.cpu.bus_mut().read_block(base, &mut bytes[..size]).expect("RAM is mapped");
         bytes.hash(&mut h);
     }
     h.finish()
@@ -580,7 +577,7 @@ fn state_dir(firmware: &Path, synthetic_drm_key: bool, script: &str) -> PathBuf 
 /// The saved flash and clock.
 type State = (Vec<u8>, [u16; 4]);
 
-/// `None` if there is no saved state yet.
+/// `None` if there is no saved state yet. The machine checks the size of the flash.
 fn load_state(dir: &Path) -> Result<Option<State>, String> {
     if !dir.exists() {
         return Ok(None);
@@ -590,7 +587,7 @@ fn load_state(dir: &Path) -> Result<Option<State>, String> {
         std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))
     };
     let (nor, rtc) = (read(NOR_FILE)?, read(RTC_FILE)?);
-    if nor.len() != NOR_SIZE || rtc.len() != 8 {
+    if rtc.len() != 8 {
         return Err(format!("{}: a file has the wrong size", dir.display()));
     }
     Ok(Some((nor, std::array::from_fn(|i| u16::from_le_bytes([rtc[2 * i], rtc[2 * i + 1]])))))
@@ -621,6 +618,12 @@ fn open_card() -> std::io::Result<File> {
     }
     println!("memory card: {}", path.display());
     Ok(card)
+}
+
+fn load_board() -> Result<Board, String> {
+    let Some(path) = std::env::var_os("NEMU_PROFILE").map(PathBuf::from) else { return Ok(Board::rm561()) };
+    let source = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Board::load(&source).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn load(path: &Path) -> Result<FpsxImage, String> {
@@ -659,9 +662,19 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let paths = [path.clone()].into_iter().chain(OTHER_FILES.map(|ext| path.with_extension(ext)));
+    let mut board = match load_board() {
+        Ok(board) => board,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    // The boot needs a DRM key in group 24. This opts in to nemu's own, which the
+    // profile leaves off; everything after that point ran with a synthetic DRM key.
+    board.synthetic_drm_key = true;
+    let paths = [path.clone()].into_iter().chain(board.files[1..].iter().map(|name| path.with_file_name(name)));
     let files: Result<Vec<_>, _> = paths.map(|p| load(&p)).collect();
-    let nor = match files.and_then(|f| nor_from_fpsx(&f).map_err(|e| e.to_string())) {
+    let nor = match files.and_then(|f| nor_from_fpsx(&board, &f).map_err(|e| e.to_string())) {
         Ok(nor) => nor,
         Err(e) => {
             eprintln!("error: {e}");
@@ -669,11 +682,7 @@ fn main() -> ExitCode {
         }
     };
 
-    // The boot needs a DRM key in group 24. This opts in to nemu's own, which the
-    // profile leaves off; everything after that point ran with a synthetic DRM key.
-    let profile = Profile { synthetic_drm_key: true, ..nemu_profile::load(PROFILE).expect("the profile is valid") };
-
-    let dir = state_dir(&path, profile.synthetic_drm_key, script);
+    let dir = state_dir(&path, board.synthetic_drm_key, script);
     let state = match load_state(&dir) {
         Ok(state) => state,
         Err(e) => {
@@ -684,13 +693,18 @@ fn main() -> ExitCode {
     println!("{}: {}", if state.is_some() { "going on from" } else { "first boot, no state in" }, dir.display());
     let (nor, rtc) = state.map_or((nor, None), |(nor, rtc)| (nor.into(), Some(rtc)));
 
-    let mut m = RapMachine::rm561(nor);
+    let mut m = match RapMachine::new(&board, nor) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
     m.keep_logs();
     m.set_outputs(true);
     if let Some(rtc) = rtc {
         m.cbus.lock().unwrap().set_rtc(rtc);
     }
-    m.synthetic_drm_key = profile.synthetic_drm_key;
     let identity = Identity::from_random(IDENTITY);
     let show = |v: Option<String>| v.unwrap_or("none".into());
     println!(
@@ -717,7 +731,7 @@ fn main() -> ExitCode {
         }
     }
     m.cpu.idle_skip = std::env::var_os("NEMU_NO_IDLE_SKIP").is_none();
-    println!("reset, entry 0x{ENTRY:08X}, tags at 0x{RM561_TAGS:08X}, image table at 0x{RM561_IMAGE_TABLE:08X}");
+    println!("{}, firmware {}, entry 0x{:08X}", m.board().name, m.board().version, m.pc());
 
     let mut played = Played::default();
     let cable = match (script == "-usb").then(Cable::new).transpose() {

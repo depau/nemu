@@ -1,0 +1,141 @@
+// Nokia 2700 classic (RM-561, 2700c-2). The format: README.md in this folder.
+//
+// "mcusw 09.98" below means read directly from the retail rm561__09.98.mcusw. "lori47" is the
+// RM-561 boot report summarised in docs/research/2026-12-26-c3emu-core-porting-inventory.md,
+// section 2.2. What every phone with this chipset has, such as registers and interrupt lines,
+// is in crates/nemu-family-rap.
+model "RM-561" format=1 family="rap" name="Nokia 2700 classic" {
+    firmware "9.98" {
+        // The program, texts and fonts, and content. The package has three content images; this
+        // one belongs to product code 0579811 (its .vpl).
+        files "rm561__09.98.mcusw" "rm561__09.98.ppm_mh" "rm561__09.98.image_mh_blac"
+
+        // Where the program expects to be. The rest comes from the image: the chip's table of
+        // contents (at 0x40000) has the partitions, the program's header has the entry.
+        // Also in the flash, and only the firmware looks for them: the content from 0x2160000,
+        // 504 records of the image_mh_blac that end at 0x2940000; the settings from 0x1DC0000,
+        // 29 blocks of records, one of them in use (format of a record: boot log).
+        program-va 0xF0100000 evidence="H"
+
+        // The program has a SIM card of its own that a message switches on (0xF0420904).
+        fake-sim #true evidence="H"
+
+        // Its first screen is there by then, whatever it shows.
+        started-after-ms 9000 evidence="H"
+
+        // Setting, not a fact, and off. The boot stops in service group 24 without a DRM
+        // key from the secure ROM (0xF0750834). #true gives it one that nemu made up:
+        // nothing a real phone encrypted can be read with it, and what the firmware
+        // stores under it does not survive a change of the key. The programs opt in.
+        synthetic-drm-key #false
+    }
+
+    component "cpu" {
+        clock-hz 235000000 evidence="M"  // LPCwiki; Wikipedia says 203 MHz, unresolved
+    }
+
+    // ---- Memory ----
+
+    component "nor-flash" evidence="H" size=0x4000000 {
+        // ATF flashing log of one phone, and mcusw 09.98 has a driver for this part
+        // (0xF01994CC). The firmware picks the driver by them. lori47's harness reports a
+        // Samsung part (0xEC/0x220C); that is its harness's own boot-info choice, not from this
+        // phone. User has no chip preference (2026-12-27); evidence stands: ATF log + the boot
+        // driver are Intel, so Intel IDs stay. A dump of the user's own unit can still revise
+        // this for that hardware.
+        manufacturer-id 0x0089
+        device-id 0x8982
+        // The log says 128K, and the boot steps through the chip in 0x20000.
+        erase-block-size 0x20000
+        command-set "intel" evidence="M"
+    }
+
+    component "sdram" size=0x2000000 evidence="H" {
+        base 0x18000000 evidence="I"  // lori47 harness value, not proven
+    }
+
+    // ---- Off-chip parts ----
+
+    component "lcd" width=240 height=320 evidence="H" {
+        // The logo comes out blue with red first, as DCS has it.
+        controller "mipi-dcs"
+        // Commands 0xDA, 0xDB and 0xDC return it (0xF022264C). 0, 0xFF and the command itself
+        // count as "no panel" and fail the self-test. The panel of the 2700 is unknown: this is
+        // one entry of the driver's table of 98 (0xF0E2A160), chosen because its start sequence
+        // is the default one.
+        panel-id 0x01 0x80 0x52 evidence="I"
+        // 23 ms for a frame. The driver gives up after 80 ms.
+        byte-time-ns 100 evidence="I"
+    }
+
+    // On pins 0x20 to 0x3F. Rows are driven low one at a time; a column is low where a key is
+    // pressed (0xF0E17F20, scan 0xF017749E). 0xF0177C40 looks up the key's code in the table at
+    // 0xF0E17F96; the AT+CKPD table at 0xF0EE0562 says which code is which key (3GPP TS 27.007).
+    component "keypad" evidence="M" {
+        row-pins 0x20 0x21 0x22 0x23 0x24
+        column-pins 0x27 0x28 0x29 0x2A
+        // A line for each column, with its keys by row.
+        keys \
+            "soft_left"  "call"   "1"    "2" "3" \
+            "left"       "up"     "4"    "5" "6" \
+            "soft_right" "centre" "7"    "8" "9" \
+            "right"      "down"   "star" "0" "hash"
+    }
+
+    // Power, audio, ADC, vibra; on CBUS, not I2C. The registers match Linux's Retu/Vilma driver
+    // as far as the boot uses them.
+    component "avilma" evidence="M" {
+        // 0xF0479B56 expects 0x2xx with bit 7 set, together with BETTY's 0xBxx. The revision
+        // (low bits) is unknown.
+        chip-id 0x0280
+        irq-pin 0x4A       // 0xF02A7AE6
+        power-key "end"    // on the chip and not in the matrix (0xF0177712)
+    }
+    // Energy management.
+    component "betty" evidence="M" {
+        chip-id 0x0B00
+        irq-pin 0x4B       // 0xF03D36D4
+    }
+
+    // BL-5C, 1020 mAh (service manual). ADC values follow from the firmware's default
+    // calibration at 0xF0E17084: input = 1.3196 mV per step, voltage = 2581 + 1.9767 * input.
+    component "battery" evidence="M" {
+        voltage-adc 506        // 3.9 V, chosen: a charged cell. The phone powers off below 3.3 V
+        type-adc 786           // 85 kOhm against 120 kOhm, which 0xF0167FD0 turns into 1020 mAh
+        temperature-adc 327    // 25 degrees, chosen: the calibration point
+    }
+
+    // LED driver. Address and registers from the boot's writes: 0xAF to registers 5..7 (their
+    // reset value on this chip), then reset, enable, currents, config.
+    component "i2c-chip" id="lp5521" address=0x32 evidence="M"
+    // Headphone amplifier. The writes of its init (0xF011CCFE) fit the registers in Linux's
+    // tpa6130a2.h, and so does the address. Without an answer the audio task waits forever, and
+    // with it the start of all services. Pin 0x2D is toggled before the first access
+    // (0xF011CD6C), probably its shutdown input.
+    component "i2c-chip" id="tpa6130a2" address=0x60 evidence="H" {
+        // Register 4 is the version. Linux knows 1 and 2; the firmware checks bits 4..7 only.
+        reset-values 4 2 evidence="I"
+    }
+    // Not here: the camera, probably at I2C address 0x10. The firmware tries it 26 times and
+    // goes on without an answer (lori47).
+
+    // Bluetooth and FM radio. The patch the firmware loads into it says "BCM2048A1". If it
+    // stays silent for 2.5 s, the firmware resets (docs/bringup/rm561-boot-log.md).
+    component "bcm2048" evidence="H" {
+        // In its answer to the negotiation. Below 0x10 selects the Broadcom sequence
+        // (0xF01C0162); 4 is Linux's NOKIA_ID_BCM2048.
+        manufacturer-id 0x04 evidence="M"
+        version-id 0x12 evidence="I"     // 0x0B is the other one 0xF01C0196 knows
+        reset-pin 0x40 evidence="M"
+        host-wake-pin 0x43 evidence="M"
+        cts-pin 0x45 evidence="M"
+    }
+
+    component "vibra" evidence="H"
+    // A socket for USB. What the phone tells a computer about itself is in
+    // docs/research/2026-12-27-live-2700-probe.md; the firmware does that alone.
+    component "usb" evidence="H"
+    component "card-slot" evidence="H" {
+        detect-pin 0x2E    // high = card in (0xF0185B7C)
+    }
+}

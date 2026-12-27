@@ -58,13 +58,15 @@ pub const UUID: [u8; 12] = [0xAB, 0x0F, 0xBD, 0x96, 0xAF, 0x2A, 0xC2, 0x71, 0xD2
 /// lost when it changes.
 pub const SYNTHETIC_DRM_KEY: [u8; 16] = *b"nemu fake DRMkey";
 
-/// PA_CRYPT in the flash: PASUBTOC at 0x492C0, offset 0x6F10 \[H\].
-const PA_CRYPT: u32 = 0x0005_01D0;
+/// Where the applications of the secure ROM are in the flash, from the table PASUBTOC.
+pub(crate) struct Applications {
+    pub crypt: u32,
+    pub esn: u32,
+}
+
 /// The command for the DRM key: operation 12 (byte 2), item 15 (`+4`), variant 1
 /// (`+8`) and 16 bytes of input (`+0x10`) (0xF0750824, 0xF0401BEC) \[M\].
 const DRM_KEY_COMMAND: [u32; 4] = [12, 15, 1, 16];
-/// PA_ESN in the flash: PASUBTOC at 0x492C0, offset 0x1A0 \[H\].
-const PA_ESN: u32 = 0x0004_9460;
 /// The command for the Bluetooth address: operation 0x21 (byte 2), then the name at `+4`.
 const BT_ID_COMMAND: [u32; 3] = [0x21, u32::from_le_bytes(*b"BT_I"), b'D' as u32];
 
@@ -114,10 +116,10 @@ impl RapMachine {
         let service = descriptor.map(|d| d.concat()).filter(|d| d[..12] == UUID).map(|d| u16::from_le_bytes([d[14], d[15]]));
         let at_r2 = word(args[2]).map(u32::from_le_bytes);
         drop(bus);
-        if self.synthetic_drm_key && service == Some(0x12) && args[2] == PA_CRYPT {
+        if self.synthetic_drm_key && service == Some(0x12) && args[2] == self.applications.crypt {
             self.answer_drm_key();
         }
-        if service == Some(0x12) && args[2] == PA_ESN {
+        if service == Some(0x12) && args[2] == self.applications.esn {
             self.answer_bluetooth_address();
         }
         let done = match service {
@@ -150,8 +152,18 @@ impl RapMachine {
         Some((self.ram_word(stack)?, self.ram_word(stack + 4)?))
     }
 
-    /// Write this many random bytes there. False if there is no seed.
+    /// Is all of this RAM? The firmware gives the address, so it can be anything.
+    fn is_ram(&self, at: u32, size: u32) -> bool {
+        self.bus.borrow().windows.iter().any(|w| {
+            w.region() == Region::Ram && at >= w.base && u64::from(at - w.base) + u64::from(size) <= w.size.into()
+        })
+    }
+
+    /// Write this many random bytes there. False if there is no seed, or no memory.
     fn answer_random(&mut self, at: u32, count: u32) -> bool {
+        if !self.is_ram(at, count) {
+            return false;
+        }
         let Some(random) = &mut self.random else {
             eprintln!("warning: the firmware asked for {count} random bytes, but the host gave no seed");
             return false;
@@ -165,6 +177,9 @@ impl RapMachine {
     /// Write the IMEI there. False if there is none.
     fn answer_imei(&mut self, at: u32) -> bool {
         let Some(imei) = self.identity.imei.map(|i| i.packed()) else { return false };
+        if !self.is_ram(at, imei.len() as u32) {
+            return false;
+        }
         self.write_ram(at, &imei);
         true
     }
@@ -175,6 +190,9 @@ impl RapMachine {
         let (command, result) = self.application_call()?;
         let asked = [self.ram_word(command)? >> 16 & 0xFF, self.ram_word(command + 4)?, self.ram_word(command + 8)?];
         if asked != BT_ID_COMMAND {
+            return None;
+        }
+        if !self.is_ram(result, 10) {
             return None;
         }
         address.reverse();
@@ -192,6 +210,9 @@ impl RapMachine {
             return None;
         }
         let buffer = word(result + 4)?;
+        if !self.is_ram(buffer, SYNTHETIC_DRM_KEY.len() as u32) || !self.is_ram(result, 12) {
+            return None;
+        }
         self.write_ram(buffer, &SYNTHETIC_DRM_KEY);
         self.write_ram(result, &1u32.to_le_bytes());
         self.write_ram(result + 8, &(SYNTHETIC_DRM_KEY.len() as u32).to_le_bytes());

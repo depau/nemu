@@ -11,7 +11,7 @@
 //! | `0x20031DD0`, `0x20031DD4` | enable, disable pin interrupts |
 //! | `0x20031DF4`, `0x20031DF8` | interrupt on high, on low |
 //!
-//! Bits 0 to 5 go to the Bluetooth chip ([`crate::bluetooth`]). Outputs 0x4F to
+//! Bits 0 to 15 can go to the Bluetooth chip ([`crate::bluetooth`]). Outputs 0x4F to
 //! 0x54 and the inputs at bits 16 to 18 belong to AVILMA and BETTY: speaker data,
 //! the SIM card and the sleep signal. An input is not the read-back of the output
 //! with the same number: the tests fail if it follows while the loop is open.
@@ -40,7 +40,7 @@ use std::sync::{Arc, Mutex};
 use nemu_core::{Component, Width};
 
 use crate::{
-    bluetooth::{self, BtState},
+    bluetooth::BtState,
     cbus::{CbusState, AVILMA, BETTY},
     intc::IntcState,
     note, MmioLog, TimersState,
@@ -56,6 +56,27 @@ const IRQ_ENABLE: u32 = INPUT_BASE + 0x10;
 const IRQ_DISABLE: u32 = INPUT_BASE + 0x14;
 const IRQ_ON_HIGH: u32 = INPUT_BASE + 0x34;
 const IRQ_ON_LOW: u32 = INPUT_BASE + 0x38;
+
+/// The interrupt line of a pin in bank 1 or 2, from the table at 0xF0EC35B8 \[M\]. Most pins share
+/// the line of their bank.
+pub(crate) const fn line(pin: u32) -> u32 {
+    match pin {
+        0x2E => 204,
+        0x2F => 205,
+        0x32 => 203,
+        0x3E => 206,
+        0x20..=0x2F => 200,
+        0x30..=0x37 => 213,
+        0x38..=0x3F => 214,
+        0x45 => 207,
+        0x48 | 0x49 => 201,
+        0x4A | 0x4E => 216,
+        0x4B | 0x4F => 217,
+        0x4C => 218,
+        0x4D => 208,
+        _ => 215,
+    }
+}
 
 /// Bit of the first pin that [`FUNCTION`] switches.
 const FUNCTION_SHIFT: u32 = 15;
@@ -124,8 +145,9 @@ impl Component for Gpio {
             IRQ_ON_LOW => bt.irq_on_high &= !value,
             _ => note(&self.log, addr, true, value, "gpio-2"),
         }
-        if (before ^ s.outputs) & bluetooth::RESET != 0 {
-            bt.reset_pin(s.outputs & bluetooth::RESET != 0, self.timers.lock().unwrap().now);
+        let reset = bt.reset();
+        if (before ^ s.outputs) & reset != 0 {
+            bt.reset_pin(s.outputs & reset != 0, self.timers.lock().unwrap().now);
         }
         bt.update_irq(&mut self.intc.lock().unwrap());
     }
@@ -138,7 +160,9 @@ impl Component for Gpio {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cbus::Cbus;
+    use crate::{cbus::Cbus, Board as Model};
+
+    const RESET: u32 = 1;
 
     struct Board {
         gpio: Gpio,
@@ -147,11 +171,12 @@ mod tests {
 
     impl Board {
         fn new() -> Self {
-            let chips = Arc::new(Mutex::new(CbusState::default()));
+            let model = Model::rm561();
+            let chips = Arc::new(Mutex::new(CbusState::new(&model)));
             let gpio = Gpio {
                 base: 0,
                 state: Default::default(),
-                bluetooth: Default::default(),
+                bluetooth: Arc::new(Mutex::new(BtState::new(&model))),
                 cbus: chips.clone(),
                 timers: Default::default(),
                 intc: Default::default(),
@@ -216,11 +241,11 @@ mod tests {
     #[test]
     fn setting_other_pins_does_not_restart_the_bluetooth_chip() {
         let mut b = Board::new();
-        b.gpio.write(SET, bluetooth::RESET, Width::Word);
+        b.gpio.write(SET, RESET, Width::Word);
         assert_eq!(b.gpio.read(LEVEL, Width::Word) & 0x28, 0x28, "awake, not yet clear to send");
         b.gpio.write(CLEAR, 0x8000, Width::Word);
         assert_eq!(b.gpio.read(LEVEL, Width::Word) & 0x8, 0x8);
-        b.gpio.write(CLEAR, bluetooth::RESET, Width::Word);
+        b.gpio.write(CLEAR, RESET, Width::Word);
         assert_eq!(b.gpio.read(LEVEL, Width::Word) & 0x8, 0);
     }
 }

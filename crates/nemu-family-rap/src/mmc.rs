@@ -81,6 +81,8 @@ const SIZE_UNIT: u32 = 1024;
 /// Why a card cannot go in.
 #[derive(Debug, thiserror::Error)]
 pub enum CardError {
+    #[error("this phone has no slot for a memory card")]
+    NoSlot,
     #[error("there is already a card in the phone")]
     Occupied,
     #[error("a memory card must have between 512 KB and 32 GB")]

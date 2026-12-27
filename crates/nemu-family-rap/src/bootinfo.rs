@@ -11,6 +11,11 @@
 //! - Tag 0x0A: image table pointer
 //!
 //! Evidence: docs/research/2026-12-26-c3emu-core-porting-inventory.md §2.2
+//!
+//! What it says about the firmware comes from the flash itself: [`Layout`] reads the chip's table
+//! of contents, that of the secure ROM's applications in it, and the program's header.
+
+use crate::{board::Board, NOR_BASE};
 
 /// A boot-info tag list builder.
 #[derive(Debug, Clone)]
@@ -207,52 +212,154 @@ pub fn build_image_table(entries: &[ImageEntry]) -> Vec<u8> {
     buf
 }
 
-/// RM-561 tag list (r2 at entry) and image table addresses. The table must lie
+/// Tag list (r2 at entry) and image table, from the start of the SDRAM. The table must lie
 /// inside the tag-4 SDRAM region: only then does the mapper (check at
 /// 0xF0103AEC) identity-map the image span. Otherwise it identity-maps the
 /// NOR bank gaps instead, and the gap at PA 0 hits the static section at VA 0
 /// (assert at 0xF010368C) \[M, the firmware's code and runs with both layouts\].
-pub const RM561_TAGS: u32 = 0x1802_0000;
-pub const RM561_IMAGE_TABLE: u32 = 0x1801_0800;
-/// RAM named by the boot tags, as (base, size): IRAM (tag 5; the window is larger than the
-/// tag's 16 KB) and SDRAM (tag 4), which also holds the boot info.
-pub const RM561_RAM: [(u32, u32); 2] = [(0x0800_0000, 0x10_0000), (0x1800_0000, 0x0200_0000)];
+const TAGS: u32 = 0x2_0000;
+const IMAGE_TABLE: u32 = 0x1_0800;
 
-/// The boot info a stand-in boot loader hands the RM-561 firmware, as
-/// (address, bytes) blocks to place in SDRAM: tag list and image table.
+/// The IRAM of the chipset: address and size. The firmware gets the size from tag 5 and maps no
+/// more, so an access behind it is a data abort (seen at VA 0xFF004000, boot log) \[H\]. The
+/// rings of the DSP fill its last 2 KB. Up to 2026-12-27 nemu had 1 MB here, for boot info that
+/// no longer lies there; the reference run never touches the rest.
+pub const IRAM: (u32, u32) = (0x0800_0000, 0x4000);
+
+/// The chip's table of contents \[H\].
+const CONTENTS: u32 = 0x4_0000;
+/// Longer than any that was seen.
+const MAX_ENTRIES: u32 = 64;
+
+/// The flash does not hold a firmware that this phone can start.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct Unfit(pub(crate) String);
+
+/// A part of the flash: offset and size.
+type Part = (u32, u32);
+
+/// Where the firmware is in the flash, by its own tables.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Layout {
+    /// The program, in whole pages.
+    pub mcusw: Part,
+    /// Texts and fonts, in whole pages. The firmware reads it at a fixed address, as far from the
+    /// program as in the flash (0xF061FEB8) \[M\].
+    pub ppm: Part,
+    /// The first instruction, from the start of the program.
+    pub entry: u32,
+    /// Applications of the secure ROM.
+    pub pa_crypt: u32,
+    pub pa_esn: u32,
+    /// What else the image table must have.
+    images: [(&'static str, Part); 4],
+}
+
+fn word(flash: &[u8], at: u32) -> Result<u32, Unfit> {
+    let bytes = flash.get(at as usize..).and_then(|rest| rest.first_chunk());
+    bytes.map(|b| u32::from_le_bytes(*b)).ok_or_else(|| Unfit("a table in the flash points outside it".into()))
+}
+
+/// Look a name up in a table of the layout of [`ImageEntry`], with offsets from the table.
+fn find(flash: &[u8], table: u32, name: &str) -> Result<Part, Unfit> {
+    for entry in (table..).step_by(32).take(MAX_ENTRIES as usize) {
+        let Some(found) = flash.get(entry as usize + 0x14..entry as usize + 32) else { break };
+        if found[0] == 0xFF {
+            break;
+        }
+        if found.split(|&b| b == 0).next() == Some(name.as_bytes()) {
+            let (start, size) = (table.checked_add(word(flash, entry)?), word(flash, entry + 4)?);
+            let fits = |start: &u32| u64::from(*start) + u64::from(size) <= flash.len() as u64;
+            return match start.filter(fits) {
+                Some(start) => Ok((start, size)),
+                None => Err(Unfit(format!("the flash has no room for its part {name}"))),
+            };
+        }
+    }
+    Err(Unfit(format!("the flash has no part {name}; is this the firmware of another phone?")))
+}
+
+impl Layout {
+    pub fn read(flash: &[u8]) -> Result<Self, Unfit> {
+        let part = |name| find(flash, CONTENTS, name);
+        let pages = |name| {
+            let (start, size) = part(name)?;
+            let size = size.next_multiple_of(0x1000);
+            if start % 0x1000 != 0 || (start + size) as usize > flash.len() {
+                return Err(Unfit(format!("the part {name} of the flash does not begin and end with a page")));
+            }
+            Ok((start, size))
+        };
+        // The certified parts are written in units of 0x40, without the erased rest.
+        let written = |name| {
+            let (start, size) = part(name)?;
+            let bytes = &flash[start as usize..(start + size) as usize];
+            let used = bytes.iter().rposition(|&b| b != 0xFF).map_or(0, |last| last as u32 + 1);
+            Ok((name, (start, used.next_multiple_of(0x40))))
+        };
+        let (mcusw, ppm) = (pages("MCUSW")?, pages("PPM")?);
+        let entry = word(flash, mcusw.0 + 0x148)?;
+        if entry >= mcusw.1 || entry % 4 != 0 {
+            return Err(Unfit("the program in the flash has no valid start".into()));
+        }
+        let applications = part("PASUBTOC")?.0;
+        Ok(Layout {
+            mcusw,
+            ppm,
+            entry,
+            pa_crypt: find(flash, applications, "PA_CRYPT")?.0,
+            pa_esn: find(flash, applications, "PA_ESN")?.0,
+            images: [written("PASUBTOC")?, written("PAPUBKEYS")?, written("NOR_DATA_CF")?, written("DSP0")?],
+        })
+    }
+}
+
+/// The physical address that the firmware maps to `va`: `VA = 0xC0000000 + (type8_base -
+/// type0_base)`, with 0 for the latter \[M, lori47\].
+pub(crate) fn physical(va: u32) -> u32 {
+    va - NOR_BASE
+}
+
+/// The boot info that a stand-in boot loader hands to the firmware, as (address, bytes) blocks
+/// to place in the SDRAM; the first is the tag list, for r2. The second is the image table.
 ///
 /// The small images are read in place from NOR, like DSP0. lori47 copies them to
 /// SDRAM at 0x18001000, but the firmware keeps only the page of the table itself
 /// out of its allocator: it puts its page tables at 0x18000000 and over the copy
 /// of PASUBTOC \[M, 0xF010339C and runs\].
-pub fn rm561_boot_info() -> Vec<(u32, Vec<u8>)> {
-    let entry = |name, addr: u32, size| ImageEntry::new(addr.wrapping_sub(RM561_IMAGE_TABLE), size, 0, 0, name);
-    let entries = [
-        entry("MCUSW", crate::MCUSW_BASE, crate::MCUSW_SIZE),
-        entry("PASUBTOC", 0xC004_92C0, 0xEA40),
-        entry("PAPUBKEYS", 0xC005_82C0, 0x600),
-        entry("NOR_DATA_CF", 0xC005_92C0, 0x4C0),
-        entry("DSP0", 0xC138_0000, 0x18_B480),
-        ImageEntry::terminator(),
-    ];
+pub(crate) fn boot_info(board: &Board, layout: &Layout) -> [(u32, Vec<u8>); 2] {
+    let (ram, ram_size) = board.ram;
+    let table = ram + IMAGE_TABLE;
+    let entry = |name, addr: u32, size| ImageEntry::new(addr.wrapping_sub(table), size, 0, 0, name);
+    let mut entries = vec![entry("MCUSW", board.program_va, layout.mcusw.1)];
+    entries.extend(layout.images.map(|(name, (start, size))| entry(name, NOR_BASE + start, size)));
+    entries.push(ImageEntry::terminator());
 
+    let mcusw = physical(board.program_va);
+    let ppm = ppm_physical(board, layout);
+    let ram_end = ram + (ram_size - 1);
     let mut tags = BootInfoBuilder::new();
     tags.power_on_reason(1);
-    tags.image_table(RM561_IMAGE_TABLE);
-    tags.iram(0x4000, 0x0800_0000);
-    tags.sdram(0x0200_0000, 0x1800_0000);
-    tags.reserved_sdram(0x10_0000, 0x19E0_0000);
-    tags.reserved_region(0x10_0000, 0x19F0_0000);
-    // The IDs from the flashing log of a real phone; the firmware has a driver
-    // for this chip (0xF01994CC) [H]. lori47's harness reports a Samsung part.
-    tags.nor_bank(0x4000_0000, 0, 0x89, 0x8982);
-    tags.nor_subregion(crate::MCUSW_SIZE, crate::MCUSW_PA_BASE); // -> VA 0xF0100000
-    tags.nor_subregion(crate::PPM_SIZE, crate::PPM_PA_BASE); // -> VA 0xF14E0000
+    tags.image_table(table);
+    tags.iram(IRAM.1, IRAM.0);
+    tags.sdram(ram_size, ram);
+    tags.reserved_sdram(0x10_0000, ram_end - 0x1F_FFFF);
+    tags.reserved_region(0x10_0000, ram_end - 0xF_FFFF);
+    tags.nor_bank(0x4000_0000, 0, board.flash.ids[0], board.flash.ids[1]);
+    tags.nor_subregion(layout.mcusw.1, mcusw);
+    tags.nor_subregion(layout.ppm.1, ppm);
     tags.nor_subregion(0x10_0000, 0x4_0000); // -> VA 0xC0040000, certificates
-    tags.nor_subregion(0x0300_0000, 0x0100_0000); // -> VA 0xC1000000
+    tags.nor_subregion(board.flash.size - 0x0100_0000, 0x0100_0000); // -> VA 0xC1000000
     tags.end();
 
-    vec![(RM561_TAGS, tags.build()), (RM561_IMAGE_TABLE, build_image_table(&entries))]
+    [(ram + TAGS, tags.build()), (table, build_image_table(&entries))]
+}
+
+/// Where the PPM must be so that the firmware finds it. [`crate::RapMachine::new`] checks that it
+/// fits there.
+pub(crate) fn ppm_physical(board: &Board, layout: &Layout) -> u32 {
+    physical(board.program_va).wrapping_add(layout.ppm.0.wrapping_sub(layout.mcusw.0))
 }
 
 #[cfg(test)]
@@ -311,12 +418,65 @@ mod tests {
         assert_eq!(&bytes[20..24], &[0xFF; 4]);
     }
 
+    /// The tables of mcusw 09.98 in a small flash, without the parts themselves.
+    fn flash() -> Vec<u8> {
+        let mut flash = vec![0xFF; 0x0400_0000];
+        let mut table = |at: usize, entries: &[(&str, u32, u32)]| {
+            for (i, &(name, start, size)) in entries.iter().enumerate() {
+                let entry = ImageEntry::new(start, size, 0, 0, name);
+                flash[at + 32 * i..][..32].copy_from_slice(entry.as_bytes());
+            }
+        };
+        table(0x4_0000, &[
+            ("SWBL", 0, 0x8_0000),
+            ("PASUBTOC", 0x92C0, 0xEA30),
+            ("PAPUBKEYS", 0x1_82C0, 0x1000),
+            ("DSP0", 0x134_0000, 0x18_B444),
+            ("MCUSW", 0x10_0000, 0x115_1AC4),
+            ("NOR_DATA_CF", 0x1_92C0, 0x484),
+            ("PPM", 0x14E_0000, 0x8A_0000),
+        ]);
+        table(0x4_92C0, &[("PA_ESN", 0x1A0, 0xBE0), ("PA_CRYPT", 0x6F10, 0x7F0)]);
+        for last in [0x4_92C0 + 0xEA2B, 0x5_82C0 + 0x5C7, 0x138_0000 + 0x18_B443, 0x5_92C0 + 0x483] {
+            flash[last] = 0;
+        }
+        flash[0x14_0148..][..4].copy_from_slice(&0x3D0u32.to_le_bytes());
+        flash
+    }
+
     #[test]
-    fn rm561_images_resolve_inside_sdram() {
-        let blocks = rm561_boot_info();
+    fn the_layout_comes_from_the_tables_of_the_flash() {
+        let layout = Layout::read(&flash()).unwrap();
+        assert_eq!((layout.mcusw, layout.ppm), ((0x14_0000, 0x115_2000), (0x152_0000, 0x8A_0000)));
+        assert_eq!((layout.entry, layout.pa_crypt, layout.pa_esn), (0x3D0, 0x5_01D0, 0x4_9460));
+        // as long as in the records of the firmware's files
+        let sizes = [("PASUBTOC", 0xEA40), ("PAPUBKEYS", 0x600), ("NOR_DATA_CF", 0x4C0), ("DSP0", 0x18_B480)];
+        assert_eq!(layout.images.map(|(name, (_, size))| (name, size)), sizes);
+    }
+
+    #[test]
+    fn tables_that_lie_are_refused() {
+        let refused = |at: usize, value: u32| {
+            let mut flash = flash();
+            flash[at..at + 4].copy_from_slice(&value.to_le_bytes());
+            Layout::read(&flash).unwrap_err().to_string()
+        };
+        let mcusw = 0x4_0000 + 4 * 32;
+        assert_eq!(refused(mcusw, 0xFFFF_0000), "the flash has no room for its part MCUSW");
+        assert_eq!(refused(mcusw + 4, u32::MAX), "the flash has no room for its part MCUSW");
+        assert_eq!(refused(mcusw, 0x10_0040), "the part MCUSW of the flash does not begin and end with a page");
+        assert_eq!(refused(0x14_0148, 0x8000_0000), "the program in the flash has no valid start");
+        assert_eq!(refused(mcusw + 0x14, 0), "the flash has no part MCUSW; is this the firmware of another phone?");
+        assert!(Layout::read(&[0xFF; 0x100]).is_err());
+    }
+
+    #[test]
+    fn images_resolve_inside_sdram() {
+        let board = Board::rm561();
+        let blocks = boot_info(&board, &Layout::read(&flash()).unwrap());
         let word = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
 
-        let tags = &blocks.iter().find(|b| b.0 == RM561_TAGS).unwrap().1;
+        let tags = &blocks[0].1;
         let tag = |ty| {
             let mut pos = 0;
             while word(tags, pos) != ty {
@@ -346,7 +506,7 @@ mod tests {
             table_addr.wrapping_add(word(e, 0))
         };
         assert_eq!(table[table.len() - 12], 0xFF, "terminator name byte");
-        assert_eq!(find("MCUSW"), crate::MCUSW_BASE);
+        assert_eq!(find("MCUSW"), 0xF010_0000);
         assert_eq!(find("DSP0"), 0xC138_0000);
         for (name, flash) in [("PASUBTOC", 0x492C0), ("PAPUBKEYS", 0x582C0), ("NOR_DATA_CF", 0x592C0)] {
             assert_eq!(find(name), 0xC000_0000 + flash, "{name}: in the flash's window");
@@ -354,8 +514,8 @@ mod tests {
     }
 
     #[test]
-    fn rm561_nor_subregions_map_to_the_addresses_the_firmware_uses() {
-        let tags = rm561_boot_info().remove(0).1;
+    fn nor_subregions_map_to_the_addresses_the_firmware_uses() {
+        let [(_, tags), _] = boot_info(&Board::rm561(), &Layout::read(&flash()).unwrap());
         let mut words = tags.chunks(4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
         let (mut bank, mut regions) = (None, Vec::new());
         while let (Some(ty), Some(size)) = (words.next(), words.next()) {

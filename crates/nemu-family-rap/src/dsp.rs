@@ -46,7 +46,7 @@
 //! A tune takes another way. The CPU decodes and mixes it, and the DSP plays the samples
 //! from a buffer in the shared memory. The messages have a stream number and the number
 //! below, and the answer is one higher (0xF011F916) \[M\]. nemu's DSP takes the samples at
-//! their rate, by [`samples_at`], and hands them to the host if it wants them. Taurus
+//! their rate, by [`Hz::samples`], and hands them to the host if it wants them. Taurus
 //! (GPL-3.0-or-later, `src/boot/hle_dsp.cpp`) found these messages on the X3-00 and led the
 //! way here; the details are checked in this firmware.
 //!
@@ -76,7 +76,7 @@ use std::sync::{Arc, Mutex};
 
 use nemu_core::{Component, Width};
 
-use crate::{intc::IntcState, note, radio::Radio, requests::Requests, MmioLog, PhysBus, TimersState, CPU_HZ};
+use crate::{intc::IntcState, note, radio::Radio, requests::Requests, Board, Hz, MmioLog, PhysBus, TimersState};
 
 pub(crate) const START: u32 = 0x2003_2D18;
 /// Base of the doorbell block.
@@ -116,18 +116,12 @@ pub(crate) const MODE: u8 = 0xE6;
 /// Resource of the DSP's audio side (0xF02AFAC8, 0xF0119E20) \[M\].
 const AUDIO: u8 = 0xF3;
 
-/// Time the DSP takes to start, for each step of the link setup, and to answer
+/// Milliseconds the DSP takes to start, for each step of the link setup, and to answer
 /// \[I\]. It must not be 0: the handlers clear their line at the end.
-pub(crate) const DELAY_INSNS: u64 = CPU_HZ as u64 / 1000;
+pub(crate) const DELAY: u64 = 1;
 
 /// Rate of the music, and of the clock for everything the DSP plays.
 pub const SAMPLE_RATE: u64 = 48_000;
-
-/// The sample clock: how many samples have gone by since the machine started. `now` is the
-/// guest's time in CPU cycles. All sound takes its time from here.
-pub fn samples_at(now: u64) -> u64 {
-    (u128::from(now) * u128::from(SAMPLE_RATE) / CPU_HZ) as u64
-}
 
 /// Bytes in a block of each sample buffer, and how long it lasts on the sample clock, from
 /// 0xF012154E \[M\]. That the voice buffers run at 8 kHz is \[H, Taurus\].
@@ -188,7 +182,7 @@ pub enum Output {
     Vibra { level: i16 },
 }
 
-/// An [`Output`] and when it starts, on the clock of [`samples_at`].
+/// An [`Output`] and when it starts, on the clock of [`Hz::samples`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event {
     pub at: u64,
@@ -268,6 +262,7 @@ impl Stream {
 
 #[derive(Default)]
 pub struct DspState {
+    hz: Hz,
     /// What nemu asks of the phone.
     pub(crate) requests: Requests,
     /// The radio, if there is a network.
@@ -294,6 +289,10 @@ pub struct DspState {
 }
 
 impl DspState {
+    pub(crate) fn new(board: &Board) -> Self {
+        DspState { hz: board.hz, requests: Requests::new(board.hz), ..Default::default() }
+    }
+
     fn emit(&mut self, at: u64, output: Output) {
         let Some(events) = &mut self.outputs else { return };
         if events.len() == MAX_EVENTS {
@@ -329,7 +328,7 @@ impl DspState {
     /// The answer to a message for the audio side, and the buffer whose blocks it waits for.
     /// See the module doc.
     fn audio(&mut self, now: u64, body: &[u8], bus: &mut PhysBus) -> Option<(Vec<u8>, Option<usize>)> {
-        let clock = samples_at(now);
+        let clock = self.hz.samples(now);
         let answer = match *body {
             [stream, 0x30, ..] => {
                 let starts = BUFFER_AT.map(|at| self.shared + at);
@@ -342,7 +341,7 @@ impl DspState {
                 // The mixer waits for a late 0x35 even in its next stream, and would count
                 // the blocks there (0xF011F756) [M]. That the DSP gives them back here is [I].
                 if let Some(last) = self.streams[n].answer.take() {
-                    self.send(now + DELAY_INSNS, &last);
+                    self.send(now + self.hz.millis(DELAY), &last);
                 }
                 if open != 0 {
                     self.streams[n] = Stream { open: true, ..Stream::default() };
@@ -405,7 +404,7 @@ impl DspState {
             // must speak first [M]. That it says it is alive is a guess [I].
             (1, 0x18) => {
                 self.shared = u32::from_le_bytes(cell[12..].try_into().unwrap());
-                self.send(now + DELAY_INSNS, &[MEDIUM, 0, DEVICE, ALIVE, 0, 4, 0, 0, 0, 0]);
+                self.send(now + self.hz.millis(DELAY), &[MEDIUM, 0, DEVICE, ALIVE, 0, 4, 0, 0, 0, 0]);
                 return Some(());
             }
             // buffers of long messages come back
@@ -429,7 +428,7 @@ impl DspState {
                 free[8] = 1;
                 free[10] = 2;
                 free[11] = 0x19;
-                self.queue(now + DELAY_INSNS, Out::Cell(free));
+                self.queue(now + self.hz.millis(DELAY), Out::Cell(free));
                 bytes
             }
             _ => return None,
@@ -439,7 +438,7 @@ impl DspState {
             self.send(at, &answer);
         }
         if let Some(a) = answer(&bytes) {
-            self.send(now + DELAY_INSNS, &a);
+            self.send(now + self.hz.millis(DELAY), &a);
         }
         if let [MEDIUM, DEVICE, from, AUDIO, _, _, to, object, body @ ..] = &bytes[..] {
             if let Some((body, buffer)) = self.audio(now, body, bus) {
@@ -447,12 +446,12 @@ impl DspState {
                 let answer = [&[MEDIUM, *from, DEVICE, AUDIO, len[0], len[1], *object, *to], &body[..]].concat();
                 match buffer {
                     Some(n) => self.streams[n].answer = Some(answer),
-                    None => self.send(now + DELAY_INSNS, &answer),
+                    None => self.send(now + self.hz.millis(DELAY), &answer),
                 }
             }
         }
         if let Some(output) = self.outputs.as_ref().and_then(|_| output(&bytes)) {
-            self.emit(samples_at(now), output);
+            self.emit(self.hz.samples(now), output);
         }
         self.note(Message { time: now, to_dsp: true, bytes });
         Some(())
@@ -481,7 +480,7 @@ impl DspState {
                 }
             }
         }
-        let clock = samples_at(now);
+        let clock = self.hz.samples(now);
         for n in 0..self.streams.len() {
             let s = &mut self.streams[n];
             if s.open {
@@ -600,7 +599,7 @@ impl Component for Dsp {
         let addr = self.base + offset;
         note(&self.log, addr, true, value, "dsp");
         let mut s = self.state.lock().unwrap();
-        let soon = self.timers.lock().unwrap().now + DELAY_INSNS;
+        let soon = self.timers.lock().unwrap().now + s.hz.millis(DELAY);
         match addr {
             START if value & 1 != 0 => s.link_at = Some(soon),
             DOORBELL => {
@@ -647,7 +646,8 @@ mod tests {
     /// Splitting the time must not lose samples, and 19 days fit in no `u64` product.
     #[test]
     fn the_sample_clock_does_not_drift() {
-        assert_eq!(samples_at(CPU_HZ as u64 * 86_400 * 365), SAMPLE_RATE * 86_400 * 365);
-        assert_eq!(samples_at(CPU_HZ as u64 - 1), SAMPLE_RATE - 1);
+        let hz = Hz(235_000_000);
+        assert_eq!(hz.samples(hz.seconds(86_400 * 365)), SAMPLE_RATE * 86_400 * 365);
+        assert_eq!(hz.samples(hz.0 - 1), SAMPLE_RATE - 1);
     }
 }

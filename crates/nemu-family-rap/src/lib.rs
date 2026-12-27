@@ -1,5 +1,8 @@
 //! nemu-family-rap — BB5/RAP (Series 40) system integration, RM-561 first.
 //!
+//! What is special about a model comes from its profile, see [`board`]. Where the parts of the
+//! firmware are comes from the flash, see [`bootinfo`].
+//!
 //! # Two buses, one accessor
 //!
 //! * `nemu_cpu_arm926::Bus` is what the CPU calls: byte/halfword/word accesses
@@ -24,21 +27,25 @@
 //!
 //! * NOR: the whole chip at `0xC0000000 + flash offset` and at PA 0 (the
 //!   type-0 boot tag's bank base, where the MMU-on maps point \[M, lori47
-//!   harness\]), and the MCUSW partition (flash `0x140000`) at its link
-//!   address `0xF0100000` and at the constructed PA `0x30100000` \[M,
-//!   lori47\]. The PPM partition is seen through the same shift, at
-//!   [`PPM_PA_BASE`]. The boot loader that sets up the real physical layout is
+//!   harness\]), and the MCUSW partition at its link address (`0xF0100000` in the RM-561)
+//!   and at the constructed PA that the firmware maps there (`0x30100000`) \[M,
+//!   lori47\]. The PPM partition is seen through the same shift. The boot loader that sets up the real physical layout is
 //!   not emulated, so these are mapped on the bus directly.
 //! * Peripheral windows: physical bases from the firmware's static MMU table
 //!   \[M\]. `0xFFDxxxxx` addresses (such as the USB controller `0xFFD36600`) are
 //!   the virtual aliases of `0x200xxxxx` and are therefore not mapped here.
-//! * RAM: nothing by default, so its first use is reported as a fault.
+//! * RAM: the SDRAM of the profile, and [`bootinfo::IRAM`].
 //! * Secure ROM `0xFFFF0000`: not mapped; calls through its gateway are
 //!   answered by the HLE in [`secure_rom`]. The exception vectors need no
 //!   stand-in: before it unmasks IRQs the firmware maps RAM at VA 0xFFFF0000
-//!   and writes its own table there \[M, 0xF01009C8\].
+//!   and writes its own table there \[M, 0xF01009C8\]. 0xF0482986 sets the IRQ slot to
+//!   0xF0DA01A0; 0xF0100C58 is the handler of undefined instructions.
+//! * The reader of SIM cards at PA 0x20036000 is not modelled. Its driver (0xF0420394 to
+//!   0xF04217B4, lines 0x8F to 0x93) waits 2 s for a card, tries twice, then reports "no SIM"
+//!   \[M\].
 
 pub mod bluetooth;
+pub mod board;
 pub mod bootinfo;
 pub mod cbus;
 pub mod clock;
@@ -72,8 +79,13 @@ use nemu_core::{
 use nemu_cpu_arm926::{uc_error, Cpu, RegisterARM};
 use nemu_firmware::FpsxImage;
 pub use nemu_gsm::Network;
+pub use nemu_profile::ProfileError;
 
 use bluetooth::{Bluetooth, BtState};
+pub use board::{Board, Hz};
+use board::overlap;
+pub use bootinfo::Unfit;
+use bootinfo::{Layout, IRAM};
 use cbus::{Cbus, CbusState};
 use clock::{ClockAdvance, NextAlarm};
 use dma::{Dma, DmaState};
@@ -82,7 +94,7 @@ use gpio::{Gpio, GpioState};
 use i2c::{I2cState, RapI2c};
 use identity::Identity;
 use intc::{IntcState, RapIntc};
-use keypad::{Key, Keypad, KeypadState};
+use keypad::{Keypad, KeypadState};
 use lcd::{Lcd, LcdState};
 use mmc::{CardError, Mmc, MmcState};
 use nor::Nor;
@@ -90,59 +102,26 @@ use radio::Radio;
 use secure_rom::SecureCall;
 use udc::{Port, Udc, UdcState};
 
-/// 64 MB Intel NOR \[H\].
-pub const NOR_SIZE: usize = 0x0400_0000;
 /// NOR window: flash offset 0 \[M\].
 pub const NOR_BASE: u32 = 0xC000_0000;
-/// MCUSW link address \[M\], flash offset and length (checked on 09.98 \[H\]).
-pub const MCUSW_BASE: u32 = 0xF010_0000;
-pub const MCUSW_FLASH: u32 = 0x0014_0000;
-/// Length 0x1151B00 rounded up to a 4 KB page.
-pub const MCUSW_SIZE: u32 = 0x0115_2000;
 /// The NOR chip also answers at PA 0: the type-0 boot tag's bank base is 0
 /// and the boot-info tags put flash offset == physical address \[M, lori47
 /// harness physical map\]. The MMU-on maps built from those tags translate
 /// VA 0xCxxxxxxx to these PAs.
 pub const NOR_PA_BASE: u32 = 0x0000_0000;
-/// MCUSW duplicate at PA 0x30100000, the constructed type-8 physical base
-/// that gives VA 0xF0100000 through the VA formula \[M, lori47 harness\].
-pub const MCUSW_PA_BASE: u32 = 0x3010_0000;
-/// PPM partition (texts and fonts): flash offset and size, from the chip's own
-/// table of contents at flash 0x40000 (entry "PPM") \[H\].
-pub const PPM_FLASH: u32 = 0x0152_0000;
-pub const PPM_SIZE: u32 = 0x008A_0000;
-/// The firmware reads the PPM at the fixed VA 0xF14E0000 (0xF061FEB8 \[M\]), as
-/// far from the MCUSW as in flash. This PA gives that VA like
-/// [`MCUSW_PA_BASE`], and is constructed in the same way \[I\].
-pub const PPM_PA_BASE: u32 = MCUSW_PA_BASE + (PPM_FLASH - MCUSW_FLASH);
-/// MCUSW entry point \[M\].
-pub const ENTRY: u32 = 0xF010_03D0;
 /// The architectural IRQ vector (high vectors).
 const IRQ_VECTOR: u32 = 0xFFFF_0018;
 /// The IRQ-44 timer's interrupt line \[M, lori47\].
 pub const TIMER_IRQ: u32 = 44;
 /// Base of the timers block \[M\]; [`RapTimers`] offsets count from here.
 const TIMERS_BASE: u32 = 0x2004_0000;
-/// Guest time per tick of the free-running counter, and the period of the device polls.
-/// The counter runs at 32768 Hz: the firmware's clock (0xF0482BA8) computes
-/// milliseconds as `(ticks * 1000000 >> 15) / 1000` \[M\]. At 235 MHz a tick is 7172
-/// cycles. All `_INSNS` are cycles of guest time: that many instructions at normal speed,
-/// see [`RapMachine::set_cpu_speed`].
-pub const COUNTER_TICK_INSNS: u64 = 7172;
-/// Timer 44 runs at 8192 Hz: the OS converts its 5 ms units with a factor of
-/// 8.192 * 5 for this timer and 32.768 * 5 for the counter \[M, lori47\].
-pub const TIMER44_TICK_INSNS: u64 = 4 * COUNTER_TICK_INSNS;
-
 /// Interrupt line of timer 36 \[M: 0xF03D1D82 registers it\].
 pub const TIMER36_IRQ: u32 = 36;
 /// Timer 36 runs at 9.6 MHz, a quarter of 38.4 MHz: the driver (0xF03D1D4C)
 /// loads 384/40 ticks per unit of its argument \[M\], and the unit is taken as
 /// 1 us \[I\]. The LED client passes 1000 after the enable write and 500 after the
 /// mode write; the chip needs 488 us and 153 us (Linux's leds-lp5521 driver).
-const TIMER36_HZ: u128 = 9_600_000;
-/// CPU clock \[M\], at one instruction per clock \[I\]. Guest time is counted in its cycles.
-pub const CPU_HZ: u128 = 235_000_000;
-
+const TIMER36_HZ: u64 = 9_600_000;
 /// How guest time follows from the instruction count.
 #[derive(Clone, Copy)]
 struct Pace {
@@ -165,7 +144,8 @@ impl Pace {
 }
 
 /// Peripheral windows (name, physical base, size), from the static MMU table
-/// at MCUSW+0x5500 \[M\]. Names say what is known to live inside. The table's
+/// at MCUSW+0x5500 \[M\]. The trace port takes the data of channel n at base + (n << 12), short
+/// ones at + 0x800; the FIQ dispatcher writes to channel 0xED. Names say what is known to live inside. The table's
 /// 0x20020000 window is split around the display controller, the 0x20030000
 /// window around the CBUS and I2C controllers, GPIO banks 1 and 2 and the DSP's
 /// start bit, the 0x20040000 window around the semaphore block, the DSP's
@@ -210,7 +190,7 @@ pub const PERIPHERALS: [(&str, u32, u32); 37] = [
     ("intc", 0x4000_0000, 0x1000),
 ];
 
-/// A flash record lies outside the 64 MB chip.
+/// A flash record lies outside the chip.
 #[derive(Debug, thiserror::Error)]
 #[error("flash record 0x{addr:08X}+0x{len:X} is outside the NOR chip")]
 pub struct OutsideNor {
@@ -223,8 +203,8 @@ pub struct OutsideNor {
 ///
 /// Each certificate exists once per root key; the copies differ in their
 /// signature bytes and the last one wins.
-pub fn nor_from_fpsx(files: &[FpsxImage]) -> Result<Rc<[u8]>, OutsideNor> {
-    let mut nor = vec![0xFF; NOR_SIZE];
+pub fn nor_from_fpsx(board: &Board, files: &[FpsxImage]) -> Result<Rc<[u8]>, OutsideNor> {
+    let mut nor = vec![0xFF; board.flash_size()];
     let records = files.iter().flat_map(|f| &f.records).map(|r| (r.flash_addr, &r.data));
     let certs = files.iter().flat_map(|f| &f.certificates).map(|c| (c.flash_addr, &c.data));
     for (addr, data) in records.chain(certs) {
@@ -337,6 +317,7 @@ fn note(log: &MmioLog, addr: u32, write: bool, value: u32, name: &str) {
 /// latch `+0x494` \[M\]). Its clock is the guest time.
 #[derive(Default)]
 pub struct TimersState {
+    hz: Hz,
     /// Current guest time, in cycles.
     now: u64,
     /// Last value loaded into timer 44; 0 = never armed.
@@ -350,13 +331,17 @@ pub struct TimersState {
 }
 
 impl TimersState {
+    pub(crate) fn new(board: &Board) -> Self {
+        TimersState { hz: board.hz, ..Default::default() }
+    }
+
     fn counter(&self) -> u32 {
-        (self.now / COUNTER_TICK_INSNS) as u32
+        (self.now / self.hz.counter_tick()) as u32
     }
 
     /// Timer-44 ticks left. The OS computes the elapsed time as load - read.
     fn remaining(&self) -> u32 {
-        let elapsed = (self.now - self.loaded_at) / TIMER44_TICK_INSNS;
+        let elapsed = (self.now - self.loaded_at) / self.hz.timer44_tick();
         u64::from(self.load).saturating_sub(elapsed) as u32
     }
 
@@ -374,13 +359,13 @@ impl TimersState {
 
     /// The guest time at which the next running timer expires.
     pub fn next_expiry(&self) -> Option<u64> {
-        let timer44 = self.armed.then(|| self.loaded_at + u64::from(self.load) * TIMER44_TICK_INSNS);
-        let timer36 = self.timer36_zero.map(|zero| (zero.max(0) as u128 * CPU_HZ).div_ceil(TIMER36_HZ) as u64);
+        let timer44 = self.armed.then(|| self.loaded_at + u64::from(self.load) * self.hz.timer44_tick());
+        let timer36 = self.timer36_zero.map(|zero| (zero.max(0) as u128 * u128::from(self.hz.0)).div_ceil(TIMER36_HZ.into()) as u64);
         timer44.into_iter().chain(timer36).filter(|&t| t > self.now).min()
     }
 
     fn timer36_now(&self) -> i64 {
-        (u128::from(self.now) * TIMER36_HZ / CPU_HZ) as i64
+        self.hz.count(self.now, TIMER36_HZ) as i64
     }
 
     /// Timer-36 ticks left. Runs on below 0: the driver reads it as signed and
@@ -529,7 +514,7 @@ struct Devices<'a> {
 }
 
 impl PhysBus {
-    fn new(nor: Rc<[u8]>, devices: Devices) -> Self {
+    fn new(board: &Board, nor: Rc<[u8]>, layout: &Layout, devices: Devices) -> Self {
         let Devices { log, timers, i2c, cbus, bt, dsp, lcd, keypad, mmc, udc } = devices;
         let intc = &bt.intc;
         let pins = Arc::new(Mutex::new(GpioState::default()));
@@ -549,6 +534,8 @@ impl PhysBus {
                 // the last write would deadlock the second take. All 7 takers
                 // release, and the ARM is the only bus master here, so every
                 // read finds the semaphore free: constant 1, as lori47 does.
+                // Users: 0 = CBUS, 1 = 0xF03D2136 and 0xF03D21A2, 2 = clock control,
+                // 3 = 0xF05DCB22; 4 and 5 are only initialised.
                 // ponytail: needs real take-on-read once a DSP contends.
                 "rap-semaphores" => Box::new(ReadyRegs {
                     log: log.clone(),
@@ -611,15 +598,16 @@ impl PhysBus {
                 .expect("PERIPHERALS do not overlap");
         }
         let nor_window = |base, size, offset| Window { base, size, backing: Backing::Nor(offset) };
+        let (size, mcusw, ppm) = (board.flash.size, layout.mcusw, layout.ppm);
         let windows = vec![
-            nor_window(MCUSW_BASE, MCUSW_SIZE, MCUSW_FLASH),
-            nor_window(NOR_BASE, NOR_SIZE as u32, 0),
-            nor_window(NOR_PA_BASE, NOR_SIZE as u32, 0),
-            nor_window(MCUSW_PA_BASE, MCUSW_SIZE, MCUSW_FLASH),
-            nor_window(PPM_PA_BASE, PPM_SIZE, PPM_FLASH),
+            nor_window(board.program_va, mcusw.1, mcusw.0),
+            nor_window(NOR_BASE, size, 0),
+            nor_window(NOR_PA_BASE, size, 0),
+            nor_window(bootinfo::physical(board.program_va), mcusw.1, mcusw.0),
+            nor_window(bootinfo::ppm_physical(board, layout), ppm.1, ppm.0),
         ];
         PhysBus {
-            nor: Nor::new(nor),
+            nor: Nor::new(nor, board.flash.block),
             code_changes: Vec::new(),
             remap: false,
             timers: timers.clone(),
@@ -787,7 +775,7 @@ impl nemu_cpu_arm926::Bus for CpuPort {
             Backing::Ram(ram) => ram.get_mut(range).map_or(std::ptr::null_mut(), <[u8]>::as_mut_ptr),
             Backing::Nor(flash) if !write && range.end <= w.size as usize => {
                 let flash = *flash as usize + range.start;
-                let readable = (flash..flash + size as usize).step_by(nor::BLOCK_SIZE).chain([flash + size as usize - 1]).all(|at| bus.nor.reads_array(at));
+                let readable = (flash..flash + size as usize).step_by(bus.nor.block_size()).chain([flash + size as usize - 1]).all(|at| bus.nor.reads_array(at));
                 if readable { bus.nor.array()[flash..].as_ptr().cast_mut() } else { std::ptr::null_mut() }
             }
             Backing::Nor(_) => std::ptr::null_mut(),
@@ -810,6 +798,9 @@ const TRAIL: usize = 16;
 
 /// CPU, bus and bring-up diagnostics.
 pub struct RapMachine {
+    board: Board,
+    /// Flash offsets of the secure ROM's applications.
+    applications: secure_rom::Applications,
     pub cpu: Cpu<'static>,
     pub mmio: MmioLog,
     /// Shared interrupt-controller state (also drives [`TIMER_IRQ`]).
@@ -844,25 +835,62 @@ pub struct RapMachine {
     poll: Rc<dyn Fn(&mut Cpu<'static>)>,
 }
 
-/// A time in cycles of [`CPU_HZ`].
-fn duration(cycles: u64) -> Duration {
-    Duration::from_nanos((u128::from(cycles) * 1_000_000_000 / CPU_HZ) as u64)
-}
-
 impl RapMachine {
-    /// A machine at reset with pc at [`ENTRY`]. `ram` lists (base, size).
-    pub fn new(nor: Rc<[u8]>, ram: &[(u32, u32)]) -> Self {
+    /// The phone at reset, as its boot loader would leave it: with its RAM, the boot info, and
+    /// r2 pointing to that. `nor` is what the flash holds, from [`nor_from_fpsx`] or
+    /// [`RapMachine::saved`].
+    pub fn new(board: &Board, nor: Rc<[u8]>) -> Result<Self, Unfit> {
+        let layout = Self::layout(board, &nor)?;
+        let mut machine = Self::with_layout(board, nor, &layout, &[IRAM, board.ram]);
+        let blocks = bootinfo::boot_info(board, &layout);
+        for (addr, data) in &blocks {
+            machine.write_ram(*addr, data);
+        }
+        machine.cpu.reg_write(RegisterARM::R2, blocks[0].0.into()).unwrap();
+        Ok(machine)
+    }
+
+    /// Without boot info, and with this RAM (address, size) instead of the phone's: for tests
+    /// of the devices.
+    pub fn bare(board: &Board, nor: Rc<[u8]>, ram: &[(u32, u32)]) -> Result<Self, Unfit> {
+        let layout = Self::layout(board, &nor)?;
+        Ok(Self::with_layout(board, nor, &layout, ram))
+    }
+
+    fn layout(board: &Board, nor: &[u8]) -> Result<Layout, Unfit> {
+        if nor.len() != board.flash_size() {
+            let [has, wants] = [nor.len(), board.flash_size()].map(|n| n >> 20);
+            return Err(Unfit(format!("its storage has {has} MB, but the model has {wants} MB")));
+        }
+        let layout = Layout::read(nor)?;
+        // The flash is at 0 as well, so the windows of its parts must lie behind it. What is mapped to
+        // the last page of all addresses is there, too.
+        let used = [("the flash", NOR_PA_BASE, board.flash.size), ("the IRAM", IRAM.0, IRAM.1), ("the memory", board.ram.0, board.ram.1), ("the last page", 0x3FFF_F000, 0x1000)];
+        let parts = [
+            ("the program", bootinfo::physical(board.program_va), layout.mcusw.1),
+            ("the PPM", bootinfo::ppm_physical(board, &layout), layout.ppm.1),
+        ];
+        for (part, base, size) in parts {
+            let other = used.into_iter().chain(PERIPHERALS).find(|&(_, b, s)| overlap((base, size), (b, s)));
+            if let Some((other, ..)) = other {
+                return Err(Unfit(format!("{part} would lie over {other}, at 0x{base:08X}; is `program-va` right?")));
+            }
+        }
+        Ok(layout)
+    }
+
+    fn with_layout(board: &Board, nor: Rc<[u8]>, layout: &Layout, ram: &[(u32, u32)]) -> Self {
         let mmio = MmioLog::default();
         let intc = Arc::new(Mutex::new(IntcState::default()));
-        let timers = Arc::new(Mutex::new(TimersState::default()));
-        let i2c = Arc::new(Mutex::new(I2cState::new(&[i2c::LP5521, i2c::TPA6130A2])));
-        let cbus = Arc::new(Mutex::new(CbusState::default()));
-        let bluetooth = Arc::new(Mutex::new(BtState::default()));
+        let timers = Arc::new(Mutex::new(TimersState::new(board)));
+        let i2c = Arc::new(Mutex::new(I2cState::new(board)));
+        let cbus = Arc::new(Mutex::new(CbusState::new(board)));
+        let bluetooth = Arc::new(Mutex::new(BtState::new(board)));
         let dma = Arc::new(Mutex::new(DmaState::default()));
         let bt = Bluetooth { state: bluetooth.clone(), dma, intc: intc.clone() };
-        let dsp = Arc::new(Mutex::new(DspState::default()));
-        let lcd = Arc::new(Mutex::new(LcdState::default()));
-        let keypad = Arc::new(Mutex::new(KeypadState::default()));
+        let dsp = Arc::new(Mutex::new(DspState::new(board)));
+        let lcd = Arc::new(Mutex::new(LcdState::new(board)));
+        let keypad = Arc::new(Mutex::new(KeypadState::new(board)));
         let mmc = Arc::new(Mutex::new(MmcState::default()));
         let udc = Arc::new(Mutex::new(UdcState::default()));
         let usb: Rc<RefCell<Option<Arc<Mutex<dyn UsbHost>>>>> = Default::default();
@@ -878,7 +906,7 @@ impl RapMachine {
             mmc: &mmc,
             udc: &udc,
         };
-        let mut phys = PhysBus::new(nor, devices);
+        let mut phys = PhysBus::new(board, nor, layout, devices);
         for &(base, size) in ram {
             let backing = Backing::Ram(vec![0; size as usize]);
             phys.windows.push(Window { base, size, backing });
@@ -894,8 +922,9 @@ impl RapMachine {
         // Devices act and interrupts are checked once per counter tick. Register accesses in
         // between get the time from `Bus::set_time`.
         let speed = pace.clone();
+        let (hz, tick) = (board.hz, board.hz.counter_tick());
         let poll = Rc::new(move |cpu: &mut Cpu<'static>| {
-            cpu.poll_at = cpu.icount + speed.get().instructions(COUNTER_TICK_INSNS);
+            cpu.poll_at = cpu.icount + speed.get().instructions(tick);
             let now = speed.get().time(cpu.icount);
             clock.lock().unwrap().now = now;
             chip.poll(now, &mut memory.borrow_mut());
@@ -918,7 +947,7 @@ impl RapMachine {
                     bus: &mut memory.borrow_mut(),
                     intc: &mut lines.lock().unwrap(),
                 };
-                computer.lock().unwrap().poll(duration(now), &mut port);
+                computer.lock().unwrap().poll(hz.duration(now), &mut port);
             }
             let mut avilma = power.lock().unwrap();
             avilma.poll(now, &mut lines.lock().unwrap());
@@ -957,19 +986,19 @@ impl RapMachine {
             cp14
         })
         .unwrap();
-        cpu.set_pc(ENTRY.into()).unwrap();
-        RapMachine { cpu, mmio, intc, timers, i2c, cbus, bluetooth, dsp, lcd, keypad, mmc, usb, irq_count: 0, secure_calls: Vec::new(), synthetic_drm_key: false, identity: Identity::default(), random: None, bus, pace, poll }
+        cpu.set_pc((board.program_va + layout.entry).into()).unwrap();
+        let applications = secure_rom::Applications { crypt: layout.pa_crypt, esn: layout.pa_esn };
+        RapMachine { board: board.clone(), applications, cpu, mmio, intc, timers, i2c, cbus, bluetooth, dsp, lcd, keypad, mmc, usb, irq_count: 0, secure_calls: Vec::new(), synthetic_drm_key: board.synthetic_drm_key, identity: Identity::default(), random: None, bus, pace, poll }
     }
 
-    /// The Nokia 2700 classic at reset, as its boot loader would leave it: with its RAM, the
-    /// boot info, and r2 pointing to that.
-    pub fn rm561(nor: Rc<[u8]>) -> Self {
-        let mut machine = Self::new(nor, &bootinfo::RM561_RAM);
-        for (addr, data) in bootinfo::rm561_boot_info() {
-            machine.write_ram(addr, &data);
-        }
-        machine.cpu.reg_write(RegisterARM::R2, bootinfo::RM561_TAGS.into()).unwrap();
-        machine
+    /// What it was made from.
+    pub fn board(&self) -> &Board {
+        &self.board
+    }
+
+    /// A length of the phone's time.
+    pub fn duration(&self, cycles: u64) -> Duration {
+        self.board.hz.duration(cycles)
     }
 
     fn pc_of(cpu: &Cpu) -> u32 {
@@ -1033,7 +1062,7 @@ impl RapMachine {
     pub fn start_network(&mut self, network: Network) {
         let mut dsp = self.dsp.lock().unwrap();
         assert!(dsp.requests.has_fake_sim(), "a phone without a SIM does not register");
-        dsp.radio = Some(Radio::new(network));
+        dsp.radio = Some(Radio::new(network, self.board.hz));
     }
 
     /// Let the network tell the phone the time when it registers: seconds since 1970 in UTC,
@@ -1055,6 +1084,9 @@ impl RapMachine {
     /// Everything the phone writes goes straight to `device`. Nobody else may change the
     /// content until [`RapMachine::remove_card`], or it will be damaged.
     pub fn insert_card(&mut self, device: Box<dyn BlockDevice>, read_only: bool) -> Result<(), CardError> {
+        if !self.board.card_slot() {
+            return Err(CardError::NoSlot);
+        }
         self.mmc.lock().unwrap().insert(device, read_only)?;
         self.keypad.lock().unwrap().set_card(true, &mut self.intc.lock().unwrap());
         Ok(())
@@ -1069,13 +1101,17 @@ impl RapMachine {
     }
 
     /// Connect the phone to a computer with the USB cable, before the start or while it runs.
-    /// Another computer that was connected loses it.
+    /// Another computer that was connected loses it. Nothing happens if the phone has no socket,
+    /// see [`Board::usb`].
     ///
     /// The computer acts within [`RapMachine::run`]. What it takes in from the outside is an
     /// input like a key press: for runs that can be repeated, give it that only between runs.
     /// A real computer has timeouts, so run the phone at its normal speed.
     pub fn plug_usb(&mut self, computer: Arc<Mutex<dyn UsbHost>>) {
         self.unplug_usb();
+        if !self.board.usb {
+            return;
+        }
         *self.usb.borrow_mut() = Some(computer);
         self.cbus.lock().unwrap().set_usb_power(true, &mut self.intc.lock().unwrap());
     }
@@ -1084,14 +1120,14 @@ impl RapMachine {
     pub fn unplug_usb(&mut self) {
         self.cbus.lock().unwrap().set_usb_power(false, &mut self.intc.lock().unwrap());
         if let Some(computer) = self.usb.borrow_mut().take() {
-            computer.lock().unwrap().poll(duration(self.guest_time()), &mut Unplugged);
+            computer.lock().unwrap().poll(self.duration(self.guest_time()), &mut Unplugged);
         }
     }
 
     /// Use the Bluetooth controller, which is told the phone's time. Between two calls of
     /// [`RapMachine::run`], to exchange messages with other phones.
     pub fn with_bluetooth<T>(&self, f: impl FnOnce(&mut nemu_bluetooth::Controller, nemu_bluetooth::Time) -> T) -> T {
-        f(&mut self.bluetooth.lock().unwrap().controller, bluetooth::micros(self.guest_time()))
+        f(&mut self.bluetooth.lock().unwrap().controller, self.board.hz.count(self.guest_time(), 1_000_000))
     }
 
     /// Keep the packets of the Bluetooth controller from now on, for
@@ -1112,12 +1148,18 @@ impl RapMachine {
         self.bluetooth.lock().unwrap().replay = Some(inputs.into());
     }
 
-    /// Press or release a key.
-    pub fn set_key(&mut self, key: Key, down: bool) {
+    /// Press or release a key, by its name in the profile. False if the phone has no such key.
+    pub fn set_key(&mut self, name: &str, down: bool) -> bool {
+        if name == self.board.power_key {
+            self.set_power_key(down);
+            return true;
+        }
+        let Some(key) = self.board.keys.iter().position(|key| key == name && !name.is_empty()) else { return false };
         self.keypad.lock().unwrap().set(key, down, &mut self.intc.lock().unwrap());
+        true
     }
 
-    /// Press or release the end key, which is also the power key. It is down in a new
+    /// Press or release the power key, which is the end key of the 2700. It is down in a new
     /// machine, as it is when a phone is switched on, and goes up by itself after 1 s of
     /// the phone's time unless this is called first. Up too early, the firmware switches off.
     pub fn set_power_key(&mut self, down: bool) {
@@ -1251,7 +1293,7 @@ impl RapMachine {
         self.cpu.recent_blocks(TRAIL)
     }
 
-    /// The phone's time in cycles of [`CPU_HZ`]. Everything but the CPU follows it.
+    /// The phone's time in cycles of its CPU at normal speed. Everything but the CPU follows it.
     pub fn guest_time(&self) -> u64 {
         self.pace.get().time(self.cpu.icount)
     }
@@ -1265,7 +1307,7 @@ impl RapMachine {
         let icount = self.cpu.icount;
         let pace = Pace { icount, time: self.guest_time(), percent };
         self.pace.set(pace);
-        self.cpu.poll_at = self.cpu.poll_at.min(icount + pace.instructions(COUNTER_TICK_INSNS));
+        self.cpu.poll_at = self.cpu.poll_at.min(icount + pace.instructions(self.board.hz.counter_tick()));
     }
 
     /// Continue from the current pc for `count` instructions, and on to the next poll point

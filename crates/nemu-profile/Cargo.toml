@@ -1,12 +1,12 @@
 [package]
 name = "nemu-profile"
-description = "KDL phone profiles: facts, not behavior (see docs/phones-as-data.md)"
+description = "KDL phone profiles: facts, not behaviour (see models/README.md)"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
 
 [dependencies]
-kdl = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+kdl = { workspace = true }

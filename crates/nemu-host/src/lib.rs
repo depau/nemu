@@ -3,15 +3,17 @@
 //!
 //! [`Phone::open`] takes the folder of a saved phone and starts a thread for it; the
 //! frontend sends orders and reads [`Phone::status`], [`Phone::frame`] and
-//! [`Phone::mixer`]. [`Phones`] is for an app with a list of them. What is special about the one model there is lies in `rm561.rs`.
+//! [`Phone::mixer`]. [`Phones`] is for an app with a list of them. What is special about
+//! a model comes from its profile, see [`Model`].
 
 mod cable;
 mod files;
 mod network;
+mod machine;
+mod model;
 mod phone;
 mod phones;
 mod range;
-mod rm561;
 mod saver;
 mod sound;
 mod speed;
@@ -25,7 +27,7 @@ pub use network::addresses;
 pub use phone::{Files, Frame, Phone, State, Status};
 pub use phones::{taken_over, Legacy, Phones};
 pub use range::{InRange, Waiting};
-pub use rm561::{find_firmware, MODEL, NAME, SCREEN};
+pub use model::{find_firmware, first as first_model, models, Model};
 pub use sound::Mixer;
 pub use storage::{new_identity, reason};
 pub use nemu_family_rap::identity::{Identity, Oddity};

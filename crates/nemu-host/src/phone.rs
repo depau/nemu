@@ -14,28 +14,29 @@ use std::time::{Duration, Instant, SystemTime};
 use nemu_usb::files::{Error, Place, Request};
 use serde_json::Value;
 
-use nemu_family_rap::{clock::ClockAdvance, dsp::samples_at, identity::Oddity, CPU_HZ};
+use nemu_family_rap::{clock::ClockAdvance, identity::Oddity};
 
 use crate::cable::{Cable, End, Plugged};
 use crate::files::{result, Job, Jobs, Part};
+use crate::machine::Machine;
+use crate::model::{self, Model};
 use crate::phones::described;
 use crate::range::{InRange, Range, View, Waiting};
-use crate::rm561::Rm561;
 use crate::saver::Saver;
-use crate::speed::{time, Governor, STARTING};
+use crate::speed::{Governor, STARTING};
 use crate::storage::{open_card, reason, Settings, Storage};
-use crate::{Key, Mixer, SCREEN};
+use crate::{Key, Mixer};
 
-/// How long the phone runs at a time, in cycles of its clock: 3.3 ms.
-const SLICE: u64 = 768_000;
+/// How long the phone runs at a time, in microseconds of its time.
+const SLICE: u64 = 3_300;
 /// So far behind, the lost time is given up instead of caught up with.
 const BEHIND: Duration = Duration::from_millis(100);
-/// The shortest press, 100 ms of the phone's time. A tap can be over sooner than that.
-const KEY_HOLD: u64 = CPU_HZ as u64 / 10;
+/// The shortest press, in milliseconds of the phone's time. A tap can be over sooner than that.
+const KEY_HOLD: u64 = 100;
 /// If nothing ran for so long, the computer was asleep.
 const ASLEEP: Duration = Duration::from_secs(10);
-/// So long without a card, or the phone does not notice that another one is in. 0.5 s of its time.
-const NO_CARD: u64 = CPU_HZ as u64 / 2;
+/// So long without a card, or the phone does not notice that another one is in. In milliseconds of its time.
+const NO_CARD: u64 = 500;
 /// At most so often, say how far copying is.
 const PROGRESS: Duration = Duration::from_millis(200);
 /// An alarm rings for 60 s.
@@ -289,6 +290,7 @@ pub struct Phone {
     orders: Mutex<Option<Sender<Order>>>,
     thread: Mutex<Option<JoinHandle<()>>>,
     storage: Mutex<Option<Arc<Storage>>>,
+    model: Arc<Model>,
     /// The number of the last request.
     requests: AtomicU64,
 }
@@ -305,12 +307,13 @@ impl Phone {
         if storage.is_new() && files.firmware.is_none() {
             return Err("found no firmware for a new phone".into());
         }
+        let model = model::first();
         let (settings, jit) = (described(folder).map_or_else(|| storage.settings(), Ok)?, !files.no_jit);
         let quick_start = files.quick_start;
-        Self::of(storage, files, Box::new(Alone { settings, jit, quick_start, changed }))
+        Self::of(model, storage, files, Box::new(Alone { settings, jit, quick_start, changed }))
     }
 
-    pub(crate) fn of(storage: Storage, files: Files, owner: Box<dyn Owner>) -> Result<Self, String> {
+    pub(crate) fn of(model: Arc<Model>, storage: Storage, files: Files, owner: Box<dyn Owner>) -> Result<Self, String> {
         let card = files.card.is_some() || storage.card().exists();
         let status = Status {
             state: State::Off,
@@ -344,9 +347,10 @@ impl Phone {
             error: None,
             notice: None,
         };
+        let [width, height] = model.display();
         let shared = Arc::new(Shared {
             status: Mutex::new(status),
-            frame: Mutex::new(Frame { size: SCREEN, pixels: vec![0; SCREEN[0] * SCREEN[1] * 3], serial: 0 }),
+            frame: Mutex::new(Frame { size: [width, height], pixels: vec![0; width * height * 3], serial: 0 }),
             mixer: Arc::new(Mutex::new(Mixer::new())),
             card: Mutex::new((card, files.card)),
             results: Mutex::default(),
@@ -358,6 +362,7 @@ impl Phone {
         let (orders, inbox) = mpsc::channel();
         let storage = Arc::new(storage);
         let runner = Runner {
+            model: model.clone(),
             shared: shared.clone(),
             storage: storage.clone(),
             firmware: files.firmware,
@@ -368,7 +373,11 @@ impl Phone {
         let thread = thread::Builder::new().name("nemu-phone".into()).spawn(move || runner.run());
         let thread = Some(thread.map_err(|e| e.to_string())?);
         let (orders, storage) = (Mutex::new(Some(orders)), Mutex::new(Some(storage)));
-        Ok(Self { shared, orders, thread: Mutex::new(thread), storage, requests: AtomicU64::new(0) })
+        Ok(Self { shared, orders, thread: Mutex::new(thread), storage, model, requests: AtomicU64::new(0) })
+    }
+
+    pub fn model(&self) -> &Model {
+        &self.model
     }
 
     fn order(&self, order: Order) {
@@ -623,6 +632,7 @@ enum Ended {
 
 /// Everything that lives in the phone's thread. The machine is made there, and never leaves it.
 struct Runner {
+    model: Arc<Model>,
     shared: Arc<Shared>,
     storage: Arc<Storage>,
     firmware: Option<PathBuf>,
@@ -703,12 +713,12 @@ impl Runner {
         self.shared.set(State::Starting);
         let settings = self.shared.owner.boots()?;
         *self.shared.booted.lock().unwrap() = Some(settings.clone());
-        let phone = Rm561::new(self.storage.load()?, self.firmware.as_deref(), &settings, self.shared.owner.jit())?;
+        let phone = Machine::new(&self.model, self.storage.load()?, self.firmware.as_deref(), &settings, self.shared.owner.jit())?;
         Ok(self.drive(phone))
     }
 
     /// Put the wanted card into the phone, which has none.
-    fn card(&self, phone: &mut Rm561) {
+    fn card(&self, phone: &mut Machine) {
         let (inside, file) = self.shared.card.lock().unwrap().clone();
         self.shared.update(|s| (s.card, s.card_error) = (inside, None));
         if !inside {
@@ -724,7 +734,7 @@ impl Runner {
     }
 
     /// Plug the cable into something else or pull it out.
-    fn cable(&self, phone: &mut Rm561, cable: &mut Option<Plugged>, end: End) {
+    fn cable(&self, phone: &mut Machine, cable: &mut Option<Plugged>, end: End) {
         phone.machine.unplug_usb();
         self.collect(cable);
         *cable = None;
@@ -750,7 +760,7 @@ impl Runner {
     }
 
     /// Save the phone. If that fails, say so.
-    fn save(&self, phone: &Rm561, saver: &mut Saver) -> bool {
+    fn save(&self, phone: &Machine, saver: &mut Saver) -> bool {
         self.shared.set(State::Saving);
         saver.finish();
         let (flash, rtc) = phone.machine.saved();
@@ -773,7 +783,7 @@ impl Runner {
     }
 
     /// Go on with a save that does not hold up the phone.
-    fn background_save(&self, saver: &mut Saver, phone: &Rm561) {
+    fn background_save(&self, saver: &mut Saver, phone: &Machine) {
         if let Some(result) = saver.step(&phone.machine) {
             self.saved(result);
         }
@@ -793,7 +803,7 @@ impl Runner {
 
     /// Exchange messages with the phones in Bluetooth range. True if this one has to wait for one
     /// of them; the user hears of it only if that takes longer.
-    fn range(&self, range: &mut Option<Range>, phone: &mut Rm561, paused: bool) -> bool {
+    fn range(&self, range: &mut Option<Range>, phone: &mut Machine, paused: bool) -> bool {
         let Some(range) = range else { return false };
         let waits = range.step(&phone.machine, paused);
         let View { bluetooth, in_range, waiting } = range.view();
@@ -814,14 +824,14 @@ impl Runner {
         waits
     }
 
-    fn drive(&self, mut phone: Rm561) -> Ended {
+    fn drive(&self, mut phone: Machine) -> Ended {
         // Presses and releases that the phone has not seen yet. A release waits until the key
         // was down for KEY_HOLD, and what comes after it waits behind it.
         let mut keys = VecDeque::new();
         // The keys that are down, for the frontend; and when they went down, for the phone.
         let mut held: Vec<Key> = Vec::new();
         let mut pressed: Vec<(Key, u64)> = Vec::new();
-        let mut governor = Governor::new();
+        let mut governor = Governor::new(phone.machine.board().hz);
         self.card(&mut phone);
         // The phone's time when a card goes in after another one.
         let mut card_at = None;
@@ -916,7 +926,7 @@ impl Runner {
                         let inside = self.shared.card.lock().unwrap().0;
                         self.shared.update(|s| (s.card, s.card_error) = (inside, None));
                         if phone.machine.remove_card().is_some() {
-                            card_at = Some(phone.machine.guest_time() + NO_CARD);
+                            card_at = Some(phone.machine.guest_time() + self.model.hz.millis(NO_CARD));
                         } else if card_at.is_none() {
                             card_at = Some(0);
                         }
@@ -971,7 +981,7 @@ impl Runner {
                     pressed.push((key, before));
                 } else {
                     let i = pressed.iter().position(|p| p.0 == key).expect("it was pressed before");
-                    if before < pressed[i].1 + KEY_HOLD {
+                    if before < pressed[i].1 + self.model.hz.millis(KEY_HOLD) {
                         break;
                     }
                     pressed.swap_remove(i);
@@ -982,7 +992,7 @@ impl Runner {
 
             let machine = &mut phone.machine;
             let (icount, skipped) = (machine.cpu.icount, machine.cpu.skipped);
-            let count = SLICE * u64::from(governor.percent) / 100;
+            let count = self.model.hz.micros(SLICE) * u64::from(governor.percent) / 100;
             let began = Instant::now();
             let ran = catch_unwind(AssertUnwindSafe(|| machine.run(count as usize)));
             let took = began.elapsed();
@@ -1021,7 +1031,7 @@ impl Runner {
 
             let outputs = phone.machine.take_outputs();
             let mut mixer = self.shared.mixer.lock().unwrap();
-            mixer.push(samples_at(guest), outputs);
+            mixer.push(self.model.hz.samples(guest), outputs);
             if mixer.quiet {
                 mixer.skip(phone.state().awake());
             }
@@ -1074,7 +1084,7 @@ impl Runner {
                 }
                 if measured >= Duration::from_secs(1) {
                     let icount = phone.machine.cpu.icount;
-                    let percent = |cycles| (time(cycles).as_secs_f64() / measured.as_secs_f64() * 100.0).round() as u32;
+                    let percent = |cycles| (self.model.hz.duration(cycles).as_secs_f64() / measured.as_secs_f64() * 100.0).round() as u32;
                     (s.speed, s.clock) = (percent(icount - work_then), percent(guest - time_then));
                     s.megahertz = ((icount - work_then) as f64 / measured.as_secs_f64() / 1e6).round() as u32;
                     (second, time_then, work_then) = (now, guest, icount);
@@ -1084,7 +1094,7 @@ impl Runner {
             // A start does not wait before the phone can be heard, and the clock counts from there.
             heard |= sounds || vibra != 0;
             let waits = heard || state.awake();
-            let due = wall + time(guest - base);
+            let due = wall + self.model.hz.duration(guest - base);
             if !paced || !waits || now > due + BEHIND {
                 paced = waits;
                 (wall, base) = (now, guest);

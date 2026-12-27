@@ -27,14 +27,13 @@
 
 use nemu_gsm::{frame_number, next_frame, Cell, Channel, Event, Network, Time, Tuned, ARFCN, BSIC, LEVEL};
 
-use crate::dsp::{DELAY_INSNS, DEVICE, MEDIUM};
-use crate::CPU_HZ;
+use crate::dsp::{DELAY, DEVICE, MEDIUM};
+use crate::Hz;
 
 /// Resource of the radio (0xF0565CDC) \[M\].
 const RADIO: u8 = 0xF0;
 /// Its object on both sides \[H\].
 const OBJECT: u8 = 3;
-const CYCLES: u64 = CPU_HZ as u64 / 1_000_000;
 
 // Kinds of channels in the messages.
 const SCH: u8 = 0x40;
@@ -46,16 +45,23 @@ const SDCCH: u8 = 0x80;
 /// The radio of a phone in the reach of one cell.
 pub(crate) struct Radio {
     cell: Cell,
+    /// Cycles in a millisecond and in a microsecond.
+    delay: u64,
+    cycles: u64,
 }
 
 impl Radio {
-    pub fn new(network: Network) -> Self {
-        Radio { cell: Cell::new(network) }
+    pub fn new(network: Network, hz: Hz) -> Self {
+        Radio { cell: Cell::new(network), delay: hz.millis(DELAY), cycles: hz.micros(1) }
+    }
+
+    fn micros(&self, now: u64) -> Time {
+        now / self.cycles
     }
 
     /// See [`Cell::set_clock`].
     pub fn set_clock(&mut self, now: u64, utc: u64, zone: i8) {
-        self.cell.set_clock(micros(now), utc, zone);
+        self.cell.set_clock(self.micros(now), utc, zone);
     }
 
     /// See [`Cell::advance_clock`].
@@ -66,7 +72,7 @@ impl Radio {
     /// A message from the phone. Returns the answer and when to send it.
     pub fn hear(&mut self, now: u64, message: &[u8]) -> Option<(u64, Vec<u8>)> {
         let [MEDIUM, DEVICE, _, RADIO, _, _, _, _, _, number, body @ ..] = message else { return None };
-        let (soon, time) = (now + DELAY_INSNS, micros(now));
+        let (soon, time) = (now + self.delay, self.micros(now));
         match (number, body) {
             (0x55 | 0x57, [bands, ..]) => {
                 self.cell.tune(time, Tuned::Nothing);
@@ -87,7 +93,7 @@ impl Radio {
                         at = next_frame(at);
                     }
                     let frame = frame_number(at);
-                    (next_frame(at) * CYCLES, received(SCH, frame, &[&[0, 0], &Cell::sync_burst(frame)[..]].concat()))
+                    (next_frame(at) * self.cycles, received(SCH, frame, &[&[0, 0], &Cell::sync_burst(frame)[..]].concat()))
                 })
             }
             (0x02, [_, _, _, _, _, _, _, _, channel, _, _, _, toggle, ..]) => {
@@ -112,7 +118,7 @@ impl Radio {
             (0x0C, [_, _, reference, ..]) => {
                 let at = next_frame(time);
                 let [_, a, b, c] = self.cell.access(at, *reference).to_be_bytes();
-                Some((next_frame(at) * CYCLES, to_phone(0x84, &[*reference, a, b, c])))
+                Some((next_frame(at) * self.cycles, to_phone(0x84, &[*reference, a, b, c])))
             }
             (0x1B, [_, channel, _, _, block @ ..]) => {
                 let channel = if *channel == SDCCH { Channel::Sdcch } else { Channel::Sacch };
@@ -125,7 +131,7 @@ impl Radio {
 
     /// The next message for the phone, if one is due.
     pub fn due(&mut self, now: u64) -> Option<Vec<u8>> {
-        Some(match self.cell.to_phone(micros(now))? {
+        Some(match self.cell.to_phone(self.micros(now))? {
             Event::Turn(channel) => to_phone(0x86, &[number(channel), 0]),
             Event::Block { channel: Channel::Sacch, frame, data } => received(SACCH, frame, &data),
             Event::Block { channel, frame, data } => received(number(channel), frame, &[&[0, 0], &data[..]].concat()),
@@ -140,10 +146,6 @@ fn number(channel: Channel) -> u8 {
         Channel::Sdcch => SDCCH,
         Channel::Sacch => SACCH,
     }
-}
-
-fn micros(now: u64) -> Time {
-    now / CYCLES
 }
 
 fn to_phone(number: u8, body: &[u8]) -> Vec<u8> {
@@ -162,6 +164,10 @@ fn received(kind: u8, frame: u32, data: &[u8]) -> Vec<u8> {
 mod tests {
     use super::*;
 
+    const HZ: Hz = Hz(235_000_000);
+    const DELAY_INSNS: u64 = HZ.millis(DELAY);
+    const CYCLES: u64 = HZ.micros(1);
+
     fn from_phone(number: u8, body: &[u8]) -> Vec<u8> {
         [&[MEDIUM, DEVICE, 0, RADIO, 0, body.len() as u8 + 4, 1, OBJECT, 0, number], body].concat()
     }
@@ -176,7 +182,7 @@ mod tests {
 
     #[test]
     fn the_phone_finds_the_cell_and_knows_its_own_burst() {
-        let mut radio = Radio::new(Network::default());
+        let mut radio = Radio::new(Network::default(), HZ);
         let mut say = |now, message: &[u8]| radio.hear(now, message).map(|(at, m)| (at, m[9..].to_vec()));
         assert_eq!(say(0, &from_phone(0x55, &[3, 0])), Some((DELAY_INSNS, vec![0x8B, 0, 0x30, 0, 20, 0, 0xC4, 0, 0, 0, 0x80])));
         assert_eq!(say(0, &from_phone(0x57, &[0xC, 0])).unwrap().1, [0x8B, 0, 0xC0, 0, 0, 0, 0x80], "none in America");

@@ -1,4 +1,5 @@
-//! Display controller at PA 0x20022200 and the 240x320 panel behind it.
+//! Display controller at PA 0x20022200 and the panel behind it, whose size and ID come from the
+//! profile.
 //!
 //! Registers, from the driver in mcusw 09.98 (0xF021FA24..0xF021FC0C) \[M\]:
 //!
@@ -12,20 +13,20 @@
 //! The panel takes MIPI DCS commands \[H\]: 0x2A and 0x2B set the window, 0x2C
 //! writes pixels to it. The firmware sets pixel format 6 and sends 3 bytes for each
 //! pixel \[M\], red first as DCS has it for address mode 0 \[H\]. 0xDA to 0xDC read
-//! the panel's ID. The other commands have no effect here, and read as 0.
+//! the panel's ID; the driver wants none of 0, 0xFF and the command itself there (0xF0222774), or
+//! the display's self-test fails (0xF04794A8) \[M\]. 0x28 and 0x29 switch the display off and
+//! on: the memory keeps its content, and goes on taking pixels. The other commands have no
+//! effect here, and read as 0.
 
 use std::sync::{Arc, Mutex};
 
 use nemu_core::{Component, Width};
 
-use crate::{dma::DmaState, intc::IntcState, note, MmioLog, PhysBus, CPU_HZ};
+use crate::{dma::DmaState, intc::IntcState, note, Board, MmioLog, PhysBus};
 
 pub(crate) const BASE: u32 = 0x2002_2200;
 pub(crate) const SIZE: u32 = 0x20;
 pub(crate) const DATA: u32 = BASE + 0x10;
-
-pub const WIDTH: usize = 240;
-pub const HEIGHT: usize = 320;
 
 const READY: u32 = 1 << 3;
 const IS_DATA: u32 = 1 << 18;
@@ -34,19 +35,11 @@ const COUNT: u32 = IS_DATA - 1;
 const SET_COLUMNS: u8 = 0x2A;
 const SET_ROWS: u8 = 0x2B;
 const WRITE_PIXELS: u8 = 0x2C;
+const DISPLAY_OFF: u8 = 0x28;
+const DISPLAY_ON: u8 = 0x29;
 
 /// The first of the three commands that read the ID \[H, DCS manufacturers' use\].
 const READ_ID1: u8 = 0xDA;
-/// What they return. The driver wants none of 0, 0xFF and the command itself
-/// (0xF0222774); otherwise the display's self-test fails (0xF04794A8) \[M\]. Its
-/// table at 0xF0E2A160 knows 98 panels. Which one the 2700 has is unknown. This
-/// entry (1, any, 0x52) gets the same start sequence as an unknown panel, and
-/// the second byte is free \[I\].
-const ID: [u8; 3] = [0x01, 0x80, 0x52];
-
-/// 100 ns per byte, 23 ms for a frame \[I\]. The driver gives up after 80 ms
-/// ("QVGA LCD DMA TIMEOUT!!!") \[M\].
-const BYTE_INSNS: u64 = (CPU_HZ / 10_000_000) as u64;
 
 pub struct LcdState {
     transfer: u32,
@@ -63,32 +56,47 @@ pub struct LcdState {
     at: usize,
     /// What the panel shows: rows of RGB, one byte each.
     pub frame: Vec<u8>,
+    /// The firmware has switched the display on, which it is not after a reset \[H, DCS\].
+    pub on: bool,
+    /// Width and height.
+    size: [usize; 2],
+    id: [u8; 3],
+    byte_cycles: u64,
     /// Bytes of pixel data received so far.
     pub received: u64,
 }
 
-impl Default for LcdState {
-    fn default() -> Self {
+impl LcdState {
+    pub(crate) fn new(board: &Board) -> Self {
+        let panel = &board.panel;
+        let [width, height] = panel.size;
         LcdState {
             transfer: 0,
             left: 0,
             reads: 0,
             command: 0,
             params: Vec::new(),
-            columns: (0, WIDTH - 1),
-            rows: (0, HEIGHT - 1),
+            columns: (0, width - 1),
+            rows: (0, height - 1),
             at: 0,
-            frame: vec![0; WIDTH * HEIGHT * 3],
+            frame: vec![0; width * height * 3],
+            on: false,
+            size: panel.size,
+            id: panel.id,
+            byte_cycles: panel.byte_cycles,
             received: 0,
         }
     }
-}
 
-impl LcdState {
     /// Bytes that arrive at the panel.
     fn send(&mut self, bytes: &[u8]) {
         if self.transfer & IS_DATA == 0 {
             self.command = bytes[0];
+            match self.command {
+                DISPLAY_OFF => self.on = false,
+                DISPLAY_ON => self.on = true,
+                _ => {}
+            }
             self.params.clear();
             self.at = 0;
             return;
@@ -102,14 +110,15 @@ impl LcdState {
                 }
             }
             WRITE_PIXELS => {
+                let [width, height] = self.size;
                 let stride = (self.columns.1 + 1).saturating_sub(self.columns.0) * 3;
                 for &b in bytes {
                     if stride == 0 {
                         break;
                     }
                     let (row, x) = (self.rows.0 + self.at / stride, self.columns.0 * 3 + self.at % stride);
-                    if row <= self.rows.1.min(HEIGHT - 1) && x < WIDTH * 3 {
-                        self.frame[row * WIDTH * 3 + x] = b;
+                    if row <= self.rows.1.min(height - 1) && x < width * 3 {
+                        self.frame[row * width * 3 + x] = b;
                     }
                     self.at += 1;
                 }
@@ -122,13 +131,13 @@ impl LcdState {
     /// Next byte from the panel. The first one is a dummy.
     fn receive(&mut self) -> u8 {
         self.reads += 1;
-        let id = ID.get(usize::from(self.command.wrapping_sub(READ_ID1)));
+        let id = self.id.get(usize::from(self.command.wrapping_sub(READ_ID1)));
         id.copied().filter(|_| self.reads == 2).unwrap_or(0)
     }
 
     /// Take what the DMA controller moves to the panel.
     pub(crate) fn poll(&mut self, now: u64, dma: &mut DmaState, bus: &mut PhysBus, intc: &mut IntcState) {
-        for (_, bytes) in dma.run_to(DATA, BYTE_INSNS, now, bus, intc) {
+        for (_, bytes) in dma.run_to(DATA, self.byte_cycles, now, bus, intc) {
             self.send(&bytes);
         }
     }
@@ -196,7 +205,7 @@ mod tests {
     /// As 0xF022264C does it, with the driver's own check.
     #[test]
     fn the_id_passes_the_drivers_check() {
-        let mut l = Lcd { state: Default::default(), log: Default::default() };
+        let mut l = Lcd { state: Arc::new(Mutex::new(LcdState::new(&Board::rm561()))), log: Default::default() };
         for command in [0xDA, 0xDB, 0xDC] {
             send(&mut l, 0, &[command]);
             l.write(0x04, 0x0BB4_0000, Width::Word);
@@ -211,8 +220,19 @@ mod tests {
     }
 
     #[test]
+    fn the_firmware_switches_the_display_on_and_off() {
+        let state = Arc::new(Mutex::new(LcdState::new(&Board::rm561())));
+        let mut l = Lcd { state: state.clone(), log: Default::default() };
+        let mut after = |kind, byte| {
+            send(&mut l, kind, &[byte]);
+            state.lock().unwrap().on
+        };
+        assert_eq!([after(0, 0x11), after(0, 0x29), after(IS_DATA, 0x28), after(0, 0x28)], [false, true, true, false]);
+    }
+
+    #[test]
     fn pixels_fill_the_window_row_by_row() {
-        let state = Arc::new(Mutex::new(LcdState::default()));
+        let state = Arc::new(Mutex::new(LcdState::new(&Board::rm561())));
         let mut l = Lcd { state: state.clone(), log: Default::default() };
         for (command, range) in [(SET_ROWS, [1, 0x3E, 1, 0x3F]), (SET_COLUMNS, [0, 0xED, 0, 0xEE])] {
             send(&mut l, 0, &[command]);
@@ -223,7 +243,7 @@ mod tests {
         send(&mut l, IS_DATA, &[1, 2, 3, 4, 5]);
         send(&mut l, IS_DATA, &[6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
         let s = state.lock().unwrap();
-        let row = |y: usize| &s.frame[(y * WIDTH + 0xEC) * 3..(y + 1) * WIDTH * 3];
+        let row = |y: usize| &s.frame[(y * 240 + 0xEC) * 3..(y + 1) * 240 * 3];
         assert_eq!(row(318), [0, 0, 0, 1, 2, 3, 4, 5, 6, 0, 0, 0]);
         assert_eq!(row(319), [0, 0, 0, 7, 8, 9, 10, 11, 12, 0, 0, 0]);
     }

@@ -21,11 +21,13 @@ use std::time::{Duration, Instant, SystemTime};
 use nemu_core::block::BlockDevice;
 use nemu_core::fat::format_fat32;
 use nemu_family_rap::identity::{self, Identity};
-use nemu_family_rap::{nor::BLOCK_SIZE, NOR_SIZE};
 
 use crate::phone::milliseconds;
 
 const RTC_SIZE: usize = 8;
+/// Hashed at a time, to see whether the flash has changed. With another size in a later build the
+/// next save writes all once more.
+const BLOCK_SIZE: usize = 0x2_0000;
 /// Of a new memory card. The file takes only the space that is used.
 const CARD_SIZE: u64 = 1 << 30;
 
@@ -318,7 +320,10 @@ fn save(flash: &[u8], rtc: [u16; 4], at: SystemTime, dir: &Path) -> io::Result<(
 
 pub(crate) fn complete(dir: &Path) -> bool {
     let size = |name| fs::metadata(dir.join(name)).map_or(0, |m| m.len());
-    size("nor.bin") == NOR_SIZE as u64 && size("rtc.bin") == RTC_SIZE as u64
+    // The size of a flash is a power of 2. `rtc.bin` comes after it, so it is there only if all of
+    // the flash is. Whether it is the size that the phone needs is known when it starts.
+    let flash = size("nor.bin");
+    flash >= 1 << 20 && flash.is_power_of_two() && size("rtc.bin") == RTC_SIZE as u64
 }
 
 /// Finish or undo a save that was killed while it swapped the directories.
@@ -345,6 +350,8 @@ pub(crate) fn recover(dir: &Path) -> io::Result<()> {
 pub(crate) mod testing {
     use super::*;
 
+    pub const FLASH: usize = 64 << 20;
+
     /// A folder that is deleted at the end.
     pub struct Temp(pub PathBuf);
 
@@ -367,7 +374,7 @@ pub(crate) mod testing {
         fs::create_dir_all(dir).unwrap();
         let mut nor = File::create(dir.join("nor.bin")).unwrap();
         nor.write_all(&[byte]).unwrap();
-        nor.set_len(NOR_SIZE as u64).unwrap();
+        nor.set_len(FLASH as u64).unwrap();
         fs::write(dir.join("rtc.bin"), [byte; RTC_SIZE]).unwrap();
     }
 }
@@ -444,7 +451,7 @@ mod tests {
         let temp = Temp::new("when");
         let storage = Storage::open(&temp.0).unwrap();
         let at = |seconds| SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
-        let flash = vec![1; NOR_SIZE];
+        let flash = vec![1; FLASH];
         for time in [at(1_000_000_000), at(1_100_000_000)] {
             // the second one writes only the clock
             storage.save(&flash, [0; 4], time).unwrap();
@@ -494,7 +501,7 @@ mod tests {
         let storage = Storage::open(&temp.0).unwrap();
         assert!(!storage.settings().unwrap().fake_sim, "it was used without one");
         assert_eq!(storage.load().unwrap().unwrap().flash[0], 7);
-        storage.save(&vec![8; NOR_SIZE], [0; 4], SystemTime::now()).unwrap();
+        storage.save(&vec![8; FLASH], [0; 4], SystemTime::now()).unwrap();
         assert_eq!(storage.load().unwrap().unwrap().flash[0], 8);
         let mut first = [0];
         io::Read::read_exact(&mut File::open(temp.0.join("nor.bin")).unwrap(), &mut first).unwrap();

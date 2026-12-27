@@ -11,13 +11,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use nemu_host::{Key, Legacy, Phone, Phones, State, MODEL};
+use nemu_host::{Key, Legacy, Phone, Phones, State};
 use serde_json::{json, Value};
 
 /// When, in millions of the phone's cycles since its reset; which key; or something else to do.
 type Keys = [(u32, Key, &'static str)];
 /// The phone can be used from about here on: it asks for the SIM card.
 const FIRST: u32 = 1400;
+const MODEL: &str = "RM-561";
 const C: Key = Key::Centre;
 /// The first press only switches a dark display on.
 const WAKE: Key = Key::Digit(1);

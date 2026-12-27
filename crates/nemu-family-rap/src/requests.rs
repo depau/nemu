@@ -16,8 +16,9 @@
 //! its final 0, then the text.
 
 use crate::clock::{Clock, ASK_TIME};
-use crate::dsp::{DELAY_INSNS, DEVICE, MEDIUM, MODE};
+use crate::dsp::{DELAY, DEVICE, MEDIUM, MODE};
 use crate::identity::Identity;
+use crate::Hz;
 
 /// Resource and object of the server for cards (0xF0ED3AC4) \[M\].
 const CARDS: (u8, u8) = (0x48, 0x43);
@@ -25,8 +26,8 @@ const CARDS: (u8, u8) = (0x48, 0x43);
 const INFORMATION: (u8, u8) = (0x1B, 0x39);
 /// The same for the time server (0xF0E1741C) \[M\].
 const TIME: (u8, u8) = (0x19, 0x33);
-/// Time before a server that does not run yet is asked again \[I\].
-const RETRY_INSNS: u64 = 20 * DELAY_INSNS;
+/// Milliseconds before a server that does not run yet is asked again \[I\].
+const RETRY: u64 = 20;
 
 /// A message that has not been answered.
 struct Request {
@@ -62,6 +63,12 @@ pub(crate) struct Requests {
 }
 
 impl Requests {
+    pub fn new(hz: Hz) -> Self {
+        let mut requests = Requests::default();
+        requests.clock.hz = hz;
+        requests
+    }
+
     /// See [`crate::RapMachine::insert_fake_sim`].
     pub fn insert_fake_sim(&mut self) {
         self.open.push(Request::new(CARDS, &[0xBE, 0x25, 0, 2, 0], State::Waiting));
@@ -96,14 +103,15 @@ impl Requests {
         let [_, _, _, resource, _, _, _, _, _, body @ ..] = message else { return };
         if *resource == MODE && body.starts_with(&[0xF0, 0x15]) {
             self.up = true;
+            let at = now + self.clock.hz.millis(DELAY);
             for r in self.open.iter_mut().filter(|r| r.state == State::Waiting) {
-                r.state = State::At(now + DELAY_INSNS);
+                r.state = State::At(at);
             }
         }
         let asked = |r: &Request| r.state == State::Sent && r.message[3] == *resource;
         let Some(i) = self.open.iter().position(asked) else { return };
         if body.starts_with(&[0xF0, 0x14]) {
-            self.open[i].state = State::At(now + RETRY_INSNS);
+            self.open[i].state = State::At(now + self.clock.hz.millis(RETRY));
             return;
         }
         self.open.remove(i);
@@ -115,7 +123,7 @@ impl Requests {
         let has = |b: &Vec<u8>| body.windows(usize::from(b[3]) + 4).any(|w| *w == b[..w.len()]);
         if *resource == INFORMATION.0 && body.starts_with(&[0x0C]) && !self.serials.iter().all(has) {
             let save = [&[0x0D, 0, self.serials.len() as u8], &self.serials.concat()[..]].concat();
-            self.open.push(Request::new(INFORMATION, &save, State::At(now + DELAY_INSNS)));
+            self.open.push(Request::new(INFORMATION, &save, State::At(now + self.clock.hz.millis(DELAY))));
         }
     }
 
@@ -140,6 +148,9 @@ fn block(kind: u8, text: &[u8]) -> Vec<u8> {
 mod tests {
     use super::*;
 
+    const HZ: Hz = Hz(235_000_000);
+    const DELAY_INSNS: u64 = HZ.millis(DELAY);
+
     /// A message from resource `resource` of the phone.
     fn from_phone(resource: u8, body: &[u8]) -> Vec<u8> {
         [&[MEDIUM, DEVICE, 0, resource, 0, body.len() as u8 + 3, 0, 0, 1], body].concat()
@@ -148,7 +159,7 @@ mod tests {
     #[test]
     fn serial_numbers_are_saved_only_when_they_differ() {
         let identity = Identity::from_random(*b"nemu test phone 1");
-        let mut requests = Requests::default();
+        let mut requests = Requests::new(HZ);
         requests.set_serials(&identity);
         requests.hear(0, &from_phone(MODE, &[0xF0, 0x15, 1]));
         let read = requests.due(DELAY_INSNS).unwrap();

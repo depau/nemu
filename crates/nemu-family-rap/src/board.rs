@@ -1,0 +1,371 @@
+//! What is special about one model of phone, from its profile. What all phones with this chipset
+//! have, such as registers and interrupt lines, is in the code of each device.
+//!
+//! The profile can come from a user, so everything here is checked: sizes, so that no machine
+//! takes too much memory, and addresses and pins, so that they fit into the machine.
+
+use std::time::Duration;
+
+use nemu_profile::{Profile, ProfileError, KEYS};
+
+use crate::{bootinfo, dsp::SAMPLE_RATE, gpio, NOR_BASE, PERIPHERALS};
+
+const MB: u32 = 1 << 20;
+const PAGE: u32 = 0x1000;
+
+/// The components that a profile of this family can have.
+const COMPONENTS: [&str; 13] = [
+    "cpu", "nor-flash", "sdram", "lcd", "keypad", "avilma", "betty", "battery", "i2c-chip", "bcm2048", "vibra",
+    "usb", "card-slot",
+];
+
+/// The clock of the CPU, at one instruction for each cycle \[I\]. Guest time is counted in its
+/// cycles.
+///
+/// 0 by default, which no machine runs with.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Hz(pub u64);
+
+impl Hz {
+    pub const fn seconds(self, n: u64) -> u64 {
+        self.0 * n
+    }
+
+    pub const fn millis(self, n: u64) -> u64 {
+        self.0 * n / 1000
+    }
+
+    pub const fn micros(self, n: u64) -> u64 {
+        self.0 * n / 1_000_000
+    }
+
+    /// How often something with this frequency has happened in this time.
+    pub const fn count(self, cycles: u64, frequency: u64) -> u64 {
+        (cycles as u128 * frequency as u128 / self.0 as u128) as u64
+    }
+
+    /// The sample clock: how many samples have gone by since the machine started. `now` is the
+    /// guest's time in CPU cycles. All sound takes its time from here.
+    pub const fn samples(self, now: u64) -> u64 {
+        self.count(now, SAMPLE_RATE)
+    }
+
+    pub fn duration(self, cycles: u64) -> Duration {
+        Duration::from_nanos(self.count(cycles, 1_000_000_000))
+    }
+
+    /// The period of the free-running counter, which is also that of the device polls. It runs
+    /// at 32768 Hz: the firmware's clock (0xF0482BA8) computes milliseconds as
+    /// `(ticks * 1000000 >> 15) / 1000` \[M\].
+    pub const fn counter_tick(self) -> u64 {
+        (self.0 + (1 << 14)) >> 15
+    }
+
+    /// Timer 44 runs at 8192 Hz: the OS converts its 5 ms units with a factor of 8.192 * 5 for
+    /// this timer and 32.768 * 5 for the counter \[M, lori47\].
+    pub const fn timer44_tick(self) -> u64 {
+        4 * self.counter_tick()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Flash {
+    pub size: u32,
+    pub block: u32,
+    /// Of the manufacturer and the device.
+    pub ids: [u32; 2],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Panel {
+    /// Width and height.
+    pub size: [usize; 2],
+    pub id: [u8; 3],
+    /// How long a byte takes on its way there, in cycles.
+    pub byte_cycles: u64,
+}
+
+/// The matrix, as bits of GPIO bank 1, and the switch of the card slot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Matrix {
+    pub rows: Vec<u32>,
+    pub columns: Vec<u32>,
+    pub card: Option<u32>,
+}
+
+/// AVILMA, BETTY, and the battery that AVILMA measures.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct PowerChips {
+    /// Register 0 of both.
+    pub ids: [u16; 2],
+    /// Their interrupt lines.
+    pub irqs: [u32; 2],
+    /// ADC results: type, temperature, voltage.
+    pub battery: [u16; 3],
+}
+
+/// Pins as bits of GPIO bank 2.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BluetoothChip {
+    pub manufacturer: u8,
+    pub version: u8,
+    pub reset: u32,
+    pub host_wake: u32,
+    pub cts: u32,
+    pub cts_irq: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct I2cChip {
+    pub name: String,
+    pub address: u16,
+    /// Registers that are not 0 after a reset.
+    pub registers: Vec<(u8, u8)>,
+}
+
+/// One model of phone with one version of its firmware.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Board {
+    /// The maker's code, such as RM-561.
+    pub model: String,
+    pub name: String,
+    /// Of the firmware.
+    pub version: String,
+    /// The files of the firmware.
+    pub files: Vec<String>,
+    /// The firmware has a SIM card of its own, for [`crate::RapMachine::insert_fake_sim`].
+    pub fake_sim: bool,
+    /// The first screen is there by then, in cycles of the phone's time.
+    pub started_after: u64,
+    pub synthetic_drm_key: bool,
+    pub hz: Hz,
+    pub usb: bool,
+    pub vibra: bool,
+    pub(crate) program_va: u32,
+    pub(crate) flash: Flash,
+    /// Address and size of the SDRAM.
+    pub(crate) ram: (u32, u32),
+    pub(crate) panel: Panel,
+    pub(crate) matrix: Matrix,
+    /// The names of the keys in the matrix, by column, then row; empty where there is none.
+    pub(crate) keys: Vec<String>,
+    pub(crate) power_key: String,
+    pub(crate) power: PowerChips,
+    pub(crate) i2c: Vec<I2cChip>,
+    pub(crate) bluetooth: Option<BluetoothChip>,
+}
+
+fn error<T>(line: u32, reason: impl Into<String>) -> Result<T, ProfileError> {
+    Err(ProfileError { line, reason: reason.into() })
+}
+
+impl Board {
+    pub fn load(source: &str) -> Result<Self, ProfileError> {
+        Self::new(Profile::load(source)?)
+    }
+
+    /// The Nokia 2700 classic.
+    pub fn rm561() -> Self {
+        Self::load(nemu_profile::RM561).expect("a test loads it")
+    }
+
+    pub fn new(mut p: Profile) -> Result<Self, ProfileError> {
+        if p.family != "rap" {
+            return error(p.line, format!("the family must be \"rap\", not \"{}\"", p.family));
+        }
+
+        let mut c = p.take("cpu")?;
+        // the timers need some cycles for each of their ticks
+        let hz = Hz(c.number("clock-hz", 10_000_000..=1_000_000_000)?.into());
+        c.finish()?;
+
+        let f = &mut p.firmware;
+        let line = f.line_of("files");
+        let files = f.texts("files", 1..=8)?;
+        let plain = |name: &String| !name.is_empty() && !name.contains(['/', '\\', ':']) && !name.starts_with('.');
+        if !files.iter().all(plain) {
+            return error(line, "`files` must be names of files, without a folder");
+        }
+        let line = f.line_of("program-va");
+        let program_va = f.number("program-va", NOR_BASE..=0xFFFF_F000)?;
+        if program_va % PAGE != 0 {
+            return error(line, format!("`program-va` must be a multiple of 0x{PAGE:X}"));
+        }
+        let fake_sim = f.flag("fake-sim")?;
+        let started_after = hz.millis(f.number("started-after-ms", 0..=600_000)?.into());
+        let synthetic_drm_key = f.flag("synthetic-drm-key")?;
+
+        let mut c = p.take("nor-flash")?;
+        let line = c.line_of("size");
+        // the firmware's own window starts at 16 MB
+        let size = c.number("size", 32 * MB..=128 * MB)?;
+        let block = c.number("erase-block-size", PAGE..=MB)?;
+        if !size.is_power_of_two() || !block.is_power_of_two() {
+            return error(line, "`size` and `erase-block-size` must be powers of 2");
+        }
+        c.choice("command-set", &["intel"])?;
+        let ids = [c.number("manufacturer-id", 0..=0xFFFF)?, c.number("device-id", 0..=0xFFFF)?];
+        c.finish()?;
+        let flash = Flash { size, block, ids };
+
+        let mut c = p.take("sdram")?;
+        let line = c.line_of("base");
+        // it holds the boot info and two areas of 1 MB
+        let ram = (c.number("base", 0..=u32::MAX)?, c.number("size", 4 * MB..=128 * MB)?);
+        c.finish()?;
+        if (ram.0 | ram.1) % MB != 0 {
+            return error(line, "`base` and `size` of the memory must be multiples of 1 MB");
+        }
+        let used = [("the flash", 0, size), ("the flash", NOR_BASE, size), ("the IRAM", bootinfo::IRAM.0, bootinfo::IRAM.1)];
+        for (name, base, size) in used.into_iter().chain(PERIPHERALS).chain([("the vectors", 0xFFF0_0000, MB - 1)]) {
+            if overlap(ram, (base, size)) {
+                return error(line, format!("the memory at 0x{:08X} overlaps {name} at 0x{base:08X}", ram.0));
+            }
+        }
+
+        let mut c = p.take("lcd")?;
+        let size = [c.number("width", 16..=1024)?, c.number("height", 16..=1024)?].map(|n| n as usize);
+        c.choice("controller", &["mipi-dcs"])?;
+        let id = bytes(c.numbers("panel-id", 3..=3, 0..=0xFF)?).try_into().expect("3 values");
+        let byte_time = u64::from(c.number("byte-time-ns", 1..=10_000)?);
+        c.finish()?;
+        let panel = Panel { size, id, byte_cycles: (hz.0 * byte_time / 1_000_000_000).max(1) };
+
+        let mut c = p.take("keypad")?;
+        let bank_1 = |pins: Vec<u32>| pins.into_iter().map(|pin| 1 << (pin - 0x20)).collect::<Vec<u32>>();
+        let line = c.line_of("column-pins");
+        let rows = bank_1(c.numbers("row-pins", 1..=8, 0x20..=0x3F)?);
+        let columns = bank_1(c.numbers("column-pins", 1..=8, 0x20..=0x3F)?);
+        let count = rows.len() * columns.len();
+        let keys_line = c.line_of("keys");
+        let keys = c.texts("keys", count..=count)?;
+        c.finish()?;
+        let card = match p.find("card-slot") {
+            Some(mut c) => {
+                let pin = 1 << (c.number("detect-pin", 0x20..=0x3F)? - 0x20);
+                c.finish()?;
+                Some(pin)
+            }
+            None => None,
+        };
+        if rows.iter().chain(&columns).chain(&card).fold(0u32, |all, pin| all | pin).count_ones() as usize
+            != rows.len() + columns.len() + card.iter().len()
+        {
+            return error(line, "the pins of the rows, the columns and the card slot must all be different");
+        }
+
+        let mut c = p.take("avilma")?;
+        let mut chip_ids = [c.number("chip-id", 0..=0xFFFF)? as u16, 0];
+        let mut irqs = [gpio::line(c.number("irq-pin", 0x40..=0x4F)?), 0];
+        let power_key = c.texts("power-key", 1..=1)?.remove(0);
+        c.finish()?;
+        for (i, key) in keys.iter().chain([&power_key]).enumerate() {
+            if key.is_empty() && i < count {
+                continue;
+            }
+            if !KEYS.contains(&&key[..]) {
+                return error(keys_line, format!("Nemu does not know the key `{key}`. There are {}", KEYS.join(", ")));
+            }
+            if keys[..i].contains(key) {
+                return error(keys_line, format!("there are two keys `{key}`"));
+            }
+        }
+
+        let mut c = p.take("betty")?;
+        chip_ids[1] = c.number("chip-id", 0..=0xFFFF)? as u16;
+        irqs[1] = gpio::line(c.number("irq-pin", 0x40..=0x4F)?);
+        c.finish()?;
+        let mut c = p.take("battery")?;
+        let mut adc = |name| c.number(name, 0..=0x3FF).map(|n| n as u16);
+        let battery = [adc("type-adc")?, adc("temperature-adc")?, adc("voltage-adc")?];
+        c.finish()?;
+
+        let mut i2c = Vec::<I2cChip>::new();
+        while let Some(mut c) = p.find("i2c-chip") {
+            let address = c.number("address", 0..=0x3FF)? as u16;
+            if i2c.iter().any(|other| other.address == address) {
+                return error(c.line, format!("there are two I2C chips at the address 0x{address:X}"));
+            }
+            let line = c.line_of("reset-values");
+            let values = if c.has("reset-values") { bytes(c.numbers("reset-values", 2..=64, 0..=0xFF)?) } else { Vec::new() };
+            if values.len() % 2 != 0 {
+                return error(line, "`reset-values` needs pairs of a register and its value");
+            }
+            let registers = values.chunks(2).map(|pair| (pair[0], pair[1])).collect();
+            i2c.push(I2cChip { name: c.id.clone(), address, registers });
+            c.finish()?;
+        }
+
+        let bluetooth = match p.find("bcm2048") {
+            Some(mut c) => {
+                let [manufacturer, version] = [c.number("manufacturer-id", 0..=0xFF)?, c.number("version-id", 0..=0xFF)?].map(|n| n as u8);
+                let mut pin = |name| c.number(name, 0x40..=0x4F);
+                let [reset, host_wake, cts] = [pin("reset-pin")?, pin("host-wake-pin")?, pin("cts-pin")?];
+                c.finish()?;
+                let bit = |pin| 1u32 << (pin - 0x40);
+                Some(BluetoothChip { manufacturer, version, reset: bit(reset), host_wake: bit(host_wake), cts: bit(cts), cts_irq: gpio::line(cts) })
+            }
+            None => None,
+        };
+        let mut plain = |kind| p.find(kind).map(|c| c.finish()).transpose().map(|found| found.is_some());
+        let (usb, vibra) = (plain("usb")?, plain("vibra")?);
+
+        let board = Board {
+            model: p.model.clone(),
+            name: p.name.clone(),
+            version: p.firmware.id.clone(),
+            files,
+            fake_sim,
+            started_after,
+            synthetic_drm_key,
+            hz,
+            usb,
+            vibra,
+            program_va,
+            flash,
+            ram,
+            panel,
+            matrix: Matrix { rows, columns, card },
+            keys,
+            power_key,
+            power: PowerChips { ids: chip_ids, irqs, battery },
+            i2c,
+            bluetooth,
+        };
+        p.finish(&COMPONENTS)?;
+        Ok(board)
+    }
+
+    /// Width and height of the display.
+    pub fn display(&self) -> [usize; 2] {
+        self.panel.size
+    }
+
+    /// The names of all keys, as in [`nemu_profile::KEYS`].
+    pub fn keys(&self) -> impl Iterator<Item = &str> {
+        self.keys.iter().chain([&self.power_key]).map(|key| &key[..]).filter(|key| !key.is_empty())
+    }
+
+    /// The size of the flash in bytes.
+    pub fn flash_size(&self) -> usize {
+        self.flash.size as usize
+    }
+
+    pub fn card_slot(&self) -> bool {
+        self.matrix.card.is_some()
+    }
+
+    pub fn bluetooth(&self) -> bool {
+        self.bluetooth.is_some()
+    }
+}
+
+fn bytes(numbers: Vec<u32>) -> Vec<u8> {
+    numbers.into_iter().map(|n| n as u8).collect()
+}
+
+/// Do these windows (address, size) share an address?
+pub(crate) fn overlap(a: (u32, u32), b: (u32, u32)) -> bool {
+    let end = |w: (u32, u32)| u64::from(w.0) + u64::from(w.1);
+    u64::from(a.0) < end(b) && u64::from(b.0) < end(a)
+}

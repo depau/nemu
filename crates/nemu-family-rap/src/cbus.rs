@@ -37,18 +37,13 @@ use std::sync::{Arc, Mutex};
 
 use nemu_core::{Component, Width};
 
-use crate::{intc::IntcState, nor::Undo, note, MmioLog, TimersState, CPU_HZ};
+use crate::{board::PowerChips, intc::IntcState, nor::Undo, note, Board, Hz, MmioLog, TimersState};
 
 pub(crate) const BASE: u32 = 0x2003_0700;
 
 pub(crate) const AVILMA: u32 = 1;
 pub(crate) const BETTY: u32 = 2;
 
-/// The IDs the check at 0xF0479B56 expects for this pair: 0x2xx with bit 7 set
-/// (which Linux calls the Vilma bit) and 0xBxx \[M\]. The revision bits are
-/// unknown, so 0 \[I\].
-const AVILMA_ID: u16 = 0x0280;
-const BETTY_ID: u16 = 0x0B00;
 /// AVILMA status: battery present, no charger. With bit 8 clear the firmware
 /// takes the battery as missing (0xF01655B6, 0xF0167F9A) and powers off \[M\].
 ///
@@ -59,37 +54,29 @@ const BETTY_ID: u16 = 0x0B00;
 const AVILMA_STATUS: u16 = 0x2100;
 /// AVILMA status: the power key is up (0xF017767C) \[M\], as in Retu \[H\].
 const POWER_KEY_UP: u16 = 1 << 5;
-/// How long the power key that switched the phone on stays down: 1 s, in retired
-/// instructions. The firmware looks once, at 158 M (0xF0177788), and switches off if the
-/// key is up (0xF044BAA0) \[M\].
-const POWER_ON_HOLD: u64 = CPU_HZ as u64;
+/// How long the power key that switched the phone on stays down, in seconds. The firmware looks
+/// once, at 0.7 s (0xF0177788), and switches off if the key is up (0xF044BAA0) \[M\].
+const POWER_ON_HOLD: u64 = 1;
 
-/// ADC results for a good battery, by the firmware's default calibration at
-/// 0xF0E17084 \[M\]. An input of `raw` is `1.3196 * raw` mV; 1023 is full scale.
+/// ADC results. An input of `raw` is `1.3196 * raw` mV by the firmware's default calibration at
+/// 0xF0E17084 \[M\]; 1023 is full scale. The profile has those of the battery:
 ///
-/// * Voltage: `2581 + 1.9767 * input` mV, so 506 is 3901 mV. The boot needs
+/// * Voltage: `2581 + 1.9767 * input` mV. The boot needs
 ///   3300 mV, or 3400 mV with a charger (0xF015F7C4).
-/// * Battery type: a resistor against 120 kOhm at 2500 mV. 786 is 85 kOhm, which
-///   the formula at 0xF0167FD0 turns into 1020 mAh: the BL-5C. From 1413 up
-///   (0x585) there is no battery.
-/// * Temperature: an NTC with B = 4000. 327 is its 25 degrees C point; the boot
-///   compares with 333 K (0xF015F850).
+/// * Battery type: a resistor against 120 kOhm at 2500 mV, which the formula at 0xF0167FD0 turns
+///   into the capacity. From 1413 up (0x585) there is no battery.
+/// * Temperature: an NTC with B = 4000; the boot compares with 333 K (0xF015F850).
 ///
 /// Other channels read 0: no charger voltage or current \[I\].
-fn adc(channel: u16) -> u16 {
+fn adc([kind, temperature, voltage]: [u16; 3], channel: u16) -> u16 {
     match channel {
-        8 => 506,
-        1 => 786,
-        2 => 327,
+        8 => voltage,
+        1 => kind,
+        2 => temperature,
         _ => 0,
     }
 }
 
-/// AVILMA's interrupt comes in at pin 0x4A, which has this line for itself
-/// (0xF02A7AE6) \[M\]. nemu skips the pin's own registers.
-const IRQ: u32 = 216;
-/// BETTY's comes in at pin 0x4B (0xF03D36D4) \[H\].
-const BETTY_IRQ: u32 = 217;
 /// The USB cable came or went \[H\], as in Linux's driver for Tahvo.
 const CABLE: u16 = 1 << 0;
 /// The power key went down or up (0xF0177728) \[M\]. The firmware needs only the press;
@@ -101,14 +88,15 @@ const MINUTE: u16 = 1 << 3;
 /// The clock has reached the time in register 5, as in Retu \[H\].
 const ALARM: u16 = 1 << 5;
 
-/// How long the flash may disagree with the clock after a write to registers 3, 5 and 6.
+/// How long the flash may disagree with the clock after a write to registers 3, 5 and 6, in
+/// seconds.
 ///
 /// The firmware keeps the date twice, and the alarm, in flash. A program follows the
 /// register by up to 340 ms. The second copy of the date comes 1.25 s after midnight, or
 /// 2.25 s after a new time, then together with another write to register 5 \[H\]. A start
 /// that finds the copies different, or another alarm than in register 5, takes the clock as
 /// unset and asks for date and time (0xF016CE36, 0xF016CEDC) \[M\].
-const SETTLE: u64 = 3 * CPU_HZ as u64;
+const SETTLE: u64 = 3;
 
 /// Clock and flash as they were before the firmware began to change both.
 struct Unsettled {
@@ -122,6 +110,10 @@ struct Unsettled {
 
 #[derive(Default)]
 pub struct CbusState {
+    hz: Hz,
+    /// IDs, interrupt lines and the battery. Each interrupt comes in at a pin that has its line for
+    /// itself; nemu skips the pin's own registers.
+    chips: PowerChips,
     /// Last value written, by (device, register).
     regs: BTreeMap<(u32, u32), u16>,
     data: u32,
@@ -151,19 +143,23 @@ pub struct CbusState {
 }
 
 impl CbusState {
+    pub(crate) fn new(board: &Board) -> Self {
+        CbusState { hz: board.hz, chips: board.power.clone(), ..Default::default() }
+    }
+
     /// What a read of this register returns.
     pub(crate) fn chip_read(&self, device: u32, register: u32) -> u16 {
         let stored = self.regs.get(&(device, register)).copied().unwrap_or(0);
         let seconds = self.seconds();
         match (device, register) {
-            (AVILMA, 0) => AVILMA_ID,
-            (BETTY, 0) => BETTY_ID,
+            (AVILMA, 0) => self.chips.ids[0],
+            (BETTY, 0) => self.chips.ids[1],
             (AVILMA, 1) => self.interrupts,
             (BETTY, 1) => self.betty_interrupts,
             (BETTY, 2) => stored & !CABLE | if self.usb_power { CABLE } else { 0 },
             (AVILMA, 3) => clock_registers(seconds)[0],
             (AVILMA, 4) => clock_registers(seconds)[1],
-            (AVILMA, 8) => stored & !0x3FF | adc(stored >> 10 & 0xF),
+            (AVILMA, 8) => stored & !0x3FF | adc(self.chips.battery, stored >> 10 & 0xF),
             (AVILMA, 0x16) if self.power_key_up => AVILMA_STATUS | POWER_KEY_UP,
             (AVILMA, 0x16) => AVILMA_STATUS,
             _ => stored,
@@ -177,7 +173,7 @@ impl CbusState {
     /// This is the state that goes with [`CbusState::settle_flash`], see [`SETTLE`].
     pub(crate) fn rtc(&self) -> [u16; 4] {
         let (seconds, [alarm, calibration]) = match &self.unsettled {
-            Some(u) => (u.seconds + (self.now - u.since) / CPU_HZ as u64, u.regs),
+            Some(u) => (u.seconds + (self.now - u.since) / self.hz.0, u.regs),
             None => (self.seconds() + self.owed, [5, 6].map(|register| self.chip_read(AVILMA, register))),
         };
         let [day_second, hour_minute] = clock_registers(seconds);
@@ -206,7 +202,7 @@ impl CbusState {
         let (since, seconds) = (self.now, self.seconds() + self.owed);
         let regs = [5, 6].map(|register| self.chip_read(AVILMA, register));
         let new = || Unsettled { until: 0, since, seconds, regs, undo: Undo::new() };
-        self.unsettled.get_or_insert_with(new).until = since + SETTLE;
+        self.unsettled.get_or_insert_with(new).until = since + self.hz.seconds(SETTLE);
     }
 
     pub(crate) fn owe(&mut self, seconds: u64) {
@@ -235,7 +231,7 @@ impl CbusState {
     /// The clock. It starts at 0 with the machine, or where [`CbusState::set_rtc`] says.
     // ponytail: the firmware refuses day 255 and up, after 255 days of its time.
     fn seconds(&self) -> u64 {
-        self.clock_base + (self.now - self.clock_set) / CPU_HZ as u64
+        self.clock_base + (self.now - self.clock_set) / self.hz.0
     }
 
     /// The firmware writes this with 0 in its seconds (0xF016E88A) \[M\]. That the
@@ -257,7 +253,7 @@ impl CbusState {
     /// start and at midnight (0xF016EA9C); it checks that they are gone (0xF016D91E) \[M\].
     fn set_day(&mut self, value: u16) {
         let seconds = self.seconds();
-        self.clock_set += (seconds - self.clock_base) * CPU_HZ as u64;
+        self.clock_set += self.hz.seconds(seconds - self.clock_base);
         self.clock_base = u64::from(value >> 8) * 86400 + seconds % 86400;
     }
 
@@ -281,8 +277,8 @@ impl CbusState {
     }
 
     fn update_irq(&self, intc: &mut IntcState) {
-        intc.set_line(IRQ, self.interrupts & !self.chip_read(AVILMA, 2) != 0);
-        intc.set_line(BETTY_IRQ, self.betty_interrupts & !self.chip_read(BETTY, 3) != 0);
+        intc.set_line(self.chips.irqs[0], self.interrupts & !self.chip_read(AVILMA, 2) != 0);
+        intc.set_line(self.chips.irqs[1], self.betty_interrupts & !self.chip_read(BETTY, 3) != 0);
     }
 
     /// Bring the clock up to `now`, and let go of the key that switched the phone on.
@@ -296,7 +292,7 @@ impl CbusState {
             let alarm = self.regs.get(&(AVILMA, 5)).is_some_and(|v| v & 0x9F3F == self.chip_read(AVILMA, 4));
             self.interrupts |= if alarm { ALARM } else { 0 };
         }
-        if !self.power_key_used && now >= POWER_ON_HOLD {
+        if !self.power_key_used && now >= self.hz.seconds(POWER_ON_HOLD) {
             self.set_power_key(false, intc);
         }
         self.update_irq(intc);
@@ -384,6 +380,13 @@ impl Component for Cbus {
 mod tests {
     use super::*;
 
+    const HZ: u64 = 235_000_000;
+    const IRQ: u32 = 216;
+
+    fn state() -> Arc<Mutex<CbusState>> {
+        Arc::new(Mutex::new(CbusState::new(&Board::rm561())))
+    }
+
     fn read(c: &mut Cbus, device: u32, register: u32) -> u32 {
         c.write(0x18, device << 6 | 0x20 | register, Width::Word);
         c.read(0x20, Width::Word)
@@ -405,7 +408,7 @@ mod tests {
 
     #[test]
     fn battery_passes_the_startup_checks() {
-        let mut c = Cbus { state: Default::default(), timers: Default::default(), intc: Default::default(), log: Default::default() };
+        let mut c = Cbus { state: state(), timers: Default::default(), intc: Default::default(), log: Default::default() };
         assert_eq!(read(&mut c, AVILMA, 0x16) & 0x1100, 0x100, "battery, no charger");
         let mv = 2581.0 + 1.9767 * convert(&mut c, 8);
         assert!((3890.0..3910.0).contains(&mv), "{mv}");
@@ -423,7 +426,7 @@ mod tests {
     #[test]
     fn the_clock_can_be_set_and_reports_each_minute() {
         let mut c = Cbus {
-            state: Default::default(),
+            state: state(),
             timers: Default::default(),
             intc: Default::default(),
             log: Default::default(),
@@ -432,7 +435,7 @@ mod tests {
         crate::intc::RapIntc::new(intc.clone(), &MmioLog::default()).write(0x0C, IRQ, Width::Word);
         let pending = || intc.lock().unwrap().pending() == Some(IRQ);
         let at = |c: &mut Cbus, seconds: u64| {
-            timers.lock().unwrap().now = seconds * CPU_HZ as u64;
+            timers.lock().unwrap().now = seconds * HZ;
             (read(c, AVILMA, 3), read(c, AVILMA, 4))
         };
         write(&mut c, AVILMA, 2, 0xFFFF);
@@ -478,24 +481,24 @@ mod tests {
         // another machine goes on from there
         write(&mut c, AVILMA, 6, 0x12);
         at(&mut c, 86400 + 3600 + 61 + 245);
-        let mut next = CbusState::default();
+        let mut next = CbusState::new(&Board::rm561());
         next.set_rtc(c.state.lock().unwrap().rtc());
         assert_eq!(next.rtc(), [5, 0x922, 0x093D, 0x12]);
     }
 
     #[test]
     fn the_power_key_interrupts_at_both_edges_and_starts_down() {
-        let mut c = Cbus { state: Default::default(), timers: Default::default(), intc: Default::default(), log: Default::default() };
+        let mut c = Cbus { state: state(), timers: Default::default(), intc: Default::default(), log: Default::default() };
         let (state, timers, intc) = (c.state.clone(), c.timers.clone(), c.intc.clone());
         crate::intc::RapIntc::new(intc.clone(), &MmioLog::default()).write(0x0C, IRQ, Width::Word);
         let pending = || intc.lock().unwrap().pending() == Some(IRQ);
         let press = |down| state.lock().unwrap().set_power_key(down, &mut intc.lock().unwrap());
         let up = |c: &mut Cbus| read(c, AVILMA, 0x16) & 0x20 != 0;
 
-        timers.lock().unwrap().now = POWER_ON_HOLD - 1;
+        timers.lock().unwrap().now = HZ - 1;
         assert!(!up(&mut c));
         assert!(!pending());
-        timers.lock().unwrap().now = POWER_ON_HOLD;
+        timers.lock().unwrap().now = HZ;
         assert!(up(&mut c));
         assert!(pending());
         write(&mut c, AVILMA, 1, 1);
@@ -517,7 +520,7 @@ mod tests {
 
     #[test]
     fn registers_are_per_device_and_interrupt_status_does_not_store() {
-        let mut c = Cbus { state: Default::default(), timers: Default::default(), intc: Default::default(), log: Default::default() };
+        let mut c = Cbus { state: state(), timers: Default::default(), intc: Default::default(), log: Default::default() };
         write(&mut c, AVILMA, 5, 0x7D);
         assert_eq!(read(&mut c, AVILMA, 5), 0x7D);
         assert_eq!(read(&mut c, BETTY, 5), 0);

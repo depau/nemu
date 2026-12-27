@@ -1,0 +1,60 @@
+# Phone profiles
+
+One KDL file for each model of phone. Nemu builds the phone from it. What belongs in one, how to write one and how to add a phone: [phones-as-data.md](../docs/phones-as-data.md). The files here are part of the program.
+
+- [rm561.kdl](rm561.kdl): Nokia 2700 classic
+
+## Format
+
+```kdl
+model "RM-561" format=1 family="rap" name="Nokia 2700 classic" {
+    firmware "9.98" {
+        files "rm561__09.98.mcusw" "rm561__09.98.ppm_mh" "rm561__09.98.image_mh_blac"
+        fake-sim #true
+    }
+    component "lcd" width=240 height=320 evidence="H" {
+        panel-id 0x01 0x80 0x52 evidence="I"
+    }
+}
+```
+
+- `model`: the maker's code, with letters, digits, `.`, `_` and `-`. `format` is always 1. `family` says which chipset it is, `name` is for the user.
+- `firmware`: one, with its version.
+- `component`: a part of the phone. If there are several of a kind, each needs an `id`.
+- A fact is a name with one or more values: whole numbers up to 0xFFFFFFFF, texts in quotes, `#true` or `#false`. A fact with one value can also stand behind the component, as `width=240`.
+- `//` starts a comment, `\` at the end of a line continues it. Other things that KDL has, such as `/-` or types in brackets, are not used here.
+- A file can have 256 KB, with 64 components.
+
+Every fact and component must be known to Nemu.
+
+## Evidence
+
+| Tag | Meaning |
+|---|---|
+| `evidence="H"` | Confirmed by two or more sources |
+| `evidence="M"` | Single source |
+| `evidence="I"` | Inferred, or a placeholder that nothing confirms |
+
+A tag on a component covers its facts, unless one has its own. Nemu checks only the spelling. Without a tag nothing is claimed. Say in a comment where a fact comes from, and record it there when sources disagree.
+
+## The family `rap`
+
+Pins 0x20 to 0x3F are GPIO bank 1, 0x40 to 0x4F bank 2. "Must" components are in every phone; the others mean that the phone has that part.
+
+| Component | Facts |
+|---|---|
+| `firmware` | `files`: first the one with the program. `program-va`: the address that the program is linked to. `started-after-ms`: the first screen is there by then. `fake-sim`: the firmware has a SIM card of its own. `synthetic-drm-key`: a setting; `#true` lets Nemu answer the request for a DRM key with a made-up one, see decision 5 in [architecture.md](../docs/architecture.md#decisions). The last two are `#false` if missing |
+| `cpu`, must | `clock-hz` |
+| `nor-flash`, must | `size` (32 to 128 MB), `erase-block-size`, `command-set` (`"intel"`), `manufacturer-id`, `device-id` |
+| `sdram`, must | `base`, `size` (4 to 128 MB) |
+| `lcd`, must | `width`, `height` (16 to 1024), `controller` (`"mipi-dcs"`), `panel-id` (3 bytes), `byte-time-ns` |
+| `keypad`, must | `row-pins`: driven by the scan. `column-pins`: read by it. `keys`: the names, for the first column all rows, then for the second and so on; `""` where there is no key |
+| `avilma`, must | `chip-id`, `irq-pin`, `power-key`: the key that hangs on this chip |
+| `betty`, must | `chip-id`, `irq-pin` |
+| `battery`, must | `voltage-adc`, `type-adc`, `temperature-adc`: what the ADC measures, 0 to 1023 |
+| `i2c-chip` | `address`, `reset-values`: pairs of a register and its value; the other registers are 0. Each needs an `id` |
+| `bcm2048` | `manufacturer-id`, `version-id`, `reset-pin`, `host-wake-pin`, `cts-pin`: Bluetooth |
+| `card-slot` | `detect-pin`: high = card in |
+| `usb`, `vibra` | none |
+
+Names of keys: `0` to `9`, `star`, `hash`, `up`, `down`, `left`, `right`, `centre`, `soft_left`, `soft_right`, `call`, `end`.

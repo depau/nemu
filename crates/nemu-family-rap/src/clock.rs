@@ -22,15 +22,15 @@
 //! just then rings, but stays set for the next day as well; so if there is one, nemu sends no
 //! seconds \[H\].
 
-use crate::CPU_HZ;
+use crate::Hz;
 
 const DAY: u64 = 86400;
 /// Shorter pauses are added up.
 const LEAST: u64 = 60;
-/// From one new time to the next question for the time: by then the seconds are right.
-const PAUSE: u64 = 65 * CPU_HZ as u64;
+/// In seconds, like the next. From one new time to the next question for the time: by then the seconds are right.
+const PAUSE: u64 = 65;
 /// The time is being set: ask again after this.
-const AGAIN: u64 = CPU_HZ as u64;
+const AGAIN: u64 = 1;
 
 /// A date and time of the phone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -129,6 +129,7 @@ pub(crate) const ASK_TIME: [u8; 1] = [0x0A];
 /// The questions to the server: the time, then the alarms, then the new time if there is one.
 #[derive(Default)]
 pub(crate) struct Clock {
+    pub hz: Hz,
     /// Seconds still to move.
     owed: u64,
     /// Seconds in the message that is under way, and the alarm it skips.
@@ -175,7 +176,7 @@ impl Clock {
     }
 
     fn time(&self, now: u64) -> Option<u64> {
-        self.time.map(|(seconds, at)| seconds + (now - at) / CPU_HZ as u64)
+        self.time.map(|(seconds, at)| seconds + (now - at) / self.hz.0)
     }
 
     pub fn next_alarm(&self, now: u64, others: bool) -> NextAlarm {
@@ -198,7 +199,7 @@ impl Clock {
                     1 if now < self.rest_until => {} // nemu knows better
                     1 => self.time = Some((read(time).2.seconds(), now)),
                     2 => return self.unset(),
-                    _ => return again(now + AGAIN),
+                    _ => return again(now + self.hz.seconds(AGAIN)),
                 }
                 Some((now, vec![0x19, 0, 8]))
             }
@@ -237,14 +238,14 @@ impl Clock {
                 self.owed -= seconds;
                 self.paid += seconds;
                 self.done = (self.done.0 + seconds, self.done.1.or(skipped));
-                self.rest_until = now + PAUSE;
+                self.rest_until = now + self.hz.seconds(PAUSE);
                 if self.owed < LEAST {
                     // seconds that were left out count in the next call
                     let missed = self.done.1.map(DateTime::from_seconds);
                     self.status = Some(ClockAdvance::Done { seconds: self.done.0, missed });
                 }
                 if self.asked {
-                    again(now + AGAIN)
+                    again(now + self.hz.seconds(AGAIN))
                 } else if self.owed >= LEAST {
                     again(self.rest_until)
                 } else {
@@ -289,7 +290,7 @@ fn read(block: &[u8]) -> (AlarmKind, u8, DateTime) {
 mod tests {
     use super::*;
 
-    const S: u64 = CPU_HZ as u64;
+    const S: u64 = 235_000_000;
     const NONE: u16 = 0x7D;
 
     /// An answer to `0A`; state 1 = set.
@@ -335,7 +336,7 @@ mod tests {
 
     #[test]
     fn the_clock_moves_once_a_minute_is_owed_and_the_last_time_is_over() {
-        let mut c = Clock { register: NONE, ..Clock::default() };
+        let mut c = Clock { register: NONE, hz: Hz(S), ..Clock::default() };
         assert_eq!((c.advance(0, 59, true), c.status()), (None, ClockAdvance::Kept));
         assert_eq!((c.advance(5, 1, true), c.status()), (Some(5), ClockAdvance::Pending));
         c.advance(6, 72000 - 60, true);
@@ -355,7 +356,7 @@ mod tests {
 
     #[test]
     fn a_refusal_or_an_unset_clock_is_told() {
-        let mut c = Clock { register: NONE, ..Clock::default() };
+        let mut c = Clock { register: NONE, hz: Hz(S), ..Clock::default() };
         c.advance(0, 100, true);
         assert_eq!(c.hear(0, &time("2010-12-25 12:00:00", 3)), Some((S, vec![0x0A])), "being set");
         ask(&mut c, S, "2010-12-25 12:00:00", &[]);
@@ -371,7 +372,7 @@ mod tests {
     fn a_skipped_alarm_is_named_and_one_in_the_last_minute_is_not_skipped() {
         let clock = [block(2, 1, "0-0-0 13:30:00")];
         let run = |seconds, at| {
-            let mut c = Clock { register: 0xD5E, ..Clock::default() };
+            let mut c = Clock { register: 0xD5E, hz: Hz(S), ..Clock::default() };
             c.advance(0, seconds, true);
             assert_eq!(ask(&mut c, 0, "2010-12-25 12:35:22", &clock), Some((0, set_to(at))));
             c.hear(0, &[2, 1, 0]);
@@ -386,7 +387,7 @@ mod tests {
     #[test]
     fn the_next_alarm_is_the_first_that_still_comes() {
         let next = |register, others, set: &[Vec<u8>]| {
-            let mut c = Clock { register, ..Clock::default() };
+            let mut c = Clock { register, hz: Hz(S), ..Clock::default() };
             c.ask_alarms();
             assert_eq!(c.next_alarm(0, others), NextAlarm::Unknown);
             assert_eq!(ask(&mut c, 0, "2010-12-31 12:00:00", set), None);

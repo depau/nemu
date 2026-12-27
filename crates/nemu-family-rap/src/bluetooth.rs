@@ -16,7 +16,7 @@
 //! | `0x20020124` | transmit data |
 //! | `0x20020134` | low byte: nonzero = clear to send, under hardware flow control |
 //!
-//! Pins, all in GPIO bank 2 ([`crate::gpio`]):
+//! Pins, all in GPIO bank 2 ([`crate::gpio`]). The profile says which; these are the RM-561's:
 //!
 //! | Pin | Meaning |
 //! |---|---|
@@ -32,31 +32,23 @@ use std::sync::{Arc, Mutex};
 
 use nemu_bluetooth::Controller;
 
-use crate::{dma::DmaState, intc::IntcState, PhysBus, CPU_HZ};
-
-// Bits of GPIO bank 2.
-pub(crate) const RESET: u32 = 1 << 0;
-const HOST_WAKE: u32 = 1 << 3;
-const CTS: u32 = 1 << 5;
+use crate::{board::BluetoothChip, dma::DmaState, intc::IntcState, Board, Hz, PhysBus};
 
 /// Receive and transmit data registers, the DMA's peripheral addresses for
 /// request 0xB (table at 0xF0EC3258 \[M\]).
 pub const RX_DATA: u32 = 0x2002_0030;
 pub const TX_DATA: u32 = 0x2002_0124;
-/// Interrupt line of the CTS pin \[M, registered at 0xF01C0E48\].
-pub const CTS_IRQ: u32 = 207;
-
-/// From the end of a reset, or a change of speed, to CTS \[I\]. Linux allows the
+/// From the end of a reset, or a change of speed, to CTS, in milliseconds \[I\]. Linux allows the
 /// chip 200 ms.
-const START_INSNS: u64 = CPU_HZ as u64 / 100;
-/// From the last byte of a packet to the answer \[I\].
-const ANSWER_INSNS: u64 = CPU_HZ as u64 / 1000;
-/// Ten bits at 921600 baud, the speed asked for in the negotiation \[M\]. It must
-/// not be 0: the driver only starts to wait for the end of a transmission after
+const START_TIME: u64 = 10;
+/// From the last byte of a packet to the answer, in milliseconds \[I\].
+const ANSWER_TIME: u64 = 1;
+/// The speed asked for in the negotiation \[M\], with ten bits for each byte. A byte must
+/// take some time: the driver only starts to wait for the end of a transmission after
 /// it has started it, and misses an earlier end (0xF01BF720, 0xF01BF6C2).
 // ponytail: used at 120000 and 4000000 baud too. The dividers come out as 0
 // until the clock registers at 0x20032D20 are modelled.
-const BYTE_INSNS: u64 = CPU_HZ as u64 * 10 / 921_600;
+const BAUD: u64 = 921_600;
 
 /// One packet, with its padding.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,7 +135,7 @@ impl std::fmt::Display for Packet {
         if shown < self.bytes.len() {
             write!(f, " ... {} bytes", self.bytes.len())?;
         }
-        if self.to_chip && standard(&self.bytes).is_none() && answer(&self.bytes).is_none() {
+        if self.to_chip && standard(&self.bytes).is_none() && answer(&self.bytes, [0; 2]).is_none() {
             write!(f, ", NOT ANSWERED")?;
         }
         write!(f, ", time {}", self.time)
@@ -160,16 +152,14 @@ fn standard(packet: &[u8]) -> Option<&[u8]> {
     }
 }
 
-/// What the chip itself sends back.
-fn answer(packet: &[u8]) -> Option<Vec<u8>> {
+/// What the chip itself sends back. `maker` is its manufacturer and version.
+fn answer(packet: &[u8], maker: [u8; 2]) -> Option<Vec<u8>> {
     match *packet {
         // Negotiation request, answered with 0x20 = accepted, the same speed and
         // clock, manufacturer and version (layout: Linux's hci_nokia.c). The
         // firmware runs its Broadcom sequence for a manufacturer below 0x10
-        // (0xF01C0162); 4 is Linux's NOKIA_ID_BCM2048. Version 0x12 is one of the
-        // two it knows for this maker, the other is 0x0B [M]; which one the
-        // RM-561 has is unknown [I].
-        [6, 10, 0, ref echo @ ..] if echo.len() == 9 => Some([&[6, 12, 0x20], echo, &[4, 0x12]].concat()),
+        // (0xF01C0162).
+        [6, 10, 0, ref echo @ ..] if echo.len() == 9 => Some([&[6, 12, 0x20], echo, &maker].concat()),
         // Alive request 0x55, response 0xCC (0xF01C01F0) [M].
         [7, 2, 0x55, _] => Some(vec![7, 2, 0xCC, 0]),
         // Command Complete (Core specification, HCI events): one more command
@@ -196,6 +186,9 @@ pub struct Input {
 
 #[derive(Default)]
 pub struct BtState {
+    hz: Hz,
+    /// `None` if the phone has no such chip: then nothing answers.
+    chip: Option<BluetoothChip>,
     /// See [`crate::RapMachine::record_bluetooth`].
     pub(crate) recording: Option<Vec<Input>>,
     /// Takes the controller's place, see [`crate::RapMachine::replay_bluetooth`].
@@ -221,16 +214,26 @@ pub struct BtState {
 }
 
 impl BtState {
+    pub(crate) fn new(board: &Board) -> Self {
+        BtState { hz: board.hz, chip: board.bluetooth.clone(), ..Default::default() }
+    }
+
     /// The bits of GPIO bank 2 that the chip drives.
     pub(crate) fn pins(&self) -> u32 {
-        (if self.running { HOST_WAKE } else { 0 }) | if self.clear_to_send { 0 } else { CTS }
+        let Some(chip) = &self.chip else { return 0 };
+        (if self.running { chip.host_wake } else { 0 }) | if self.clear_to_send { 0 } else { chip.cts }
+    }
+
+    /// The bit of the reset pin.
+    pub(crate) fn reset(&self) -> u32 {
+        self.chip.as_ref().map_or(0, |chip| chip.reset)
     }
 
     /// The reset pin changed; low = reset.
     pub(crate) fn reset_pin(&mut self, high: bool, now: u64) {
         self.running = high;
         if high {
-            self.clear_at = Some(now + START_INSNS);
+            self.clear_at = Some(now + self.hz.millis(START_TIME));
         } else {
             self.clear_to_send = false;
             self.clear_at = None;
@@ -245,7 +248,7 @@ impl BtState {
         if let Some(replay) = &mut self.replay {
             return replay.pop_front_if(|i| i.time <= now).map(|i| i.packet);
         }
-        let mut packet = self.controller.to_phone(micros(now))?;
+        let mut packet = self.controller.to_phone(self.hz.count(now, 1_000_000))?;
         if packet.len() % 2 == 1 {
             packet.push(0);
         }
@@ -255,14 +258,10 @@ impl BtState {
     /// The driver always arms the level the pin does not have, so level and
     /// edge triggers give the same interrupts.
     pub(crate) fn update_irq(&self, intc: &mut IntcState) {
+        let Some(chip) = &self.chip else { return };
         let wanted = !(self.pins() ^ self.irq_on_high);
-        intc.set_line(CTS_IRQ, self.irq_enabled & wanted & CTS != 0);
+        intc.set_line(chip.cts_irq, self.irq_enabled & wanted & chip.cts != 0);
     }
-}
-
-/// The controller counts microseconds.
-pub(crate) fn micros(time: u64) -> nemu_bluetooth::Time {
-    (u128::from(time) * 1_000_000 / CPU_HZ) as u64
 }
 
 /// The chip and what it is wired to.
@@ -277,6 +276,8 @@ impl Bluetooth {
     /// Bring the chip up to `now`: take what the host sent, deliver what is due.
     pub fn poll(&self, now: u64, bus: &mut PhysBus) {
         let mut s = self.state.lock().unwrap();
+        let hz = s.hz;
+        let Some(maker) = s.chip.as_ref().map(|chip| [chip.manufacturer, chip.version]) else { return };
         let mut dma = self.dma.lock().unwrap();
         let mut intc = self.intc.lock().unwrap();
         if s.clear_at.is_some_and(|t| t <= now) {
@@ -284,14 +285,14 @@ impl Bluetooth {
             s.clear_to_send = true;
             s.update_irq(&mut intc);
         }
-        for (sent_at, bytes) in dma.run_to(TX_DATA, BYTE_INSNS, now, bus, &mut intc) {
+        for (sent_at, bytes) in dma.run_to(TX_DATA, hz.0 * 10 / BAUD, now, bus, &mut intc) {
             if let Some(packet) = standard(&bytes) {
-                s.controller.from_phone(micros(sent_at), packet);
-            } else if let Some(a) = answer(&bytes) {
+                s.controller.from_phone(hz.count(sent_at, 1_000_000), packet);
+            } else if let Some(a) = answer(&bytes, maker) {
                 if let [1, 0x01, 0xFC, 6, a, b, c, d, e, f, ..] = bytes[..] {
                     s.controller.set_address([a, b, c, d, e, f]);
                 }
-                s.answers.push_back((sent_at + ANSWER_INSNS, a));
+                s.answers.push_back((sent_at + hz.millis(ANSWER_TIME), a));
             }
             if s.log {
                 s.packets.push(Packet { time: now, to_chip: true, bytes });
@@ -321,7 +322,7 @@ impl Bluetooth {
                 // It changes speed now. The driver waits for CTS to go away and
                 // come back (0xF01C0074) [M].
                 s.clear_to_send = false;
-                s.clear_at = Some(now + START_INSNS);
+                s.clear_at = Some(now + s.hz.millis(START_TIME));
                 s.update_irq(&mut intc);
             }
             if s.log {

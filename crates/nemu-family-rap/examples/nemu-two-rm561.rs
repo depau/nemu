@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use nemu_bluetooth::{Air, State};
 use nemu_group::{Key as GroupKey, Names, Participant};
-use nemu_family_rap::{bluetooth::Input, bootinfo::RM561_RAM, identity::Identity, keypad::Key, lcd, nor_from_fpsx, RapMachine, CPU_HZ};
+use nemu_family_rap::{bluetooth::Input, identity::Identity, nor_from_fpsx, Board, RapMachine, Region};
 use nemu_firmware::load_fpsx;
 
 const FIRMWARE: &str = concat!(
@@ -37,83 +37,83 @@ const PATIENCE: Duration = Duration::from_millis(10);
 /// A press of 100 ms.
 const KEY_HOLD: u64 = 23_500_000;
 
-type Keys = [(u64, Key, &'static str)];
+type Keys = [(u64, &'static str, &'static str)];
 
 /// From the first start of a phone to its list of games.
 const GAMES: &Keys = &[
-    (1_500_000_000, Key::CENTRE, "no-sim"),
-    (4_800_000_000, Key::CENTRE, "first-date-time"),
-    (6_000_000_000, Key::CENTRE, "home"),
-    (6_200_000_000, Key::DOWN, "menu"),
-    (6_400_000_000, Key::DOWN, ""),
-    (6_600_000_000, Key::CENTRE, "apps"),
-    (7_000_000_000, Key::CENTRE, "applications"),
-    (7_500_000_000, Key::DOWN, "games"),
+    (1_500_000_000, "centre", "no-sim"),
+    (4_800_000_000, "centre", "first-date-time"),
+    (6_000_000_000, "centre", "home"),
+    (6_200_000_000, "down", "menu"),
+    (6_400_000_000, "down", ""),
+    (6_600_000_000, "centre", "apps"),
+    (7_000_000_000, "centre", "applications"),
+    (7_500_000_000, "down", "games"),
 ];
 /// A digit only switches the display's light on. The host starts a game, and accepts the guest when the phone asks.
 const SNAKE_HOST: &Keys = &[
-    (7_700_000_000, Key::DOWN, ""),
-    (7_900_000_000, Key::CENTRE, "snake"),
-    (8_600_000_000, Key::CENTRE, "splash"),
-    (9_100_000_000, Key::CENTRE, "snake-menu"),
-    (9_500_000_000, Key::CENTRE, "new-game"),
-    (9_900_000_000, Key::DOWN, "type"),
-    (10_200_000_000, Key::CENTRE, "players"),
-    (10_800_000_000, Key::CENTRE, "switch-on"),
-    (11_800_000_000, Key::CENTRE, "name"),
-    (12_600_000_000, Key::CENTRE, "visible"),
-    (16_000_000_000, Key::digit(1), "waiting"),
-    (20_800_000_000, Key::CENTRE, "connect-with"),
-    (22_500_000_000, Key::digit(1), "joined"),
-    (24_000_000_000, Key::UP, "play"),
-    (25_000_000_000, Key::LEFT, "up"),
+    (7_700_000_000, "down", ""),
+    (7_900_000_000, "centre", "snake"),
+    (8_600_000_000, "centre", "splash"),
+    (9_100_000_000, "centre", "snake-menu"),
+    (9_500_000_000, "centre", "new-game"),
+    (9_900_000_000, "down", "type"),
+    (10_200_000_000, "centre", "players"),
+    (10_800_000_000, "centre", "switch-on"),
+    (11_800_000_000, "centre", "name"),
+    (12_600_000_000, "centre", "visible"),
+    (16_000_000_000, "1", "waiting"),
+    (20_800_000_000, "centre", "connect-with"),
+    (22_500_000_000, "1", "joined"),
+    (24_000_000_000, "up", "play"),
+    (25_000_000_000, "left", "up"),
 ];
 const SNAKE_GUEST: &Keys = &[
-    (7_700_000_000, Key::DOWN, ""),
-    (7_900_000_000, Key::CENTRE, "snake"),
-    (8_600_000_000, Key::CENTRE, "splash"),
-    (9_100_000_000, Key::CENTRE, "snake-menu"),
-    (9_500_000_000, Key::UP, "new-game"),
-    (9_900_000_000, Key::CENTRE, "join"),
-    (10_800_000_000, Key::CENTRE, "switch-on"),
-    (11_800_000_000, Key::CENTRE, "visible"),
-    (15_000_000_000, Key::digit(1), "searching"),
-    (18_000_000_000, Key::CENTRE, "found"),
-    (18_500_000_000, Key::CENTRE, "open-games"),
-    (19_500_000_000, Key::CENTRE, "name"),
-    (24_000_000_000, Key::DOWN, "play"),
-    (25_000_000_000, Key::RIGHT, "down"),
+    (7_700_000_000, "down", ""),
+    (7_900_000_000, "centre", "snake"),
+    (8_600_000_000, "centre", "splash"),
+    (9_100_000_000, "centre", "snake-menu"),
+    (9_500_000_000, "up", "new-game"),
+    (9_900_000_000, "centre", "join"),
+    (10_800_000_000, "centre", "switch-on"),
+    (11_800_000_000, "centre", "visible"),
+    (15_000_000_000, "1", "searching"),
+    (18_000_000_000, "centre", "found"),
+    (18_500_000_000, "centre", "open-games"),
+    (19_500_000_000, "centre", "name"),
+    (24_000_000_000, "down", "play"),
+    (25_000_000_000, "right", "down"),
 ];
 const SNAKE: Game = Game { before: GAMES, host: SNAKE_HOST, guest: SNAKE_GUEST, meet: 12_400_000_000, end: 26_500_000_000 };
 const RALLY_HOST: &Keys = &[
-    (7_700_000_000, Key::CENTRE, "rally"),
-    (9_800_000_000, Key::CENTRE, "rally-menu"),
-    (10_700_000_000, Key::DOWN, ""),
-    (11_000_000_000, Key::DOWN, ""),
-    (11_300_000_000, Key::CENTRE, "multiplayer"),
-    (12_300_000_000, Key::CENTRE, "start-game"),
-    (13_300_000_000, Key::CENTRE, "switch-on"),
-    (14_300_000_000, Key::CENTRE, "visible"),
-    (20_500_000_000, Key::CENTRE, "connect-with"),
-    (22_500_000_000, Key::CENTRE, "car"),
-    (24_000_000_000, Key::CENTRE, "track"),
-    (31_000_000_000, Key::digit(1), "race"),
-    (33_000_000_000, Key::digit(1), "race-later"),
+    (7_700_000_000, "centre", "rally"),
+    (9_800_000_000, "centre", "rally-menu"),
+    (10_700_000_000, "down", ""),
+    (11_000_000_000, "down", ""),
+    (11_300_000_000, "centre", "multiplayer"),
+    (12_300_000_000, "centre", "start-game"),
+    (13_300_000_000, "centre", "switch-on"),
+    (14_300_000_000, "centre", "visible"),
+    (20_500_000_000, "centre", "connect-with"),
+    (22_500_000_000, "centre", "car"),
+    (24_000_000_000, "centre", "track"),
+    (31_000_000_000, "1", "race"),
+    (33_000_000_000, "1", "race-later"),
 ];
 const RALLY_GUEST: &Keys = &[
-    (7_700_000_000, Key::CENTRE, "rally"),
-    (9_800_000_000, Key::CENTRE, "rally-menu"),
-    (10_700_000_000, Key::DOWN, ""),
-    (11_000_000_000, Key::DOWN, ""),
-    (11_300_000_000, Key::CENTRE, "multiplayer"),
-    (12_300_000_000, Key::DOWN, "join-game"),
-    (12_800_000_000, Key::CENTRE, ""),
-    (13_800_000_000, Key::CENTRE, "switch-on"),
-    (14_800_000_000, Key::CENTRE, "visible"),
-    (18_500_000_000, Key::CENTRE, "select-device"),
-    (25_500_000_000, Key::CENTRE, "car"),
-    (31_000_000_000, Key::digit(1), "race"),
-    (33_000_000_000, Key::SOFT_RIGHT, "race-later"),
+    (7_700_000_000, "centre", "rally"),
+    (9_800_000_000, "centre", "rally-menu"),
+    (10_700_000_000, "down", ""),
+    (11_000_000_000, "down", ""),
+    (11_300_000_000, "centre", "multiplayer"),
+    (12_300_000_000, "down", "join-game"),
+    (12_800_000_000, "centre", ""),
+    (13_800_000_000, "centre", "switch-on"),
+    (14_800_000_000, "centre", "visible"),
+    (18_500_000_000, "centre", "select-device"),
+    (25_500_000_000, "centre", "car"),
+    (31_000_000_000, "1", "race"),
+    (33_000_000_000, "soft_right", "race-later"),
 ];
 const RALLY: Game = Game { before: GAMES, host: RALLY_HOST, guest: RALLY_GUEST, meet: 15_400_000_000, end: 36_000_000_000 };
 
@@ -121,107 +121,107 @@ const RALLY: Game = Game { before: GAMES, host: RALLY_HOST, guest: RALLY_GUEST, 
 type Messages = (State, Vec<Air>);
 
 /// The end key. It is not in the matrix, so this is a name for [`Phone::run`] only.
-const END: Key = Key(100);
+const END: &str = "end";
 /// Settings > Connectivity > Bluetooth > On, visible.
 const BLUETOOTH_ON: &Keys = &[
-    (1_500_000_000, Key::CENTRE, ""),
-    (4_800_000_000, Key::CENTRE, ""),
-    (6_000_000_000, Key::CENTRE, ""),
-    (6_300_000_000, Key::DOWN, ""),
-    (6_450_000_000, Key::LEFT, ""),
-    (6_600_000_000, Key::CENTRE, ""),
-    (7_000_000_000, Key::DOWN, ""),
-    (7_150_000_000, Key::DOWN, ""),
-    (7_300_000_000, Key::DOWN, ""),
-    (7_450_000_000, Key::DOWN, ""),
-    (7_600_000_000, Key::DOWN, ""),
-    (7_750_000_000, Key::DOWN, ""),
-    (7_900_000_000, Key::DOWN, ""),
-    (8_050_000_000, Key::DOWN, ""),
-    (8_250_000_000, Key::CENTRE, ""),
-    (8_600_000_000, Key::CENTRE, ""),
-    (9_000_000_000, Key::CENTRE, ""),
-    (9_400_000_000, Key::UP, ""),
-    (9_600_000_000, Key::CENTRE, ""),
-    (10_500_000_000, Key::CENTRE, ""),
+    (1_500_000_000, "centre", ""),
+    (4_800_000_000, "centre", ""),
+    (6_000_000_000, "centre", ""),
+    (6_300_000_000, "down", ""),
+    (6_450_000_000, "left", ""),
+    (6_600_000_000, "centre", ""),
+    (7_000_000_000, "down", ""),
+    (7_150_000_000, "down", ""),
+    (7_300_000_000, "down", ""),
+    (7_450_000_000, "down", ""),
+    (7_600_000_000, "down", ""),
+    (7_750_000_000, "down", ""),
+    (7_900_000_000, "down", ""),
+    (8_050_000_000, "down", ""),
+    (8_250_000_000, "centre", ""),
+    (8_600_000_000, "centre", ""),
+    (9_000_000_000, "centre", ""),
+    (9_400_000_000, "up", ""),
+    (9_600_000_000, "centre", ""),
+    (10_500_000_000, "centre", ""),
 ];
 /// The host is at its home screen: only there it says what it has received.
 const PAIR_HOST: &Keys = &[
     (11_600_000_000, END, ""),
-    (20_300_000_000, Key::CENTRE, "accept-pairing"),
-    (20_900_000_000, Key::digit(1), "passcode"),
-    (21_100_000_000, Key::digit(2), ""),
-    (21_300_000_000, Key::digit(3), ""),
-    (21_500_000_000, Key::digit(4), ""),
-    (21_800_000_000, Key::CENTRE, ""),
+    (20_300_000_000, "centre", "accept-pairing"),
+    (20_900_000_000, "1", "passcode"),
+    (21_100_000_000, "2", ""),
+    (21_300_000_000, "3", ""),
+    (21_500_000_000, "4", ""),
+    (21_800_000_000, "centre", ""),
 ];
 /// Paired devices > Add new device, and the same passcode.
 const PAIR_GUEST: &Keys = &[
-    (11_600_000_000, Key::DOWN, ""),
-    (11_800_000_000, Key::DOWN, ""),
-    (12_000_000_000, Key::CENTRE, "paired-devices"),
-    (13_200_000_000, Key::CENTRE, ""),
-    (16_400_000_000, Key::digit(1), ""),
-    (16_800_000_000, Key::CENTRE, "devices-found"),
-    (18_000_000_000, Key::digit(1), "passcode"),
-    (18_200_000_000, Key::digit(2), ""),
-    (18_400_000_000, Key::digit(3), ""),
-    (18_600_000_000, Key::digit(4), ""),
-    (19_000_000_000, Key::CENTRE, ""),
+    (11_600_000_000, "down", ""),
+    (11_800_000_000, "down", ""),
+    (12_000_000_000, "centre", "paired-devices"),
+    (13_200_000_000, "centre", ""),
+    (16_400_000_000, "1", ""),
+    (16_800_000_000, "centre", "devices-found"),
+    (18_000_000_000, "1", "passcode"),
+    (18_200_000_000, "2", ""),
+    (18_400_000_000, "3", ""),
+    (18_600_000_000, "4", ""),
+    (19_000_000_000, "centre", ""),
 ];
 const PAIR: Game =
     Game { before: BLUETOOTH_ON, host: PAIR_HOST, guest: PAIR_GUEST, meet: 12_400_000_000, end: 23_500_000_000 };
 const FILE_HOST: &Keys = &[
-    (1_500_000_000, Key::CENTRE, ""),
-    (4_800_000_000, Key::CENTRE, ""),
-    (6_000_000_000, Key::CENTRE, ""),
-    (6_300_000_000, Key::DOWN, ""),
-    (6_450_000_000, Key::LEFT, ""),
-    (6_600_000_000, Key::CENTRE, ""),
-    (7_000_000_000, Key::DOWN, ""),
-    (7_150_000_000, Key::DOWN, ""),
-    (7_300_000_000, Key::DOWN, ""),
-    (7_450_000_000, Key::DOWN, ""),
-    (7_600_000_000, Key::DOWN, ""),
-    (7_750_000_000, Key::DOWN, ""),
-    (7_900_000_000, Key::DOWN, ""),
-    (8_050_000_000, Key::DOWN, ""),
-    (8_250_000_000, Key::CENTRE, ""),
-    (8_600_000_000, Key::CENTRE, ""),
-    (9_000_000_000, Key::CENTRE, ""),
-    (9_400_000_000, Key::UP, ""),
-    (9_600_000_000, Key::CENTRE, ""),
-    (10_500_000_000, Key::CENTRE, ""),
+    (1_500_000_000, "centre", ""),
+    (4_800_000_000, "centre", ""),
+    (6_000_000_000, "centre", ""),
+    (6_300_000_000, "down", ""),
+    (6_450_000_000, "left", ""),
+    (6_600_000_000, "centre", ""),
+    (7_000_000_000, "down", ""),
+    (7_150_000_000, "down", ""),
+    (7_300_000_000, "down", ""),
+    (7_450_000_000, "down", ""),
+    (7_600_000_000, "down", ""),
+    (7_750_000_000, "down", ""),
+    (7_900_000_000, "down", ""),
+    (8_050_000_000, "down", ""),
+    (8_250_000_000, "centre", ""),
+    (8_600_000_000, "centre", ""),
+    (9_000_000_000, "centre", ""),
+    (9_400_000_000, "up", ""),
+    (9_600_000_000, "centre", ""),
+    (10_500_000_000, "centre", ""),
     (11_600_000_000, END, ""),
-    (18_000_000_000, Key::CENTRE, "receive-from"),
-    (23_000_000_000, Key::CENTRE, "received"),
-    (24_500_000_000, Key::CENTRE, "received-files"),
+    (18_000_000_000, "centre", "receive-from"),
+    (23_000_000_000, "centre", "received"),
+    (24_500_000_000, "centre", "received-files"),
 ];
 /// Gallery > Tones > Alert tones, the first one, Send > Via Bluetooth.
 const FILE_GUEST: &Keys = &[
-    (1_500_000_000, Key::CENTRE, ""),
-    (4_800_000_000, Key::CENTRE, ""),
-    (5_600_000_000, Key::CENTRE, ""),
-    (6_000_000_000, Key::RIGHT, ""),
-    (6_200_000_000, Key::CENTRE, ""),
-    (6_700_000_000, Key::DOWN, ""),
-    (6_850_000_000, Key::DOWN, ""),
-    (7_000_000_000, Key::DOWN, ""),
-    (7_150_000_000, Key::DOWN, ""),
-    (7_500_000_000, Key::DOWN, ""),
-    (7_800_000_000, Key::CENTRE, ""),
-    (8_300_000_000, Key::DOWN, ""),
-    (8_450_000_000, Key::DOWN, ""),
-    (8_700_000_000, Key::CENTRE, ""),
-    (9_300_000_000, Key::SOFT_LEFT, "tones"),
-    (9_800_000_000, Key::DOWN, ""),
-    (9_950_000_000, Key::DOWN, ""),
-    (10_100_000_000, Key::DOWN, ""),
-    (10_300_000_000, Key::CENTRE, "options"),
-    (10_900_000_000, Key::UP, ""),
-    (11_800_000_000, Key::CENTRE, "send"),
-    (15_200_000_000, Key::CENTRE, "devices-found"),
-    (20_500_000_000, Key::digit(1), "sent"),
+    (1_500_000_000, "centre", ""),
+    (4_800_000_000, "centre", ""),
+    (5_600_000_000, "centre", ""),
+    (6_000_000_000, "right", ""),
+    (6_200_000_000, "centre", ""),
+    (6_700_000_000, "down", ""),
+    (6_850_000_000, "down", ""),
+    (7_000_000_000, "down", ""),
+    (7_150_000_000, "down", ""),
+    (7_500_000_000, "down", ""),
+    (7_800_000_000, "centre", ""),
+    (8_300_000_000, "down", ""),
+    (8_450_000_000, "down", ""),
+    (8_700_000_000, "centre", ""),
+    (9_300_000_000, "soft_left", "tones"),
+    (9_800_000_000, "down", ""),
+    (9_950_000_000, "down", ""),
+    (10_100_000_000, "down", ""),
+    (10_300_000_000, "centre", "options"),
+    (10_900_000_000, "up", ""),
+    (11_800_000_000, "centre", "send"),
+    (15_200_000_000, "centre", "devices-found"),
+    (20_500_000_000, "1", "sent"),
 ];
 const FILE: Game =
     Game { before: &[], host: FILE_HOST, guest: FILE_GUEST, meet: 12_400_000_000, end: 26_000_000_000 };
@@ -237,7 +237,7 @@ struct Game {
 }
 
 impl Game {
-    fn keys(&self, name: &str) -> Vec<(u64, Key, &'static str)> {
+    fn keys(&self, name: &str) -> Vec<(u64, &'static str, &'static str)> {
         [self.before, if name == "host" { self.host } else { self.guest }].concat()
     }
 }
@@ -246,7 +246,7 @@ struct Phone {
     name: String,
     machine: RapMachine,
     /// Last one first.
-    keys: Vec<(u64, Key, Option<&'static str>)>,
+    keys: Vec<(u64, &'static str, Option<&'static str>)>,
 }
 
 /// A new phone. The other files of the firmware lie beside the first one.
@@ -257,7 +257,9 @@ fn start(firmware: &Path) -> Result<RapMachine, String> {
         load_fpsx(&bytes).map_err(|e| format!("{}: {e}", path.display()))
     };
     let files = [load("mcusw")?, load("ppm_mh")?, load("image_mh_blac")?];
-    let mut machine = RapMachine::rm561(nor_from_fpsx(&files).map_err(|e| e.to_string())?);
+    let board = Board::rm561();
+    let nor = nor_from_fpsx(&board, &files).map_err(|e| e.to_string())?;
+    let mut machine = RapMachine::new(&board, nor).map_err(|e| e.to_string())?;
     // The boot needs a DRM key; this is nemu's own (docs/architecture.md, decision 5).
     machine.synthetic_drm_key = true;
     machine.cpu.idle_skip = true;
@@ -265,7 +267,8 @@ fn start(firmware: &Path) -> Result<RapMachine, String> {
 }
 
 fn save_frame(m: &RapMachine, name: &str) {
-    let header = format!("P6\n# synthetic DRM key\n{} {}\n255\n", lcd::WIDTH, lcd::HEIGHT);
+    let [width, height] = m.board().display();
+    let header = format!("P6\n# synthetic DRM key\n{width} {height}\n255\n");
     let path = format!("{TARGET}/rm561-{name}.ppm");
     if let Err(e) = std::fs::write(&path, [header.as_bytes(), &m.lcd.lock().unwrap().frame].concat()) {
         eprintln!("warning: cannot write {path}: {e}");
@@ -279,7 +282,8 @@ fn state_hash(m: &mut RapMachine) -> u64 {
     (m.pc(), m.cpu.icount, m.irq_count).hash(&mut h);
     m.lcd.lock().unwrap().frame.hash(&mut h);
     m.flash().hash(&mut h);
-    for (base, size) in RM561_RAM {
+    let ram: Vec<_> = m.bus().windows.iter().filter(|w| w.region() == Region::Ram).map(|w| (w.base, w.size)).collect();
+    for (base, size) in ram {
         let mut bytes = vec![0; size as usize];
         m.cpu.bus_mut().read_block(base, &mut bytes).expect("RAM is mapped");
         bytes.hash(&mut h);
@@ -306,10 +310,7 @@ impl Phone {
                 if let Some(screen) = screen.filter(|s| !s.is_empty()) {
                     save_frame(&self.machine, &format!("{}-{screen}", self.name));
                 }
-                match key {
-                    END => self.machine.set_power_key(screen.is_some()),
-                    _ => self.machine.set_key(key, screen.is_some()),
-                }
+                assert!(self.machine.set_key(key, screen.is_some()), "the phone has every key above");
             }
             // a slice ends a bit late, at a different point for each phone
             let left = until.saturating_sub(self.machine.cpu.icount);
@@ -393,7 +394,7 @@ fn one(firmware: &Path, game: &Game, end: u64, name: &str) -> Result<(), String>
             std::thread::sleep(PATIENCE);
             m.with_bluetooth(|c, now| group.step(c, now));
         }
-        let due = |(begin, time)| begin + Duration::from_secs_f64((m.guest_time() - time) as f64 / CPU_HZ as f64);
+        let due = |(begin, time)| begin + m.duration(m.guest_time() - time);
         let now = Instant::now();
         // after a pause the lost time is not made up for
         if paced.is_none_or(|p| now > due(p) + Duration::from_millis(100)) {

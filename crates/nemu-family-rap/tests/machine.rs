@@ -12,12 +12,46 @@ fn record(flash_addr: u32, words: &[u32]) -> FpsxRecord {
     FpsxRecord { asic: 0, device: 0, index: 0, flash_addr, data }
 }
 
-fn machine(records: Vec<FpsxRecord>, ram: &[(u32, u32)]) -> RapMachine {
-    let img = FpsxImage { records, ..Default::default() };
-    RapMachine::new(nor_from_fpsx(&[img]).unwrap(), ram)
+/// The tables of mcusw 09.98: name, offset from the table, size.
+fn table(at: u32, parts: &[(&[u8; 8], u32, u32)]) -> Vec<FpsxRecord> {
+    let name = |half: &[u8]| u32::from_le_bytes(half.try_into().unwrap());
+    let entry = |&(n, start, size): &(&[u8; 8], u32, u32)| [start, size, 0, 0, 0, name(&n[..4]), name(&n[4..]), 0];
+    parts.iter().enumerate().map(|(i, part)| record(at + 32 * i as u32, &entry(part))).collect()
 }
 
+/// The tables that a machine needs, then `records`.
+fn image(records: Vec<FpsxRecord>) -> FpsxImage {
+    let mut all = table(0x4_0000, &[
+        (b"PASUBTOC", 0x92C0, 0xEA30),
+        (b"PAPUBKEY", 0x1_82C0, 0x1000),
+        (b"DSP0\0\0\0\0", 0x134_0000, 0x18_B444),
+        (b"MCUSW\0\0\0", 0x10_0000, 0x115_1AC4),
+        (b"NOR_DATA", 0x1_92C0, 0x484),
+        (b"PPM\0\0\0\0\0", 0x14E_0000, 0x8A_0000),
+    ]);
+    // the names that are longer
+    all.push(record(0x4_0000 + 32 + 0x1C, &[u32::from(b'S')]));
+    all.push(record(0x4_0000 + 4 * 32 + 0x1C, &[u32::from_le_bytes(*b"_CF\0")]));
+    all.extend(table(0x4_92C0, &[(b"PA_ESN\0\0", 0x1A0, 0xBE0), (b"PA_CRYPT", 0x6F10, 0x7F0)]));
+    all.push(record(0x14_0148, &[0x3D0]));
+    all.extend(records);
+    FpsxImage { records: all, ..Default::default() }
+}
+
+/// An RM-561 whose flash holds only these records, with this RAM.
+fn machine(records: Vec<FpsxRecord>, ram: &[(u32, u32)]) -> RapMachine {
+    let board = Board::rm561();
+    RapMachine::bare(&board, nor_from_fpsx(&board, &[image(records)]).unwrap(), ram).unwrap()
+}
+
+const MCUSW_BASE: u32 = 0xF010_0000;
+const MCUSW_FLASH: u32 = 0x14_0000;
+const ENTRY: u32 = 0xF010_03D0;
 const ENTRY_FLASH: u32 = ENTRY - MCUSW_BASE + MCUSW_FLASH;
+const HZ: Hz = Hz(235_000_000);
+const COUNTER_TICK_INSNS: u64 = 7172;
+const CTS_IRQ: u32 = 207;
+const TIMER44_TICK_INSNS: u64 = 4 * COUNTER_TICK_INSNS;
 
 #[test]
 fn nor_words_visible_in_both_windows() {
@@ -34,7 +68,7 @@ fn nor_words_visible_in_both_windows() {
 #[test]
 fn record_outside_chip_is_rejected() {
     let img = FpsxImage { records: vec![record(0x03FF_FFFC, &[0, 0])], ..Default::default() };
-    assert!(nor_from_fpsx(&[img]).is_err());
+    assert!(nor_from_fpsx(&Board::rm561(), &[img]).is_err());
 }
 
 #[test]
@@ -46,7 +80,8 @@ fn retail_records_round_trip() {
         return;
     };
     let files = [mcusw, ppm, image].map(|f| load_fpsx(&f).unwrap());
-    let mut m = RapMachine::new(nor_from_fpsx(&files).unwrap(), &[]);
+    let mut m = RapMachine::new(&Board::rm561(), nor_from_fpsx(&Board::rm561(), &files).unwrap()).unwrap();
+    assert_eq!(m.pc(), ENTRY);
     let bus = m.cpu.bus_mut();
     // no file overwrites another one's records
     for r in files.iter().flat_map(|f| &f.records) {
@@ -55,14 +90,8 @@ fn retail_records_round_trip() {
     }
     // the code's own literal pool states its link address
     assert_eq!(bus.read32(ENTRY + 0x74), Ok(ENTRY));
-    // the chip's table of contents (offsets from 0x40000) places the PPM
-    let toc = NOR_BASE + 0x4_0000;
-    let ppm = (0..32).map(|i| toc + i * 32).find(|e| bus.read32(e + 0x14) == Ok(u32::from_le_bytes(*b"PPM\0")));
-    let ppm = ppm.expect("a PPM entry");
-    assert_eq!(bus.read32(ppm), Ok(PPM_FLASH - 0x4_0000));
-    assert_eq!(bus.read32(ppm + 4), Ok(PPM_SIZE));
     // what 0xF061FD84 wants to see at the start of the PPM
-    assert_eq!(bus.read32(PPM_PA_BASE), Ok(0x5050_4D00));
+    assert_eq!(bus.read32(0x314E_0000), Ok(0x5050_4D00));
 }
 
 #[test]
@@ -367,7 +396,7 @@ fn a_phone_saved_while_its_clock_changes_is_the_one_from_before() {
         bus.write32(0x2003_0720, value).unwrap();
         bus.write32(0x2003_071C, 1 << 6 | register).unwrap();
     };
-    let second = CPU_HZ as usize / 100;
+    let second = HZ.0 as usize / 100;
     let program = |m: &mut RapMachine, offset, value| {
         nor_write(m, &[(offset, 0x40), (offset, value), (offset, 0xFF)]);
     };
@@ -628,7 +657,7 @@ fn flash_writes_drop_decoded_code_in_every_window() {
 fn bluetooth_machine() -> RapMachine {
     let mut m = machine(vec![record(ENTRY_FLASH, &[0xEAFF_FFFE])], &[(0x1800_0000, 0x2000)]);
     let bus = m.cpu.bus_mut();
-    for line in [0, 6, bluetooth::CTS_IRQ] {
+    for line in [0, 6, CTS_IRQ] {
         bus.write32(0x4000_000C, line).unwrap();
     }
     // chip in reset; interrupt when CTS goes low; out of reset
@@ -681,7 +710,7 @@ fn bluetooth_negotiation_goes_through_dma_and_cts() {
     assert_eq!(m.cpu.bus_mut().read32(0x2003_1DC8).unwrap() & 0x20, 0x20, "not clear to send while it starts");
     assert_eq!(pending(&mut m), u32::MAX);
     m.run(20 * MS).unwrap();
-    assert_eq!(pending(&mut m), bluetooth::CTS_IRQ);
+    assert_eq!(pending(&mut m), CTS_IRQ);
     m.cpu.bus_mut().write32(0x2003_1DD4, 0x20).unwrap();
     assert_eq!(pending(&mut m), u32::MAX);
 

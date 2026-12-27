@@ -33,24 +33,11 @@ use std::sync::{Arc, Mutex};
 
 use nemu_core::{Component, Width};
 
-use crate::{intc::IntcState, note, MmioLog, TimersState};
+use crate::{intc::IntcState, note, Board, MmioLog, TimersState};
 
 pub(crate) const BASE: u32 = 0x2003_2200;
 /// Interrupt line \[M, registered at 0xF0480FC4\].
 pub const IRQ: u32 = 123;
-/// LED driver. The boot writes 0xAF to its registers 5 to 7, the reset value of
-/// the LP5521's current registers, then resets, enables and configures it in the
-/// order Linux's leds-lp5521 driver does \[M\].
-pub const LP5521: u16 = 0x32;
-/// Headphone amplifier. The init at 0xF011CD6C writes 0xC0 to registers 1 and 2,
-/// 3 to register 3 and 1 to register 1. On the TPA6130A2 that is: both channels
-/// on, both muted, outputs high-impedance, shutdown (Linux's tpa6130a2.h). The
-/// address is that chip's as well \[H\].
-pub const TPA6130A2: u16 = 0x60;
-/// Its version register, which Linux expects to read 1 or 2 \[H\]. The firmware
-/// wants bits 4 to 7 clear; with 1 in the top two it takes the chip for another
-/// type, and it asserts on anything else (0xF011CD32) \[M\].
-const TPA6130A2_VERSION: (u8, u8) = (4, 2);
 /// One of the revisions the driver accepts; the real value is unknown \[I\].
 const REVISION: u32 = 0x32;
 
@@ -79,9 +66,9 @@ const BUSY: u32 = 0x1000;
 /// Status: the waiting receive data is a single byte (0xF04815D6).
 const SINGLE: u32 = 0x8000;
 const EVENTS: u32 = 0x3F;
-/// From a start to a missing acknowledge: 9 bits at 100 kHz, or 90 us, in
-/// instructions at 235 MHz \[I\]. The driver also has a faster mode (0xF0481026).
-const NACK_INSNS: u64 = 21_150;
+/// From a start to a missing acknowledge: 9 bits at 100 kHz, in microseconds
+/// \[I\]. The driver also has a faster mode (0xF0481026).
+const NACK_TIME: u64 = 90;
 
 /// Control: start and stop conditions; both clear themselves. The driver spins
 /// on the stop bit.
@@ -96,6 +83,8 @@ pub struct Transfer {
     /// Guest time.
     pub time: u64,
     pub target: u16,
+    /// What the profile calls the chip there.
+    pub chip: Option<Arc<str>>,
     pub read: bool,
     pub acked: bool,
     pub bytes: Vec<u8>,
@@ -111,10 +100,10 @@ impl std::fmt::Display for Transfer {
         for b in &self.bytes {
             write!(f, " {b:02X}")?;
         }
-        if self.target == TPA6130A2 {
-            write!(f, " (TPA6130A2)")?;
+        if let Some(chip) = &self.chip {
+            write!(f, " ({chip})")?;
         }
-        if let (LP5521, false, Some(reg)) = (self.target, self.read, self.bytes.first()) {
+        if let (Some("lp5521"), false, Some(reg)) = (self.chip.as_deref(), self.read, self.bytes.first()) {
             let name = match reg {
                 0x00 => "enable",
                 0x01 => "operation mode",
@@ -124,27 +113,20 @@ impl std::fmt::Display for Transfer {
                 0x0D => "reset",
                 _ => "unknown",
             };
-            write!(f, " (LP5521 from register 0x{reg:02X}, {name})")?;
+            write!(f, " (from register 0x{reg:02X}, {name})")?;
         }
         write!(f, ", time {}", self.time)
     }
 }
 
 struct Target {
+    name: Arc<str>,
     address: u16,
     pointer: u8,
     regs: [u8; 256],
 }
 
 impl Target {
-    fn new(address: u16) -> Self {
-        let mut regs = [0; 256];
-        if address == TPA6130A2 {
-            regs[TPA6130A2_VERSION.0 as usize] = TPA6130A2_VERSION.1;
-        }
-        Self { address, pointer: 0, regs }
-    }
-
     /// The register at the pointer, which moves on.
     fn next(&mut self) -> &mut u8 {
         let r = &mut self.regs[self.pointer as usize];
@@ -161,6 +143,7 @@ pub struct I2cState {
     left: u32,
     /// When the target will have failed to acknowledge.
     nack_at: Option<u64>,
+    nack_time: u64,
     targets: Vec<Target>,
     /// Keep all of [`I2cState::transfers`].
     pub(crate) log: bool,
@@ -169,9 +152,15 @@ pub struct I2cState {
 }
 
 impl I2cState {
-    /// A bus with chips at these addresses.
-    pub fn new(targets: &[u16]) -> Self {
-        Self { targets: targets.iter().map(|&a| Target::new(a)).collect(), ..Self::default() }
+    pub(crate) fn new(board: &Board) -> Self {
+        let targets = board.i2c.iter().map(|chip| {
+            let mut regs = [0; 256];
+            for &(register, value) in &chip.registers {
+                regs[usize::from(register)] = value;
+            }
+            Target { name: chip.name[..].into(), address: chip.address, pointer: 0, regs }
+        });
+        Self { targets: targets.collect(), nack_time: board.hz.micros(NACK_TIME), ..Self::default() }
     }
 
     fn irq(&self) -> bool {
@@ -180,18 +169,19 @@ impl I2cState {
 
     fn start(&mut self, now: u64, control: u32) {
         let target = self.regs[SA as usize / 4] as u16;
-        let acked = self.targets.iter().any(|t| t.address == target);
+        let chip = self.targets.iter().find(|t| t.address == target).map(|t| t.name.clone());
+        let acked = chip.is_some();
         let read = control & TRANSMIT == 0;
         if !self.log {
             self.transfers.clear();
         }
-        self.transfers.push(Transfer { time: now, target, read, acked, bytes: Vec::new() });
+        self.transfers.push(Transfer { time: now, target, chip, read, acked, bytes: Vec::new() });
         self.left = self.regs[CNT as usize / 4];
         self.stat |= BUSY;
         if acked {
             self.next();
         } else {
-            self.nack_at = Some(now + NACK_INSNS);
+            self.nack_at = Some(now + self.nack_time);
         }
     }
 
@@ -317,10 +307,14 @@ mod tests {
     use super::*;
     use crate::intc::RapIntc;
 
+    const LP5521: u16 = 0x32;
+    const TPA6130A2: u16 = 0x60;
+    const NACK_INSNS: u64 = 21_150;
+
     fn controller() -> (RapI2c, Arc<Mutex<IntcState>>) {
         let intc = Arc::new(Mutex::new(IntcState::default()));
         let c = RapI2c {
-            state: Arc::new(Mutex::new(I2cState::new(&[LP5521, TPA6130A2]))),
+            state: Arc::new(Mutex::new(I2cState::new(&Board::rm561()))),
             timers: Default::default(),
             intc: intc.clone(),
             log: Default::default(),

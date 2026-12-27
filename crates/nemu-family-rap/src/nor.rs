@@ -25,8 +25,6 @@
 use std::ops::Range;
 use std::rc::Rc;
 
-/// Erase block \[H: flashing log, and the step of the driver's block loop\].
-pub const BLOCK_SIZE: usize = 0x2_0000;
 /// Status register: ready.
 const READY: u16 = 0x80;
 
@@ -47,6 +45,8 @@ enum Cycle {
 /// The chip; offsets count from its first byte.
 pub(crate) struct Nor {
     array: Rc<[u8]>,
+    /// An erase block has 1 << `shift` bytes.
+    shift: u32,
     /// Per block: reads return the status register instead of the array. Real
     /// chips switch whole partitions; their size is unknown here \[I\]. The
     /// firmware runs from the chip while it erases, so it can't be all of it.
@@ -57,9 +57,10 @@ pub(crate) struct Nor {
 }
 
 impl Nor {
-    pub fn new(array: Rc<[u8]>) -> Self {
-        let status = vec![false; array.len().div_ceil(BLOCK_SIZE)];
-        Nor { array, status, cycle: Cycle::Command, erasing: false }
+    /// `block` is the size of an erase block, a power of 2.
+    pub fn new(array: Rc<[u8]>, block: u32) -> Self {
+        let status = vec![false; array.len().div_ceil(block as usize)];
+        Nor { array, shift: block.trailing_zeros(), status, cycle: Cycle::Command, erasing: false }
     }
 
     /// What the chip holds.
@@ -67,9 +68,13 @@ impl Nor {
         &self.array
     }
 
+    pub fn block_size(&self) -> usize {
+        1 << self.shift
+    }
+
     /// Does the chip answer reads at this offset with the array? If not, with its status.
     pub fn reads_array(&self, offset: usize) -> bool {
-        !self.status[offset / BLOCK_SIZE]
+        !self.status[offset >> self.shift]
     }
 
     pub fn read<const N: usize>(&mut self, offset: usize) -> [u8; N] {
@@ -86,7 +91,7 @@ impl Nor {
     /// One write cycle. Returns the part of the array it changed, or `None` if
     /// the command is not modelled. What was there before goes to `undo`.
     pub fn write(&mut self, offset: usize, value: u16, undo: Option<&mut Undo>) -> Option<Range<usize>> {
-        let block = offset / BLOCK_SIZE;
+        let block = offset >> self.shift;
         let mut status = true;
         let mut changed = 0..0;
         self.cycle = match (std::mem::replace(&mut self.cycle, Cycle::Command), value) {
@@ -109,7 +114,7 @@ impl Nor {
             (Cycle::Command, 0xE8) => Cycle::Count,
             (Cycle::Lock, 0x01 | 0xD0) => Cycle::Command,
             (Cycle::Erase, 0xD0) => {
-                changed = block * BLOCK_SIZE..(block + 1) * BLOCK_SIZE;
+                changed = block << self.shift..(block + 1) << self.shift;
                 self.keep(&changed, undo);
                 Rc::make_mut(&mut self.array)[changed.clone()].fill(0xFF);
                 self.erasing = true;
