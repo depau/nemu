@@ -106,9 +106,39 @@ of the JIT agree.
 
 **Observation (not a decision):** the unified plan's hard part is small
 and localized (endianness on sub-word accesses); the separate plan's hard
-part is permanent (two cores forever). The investigation continues into a
-measured experiment — likely a prototype of the BE32
-accessors, benchmarked against the LE path — before either is chosen.
+part is permanent (two cores forever). The user has since picked the
+unified core as the direction (section 6.1), the ngfxe lift is the
+fallback, and the experiment below settles it.
+
+### 1.5 Does 3310 firmware depend on instruction-level cycle counts?
+
+nemu's clock is one tick per retired instruction; a real ARM7TDMI takes
+several cycles for many instructions. Reviewed 2026-12-28, no code [H
+unless noted]:
+
+- djr runs stock firmware on a cycle-approximate mGBA core (GBA waitstate
+  numbers, empirically calibrated to ~2.7 cycles/instruction) and calls
+  the result "faithful-relative, approximate-absolute" — the full UI runs
+  [H, architecture-3310.md].
+- The 3310 firmware's absolute-time dependencies go through devices, not
+  instruction counts: MAD2 programmable timer (MAME models 33055/256 Hz
+  and 1057 Hz), the 1 kHz FIQ8, CCONT RTC, watchdogs, LCD serial rate
+  [H, MAME driver]. In nemu those advance by icount deltas — same
+  machinery as the 2700's timers. Delay loops against them stay
+  deterministic under any effective-CPI constant.
+- Only counter-example found: bitplane's LLE-DSP stall at a provisional
+  13 MHz rate — native ROM6 code, out of M3 scope (HLE responder) [H].
+- ngfxe times instructions differently per core (ARM9TDMI cycle classes
+  in eighths for its arch core, mGBA `cycles`/`nextEvent` for its mGBA
+  core) and phones run on both: the CPI is a family-layer modeling
+  constant, not a core property [H].
+
+Answer: nothing in M3 scope depends on instruction-level cycle counts,
+and the question is identical for both cores. The DCT3 family converts
+icount to guest time with an effective-CPI constant (djr's ~2.7 is the
+starting value); the 2700's speed machinery is untouched. Backstop if a
+hidden dependency appears: a hash-pinned boot-to-idle instruction-count
+regression once the 3310 boots.
 
 ## 2. DCT3 boot recipe (what must be modeled for M3)
 
@@ -217,52 +247,72 @@ model name="NHM-5" family="dct3" alias="3310" firmware="5.79" {
 
 ## 5. Firmware and EEPROM sourcing
 
-**Status: open.**
+**Answered 2026-12-28.**
 
-Known anchors, not yet re-verified against live pages:
-- MAME nokia_3310.cpp driver requires `3310 nr1 v5.79.fls`
-  (CRC32 `26b4f0df`/SHA-1 `649de05e...`) and `3310 virgin eeprom
-  003d0000.fls` (CRC32 `8393b1f7`) [M — from 2026-12-26 research doc,
-  recheck against current MAME source].
-- djr's emulator ships **compiled-in factory EEPROM defaults** for the
-  3310/3315 NHM-5 v5.79 in `src/models/eeprom_blobs.c`, generated from
-  verified chip files by `tools/factory_eeprom.py` — but the *public*
-  source tree **excludes the complete flash partitions** [H,
-  factory-eeprom.md]. nemu, GPL-3, cannot lift those blobs wholesale; it
-  can ship its own synthesized template under the same records grammar.
-- bitplane's ROM6 is a private capture (8210 product); his synthetic NVRAM
-  record format is documented (bitplane docs, GPL-2/CC — document read
-  only) and reproducible without his data [H].
-- No public ROM6 dump for NHM-5: bitplane's own cross-product trials
-  (3310 v5.79/v6.39 on the 8210's ROM6) note "the NHM-5 mask is not
-  acquired" [H]. MAME driver verdict: makes no attempt to run the DSP; its
-  3310 driver is limited to hardcoded memory/UART stubs [M, verify].
+- **archive.org `Nokia_DCT3_firmwares` is alive, but its NHM-5 files are
+  Windows `.exe` self-installers only** — `nhm5_579.exe`, `nhm5_mcu0639.exe`,
+  `nhm-5_5.13.exe`, `nhm5_mcu0633.exe` and more; no plain `.fls` for the
+  3310 in the full 4000-line listing [H — listing read 2026-12-28].
+- **cosconor.fr hosts raw `.fls` in a browsable index**: `3310 v6.39
+  Converted MCU+PPM B.fls` (1.8 MB), `FuBu3310 v6.39 (PPM B).fls` (2.0 MB),
+  `N3310 v6.39 [EDITED OPER. LIST].fls`, plus `Nokia 3310 v6.39 (MCU + all
+  PPM).zip` [H — index read 2026-12-28].
+- **A public 3310 virgin EEPROM exists**: `Nokia 3310 virgin EEPROM.pmm`,
+  192 KB (`0x30000` bytes — exactly the EEPROM area size), same site [H].
+- **MAME driver re-verified from current source** (`src/mame/nokia/
+  nokia_3310.cpp`, BSD-3) [H]: v5.79 CRC32 `26b4f0df` SHA-1 `649de05e…`;
+  virgin EEPROM loaded at chip offset **0x1D0000**, 0x30000 bytes, CRC32
+  `8393b1f7` — independent confirmation of the D2 fix (ROM_LOAD offsets
+  are chip offsets). MAME marks the internal boot ROM and all three DSP
+  ROMs `NO_DUMP` [H].
+- **ROM6: still not public.** MAME's 3310 DSP ROMs are `NO_DUMP` [H];
+  bitplane's capture is a private 8210 ROM6, its 3310 trials note "the
+  NHM-5 mask is not acquired" [H]; djr boots with an HLE responder and no
+  ROM6. Not a blocker for M3 (HLE path).
+- **Takedown climate: none found.** Both indexes verified live 2026-12-28;
+  no takedown reports surfaced.
+- djr's compiled-in factory EEPROM defaults are GPL-2-derived data — nemu
+  ships nothing of them; it synthesizes its own template under the
+  documented records grammar (version 3, base record 0x4800 for NHM-5,
+  checksummed headers, one uncommitted record skipped) [H].
+- **Bottom line:** a user can obtain a raw `.fls` today (cosconor.fr
+  v6.39; a v5.79 rar of matching size exists at mobile-mp3.narod.ru [M])
+  and a public virgin EEPROM reference exists. nemu's support path — raw
+  `.fls` via `load_fls`, optional user EEPROM via `load_fls_at(path,
+  0x1D0000)`, synthesized template otherwise — is fully reproducible
+  from public sources without shipping anything [H].
 
-Open items blocking M3 firmware path:
-- does archive.org `Nokia_DCT3_firmwares` host plain `.fls` (usable by
-  nemu's existing loader) or only Windows installers?
-- live public host of raw v5.79/v6.39 `.fls`?
-- public "virgin EEPROM" image for NHM-5, or does nemu synthesize one?
-- hosting/takedown climate for DCT3 firmware archives.
+### Privacy rule
+
+A real phone's EEPROM image carries its IMEI and phonebook: private. It
+never goes in the repository and is never sent to any
+service; it stays on the user's computer, read by nemu at boot only.
+Only the synthesized template ships.
 
 ## 6. Decisions (2026-12-27)
 
-1. **Unified vs separate ARM core — user's call.** Both plans are now
-   evidence-backed (section 1). The deciding benchmark:
-   unified only if it costs the ARM926 nothing in speed and leaves its
-   tests unchanged; otherwise two crates. ngfxe's core makes "two crates"
-   much cheaper than the audit assumed (Rust, no_std, BE32 built in,
-   50k-vector conformance) — but it brings mGBA's cycle model, not nemu's
-   exact-icount contract, a bridging cost the family pays. A BE32
-   prototype, benchmarked against the LE
-   path, is the remaining evidence. The JIT needs: layout stays `repr(C)`; lifter refuses non-v5TE/LE cores
-   (interpreter-only DCT3, fine at 13 MHz).
-2. **EEPROM strategy — user's call.** Synthesize a journal template
-   (nemu-owned, GPL-3, derived from the records grammar; bitplane's
-   journal format documented: version 3, base record 0x4800 for NHM-5,
-   checksummed headers, one uncommitted record skipped), require a user
-   image (djr-style), or both. djr's compiled-in defaults are
-   GPL-2-derived data — nemu cannot ship them.
+1. **ARM core — direction chosen by the user, 2026-12-27:
+   one core with compile-time variants**, ARMv4T
+   beside ARMv5TE, **provided a small experiment shows it costs the 2700
+   nothing**; the separate ngfxe-derived ARM7 crate is the fallback. The
+   variant (instruction set, CP15 or none, byte order) is a type or const
+   parameter of `Cpu` — no runtime switches on memory accesses or in
+   handlers. Evidence bar for "the 2700 does not notice": state hashes
+   unchanged, boot and gameplay timing within noise over ≥3 interleaved
+   runs (the four hashes of main are the
+   reference). Overturning conditions: measurable slowdown, changed
+   hashes, special cases spreading through handlers, or 3310 firmware
+   depending on cycle timing — the last reviewed and answered 2026-12-28
+   (see section 1.5). nemu-jit may stay ARMv5TE-only and must refuse
+   other variants by type. docs/architecture.md's separate-core entry changes,
+   with the date, when the experiment settles it.
+2. **EEPROM strategy — both.** nemu
+   synthesizes its own journal template (version 3, base record 0x4800
+   for NHM-5, checksummed headers; the public `.pmm` at cosconor.fr and
+   MAME's hashes are references to validate against) so a new 3310 just
+   starts, and loads the user's own image when supplied. djr's compiled-in
+   defaults are GPL-2-derived data — nemu cannot ship them. User images
+   are private: see the privacy rule at the end of section 5.
 3. **DSP scope — settled by default.** HLE boot responder for M3; RF/
    speech later; ROM6 LLE research-only until a mask dump surfaces.
 4. **ADC channel dispute (0/1/7)** — settle from djr's model docs or the
