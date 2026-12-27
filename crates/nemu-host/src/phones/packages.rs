@@ -234,6 +234,9 @@ impl Phones {
             let has = |f: &(Part, String, u32)| files.iter().any(|(name, _)| *name == f.1);
             variants.retain(|v| v.files.len() == Part::ALL.len() && v.files.iter().all(has));
             if variants.is_empty() {
+                variants = source.language_packs(&tick)?;
+            }
+            if variants.is_empty() {
                 return if source.has_firmware(&tick)? { all() } else { Err(nothing_in(name)) };
             }
         }
@@ -258,7 +261,7 @@ impl Phones {
             let crcs: Vec<_> = Part::ALL.into_iter().filter_map(|part| Some(find(part)?.2)).collect();
             json!({
                 "id": id(v), "product": v.product, "model": v.model, "version": v.version,
-                "description": v.description, "colour": v.colour(), "languages": installers::known(v).map(|v| &v.languages), "games": installers::known(v).map(|v| &v.games), "missing": missing,
+                "description": v.description, "colour": v.colour(), "languages": Some(&v.languages).filter(|l| !l.is_empty()).or(installers::known(v).map(|v| &v.languages)), "games": installers::known(v).map(|v| &v.games), "missing": missing,
                 "firmwareId": there.iter().find(|id| **id == id_of(&crcs)).cloned().unwrap_or_default(),
                 "size": v.files.iter().filter_map(|f| sizes.get(&f.1[..])).sum::<u64>(),
             })
@@ -298,10 +301,11 @@ impl Phones {
         let (tick, folder) = (package.tick(progress), package.folder.path.join("files"));
         let store = self.folder.store();
         let chosen: Vec<_> = inside.variants.iter().filter(|v| ids.contains(&id(v))).cloned().collect();
-        // Programs and texts are often there already. The content is always unpacked, or the store
-        // would not know what is meant.
+        // Programs and texts are often there already. The last part, mostly the content, is always
+        // unpacked, or the store would not know what is meant.
         let needed = |v: &Variant| {
-            let needed = v.files.iter().filter(|f| f.0 == Part::Content || !store.part(&v.model, f.2).is_file());
+            let last = if v.files.len() == 2 { Part::Texts } else { Part::Content };
+            let needed = v.files.iter().filter(|f| f.0 == last || !store.part(&v.model, f.2).is_file());
             needed.map(|f| f.1.clone()).collect::<Vec<_>>()
         };
         let names: HashSet<_> = chosen.iter().flat_map(needed).collect();
@@ -389,7 +393,7 @@ mod tests {
     use zip::write::SimpleFileOptions;
 
     use super::*;
-    use crate::firmware::testing::{part, set};
+    use crate::firmware::testing::{part, service, set};
     use crate::storage::testing::Temp;
 
     fn list(product: &str, version: &str, files: &[PathBuf]) -> Vec<u8> {
@@ -580,16 +584,46 @@ mod tests {
     }
 
     #[test]
+    fn each_language_pack_of_a_3310_is_a_variant() {
+        let test = Test::new("package-3310");
+        let files = [None, Some("C"), Some("B")].map(|pack| (pack.unwrap_or("0"), fs::read(service(&test.temp.0.join("made"), "6.39", pack)).unwrap()));
+        let files = zip(&files);
+        let package = test.open(&files).unwrap();
+        let ids = |package: &Value| package["variants"].as_array().unwrap().iter().map(|v| v["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        assert_eq!(ids(&package), ["B 6.39", "C 6.39"]);
+        assert_eq!(package["variants"][0]["missing"], json!([]));
+        assert_eq!(test.add(&package, &["C 6.39"]).unwrap().added.len(), 1);
+        // the program is here already
+        let added = test.add(&package, &["B 6.39"]).unwrap();
+        assert_eq!((added.added.len(), added.problems.len(), &added.added[0].languages[..]), (1, 0, "B"));
+        assert_ne!(test.open(&files).unwrap()["variants"][0]["firmwareId"], "");
+    }
+
+    /// The archive that Nemu names as a source: its list says what is in it.
+    #[test]
+    fn the_real_language_packs_are_as_listed() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../firmware/nhm5/files/Nokia 3310 v6.39 (MCU + all PPM).zip");
+        let Ok(file) = File::open(path) else { return eprintln!("skipped: no firmware") };
+        let test = Test::new("package-real-3310");
+        let package = test.phones.open_package(file, "x", &Progress::default()).unwrap();
+        let listed = installers::known_firmware("NHM-5");
+        let packs = |all: &Value| all.as_array().unwrap().iter().filter(|v| v["product"] != "").map(|v| (v["id"].to_string(), v["languages"].to_string())).collect::<Vec<_>>();
+        assert_eq!((packs(&package["variants"]).len(), packs(&package["variants"])), (22, packs(&listed)));
+        assert_eq!(test.add(&package, &["C 6.39", "N 6.39"]).unwrap().added.len(), 2);
+    }
+
+    #[test]
     fn damaged_files_are_refused_and_leave_nothing() {
         let test = Test::new("package-damaged");
         assert_eq!(test.open(b"\xB2 a firmware file").unwrap(), json!({"package": 0}));
         assert!(message(test.open(b"Rar!\x1A\x07")).starts_with("Nemu cannot unpack a .rar."));
         assert_eq!(test.open(b"").unwrap(), json!({"package": 0}));
         let archive = test.archive();
-        for whole in [installer(&archive), zip(&[("one.exe", installer(&archive))]), archive] {
+        let halves = [None, Some("B")].map(|pack| (pack.unwrap_or("0"), fs::read(service(&test.temp.0.join("made"), "6.39", pack)).unwrap()));
+        for whole in [installer(&archive), zip(&[("one.exe", installer(&archive))]), zip(&halves), archive] {
             let try_it = |bytes: &[u8]| {
                 if let Ok(package) = test.open(bytes) {
-                    let _ = test.add(&package, &["0581007 9.97", "0579811 9.97", "*"]);
+                    let _ = test.add(&package, &["0581007 9.97", "0579811 9.97", "B 6.39", "*"]);
                     test.phones.close_package(package["package"].as_i64().unwrap());
                 }
                 assert_eq!(test.unpacking(), 0);

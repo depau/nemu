@@ -468,7 +468,7 @@ silent after its own reset, too; why is not known.
 | L | Lithuanian, Russian, German |
 | M | German, Czech, Slovak |
 | N | Polish, Hungarian, Romanian |
-| P | none |
+| P | Hindi |
 | S | Arabic, Persian, Urdu |
 | T | French, Afrikaans, Swahili, Sotho, Zulu, Xhosa |
 | W | Estonian, Russian, German |

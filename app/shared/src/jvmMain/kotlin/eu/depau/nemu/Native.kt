@@ -742,7 +742,8 @@ internal object Native {
      *   not be opened first.
      *   - `id`: the same in every package and in every version of Nemu. If it is "*", there is nothing to choose:
      *     add all, as from a folder. Then the others are empty.
-     *   - `product`: the code under the battery of the phone.
+     *   - `product`: the code under the battery of the phone. For Nokia's own files of the 3310, the letter of the
+     *     language pack, such as "B": there is one variant for each pack, and what differs are the `languages`.
      *   - `description`: as Nokia wrote it, which is cut off. Not for translation.
      *   - `languages`: as in BCP 47, such as "en" or "zh-TW", if Nemu knows this variant, else empty.
      *   - `games`: the names of those that a new phone has with it, also only if Nemu knows this variant.
@@ -782,7 +783,8 @@ internal object Native {
      *   "unpack": false, "changed": null, "host": "archive.org", "label": "Internet Archive, free account needed"}, …]
      * ```
      * - `id`: the same as in [openPackage], so what the user chose here can be added there without a question. The
-     *   3310's file is no package: give it to [addFirmware]. Its `product` is empty.
+     *   3310's .fls is no package: give it to [addFirmware]. Its `product` is empty. The 3310's other languages are
+     *   in one .zip, a variant for each letter of a language pack.
      * - `changed`: null, or `{"by": "RetroHack", "from": "5.57"}` if somebody has changed the firmware of the maker.
      *   Then `description` says what is different, in English.
      * - `unpack`: Nemu cannot unpack this file, a .rar. The user has to do it.

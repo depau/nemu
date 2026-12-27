@@ -16,11 +16,11 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::Arc;
 
 use flate2::{Decompress, FlushDecompress, Status};
-use nemu_firmware::Variant;
+use nemu_firmware::{about_service, is_service, Part, Variant};
 use sevenz_rust2::{Archive, BlockDecoder, Password};
 use zip::ZipArchive;
 
-use crate::firmware::{may_be, MAX_FILE, START};
+use crate::firmware::{crc32, may_be, MAX_FILE, START};
 use crate::installers::order;
 use crate::phones::{stop, Stopped};
 
@@ -30,6 +30,8 @@ const MOST_FILES: usize = 20_000;
 const MOST_IN_INSTALLER: usize = 200;
 /// A list is some 4 KB long.
 const LONGEST_LIST: u64 = 64 << 10;
+/// Nokia's file of a 3310's program has 1.2 MB.
+const LONGEST_SERVICE: u64 = 8 << 20;
 /// Of all that is unpacked from one block of a 7z, or for one choice. Nokia's have up to 270 MB.
 const MOST_UNPACKED: u64 = 4 << 30;
 /// For the 7z reader, in KB. Nokia's need 128 MB.
@@ -401,6 +403,39 @@ impl Contents {
             variants.extend(Variant::parse(&String::from_utf8_lossy(&text)));
             Ok(())
         })?;
+        variants.sort_by(order);
+        variants.dedup_by(|a, b| order(a, b).is_eq());
+        Ok(variants)
+    }
+
+    /// Nokia's files for a 3310 come without a list: one program, and a pack for each few languages.
+    /// Each pack makes a variant, with its letter as the product code. For a `.zip`.
+    pub fn language_packs(&mut self, tick: Tick) -> Result<Vec<Variant>, Stopped> {
+        let mut files = Vec::new();
+        self.read(&|_| true, tick, &mut |name, _, from| {
+            let mut bytes = Vec::new();
+            from.take(START as u64).read_to_end(&mut bytes)?;
+            if is_service(&bytes) {
+                from.take(LONGEST_SERVICE).read_to_end(&mut bytes)?;
+                files.extend(about_service(&bytes).map(|about| (about, name.to_owned(), crc32(&bytes))));
+            }
+            Ok(())
+        })?;
+        let of = |part| files.iter().filter(move |f| f.0.part == part);
+        let mut variants = Vec::new();
+        for (program, name, crc) in of(Part::Program) {
+            for (pack, pack_name, pack_crc) in of(Part::Texts).filter(|f| (&f.0.model, &f.0.version) == (&program.model, &program.version)) {
+                variants.push(Variant {
+                    product: pack.name.clone(),
+                    model: pack.model.clone(),
+                    version: pack.version.clone(),
+                    description: String::new(),
+                    languages: pack.languages.clone(),
+                    games: Vec::new(),
+                    files: vec![(Part::Program, name.clone(), *crc), (Part::Texts, pack_name.clone(), *pack_crc)],
+                });
+            }
+        }
         variants.sort_by(order);
         variants.dedup_by(|a, b| order(a, b).is_eq());
         Ok(variants)

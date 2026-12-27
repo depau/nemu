@@ -11,7 +11,7 @@ use nemu_core::Event;
 use nemu_family_dct3::Dct3Machine;
 use nemu_family_rap::clock::{ClockAdvance, NextAlarm};
 use nemu_family_rap::{nor_from_fpsx, Network, RapMachine, Restart};
-use nemu_firmware::load_fpsx;
+use nemu_firmware::{join_service, load_fpsx};
 
 use crate::code;
 use crate::internet::Internet;
@@ -27,6 +27,20 @@ fn first_flash(board: &nemu_family_rap::Board, files: &[PathBuf]) -> Result<Rc<[
         images.push(load_fpsx(&bytes).map_err(|e| format!("{}: {e}", path.display()))?);
     }
     nor_from_fpsx(board, &images).map_err(|e| e.to_string())
+}
+
+/// The same of a DCT3 phone, from the whole image or from the program and a language pack.
+fn first_image(board: &nemu_family_dct3::Board, files: &[PathBuf]) -> Result<Vec<u8>, String> {
+    let read = |path: &PathBuf| fs::read(path).map_err(|e| format!("{}: {e}", path.display()));
+    let mut files = files.iter().map(read).collect::<Result<Vec<_>, _>>()?;
+    let mut image = match &files[..] {
+        [] => return Err("there is no firmware".into()),
+        [_] => files.remove(0),
+        files => join_service(&files.iter().map(|f| &f[..]).collect::<Vec<_>>()).ok_or("the firmware is damaged")?,
+    };
+    // what comes after it are somebody's settings
+    image.truncate(board.firmware_size());
+    Ok(image)
 }
 
 /// The machine of one family or the other, and what both can do. Its time is counted in
@@ -253,14 +267,7 @@ impl Machine {
                 let (flash, rest) = match saved {
                     Some(saved) if saved.flash.len() != board.flash_size() => return Err("the saved flash has the wrong size".into()),
                     Some(saved) => (saved.flash, Some((saved.rest, saved.at))),
-                    None => {
-                        let files = firmware()?;
-                        let path = files.first().ok_or("there is no firmware")?;
-                        let mut image = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-                        // what comes after it are somebody's settings
-                        image.truncate(board.firmware_size());
-                        (image, None)
-                    }
+                    None => (first_image(board, &firmware()?)?, None),
                 };
                 let mut machine = Dct3Machine::new(board.clone(), &flash);
                 let sim = rest.as_ref().and_then(|(rest, _)| rest.sim.clone());
@@ -433,5 +440,17 @@ mod tests {
     #[test]
     fn a_clock_of_seconds_goes_through_the_registers() {
         assert_eq!(seconds(registers(0x1234_5678_9ABC)), 0x1234_5678_9ABC);
+    }
+
+    #[test]
+    fn a_3310_from_nokias_two_files_is_the_same_as_from_one() {
+        let folder = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../firmware/nhm5/files"));
+        let pair = ["0", "B"].map(|end| folder.join(format!("Nokia 3310 v6.39 (MCU + all PPM)/NHM5NY06.39{end}")));
+        let whole = folder.join("3310 v6.39 Converted MCU+PPM B.fls");
+        if !whole.exists() {
+            return eprintln!("skipped: no firmware");
+        }
+        let board = nemu_family_dct3::Board::nhm5();
+        assert!(first_image(&board, &pair).unwrap() == first_image(&board, &[whole]).unwrap());
     }
 }

@@ -1,5 +1,6 @@
 //! The firmwares that phones can be made from. Each is a set of files. For the 2700 classic these
-//! are three: the program, the texts for some languages, and the content. The 3310 has all in one.
+//! are three: the program, the texts for some languages, and the content. The 3310 has all in one,
+//! or in two as Nokia made them, see [`nemu_firmware::join_service`].
 //! What a file is, and for which model and version, Nemu reads in the file itself; its name does
 //! not matter.
 //!
@@ -19,7 +20,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use nemu_firmware::{about_file, about_fls, is_fls, load_fpsx, About, Part, Variant};
+use nemu_firmware::{about_file, about_fls, about_service, is_fls, is_service, load_fpsx, About, Part, Variant};
 use serde_json::{json, Value};
 
 use crate::model::Model;
@@ -147,6 +148,8 @@ struct Found {
     /// How much of the file it is.
     size: usize,
     about: About,
+    /// It needs no other file.
+    whole: bool,
 }
 
 /// The firmware in what was read from a file, without anything that comes after it.
@@ -221,6 +224,7 @@ impl<'a> Look<'a> {
                 about_file(&image)
             }
             Kind::Fls => about_fls(&bytes),
+            Kind::Service => about_service(&bytes),
         };
         match about {
             Some(about) => {
@@ -228,7 +232,7 @@ impl<'a> Look<'a> {
                     return problem(&format!("it is for the {}, which Nemu does not know.", about.model));
                 };
                 let bytes = part_of(bytes, model.firmware_size());
-                let found = Found { path: path.into(), crc: crc32(&bytes), size: bytes.len(), about };
+                let found = Found { path: path.into(), crc: crc32(&bytes), size: bytes.len(), about, whole: matches!(kind, Kind::Fls) };
                 if self.files.iter().all(|f| f.crc != found.crc) {
                     self.files.push(found);
                 }
@@ -249,11 +253,15 @@ impl<'a> Look<'a> {
         let of = |part| self.files.iter().filter(move |f| f.about.part == part);
         let mut sets = Vec::new();
         for program in of(Part::Program) {
-            if self.parts(&program.about.model).len() == 1 {
+            if program.whole {
                 sets.push((Firmware::new(&[program], Vec::new()), vec![program]));
                 continue;
             }
             let fits = |f: &&Found| f.about.model == program.about.model && f.about.version == program.about.version;
+            if self.parts(&program.about.model).len() == 1 {
+                sets.extend(of(Part::Texts).filter(fits).map(|texts| (Firmware::new(&[program, texts], Vec::new()), vec![program, texts])));
+                continue;
+            }
             for texts in of(Part::Texts).filter(fits) {
                 for content in of(Part::Content).filter(fits) {
                     let files = [program, texts, content];
@@ -285,6 +293,9 @@ impl<'a> Look<'a> {
         let mut all = Vec::<Incomplete>::new();
         for file in self.files.iter().filter(|file| sets.iter().all(|s| s.1.iter().all(|f| f.crc != file.crc))) {
             let (model, version) = (&file.about.model, &file.about.version);
+            if self.parts(model).len() == 1 {
+                continue; // see `halves`
+            }
             if all.iter().any(|i| i.model == *model && i.version == *version) {
                 continue;
             }
@@ -292,6 +303,21 @@ impl<'a> Look<'a> {
             let file = |part| self.files.iter().find(of(part)).map(|f| f.path.clone());
             let files = Part::ALL.into_iter().zip(self.parts(model)).map(|(part, &(name, ending))| (name, ending, file(part))).collect();
             all.push(Incomplete { model: model.clone(), version: version.clone(), files });
+        }
+        all
+    }
+
+    /// Nokia's files of a 3310 whose other half is missing. The app shows one file for such a model,
+    /// the whole one, so this is a sentence.
+    fn halves(&self, sets: &[(Firmware, Vec<&Found>)]) -> Vec<String> {
+        let alone = self.files.iter().filter(|f| self.parts(&f.about.model).len() == 1 && sets.iter().all(|s| s.1.iter().all(|other| other.crc != f.crc)));
+        let mut all = Vec::new();
+        for About { part, model, version, .. } in alone.map(|f| &f.about) {
+            let (has, other) = if *part == Part::Program { ("the program", "a language pack") } else { ("a language pack", "the program") };
+            let half = format!("Of version {version} for the {model} there is only {has}. Choose {other} together with it.");
+            if !all.contains(&half) {
+                all.push(half);
+            }
         }
         all
     }
@@ -316,11 +342,14 @@ impl std::fmt::Display for Incomplete {
     }
 }
 
+#[derive(Clone, Copy)]
 enum Kind {
     /// With a head and check sums, as Nokia gave it to its service shops.
     Fpsx,
     /// The flash of a DCT3 phone, as it is.
     Fls,
+    /// The program or a language pack for one, as Nokia gave it to its service shops.
+    Service,
 }
 
 /// What a file looks like from its start. `None`: like no firmware.
@@ -337,6 +366,7 @@ fn kind_of(start: &[u8], size: u64) -> Option<Kind> {
     match start.first() {
         Some(0xB2) if size <= MAX_FILE => Some(Kind::Fpsx),
         _ if is_fls(start, size) => Some(Kind::Fls),
+        _ if is_service(start) && size <= MAX_FILE => Some(Kind::Service),
         _ => None,
     }
 }
@@ -386,7 +416,7 @@ pub(crate) fn newest_in(folder: &Path, model: &Arc<Model>) -> Result<Vec<PathBuf
     let mut sets = look.sets();
     sets.retain(|s| s.0.model == model);
     sets.sort_by(|a, b| a.0.order().cmp(&b.0.order()));
-    let none = || look.problems.iter().cloned().chain(look.incomplete(&sets).iter().map(|i| i.to_string())).next().unwrap_or_else(|| format!("there is no firmware for the {model}"));
+    let none = || look.problems.iter().cloned().chain(look.incomplete(&sets).iter().map(|i| i.to_string())).chain(look.halves(&sets)).next().unwrap_or_else(|| format!("there is no firmware for the {model}"));
     sets.first().map(|s| s.1.iter().map(|f| f.path.clone()).collect()).ok_or_else(none)
 }
 
@@ -482,6 +512,7 @@ impl Store {
         let mut done = Added { problems: std::mem::take(&mut look.problems), ..Default::default() };
         let mut sets = look.sets();
         done.incomplete = look.incomplete(&sets);
+        done.problems.extend(look.halves(&sets));
         sets.retain(|s| s.1.iter().any(|f| new.contains(&f.crc)));
         for (mut set, files) in sets {
             set.bundled = from == From::App && files.iter().all(|f| new.contains(&f.crc));
@@ -551,7 +582,7 @@ impl Store {
                 let languages = if part == Part::Texts || set.parts.len() == 1 { set.speaks.clone() } else { Vec::new() };
                 let games = if part == Part::Content { set.games.clone() } else { Vec::new() };
                 if found.iter().all(|f| f.crc != crc) {
-                    found.push(Found { path: self.part(&model, crc), crc, size: usize::MAX, about: About { part, model, version, date, name, languages, games } });
+                    found.push(Found { path: self.part(&model, crc), crc, size: usize::MAX, about: About { part, model, version, date, name, languages, games }, whole: set.parts.len() == 1 });
                 }
             }
         }
@@ -678,6 +709,27 @@ pub(crate) mod testing {
         path.into()
     }
 
+    /// Nokia's file with the program of a 3310, or with this language pack.
+    pub fn service(folder: &Path, version: &str, pack: Option<&str>) -> PathBuf {
+        let text = format!("V 0{version}\n23-12-04\nNHM-5\n(c) NMP.\0");
+        let (at, data) = match pack {
+            Some(pack) => (0x34_0000u32, [&format!("PPM\0{text:\0<36}").into_bytes()[..], pack.as_bytes(), &[0]].concat()),
+            None => {
+                let mut program = vec![0xFF; 0x240];
+                for (at, bytes) in [(0x3C, &b"\0\x20\x02\x1C"[..]), (0x21C, b"\0\x20\x01\xFC"), (0x1FC, text.as_bytes())] {
+                    program[at..at + bytes.len()].copy_from_slice(bytes);
+                }
+                (0x20_0000, program)
+            }
+        };
+        let sum = |bytes: &[u8]| bytes.iter().fold(0u8, |sum, b| sum.wrapping_add(*b));
+        let head = [&at.to_be_bytes()[1..], &[sum(&data).wrapping_neg()], &(data.len() as u32).to_be_bytes()[1..]].concat();
+        fs::create_dir_all(folder).unwrap();
+        let path = folder.join(format!("NHM5NY{}", pack.unwrap_or("0")));
+        fs::write(&path, [&[0x0B][..], &head, &[!sum(&head)], &data].concat()).unwrap();
+        path
+    }
+
     /// The three files of a set, with this content.
     pub fn set(folder: &Path, version: &str, content: &str) -> [PathBuf; 3] {
         [
@@ -783,6 +835,26 @@ mod tests {
         }
         assert_eq!(store.add(&files[1..], From::User).unwrap().known.len(), 1);
         assert_eq!(newest_in(&chosen, &known("NHM-5").unwrap()).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_3310_can_come_in_two_halves() {
+        let temp = Temp::new("firmware-halves");
+        let (chosen, store) = (temp.0.join("chosen"), store(&temp));
+        let [program, b, c] = [None, Some("B"), Some("C")].map(|pack| service(&chosen, "6.39", pack));
+        let alone = store.add(&[b.clone(), c.clone()], From::User).unwrap();
+        assert_eq!(alone.problems, ["Of version 6.39 for the NHM-5 there is only a language pack. Choose the program together with it."]);
+        let alone = store.add(&[program.clone()], From::User).unwrap();
+        assert_eq!(alone.problems, ["Of version 6.39 for the NHM-5 there is only the program. Choose a language pack together with it."]);
+        assert_eq!((alone.added.len(), alone.incomplete.len()), (0, 0));
+
+        assert_eq!(store.add(&[b, program], From::User).unwrap().added.len(), 1);
+        // the program is here now, and a whole one of the same version is another firmware
+        let added = store.add(&[c, image(&chosen.join("whole.fls"), "6.39", 0)], From::User).unwrap();
+        assert_eq!((added.added.len(), &added.problems[..]), (2, &[][..]));
+        let shown: Vec<_> = store.list("NHM-5").iter().map(|f| (f.languages.clone(), store.files(f).len())).collect();
+        assert_eq!(shown, [("B", 2), ("C", 2), ("N", 1)].map(|(pack, files)| (String::from(pack), files)));
+        assert_eq!(fs::read_dir(store.folder("NHM-5").join("parts")).unwrap().count(), 4);
     }
 
     #[test]

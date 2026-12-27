@@ -15,6 +15,7 @@ Not legal advice. Working position shared by every surveyed project; nothing her
 
 - Firmware update packages: archive.org `Nokia_DCT3_firmwares` (v5.03–6.39 `.exe` installers). Reference image: **v5.79** — MAME CRC32 `26b4f0df` / SHA-1 `649de05ed88205a080693b918cd1295ac691dff1`. Full 2 MB dumps of v5.79 and v4.18 also circulate (cosconor.fr "original FuBu").
 - Best: dump your own unit (docs/hardware-bringup.md) — a dump carries the IMEI and personal data (an argument *for* sourcing from the public reference image instead of your own).
+- All 22 language packs of 6.39: Nokia's own files, in a `.zip` of 7.7 MB (cosconor.fr; seen 2026-12-27). `NHM5NY06.390` is the program, `NHM5NY06.39B` and so on are the packs. Nemu makes a firmware from the program and each pack that the user chooses; the languages are in `models/nhm5-installers.txt`.
 - DSP ROM6 is not in any package. HLE DSP mode needs none. If we ever ship LLE DSP, the dump must come from a real handset.
 
 ### Nokia 2700 classic (RM-561)
