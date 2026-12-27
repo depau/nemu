@@ -71,6 +71,24 @@ fn place(firmware: &[u8], number: u16, size: u16, usual: usize) -> usize {
     found.map_or(usual, |e| u16::from_be_bytes([e[2], e[3]]).into())
 }
 
+/// Write the date into what [`new_phone`] made, as the user does in "Date setting": the start of
+/// the day on which the power chip counted 0 days, in seconds before the year 2050. After it are the
+/// alarm (none), what the firmware expects in the power chip's registers 0xD and 0xF (its upper
+/// half), and 0xAA \[H, 5.79 and 6.39\]. `local` is in seconds since 1970; `journal` is the flash from
+/// there on, in little-endian words.
+pub(crate) fn set_date(journal: &mut [u8], local: u64) {
+    const YEAR_2050: u32 = 2_524_608_000;
+    let date = ((local / 86_400 * 86_400) as u32).wrapping_sub(YEAR_2050);
+    let mut sum = 0u8;
+    let rest = [0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0x05, 0xAA];
+    for (at, new) in (0x498..).zip(date.to_be_bytes().into_iter().chain(rest)) {
+        let old = std::mem::replace(&mut journal[(HEADER.len() + 6 + at) ^ 3], new);
+        sum = sum.wrapping_add(new).wrapping_sub(old);
+    }
+    let check = &mut journal[(HEADER.len() + 1) ^ 3];
+    *check = check.wrapping_add(sum);
+}
+
 /// Start of the journal for an EEPROM of this size, which must have room for the values.
 pub(crate) fn new_phone(size: usize, firmware: &[u8]) -> Vec<u8> {
     let profiles = place(firmware, 0x74E, 12, 0x3B4C).min(size - 72);

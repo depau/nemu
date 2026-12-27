@@ -231,12 +231,12 @@ impl AnyMachine {
     }
 }
 
-/// A clock that only counts seconds, in the place of the other family's four registers.
-fn registers(seconds: u64) -> [u16; 4] {
-    [0, 16, 32, 48].map(|bit| (seconds >> bit) as u16)
+/// The clock of a DCT3 phone in the place of the other family's four registers.
+fn registers(clock: u64) -> [u16; 4] {
+    [0, 16, 32, 48].map(|bit| (clock >> bit) as u16)
 }
 
-fn seconds(registers: [u16; 4]) -> u64 {
+fn clock(registers: [u16; 4]) -> u64 {
     registers.iter().rev().fold(0, |all, &part| all << 16 | u64::from(part))
 }
 
@@ -293,6 +293,9 @@ impl Machine {
                     None => (first_image(board, &firmware()?)?, None),
                 };
                 let mut machine = Dct3Machine::new(board.clone(), &flash);
+                if rest.is_none() {
+                    machine.set_first_clock(local_time());
+                }
                 let sim = rest.as_ref().and_then(|(rest, _)| rest.sim.clone());
                 if settings.fake_sim {
                     machine.insert_fake_sim(sim.as_deref());
@@ -304,7 +307,7 @@ impl Machine {
                     }
                 }
                 if let Some((rest, at)) = rest {
-                    machine.set_clock(seconds(rest.rtc));
+                    machine.set_clock(clock(rest.rtc));
                     machine.advance_clock(since(at));
                 }
                 machine.set_outputs(true);
@@ -462,8 +465,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_clock_of_seconds_goes_through_the_registers() {
-        assert_eq!(seconds(registers(0x1234_5678_9ABC)), 0x1234_5678_9ABC);
+    fn the_clock_of_a_3310_goes_through_the_registers() {
+        assert_eq!(clock(registers(0x1234_5678_9ABC)), 0x1234_5678_9ABC);
     }
 
     #[test]

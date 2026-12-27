@@ -142,6 +142,53 @@ fn a_tune_goes_through_the_network() {
     }
 }
 
+/// The clock of a new phone is as if the user had set it by hand, and both keep it when they are off.
+#[test]
+fn a_new_phone_knows_the_date() {
+    // 2026-12-28, 12:34
+    const TIME: u64 = 1_798_461_240;
+    let tap = |phone: &mut Dct3Machine, keys: &str| {
+        for key in keys.split(' ') {
+            for (down, ms) in [(true, 200), (false, 1200)] {
+                assert!(phone.set_key(key, down));
+                phone.run(ms * MS).unwrap();
+            }
+        }
+        phone.lcd().to_string()
+    };
+    // Clock settings, Date setting
+    let pages = |phone: &mut Dct3Machine| [tap(phone, "menu up up up menu down"), tap(phone, "down")];
+    let start = |firmware, time: Option<u64>| {
+        let mut phone = phone_with(firmware, true)?;
+        phone.insert_fake_sim(None);
+        if let Some(time) = time {
+            phone.set_first_clock(time);
+        }
+        phone.run(14_000 * MS).unwrap();
+        Some(phone)
+    };
+    let two_hours_off = |phone: &Dct3Machine| {
+        let mut again = Dct3Machine::new(Board::nhm5(), &phone.flash());
+        again.insert_fake_sim(phone.sim().as_deref());
+        again.set_clock(phone.clock());
+        again.advance_clock(7200);
+        again.run(14_000 * MS).unwrap();
+        again
+    };
+    for firmware in [V5_79, V6_39] {
+        let Some(mut by_hand) = start(firmware, None) else { return };
+        // Set the time, and then it asks for the date
+        tap(&mut by_hand, "menu up up up menu down menu down menu 1 2 3 4 menu 2 8 1 2 2 0 2 6 menu");
+        press(&mut by_hand, "clear", 1000);
+        let mut again = two_hours_off(&by_hand);
+        let first = pages(&mut start(firmware, Some(TIME)).unwrap());
+        assert_ne!(first, pages(&mut start(firmware, None).unwrap()), "{firmware}: not set");
+        let later = pages(&mut two_hours_off(&start(firmware, Some(TIME)).unwrap()));
+        assert_eq!(pages(&mut again), later, "{firmware}");
+        assert!(first[0] != later[0] && first[1] == later[1], "{firmware}: another hour of the same day");
+    }
+}
+
 #[test]
 fn a_used_phone_asks_for_the_time() {
     let Some(mut phone) = phone(false) else { return };

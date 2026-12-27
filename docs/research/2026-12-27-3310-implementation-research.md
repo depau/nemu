@@ -496,6 +496,13 @@ SIM card (6F46, 6F14 and 6F16 tried). Not done: neighbours (0x0F, 0x11), speech,
 A tune from its composer goes out to port 0x1581, an operator's logo comes in on port 0x1582; the 2700 classic plays the
 tune. The sender's name is from the card's phone book (6F3A).
 
+**Clock** \[H, 5.79 and 6.39\]. At every start the firmware compares the power chip's registers 0xB and 0xC (alarm), 0xD
+and the upper half of 0xF (interrupt mask) with what it noted at 0x49C to 0x4A1 of its settings (5.79: 0x2CB8BC). If one
+differs, the chip was without power, and the clock "needs to be set first". So these registers are saved with the time. The
+date is at 0x498, in seconds before the year 2050, for day 0 of the chip. A new phone has date and time as if set by hand.
+Whenever the clock is set, the standby shows it. "Auto update of date and time" is off; when on, the phone takes both from
+the network.
+
 The host runs it, saves it (flash, clock, SIM card) and imports its firmware. Not there yet: an IMEI, speech, the charger, the serial port, and the settings of the user's own phone.
 
 What Nokia's firmware 5.79 says about the hardware \[M\]: it switches off at the start if the ADC reads the battery's

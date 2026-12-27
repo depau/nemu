@@ -412,15 +412,23 @@ impl Dct3Machine {
         h.flash.changes + h.mad2.simi.card.as_ref().map_or(0, |card| card.changes)
     }
 
-    /// The phone's clock in seconds. It goes on while the phone is off, see
-    /// [`Dct3Machine::advance_clock`].
+    /// The phone's clock and its alarm, for [`Dct3Machine::set_clock`]. The clock goes on while the
+    /// phone is off, see [`Dct3Machine::advance_clock`].
     pub fn clock(&self) -> u64 {
-        self.hardware.borrow().mad2.ccont.time()
+        self.hardware.borrow().mad2.ccont.saved()
+    }
+
+    /// Set date and time of a new phone, as its user would do, before the first
+    /// [`Dct3Machine::run`]: local time, in seconds since 1970. From then on it is the user's.
+    pub fn set_first_clock(&mut self, local: u64) {
+        let hardware = &mut *self.hardware.borrow_mut();
+        settings::set_date(&mut hardware.flash.array[self.board.settings.journal..], local);
+        hardware.mad2.ccont.set_first(local % 86_400);
     }
 
     /// What [`Dct3Machine::clock`] returned, before the first [`Dct3Machine::run`].
-    pub fn set_clock(&mut self, seconds: u64) {
-        self.hardware.borrow_mut().mad2.ccont.set_time(seconds);
+    pub fn set_clock(&mut self, saved: u64) {
+        self.hardware.borrow_mut().mad2.ccont.restore(saved);
     }
 
     /// Move the clock forward, after the phone was off or stood still. An alarm that was due in

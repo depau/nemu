@@ -18,9 +18,11 @@ const SECONDS: u8 = 0x7;
 const MINUTES: u8 = 0x8;
 const HOURS: u8 = 0x9;
 const DAYS: u8 = 0xA;
-/// Time of the alarm. With bit 7 of the hours it sets the clock instead.
+/// Time of the alarm; hour 30 is none. With bit 7 of the hours it sets the clock instead.
 const ALARM_MINUTES: u8 = 0xB;
 const ALARM_HOURS: u8 = 0xC;
+/// Only kept. 0xFF once the clock was set.
+const NOTE: u8 = 0xD;
 /// Bit 0: ready, always. Bit 1: switched on with the power key. The others are interrupts.
 /// Writing a 1 clears any but the first.
 const STATUS: u8 = 0xE;
@@ -28,6 +30,11 @@ const MASK: u8 = 0xF;
 const EVERY_SECOND: u8 = 1 << 4;
 const EVERY_MINUTE: u8 = 1 << 5;
 const ALARM: u8 = 1 << 7;
+
+/// These keep their values while the phone is off. The firmware has noted them in its settings and
+/// compares at the start; if one differs, the chip was without power, and the clock "needs to be set
+/// first" \[H, 5.79: 0x2CB8BC\].
+const KEPT: [u8; 4] = [ALARM_MINUTES, ALARM_HOURS, NOTE, MASK];
 
 const DAY: u64 = 86_400;
 
@@ -143,7 +150,7 @@ impl Ccont {
                 self.regs[usize::from(ALARM_HOURS)] = value & 0x7F;
                 self.set_time(self.seconds(self.now) / DAY * DAY + minutes * 60);
             }
-            ALARM_HOURS => self.alarm = true,
+            ALARM_HOURS => self.alarm = value < 24,
             STATUS => self.status &= !value | 1,
             _ => {}
         }
@@ -153,6 +160,28 @@ impl Ccont {
         // before its start the phone was off, so that no time of day needs a negative number
         self.clock = (seconds + 256 * DAY - self.now / CLOCK % (256 * DAY)) % (256 * DAY);
         self.seen = self.time();
+    }
+
+    /// What the chip keeps while the phone is off: the time in seconds in the lower 32 bits, then
+    /// [`KEPT`].
+    pub(crate) fn saved(&self) -> u64 {
+        let kept = KEPT.iter().rev().fold(0, |all, &r| all << 8 | u64::from(self.regs[usize::from(r)]));
+        self.time() | kept << 32
+    }
+
+    /// The same back. What was saved before there were registers in it has a clock that is not set.
+    pub(crate) fn restore(&mut self, saved: u64) {
+        self.set_time(saved & 0xFFFF_FFFF);
+        for (register, value) in KEPT.into_iter().zip(((saved >> 32) as u32).to_le_bytes()) {
+            self.regs[usize::from(register)] = value;
+        }
+        self.alarm = saved >> 32 != 0 && self.regs[usize::from(ALARM_HOURS)] < 24;
+    }
+
+    /// As the firmware leaves it when the user has set this time: on day 0, without an alarm. It
+    /// fits to what [`crate::settings::set_date`] writes.
+    pub(crate) fn set_first(&mut self, time_of_day: u64) {
+        self.restore(time_of_day | u64::from(u32::from_le_bytes([0, 30, 0xFF, 0x50])) << 32);
     }
 
     pub(crate) fn poll(&mut self, now: u64) {
@@ -220,6 +249,19 @@ mod tests {
         c.poll(now + 1);
         assert_eq!([DAYS, HOURS, MINUTES].map(|r| read(&mut c, now, r)), [7, 0, 1]);
         assert!(c.irq());
+        write(&mut c, now, STATUS, ALARM);
+
+        // the same over a restart, and then without an alarm, which is hour 30
+        write(&mut c, now, NOTE, 0xFF);
+        for (hour, rings) in [(12, true), (30, false)] {
+            write(&mut c, now, ALARM_HOURS, hour);
+            let mut next = Ccont::new(&Board::nhm5());
+            next.restore(c.saved());
+            next.advance(DAY);
+            next.poll(1);
+            assert_eq!([DAYS, HOURS, MINUTES, ALARM_HOURS, NOTE, MASK].map(|r| read(&mut next, 1, r)), [8, 0, 1, hour, 0xFF, !ALARM]);
+            assert_eq!(next.irq(), rings);
+        }
 
         write(&mut c, now, WATCHDOG, 0x20);
         c.poll(now + 32 * CLOCK - 1);
