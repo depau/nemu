@@ -22,6 +22,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use nemu_firmware::load_fpsx;
+use nemu_group::{Key as RangeKey, Names};
 use serde_json::{json, Map, Value};
 
 use crate::phone::{milliseconds, Files, Owner, Phone};
@@ -361,6 +362,16 @@ impl Owner for Keeper {
 
     fn jit(&self) -> bool {
         self.folder.jit.load(Ordering::Relaxed)
+    }
+
+    fn range(&self) -> Option<(RangeKey, Names)> {
+        let d = read(&self.folder.dir(&self.id).ok()?)?;
+        let phone = d.get("name").and_then(Value::as_str).unwrap_or_default().into();
+        let names = Names { phone, model: NAME.into(), device: "This device".into() };
+        // Two processes may start at once. The phone also runs without the others.
+        let _lock = self.folder.lock().inspect_err(|e| eprintln!("{e}")).ok()?;
+        let key = RangeKey::load_or_create(&self.folder.data.join("range.key"));
+        Some((key.inspect_err(|e| eprintln!("range.key: {e}")).ok()?, names))
     }
 
     fn started(&self, well: bool) {

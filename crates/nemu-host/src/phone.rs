@@ -19,6 +19,7 @@ use nemu_family_rap::{clock::ClockAdvance, dsp::samples_at, identity::Oddity, CP
 use crate::cable::{Cable, End, Plugged};
 use crate::files::{result, Job, Jobs, Part};
 use crate::phones::described;
+use crate::range::{InRange, Range, View, Waiting};
 use crate::rm561::Rm561;
 use crate::saver::Saver;
 use crate::speed::{time, Governor, STARTING};
@@ -39,6 +40,8 @@ const NO_CARD: u64 = CPU_HZ as u64 / 2;
 const PROGRESS: Duration = Duration::from_millis(200);
 /// An alarm rings for 60 s.
 const RINGING: Duration = Duration::from_secs(70);
+/// While the phone stands still, look so often whether others say something over Bluetooth.
+const LISTEN: Duration = Duration::from_millis(10);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
@@ -78,6 +81,12 @@ pub struct Status {
     /// The memory card is in the phone, or will be when it is switched on.
     pub card: bool,
     pub cable: Cable,
+    /// The phone's Bluetooth is on.
+    pub bluetooth: bool,
+    /// The other phones in Bluetooth range.
+    pub in_range: Arc<[InRange]>,
+    /// It is [`State::Paused`] because of this phone, not because the user paused it.
+    pub waiting: Option<Waiting>,
     /// The request to the phone that is running, see [`Phone::request`], and how many bytes it has
     /// copied, or contacts read.
     pub progress: Option<(u64, u64)>,
@@ -125,7 +134,8 @@ impl Status {
             Cable::Connected(ports, computer) => Some((ports, Some(computer))),
         };
         let errors = (&self.start_error, &self.save_error, &self.crash, &self.card_error, &self.cable_error);
-        (&self.error, &self.notice, errors, self.saved_at, ports)
+        let range = (self.bluetooth, &self.in_range, &self.waiting);
+        (&self.error, &self.notice, errors, self.saved_at, ports, range)
     }
 }
 
@@ -140,6 +150,10 @@ pub(crate) trait Owner: Send + Sync {
     fn jit(&self) -> bool;
     /// Did the start get to a phone that can be used?
     fn started(&self, _well: bool) {}
+    /// Whose Bluetooth range is it in, and as what? `None`: nobody's.
+    fn range(&self) -> Option<(nemu_group::Key, nemu_group::Names)> {
+        None
+    }
 }
 
 /// The owner of a phone that is alone.
@@ -239,6 +253,7 @@ enum Order {
     Cancel(u64),
     Key(Key, bool),
     Pause(bool),
+    ContinueAlone,
     Restart,
     TurnOff,
     /// Save now and go on.
@@ -295,6 +310,9 @@ impl Phone {
             vibrating: false,
             card,
             cable: Cable::Unplugged,
+            bluetooth: false,
+            in_range: Arc::new([]),
+            waiting: None,
             progress: None,
             results: 0,
             megahertz: 0,
@@ -534,6 +552,11 @@ impl Phone {
         std::mem::take(&mut self.shared.results.lock().unwrap())
     }
 
+    /// Do not wait any more for the phone in [`Status::waiting`]: end the Bluetooth connection.
+    pub fn continue_alone(&self) {
+        self.order(Order::ContinueAlone);
+    }
+
     /// The user has seen [`Status::notice`].
     pub fn dismiss_notice(&self) {
         self.shared.update(|s| s.notice = None);
@@ -645,6 +668,7 @@ impl Runner {
             self.shared.update(|s| {
                 (s.error, s.cable, s.progress, s.needs_restart) = (error, Cable::Unplugged, None, false);
                 (s.off_by_itself, s.refuses_imei) = (matches!(end, Ok(Ended::OffByItself)), refuses_imei);
+                (s.bluetooth, s.in_range, s.waiting) = (false, Arc::new([]), None);
                 match &end {
                     Ok(Ended::Crashed(e)) => s.crash = Some(e.clone()),
                     Err(e) => s.start_error = Some(e.clone()),
@@ -755,6 +779,29 @@ impl Runner {
         self.shared.update(|s| s.notice = Some(notice));
     }
 
+    /// Exchange messages with the phones in Bluetooth range. True if this one has to wait for one
+    /// of them; the user hears of it only if that takes longer.
+    fn range(&self, range: &mut Option<Range>, phone: &mut Rm561, paused: bool) -> bool {
+        let Some(range) = range else { return false };
+        let waits = range.step(&phone.machine, paused);
+        let View { bluetooth, in_range, waiting } = range.view();
+        // the user's own pause comes first
+        let waiting = waiting.as_ref().filter(|_| !paused);
+        let shown = self.shared.status.lock().unwrap();
+        if shown.bluetooth == *bluetooth && shown.in_range == *in_range && shown.waiting.as_ref() == waiting {
+            return waits;
+        }
+        let before = shown.waiting.is_some();
+        drop(shown);
+        self.shared.update(|s| {
+            (s.bluetooth, s.in_range, s.waiting) = (*bluetooth, in_range.clone(), waiting.cloned());
+        });
+        if waiting.is_some() != before && !paused {
+            self.shared.set(if waiting.is_some() { State::Paused } else { phone.state() });
+        }
+        waits
+    }
+
     fn drive(&self, mut phone: Rm561) -> Ended {
         // Presses and releases that the phone has not seen yet. A release waits until the key
         // was down for KEY_HOLD, and what comes after it waits behind it.
@@ -775,6 +822,9 @@ impl Runner {
         let (mut seen, mut behind, mut resumed) = (SystemTime::now(), 0, Instant::now());
         let mut advance = phone.machine.clock_advance();
         let (mut paused, mut started) = (false, false);
+        let mut range = self.shared.owner.range().map(|(key, names)| Range::new(key, names));
+        // A phone that this one is connected with stands still, so this one does, too.
+        let mut waits = false;
         // The phone's time at `wall` was `base`. Its clock runs like ours from there.
         let (mut wall, mut base, mut paced) = (Instant::now(), 0, false);
         let mut heard = false;
@@ -782,7 +832,28 @@ impl Runner {
         let (mut second, mut time_then, mut work_then) = (wall, 0, 0);
         loop {
             loop {
-                let order = if paused && saver.busy(&phone.machine) {
+                let listens = waits || paused && range.as_ref().is_some_and(Range::must_answer);
+                let order = if listens {
+                    self.background_save(&mut saver, &phone);
+                    match self.inbox.recv_timeout(LISTEN) {
+                        Err(RecvTimeoutError::Timeout) => {
+                            let waited = waits;
+                            waits = self.range(&mut range, &mut phone, paused);
+                            if waited && !waits && !paused {
+                                behind += passed(&mut seen);
+                                resumed = Instant::now();
+                                paced = false;
+                                (second, time_then, work_then) =
+                                    (resumed, phone.machine.guest_time(), phone.machine.cpu.icount);
+                            }
+                            if paused || waits {
+                                continue;
+                            }
+                            Err(TryRecvError::Empty)
+                        }
+                        order => order.map_err(|_| TryRecvError::Disconnected),
+                    }
+                } else if paused && saver.busy(&phone.machine) {
                     self.background_save(&mut saver, &phone);
                     let wait = Duration::from_millis(20);
                     match self.inbox.recv_timeout(wait) {
@@ -798,7 +869,7 @@ impl Runner {
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => return Ended::Dropped,
                     Ok(Order::Key(key, true)) => {
-                        if !paused && phone.state().awake() && !held.contains(&key) {
+                        if !paused && !waits && phone.state().awake() && !held.contains(&key) {
                             held.push(key);
                             keys.push_back((key, true));
                         }
@@ -866,10 +937,17 @@ impl Runner {
                         }
                         saver.ask(done);
                     }
+                    Ok(Order::ContinueAlone) => {
+                        if let Some(range) = &mut range {
+                            range.continue_alone(&phone.machine);
+                        }
+                    }
                     Ok(Order::Start) => {}
                 }
                 self.collect(&cable); // some need nothing of the phone
-                self.shared.set(if paused { State::Paused } else { phone.state() });
+                self.range(&mut range, &mut phone, paused);
+                let waiting = self.shared.status.lock().unwrap().waiting.is_some();
+                self.shared.set(if paused || waiting { State::Paused } else { phone.state() });
             }
 
             let before = phone.machine.guest_time();
@@ -922,6 +1000,9 @@ impl Runner {
             // With a slower processor the first boot of a new phone hangs before the display
             // lights up.
             let target = if phone.state().awake() { target } else { STARTING };
+            // Faster, its Bluetooth would not wait long enough for the other phone.
+            let connected = phone.machine.with_bluetooth(|b, _| b.needs_real_time());
+            let target = if connected { target.min(100) } else { target };
             if governor.slice(guest - before, work, took, target) {
                 phone.machine.set_cpu_speed(governor.percent);
             }
@@ -959,6 +1040,7 @@ impl Runner {
                 self.background_save(&mut saver, &phone);
             }
 
+            waits = self.range(&mut range, &mut phone, false);
             let now = Instant::now();
             let state = phone.state();
             let end = cable.as_mut().map_or(Cable::Unplugged, Plugged::poll);
