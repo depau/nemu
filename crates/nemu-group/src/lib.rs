@@ -7,18 +7,23 @@
 //! same secret, and every connection gets fresh keys. A stranger fails at the first message and
 //! gets no answer. Members cannot be told apart by their keys, only by what they say.
 //!
-//! No threads: the owner calls `step` or `poll` often. Design:
+//! A phone finds others on its own computer by itself. In a network it does so only where its
+//! owner allows it, see [`Reach`].
+//!
+//! No thread runs all the time, only short ones that connect: the owner calls `step` or `poll` often. Design:
 //! docs/research/2026-12-27-rm561-bluetooth.md, section 8.
 
 mod invitation;
 mod member;
+mod network;
 mod wire;
 
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 pub use invitation::{Invitation, Joining, LinkError, Progress};
-pub use member::{Participant, Waiting, PORTS};
+pub use member::{Member, Names, Participant, Reach, Waiting, PORTS};
+pub use network::Network;
 
 /// The secret of a group. Whoever has it is a member.
 #[derive(Clone, PartialEq, Eq)]

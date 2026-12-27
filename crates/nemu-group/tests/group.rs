@@ -1,11 +1,11 @@
 //! Several phones in one process, over real sockets on this computer.
 
 use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
+use std::net::{Ipv4Addr, SocketAddrV4, TcpStream};
 use std::time::{Duration, Instant};
 
 use nemu_bluetooth::{Address, Air, Controller};
-use nemu_group::{Invitation, Joining, Key, Participant, Progress};
+use nemu_group::{Invitation, Joining, Key, Names, Network, Participant, Progress, Reach};
 
 struct Phone {
     bluetooth: Controller,
@@ -17,7 +17,8 @@ fn phone(key: &Key, device: &str, address: u8) -> Phone {
     let mut bluetooth = Controller::default();
     bluetooth.set_address([address, 0, 0, 0, 0, 2]);
     bluetooth.from_phone(0, &[1, 0x1A, 0x0C, 1, 3]);
-    let mut group = Participant::new(key.clone(), device);
+    let names = Names { device: device.into(), ..Default::default() };
+    let mut group = Participant::new(key.clone(), names);
     group.step(&mut bluetooth, 0);
     Phone { bluetooth, group }
 }
@@ -33,7 +34,7 @@ fn until(phones: &mut [&mut Phone], mut done: impl FnMut(&mut [&mut Phone]) -> b
 }
 
 fn members(p: &Phone) -> Vec<&str> {
-    let mut names: Vec<_> = p.group.members().collect();
+    let mut names: Vec<_> = p.group.members(&p.bluetooth).map(|m| &m.names.device[..]).collect();
     names.sort();
     names
 }
@@ -63,9 +64,9 @@ fn members_find_each_other_and_strangers_do_not() {
 
     // b switches Bluetooth off
     b.bluetooth.power_off();
-    until(&mut [&mut a, &mut b, &mut c], |p| p[1].group.port().is_none() && p[0].group.members().count() == 1);
+    until(&mut [&mut a, &mut b, &mut c], |p| p[1].group.port().is_none() && p[0].group.members(&p[0].bluetooth).count() == 1);
     b.bluetooth.from_phone(0, &[1, 0x1A, 0x0C, 1, 3]);
-    until(&mut [&mut a, &mut b, &mut c], |p| p.iter().all(|p| p.group.members().count() == 2));
+    until(&mut [&mut a, &mut b, &mut c], |p| p.iter().all(|p| p.group.members(&p.bluetooth).count() == 2));
 }
 
 #[test]
@@ -93,13 +94,13 @@ fn a_copy_of_a_phone_stays_out_of_range() {
     let own: Address = [1, 0, 0, 0, 0, 2];
     let mut a = phone(&key, "a", 1);
     let mut b = phone(&key, "b", 2);
-    until(&mut [&mut a, &mut b], |p| p.iter().all(|p| p.group.members().count() == 1));
+    until(&mut [&mut a, &mut b], |p| p.iter().all(|p| p.group.members(&p.bluetooth).count() == 1));
     std::thread::sleep(Duration::from_millis(50)); // two starts in the same instant are not decided
     let mut copy = phone(&key, "copy", 1);
     until(&mut [&mut a, &mut b, &mut copy], |p| p[2].group.same_address(own).is_some());
     let begin = Instant::now();
     until(&mut [&mut a, &mut b, &mut copy], |_| begin.elapsed() > Duration::from_millis(300));
-    assert_eq!(copy.group.same_address(own), Some("a"));
+    assert_eq!(copy.group.same_address(own).map(|n| &n.device[..]), Some("a"));
     assert_eq!((a.group.same_address(own), members(&a), members(&b)), (None, vec!["b"], vec!["a"]));
     // b's messages still go to a
     b.bluetooth.from_air(0, own, Air::Answer { status: 0 });
@@ -123,7 +124,7 @@ fn connect(phones: &mut [&mut Phone], from: usize, to: usize) {
 }
 
 fn waits(p: &Phone) -> Option<(&str, bool)> {
-    p.group.waiting_for(&p.bluetooth).map(|w| (w.device, w.paused))
+    p.group.waiting_for(&p.bluetooth).map(|w| (&w.names.device[..], w.paused))
 }
 
 #[test]
@@ -185,11 +186,9 @@ fn a_silent_phone_stops_the_other_one() {
     until(phones, |p| p.iter().all(|p| waits(p).is_none()));
 }
 
-const HERE: [IpAddr; 1] = [IpAddr::V4(Ipv4Addr::LOCALHOST)];
-
 /// Join, with this answer to the question. Both results.
 fn join(host: Option<&Key>, guest: Option<&Key>, agree: bool) -> [Progress; 2] {
-    let mut invitation = Invitation::new(&HERE, host.cloned(), "host").unwrap();
+    let mut invitation = Invitation::new(&[], host.cloned(), "host").unwrap();
     let mut joining = Joining::new(&invitation.link(), guest.cloned(), "guest\n").unwrap();
     let begin = Instant::now();
     let mut met = false;
@@ -197,12 +196,12 @@ fn join(host: Option<&Key>, guest: Option<&Key>, agree: bool) -> [Progress; 2] {
         assert!(begin.elapsed() < Duration::from_secs(10), "it does not end");
         std::thread::sleep(Duration::from_millis(1));
         match [invitation.poll(), joining.poll()] {
-            [Progress::Met(a), Progress::Met(b)] if !met => {
-                assert_eq!([a, b], ["guest", "host"]);
+            [Progress::Met { name: a, check: x }, Progress::Met { name: b, check: y }] if !met => {
+                assert_eq!(([a, b], x), (["guest".into(), "host".into()], y));
                 invitation.answer(agree);
                 met = true;
             }
-            ends if !ends.iter().any(|p| matches!(p, Progress::Waiting | Progress::Met(_))) => return ends,
+            ends if !ends.iter().any(|p| matches!(p, Progress::Waiting | Progress::Met { .. })) => return ends,
             _ => {}
         }
     }
@@ -222,25 +221,33 @@ fn an_invitation_works_in_both_directions() {
 
 #[test]
 fn an_invitation_is_for_one_device_and_a_short_time() {
-    let mut invitation = Invitation::new(&HERE, None, "host").unwrap();
+    let mut invitation = Invitation::new(&[], None, "host").unwrap();
     let link = invitation.link();
     let mut first = Joining::new(&link, None, "first").unwrap();
-    while !matches!(first.poll(), Progress::Met(_)) {
+    while !matches!(first.poll(), Progress::Met { .. }) {
         invitation.poll();
     }
+    assert!(matches!(invitation.poll(), Progress::Met { name, .. } if name == "first"));
+    // somebody else has read the link, and nobody can tell who is the right one
     let mut second = Joining::new(&link, None, "second").unwrap();
     let begin = Instant::now();
-    while begin.elapsed() < Duration::from_millis(500) {
-        assert_eq!(invitation.poll(), Progress::Met("first".into()));
-        assert_eq!(second.poll(), Progress::Waiting);
+    while invitation.poll() != Progress::Contested {
+        assert!(begin.elapsed() < Duration::from_secs(10));
+        second.poll();
+    }
+    invitation.answer(true);
+    assert_eq!(invitation.poll(), Progress::Contested);
+    for joining in [&mut first, &mut second] {
+        while matches!(joining.poll(), Progress::Waiting | Progress::Met { .. }) {}
+        assert!(!matches!(joining.poll(), Progress::Joined(_)));
     }
 
     let parts: Vec<&str> = link.split('/').collect();
     assert_eq!(parts[..4], ["nemu:", "", "join", "1"]);
     let old = link.replace(parts[4], "5f000000");
     assert_eq!(Joining::new(&old, None, "late").unwrap().poll(), Progress::Expired);
-    assert!(parts[6].parse::<SocketAddr>().is_ok());
-    for bad in ["", "https://example.com", &link[..60], &format!("{link}/x"), &link.replace("127", "é")] {
+    assert!(parts[6].parse::<SocketAddrV4>().is_ok());
+    for bad in ["", "https://example.com", &link[..60], &format!("{link}/x"), &link.replace("127", "é"), &link.replace("127.0.0.1", "8.8.8.8")] {
         assert!(Joining::new(bad, None, "x").is_err(), "{bad}");
     }
 }
@@ -264,4 +271,28 @@ fn a_key_file_is_private() {
     std::fs::write(&path, b"short").unwrap();
     assert!(Key::load(&path).is_err());
     std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn a_phone_is_open_only_where_it_should_be() {
+    let _ports = PORTS.lock().unwrap_or_else(|e| e.into_inner());
+    // stands for a real network, which a test should not open anything in
+    let network = Network { address: [127, 0, 0, 2].into(), prefix: 24 };
+    let mut a = phone(&Key::random(), "a", 1);
+    let port = a.group.port().unwrap();
+    let open = |address: Ipv4Addr| nemu_group::PORTS.filter(|p| TcpStream::connect((address, *p)).is_ok()).count();
+    assert_eq!([open(Ipv4Addr::LOCALHOST), open(network.address)], [1, 0]);
+    // the Internet, or everything, is no local network
+    let bad = [Network { address: [8, 8, 8, 8].into(), prefix: 24 }, Network { address: Ipv4Addr::UNSPECIFIED, prefix: 0 }];
+    a.group.set_reach(Reach { networks: bad.to_vec(), addresses: vec![] });
+    a.group.step(&mut a.bluetooth, 0);
+    assert_eq!(open(network.address), 0);
+    assert_eq!(a.group.port(), Some(port));
+
+    a.group.set_reach(Reach { networks: vec![network], addresses: vec![] });
+    a.group.step(&mut a.bluetooth, 0);
+    assert_eq!(open(network.address), 1);
+    a.group.set_reach(Reach::default());
+    a.group.step(&mut a.bluetooth, 0);
+    assert_eq!([open(Ipv4Addr::LOCALHOST), open(network.address)], [1, 0]);
 }

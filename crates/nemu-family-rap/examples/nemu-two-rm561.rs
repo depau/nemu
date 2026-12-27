@@ -21,7 +21,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use nemu_bluetooth::{Air, State};
-use nemu_group::{Key as GroupKey, Participant};
+use nemu_group::{Key as GroupKey, Names, Participant};
 use nemu_family_rap::{bluetooth::Input, bootinfo::RM561_RAM, identity::Identity, keypad::Key, lcd, nor_from_fpsx, RapMachine, CPU_HZ};
 use nemu_firmware::load_fpsx;
 
@@ -253,7 +253,10 @@ fn both(firmware: &Path, game: &Game, end: u64) -> Result<(), String> {
 fn one(firmware: &Path, game: &Game, end: u64, name: &str) -> Result<(), String> {
     let path = Path::new(TARGET).join("group.key");
     let key = GroupKey::load_or_create(&path);
-    let mut group = Participant::new(key.map_err(|e| format!("{}: {e}", path.display()))?, name);
+    let mut group = Participant::new(
+        key.map_err(|e| format!("{}: {e}", path.display()))?,
+        Names { phone: name.into(), ..Default::default() },
+    );
     let mut phone = Phone::new(name, firmware, game.keys(name))?;
     phone.machine.record_bluetooth();
     let (mut met, mut paced) = (false, None);
@@ -265,11 +268,11 @@ fn one(firmware: &Path, game: &Game, end: u64, name: &str) -> Result<(), String>
         }
         if !met {
             println!("{name}: waiting for the other phone");
-            while group.members().next().is_none() {
+            while m.with_bluetooth(|c, _| group.members(c).next().is_none()) {
                 std::thread::sleep(PATIENCE);
                 m.with_bluetooth(|c, now| group.step(c, now));
             }
-            println!("{name}: found {:?}", group.members().collect::<Vec<_>>());
+            println!("{name}: found the other phone");
             met = true;
         }
         while let Some(waiting) = m.with_bluetooth(|c, _| group.waiting_for(c).map(|w| format!("{w:?}"))) {

@@ -62,6 +62,10 @@ const INQUIRY_RESULT_WITH_RSSI: u8 = 0x22;
 
 /// Links that one controller can have, as in a piconet.
 const LINKS: usize = 7;
+/// Packets that may wait for the phone. A controller like this one never sends more data than
+/// the phone has room for, and a phone takes its events at once, so more come from one that
+/// means harm.
+const WAITING: usize = 200;
 /// An ACL packet that begins a message. The other value for that is only used by the phone.
 const BEGINS: u8 = 0b10;
 
@@ -274,6 +278,11 @@ impl Controller {
 
     /// A message from another phone.
     pub fn from_air(&mut self, now: Time, peer: Address, message: Air) {
+        let too_long = matches!(&message, Air::Data { bytes, .. } if bytes.len() > ACL_SIZE.into());
+        if self.queue.len() > WAITING || too_long {
+            self.drop_link(now, peer);
+            return;
+        }
         let link = self.links.iter().position(|l| l.peer == peer);
         let stage = link.map(|i| self.links[i].stage);
         match (message, stage) {

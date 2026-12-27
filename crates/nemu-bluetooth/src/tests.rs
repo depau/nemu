@@ -216,3 +216,20 @@ fn two_phones_that_call_each_other_get_one_connection() {
     let [a, b] = pair.run(5000);
     assert_eq!([&a[0][..4], &b[0][..4]], [[4, 3, 11, 0]; 2]);
 }
+
+#[test]
+fn a_phone_that_floods_loses_its_link() {
+    let mut pair = Pair::new();
+    pair.connect();
+    let data = |len| Air::Data { flags: BEGINS, bytes: vec![0; len] };
+    pair.0[1].from_air(pair.1, A, data(1022));
+    assert_eq!(pair.0[1].links().count(), 0, "longer than what fits");
+
+    let mut pair = Pair::new();
+    pair.connect();
+    for _ in 0..10_000 {
+        pair.0[1].from_air(pair.1, A, data(1021));
+        pair.0[1].from_air(pair.1, A, Air::Page);
+    }
+    assert!(pair.0[1].queue.len() < 2 * WAITING);
+}

@@ -3,13 +3,21 @@
 //! only the second one has, the first one joins. If neither has, both get a new one.
 //!
 //! The invitation holds a secret for one use within [`VALID`]. So an old picture of it is
-//! worthless, and nobody can guess anything on the network. Who shows it must still agree to
-//! the other device by its name, because a link sent through a chat may be read there.
+//! worthless, and nobody can guess anything on the network.
+//!
+//! A link sent through a chat may be read there, so somebody else may use it first, under any
+//! name. Therefore the one who shows it must agree to the other device, and both show the same
+//! number then, which is another one for each connection. If two devices come with the secret,
+//! nobody joins.
+//!
+//! Not covered: somebody who has read the link and also controls the network between both
+//! devices. That one could stand between them, and try keys until the numbers are the same.
 
-use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddrV4, TcpStream};
 use std::str::FromStr;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::network::{local, Door, Network};
 use crate::wire::{Broken, Purpose, Wire};
 use crate::{random, tidy, Key};
 
@@ -17,8 +25,8 @@ const VALID: Duration = Duration::from_secs(300);
 /// For one attempt to reach one address.
 const DIAL: Duration = Duration::from_secs(3);
 const RETRY: Duration = Duration::from_secs(2);
-/// Connections that have not proved yet that they know the secret.
-const UNPROVED: usize = 8;
+/// Addresses in a link. A device is in one or two networks.
+const ADDRESSES: usize = 8;
 const SCHEME: &str = "nemu://join/1/";
 
 /// How an invitation goes, on either side.
@@ -27,11 +35,14 @@ pub enum Progress {
     /// Nobody has come yet, or nobody answers yet: a used invitation, a blocked network, or nemu
     /// is closed on the other device.
     Waiting,
-    /// The device with this name is there. The one that shows the invitation must agree.
-    Met(String),
+    /// The device with this name is there. The one that shows the invitation must agree, if
+    /// the other device shows the same number: six digits, with zeros in front.
+    Met { name: String, check: u32 },
     /// Done. Before a device replaces its own group's key, it should ask its user.
     Joined(Key),
     Refused,
+    /// Two devices know the secret, so somebody else has read the invitation. Nobody joins.
+    Contested,
     /// The connection broke before the end.
     Lost,
     Expired,
@@ -45,7 +56,7 @@ struct Link {
     /// Seconds since 1970.
     expires: u64,
     secret: [u8; 32],
-    addresses: Vec<SocketAddr>,
+    addresses: Vec<SocketAddrV4>,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -70,7 +81,11 @@ impl FromStr for Link {
             let hex = parts.next()?.as_bytes().as_chunks::<2>();
             let digits = |pair: &[u8; 2]| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok();
             let secret = hex.0.iter().map(digits).collect::<Option<Vec<_>>>()?.try_into().ok()?;
-            let addresses = parts.next()?.split(',').map(|a| a.parse().ok()).collect::<Option<_>>()?;
+            let addresses = parts.next()?.split(',').map(|a| a.parse().ok()).collect::<Option<Vec<SocketAddrV4>>>()?;
+            // a link from somebody who means harm must not make this device knock anywhere else
+            if addresses.len() > ADDRESSES || addresses.iter().any(|a| !local(*a.ip())) {
+                return None;
+            }
             (hex.1.is_empty() && parts.next().is_none()).then_some(Link { expires, secret, addresses })
         };
         parse().ok_or(LinkError)
@@ -95,7 +110,7 @@ pub struct Invitation {
     group: Option<Key>,
     link: Link,
     until: Instant,
-    listener: TcpListener,
+    doors: Vec<Door>,
     unproved: Vec<Wire>,
     /// The first device that knew the secret.
     guest: Option<Guest>,
@@ -109,24 +124,20 @@ struct Guest {
 }
 
 impl Invitation {
-    /// `addresses` are those of this device on which the other one may reach it. `group` is the
-    /// key of this device's group, if it has one, and `name` what the other device shows.
-    pub fn new(addresses: &[IpAddr], group: Option<Key>, name: &str) -> std::io::Result<Self> {
-        // one address needs no more; several may be on several networks
-        let bind = match addresses {
-            [one] => *one,
-            _ => IpAddr::from([0, 0, 0, 0]),
-        };
-        let listener = TcpListener::bind((bind, 0))?;
-        listener.set_nonblocking(true)?;
-        let port = listener.local_addr()?.port();
+    /// `networks` are those in which the other device may be; without any, only this computer.
+    /// `group` is the key of this device's group, if it has one, and `name` what the other
+    /// device shows.
+    pub fn new(networks: &[Network], group: Option<Key>, name: &str) -> std::io::Result<Self> {
+        let networks: Vec<_> = networks.iter().copied().filter(Network::is_local).take(ADDRESSES).collect();
+        let networks = if networks.is_empty() { vec![Network::HERE] } else { networks };
+        let doors = networks.into_iter().map(|n| Door::open(n, [0])).collect::<Result<Vec<_>, _>>()?;
         let link = Link {
             expires: now() + VALID.as_secs(),
             secret: random(),
-            addresses: addresses.iter().map(|&a| (a, port).into()).collect(),
+            addresses: doors.iter().map(|d| SocketAddrV4::new(d.network.address, d.port)).collect(),
         };
         let until = Instant::now() + VALID;
-        Ok(Invitation { name: name.into(), group, link, until, listener, unproved: vec![], guest: None, end: None })
+        Ok(Invitation { name: name.into(), group, link, until, doors, unproved: vec![], guest: None, end: None })
     }
 
     /// For the QR code and to send.
@@ -145,7 +156,9 @@ impl Invitation {
         }
         match (&self.end, &self.guest) {
             (Some(end), _) => end.clone(),
-            (None, Some(Guest { name: Some(name), .. })) => Progress::Met(name.clone()),
+            (None, Some(Guest { name: Some(name), wire, .. })) => {
+                Progress::Met { name: name.clone(), check: wire.check() }
+            }
             _ => Progress::Waiting,
         }
     }
@@ -168,37 +181,41 @@ impl Invitation {
     }
 
     fn advance(&mut self) -> Option<Progress> {
-        let Some(guest) = &mut self.guest else {
-            if self.time_left().is_zero() {
-                return Some(Progress::Expired);
+        for door in &self.doors {
+            while let Some(stream) = door.accept(self.unproved.iter().filter_map(|w| Some(*w.remote()?.ip()))) {
+                self.unproved.extend(Wire::new(stream, false, Purpose::Invitation, &self.link.secret));
             }
-            while let Ok((stream, _)) = self.listener.accept() {
-                if self.unproved.len() < UNPROVED {
-                    self.unproved.extend(Wire::new(stream, false, Purpose::Invitation, &self.link.secret));
-                }
-            }
-            for mut wire in std::mem::take(&mut self.unproved) {
-                match wire.poll() {
-                    Ok(messages) if !messages.is_empty() => {
-                        // It knows the secret. Nobody else gets a chance.
-                        let mut guest = Guest { wire, name: None, has_group: false };
-                        let hello = [&[NAME, self.group.is_some().into()], self.name.as_bytes()].concat();
-                        guest.wire.send(&hello);
-                        let end = guest.take(messages);
-                        let _ = guest.wire.flush();
-                        self.guest = Some(guest);
-                        self.unproved.clear();
+        }
+        for mut wire in std::mem::take(&mut self.unproved) {
+            match wire.poll() {
+                // it knows the secret
+                Ok(messages) if !messages.is_empty() => {
+                    if let Some(first) = &mut self.guest {
+                        for wire in [&mut first.wire, &mut wire] {
+                            wire.send(&[REFUSED]);
+                            let _ = wire.flush();
+                        }
+                        return Some(Progress::Contested);
+                    }
+                    let mut guest = Guest { wire, name: None, has_group: false };
+                    guest.wire.send(&[&[NAME, self.group.is_some().into()], self.name.as_bytes()].concat());
+                    let end = guest.take(messages);
+                    let _ = guest.wire.flush();
+                    self.guest = Some(guest);
+                    if end.is_some() {
                         return end;
                     }
-                    Ok(_) => self.unproved.push(wire),
-                    Err(_) => {}
                 }
+                Ok(_) => self.unproved.push(wire),
+                Err(_) => {}
             }
-            return None;
-        };
-        match guest.wire.poll() {
-            Ok(messages) => guest.take(messages),
-            Err(_) => Some(Progress::Lost),
+        }
+        match &mut self.guest {
+            Some(guest) => match guest.wire.poll() {
+                Ok(messages) => guest.take(messages),
+                Err(_) => Some(Progress::Lost),
+            },
+            None => self.time_left().is_zero().then_some(Progress::Expired),
         }
     }
 }
@@ -237,7 +254,8 @@ pub struct Joining {
 }
 
 impl Joining {
-    /// `group` and `name` as in [`Invitation::new`].
+    /// Ask the user first, unless the code was just scanned: if the other device has no group,
+    /// it gets this one's. `group` and `name` as in [`Invitation::new`].
     pub fn new(link: &str, group: Option<Key>, name: &str) -> Result<Self, LinkError> {
         let link: Link = link.parse()?;
         // The clocks of both devices may differ. The other one decides in the end.
@@ -254,7 +272,9 @@ impl Joining {
         }
         match (&self.end, &self.host) {
             (Some(end), _) => end.clone(),
-            (None, Some(name)) => Progress::Met(name.clone()),
+            (None, Some(name)) => {
+                Progress::Met { name: name.clone(), check: self.wire.as_ref().map_or(0, Wire::check) }
+            }
             _ => Progress::Waiting,
         }
     }
@@ -315,7 +335,7 @@ impl Joining {
         } else if self.dialling.is_none() && Instant::now() >= self.dial_at {
             let to = self.link.addresses[self.next % self.link.addresses.len()];
             self.next += 1;
-            self.dialling = Some(std::thread::spawn(move || TcpStream::connect_timeout(&to, DIAL).ok()));
+            self.dialling = Some(std::thread::spawn(move || TcpStream::connect_timeout(&to.into(), DIAL).ok()));
         }
     }
 }
