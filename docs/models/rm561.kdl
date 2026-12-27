@@ -194,9 +194,9 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
         // Motor (0xF0119E20): message 0x24, block 0x0E, on, signed level with
         // 0x7FFF = 100 %, below 0 = brake. Which chip then drives it was not seen.
         audio-resource 0xF3 evidence="M"
-        // Written by the DSP: version, number of entries, 8 bytes for each. It names
-        // the places for samples in the shared memory (0xF045404A). nemu's is empty, so
-        // tunes are silent; without it the firmware faults when one starts.
+        // Written by the DSP: version, number of entries, 8 bytes for each (0xF045404A):
+        // number << 16 and a value. 1 is a counter of the radio time (0xF04535D6), 2 to 8
+        // say how far each stream has got (0xF011E30C). nemu has 2, 3, 6 and 7, in ms.
         shared-table 0x08000000 evidence="M"
         // No DSP code runs. The first message (alive) and all delays are guesses.
         hle "link-and-alive" evidence="I"
@@ -312,7 +312,15 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
         // Register 0x16: 0x100 = battery present, 0x1000 = charger present, 0x2000 =
         // SIM card detected (0xF0421100). Without 0x2000 the reader's driver stays
         // silent and the boot waits forever, so nemu sets it with no card behind it.
+        // Bit 5 is 0 here: the power key is down.
         status 0x2100 evidence="I"
+        // Power/end key: register 1 bit 0 = changed, register 0x16 bit 5 = 0 while pressed
+        // (0xF0177712, 0xF017767C), as in Retu. Must be down 0.5 s into a power-key start,
+        // or the firmware switches off (0xF044BAA0).
+        power-key-interrupt-bit 0 evidence="H"
+        power-key-status-mask 0x20 evidence="H"
+        // Bits 0..5: 0x20 = kick, 0 = switch off (0xF03D298C, 0xF029A27E).
+        watchdog-register 0x17 evidence="H"
         // Interrupt at pin 0x4A of GPIO bank 2, line 216 (0xF02A7AE6). Register 1 =
         // status, 2 = mask, bits as in Retu: 2 second, 3 minute, 4 day, 5 alarm
         // (0xF016EB2C). Bit 3 moves the clock on the display; nemu raises bits 3 and 5.

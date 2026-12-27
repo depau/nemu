@@ -161,7 +161,9 @@ pub struct I2cState {
     /// When the target will have failed to acknowledge.
     nack_at: Option<u64>,
     targets: Vec<Target>,
-    /// Every transfer so far, in order.
+    /// Keep all of [`I2cState::transfers`].
+    pub(crate) log: bool,
+    /// Every transfer so far, in order, if `log` is set, else only the last.
     pub transfers: Vec<Transfer>,
 }
 
@@ -179,6 +181,9 @@ impl I2cState {
         let target = self.regs[SA as usize / 4] as u16;
         let acked = self.targets.iter().any(|t| t.address == target);
         let read = control & TRANSMIT == 0;
+        if !self.log {
+            self.transfers.clear();
+        }
         self.transfers.push(Transfer { icount, target, read, acked, bytes: Vec::new() });
         self.left = self.regs[CNT as usize / 4];
         self.stat |= BUSY;
@@ -320,6 +325,7 @@ mod tests {
             log: Default::default(),
         };
         RapIntc::new(intc.clone(), &MmioLog::default()).write(0x0C, IRQ); // enable the line
+        c.state.lock().unwrap().log = true;
         (c, intc)
     }
 

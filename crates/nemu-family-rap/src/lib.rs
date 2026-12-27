@@ -52,7 +52,7 @@ pub mod nor;
 pub mod secure_rom;
 
 use std::cell::{Ref, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -64,7 +64,7 @@ use nemu_firmware::FpsxImage;
 use bluetooth::{Bluetooth, BtState};
 use cbus::{Cbus, CbusState};
 use dma::{Dma, DmaState};
-use dsp::{Dsp, DspState};
+use dsp::{Dsp, DspState, Event};
 use gpio::{Gpio, GpioState};
 use i2c::{I2cState, RapI2c};
 use intc::{IntcState, RapIntc};
@@ -884,6 +884,27 @@ impl RapMachine {
     /// from [`RapMachine::flash`] and the clock.
     pub fn powered_off(&self) -> bool {
         self.cbus.lock().unwrap().powered_off
+    }
+
+    /// Collect the sound, the tones and the vibration for [`RapMachine::take_outputs`], from
+    /// now on. Off in a new machine. The phone does the same either way.
+    pub fn set_outputs(&mut self, on: bool) {
+        self.dsp.lock().unwrap().outputs = on.then(VecDeque::new);
+    }
+
+    /// What the phone played since the last call, in order; empty unless
+    /// [`RapMachine::set_outputs`] is on. Take it after each [`RapMachine::run`]: only the
+    /// last 128 events are kept.
+    pub fn take_outputs(&mut self) -> VecDeque<Event> {
+        self.dsp.lock().unwrap().outputs.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+
+    /// Keep every I2C transfer, Bluetooth packet and DSP message from now on, to look at
+    /// later. They grow without limit.
+    pub fn keep_logs(&mut self) {
+        self.i2c.lock().unwrap().log = true;
+        self.bluetooth.lock().unwrap().log = true;
+        self.dsp.lock().unwrap().log = true;
     }
 
     /// Write bytes to a RAM window at `addr`. Panics if the address is not in a RAM window.

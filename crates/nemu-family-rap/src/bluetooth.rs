@@ -151,7 +151,9 @@ pub struct BtState {
     /// Pin interrupts: enabled, and wanted level.
     pub(crate) irq_enabled: u32,
     pub(crate) irq_on_high: u32,
-    /// Every packet so far, in order.
+    /// Keep [`BtState::packets`].
+    pub(crate) log: bool,
+    /// Every packet so far, in order, if `log` is set.
     pub packets: Vec<Packet>,
 }
 
@@ -204,7 +206,9 @@ impl Bluetooth {
             if let Some(a) = answer(&bytes) {
                 s.answers.push_back((sent_at + ANSWER_INSNS, a));
             }
-            s.packets.push(Packet { icount: now, to_chip: true, bytes });
+            if s.log {
+                s.packets.push(Packet { icount: now, to_chip: true, bytes });
+            }
         }
         while s.answers.front().is_some_and(|a| a.0 <= now && dma.receive(RX_DATA, &a.1, bus, &mut intc)) {
             let bytes = s.answers.pop_front().unwrap().1;
@@ -215,7 +219,9 @@ impl Bluetooth {
                 s.clear_at = Some(now + START_INSNS);
                 s.update_irq(&mut intc);
             }
-            s.packets.push(Packet { icount: now, to_chip: false, bytes });
+            if s.log {
+                s.packets.push(Packet { icount: now, to_chip: false, bytes });
+            }
         }
     }
 }

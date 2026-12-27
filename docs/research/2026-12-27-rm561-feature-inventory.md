@@ -72,7 +72,7 @@ Not listed because they are only software and already open: calculator, stopwatc
 
 | To the DSP, resource 0xF3 | Meaning | Answer |
 |---|---|---|
-| 0x30 | start; the boot already sends it, unanswered | 0x31: places and sizes of five buffers |
+| 0x30 | start; the boot already sends it, unanswered | 0x31: places and sizes of four buffers (0xF011F81A reads no fifth) |
 | 0x32 | open (2) or close (0) | 0x33 |
 | 0x34 | samples written: buffer, position, number of blocks | 0x35 with the position, **when they have been played** |
 | 0x36 | wants microphone samples | 0x37 with the position |

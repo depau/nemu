@@ -23,6 +23,7 @@ use std::process::ExitCode;
 use nemu_cpu_arm926::{uc_error, Reg, RegisterARM};
 use nemu_family_rap::{
     bootinfo::{rm561_boot_info, RM561_IMAGE_TABLE, RM561_TAGS},
+    dsp::{Event, Output, SAMPLE_RATE},
     keypad::Key,
     lcd, nor_from_fpsx, RapMachine, COUNTER_TICK_INSNS, ENTRY, NOR_SIZE,
 };
@@ -150,12 +151,12 @@ const END_KEYS: [(u64, Key, &str); 4] = [
     (5_600_000_000, Key::CENTRE, "home"),
     (6_000_000_000, END, "menu"),
 ];
-/// The key for `off`. A long press at the question about the SIM card switches the phone off.
-///
-/// Later, on the home screen, it does not: the startup tune began at 2004 M, and nemu's DSP
-/// never plays it to the end. The firmware then waits 10 s for its music server and resets
-/// (0xF0B7C0B8, "MTC:SD:Shutdown halted by object ID") \[M\].
-const OFF_KEYS: [(u64, Key, &str); 1] = [(1_450_000_000, END_LONG, "no-sim")];
+/// The keys for `off`. A long press on the home screen switches the phone off.
+const OFF_KEYS: [(u64, Key, &str); 3] = [
+    (1_500_000_000, Key::CENTRE, "no-sim"),
+    (4_800_000_000, Key::CENTRE, FIRST_DATE_TIME),
+    (5_600_000_000, END_LONG, "home"),
+];
 /// The end key. It is not in the matrix, so these two are names for [`run`] only.
 const END: Key = Key(100);
 /// The same, held for [`LONG_HOLD`].
@@ -199,8 +200,9 @@ fn loops(m: &mut RapMachine, limit: u64) -> bool {
     if wait >= left || m.run(wait as usize).is_err() {
         return false;
     }
-    // an error here comes back in the next chunk
-    let repeats = (0..STALL_PERIOD).any(|_| m.run(1).is_ok() && state(m) == start);
+    // Twice, because a loop that ends (the check after a flash erase, 0xF01999FA) can be back at
+    // the old count by chance when it runs again. An error here comes back in the next chunk.
+    let repeats = (0..2).all(|_| (0..STALL_PERIOD).any(|_| m.run(1).is_ok() && state(m) == start));
     // stepping left one block in the trail
     repeats && m.run(STALL_PERIOD).is_ok()
 }
@@ -211,7 +213,7 @@ fn clock_unset(m: &mut RapMachine) -> bool {
 }
 
 /// Press `keys` until `limit`. The names of the frames start with `prefix`.
-fn run(m: &mut RapMachine, limit: u64, keys: &[(u64, Key, &str)], prefix: &str) -> Stop {
+fn run(m: &mut RapMachine, limit: u64, keys: &[(u64, Key, &str)], prefix: &str, played: &mut Played) -> Stop {
     let mut keys = keys.iter().flat_map(|&(at, key, screen)| {
         let hold = if key == END_LONG { LONG_HOLD } else { KEY_HOLD };
         [(at, key, Some(screen)), (at + hold, key, None)]
@@ -236,6 +238,7 @@ fn run(m: &mut RapMachine, limit: u64, keys: &[(u64, Key, &str)], prefix: &str) 
         if let Err(e) = m.run(CHUNK) {
             return Stop::Fault(e);
         }
+        played.add(m.take_outputs());
         if m.powered_off() {
             return Stop::Off;
         }
@@ -258,6 +261,44 @@ fn run(m: &mut RapMachine, limit: u64, keys: &[(u64, Key, &str)], prefix: &str) 
     Stop::Clean
 }
 
+/// What the phone played: milliseconds of music and of voice, and the tones and vibrations.
+#[derive(Default)]
+struct Played {
+    music: usize,
+    voice: usize,
+    others: Vec<Event>,
+}
+
+impl Played {
+    fn add(&mut self, events: impl IntoIterator<Item = Event>) {
+        for event in events {
+            match &event.output {
+                Output::Samples { voice: false, samples } => self.music += samples.len() / 96,
+                Output::Samples { voice: true, samples } => self.voice += samples.len() / 8,
+                Output::Cut { .. } => {}
+                Output::Tone { .. } | Output::Vibra { .. } => self.others.push(event),
+            }
+        }
+    }
+
+    fn print(&self) {
+        println!("  sound played: {} ms of music, {} ms of voice", self.music, self.voice);
+        println!("  tones and vibration: {}", self.others.len());
+        for e in &self.others {
+            print!("    {:>10.3} ms  ", e.at as f64 * 1000.0 / SAMPLE_RATE as f64);
+            match e.output {
+                Output::Tone { quarter_hz: [0, 0, 0, 0], .. } => println!("tone off"),
+                Output::Tone { level, quarter_hz } => {
+                    let hz: Vec<_> = quarter_hz.iter().filter(|&&f| f != 0).map(|&f| f64::from(f) / 4.0).collect();
+                    println!("tone {hz:?} Hz, level 0x{level:04X}");
+                }
+                Output::Vibra { level } => println!("vibra {:.0} %", f64::from(level) / 327.67),
+                _ => unreachable!("only tones and vibrations are kept"),
+            }
+        }
+    }
+}
+
 /// Write what the panel shows now.
 fn save_frame(m: &RapMachine, name: &str) {
     // The DRM key's origin stays with the picture (docs/architecture.md, decision 5).
@@ -271,7 +312,7 @@ fn save_frame(m: &RapMachine, name: &str) {
 }
 
 /// Print the state at the stop.
-fn report(m: &RapMachine, stop: &Stop) {
+fn report(m: &RapMachine, stop: &Stop, played: &Played) {
     let what = match stop {
         Stop::Clean => "clean run, icount limit reached".into(),
         Stop::Stall => "stall: a full chunk in a tight loop".into(),
@@ -338,11 +379,7 @@ fn report(m: &RapMachine, stop: &Stop) {
     for d in &dsp.messages {
         println!("    {d}");
     }
-    let events = dsp.events();
-    println!("  tones and vibration: {}", events.len());
-    for e in &events {
-        println!("    {e}");
-    }
+    played.print();
     let cbus = m.cbus.lock().unwrap();
     println!("  CBUS registers used: {}", cbus.log.len());
     for ((device, register, write), (count, last)) in &cbus.log {
@@ -476,6 +513,8 @@ fn main() -> ExitCode {
     let (nor, rtc) = state.map_or((nor, None), |(nor, rtc)| (nor.into(), Some(rtc)));
 
     let mut m = RapMachine::new(nor, &RAM);
+    m.keep_logs();
+    m.set_outputs(true);
     if let Some(rtc) = rtc {
         m.cbus.lock().unwrap().set_rtc(rtc);
     }
@@ -487,8 +526,9 @@ fn main() -> ExitCode {
     m.reg_write(68, RM561_TAGS).unwrap(); // r2
     println!("reset, entry 0x{ENTRY:08X}, tags at 0x{RM561_TAGS:08X}, image table at 0x{RM561_IMAGE_TABLE:08X}");
 
-    let stop = run(&mut m, limit, keys, prefix);
-    report(&m, &stop);
+    let mut played = Played::default();
+    let stop = run(&mut m, limit, keys, prefix, &mut played);
+    report(&m, &stop, &played);
     save_frame(&m, &format!("{prefix}frame"));
     println!("  state hash: {:016x}", state_hash(&mut m));
     if let Err(e) = save_state(&m, &dir) {

@@ -36,17 +36,36 @@
 //!
 //! # Sound and vibration
 //!
-//! Both go to resource 0xF3 of the DSP \[M\]; [`Message::output`] reads them.
+//! Both go to resource 0xF3 of the DSP \[M\]; [`Output`] is what they say.
 //!
 //! | Payload, big-endian | Meaning |
 //! |---|---|
 //! | `01 00`, flags, level, 4 frequencies, 8 bytes | tone (0xF02AFAC8); flags 0 = silence. A frequency is in 1/4 Hz, at most 4000 Hz (0xF02AFA94) |
 //! | phase, `24 00 01 00 0E 00 08 00`, on, level | vibra motor (0xF0119E20); level is signed, 0x7FFF = 100 %, below 0 = brake |
 //!
-//! A tune (AAC, MIDI) takes another way: samples in the shared memory. The DSP
-//! names the places in a table at the start of the IRAM, which the firmware reads
-//! when a tune starts (0xF045404A) \[M\]. nemu's DSP offers none, so tunes are silent
-//! and not logged.
+//! A tune takes another way. The CPU decodes and mixes it, and the DSP plays the samples
+//! from a buffer in the shared memory. The messages have a stream number and the number
+//! below, and the answer is one higher (0xF011F916) \[M\]. nemu's DSP takes the samples at
+//! their rate, by [`samples_at`], and hands them to the host if it wants them. Taurus
+//! (GPL-3.0-or-later, `src/boot/hle_dsp.cpp`) found these messages on the X3-00 and led the
+//! way here; the details are checked in this firmware.
+//!
+//! | Message | Meaning | In the answer |
+//! |---|---|---|
+//! | 0x30 | start of the audio driver; it does nothing before the answer (0xF012227E) | places and sizes of 4 buffers: music, microphone, voice out, voice in |
+//! | 0x32 | open (2) or close (0) a buffer | status, 1 = error |
+//! | 0x34 | play `n` more blocks; the CPU has written up to this place | the place the DSP has reached, sent when it is there |
+//! | 0x36 | record `n` more blocks; the CPU has read up to this place | the same |
+//! | 0x3B, 0x3D | connect, disconnect | the same, and a status |
+//! | 0x3F, 0x51 | routing, effects | a status |
+//!
+//! Music is 48 kHz stereo: blocks of 240 samples left, then 240 right, 24 bits in 32.
+//! The microphone gives silence: nothing writes to its buffers. The table at the start of
+//! the IRAM says how far each stream has got (0xF011E30C) \[M\], in milliseconds \[H\].
+//!
+//! # For the host
+//!
+//! [`crate::RapMachine::set_outputs`] switches [`Event`]s on: samples, tones and vibration.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -73,9 +92,13 @@ const LINES: [(u32, u32); 2] = [(MESSAGE, 19), (LINK, 23)];
 const TO_DSP: u32 = 0x0800_3800;
 const FROM_DSP: u32 = 0x0800_3C00;
 const CELLS: u32 = 16;
-/// Table of the places in the shared memory: version, number of entries, then 8 bytes
-/// for each. The firmware takes "not found" (0xF04540A4) \[M\].
+/// Table of values from the DSP: version, number of entries, then 8 bytes for each, number
+/// << 16 and the value (0xF045404A) \[M\].
 const TABLE: u32 = 0x0800_0000;
+/// The lowest version that has the numbers below (0xD800D124) \[M\].
+const TABLE_VERSION: u32 = 2;
+/// Where the firmware looks for the position in each sample buffer (0xF011E30C) \[M\].
+const POSITION: [u32; 4] = [2, 6, 3, 7];
 /// The DSP sees SDRAM this much lower than the CPU (0xF0453C76) \[M\].
 const DSP_OFFSET: u32 = 0x1000_0000;
 
@@ -92,6 +115,29 @@ const AUDIO: u8 = 0xF3;
 /// Time the DSP takes to start, for each step of the link setup, and to answer
 /// \[I\]. It must not be 0: the handlers clear their line at the end.
 const DELAY_INSNS: u64 = CPU_HZ as u64 / 1000;
+
+/// Rate of the music, and of the clock for everything the DSP plays.
+pub const SAMPLE_RATE: u64 = 48_000;
+
+/// The sample clock: how many samples have gone by since the machine started. `now` is the
+/// guest's time in CPU cycles. All sound takes its time from here.
+pub fn samples_at(now: u64) -> u64 {
+    (u128::from(now) * u128::from(SAMPLE_RATE) / CPU_HZ) as u64
+}
+
+/// Bytes in a block of each sample buffer, and how long it lasts on the sample clock, from
+/// 0xF012154E \[M\]. That the voice buffers run at 8 kHz is \[H, Taurus\].
+const BLOCK: [(u32, u64); 4] = [(0x780, 240), (0x3C0, 240), (0x140, 960), (0x140, 960)];
+const MUSIC: usize = 0;
+const VOICE: usize = 2;
+/// Blocks in each buffer \[I\]. The mixer hands over half a buffer at a time (0xF01215EE)
+/// \[M\], so this is also the delay of the sound: 80 ms for music.
+const BLOCKS: u32 = 16;
+/// Where the sample buffers and those for long messages lie in the shared memory \[I\].
+/// The firmware takes any place in there (0xF0453FB8, 0xF0453A94) \[M\].
+const BUFFER_AT: [u32; 4] = [0, 0x8000, 0xC000, 0xE000];
+const LONG_AT: u32 = 0x1_0000;
+const LONG_SIZE: u32 = 0x40;
 
 type Cell = [u8; 16];
 
@@ -113,69 +159,54 @@ impl std::fmt::Display for Message {
         if shown < self.bytes.len() {
             write!(f, " ... {} bytes", self.bytes.len())?;
         }
-        if self.to_dsp && answer(&self.bytes).is_none() {
+        // see `DspState::audio`
+        let audio = matches!(self.bytes[..], [_, _, _, AUDIO, _, _, _, _, _, 0x30 | 0x32 | 0x3B | 0x3D | 0x3F | 0x51, ..]);
+        if self.to_dsp && !audio && answer(&self.bytes).is_none() {
             write!(f, ", no answer")?;
         }
         write!(f, ", icount {}", self.icount)
     }
 }
 
-/// What a message makes the phone do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What the phone does to the outside.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Output {
-    /// Up to four frequencies in 1/4 Hz, 0 = unused; all 0 = silence. The unit of the
-    /// level is unknown.
+    /// Sound from the buffers: music has 48000 samples per second, left and right in turn;
+    /// voice has 8000, one channel.
+    Samples { voice: bool, samples: Vec<i16> },
+    /// The stream was closed: samples due from now on are not played.
+    Cut { voice: bool },
+    /// The DSP makes a tone, until the next one. Up to four frequencies in 1/4 Hz, 0 =
+    /// unused; all 0 = silence. The unit of the level is unknown.
     Tone { level: u16, quarter_hz: [u16; 4] },
-    /// Drive of the vibra motor, 0x7FFF = 100 %. Below 0 it brakes.
+    /// Drive of the vibra motor until the next one, 0x7FFF = 100 %. Below 0 it brakes, 0 = off.
     Vibra { level: i16 },
 }
 
-impl Output {
-    fn is_off(&self) -> bool {
-        matches!(self, Output::Tone { quarter_hz: [0, 0, 0, 0], .. } | Output::Vibra { level: 0 })
-    }
-}
-
-impl Message {
-    pub fn output(&self) -> Option<Output> {
-        match *self.bytes {
-            [MEDIUM, DEVICE, _, AUDIO, 0, 0x18, _, _, 1, 0, _, _, l0, l1, a0, a1, b0, b1, c0, c1, d0, d1, ..] => {
-                Some(Output::Tone {
-                    level: u16::from_be_bytes([l0, l1]),
-                    quarter_hz: [[a0, a1], [b0, b1], [c0, c1], [d0, d1]].map(u16::from_be_bytes),
-                })
-            }
-            [MEDIUM, DEVICE, _, AUDIO, 0, 0x0E, _, _, _, 0x24, 0, 1, 0, 0x0E, 0, 8, 0, _, l0, l1] => {
-                Some(Output::Vibra { level: i16::from_be_bytes([l0, l1]) })
-            }
-            _ => None,
-        }
-    }
-}
-
-/// A tone or a drive of the motor, until the next one of its kind.
+/// An [`Output`] and when it starts, on the clock of [`samples_at`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event {
-    pub icount: u64,
-    /// In instructions; `None` = still on.
-    pub duration: Option<u64>,
+    pub at: u64,
     pub output: Output,
 }
 
-impl std::fmt::Display for Event {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.output {
-            Output::Tone { level, quarter_hz } => {
-                let hz: Vec<_> = quarter_hz.iter().filter(|&&q| q != 0).map(|&q| f32::from(q) / 4.0).collect();
-                write!(f, "tone: {hz:?} Hz, level 0x{level:04X}")?;
-            }
-            Output::Vibra { level } => write!(f, "vibra: {:+.0} %", f32::from(level) / 327.67)?,
+/// Events kept for a host that does not take them: 5 s of music. The oldest go first, so
+/// the last tone and vibration, which may be a stop, are not lost.
+const MAX_EVENTS: usize = 128;
+
+/// The tone or vibration in a message to the DSP.
+fn output(message: &[u8]) -> Option<Output> {
+    match *message {
+        [MEDIUM, DEVICE, _, AUDIO, 0, 0x18, _, _, 1, 0, _, _, l0, l1, a0, a1, b0, b1, c0, c1, d0, d1, ..] => {
+            Some(Output::Tone {
+                level: u16::from_be_bytes([l0, l1]),
+                quarter_hz: [[a0, a1], [b0, b1], [c0, c1], [d0, d1]].map(u16::from_be_bytes),
+            })
         }
-        match self.duration {
-            Some(d) => write!(f, ", {} ms", d * 1000 / CPU_HZ as u64)?,
-            None => write!(f, ", still on")?,
+        [MEDIUM, DEVICE, _, AUDIO, 0, 0x0E, _, _, _, 0x24, 0, 1, 0, 0x0E, 0, 8, 0, _, l0, l1] => {
+            Some(Output::Vibra { level: i16::from_be_bytes([l0, l1]) })
         }
-        write!(f, ", icount {}", self.icount)
+        _ => None,
     }
 }
 
@@ -197,6 +228,39 @@ fn answer(message: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
+/// Something for the CPU.
+enum Out {
+    Cell(Cell),
+    /// An ISI message that does not fit in a cell.
+    Long(Vec<u8>),
+}
+
+/// The DSP in one of the sample buffers. Times are on the sample clock.
+#[derive(Default)]
+struct Stream {
+    open: bool,
+    /// End of the blocks it was asked for, an offset in the buffer.
+    place: u32,
+    /// When it gets there.
+    end: u64,
+    /// The CPU has already filled or emptied the buffer for this much longer, and the DSP
+    /// goes on.
+    ahead: u64,
+    /// Everything it was asked for since the buffer was opened.
+    total: u64,
+    /// The answer to send at `end`.
+    answer: Option<Vec<u8>>,
+    /// The position in the table, in milliseconds.
+    shown: u32,
+}
+
+impl Stream {
+    /// How far the DSP has got since the buffer was opened.
+    fn position(&self, clock: u64) -> u64 {
+        self.total + clock.min(self.end + self.ahead) - self.end
+    }
+}
+
 #[derive(Default)]
 pub struct DspState {
     /// When line 23 goes up next.
@@ -205,26 +269,28 @@ pub struct DspState {
     rung: bool,
     /// Lines that are up, as bits of the clear register.
     raised: u32,
-    outbox: VecDeque<(u64, Cell)>,
-    /// Every ISI message so far, in order.
+    /// What goes to the CPU, by the time it is due.
+    outbox: VecDeque<(u64, Out)>,
+    /// The shared memory, by its DSP address.
+    shared: u32,
+    /// Buffers for long messages that the CPU has not given back.
+    lent: u32,
+    streams: [Stream; 4],
+    /// What the phone played, if the host wants it.
+    pub(crate) outputs: Option<VecDeque<Event>>,
+    /// Keep [`DspState::messages`].
+    pub(crate) log: bool,
+    /// Every ISI message so far, in order, if `log` is set.
     pub messages: Vec<Message>,
 }
 
 impl DspState {
-    /// The tones and vibrations in [`DspState::messages`], in order.
-    pub fn events(&self) -> Vec<Event> {
-        let mut events: Vec<Event> = Vec::new();
-        for m in &self.messages {
-            let Some(output) = m.output() else { continue };
-            let kind = std::mem::discriminant(&output);
-            if let Some(last) = events.iter_mut().rfind(|e| std::mem::discriminant(&e.output) == kind) {
-                last.duration.get_or_insert(m.icount - last.icount);
-            }
-            if !output.is_off() {
-                events.push(Event { icount: m.icount, duration: None, output });
-            }
+    fn emit(&mut self, at: u64, output: Output) {
+        let Some(events) = &mut self.outputs else { return };
+        if events.len() == MAX_EVENTS {
+            events.pop_front();
         }
-        events
+        events.push_back(Event { at, output });
     }
 
     fn update_irq(&self, intc: &mut IntcState) {
@@ -233,15 +299,91 @@ impl DspState {
         }
     }
 
-    /// Queue an ISI message of up to 14 bytes.
-    // ponytail: longer ones need a buffer in the shared memory (0xF0454154).
+    fn queue(&mut self, at: u64, out: Out) {
+        let i = self.outbox.partition_point(|o| o.0 <= at);
+        self.outbox.insert(i, (at, out));
+    }
+
+    /// Queue an ISI message.
     fn send(&mut self, at: u64, bytes: &[u8]) {
+        if bytes.len() > 14 {
+            return self.queue(at, Out::Long(bytes.into()));
+        }
         let mut cell = [0; 16];
         let (head, tail) = bytes.split_at(bytes.len().min(10));
         cell[..head.len()].copy_from_slice(head);
         cell[11] = 0x04;
         cell[12..12 + tail.len()].copy_from_slice(tail);
-        self.outbox.push_back((at, cell));
+        self.queue(at, Out::Cell(cell));
+    }
+
+    /// The answer to a message for the audio side, and the buffer whose blocks it waits for.
+    /// See the module doc.
+    fn audio(&mut self, now: u64, body: &[u8], bus: &mut PhysBus) -> Option<(Vec<u8>, Option<usize>)> {
+        let clock = samples_at(now);
+        let answer = match *body {
+            [stream, 0x30, ..] => {
+                let starts = BUFFER_AT.map(|at| self.shared + at);
+                let sizes = BLOCK.map(|(bytes, _)| bytes * BLOCKS);
+                let places = starts.into_iter().chain(sizes).flat_map(u32::to_be_bytes);
+                [stream, 0x31, 0, 0].into_iter().chain(places).collect()
+            }
+            [stream, 0x32, 0, buffer @ 0..=3, 0, open, ..] => {
+                let n = usize::from(buffer);
+                // The mixer waits for a late 0x35 even in its next stream, and would count
+                // the blocks there (0xF011F756) [M]. That the DSP gives them back here is [I].
+                if let Some(last) = self.streams[n].answer.take() {
+                    self.send(now + DELAY_INSNS, &last);
+                }
+                if open != 0 {
+                    self.streams[n] = Stream { open: true, ..Stream::default() };
+                } else {
+                    let s = &mut self.streams[n];
+                    *s = Stream { total: s.position(clock), end: clock, ..Stream::default() };
+                    if n == MUSIC || n == VOICE {
+                        self.emit(clock, Output::Cut { voice: n == VOICE });
+                    }
+                }
+                vec![stream, 0x33, 0, 0, 0, 0]
+            }
+            [stream, id @ (0x34 | 0x36), 0, buffer @ 0..=3, w0, w1, w2, w3, n0, n1, ..] => {
+                let n = usize::from(buffer);
+                let (bytes, time) = BLOCK[n];
+                let size = bytes * BLOCKS;
+                let (cpu, blocks) = (u32::from_be_bytes([w0, w1, w2, w3]), u32::from_be_bytes([0, 0, n0, n1]));
+                let s = &mut self.streams[n];
+                // later than what it had left: there was a gap
+                let start = s.end.max(clock.saturating_sub(s.ahead));
+                let known = s.ahead;
+                let new = s.place + (known / time) as u32 * bytes;
+                s.end = start + u64::from(blocks) * time;
+                s.total += u64::from(blocks) * time;
+                s.place = (s.place + blocks * bytes) % size;
+                s.ahead = u64::from(cpu.wrapping_add(size - s.place) % size / bytes) * time;
+                let place = s.place.to_be_bytes();
+                // The blocks the CPU has added since the last time. The DSP gets to them at
+                // `start + known`, which is never in the past.
+                let added = (s.end + s.ahead).saturating_sub(start + known) / time;
+                if id == 0x34 && self.outputs.is_some() {
+                    let base = (self.shared + BUFFER_AT[n]).wrapping_add(DSP_OFFSET);
+                    let places = (0..added as u32).map(|i| base + (new + i * bytes) % size);
+                    let samples = places.flat_map(|at| samples(bus, at, n == VOICE)).collect();
+                    self.emit(start + known, Output::Samples { voice: n == VOICE, samples });
+                }
+                return Some((vec![stream, id + 1, 0, buffer, place[0], place[1], place[2], place[3]], Some(n)));
+            }
+            [stream, id @ (0x3B | 0x3D), a, b, ..] => vec![stream, id + 1, a, b, 0, 0],
+            [stream, id @ (0x3F | 0x51), ..] => vec![stream, id + 1, 0, 0],
+            _ => return None,
+        };
+        Some((answer, None))
+    }
+
+    /// Log a message, but not the 50 per second of a stream.
+    fn note(&mut self, message: Message) {
+        if self.log && !matches!(message.bytes[..], [_, _, _, AUDIO, _, _, _, _, _, 0x34..=0x37, ..]) {
+            self.messages.push(message);
+        }
     }
 
     /// Take one cell from the CPU.
@@ -253,7 +395,19 @@ impl DspState {
             // Its own first message to it would come only after 33 s, so the DSP
             // must speak first [M]. That it says it is alive is a guess [I].
             (1, 0x18) => {
+                self.shared = u32::from_le_bytes(cell[12..].try_into().unwrap());
                 self.send(now + DELAY_INSNS, &[MEDIUM, 0, DEVICE, ALIVE, 0, 4, 0, 0, 0, 0]);
+                return Some(());
+            }
+            // buffers of long messages come back
+            (2, 0x19) => {
+                for (bit, at) in [(1, 0), (2, 4), (4, 12)] {
+                    let address = u32::from_le_bytes(cell[at..at + 4].try_into().unwrap());
+                    if cell[8] & bit != 0 {
+                        let slot = address.wrapping_sub(self.shared + LONG_AT) / LONG_SIZE;
+                        self.lent &= !1u32.checked_shl(slot).unwrap_or(0);
+                    }
+                }
                 return Some(());
             }
             (0, 0x04) => cell[..10].iter().chain(&cell[12..]).copied().take(len).collect(),
@@ -266,7 +420,7 @@ impl DspState {
                 free[8] = 1;
                 free[10] = 2;
                 free[11] = 0x19;
-                self.outbox.push_back((now + DELAY_INSNS, free));
+                self.queue(now + DELAY_INSNS, Out::Cell(free));
                 bytes
             }
             _ => return None,
@@ -274,7 +428,20 @@ impl DspState {
         if let Some(a) = answer(&bytes) {
             self.send(now + DELAY_INSNS, &a);
         }
-        self.messages.push(Message { icount: now, to_dsp: true, bytes });
+        if let [MEDIUM, DEVICE, from, AUDIO, _, _, to, object, body @ ..] = &bytes[..] {
+            if let Some((body, buffer)) = self.audio(now, body, bus) {
+                let len = (body.len() as u16 + 2).to_be_bytes();
+                let answer = [&[MEDIUM, *from, DEVICE, AUDIO, len[0], len[1], *object, *to], &body[..]].concat();
+                match buffer {
+                    Some(n) => self.streams[n].answer = Some(answer),
+                    None => self.send(now + DELAY_INSNS, &answer),
+                }
+            }
+        }
+        if let Some(output) = self.outputs.as_ref().and_then(|_| output(&bytes)) {
+            self.emit(samples_at(now), output);
+        }
+        self.note(Message { icount: now, to_dsp: true, bytes });
         Some(())
     }
 
@@ -283,9 +450,9 @@ impl DspState {
         if self.link_at.is_some_and(|t| t <= now) {
             self.link_at = None;
             self.raised |= LINK;
-            // version 0, no entries
-            for at in [TABLE, TABLE + 4] {
-                bus.store(at, [0; 4]).ok();
+            let entries = POSITION.iter().flat_map(|number| [number << 16, 0]);
+            for (at, word) in (TABLE..).step_by(4).zip([TABLE_VERSION, POSITION.len() as u32].into_iter().chain(entries)) {
+                bus.store(at, word.to_le_bytes()).ok();
             }
         }
         if std::mem::take(&mut self.rung) {
@@ -295,16 +462,68 @@ impl DspState {
                 }
             }
         }
-        while self.outbox.front().is_some_and(|c| c.0 <= now && put_cell(bus, &c.1)) {
-            let (_, cell) = self.outbox.pop_front().unwrap();
-            self.raised |= MESSAGE;
-            if cell[11] == 0x04 {
-                let bytes = cell[..10].iter().chain(&cell[12..]).copied().take(cell[5] as usize + 6).collect();
-                self.messages.push(Message { icount: now, to_dsp: false, bytes });
+        let clock = samples_at(now);
+        for n in 0..self.streams.len() {
+            let s = &mut self.streams[n];
+            if s.open {
+                let ms = (s.position(clock) * 1000 / SAMPLE_RATE) as u32;
+                if ms != s.shown {
+                    s.shown = ms;
+                    bus.store(TABLE + 12 + 8 * n as u32, ms.to_le_bytes()).ok();
+                }
             }
+            if s.answer.is_some() && s.end <= clock {
+                let answer = s.answer.take().unwrap();
+                self.send(now, &answer);
+            }
+        }
+        while self.outbox.front().is_some_and(|o| o.0 <= now) {
+            let sent = match &self.outbox[0].1 {
+                Out::Cell(cell) => put_cell(bus, cell),
+                Out::Long(bytes) => {
+                    let slot = self.lent.trailing_ones();
+                    let address = self.shared + LONG_AT + slot * LONG_SIZE;
+                    let memory = address.wrapping_add(DSP_OFFSET);
+                    let mut cell = [0; 16];
+                    cell[..4].copy_from_slice(&address.to_le_bytes());
+                    cell[4..6].copy_from_slice(&bytes[4..6]);
+                    cell[11] = 0x16;
+                    cell[12..].copy_from_slice(&address.to_le_bytes());
+                    let sent = slot < 32
+                        && (memory..).zip(address.to_be_bytes().iter().chain(bytes)).all(|(at, &b)| bus.store_ram(at, b))
+                        && put_cell(bus, &cell);
+                    self.lent |= u32::from(sent).checked_shl(slot).unwrap_or(0);
+                    sent
+                }
+            };
+            if !sent {
+                break;
+            }
+            self.raised |= MESSAGE;
+            let bytes = match self.outbox.pop_front().unwrap().1 {
+                Out::Cell(cell) if cell[11] == 0x04 => {
+                    cell[..10].iter().chain(&cell[12..]).copied().take(cell[5] as usize + 6).collect()
+                }
+                Out::Cell(_) => continue,
+                Out::Long(bytes) => bytes,
+            };
+            self.note(Message { icount: now, to_dsp: false, bytes });
         }
         self.update_irq(intc);
     }
+}
+
+/// The block of sound at this address, in 16 bits.
+fn samples(bus: &mut PhysBus, block: u32, voice: bool) -> Vec<i16> {
+    // the mixer only writes to RAM
+    if voice {
+        return (0..160).map(|i| bus.load(block + 2 * i).map_or(0, i16::from_le_bytes)).collect();
+    }
+    let mut sample = |i: u32| bus.load(block + 4 * i).map_or(0, i32::from_le_bytes) >> 8;
+    (0..240)
+        .flat_map(|i| [sample(i), sample(i + 240)])
+        .map(|s| s.clamp(i16::MIN.into(), i16::MAX.into()) as i16)
+        .collect()
 }
 
 /// Both halves of a ring header: cells written, cells read from the other ring.
@@ -388,43 +607,28 @@ impl Component for Dsp {
 mod tests {
     use super::*;
 
-    /// Messages of a run: a key tone, then one pulse of the vibra motor.
     #[test]
-    fn tones_and_vibration_become_events() {
+    fn a_message_is_a_tone_a_vibration_or_neither() {
         let tone = |flags, level: [u8; 2], hz: [u8; 2]| {
             let mut bytes = vec![0x12, 0x7C, 0, 0xF3, 0, 0x18, 6, 0x49, 1, 0, 0, flags];
             bytes.extend([level, hz, [0, 0], [0, 0], [0, 0], [0xFF, 0x0A], [0xFF, 0], [0, 0x0A]].concat());
-            bytes
+            output(&bytes)
         };
-        let vibra = |phase, level: i16| {
-            let mut bytes = vec![0x12, 0x7C, 0, 0xF3, 0, 0x0E, 6, 0x35, phase, 0x24, 0, 1, 0, 0x0E, 0, 8, 0, 1];
+        assert_eq!(tone(0xE1, [0x20, 0x13], [0x0E, 0x10]), Some(Output::Tone { level: 0x2013, quarter_hz: [3600, 0, 0, 0] }));
+        assert_eq!(tone(0, [0, 0], [0, 0]), Some(Output::Tone { level: 0, quarter_hz: [0; 4] }));
+        let block = |id, kind, level: i16| {
+            let mut bytes = vec![0x12, 0x7C, 0, 0xF3, 0, 0x0E, 6, 0x35, 1, id, 0, 1, 0, kind, 0, 8, 0, 1];
             bytes.extend(level.to_be_bytes());
-            bytes
+            output(&bytes)
         };
-        let ms = CPU_HZ as u64 / 1000;
-        let sent = [
-            (0, tone(0xE1, [0x20, 0x13], [0x0E, 0x10])),
-            (40, vibra(1, 0x7FFF)),
-            (80, vibra(0, 0x3BEA)),
-            (100, tone(0, [0, 0], [0, 0])),
-            (290, vibra(0, -0x7FFF)),
-            (295, vibra(2, 0)),
-            (300, vibra(0, 0)), // off again: changes nothing
-            (400, vec![0x12, 0x7C, 0, 0xF3, 0, 0x0E, 6, 0x35, 1, 0x1D, 0, 1, 0, 0x0C, 0, 8, 0, 3, 0, 0]),
-            (500, vibra(1, 0x7FFF)),
-        ];
-        let messages = sent.map(|(at, bytes)| Message { icount: at * ms, to_dsp: true, bytes });
-        let state = DspState { messages: messages.into(), ..Default::default() };
-        let shown: Vec<String> = state.events().iter().map(|e| e.to_string()).collect();
-        assert_eq!(
-            shown,
-            [
-                "tone: [900.0] Hz, level 0x2013, 100 ms, icount 0",
-                "vibra: +100 %, 40 ms, icount 9400000",
-                "vibra: +47 %, 210 ms, icount 18800000",
-                "vibra: -100 %, 5 ms, icount 68150000",
-                "vibra: +100 %, still on, icount 117500000",
-            ]
-        );
+        assert_eq!(block(0x24, 0x0E, -0x7FFF), Some(Output::Vibra { level: -0x7FFF }));
+        assert_eq!(block(0x1D, 0x0C, 3), None);
+    }
+
+    /// Splitting the time must not lose samples, and 19 days fit in no `u64` product.
+    #[test]
+    fn the_sample_clock_does_not_drift() {
+        assert_eq!(samples_at(CPU_HZ as u64 * 86_400 * 365), SAMPLE_RATE * 86_400 * 365);
+        assert_eq!(samples_at(CPU_HZ as u64 - 1), SAMPLE_RATE - 1);
     }
 }

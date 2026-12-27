@@ -1,5 +1,5 @@
 use nemu_cpu_arm926::{uc_error, RegisterARM};
-use nemu_family_rap::*;
+use nemu_family_rap::{dsp::Output, *};
 use nemu_firmware::{load_fpsx, FpsxImage, FpsxRecord};
 
 fn record(flash_addr: u32, words: &[u32]) -> FpsxRecord {
@@ -511,6 +511,7 @@ fn bluetooth_negotiation_goes_through_dma_and_cts() {
 #[test]
 fn bluetooth_answers_only_packets_seen_in_the_boot() {
     let mut m = bluetooth_machine();
+    m.keep_logs();
     m.run(20 * MS).unwrap();
     m.cpu.bus_mut().write32(0x2003_1DD4, 0x20).unwrap();
     // HCI reset is not among them; write BD_ADDR is
@@ -547,8 +548,9 @@ fn dsp_send(m: &mut RapMachine, n: u32, taken: u32, cell: &[u8; 16]) {
 
 /// Start the DSP and set the link up as the firmware does.
 fn dsp_machine() -> RapMachine {
-    let ram = [(0x0800_0000, 0x4000), (0x1800_0000, 0x1000)];
+    let ram = [(0x0800_0000, 0x4000), (0x1800_0000, 0x1000), (0x19F0_0000, 0x1_1000)];
     let mut m = machine(vec![record(ENTRY_FLASH, &[0xEAFF_FFFE])], &ram);
+    m.keep_logs();
     for line in [19, 23] {
         m.cpu.bus_mut().write32(0x4000_000C, line).unwrap();
     }
@@ -619,6 +621,154 @@ fn dsp_reads_long_messages_from_memory_and_gives_the_buffer_back() {
     assert_eq!(bus.read32(FROM_DSP), Ok(0), "both counters wrapped");
     assert_eq!(bus.read32(FROM_DSP + 4 + 15 * 16), Ok(0x0800_0100));
     assert_eq!(bus.read32(FROM_DSP + 4 + 15 * 16 + 8), Ok(0x1902_0001), "free the first address");
+}
+
+/// Send message `n` for the audio side, as a long one.
+fn audio_send(m: &mut RapMachine, n: u32, taken: u32, body: &[u8]) {
+    let mut message = vec![0x12, 0x7C, 0, 0xF3, 0, body.len() as u8 + 2, 6, 0x49];
+    message.extend(body);
+    m.write_ram(0x1800_0100, &message);
+    let mut cell = [0; 16];
+    cell[..6].copy_from_slice(&message[..6]);
+    cell[11] = 6;
+    cell[12..].copy_from_slice(&0x0800_0100u32.to_le_bytes());
+    dsp_send(m, n, taken, &cell);
+}
+
+/// How many cells the DSP has sent, and the body of the last, a long message, as the
+/// driver finds it (0xF0454154).
+fn audio_answer(m: &mut RapMachine) -> (u32, Vec<u8>) {
+    let bus = m.cpu.bus_mut();
+    let sent = bus.read32(FROM_DSP).unwrap() & 0x1F;
+    let mut cell = [0; 16];
+    bus.read_block(FROM_DSP + 4 + (sent - 1) % 16 * 16, &mut cell).unwrap();
+    assert_eq!(cell[10..12], [0, 0x16], "a long message");
+    let at = u32::from_le_bytes(cell[12..].try_into().unwrap()) + 0x1000_0000;
+    let mut message = vec![0; usize::from(cell[5]) + 10];
+    bus.read_block(at, &mut message).unwrap();
+    message[..4].reverse();
+    assert_eq!(message[..4], cell[..4], "the buffer's mark");
+    assert_eq!(message[4..8], [0x12, 0, 0x7C, 0xF3]);
+    (sent, message[12..].to_vec())
+}
+
+#[test]
+fn dsp_plays_at_the_rate_of_the_samples() {
+    let mut m = dsp_machine();
+    dsp_send(&mut m, 0, 0, &DSP_HELLO);
+    m.run(3 * MS).unwrap();
+    audio_send(&mut m, 1, 1, &[0, 0x30, 0, 0]);
+    m.run(3 * MS).unwrap();
+    // cell 2 gives the buffer of the request back, cell 3 is the answer
+    let (sent, places) = audio_answer(&mut m);
+    assert_eq!((sent, &places[..8]), (3, &[0, 0x31, 0, 0, 9, 0xF0, 0, 0][..]));
+    assert_eq!(places[20..24], [0, 0, 0x78, 0], "two halves of 8 blocks");
+
+    // both halves are full; each lasts 40 ms
+    let play = |half: u8| [0, 0x34, 0, 0, 0, 0, half * 0x3C, 0, 0, 8, 0, 1, 2, 0];
+    audio_send(&mut m, 2, 3, &play(0));
+    m.run(39 * MS).unwrap();
+    assert_eq!(m.cpu.bus_mut().read32(FROM_DSP).unwrap() & 0x1F, 4, "still playing");
+    m.run(3 * MS).unwrap();
+    assert_eq!(audio_answer(&mut m), (5, vec![0, 0x35, 0, 0, 0, 0, 0x3C, 0]));
+    // 2 ms late, but the DSP went on with the other half
+    audio_send(&mut m, 3, 5, &play(1));
+    m.run(37 * MS).unwrap();
+    assert_eq!(m.cpu.bus_mut().read32(FROM_DSP).unwrap() & 0x1F, 6);
+    m.run(3 * MS).unwrap();
+    assert_eq!(audio_answer(&mut m), (7, vec![0, 0x35, 0, 0, 0, 0, 0, 0]));
+
+    // closing gives back what was still to play, before the answer to the close
+    audio_send(&mut m, 4, 7, &play(0));
+    m.run(3 * MS).unwrap();
+    audio_send(&mut m, 5, 8, &[1, 0x32, 0, 0, 0, 0, 0, 1, 0, 3, 2, 0, 0, 0]);
+    m.run(3 * MS).unwrap();
+    let dsp = m.dsp.lock().unwrap();
+    assert_eq!(dsp.messages.last().unwrap().bytes[8..], [1, 0x33, 0, 0, 0, 0]);
+    drop(dsp);
+    assert_eq!(m.cpu.bus_mut().read32(FROM_DSP).unwrap() & 0x1F, 11, "0x35, 0x33 and a buffer");
+
+    // four long messages so far; the first three buffers come back, the next goes there
+    let mark = |n: u32| (0x09F1_0000 + n * 0x40u32).to_le_bytes();
+    let mut free = [0; 16];
+    free[..4].copy_from_slice(&mark(0));
+    free[4..8].copy_from_slice(&mark(1));
+    free[8..12].copy_from_slice(&[7, 0, 2, 0x19]);
+    free[12..].copy_from_slice(&mark(2));
+    dsp_send(&mut m, 6, 11, &free);
+    audio_send(&mut m, 7, 11, &[0, 0x30, 0, 0]);
+    m.run(3 * MS).unwrap();
+    assert_eq!(audio_answer(&mut m).0, 13);
+    assert_eq!(m.cpu.bus_mut().read32(FROM_DSP + 4 + 12 * 16 + 12), Ok(0x09F1_0000));
+}
+
+/// Send message `n` for the audio side, when the CPU has taken everything, and wait 3 ms.
+fn audio_ask(m: &mut RapMachine, n: u32, body: &[u8]) {
+    let taken = m.cpu.bus_mut().read32(FROM_DSP).unwrap() & 0x1F;
+    audio_send(m, n, taken, body);
+    m.run(3 * MS).unwrap();
+}
+
+#[test]
+fn dsp_gives_the_host_each_sample_once_and_ahead_of_time() {
+    let mut m = dsp_machine();
+    dsp_send(&mut m, 0, 0, &DSP_HELLO);
+    m.run(3 * MS).unwrap();
+    m.set_outputs(true);
+    // the left channel of each block starts with its number
+    for block in 0..16 {
+        m.write_ram(0x19F0_0000 + block * 0x780, &((block as i32 + 1) << 8).to_le_bytes());
+    }
+    let open = |open: u8| [0, 0x32, 0, 0, 0, open, 0, 1, 0, 3, 2, 0, 0, 0];
+    let play = |half: u8| [0, 0x34, 0, 0, 0, 0, half * 0x3C, 0, 0, 8, 0, 1, 2, 0];
+    audio_ask(&mut m, 1, &[0, 0x30, 0, 0]);
+    audio_ask(&mut m, 2, &open(1));
+    for (n, half) in [(3, 0), (4, 1), (5, 0)] {
+        audio_ask(&mut m, n, &play(half));
+        m.run(37 * MS).unwrap();
+    }
+    m.run(10 * MS).unwrap();
+    audio_ask(&mut m, 6, &open(0));
+
+    let outputs = m.take_outputs();
+    let start = outputs[0].at;
+    let mut due = start;
+    let mut blocks: Vec<i16> = Vec::new();
+    for event in &outputs {
+        match &event.output {
+            Output::Samples { voice: false, samples } => {
+                assert_eq!(event.at, due, "no gap");
+                due += samples.len() as u64 / 2;
+                assert!(samples.iter().skip(1).step_by(2).all(|&right| right == 0));
+                blocks.extend(samples.iter().step_by(240 * 2));
+            }
+            other => assert_eq!(*other, Output::Cut { voice: false }),
+        }
+    }
+    assert_eq!(blocks, (1..=16).chain(1..=16).collect::<Vec<_>>());
+    let cut = outputs.back().unwrap();
+    assert!(cut.output == Output::Cut { voice: false } && cut.at < due);
+    // the table says how far it got
+    let played = (cut.at - start) / 48;
+    assert!((120..160).contains(&played), "{played} ms");
+    assert!(played - u64::from(m.cpu.bus_mut().read32(0x0800_000C).unwrap()) <= 1);
+    assert!(m.take_outputs().is_empty());
+}
+
+#[test]
+fn dsp_records_silence_at_the_rate_of_the_microphone() {
+    let mut m = dsp_machine();
+    dsp_send(&mut m, 0, 0, &DSP_HELLO);
+    m.run(3 * MS).unwrap();
+    audio_ask(&mut m, 1, &[0, 0x30, 0, 0]);
+    audio_ask(&mut m, 2, &[0, 0x32, 0, 3, 0, 1, 0, 1, 0, 3, 2, 0, 0, 0]);
+    // 8 blocks of 20 ms, nothing read yet (0xF0121A6A)
+    audio_ask(&mut m, 3, &[0, 0x36, 0, 3, 0, 0, 0, 0, 0, 8]);
+    let sent = m.cpu.bus_mut().read32(FROM_DSP).unwrap() & 0x1F;
+    m.run(155 * MS).unwrap();
+    assert_eq!(m.cpu.bus_mut().read32(FROM_DSP).unwrap() & 0x1F, sent);
+    m.run(5 * MS).unwrap();
+    assert_eq!(audio_answer(&mut m), (sent + 1, vec![0, 0x37, 0, 3, 0, 0, 0x0A, 0]));
 }
 
 #[test]
