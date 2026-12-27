@@ -10,3 +10,4 @@ repository.workspace = true
 nemu-core = { path = "../nemu-core" }
 nemu-cpu-arm926 = { path = "../nemu-cpu-arm926" }
 nemu-profile = { path = "../nemu-profile" }
+nemu-gsm = { path = "../nemu-gsm" }

@@ -486,7 +486,13 @@ github.com/oddurs/3310, made after the original, has 658, 478, 378, 298, 228, 17
 **The battery's bars** follow the voltage only at the start: 3.5 to 4.1 V are 1 to 4 bars. While the phone runs, 5.79 did not
 take a change within 15 minutes.
 
-The host runs it, saves it (flash, clock, SIM card) and imports its firmware. Not there yet: an IMEI, a network and speech, the charger, the serial port, and the settings of the user's own phone.
+**The network** \[H, 5.79 and 6.39\]. `radio.rs` answers the DSP's packets with the cell of nemu-gsm; what they mean is from
+bitplane's documents. Both versions ask the same: 0x55 (all channels), 0x56 (is there a cell), 0x02 (tune), 0x0C (access
+burst), 0x1B (block). They register about 7 s after the start and show four bars and "001 01": the phone takes names from a
+table in its language pack, where the test network has none (244 07 is "NOKIA" there), and not from the network, nor from the
+SIM card (6F46, 6F14 and 6F16 tried). Not done: neighbours (0x0F, 0x11), speech, calls.
+
+The host runs it, saves it (flash, clock, SIM card) and imports its firmware. Not there yet: an IMEI, speech, the charger, the serial port, and the settings of the user's own phone.
 
 What Nokia's firmware 5.79 says about the hardware \[M\]: it switches off at the start if the ADC reads the battery's
 type as something other than 0 to 140, 205 to 292 or 490 to 999 (0x2E0B26). A resistor of 75 kOhm falls in there only with

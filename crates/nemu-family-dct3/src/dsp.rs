@@ -1,5 +1,5 @@
 //! What the DSP answers, without running its program: as much as Nokia's firmware needs to start.
-//! It hears no network and knows no speech, but it makes the tones of the keys.
+//! It knows no speech, but it makes the tones of the keys. A network is in `radio.rs`.
 //!
 //! The two processors share 4 KB of memory. The layout is from bitplane's documents
 //! (dsp_service_transport_contract.md, dsp_shared_memory_transitions.md in nokia-dct3-re) \[M\];
@@ -21,7 +21,7 @@
 
 use std::collections::VecDeque;
 
-use crate::mad2::CLOCK;
+use crate::{mad2::CLOCK, radio::Radio};
 
 const TO_DSP: u32 = 0x0A4;
 const TO_DSP_READ: u32 = 0x0A6;
@@ -57,11 +57,13 @@ pub(crate) struct Dsp {
     waiting: VecDeque<Vec<u16>>,
     /// The result of a search, and when it is there.
     search: Option<(u64, Vec<Vec<u16>>)>,
+    /// `None`: there is no network.
+    pub(crate) radio: Option<Radio>,
 }
 
 impl Dsp {
     pub(crate) fn new() -> Self {
-        Dsp { memory: vec![0; 0x1000], due: u64::MAX, waiting: VecDeque::new(), search: None }
+        Dsp { memory: vec![0; 0x1000], due: u64::MAX, waiting: VecDeque::new(), search: None, radio: None }
     }
 
     fn word(&self, at: u32) -> u16 {
@@ -122,6 +124,11 @@ impl Dsp {
                 start = end;
                 break;
             }
+            let body: Vec<u8> = (1..size).flat_map(|i| self.word(at(i)).to_be_bytes()).take(length.into()).collect();
+            if self.radio.as_mut().is_some_and(|radio| radio.hear(now, kind, &body)) {
+                start = (start + size) % TO_DSP_SIZE;
+                continue;
+            }
             match kind {
                 // "Are you there?"
                 0x70 if self.word(at(1)) == 0x0D00 => self.waiting.push_back(vec![0x0274, 0x0D00]),
@@ -143,11 +150,19 @@ impl Dsp {
         if let Some((_, result)) = self.search.take_if(|(at, _)| now >= *at) {
             self.waiting.extend(result);
         }
+        while let Some(packet) = self.radio.as_mut().and_then(|radio| radio.take(now)) {
+            let start = [packet.len() as u8 - 1, packet[0]];
+            let words = packet[1..].chunks(2).map(|two| u16::from_be_bytes([two[0], two.get(1).copied().unwrap_or(0)]));
+            self.waiting.push_back([u16::from_be_bytes(start)].into_iter().chain(words).collect());
+        }
         lines.packet = self.send();
         if !self.waiting.is_empty() {
             self.due = now + DELAY;
         } else if let Some((at, _)) = self.search {
             self.due = at;
+        }
+        if let Some(radio) = &self.radio {
+            self.due = self.due.min(radio.due(now));
         }
         lines
     }

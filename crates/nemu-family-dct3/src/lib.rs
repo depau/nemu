@@ -35,6 +35,7 @@ mod dsp;
 mod flash;
 pub mod lcd;
 pub mod mad2;
+mod radio;
 mod settings;
 mod simi;
 
@@ -46,6 +47,8 @@ use nemu_cpu_arm926::{uc_error, Arm7tdmiBe, Bus, Cpu, RegisterARM};
 pub use board::Board;
 use card::Card;
 use dsp::Dsp;
+use radio::Radio;
+pub use nemu_gsm::Network;
 use flash::Flash;
 use lcd::Lcd;
 use mad2::Mad2;
@@ -336,6 +339,26 @@ impl Dct3Machine {
         let mut card = Card::new();
         card.restore(saved.unwrap_or_default());
         self.hardware.borrow_mut().mad2.simi.card = Some(card);
+    }
+
+    /// Put it into a GSM network, before the first [`Dct3Machine::run`].
+    pub fn start_network(&mut self, network: Network) {
+        self.hardware.borrow_mut().dsp.radio = Some(Radio::new(network));
+    }
+
+    /// The time that the network tells: seconds since 1970 in UTC, and the time zone in quarters of
+    /// an hour east of it.
+    pub fn set_network_clock(&mut self, utc: u64, zone: i8) {
+        let mut hardware = self.hardware.borrow_mut();
+        let now = hardware.now;
+        if let Some(radio) = &mut hardware.dsp.radio {
+            radio.set_clock(now, utc, zone);
+        }
+    }
+
+    /// Has the phone registered with the network?
+    pub fn is_registered(&self) -> bool {
+        self.hardware.borrow().dsp.radio.as_ref().is_some_and(Radio::registered)
     }
 
     /// What the phone wrote to the SIM card, such as names and messages. `None` without one.

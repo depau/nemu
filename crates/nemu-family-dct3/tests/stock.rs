@@ -40,7 +40,9 @@ fn press(phone: &mut Dct3Machine, key: &str, ms: u64) -> String {
 
 #[test]
 fn waits_for_a_sim_and_takes_keys() {
-    [(V5_79, false), (V5_79, true), (V6_39, true)].map(|(firmware, new)| keys_change_the_volume(firmware, new));
+    keys_change_the_volume(V5_79, false);
+    keys_change_the_volume(V5_79, true);
+    keys_change_the_volume(V6_39, true);
 }
 
 fn keys_change_the_volume(firmware: &str, new: bool) {
@@ -73,6 +75,26 @@ fn a_new_phone_starts_to_standby() {
     // it looks for a network every 31 s, and would start again if the DSP did not answer
     phone.run(200_000 * MS).unwrap();
     assert_eq!((phone.lcd().to_string(), phone.reboots(), phone.powered_off()), (standby, 0, false));
+}
+
+#[test]
+fn a_phone_finds_the_network() {
+    for (firmware, new) in [(V5_79, true), (V6_39, true), (V5_79, false)] {
+        let Some(mut phone) = phone_with(firmware, new) else { return };
+        phone.insert_fake_sim(None);
+        phone.start_network(nemu_family_dct3::Network::default());
+        phone.run(25_000 * MS).unwrap();
+        assert!(phone.is_registered(), "{firmware}");
+        if !new {
+            continue; // it asks for the time first
+        }
+        // bars at the left edge, from the top on
+        let standby = phone.lcd().to_string();
+        assert!(standby.lines().take(3).all(|line| line.starts_with("████")), "{standby}");
+        // it stays, and does not register again and again
+        phone.run(60_000 * MS).unwrap();
+        assert!(phone.lcd().to_string() == standby && phone.reboots() == 0);
+    }
 }
 
 #[test]
@@ -132,7 +154,8 @@ fn a_saved_phone_goes_on() {
 
 #[test]
 fn keys_click_and_the_nokia_tune_plays() {
-    [V5_79, V6_39].map(clicks_and_tune);
+    clicks_and_tune(V5_79);
+    clicks_and_tune(V6_39);
 }
 
 fn clicks_and_tune(firmware: &str) {
@@ -175,7 +198,8 @@ fn clicks_and_tune(firmware: &str) {
 /// The original takes 658 ms for a step at level 1, says github.com/oddurs/3310.
 #[test]
 fn the_snake_of_a_new_phone_starts_slowly() {
-    [V5_79, V6_39].map(snake);
+    snake(V5_79);
+    snake(V6_39);
 }
 
 fn snake(firmware: &str) {

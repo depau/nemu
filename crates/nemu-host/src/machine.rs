@@ -213,6 +213,12 @@ pub(crate) struct Machine {
     received: u64,
 }
 
+/// Seconds since 1970 in UTC, and the time zone in quarters of an hour east of it.
+fn network_time() -> (u64, i8) {
+    let now = Local::now();
+    (now.timestamp().max(0) as u64, (now.offset().local_minus_utc() / (15 * 60)) as i8)
+}
+
 impl Machine {
     /// From the saved phone, or as a new one from the files that `firmware` returns. Nothing is written if the
     /// model does not fit what is saved.
@@ -247,6 +253,11 @@ impl Machine {
                 let sim = rest.as_ref().and_then(|(rest, _)| rest.sim.clone());
                 if settings.fake_sim {
                     machine.insert_fake_sim(sim.as_deref());
+                    if settings.fake_network {
+                        machine.start_network(Network::default());
+                        let (time, zone) = network_time();
+                        machine.set_network_clock(time, zone);
+                    }
                 }
                 if let Some((rest, at)) = rest {
                     machine.set_clock(seconds(rest.rtc));
@@ -292,10 +303,10 @@ impl Machine {
             if settings.fake_network {
                 machine.start_network(Network::default());
                 // The phone takes the time only if its user wants that.
-                let now = Local::now();
-                let zone = now.offset().local_minus_utc() / (15 * 60);
-                machine.set_network_clock(now.timestamp().max(0) as u64, zone as i8);
+                let (time, zone) = network_time();
+                machine.set_network_clock(time, zone);
                 if settings.internet {
+                    let now = Local::now();
                     // Certificates need the right date, and that setting is off in a new phone.
                     machine.correct_clock((now.timestamp() + i64::from(now.offset().local_minus_utc())).max(0) as u64);
                 }
