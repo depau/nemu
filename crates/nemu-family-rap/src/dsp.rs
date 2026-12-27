@@ -422,7 +422,10 @@ impl DspState {
             (0, 0x06) => {
                 let address = u32::from_le_bytes(cell[12..].try_into().unwrap());
                 let start = address.wrapping_add(DSP_OFFSET);
-                let bytes = (0..len as u32).map(|i| bus.load_memory(start.wrapping_add(i))).collect::<Option<_>>()?;
+                let mut bytes = Vec::with_capacity(len);
+                if !bus.copy_memory(start, len, &mut bytes) {
+                    return None;
+                }
                 let mut free = [0; 16];
                 free[..4].copy_from_slice(&address.to_le_bytes());
                 free[8] = 1;

@@ -694,10 +694,21 @@ impl PhysBus {
         Err(uc_error::WRITE_UNMAPPED)
     }
 
-    /// A byte of memory for a DMA channel; `None` for registers.
-    fn load_memory(&mut self, addr: u32) -> Option<u8> {
-        self.window(addr)?;
-        self.load(addr).ok().map(u8::from_le_bytes)
+    /// Append `len` bytes of memory for a DMA channel to `to`. False for registers.
+    fn copy_memory(&mut self, mut addr: u32, mut len: usize, to: &mut Vec<u8>) -> bool {
+        while len > 0 {
+            let Some(w) = self.window(addr).map(|i| &self.windows[i]) else { return false };
+            let at = (addr - w.base) as usize;
+            let n = len.min(w.size as usize - at);
+            match &w.backing {
+                Backing::Ram(ram) => to.extend_from_slice(&ram[at..at + n]),
+                // it may be in one of its command modes
+                Backing::Nor(flash) => to.extend((at..at + n).map(|at| self.nor.read::<1>(at + *flash as usize)[0])),
+            }
+            addr = addr.wrapping_add(n as u32);
+            len -= n;
+        }
+        true
     }
 
     /// Store a byte in RAM for a DMA channel; false for anything else.

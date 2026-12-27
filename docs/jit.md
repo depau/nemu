@@ -944,6 +944,18 @@ runs 200 to 280 M instructions a second of those that are not skipped. A slice o
 takes 4 to 6 ms in the middle and 20 to 28 ms at worst, so sound needs a buffer of more than
 30 ms. To be measured again in the app, in front and with the screen on.
 
+### What is left in settled play
+
+After some 30 s of Snake 97.7% of the instructions run compiled, and a desktop plays about
+ten times as fast as the phone. A profile then showed 25% of the time in copying the picture
+to the display byte by byte. It is copied in rows now and takes less than 1%.
+
+Of the rest, half is generated code. About a fifth goes to the last 2 to 3% in the
+interpreter and to following functions there: handlers of the Java VM that were first seen
+after its function had been compiled for the last time, the idle loop, and a long tail. More
+recompilations (12 instead of 6) change nothing. The larger loss is at the start of
+something new, where only 85 to 92% runs compiled. Saved profiles are for that.
+
 **Panics** in devices and hooks are caught where compiled code calls Rust, and go on when
 all compiled code has returned. So they end one phone and not the process.
 

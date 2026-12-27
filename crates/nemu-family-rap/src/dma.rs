@@ -117,11 +117,12 @@ impl DmaState {
             self.started[n] = false;
             let head = (r[HEAD_BITS] / 8).min(4) as usize;
             let len = (r[COUNT] as usize + 1) * r[DEST_BITS] as usize / 8;
-            let bytes = r[HEAD].to_le_bytes().into_iter().skip(4 - head).map(Some);
-            let rest = (0..).map(|i| bus.load_memory(r[SOURCE].wrapping_add(i)));
+            let mut bytes = r[HEAD].to_le_bytes()[4 - head..].to_vec();
+            bytes.truncate(len);
+            let complete = bus.copy_memory(r[SOURCE], len - bytes.len(), &mut bytes);
             let done = now + len as u64 * byte_insns;
             self.done_at[n] = Some(done);
-            sent.extend(bytes.chain(rest).take(len).collect::<Option<_>>().map(|b| (done, b)));
+            sent.extend(complete.then_some((done, bytes)));
         }
         sent
     }
@@ -137,9 +138,11 @@ impl DmaState {
             return None;
         }
         let head = (r[HEAD_BITS] / 8).min(4) as usize;
-        let first = r[HEAD].to_le_bytes().into_iter().skip(4 - head).map(Some);
-        let rest = (0..).map(|i| bus.load_memory(r[SOURCE].wrapping_add(i)));
-        let bytes = first.chain(rest).take(count).collect::<Option<Vec<u8>>>()?;
+        let mut bytes = r[HEAD].to_le_bytes()[4 - head..].to_vec();
+        bytes.truncate(count);
+        if !bus.copy_memory(r[SOURCE], count - bytes.len(), &mut bytes) {
+            return None;
+        }
         r[HEAD_BITS] = 8 * head.saturating_sub(count) as u32;
         r[SOURCE] += count.saturating_sub(head) as u32;
         if units > r[COUNT] as usize {

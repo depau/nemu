@@ -112,15 +112,16 @@ impl LcdState {
             WRITE_PIXELS => {
                 let [width, height] = self.size;
                 let stride = (self.columns.1 + 1).saturating_sub(self.columns.0) * 3;
-                for &b in bytes {
-                    if stride == 0 {
-                        break;
-                    }
+                let mut left = bytes;
+                while stride > 0 && !left.is_empty() {
                     let (row, x) = (self.rows.0 + self.at / stride, self.columns.0 * 3 + self.at % stride);
+                    let (part, rest) = left.split_at(left.len().min(stride - self.at % stride));
                     if row <= self.rows.1.min(height - 1) && x < width * 3 {
-                        self.frame[row * width * 3 + x] = b;
+                        let part = &part[..part.len().min(width * 3 - x)];
+                        self.frame[row * width * 3 + x..][..part.len()].copy_from_slice(part);
                     }
-                    self.at += 1;
+                    self.at += part.len();
+                    left = rest;
                 }
                 self.received += bytes.len() as u64;
             }
