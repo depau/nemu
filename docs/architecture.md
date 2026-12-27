@@ -10,7 +10,7 @@ Status: proposal, no code yet. Informed by docs/findings.md. Decisions marked **
 
 ```
 +----------------------------------------------------------------+
-| frontends: egui desktop / Android (Kotlin UI + JNI) / headless |
+| frontends: one Compose app for Android and desktop / headless   |
 +----------------------------+-----------------------------------+
                              | core API (wasm-compatible, no I/O)
 +----------------------------v-----------------------------------+
@@ -87,10 +87,12 @@ nemu/                    (workspace)
     nemu-family-rap/     # BB5/RAP bits: secure-ROM HLE, IRQ ctl, AVILMA/BETTY, DSP mailbox HLE, NOR
     nemu-family-dct3/    # MAD2, CCONT, COBBA-stub, PCD8544, DSP HLE, EEPROM-in-flash
     nemu-models/         # profiles: rm561.toml, nhm5.toml, … (+ evidence notes)
-    nemu-host/           # what every frontend needs: storage, pace, keys, picture, sound; no UI
-    nemu-desktop/        # the binary `nemu`: egui window, cpal sound
+    nemu-host/           # what every frontend needs: phones, storage, pace, keys, picture, sound; no UI
+    nemu-jni/            # nemu-host for the app, on Android and desktop
+    nemu-desktop/        # egui window; goes when the app replaces it
     nemu-firmware/       # loaders/converters: FIASCO/DCT3 .fls, S40 mcusw/ppm/image
-  android/               # Gradle project, Kotlin UI + JNI
+  app/                   # Gradle project, Kotlin, Compose Multiplatform: shared/, android/, desktop/
+  android/               # the first app, plain Java; goes when app/ replaces it
   docs/                  # this documentation
 ```
 
@@ -102,8 +104,8 @@ Default HLE everywhere (proven to reach full UI on both platforms). LLE (real C5
 
 ## Host platform
 
-- Desktop: egui (Linux/macOS/Windows, wasm too) + cpal audio. minifb/djr prove SDL-class is enough.
-- Android: Kotlin UI + JNI bridge + AArch64 JIT (interpreter is the oracle, Taurus pattern). ngfxe's Cranelift translator is an alternative for desktop JIT.
+- One user interface for Android and desktop (Linux, Windows, macOS): Kotlin with Compose Multiplatform, over `nemu-host` through JNI. See item 13 of "User sequencing".
+- Android: AArch64 JIT (interpreter is the oracle, Taurus pattern). ngfxe's Cranelift translator is an alternative for desktop JIT.
 - Deterministic core, wall-clock pacing outside; trace/diff format from day one for regression testing (ngfxe pattern) + golden LCD frames (bitplane pattern).
 
 ## Lockup discovery (until real hardware arrives)
@@ -259,6 +261,25 @@ Other documents refer to these numbers.
     - Alarms of a paused phone: if the firmware shows when the next one is due,
       Nemu sets an Android alarm for it, with the permission that needs. This
       replaces the decision in item 10 to do nothing about them.
+
+13. **2026-12-27, user — one user interface.** "i thought desktop would have the
+    same ui as android ... can we use compose multiplatform or something like
+    that", then "ok for compose multiplatform (or something else if you think
+    it's better)". So the apps for Android and desktop become one, with Compose
+    Multiplatform. This replaces egui for the desktop, and the plain Java
+    without Gradle in which the Android app was first written.
+    - The approved designs hold for both; a computer gets the layout of the
+      tablet.
+    - What does not draw belongs in Rust, in `nemu-host`: phones and their
+      storage, firmware, pace, sound mixing, card, cable. Kotlin has the
+      screens, the skins, and what only the platform can do (Android's service,
+      notifications, vibration, picture-in-picture).
+    - He knows the costs: a rewrite of the Android screens, a desktop app of
+      perhaps 60 to 100 MB because Java comes with it, XWayland instead of
+      native Wayland at first, and a build that downloads libraries.
+    - Both old frontends stay until the new one does what they do; then they
+      are deleted.
+
 
 ## Validation plan
 
