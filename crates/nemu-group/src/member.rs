@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use nemu_bluetooth::{Address, Air, Controller, State, Time};
 
-use crate::network::{local, Door, Network, Voice};
+use crate::network::{local, make_room, Door, Network, Voice};
 use crate::wire::{seal, unseal, Purpose, Wire, PATIENCE};
 use crate::{random, tidy, Key};
 
@@ -32,6 +32,9 @@ const RETRY: Duration = Duration::from_secs(5);
 const DIALLING: usize = 8;
 const PLACES: usize = 64;
 const PHONES: usize = 32;
+/// Links of one phone, and access codes that it answers to. No Bluetooth controller has more.
+const LINKS: usize = 7;
+const CODES: usize = 64;
 /// After this silence a phone shows that it is still there.
 const SIGN_OF_LIFE: Duration = Duration::from_secs(1);
 /// The same between phones that are linked, and when the other one stops to wait. Snake III
@@ -271,9 +274,11 @@ impl Participant {
         }
         let others = self.others();
         for peer in self.peers.iter_mut().filter(|p| p.greeted) {
+            // tell it again of a phone that was away
+            peer.others.retain(|at| others.iter().any(|o| o.1 == *at));
             let news: Vec<_> = others.iter().filter(|o| peer.others.insert(o.1)).copied().collect();
             // only to those who can reach them
-            if !news.is_empty() && peer.wire.remote().is_some_and(|a| !a.ip().is_loopback()) {
+            if !news.is_empty() && !peer.wire.remote().ip().is_loopback() {
                 peer.say(&Message::Others(news));
             }
             let told = peer.told.as_ref();
@@ -317,10 +322,14 @@ impl Participant {
     fn look(&mut self) {
         let mut heard = Vec::new();
         for i in 0..self.doors.len() {
-            loop {
-                let unproved = self.peers.iter().filter(|p| p.hello.is_none() && !p.dialled);
-                let from = unproved.filter_map(|p| Some(*p.wire.remote()?.ip()));
-                let Some(stream) = self.doors[i].0.accept(from) else { break };
+            for (stream, from) in self.doors[i].0.accept().collect::<Vec<_>>() {
+                let unproved = self.peers.iter().enumerate().filter(|(_, p)| p.hello.is_none() && !p.dialled);
+                let (places, there): (Vec<_>, Vec<_>) =
+                    unproved.map(|(i, p)| (i, *p.wire.remote().ip())).unzip();
+                if let Some(i) = make_room(from, &there) {
+                    // it has no state yet, so nobody misses it
+                    self.peers.remove(places[i]);
+                }
                 self.add(stream, false);
             }
             // a limit, for one that calls faster than this
@@ -342,7 +351,8 @@ impl Participant {
             for (door, voice) in &self.doors {
                 if let Some(voice) = voice {
                     let call = [&self.id[..], &door.port.to_be_bytes()].concat();
-                    voice.shout(&seal(&call, &self.key.0), PORTS);
+                    let call = seal(&call, &self.key.0);
+                    call.iter().for_each(|call| voice.shout(call, PORTS));
                 }
             }
             for address in self.reach.addresses.clone() {
@@ -353,15 +363,8 @@ impl Participant {
 
     /// The other phones on this computer.
     fn look_here(&mut self) {
-        let on = |p: &Peer| Some((p.hello.as_ref().map(|h| h.port), p.wire.remote()?));
-        let known: HashSet<u16> = self
-            .peers
-            .iter()
-            .filter_map(|p| Some((p.dialled, on(p)?)))
-            .filter(|(_, (_, at))| at.ip().is_loopback())
-            .filter_map(|(dialled, (port, at))| port.or(dialled.then_some(at.port())))
-            .chain(self.port())
-            .collect();
+        let here = self.peers.iter().filter(|p| p.wire.remote().ip().is_loopback());
+        let known: HashSet<u16> = here.filter_map(Peer::port).chain(self.port()).collect();
         for port in PORTS.filter(|p| !known.contains(p)) {
             if let Ok(stream) = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), DIAL_HERE) {
                 self.add(stream, true);
@@ -400,11 +403,7 @@ impl Participant {
         let now = Instant::now();
         self.places.retain(|_, p| p.until > now);
         for (&at, place) in self.places.iter_mut().filter(|p| p.1.next <= now) {
-            let there = |p: &Peer| {
-                let remote = p.wire.remote();
-                let port = p.hello.as_ref().map(|h| h.port).or(remote.filter(|_| p.dialled).map(|r| r.port()));
-                remote.is_some_and(|r| r.ip() == at.ip()) && port == Some(at.port())
-            };
+            let there = |p: &Peer| p.wire.remote().ip() == at.ip() && p.port() == Some(at.port());
             let busy = self.dialling.iter().any(|d| d.0 == at) || self.peers.iter().any(there);
             if !busy && self.dialling.len() < DIALLING {
                 place.next = now + RETRY;
@@ -420,7 +419,7 @@ impl Participant {
     fn others(&self) -> Vec<(Id, SocketAddrV4)> {
         let known = |p: &Peer| {
             let hello = p.hello.as_ref()?;
-            Some((hello.id, SocketAddrV4::new(*p.wire.remote()?.ip(), hello.port)))
+            Some((hello.id, SocketAddrV4::new(*p.wire.remote().ip(), hello.port)))
         };
         self.peers.iter().filter_map(known).filter(|o| !o.1.ip().is_loopback()).collect()
     }
@@ -450,7 +449,7 @@ impl Participant {
     fn hear(&mut self, i: usize, bluetooth: &mut Controller, now: Time) -> Option<()> {
         let peer = &mut self.peers[i];
         // the network that this connection goes through, if it is still there
-        let local = *peer.wire.local()?.ip();
+        let local = *peer.wire.local().ip();
         let port = self.doors.iter().find(|d| match d.0.network {
             Network::HERE => local.is_loopback(),
             network => network.address == local,
@@ -498,7 +497,7 @@ impl Participant {
                 (Message::Air(message), Some(state)) => bluetooth.from_air(now, state.address, message),
                 (Message::Alive, _) => {}
                 (Message::Others(others), _) if peer.hello.is_some() => {
-                    others.into_iter().take(PHONES).for_each(|(id, at)| self.heard_of(id, at));
+                    others.into_iter().for_each(|(id, at)| self.heard_of(id, at));
                 }
                 _ => return None,
             }
@@ -544,6 +543,11 @@ impl Participant {
 }
 
 impl Peer {
+    /// Where the phone listens, if that is known.
+    fn port(&self) -> Option<u16> {
+        self.hello.as_ref().map(|h| h.port).or(self.dialled.then_some(self.wire.remote().port()))
+    }
+
     fn say(&mut self, message: &Message) {
         self.wire.send(&message.write());
         self.spoke = Instant::now();
@@ -608,8 +612,11 @@ impl Message {
             (1, rest) => {
                 let (&address, rest) = rest.split_first_chunk()?;
                 let (&class, rest) = rest.split_first_chunk()?;
-                let (&[connectable, codes], rest) = rest.split_first_chunk()?;
-                let (codes, name) = rest.split_at_checked(3 * usize::from(codes))?;
+                let (&[connectable, codes_count], rest) = rest.split_first_chunk()?;
+                let (codes, name) = rest.split_at_checked(3 * usize::from(codes_count))?;
+                if usize::from(codes_count) > CODES {
+                    return None;
+                }
                 // a name is at most this long in HCI
                 let name = name.get(..name.len().min(248))?.to_vec();
                 let access_codes = codes.as_chunks().0.to_vec();
@@ -626,10 +633,10 @@ impl Message {
             (13, &[status]) => Message::Air(Air::Authenticated { status }),
             (14, &[on]) => Message::Air(Air::Encrypted(on != 0)),
             (7, []) => Message::Alive,
-            (8, [paused, links @ ..]) => {
+            (8, [paused, links @ ..]) if links.len() <= LINKS * size_of::<Address>() => {
                 Message::Status(Status { paused: *paused != 0, links: links.as_chunks().0.to_vec() })
             }
-            (9, others) => {
+            (9, others) if others.len() <= PHONES * 14 => {
                 let one = |&[a, b, c, d, e, f, g, h, i, j, k, l, m, n]: &[u8; 14]| {
                     let at = SocketAddrV4::new([i, j, k, l].into(), u16::from_be_bytes([m, n]));
                     ([a, b, c, d, e, f, g, h], at)
@@ -644,6 +651,16 @@ impl Message {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lists_are_short() {
+        let status = |n| Message::Status(Status { paused: false, links: vec![[1; 6]; n] }).write();
+        let others = |n| Message::Others(vec![([1; 8], "10.0.0.1:28470".parse().unwrap()); n]).write();
+        let state = |n| Message::State(State { access_codes: vec![[1; 3]; n], ..State::default() }).write();
+        for (good, bad) in [(status(LINKS), status(LINKS + 1)), (others(PHONES), others(PHONES + 1)), (state(CODES), state(CODES + 1))] {
+            assert!(Message::read(&good).is_some() && Message::read(&bad).is_none());
+        }
+    }
 
     #[test]
     fn a_call_cannot_send_a_phone_anywhere() {

@@ -30,7 +30,7 @@ use std::net::{SocketAddrV4, TcpStream};
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 
-use crate::network::{local, Door, Network};
+use crate::network::{local, make_room, Door, Network};
 use crate::wire::{hash, Broken, Purpose, Wire};
 use crate::{random, tidy, Key};
 
@@ -223,7 +223,11 @@ impl Invitation {
 
     fn advance(&mut self) -> Option<Progress> {
         for door in &self.doors {
-            while let Some(stream) = door.accept(self.unproved.iter().filter_map(|w| Some(*w.remote()?.ip()))) {
+            for (stream, from) in door.accept() {
+                let there: Vec<_> = self.unproved.iter().map(|w| *w.remote().ip()).collect();
+                if let Some(i) = make_room(from, &there) {
+                    self.unproved.remove(i);
+                }
                 self.unproved.extend(Wire::new(stream, false, Purpose::Invitation, &self.link.secret));
             }
         }

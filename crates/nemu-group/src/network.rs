@@ -1,5 +1,6 @@
 //! Where others may come from: this computer, and the networks that the owner of a phone names.
 
+use std::cmp::Reverse;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
 
@@ -13,10 +14,14 @@ pub struct Network {
 }
 
 /// Connections from one address that have not proved yet that they know the secret, and from
-/// all. This computer may have eight phones, which all begin at once.
-const UNPROVED_EACH: usize = 2;
-const UNPROVED_HERE: usize = 8;
-const UNPROVED: usize = 16;
+/// all. A computer may have eight phones, which all begin at once. On this one, all others have
+/// the same address, and a program that means harm too.
+const UNPROVED_EACH: usize = 8;
+const UNPROVED_HERE: usize = 32;
+const UNPROVED: usize = 64;
+/// So many are taken at once at most. Then the new ones have time to prove themselves before
+/// others push them out.
+const AT_ONCE: usize = 4;
 
 impl Network {
     pub(crate) const HERE: Network = Network { address: Ipv4Addr::LOCALHOST, prefix: 8 };
@@ -75,20 +80,28 @@ impl Door {
         Ok(Door { network, port: listener.local_addr()?.port(), listener })
     }
 
-    /// The next connection from somebody in this network. `unproved` are the addresses of those
-    /// that are not through yet; when they are too many, it is closed at once.
-    pub fn accept(&self, unproved: impl Iterator<Item = Ipv4Addr> + Clone) -> Option<TcpStream> {
-        // a limit, for one that connects faster than this
-        for _ in 0..UNPROVED {
-            let (stream, from) = self.listener.accept().ok()?;
-            let Some(from) = v4(from).map(|a| *a.ip()).filter(|&a| self.network.contains(a)) else { continue };
-            let each = if from.is_loopback() { UNPROVED_HERE } else { UNPROVED_EACH };
-            if unproved.clone().filter(|&a| a == from).count() < each && unproved.clone().count() < UNPROVED {
-                return Some(stream);
-            }
-        }
-        None
+    /// The next connections from somebody in this network. Ask [`make_room`] for each.
+    pub fn accept(&self) -> impl Iterator<Item = (TcpStream, Ipv4Addr)> + '_ {
+        let new = std::iter::from_fn(|| self.listener.accept().ok()).take(AT_ONCE);
+        let new = new.filter_map(|(stream, from)| Some((stream, *v4(from)?.ip())));
+        new.filter(|(_, from)| self.network.contains(*from))
     }
+}
+
+/// Which connection has to go so that a new one from this address gets a place? `unproved` are
+/// the addresses of those that have not proved themselves, the oldest first. A good first message
+/// is no proof: somebody may have recorded it.
+///
+/// There is always a place for a new one, so nobody can keep others out by taking all. It is the
+/// place of the oldest one from the address that has most.
+pub(crate) fn make_room(from: Ipv4Addr, unproved: &[Ipv4Addr]) -> Option<usize> {
+    let count = |address| unproved.iter().filter(|&&a| a == address).count();
+    let own = count(from) >= if from.is_loopback() { UNPROVED_HERE } else { UNPROVED_EACH };
+    if !own && unproved.len() < UNPROVED {
+        return None;
+    }
+    let places = unproved.iter().enumerate().filter(|(_, a)| !own || **a == from);
+    places.min_by_key(|(i, a)| (Reverse(count(**a)), *i)).map(|(i, _)| i)
 }
 
 /// Shouts into a network that a phone is here, and hears others do so. Broadcasts, because
@@ -141,5 +154,22 @@ mod tests {
         for (address, prefix) in [([8, 8, 8, 8], 24), ([100, 64, 0, 1], 10), ([192, 168, 1, 20], 32), ([10, 0, 0, 1], 0)] {
             assert!(!network(address, prefix).is_local(), "{address:?}/{prefix}");
         }
+    }
+
+    #[test]
+    fn there_is_always_room() {
+        let [a, b, c] = [1, 2, 3].map(|n| Ipv4Addr::new(192, 168, 1, n));
+        assert_eq!(make_room(a, &[]), None);
+        assert_eq!(make_room(a, &[a; UNPROVED_EACH - 1]), None);
+        // who has too many pushes out its own oldest one
+        let mut list = vec![b];
+        list.extend([a; UNPROVED_EACH]);
+        assert_eq!(make_room(a, &list), Some(1));
+        assert_eq!(make_room(b, &list), None);
+        // many addresses together push out the one that has most, not the one that waits longest
+        let mut list = vec![c];
+        list.extend((10..).map(|n| Ipv4Addr::new(192, 168, 1, n)).take(UNPROVED - 3));
+        list.extend([b; 2]);
+        assert_eq!(make_room(a, &list), Some(UNPROVED - 2));
     }
 }

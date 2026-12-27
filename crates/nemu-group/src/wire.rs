@@ -19,10 +19,14 @@ const PATTERN: &str = "Noise_NNpsk0_25519_ChaChaPoly_BLAKE2s";
 const TAG: usize = 16;
 /// How long the handshake may take.
 pub const PATIENCE: Duration = Duration::from_secs(3);
+/// Who connects speaks first, and at once.
+const SILENCE: Duration = Duration::from_secs(1);
 /// More than a message of the handshake. Nobody unknown gets more memory than this.
 const HANDSHAKE: usize = 256;
 /// More than this unsent means that the other side does not listen.
 const BACKLOG: usize = 1 << 20;
+/// So much is taken at once, so that nobody can keep the phone busy. More than one message.
+const AT_ONCE: usize = 1 << 17;
 
 /// What a connection is for. The two kinds do not understand each other.
 #[derive(Clone, Copy)]
@@ -56,13 +60,13 @@ fn noise(purpose: Purpose, secret: &[u8; 32], begins: bool) -> HandshakeState {
 
 /// A message that everybody who knows the secret can read, and that looks random to all others.
 /// It is the first message of a handshake that never goes on. Who heard it can send it again
-/// later, so it proves nothing about its sender.
-pub fn seal(message: &[u8], secret: &[u8; 32]) -> Vec<u8> {
+/// later, so it proves nothing about its sender. `None` if it is too long.
+pub fn seal(message: &[u8], secret: &[u8; 32]) -> Option<Vec<u8>> {
     let mut sealed = vec![0; message.len() + 64];
     let mut noise = noise(Purpose::Call, secret, true);
-    let len = noise.write_message(message, &mut sealed).expect("messages are short");
+    let len = noise.write_message(message, &mut sealed).ok()?;
     sealed.truncate(len);
-    sealed
+    Some(sealed)
 }
 
 /// The message in what [`seal`] made.
@@ -92,6 +96,8 @@ enum Stage {
 
 pub struct Wire {
     stream: TcpStream,
+    /// This side's address and the other one's.
+    ends: (SocketAddrV4, SocketAddrV4),
     stage: Stage,
     dialled: bool,
     hash: [u8; 32],
@@ -100,6 +106,8 @@ pub struct Wire {
     received: Vec<u8>,
     unsent: Vec<u8>,
     closed: bool,
+    /// Something could not be sent.
+    failed: bool,
 }
 
 impl Wire {
@@ -107,7 +115,9 @@ impl Wire {
     pub fn new(stream: TcpStream, dialled: bool, purpose: Purpose, secret: &[u8; 32]) -> std::io::Result<Self> {
         stream.set_nonblocking(true)?;
         stream.set_nodelay(true)?;
+        let ends = v4(stream.local_addr()?).zip(v4(stream.peer_addr()?)).ok_or(ErrorKind::Unsupported)?;
         let mut wire = Wire {
+            ends,
             stream,
             stage: Stage::Handshake(Box::new(noise(purpose, secret, dialled))),
             hash: [0; 32],
@@ -117,6 +127,7 @@ impl Wire {
             received: Vec::new(),
             unsent: Vec::new(),
             closed: false,
+            failed: false,
         };
         if dialled {
             wire.shake_hands();
@@ -146,12 +157,12 @@ impl Wire {
         }
     }
 
-    pub fn remote(&self) -> Option<SocketAddrV4> {
-        v4(self.stream.peer_addr().ok()?)
+    pub fn remote(&self) -> SocketAddrV4 {
+        self.ends.1
     }
 
-    pub fn local(&self) -> Option<SocketAddrV4> {
-        v4(self.stream.local_addr().ok()?)
+    pub fn local(&self) -> SocketAddrV4 {
+        self.ends.0
     }
 
     /// Of the handshake: the same on both sides of this open connection, and on no other one.
@@ -174,34 +185,43 @@ impl Wire {
         self.unsent.extend(&message[..len]);
     }
 
-    /// Queue a message. The connection must be open.
+    /// Queue a message. If the connection is not open yet, or the message is too long, this ends
+    /// the connection.
     pub fn send(&mut self, message: &[u8]) {
-        let Stage::Open(noise) = &mut self.stage else { panic!("not open yet") };
         let mut sealed = vec![0; message.len() + TAG];
-        noise.write_message(message, &mut sealed).expect("messages are short");
+        let sent = match &mut self.stage {
+            Stage::Open(noise) => noise.write_message(message, &mut sealed).is_ok(),
+            _ => false,
+        };
+        if !sent {
+            self.failed = true;
+            return;
+        }
         self.unsent.extend((sealed.len() as u16).to_be_bytes());
         self.unsent.extend(sealed);
     }
 
     /// Send what is queued, as far as the network takes it.
     pub fn flush(&mut self) -> Result<(), Broken> {
-        while !self.unsent.is_empty() {
-            match self.stream.write(&self.unsent) {
+        let mut sent = 0;
+        while sent < self.unsent.len() {
+            match self.stream.write(&self.unsent[sent..]) {
                 Ok(0) => return Err(Broken::Closed),
-                Ok(n) => drop(self.unsent.drain(..n)),
+                Ok(n) => sent += n,
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
                 Err(e) if e.kind() == ErrorKind::WouldBlock => break,
                 Err(_) => return Err(Broken::Closed),
             }
         }
-        if self.unsent.len() > BACKLOG { Err(Broken::Closed) } else { Ok(()) }
+        self.unsent.drain(..sent);
+        if self.failed || self.unsent.len() > BACKLOG { Err(Broken::Closed) } else { Ok(()) }
     }
 
     /// The messages that have arrived.
     pub fn poll(&mut self) -> Result<Vec<Vec<u8>>, Broken> {
         let mut buffer = [0; 4096];
         // the limits are for a sender that never stops
-        let most = if self.is_open() { BACKLOG } else { HANDSHAKE };
+        let most = if self.is_open() { AT_ONCE } else { HANDSHAKE };
         while !self.closed && self.received.len() < most {
             match self.stream.read(&mut buffer) {
                 Ok(0) => self.closed = true,
@@ -223,7 +243,8 @@ impl Wire {
             self.version_seen = true;
         }
         let mut messages = Vec::new();
-        while let Some((len, rest)) = self.received.split_first_chunk() {
+        let mut taken = 0;
+        while let Some((len, rest)) = self.received[taken..].split_first_chunk() {
             let len = usize::from(u16::from_be_bytes(*len));
             let Some(sealed) = rest.get(..len) else { break };
             let mut message = vec![0; len];
@@ -238,14 +259,16 @@ impl Wire {
                     messages.push(message);
                 }
             }
-            self.received.drain(..2 + len);
+            taken += 2 + sealed.len();
             if !self.dialled {
                 self.shake_hands();
             }
             self.finish_handshake();
         }
+        self.received.drain(..taken);
         self.flush()?;
-        if self.closed && messages.is_empty() || !self.is_open() && self.since.elapsed() > PATIENCE {
+        let patience = if self.dialled || self.version_seen { PATIENCE } else { SILENCE };
+        if self.closed && messages.is_empty() || !self.is_open() && self.since.elapsed() > patience {
             return Err(Broken::Closed);
         }
         Ok(messages)
@@ -259,5 +282,59 @@ impl Wire {
             }
             stage => stage,
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Both ends of an open connection.
+    fn pair() -> [Wire; 2] {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let mut a = Wire::new(stream, true, Purpose::Group, &[1; 32]).unwrap();
+        let mut b = Wire::new(listener.accept().unwrap().0, false, Purpose::Group, &[1; 32]).unwrap();
+        while !(a.is_open() && b.is_open()) {
+            assert!(a.poll().unwrap().is_empty() && b.poll().unwrap().is_empty());
+        }
+        [a, b]
+    }
+
+    #[test]
+    fn what_cannot_be_sent_ends_the_connection() {
+        let [mut a, mut b] = pair();
+        let longest = vec![7; 65535 - TAG];
+        a.send(&longest);
+        a.flush().unwrap();
+        let mut messages = Vec::new();
+        while messages.is_empty() {
+            messages = b.poll().unwrap();
+            a.poll().unwrap();
+        }
+        assert!(messages == [longest]);
+        a.send(&vec![7; 65536 - TAG]);
+        assert_eq!(a.flush(), Err(Broken::Closed));
+        assert!(seal(&[0; 65536], &[1; 32]).is_none());
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let mut early = Wire::new(stream, true, Purpose::Group, &[1; 32]).unwrap();
+        early.send(b"x");
+        assert_eq!(early.flush(), Err(Broken::Closed));
+    }
+
+    /// Messages cross the limit of what is taken at once, and arrive whole and in order.
+    #[test]
+    fn many_messages_arrive_in_order() {
+        let [mut a, mut b] = pair();
+        let sent: Vec<Vec<u8>> = (0..2000u32).map(|i| i.to_be_bytes().repeat(1 + i as usize % 60)).collect();
+        sent.iter().for_each(|m| a.send(m));
+        let mut heard = Vec::new();
+        while heard.len() < sent.len() {
+            a.poll().unwrap();
+            heard.extend(b.poll().unwrap());
+        }
+        assert!(heard == sent);
     }
 }

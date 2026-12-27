@@ -1,7 +1,8 @@
 //! Several phones in one process, over real sockets on this computer.
 
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, SocketAddrV4, TcpStream};
+use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use nemu_bluetooth::{Address, Air, Controller};
@@ -85,6 +86,63 @@ fn who_does_not_know_the_key_gets_no_answer() {
     assert_eq!(answer_to(&[&[1, 0, 48], &[7; 48][..]].concat()), []);
     assert_eq!(answer_to(b"GET / HTTP/1.1\r\n\r\n"), [1], "the version of the protocol");
     assert_eq!(answer_to(&[]), [], "it does not wait for ever");
+}
+
+/// Strangers knock at every port as fast as they can, and hold what they get.
+#[test]
+fn strangers_cannot_keep_members_out() {
+    let _ports = PORTS.lock().unwrap_or_else(|e| e.into_inner());
+    // what a member sent at the time, and somebody has recorded
+    let (key, first) = {
+        let mut a = phone(&Key::random(), "a", 1);
+        let listener = nemu_group::PORTS.clone().find_map(|p| TcpListener::bind((Ipv4Addr::LOCALHOST, p)).ok()).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let (key, mut first) = (Key::random(), [0; 51]);
+        a.group = Participant::new(key.clone(), Names::default());
+        let mut stream = None;
+        until(&mut [&mut a], |_| {
+            stream = listener.accept().ok();
+            stream.is_some()
+        });
+        let mut stream = stream.unwrap().0;
+        stream.set_nonblocking(false).unwrap();
+        a.group.step(&mut a.bluetooth, 0);
+        stream.read_exact(&mut first).unwrap();
+        (key, first)
+    };
+    for says in [&[][..], &[1, 0, 48], &first] {
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    let mut held = std::collections::VecDeque::new();
+                    while !stop.load(Ordering::Relaxed) {
+                        for port in nemu_group::PORTS {
+                            let to = (Ipv4Addr::LOCALHOST, port).into();
+                            if let Ok(mut stream) = TcpStream::connect_timeout(&to, Duration::from_millis(5)) {
+                                let _ = stream.write_all(says);
+                                held.push_back(stream);
+                            }
+                        }
+                        held.drain(..held.len().saturating_sub(200));
+                    }
+                });
+            }
+            let mut a = phone(&key, "a", 1);
+            let begin = Instant::now();
+            until(&mut [&mut a], |_| begin.elapsed() > Duration::from_secs(1));
+            let (begin, mut b) = (Instant::now(), phone(&key, "b", 2));
+            let there = |p: &mut [&mut Phone]| p.iter().all(|p| p.group.members(&p.bluetooth).count() == 1);
+            let both = &mut [&mut a, &mut b];
+            while !there(both) && begin.elapsed() < Duration::from_secs(20) {
+                both.iter_mut().for_each(|p| p.group.step(&mut p.bluetooth, 0));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            stop.store(true, Ordering::Relaxed);
+            println!("{} bytes: {:?}", says.len(), begin.elapsed());
+            assert!(begin.elapsed() < Duration::from_secs(10), "{} bytes", says.len());
+        });
+    }
 }
 
 #[test]
