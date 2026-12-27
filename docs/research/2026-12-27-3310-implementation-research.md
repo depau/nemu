@@ -403,7 +403,9 @@ RAM. The user's part, 0x79C to 0x4357, has to be **0**, as in two used phones an
 | 0x1670, 0x22F0 | picture messages, 8 of 0x190 and 6 of 0x100 bytes. A new phone from Nokia has some |
 | 0x3B4C | how the 6 profiles sound, 12 bytes each, see `settings.rs`. "Restore factory settings" writes Nokia's own \[H\] |
 
-All menus of 5.79 were tried that way, 1327 pictures. The profile in use is 0x682. The reading routine of 5.79 is
+All menus of 5.79 were tried that way, 1327 pictures. A new phone shows the same there as after "Restore factory settings", but for the T9 dictionary: at the
+first start with a new SIM card the firmware takes the one of the card's language (0x685). The reset writes 6219 bytes; it
+leaves out the games, the picture messages, the texts at the start and the SIM card. The profile in use is 0x682. The reading routine of 5.79 is
 0x2EF2C4 (offset, address, size), the writing one 0x2EF294.
 
 The code is stored at 0x66C, mixed with the last four digits of the IMEI, as bitplane found; the firmware makes 12345 if there

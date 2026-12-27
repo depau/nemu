@@ -6,6 +6,11 @@
 //! The flash has a journal: a header, one record with all of the EEPROM, then later changes
 //! \[M, bitplane's nse5_pmm_journal.py\]. The meaning of the values was found with firmware 5.79,
 //! by trying and in its program \[M\]; 5.13, 6.07, 6.39 and RetroHack 1.00 take them, too.
+//!
+//! A new phone shows in all menus what it shows after "Restore factory settings", which are Nokia's
+//! own defaults \[H\]. The reset leaves out some: the games are as in a phone that nobody had played
+//! on \[M\]; the language follows the SIM card, and the contrast is what the firmware makes of erased
+//! memory \[I\]. The picture messages that Nokia put in are missing.
 
 use std::ops::Range;
 
@@ -47,6 +52,18 @@ pub(crate) fn new_phone(size: usize) -> Vec<u8> {
     eeprom[0x34E0] = 0xFF;
     // Games: lights off, sounds and shakes on, as in a real phone that nobody had played on.
     (eeprom[0x1661], eeprom[0x1662]) = (1, 1);
+    // The rest is what "Restore factory settings" writes, but for pieces of its memory that end up there.
+    for at in [0x67E, 0x67F, 0x685, 0x693, 0x699, 0x69B] {
+        eeprom[at] = 0;
+    }
+    eeprom[0x69A] = 30;
+    for set in 0..6 {
+        eeprom[0x704 + 16 * set] = 0;
+        eeprom[0x70E + 16 * set] = 0;
+        eeprom[0x711 + 16 * set..][..4].copy_from_slice(&[u8::from(set == 2), 0, 0, 0]);
+    }
+    (0..7).for_each(|tone| eeprom[0xCDF + 0x130 * tone] = 11);
+    eeprom[0x4358..0x436C].fill(0);
     // The service command that was sent last: none.
     eeprom[0x758] = 0;
     // The start is animation 1, the hands. 2 is for Orange, 3 for Itineris; 0 is none.
