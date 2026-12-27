@@ -4,6 +4,7 @@
 
     <application
         android:name=".NemuApp"
+        android:allowBackup="false"
         android:label="Nemu next"
         android:theme="@style/App">
         <!-- The phone goes on when the activity is made again, but its picture flickers. -->

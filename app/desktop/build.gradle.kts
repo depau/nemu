@@ -34,11 +34,18 @@ tasks.configureEach { if (name == "prepareAppResources") dependsOn(cargo, firmwa
 compose.desktop {
     application {
         mainClass = "eu.depau.nemu.MainKt"
+        // It starts faster and takes 100 MB less than with the defaults, which are for servers.
+        jvmArgs("-XX:+UseSerialGC", "-Xmx256m", "-XX:TieredStopAtLevel=1")
         nativeDistributions {
             targetFormats(TargetFormat.Deb, TargetFormat.Rpm)
             appResourcesRootDir = native
             packageName = "nemu"
             packageVersion = "0.1.0"
+            // The firmware is not ours to give away.
+            if (providers.gradleProperty("nemu.firmware").isPresent) linux {
+                debPackageVersion = "0.1.0-private"
+                rpmPackageVersion = "0.1.0.private"
+            }
         }
     }
 }

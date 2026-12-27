@@ -51,14 +51,26 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"
+        // The firmware is not ours to give away.
+        if (providers.gradleProperty("nemu.firmware").isPresent) versionNameSuffix = "-private"
         ndk { abiFilters += abi }
+    }
+    signingConfigs {
+        providers.gradleProperty("nemu.keystore").orNull?.let { file ->
+            create("release") {
+                storeFile = File(file)
+                storePassword = providers.gradleProperty("nemu.keystorePassword").get()
+                keyAlias = "nemu"
+                keyPassword = storePassword
+            }
+        }
     }
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "rules.pro")
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
 }
