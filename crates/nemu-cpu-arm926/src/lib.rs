@@ -1,4 +1,5 @@
-//! ARM926EJ-S (ARMv5TE) interpreter core.
+//! ARM926EJ-S (ARMv5TE) interpreter core, and as a compile-time [`Variant`] of it the
+//! big-endian ARM7TDMI (ARMv4T).
 //!
 //! Lifted from androettop/c3emu (`crates/c3emu/src/cpu/mod.rs`, commit
 //! 9b0d3ae2da326e109428f64d8760ea823ee1b648) into nemu; GPL-3.0-or-later,
@@ -39,6 +40,7 @@
 //!   Thumb by bit 0.
 
 use std::cell::RefCell;
+use std::marker::PhantomData;
 use crate::fxhash::FxHashMap as HashMap;
 use std::rc::Rc;
 
@@ -47,6 +49,7 @@ mod block;
 pub mod fxhash;
 pub mod jit;
 mod thumb;
+mod variant;
 
 #[cfg(test)]
 mod tests;
@@ -54,6 +57,8 @@ mod tests;
 pub mod bus;
 pub use bus::{Bus, RamBus};
 pub use jit::{Exit, Jit, Ran, UNWIND};
+use variant::lane;
+pub use variant::{Arm7tdmiBe, Arm926, Variant};
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -150,19 +155,19 @@ impl Prot {
 
 pub type UcHookId = usize;
 
-type CodeCb<'a> = Rc<RefCell<dyn FnMut(&mut Cpu<'a>, u64, u32) + 'a>>;
-type IntrCb<'a> = Rc<RefCell<dyn FnMut(&mut Cpu<'a>, u32) + 'a>>;
-type InvalidCb<'a> = Rc<RefCell<dyn FnMut(&mut Cpu<'a>) -> bool + 'a>>;
-type MemCb<'a> = Rc<RefCell<dyn FnMut(&mut Cpu<'a>, MemType, u64, usize, i64) -> bool + 'a>>;
+type CodeCb<'a, V> = Rc<RefCell<dyn FnMut(&mut Cpu<'a, V>, u64, u32) + 'a>>;
+type IntrCb<'a, V> = Rc<RefCell<dyn FnMut(&mut Cpu<'a, V>, u32) + 'a>>;
+type InvalidCb<'a, V> = Rc<RefCell<dyn FnMut(&mut Cpu<'a, V>) -> bool + 'a>>;
+type MemCb<'a, V> = Rc<RefCell<dyn FnMut(&mut Cpu<'a, V>, MemType, u64, usize, i64) -> bool + 'a>>;
 
-enum Hook<'a> {
+enum Hook<'a, V: Variant> {
     /// Code hook on [begin, end] (begin > end: every instruction).
-    Code(u64, u64, CodeCb<'a>),
-    Block(CodeCb<'a>),
-    Intr(IntrCb<'a>),
-    Invalid(InvalidCb<'a>),
+    Code(u64, u64, CodeCb<'a, V>),
+    Block(CodeCb<'a, V>),
+    Intr(IntrCb<'a, V>),
+    Invalid(InvalidCb<'a, V>),
     /// Memory hook: (HookType bits, begin, end) — on virtual addresses.
-    Mem(i32, u64, u64, MemCb<'a>),
+    Mem(i32, u64, u64, MemCb<'a, V>),
 }
 
 /// Why an instruction did not complete normally.
@@ -284,7 +289,7 @@ const COND: [u16; 16] = {
 
 /// Compiled code uses some fields by their offsets, see [`jit::layout`].
 #[repr(C)]
-pub struct Cpu<'a> {
+pub struct Cpu<'a, V: Variant = Arm926> {
     /// r0-r14 of the current mode (index 15 unused: see `pc`).
     pub(crate) regs: [u32; 16],
     /// Address of the instruction being executed (or the next one, between runs).
@@ -326,24 +331,24 @@ pub struct Cpu<'a> {
     rd_perm: u8,
     wr_perm: u8,
     // hooks
-    hooks: Vec<Option<Hook<'a>>>,
-    addr_hooks: HashMap<u32, Rc<[CodeCb<'a>]>>,
+    hooks: Vec<Option<Hook<'a, V>>>,
+    addr_hooks: HashMap<u32, Rc<[CodeCb<'a, V>]>>,
     /// Hooked instruction addresses: per page an index into `hook_bits` (0 = none).
     hook_l1: Vec<u32>,
     hook_bits: Vec<[u64; 32]>,
-    all_code_hooks: Vec<(u64, u64, CodeCb<'a>)>,
-    block_hooks: Vec<CodeCb<'a>>,
-    pub(crate) intr_hooks: Vec<IntrCb<'a>>,
-    pub(crate) invalid_hooks: Vec<InvalidCb<'a>>,
-    pub(crate) unmapped_hooks: Vec<MemCb<'a>>,
-    rw_hooks: Vec<(i32, u64, u64, MemCb<'a>)>,
+    all_code_hooks: Vec<(u64, u64, CodeCb<'a, V>)>,
+    block_hooks: Vec<CodeCb<'a, V>>,
+    pub(crate) intr_hooks: Vec<IntrCb<'a, V>>,
+    pub(crate) invalid_hooks: Vec<InvalidCb<'a, V>>,
+    pub(crate) unmapped_hooks: Vec<MemCb<'a, V>>,
+    rw_hooks: Vec<(i32, u64, u64, MemCb<'a, V>)>,
     // decoded blocks (block.rs)
-    blocks: Vec<*const block::Block>,
+    blocks: Vec<*const block::Block<V>>,
     // clippy::vec_box: boxes are deliberate — raw successor pointers into blocks
     // must stay valid even if the Vec reallocates, and blocks are arena-style
     // (no per-item drop; the cache is cleared wholesale).
     #[allow(clippy::vec_box)]
-    arena: Vec<Box<block::Block>>,
+    arena: Vec<Box<block::Block<V>>>,
     /// Bumped when the translation of code may have changed, on code overwrite and hook
     /// change: validates the blocks' successor links.
     world: u64,
@@ -376,7 +381,7 @@ pub struct Cpu<'a> {
     single: bool,
     /// Set by every store to memory; for the caller to clear.
     pub stored: bool,
-    pub jit: Option<Box<dyn Jit + 'a>>,
+    pub jit: Option<Box<dyn Jit<V> + 'a>>,
     pub code: jit::CodeState,
     marks: jit::Marks,
     /// Go straight to `poll_at` when the guest loops without changing anything (block.rs).
@@ -401,6 +406,7 @@ pub struct Cpu<'a> {
     // run control
     stop: bool,
     err: Option<uc_error>,
+    variant: PhantomData<V>,
 }
 
 fn mode_index(mode: u32) -> usize {
@@ -414,8 +420,14 @@ fn mode_index(mode: u32) -> usize {
     }
 }
 
-impl<'a> Cpu<'a> {
+impl Cpu<'_> {
     pub fn new(bus: Box<dyn Bus>) -> Self {
+        Self::with_variant(bus)
+    }
+}
+
+impl<'a, V: Variant> Cpu<'a, V> {
+    pub fn with_variant(bus: Box<dyn Bus>) -> Self {
         let tlb = vec![TLB_INVALID; TLB_N];
         Cpu {
             regs: [0; 16],
@@ -440,7 +452,7 @@ impl<'a> Cpu<'a> {
             c9: [0; 2],
             c10: 0,
             bus,
-            code: jit::CodeState::new(tlb.as_ptr()),
+            code: jit::CodeState::new::<V>(tlb.as_ptr()),
             marks: jit::Marks::default(),
             tlb,
             tlb_tag_base: 0,
@@ -488,6 +500,7 @@ impl<'a> Cpu<'a> {
             irq_line: false,
             stop: false,
             err: None,
+            variant: PhantomData,
         }
     }
 
@@ -606,6 +619,12 @@ impl<'a> Cpu<'a> {
     pub(crate) fn bx(&mut self, v: u32) {
         self.thumb = v & 1 != 0;
         self.jump(v);
+    }
+
+    /// A load into pc: interworking on ARMv5 only.
+    #[inline(always)]
+    pub(crate) fn load_pc(&mut self, v: u32) {
+        if V::ARMV5 { self.bx(v) } else { self.jump(v) }
     }
 
     #[inline(always)]
@@ -982,7 +1001,7 @@ impl<'a> Cpu<'a> {
             // SAFETY: `read` is a page the bus keeps alive and in place until it reports a
             // remap, which flushes the TLB; an aligned access stays inside the page.
             return Ok(unsafe {
-                let p = e.read.add((va & 0xFFF) as usize);
+                let p = e.read.add(lane::<V>(va & 0xFFF, size) as usize);
                 match size {
                     1 => p.read().into(),
                     2 => u16::from_le(p.cast::<u16>().read_unaligned()).into(),
@@ -999,7 +1018,7 @@ impl<'a> Cpu<'a> {
             self.stored = true;
             // SAFETY: as in `load`; the bus gave `write` for stores.
             unsafe {
-                let p = e.write.add((va & 0xFFF) as usize);
+                let p = e.write.add(lane::<V>(va & 0xFFF, size) as usize);
                 match size {
                     1 => self.probe.changed |= p.replace(v as u8) != v as u8,
                     2 => {
@@ -1030,7 +1049,7 @@ impl<'a> Cpu<'a> {
         if e.vpn == self.tag(va) && e.perm & perm != 0 && (self.sctlr & 2 == 0 || va & (size as u32 - 1) == 0)
             && (va & 0xFFF) as usize + size <= 4096 && self.rw_hooks.is_empty()
         {
-            let pa = e.pa | (va & 0xFFF);
+            let pa = lane::<V>(e.pa | (va & 0xFFF), size);
             let v = match size {
                 1 => self.bus.read8(pa).map_err(|_| Ex::Err(uc_error::READ_UNMAPPED))? as u32,
                 2 => self.bus.read16(pa).map_err(|_| Ex::Err(uc_error::READ_UNMAPPED))? as u32,
@@ -1046,7 +1065,7 @@ impl<'a> Cpu<'a> {
             }
             return Ok(v);
         }
-        let pa = self.translate(va, perm, false)?;
+        let pa = lane::<V>(self.translate(va, perm, false)?, size);
         let v = match size {
             1 => self.bus.read8(pa).map_err(|_| Ex::Err(uc_error::READ_UNMAPPED))? as u32,
             2 => self.bus.read16(pa).map_err(|_| Ex::Err(uc_error::READ_UNMAPPED))? as u32,
@@ -1068,7 +1087,7 @@ impl<'a> Cpu<'a> {
         if e.vpn == self.tag(va) && e.perm & perm != 0 && (self.sctlr & 2 == 0 || va & (size as u32 - 1) == 0)
             && (va & 0xFFF) as usize + size <= 4096 && self.rw_hooks.is_empty()
         {
-            let pa = e.pa | (va & 0xFFF);
+            let pa = lane::<V>(e.pa | (va & 0xFFF), size);
             match size {
                 1 => self.bus.write8(pa, v as u8).map_err(|_| Ex::Err(uc_error::WRITE_UNMAPPED))?,
                 2 => self.bus.write16(pa, v as u16).map_err(|_| Ex::Err(uc_error::WRITE_UNMAPPED))?,
@@ -1084,7 +1103,7 @@ impl<'a> Cpu<'a> {
             }
             return Ok(());
         }
-        let pa = self.translate(va, perm, false)?;
+        let pa = lane::<V>(self.translate(va, perm, false)?, size);
         if !self.rw_hooks.is_empty() {
             self.rw_hook(MemType::WRITE, va, size, v);
         }
@@ -1117,6 +1136,25 @@ impl<'a> Cpu<'a> {
         Ok(v.rotate_right(8 * (va & 1)))
     }
 
+    /// LDRSH. ARMv4T loads a signed byte if the address is odd.
+    #[inline(always)]
+    pub(crate) fn ld16_signed(&mut self, va: u32) -> R<u32> {
+        let v = self.ld16(va)?;
+        Ok(if !V::ARMV5 && va & 1 != 0 { v as u8 as i8 as u32 } else { v as u16 as i16 as u32 })
+    }
+
+    /// A word of LDM or POP. ARMv4T ignores the low address bits, without a rotation.
+    #[inline(always)]
+    pub(crate) fn ld32_multiple(&mut self, va: u32) -> R<u32> {
+        if V::ARMV5 { self.ld32(va) } else { self.load(va & !3, 4, self.rd_perm) }
+    }
+
+    /// The address that a store of `size` bytes uses: ARMv4T ignores the low bits.
+    #[inline(always)]
+    fn store_address(va: u32, size: u32) -> u32 {
+        if V::ARMV5 { va } else { va & !(size - 1) }
+    }
+
     #[inline(always)]
     pub(crate) fn ld8(&mut self, va: u32) -> R<u32> {
         self.load(va, 1, self.rd_perm)
@@ -1124,12 +1162,12 @@ impl<'a> Cpu<'a> {
 
     #[inline(always)]
     pub(crate) fn st32(&mut self, va: u32, v: u32) -> R<()> {
-        self.store(va, 4, v, self.wr_perm)
+        self.store(Self::store_address(va, 4), 4, v, self.wr_perm)
     }
 
     #[inline(always)]
     pub(crate) fn st16(&mut self, va: u32, v: u32) -> R<()> {
-        self.store(va, 2, v, self.wr_perm)
+        self.store(Self::store_address(va, 2), 2, v, self.wr_perm)
     }
 
     #[inline(always)]
@@ -1139,17 +1177,20 @@ impl<'a> Cpu<'a> {
 
     /// Loads / stores with user permissions (LDRT / STRT).
     pub(crate) fn ld_user(&mut self, va: u32, size: usize) -> R<u32> {
+        if !V::ARMV5 && size == 4 {
+            return Ok(self.load(va & !3, 4, P_UR)?.rotate_right(8 * (va & 3)));
+        }
         self.load(va, size, P_UR)
     }
 
     pub(crate) fn st_user(&mut self, va: u32, size: usize, v: u32) -> R<()> {
-        self.store(va, size, v, P_UW)
+        self.store(Self::store_address(va, size as u32), size, v, P_UW)
     }
 
 
     // ----- hooks -----------------------------------------------------------------
 
-    fn add_hook(&mut self, h: Hook<'a>) -> UcHookId {
+    fn add_hook(&mut self, h: Hook<'a, V>) -> UcHookId {
         self.hooks.push(Some(h));
         self.rebuild_hooks();
         self.hooks.len() - 1
@@ -1167,7 +1208,7 @@ impl<'a> Cpu<'a> {
     }
 
     fn rebuild_hooks(&mut self) {
-        let mut addr: HashMap<u32, Vec<CodeCb<'a>>> = HashMap::default();
+        let mut addr: HashMap<u32, Vec<CodeCb<'a, V>>> = HashMap::default();
         self.all_code_hooks.clear();
         self.block_hooks.clear();
         self.intr_hooks.clear();
@@ -1209,7 +1250,7 @@ impl<'a> Cpu<'a> {
 
     pub fn add_code_hook<F>(&mut self, begin: u64, end: u64, callback: F) -> Result<UcHookId, uc_error>
     where
-        F: FnMut(&mut Cpu<'a>, u64, u32) + 'a,
+        F: FnMut(&mut Cpu<'a, V>, u64, u32) + 'a,
     {
         Ok(self.add_hook(Hook::Code(begin, end, Rc::new(RefCell::new(callback)))))
     }
@@ -1217,28 +1258,28 @@ impl<'a> Cpu<'a> {
     /// Call `callback` at poll points, see [`Cpu::poll_at`].
     pub fn add_block_hook<F>(&mut self, _begin: u64, _end: u64, callback: F) -> Result<UcHookId, uc_error>
     where
-        F: FnMut(&mut Cpu<'a>, u64, u32) + 'a,
+        F: FnMut(&mut Cpu<'a, V>, u64, u32) + 'a,
     {
         Ok(self.add_hook(Hook::Block(Rc::new(RefCell::new(callback)))))
     }
 
     pub fn add_intr_hook<F>(&mut self, callback: F) -> Result<UcHookId, uc_error>
     where
-        F: FnMut(&mut Cpu<'a>, u32) + 'a,
+        F: FnMut(&mut Cpu<'a, V>, u32) + 'a,
     {
         Ok(self.add_hook(Hook::Intr(Rc::new(RefCell::new(callback)))))
     }
 
     pub fn add_insn_invalid_hook<F>(&mut self, callback: F) -> Result<UcHookId, uc_error>
     where
-        F: FnMut(&mut Cpu<'a>) -> bool + 'a,
+        F: FnMut(&mut Cpu<'a, V>) -> bool + 'a,
     {
         Ok(self.add_hook(Hook::Invalid(Rc::new(RefCell::new(callback)))))
     }
 
     pub fn add_mem_hook<F>(&mut self, t: HookType, begin: u64, end: u64, callback: F) -> Result<UcHookId, uc_error>
     where
-        F: FnMut(&mut Cpu<'a>, MemType, u64, usize, i64) -> bool + 'a,
+        F: FnMut(&mut Cpu<'a, V>, MemType, u64, usize, i64) -> bool + 'a,
     {
         let (b, e) = if begin > end { (0, u64::MAX) } else { (begin, end) };
         Ok(self.add_hook(Hook::Mem(t.0, b, e, Rc::new(RefCell::new(callback)))))
@@ -1317,7 +1358,7 @@ impl<'a> Cpu<'a> {
             }
         }
         if !self.all_code_hooks.is_empty() {
-            let hs: Vec<CodeCb<'a>> = self.all_code_hooks.iter()
+            let hs: Vec<CodeCb<'a, V>> = self.all_code_hooks.iter()
                 .filter(|(b, e, _)| b > e || (*b..=*e).contains(&(pc as u64)))
                 .map(|h| h.2.clone()).collect();
             for h in hs {
@@ -1364,7 +1405,7 @@ impl<'a> Cpu<'a> {
 
     fn rw_hook(&mut self, t: MemType, va: u32, size: usize, v: u32) {
         let bit = if t == MemType::WRITE { HookType::MEM_WRITE.0 } else { HookType::MEM_READ.0 };
-        let hs: Vec<MemCb<'a>> = self.rw_hooks.iter()
+        let hs: Vec<MemCb<'a, V>> = self.rw_hooks.iter()
             .filter(|(ty, b, e, _)| ty & bit != 0 && (*b..=*e).contains(&(va as u64)))
             .map(|h| h.3.clone()).collect();
         for h in hs {

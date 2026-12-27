@@ -64,7 +64,8 @@ Performance note: interpreter alone may be too slow on Android (c3emu ~100 MIPS 
 ## Platform B: Nokia 3310 (DCT3) — second target
 
 Scope of the DCT3 core, ordered:
-1. ARM7TDMI BE32 interpreter + 2.25M SingleStepTests suite (big-endian gap: must extend/adapt — most suites are little-endian, ngfxe's port passes and is the license-clean reference).
+1. ARM7TDMI BE32 interpreter + 2.25M SingleStepTests suite.
+   **[decision]** (the user, 2026-12-27) **One ARM core with compile-time variants**, `Cpu<Arm926>` and `Cpu<Arm7tdmiBe>` in `nemu-cpu-arm926`, instead of a second core taken from ngfxe, which is not needed. The condition was that it costs the 2700 nothing, and an experiment settled it: the same state hashes with and without the JIT, 1.1 % fewer host instructions in the interpreter, and no difference in time with the JIT. The interpreter alone took about 3 % more cycles at boot, which comes and goes with the alignment of the code; accepted. All 2.25 million vectors pass except for 87 437 whose result the architecture leaves open. Numbers: [3310 research](research/2026-12-27-3310-implementation-research.md), section 6.
 2. Memory map + boot at 0x200040 (djr's open `mad_reset.S` sequence = known-good landing zone).
 3. PCD8544 LCD, keypad matrix, CCONT (power/ADC: report a sane battery, else firmware powers off; watchdog), timers (incl. the 125/128 Timer0 divider quirk measured on real phones).
 4. **DSP HLE** (reference: djr's default mode — his own C54x interpreter exists as LLE escalation path; ROM6 dump can also come from the user's phone via his ESP32 tool or DSP bench).
@@ -81,8 +82,7 @@ Concrete workspace shape for the two decided targets:
 nemu/                    (workspace)
   crates/
     nemu-core/           # Machine: bus, scheduler, events, replay; family-agnostic
-    nemu-cpu-arm926/     # ARM926EJ-S + MMU + CP15 (c3emu-derived)
-    nemu-cpu-arm7/       # ARM7TDMI BE32 (ngfxe-derived, MPL-2.0 file headers)
+    nemu-cpu-arm926/     # ARM926EJ-S + MMU + CP15 (c3emu-derived), and ARM7TDMI BE32 as a variant
     nemu-bluetooth/      # Bluetooth controller without a radio, for the firmwares that speak HCI
     nemu-group/          # groups of emulators: who is in Bluetooth range, over the network
     nemu-gsm/            # GSM network of one cell without a radio, connected to nothing
@@ -301,7 +301,7 @@ Other documents refer to these numbers.
 
 1. **M1 — 2700 boots.** ARM926 interpreter + MMU + bus + NOR + secure-ROM HLE + IRQ controller + DSP mailbox HLE; RM-561 v09.98 running from MCUSW to the date/time screen (parity with best public prior art), then past it to the home screen.
 2. **M2 — 2700 usable.** Keypad, LCD, audio path, vibra events, saved NVRAM; menus and settings navigable; first Java game if reachable. Android APK with interpreter, AArch64 JIT added.
-3. **M3 — 3310 boots.** ARM7 BE32 core (ngfxe-derived) + bus + PCD8544 + keypad + CCONT + HLE DSP; firmware reaches standby screen; deterministic replay; v5.79 reference image. Proves the multi-target `Machine` abstraction with the second family.
+3. **M3 — 3310 boots.** ARM7 BE32 variant of the core + bus + PCD8544 + keypad + CCONT + HLE DSP; firmware reaches standby screen; deterministic replay; v5.79 reference image. Proves the multi-target `Machine` abstraction with the second family.
 4. **M4 — 3310 usable.** Menu/Snake II/composer, buzzer+vibra events, FBUS PTY (Gammu harness), Android build. Haptics channels A+B live.
 5. **M5 — multi-model expansion.** 2–3 more profiles per family from profile data alone.
 

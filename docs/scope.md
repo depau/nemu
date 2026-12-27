@@ -26,6 +26,6 @@ The generations share enough architecture (serial-attached radios, keypad-IRQ sc
 
 ## Consequence for architecture
 
-- Everything built so far (CPU cores, families, profiles) is generation-agnostic: a DCT4 target reuses `nemu-cpu-arm7`, adds `nemu-family-dct4`, adds a KDL profile, done — the 3310 family work mostly carries over since djr proved 29 phones boot from profile-per-model data.
+- Everything built so far (CPU cores, families, profiles) is generation-agnostic: a DCT4 target reuses `nemu-cpu-arm926` with the variant for its core, adds `nemu-family-dct4`, adds a KDL profile, done — the 3310 family work mostly carries over since djr proved 29 phones boot from profile-per-model data.
 - The 2700's NOR advantage (docs/findings.md) is a first-target convenience only; OneNAND modeling lands in `nemu-family-rap` when a OneNAND BB5 phone (e.g. X3-00, 6300) is profiled, using Taurus's documented XSR/NAND translation layer as blueprint. Nothing in the current plan locks out NAND phones.
 - Phones are added by KDL profile + (if novel silicon) one component crate — see docs/phones-as-data.md. The catalog growing is *the point*: it doubles as a preservation artifact.

@@ -17,18 +17,18 @@
 
 use std::cell::Cell;
 
-use super::{uc_error, Cpu, Ex, Exit, Ran, R, BRANCH, JUMPED, LEAVE, POLL, PAGE_BITS, TLB_N, MemType, UNWIND};
+use super::{uc_error, Cpu, Ex, Exit, Ran, Variant, R, BRANCH, JUMPED, LEAVE, POLL, PAGE_BITS, TLB_N, MemType, UNWIND};
 
 /// An operation: the handler for one instruction and its encoding.
-pub(super) type OpFn = for<'a, 'c> fn(&'c mut Cpu<'a>, u32) -> R<()>;
+pub(super) type OpFn<V> = for<'a, 'c> fn(&'c mut Cpu<'a, V>, u32) -> R<()>;
 
 #[derive(Clone, Copy)]
-pub(super) struct Op {
-    f: OpFn,
+pub(super) struct Op<V: Variant> {
+    f: OpFn<V>,
     raw: u32,
 }
 
-pub(super) struct Block {
+pub(super) struct Block<V: Variant> {
     va: u32,
     pa: u32,
     thumb: bool,
@@ -36,9 +36,9 @@ pub(super) struct Block {
     epoch: u32,
     /// The first address has code hooks.
     hooked: bool,
-    ops: Box<[Op]>,
+    ops: Box<[Op<V>]>,
     /// The block that followed last time: (its address, Cpu::world then, block).
-    succ: Cell<(u32, u64, *const Block)>,
+    succ: Cell<(u32, u64, *const Block<V>)>,
 }
 
 pub(super) const BLOCKS: usize = 1 << 16;
@@ -84,7 +84,7 @@ fn slot(va: u32) -> usize {
     ((va >> 1) ^ (va >> 15)) as usize & (BLOCKS - 1)
 }
 
-impl<'a> Cpu<'a> {
+impl<'a, V: Variant> Cpu<'a, V> {
     /// A store through the bus wrote `size` bytes at physical address `pa`: blocks
     /// decoded from there are stale.
     pub(super) fn after_store(&mut self, pa: u32, size: usize) {
@@ -154,7 +154,7 @@ impl<'a> Cpu<'a> {
     }
 
     #[inline(always)]
-    fn valid(&self, b: &Block) -> bool {
+    fn valid(&self, b: &Block<V>) -> bool {
         b.thumb == self.thumb && b.epoch == self.epoch && b.generation == self.page_gen[(b.pa >> PAGE_BITS) as usize]
     }
 
@@ -162,6 +162,7 @@ impl<'a> Cpu<'a> {
     /// unmapped at the bus (replaces the c3emu page_ptr fetch).
     fn fetch_word(&mut self, pa: u32, thumb: bool) -> Result<u32, uc_error> {
         if thumb {
+            let pa = super::lane::<V>(pa, 2);
             Ok(self.bus_read8(pa)? as u32 | (self.bus_read8(pa.wrapping_add(1))? as u32) << 8)
         } else {
             self.bus_read32(pa)
@@ -180,7 +181,7 @@ impl<'a> Cpu<'a> {
     /// successor link is tried first and updated). Err: prefetch abort / unmapped.
     /// Blocks live in the arena until it is dropped as a whole (here, and only when
     /// no block is running), so the pointers stay valid meanwhile.
-    fn block(&mut self, prev: &mut *const Block) -> R<*const Block> {
+    fn block(&mut self, prev: &mut *const Block<V>) -> R<*const Block<V>> {
         let va = self.pc;
         if !prev.is_null() {
             // nothing that could invalidate the link happened since (TLB flush, code
@@ -202,7 +203,7 @@ impl<'a> Cpu<'a> {
                 *prev = std::ptr::null();
             }
             let nb = Box::new(self.decode_block(va, pa));
-            b = &*nb as *const Block;
+            b = &*nb as *const Block<V>;
             self.arena.push(nb);
             self.blocks[s] = b;
         }
@@ -239,7 +240,7 @@ impl<'a> Cpu<'a> {
         }
     }
 
-    fn decode_block(&mut self, va: u32, pa: u32) -> Block {
+    fn decode_block(&mut self, va: u32, pa: u32) -> Block<V> {
         let thumb = self.thumb;
         let w = if thumb { 2 } else { 4 };
         let mut ops = Vec::with_capacity(16);
@@ -255,7 +256,7 @@ impl<'a> Cpu<'a> {
                 Ok(r) => r,
                 Err(_) => break, // unmapped mid-page: the block ends here
             };
-            let (f, ends): (OpFn, bool) = if thumb {
+            let (f, ends): (OpFn<V>, bool) = if thumb {
                 (super::thumb::decode(raw as u16), super::thumb::ends_block(raw as u16))
             } else {
                 (super::arm::decode(raw), super::arm::ends_block(raw))
@@ -326,11 +327,12 @@ impl<'a> Cpu<'a> {
     /// The loop of [`Cpu::run`]. Inside compiled code, `callee` is where the function that
     /// starts at pc returns to: the loop also ends there. It returns what a compiled function
     /// would, see jit.rs.
+    #[inline(never)] // inside `run` it takes 6 % more host instructions
     pub(super) fn run_loop(&mut self, callee: Option<u32>) -> u32 {
         let mut first = callee.is_none();
         let mut starts = callee.is_some();
         let trace_all = !self.all_code_hooks.is_empty();
-        let mut prev: *const Block = std::ptr::null();
+        let mut prev: *const Block<V> = std::ptr::null();
         'run: loop {
             if self.stop || self.pc == self.until || self.icount >= self.limit && (self.at_poll_point || self.single) {
                 break;
@@ -455,7 +457,7 @@ impl<'a> Cpu<'a> {
 
     /// Tell the JIT that the first `len` instructions of `blk` ran.
     #[inline(always)]
-    fn report(&mut self, blk: &Block, pc: u32, len: usize, flow: u8) {
+    fn report(&mut self, blk: &Block<V>, pc: u32, len: usize, flow: u8) {
         if let Some(jit) = &mut self.jit {
             self.code.interpreted += len as u64;
             jit.ran(Ran {

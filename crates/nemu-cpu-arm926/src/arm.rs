@@ -9,7 +9,7 @@
 //! upstream. Pinned by tests in `tests/`.
 
 use super::block::OpFn;
-use super::{Cpu, Ex, R};
+use super::{Cpu, Ex, Variant, R};
 
 #[inline(always)]
 fn add_with_carry(a: u32, b: u32, cin: bool) -> (u32, bool, bool) {
@@ -116,7 +116,7 @@ macro_rules! cond {
 }
 
 /// The handler for ARM instruction `i`.
-pub(super) fn decode(i: u32) -> OpFn {
+pub(super) fn decode<V: Variant>(i: u32) -> OpFn<V> {
     if i >> 28 == 0xF {
         return a_uncond;
     }
@@ -160,21 +160,21 @@ pub(super) fn decode(i: u32) -> OpFn {
     }
 }
 
-fn a_uncond(c: &mut Cpu<'_>, i: u32) -> R<()> {
+fn a_uncond<V: Variant>(c: &mut Cpu<'_, V>, i: u32) -> R<()> {
     c.arm_uncond(i)
 }
 
-fn a_mul_extra(c: &mut Cpu<'_>, i: u32) -> R<()> {
+fn a_mul_extra<V: Variant>(c: &mut Cpu<'_, V>, i: u32) -> R<()> {
     cond!(c, i);
     c.arm_mul_or_extra(i)
 }
 
-fn a_misc(c: &mut Cpu<'_>, i: u32) -> R<()> {
+fn a_misc<V: Variant>(c: &mut Cpu<'_, V>, i: u32) -> R<()> {
     cond!(c, i);
     c.arm_misc(i)
 }
 
-fn a_dp_regshift(c: &mut Cpu<'_>, i: u32) -> R<()> {
+fn a_dp_regshift<V: Variant>(c: &mut Cpu<'_, V>, i: u32) -> R<()> {
     cond!(c, i);
     let rs = c.regs[((i >> 8) & 0xF) as usize];
     let rm = (i & 0xF) as usize;
@@ -183,13 +183,13 @@ fn a_dp_regshift(c: &mut Cpu<'_>, i: u32) -> R<()> {
     c.data_proc(i, op2, sc, (i >> 16) & 0xF == 15)
 }
 
-fn a_dp_reg(c: &mut Cpu<'_>, i: u32) -> R<()> {
+fn a_dp_reg<V: Variant>(c: &mut Cpu<'_, V>, i: u32) -> R<()> {
     cond!(c, i);
     let (op2, sc) = shift_imm(c.r((i & 0xF) as usize), (i >> 5) & 3, (i >> 7) & 31, c.flag_c());
     c.data_proc(i, op2, sc, false)
 }
 
-fn a_dp_imm(c: &mut Cpu<'_>, i: u32) -> R<()> {
+fn a_dp_imm<V: Variant>(c: &mut Cpu<'_, V>, i: u32) -> R<()> {
     cond!(c, i);
     let rot = ((i >> 8) & 0xF) * 2;
     let v = (i & 0xFF).rotate_right(rot);
@@ -197,40 +197,40 @@ fn a_dp_imm(c: &mut Cpu<'_>, i: u32) -> R<()> {
     c.data_proc(i, v, sc, false)
 }
 
-fn a_msr_imm(c: &mut Cpu<'_>, i: u32) -> R<()> {
+fn a_msr_imm<V: Variant>(c: &mut Cpu<'_, V>, i: u32) -> R<()> {
     cond!(c, i);
     c.arm_msr(i, (i & 0xFF).rotate_right(((i >> 8) & 0xF) * 2))
 }
 
-fn a_undef(c: &mut Cpu<'_>, i: u32) -> R<()> {
+fn a_undef<V: Variant>(c: &mut Cpu<'_, V>, i: u32) -> R<()> {
     cond!(c, i);
     Err(Ex::Undef)
 }
 
-fn a_ldst_imm(c: &mut Cpu<'_>, i: u32) -> R<()> {
+fn a_ldst_imm<V: Variant>(c: &mut Cpu<'_, V>, i: u32) -> R<()> {
     cond!(c, i);
     c.arm_ldr_str(i, i & 0xFFF)
 }
 
-fn a_ldst_reg(c: &mut Cpu<'_>, i: u32) -> R<()> {
+fn a_ldst_reg<V: Variant>(c: &mut Cpu<'_, V>, i: u32) -> R<()> {
     cond!(c, i);
     let (off, _) = shift_imm(c.r((i & 0xF) as usize), (i >> 5) & 3, (i >> 7) & 31, c.flag_c());
     c.arm_ldr_str(i, off)
 }
 
-fn a_ldm_stm(c: &mut Cpu<'_>, i: u32) -> R<()> {
+fn a_ldm_stm<V: Variant>(c: &mut Cpu<'_, V>, i: u32) -> R<()> {
     cond!(c, i);
     c.arm_ldm_stm(i)
 }
 
-fn a_b(c: &mut Cpu<'_>, i: u32) -> R<()> {
+fn a_b<V: Variant>(c: &mut Cpu<'_, V>, i: u32) -> R<()> {
     cond!(c, i);
     let off = ((i << 8) as i32 >> 6) as u32;
     c.branch(c.pc.wrapping_add(8).wrapping_add(off));
     Ok(())
 }
 
-fn a_bl(c: &mut Cpu<'_>, i: u32) -> R<()> {
+fn a_bl<V: Variant>(c: &mut Cpu<'_, V>, i: u32) -> R<()> {
     cond!(c, i);
     let off = ((i << 8) as i32 >> 6) as u32;
     c.regs[14] = c.pc.wrapping_add(4);
@@ -238,18 +238,21 @@ fn a_bl(c: &mut Cpu<'_>, i: u32) -> R<()> {
     Ok(())
 }
 
-fn a_swi(c: &mut Cpu<'_>, i: u32) -> R<()> {
+fn a_swi<V: Variant>(c: &mut Cpu<'_, V>, i: u32) -> R<()> {
     cond!(c, i);
     Err(Ex::Swi)
 }
 
-fn a_mcr_mrc(c: &mut Cpu<'_>, i: u32) -> R<()> {
+fn a_mcr_mrc<V: Variant>(c: &mut Cpu<'_, V>, i: u32) -> R<()> {
     cond!(c, i);
     c.arm_mcr_mrc(i)
 }
 
-impl<'a> Cpu<'a> {
+impl<'a, V: Variant> Cpu<'a, V> {
     pub(super) fn arm_uncond(&mut self, i: u32) -> R<()> {
+        if !V::ARMV5 {
+            return Ok(()); // the condition "never"
+        }
         if i & 0x0E00_0000 == 0x0A00_0000 {
             // BLX imm
             let off = ((i << 8) as i32 >> 6) as u32 | ((i >> 23) & 2);
@@ -323,6 +326,9 @@ impl<'a> Cpu<'a> {
         let op = (i >> 4) & 0xF;
         let rd = ((i >> 12) & 0xF) as usize;
         let rm = (i & 0xF) as usize;
+        if !V::ARMV5 && op != 0 && (op != 1 || (i >> 21) & 3 != 1) {
+            return Err(Ex::Undef); // ARMv4T has only MRS, MSR and BX here
+        }
         match op {
             0 => {
                 if i & 0x0020_0000 != 0 {
@@ -516,7 +522,7 @@ impl<'a> Cpu<'a> {
                 let v = match sh {
                     1 => self.ld16(addr)?,
                     2 => self.ld8(addr)? as u8 as i8 as i32 as u32,
-                    _ => self.ld16(addr)? as u16 as i16 as i32 as u32,
+                    _ => self.ld16_signed(addr)?,
                 };
                 if writeback {
                     self.w(rn, moved);
@@ -530,6 +536,7 @@ impl<'a> Cpu<'a> {
                     self.w(rn, moved);
                 }
             }
+            (false, 2 | 3) if !V::ARMV5 => return Err(Ex::Undef),
             (false, 2) => {
                 // LDRD (L = 0, SH = 10)
                 let lo = self.ld32(addr)?;
@@ -578,12 +585,12 @@ impl<'a> Cpu<'a> {
                 self.w(rn, moved);
             }
             if rd == 15 {
-                self.bx(v);
+                self.load_pc(v);
             } else {
                 self.regs[rd] = v;
             }
         } else {
-            let v = self.r(rd);
+            let v = if rd == 15 { self.stored_pc() } else { self.regs[rd] };
             match (byte, user) {
                 (true, false) => self.st8(addr, v)?,
                 (false, false) => self.st32(addr, v)?,
@@ -595,6 +602,11 @@ impl<'a> Cpu<'a> {
             }
         }
         Ok(())
+    }
+
+    /// What STR and STM store for pc.
+    fn stored_pc(&self) -> u32 {
+        self.pc.wrapping_add(if V::ARMV5 { 8 } else { 12 })
     }
 
     pub(super) fn arm_ldm_stm(&mut self, i: u32) -> R<()> {
@@ -619,7 +631,7 @@ impl<'a> Cpu<'a> {
             let mut vals = [0u32; 16];
             for (r, v) in vals.iter_mut().enumerate() {
                 if list & (1 << r) != 0 {
-                    *v = self.ld32(a)?;
+                    *v = self.ld32_multiple(a)?;
                     a = a.wrapping_add(4);
                 }
             }
@@ -641,14 +653,16 @@ impl<'a> Cpu<'a> {
                     self.set_cpsr(spsr);
                     self.jump(vals[15]);
                 } else {
-                    self.bx(vals[15]);
+                    self.load_pc(vals[15]);
                 }
             }
         } else {
             for r in 0..16 {
                 if list & (1 << r) != 0 {
                     let v = if r == 15 {
-                        self.pc.wrapping_add(8)
+                        self.stored_pc()
+                    } else if !V::ARMV5 && wb && r == rn && a != start {
+                        new_base // the base is only stored unchanged if it is the first
                     } else if s {
                         self.user_reg(r)
                     } else {
@@ -667,7 +681,7 @@ impl<'a> Cpu<'a> {
 
     pub(super) fn arm_mcr_mrc(&mut self, i: u32) -> R<()> {
         let cp = (i >> 8) & 0xF;
-        if cp != 15 || self.is_user() {
+        if !V::CP15 || cp != 15 || self.is_user() {
             return Err(Ex::Undef);
         }
         let opc1 = (i >> 21) & 7;

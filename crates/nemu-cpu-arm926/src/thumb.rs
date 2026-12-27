@@ -6,7 +6,7 @@
 
 use super::arm::{shift_imm, shift_reg};
 use super::block::OpFn;
-use super::{Cpu, Ex, R};
+use super::{Cpu, Ex, Variant, R};
 
 #[inline(always)]
 fn add_with_carry(a: u32, b: u32, cin: bool) -> (u32, bool, bool) {
@@ -27,7 +27,7 @@ pub(super) fn ends_block(i: u16) -> bool {
 }
 
 /// The handler for instruction `i`.
-pub(super) fn decode(i: u16) -> OpFn {
+pub(super) fn decode<V: Variant>(i: u16) -> OpFn<V> {
     let i = i as u32;
     match i >> 11 {
         0x00..=0x02 => t_shift,
@@ -54,7 +54,7 @@ pub(super) fn decode(i: u16) -> OpFn {
             0 => t_add_sp,
             4 | 5 => t_push,
             0xC | 0xD => t_pop,
-            0xE => t_bkpt,
+            0xE if V::ARMV5 => t_bkpt,
             _ => t_undef,
         },
         0x18 => t_stmia,
@@ -65,20 +65,21 @@ pub(super) fn decode(i: u16) -> OpFn {
             _ => t_bcond,
         },
         0x1C => t_b,
+        0x1D if !V::ARMV5 => t_undef,
         0x1D => t_blx_suffix,
         0x1E => t_bl_prefix,
         _ => t_bl_suffix,
     }
 }
 
-fn t_shift(c: &mut Cpu<'_>, i: u32) -> R<()> {
+fn t_shift<V: Variant>(c: &mut Cpu<'_, V>, i: u32) -> R<()> {
     let (r, cf) = shift_imm(c.regs[((i >> 3) & 7) as usize], (i >> 11) & 3, (i >> 6) & 31, c.flag_c());
     c.regs[(i & 7) as usize] = r;
     c.set_nzc(r, cf);
     Ok(())
 }
 
-fn t_addsub(c: &mut Cpu<'_>, i: u32) -> R<()> {
+fn t_addsub<V: Variant>(c: &mut Cpu<'_, V>, i: u32) -> R<()> {
     let b = if i & (1 << 10) != 0 { (i >> 6) & 7 } else { c.regs[((i >> 6) & 7) as usize] };
     let a = c.regs[((i >> 3) & 7) as usize];
     let (r, cf, v) = if i & (1 << 9) != 0 { add_with_carry(a, !b, true) } else { add_with_carry(a, b, false) };
@@ -87,20 +88,20 @@ fn t_addsub(c: &mut Cpu<'_>, i: u32) -> R<()> {
     Ok(())
 }
 
-fn t_movi(c: &mut Cpu<'_>, i: u32) -> R<()> {
+fn t_movi<V: Variant>(c: &mut Cpu<'_, V>, i: u32) -> R<()> {
     let v = i & 0xFF;
     c.regs[((i >> 8) & 7) as usize] = v;
     c.set_nz(v);
     Ok(())
 }
 
-fn t_cmpi(c: &mut Cpu<'_>, i: u32) -> R<()> {
+fn t_cmpi<V: Variant>(c: &mut Cpu<'_, V>, i: u32) -> R<()> {
     let (r, cf, v) = add_with_carry(c.regs[((i >> 8) & 7) as usize], !(i & 0xFF), true);
     c.set_nzcv(r, cf, v);
     Ok(())
 }
 
-fn t_addi(c: &mut Cpu<'_>, i: u32) -> R<()> {
+fn t_addi<V: Variant>(c: &mut Cpu<'_, V>, i: u32) -> R<()> {
     let rd = ((i >> 8) & 7) as usize;
     let (r, cf, v) = add_with_carry(c.regs[rd], i & 0xFF, false);
     c.regs[rd] = r;
@@ -108,7 +109,7 @@ fn t_addi(c: &mut Cpu<'_>, i: u32) -> R<()> {
     Ok(())
 }
 
-fn t_subi(c: &mut Cpu<'_>, i: u32) -> R<()> {
+fn t_subi<V: Variant>(c: &mut Cpu<'_, V>, i: u32) -> R<()> {
     let rd = ((i >> 8) & 7) as usize;
     let (r, cf, v) = add_with_carry(c.regs[rd], !(i & 0xFF), true);
     c.regs[rd] = r;
@@ -116,14 +117,14 @@ fn t_subi(c: &mut Cpu<'_>, i: u32) -> R<()> {
     Ok(())
 }
 
-fn t_ldr_pc(c: &mut Cpu<'_>, i: u32) -> R<()> {
+fn t_ldr_pc<V: Variant>(c: &mut Cpu<'_, V>, i: u32) -> R<()> {
     let a = (c.pc.wrapping_add(4) & !3).wrapping_add((i & 0xFF) << 2);
     let v = c.ld32(a)?;
     c.regs[((i >> 8) & 7) as usize] = v;
     Ok(())
 }
 
-fn t_ldst_reg(c: &mut Cpu<'_>, i: u32) -> R<()> {
+fn t_ldst_reg<V: Variant>(c: &mut Cpu<'_, V>, i: u32) -> R<()> {
     let rd = (i & 7) as usize;
     let a = c.regs[((i >> 3) & 7) as usize].wrapping_add(c.regs[((i >> 6) & 7) as usize]);
     match (i >> 9) & 7 {
@@ -134,69 +135,69 @@ fn t_ldst_reg(c: &mut Cpu<'_>, i: u32) -> R<()> {
         4 => c.regs[rd] = c.ld32(a)?,
         5 => c.regs[rd] = c.ld16(a)?,
         6 => c.regs[rd] = c.ld8(a)?,
-        _ => c.regs[rd] = c.ld16(a)? as u16 as i16 as i32 as u32,
+        _ => c.regs[rd] = c.ld16_signed(a)?,
     }
     Ok(())
 }
 
 #[inline(always)]
-fn imm5_addr(c: &Cpu<'_>, i: u32, scale: u32) -> u32 {
+fn imm5_addr<V: Variant>(c: &Cpu<'_, V>, i: u32, scale: u32) -> u32 {
     c.regs[((i >> 3) & 7) as usize].wrapping_add(((i >> 6) & 31) << scale)
 }
 
-fn t_str_imm(c: &mut Cpu<'_>, i: u32) -> R<()> {
+fn t_str_imm<V: Variant>(c: &mut Cpu<'_, V>, i: u32) -> R<()> {
     c.st32(imm5_addr(c, i, 2), c.regs[(i & 7) as usize])
 }
 
-fn t_ldr_imm(c: &mut Cpu<'_>, i: u32) -> R<()> {
+fn t_ldr_imm<V: Variant>(c: &mut Cpu<'_, V>, i: u32) -> R<()> {
     let v = c.ld32(imm5_addr(c, i, 2))?;
     c.regs[(i & 7) as usize] = v;
     Ok(())
 }
 
-fn t_strb_imm(c: &mut Cpu<'_>, i: u32) -> R<()> {
+fn t_strb_imm<V: Variant>(c: &mut Cpu<'_, V>, i: u32) -> R<()> {
     c.st8(imm5_addr(c, i, 0), c.regs[(i & 7) as usize])
 }
 
-fn t_ldrb_imm(c: &mut Cpu<'_>, i: u32) -> R<()> {
+fn t_ldrb_imm<V: Variant>(c: &mut Cpu<'_, V>, i: u32) -> R<()> {
     let v = c.ld8(imm5_addr(c, i, 0))?;
     c.regs[(i & 7) as usize] = v;
     Ok(())
 }
 
-fn t_strh_imm(c: &mut Cpu<'_>, i: u32) -> R<()> {
+fn t_strh_imm<V: Variant>(c: &mut Cpu<'_, V>, i: u32) -> R<()> {
     c.st16(imm5_addr(c, i, 1), c.regs[(i & 7) as usize])
 }
 
-fn t_ldrh_imm(c: &mut Cpu<'_>, i: u32) -> R<()> {
+fn t_ldrh_imm<V: Variant>(c: &mut Cpu<'_, V>, i: u32) -> R<()> {
     let v = c.ld16(imm5_addr(c, i, 1))?;
     c.regs[(i & 7) as usize] = v;
     Ok(())
 }
 
-fn t_str_sp(c: &mut Cpu<'_>, i: u32) -> R<()> {
+fn t_str_sp<V: Variant>(c: &mut Cpu<'_, V>, i: u32) -> R<()> {
     c.st32(c.regs[13].wrapping_add((i & 0xFF) << 2), c.regs[((i >> 8) & 7) as usize])
 }
 
-fn t_ldr_sp(c: &mut Cpu<'_>, i: u32) -> R<()> {
+fn t_ldr_sp<V: Variant>(c: &mut Cpu<'_, V>, i: u32) -> R<()> {
     let v = c.ld32(c.regs[13].wrapping_add((i & 0xFF) << 2))?;
     c.regs[((i >> 8) & 7) as usize] = v;
     Ok(())
 }
 
-fn t_add_pcsp(c: &mut Cpu<'_>, i: u32) -> R<()> {
+fn t_add_pcsp<V: Variant>(c: &mut Cpu<'_, V>, i: u32) -> R<()> {
     let base = if i & (1 << 11) != 0 { c.regs[13] } else { c.pc.wrapping_add(4) & !3 };
     c.regs[((i >> 8) & 7) as usize] = base.wrapping_add((i & 0xFF) << 2);
     Ok(())
 }
 
-fn t_add_sp(c: &mut Cpu<'_>, i: u32) -> R<()> {
+fn t_add_sp<V: Variant>(c: &mut Cpu<'_, V>, i: u32) -> R<()> {
     let off = (i & 0x7F) << 2;
     c.regs[13] = if i & 0x80 != 0 { c.regs[13].wrapping_sub(off) } else { c.regs[13].wrapping_add(off) };
     Ok(())
 }
 
-fn t_push(c: &mut Cpu<'_>, i: u32) -> R<()> {
+fn t_push<V: Variant>(c: &mut Cpu<'_, V>, i: u32) -> R<()> {
     let list = i & 0xFF;
     let lr = i & 0x100 != 0;
     let n = list.count_ones() + lr as u32;
@@ -215,18 +216,18 @@ fn t_push(c: &mut Cpu<'_>, i: u32) -> R<()> {
     Ok(())
 }
 
-fn t_pop(c: &mut Cpu<'_>, i: u32) -> R<()> {
+fn t_pop<V: Variant>(c: &mut Cpu<'_, V>, i: u32) -> R<()> {
     let list = i & 0xFF;
     let mut a = c.regs[13];
     let mut vals = [0u32; 8];
     for (r, v) in vals.iter_mut().enumerate() {
         if list & (1 << r) != 0 {
-            *v = c.ld32(a)?;
+            *v = c.ld32_multiple(a)?;
             a = a.wrapping_add(4);
         }
     }
     let pc = if i & 0x100 != 0 {
-        let v = c.ld32(a)?;
+        let v = c.ld32_multiple(a)?;
         a = a.wrapping_add(4);
         Some(v)
     } else {
@@ -239,30 +240,32 @@ fn t_pop(c: &mut Cpu<'_>, i: u32) -> R<()> {
     }
     c.regs[13] = a;
     if let Some(v) = pc {
-        c.bx(v); // ARMv5: interworking
+        c.load_pc(v);
     }
     Ok(())
 }
 
-fn t_bkpt(_c: &mut Cpu<'_>, _i: u32) -> R<()> {
+fn t_bkpt<V: Variant>(_c: &mut Cpu<'_, V>, _i: u32) -> R<()> {
     Err(Ex::Bkpt)
 }
 
-fn t_undef(_c: &mut Cpu<'_>, _i: u32) -> R<()> {
+fn t_undef<V: Variant>(_c: &mut Cpu<'_, V>, _i: u32) -> R<()> {
     Err(Ex::Undef)
 }
 
-fn t_swi(_c: &mut Cpu<'_>, _i: u32) -> R<()> {
+fn t_swi<V: Variant>(_c: &mut Cpu<'_, V>, _i: u32) -> R<()> {
     Err(Ex::Swi)
 }
 
-fn t_stmia(c: &mut Cpu<'_>, i: u32) -> R<()> {
+fn t_stmia<V: Variant>(c: &mut Cpu<'_, V>, i: u32) -> R<()> {
     let rb = ((i >> 8) & 7) as usize;
     let list = i & 0xFF;
-    let mut a = c.regs[rb];
+    let start = c.regs[rb];
+    let mut a = start;
     for r in 0..8 {
         if list & (1 << r) != 0 {
-            c.st32(a, c.regs[r])?;
+            let new_base = !V::ARMV5 && r == rb && a != start; // as in arm_ldm_stm
+            c.st32(a, if new_base { start.wrapping_add(4 * list.count_ones()) } else { c.regs[r] })?;
             a = a.wrapping_add(4);
         }
     }
@@ -270,14 +273,14 @@ fn t_stmia(c: &mut Cpu<'_>, i: u32) -> R<()> {
     Ok(())
 }
 
-fn t_ldmia(c: &mut Cpu<'_>, i: u32) -> R<()> {
+fn t_ldmia<V: Variant>(c: &mut Cpu<'_, V>, i: u32) -> R<()> {
     let rb = ((i >> 8) & 7) as usize;
     let list = i & 0xFF;
     let mut a = c.regs[rb];
     let mut vals = [0u32; 8];
     for (r, v) in vals.iter_mut().enumerate() {
         if list & (1 << r) != 0 {
-            *v = c.ld32(a)?;
+            *v = c.ld32_multiple(a)?;
             a = a.wrapping_add(4);
         }
     }
@@ -290,7 +293,7 @@ fn t_ldmia(c: &mut Cpu<'_>, i: u32) -> R<()> {
     Ok(())
 }
 
-fn t_bcond(c: &mut Cpu<'_>, i: u32) -> R<()> {
+fn t_bcond<V: Variant>(c: &mut Cpu<'_, V>, i: u32) -> R<()> {
     if c.cond((i >> 8) & 0xF) {
         let off = ((i & 0xFF) as i8 as i32 as u32) << 1;
         c.branch(c.pc.wrapping_add(4).wrapping_add(off));
@@ -298,13 +301,13 @@ fn t_bcond(c: &mut Cpu<'_>, i: u32) -> R<()> {
     Ok(())
 }
 
-fn t_b(c: &mut Cpu<'_>, i: u32) -> R<()> {
+fn t_b<V: Variant>(c: &mut Cpu<'_, V>, i: u32) -> R<()> {
     let off = ((((i & 0x7FF) << 21) as i32) >> 20) as u32;
     c.branch(c.pc.wrapping_add(4).wrapping_add(off));
     Ok(())
 }
 
-fn t_blx_suffix(c: &mut Cpu<'_>, i: u32) -> R<()> {
+fn t_blx_suffix<V: Variant>(c: &mut Cpu<'_, V>, i: u32) -> R<()> {
     if i & 1 != 0 {
         return Err(Ex::Undef);
     }
@@ -315,20 +318,20 @@ fn t_blx_suffix(c: &mut Cpu<'_>, i: u32) -> R<()> {
     Ok(())
 }
 
-fn t_bl_prefix(c: &mut Cpu<'_>, i: u32) -> R<()> {
+fn t_bl_prefix<V: Variant>(c: &mut Cpu<'_, V>, i: u32) -> R<()> {
     let off = ((((i & 0x7FF) << 21) as i32) >> 9) as u32;
     c.regs[14] = c.pc.wrapping_add(4).wrapping_add(off);
     Ok(())
 }
 
-fn t_bl_suffix(c: &mut Cpu<'_>, i: u32) -> R<()> {
+fn t_bl_suffix<V: Variant>(c: &mut Cpu<'_, V>, i: u32) -> R<()> {
     let t = c.regs[14].wrapping_add((i & 0x7FF) << 1);
     c.regs[14] = c.pc.wrapping_add(2) | 1;
     c.jump(t);
     Ok(())
 }
 
-fn t_alu(c: &mut Cpu<'_>, i: u32) -> R<()> {
+fn t_alu<V: Variant>(c: &mut Cpu<'_, V>, i: u32) -> R<()> {
     let rd = (i & 7) as usize;
     let rs = ((i >> 3) & 7) as usize;
     let (a, b) = (c.regs[rd], c.regs[rs]);
@@ -403,7 +406,7 @@ fn t_alu(c: &mut Cpu<'_>, i: u32) -> R<()> {
     Ok(())
 }
 
-fn t_hireg(c: &mut Cpu<'_>, i: u32) -> R<()> {
+fn t_hireg<V: Variant>(c: &mut Cpu<'_, V>, i: u32) -> R<()> {
     let rd = ((i & 7) | ((i >> 4) & 8)) as usize;
     let rm = ((i >> 3) & 0xF) as usize;
     match (i >> 8) & 3 {
@@ -421,7 +424,7 @@ fn t_hireg(c: &mut Cpu<'_>, i: u32) -> R<()> {
         }
         _ => {
             let t = c.r(rm);
-            if i & 0x80 != 0 {
+            if V::ARMV5 && i & 0x80 != 0 {
                 c.regs[14] = c.pc.wrapping_add(2) | 1; // BLX
             }
             c.bx(t);

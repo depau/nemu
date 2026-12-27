@@ -10,7 +10,7 @@ use std::ops::Range;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use super::fxhash::{FxHashMap, FxHasher};
-use super::{block, Cpu, Tlb, JUMPED, LEAVE, PAGE_BITS, POLL, P_PR, P_PW, TLB_INVALID};
+use super::{block, Arm926, Cpu, Tlb, Variant, JUMPED, LEAVE, PAGE_BITS, POLL, P_PR, P_PW, TLB_INVALID};
 
 /// A piece of straight guest code that the interpreter ran.
 ///
@@ -80,13 +80,14 @@ pub enum Change {
     Everything,
 }
 
-pub trait Jit {
+/// A JIT for one variant of the CPU: it can not be given to another.
+pub trait Jit<V: Variant = Arm926> {
     /// The interpreter ran something. If its start is not the `next` of the time before,
     /// the machine moved the CPU in between, to an interrupt handler for example.
     fn ran(&mut self, ran: Ran);
 
     /// Compiled code for the poll point `pc`, compiled now if it is worth it.
-    fn code(&mut self, _cpu: &mut Cpu, _pc: u32) -> Option<Code> {
+    fn code(&mut self, _cpu: &mut Cpu<'_, V>, _pc: u32) -> Option<Code> {
         None
     }
 
@@ -118,11 +119,11 @@ pub trait Jit {
     /// All compiled code was left. `calls` are new since the last time.
     fn unwound(&mut self, _calls: &[Frame], _pc: u32) {}
 
-    fn changed(&mut self, _cpu: &mut Cpu, _change: Change) {}
+    fn changed(&mut self, _cpu: &mut Cpu<'_, V>, _change: Change) {}
 
     /// The guest idles in a loop through `pc`, at the physical address `pa`, and the run loop
     /// can skip its rounds of that many instructions. Code that contains `pc` would run them.
-    fn idle(&mut self, _cpu: &mut Cpu, _pc: u32, _pa: u32, _round: u64) {}
+    fn idle(&mut self, _cpu: &mut Cpu<'_, V>, _pc: u32, _pa: u32, _round: u64) {}
 }
 
 /// An entry of the table that finds code by address.
@@ -265,20 +266,20 @@ pub mod layout {
 }
 
 impl CodeState {
-    pub(super) fn new(tlb: *const Tlb) -> Self {
+    pub(super) fn new<V: Variant>(tlb: *const Tlb) -> Self {
         CodeState {
             flags: [0; 4],
             left: 0,
             depth: 0,
-            interpret_one: interpret_one as *const () as usize,
-            poll: poll as *const () as usize,
-            leave: leave as *const () as usize,
-            interpret: interpret as *const () as usize,
-            jump: jump as *const () as usize,
+            interpret_one: interpret_one::<V> as *const () as usize,
+            poll: poll::<V> as *const () as usize,
+            leave: leave::<V> as *const () as usize,
+            interpret: interpret::<V> as *const () as usize,
+            jump: jump::<V> as *const () as usize,
             cells: std::ptr::null(),
             targets: std::ptr::null(),
             tlb,
-            windows: Cpu::NO_WINDOWS,
+            windows: [NO_WINDOW; 2],
             frames: [Frame::default(); DEPTH],
             deadline: 0,
             known: 0,
@@ -337,11 +338,13 @@ struct Section {
     host: usize,
 }
 
-impl<'a> Cpu<'a> {
+impl Cpu<'_> {
     /// No memory known to be in one piece.
     pub const NO_WINDOWS: [Window; 2] = [NO_WINDOW; 2];
+}
 
-    fn with_jit<T>(&mut self, f: impl FnOnce(&mut (dyn Jit + 'a), &mut Self) -> T) -> Option<T> {
+impl<'a, V: Variant> Cpu<'a, V> {
+    fn with_jit<T>(&mut self, f: impl FnOnce(&mut (dyn Jit<V> + 'a), &mut Self) -> T) -> Option<T> {
         let mut jit = self.jit.take()?;
         let result = f(&mut *jit, self);
         self.jit = Some(jit);
@@ -605,7 +608,7 @@ impl<'a> Cpu<'a> {
             self.tlb.iter_mut().filter(|e| e.pa == page << PAGE_BITS).for_each(|e| *e = TLB_INVALID);
         }
         self.marks.domains = 0;
-        self.code.windows = Self::NO_WINDOWS;
+        self.code.windows = [NO_WINDOW; 2];
         (self.code.moved, self.code.unreadable) = (false, false);
     }
 
@@ -718,14 +721,14 @@ impl<'a> Cpu<'a> {
 // SAFETY of all: compiled code passes on the pointer that `enter` gave it, and the CPU is
 // not used by anyone else until it returns.
 
-unsafe fn cpu<'c>(state: *mut u8) -> &'c mut Cpu<'static> {
+unsafe fn cpu<'c, V: Variant>(state: *mut u8) -> &'c mut Cpu<'static, V> {
     &mut *state.cast()
 }
 
 /// Do `f` for compiled code. If it panics, all compiled code is left first.
-unsafe fn called(state: *mut u8, f: impl FnOnce(&mut Cpu<'static>) -> u32) -> u32 {
+unsafe fn called<V: Variant>(state: *mut u8, f: impl FnOnce(&mut Cpu<'static, V>) -> u32) -> u32 {
     catch_unwind(AssertUnwindSafe(|| f(cpu(state)))).unwrap_or_else(|panic| {
-        let c = cpu(state);
+        let c = cpu::<V>(state);
         c.code.panic = Some(panic);
         (c.stop, c.code.unwind) = (true, true);
         UNWIND
@@ -734,17 +737,17 @@ unsafe fn called(state: *mut u8, f: impl FnOnce(&mut Cpu<'static>) -> u32) -> u3
 
 /// Interpret the instruction at a place, with the exact count before it. Returns what runs
 /// next as compiled code does.
-unsafe extern "C" fn interpret_one(state: *mut u8, id: u32, va: u32) -> u32 {
-    called(state, |c| c.interpret_one(id, va))
+unsafe extern "C" fn interpret_one<V: Variant>(state: *mut u8, id: u32, va: u32) -> u32 {
+    called(state, |c: &mut Cpu<'static, V>| c.interpret_one(id, va))
 }
 
-impl Cpu<'_> {
+impl<V: Variant> Cpu<'_, V> {
     fn interpret_one(&mut self, id: u32, va: u32) -> u32 {
         self.take_back();
         let Place { pc, raw, poll: ends } = self.jit.as_mut().expect("compiled code runs").place(id, va);
         self.go(pc);
         self.flow = 0;
-        let (f, w): (block::OpFn, u32) =
+        let (f, w): (block::OpFn<V>, u32) =
             if self.thumb { (crate::thumb::decode(raw as u16), 2) } else { (crate::arm::decode(raw), 4) };
         let result = f(self, raw);
         self.icount += 1;
@@ -772,11 +775,11 @@ impl Cpu<'_> {
 }
 
 /// Something is due at the poll point `pc`. Returns `pc` with the time left, or [`UNWIND`].
-unsafe extern "C" fn poll(state: *mut u8, id: u32, pc: u32) -> u32 {
-    called(state, |c| c.poll_inside(id, pc))
+unsafe extern "C" fn poll<V: Variant>(state: *mut u8, id: u32, pc: u32) -> u32 {
+    called(state, |c: &mut Cpu<'static, V>| c.poll_inside(id, pc))
 }
 
-impl Cpu<'_> {
+impl<V: Variant> Cpu<'_, V> {
     fn poll_inside(&mut self, id: u32, pc: u32) -> u32 {
         self.take_back();
         self.jit.as_mut().expect("compiled code runs").place(id, pc);
@@ -801,7 +804,7 @@ impl Cpu<'_> {
     }
 }
 
-impl Cpu<'_> {
+impl<V: Variant> Cpu<'_, V> {
     /// Was compiled code in this very state at an earlier poll? Then it may be a loop that
     /// waits for a device, which the run loop can skip but compiled code can not.
     fn looks_idle(&mut self) -> bool {
@@ -845,11 +848,11 @@ impl Cpu<'_> {
 }
 
 /// Go on in the interpreter at `pc`, where compiled code ends.
-unsafe extern "C" fn leave(state: *mut u8, id: u32, pc: u32) -> u32 {
-    called(state, |c| c.leave(id, pc))
+unsafe extern "C" fn leave<V: Variant>(state: *mut u8, id: u32, pc: u32) -> u32 {
+    called(state, |c: &mut Cpu<'static, V>| c.leave(id, pc))
 }
 
-impl Cpu<'_> {
+impl<V: Variant> Cpu<'_, V> {
     fn leave(&mut self, id: u32, pc: u32) -> u32 {
         self.take_back();
         let place = self.jit.as_mut().expect("compiled code runs").place(id, pc);
@@ -861,16 +864,16 @@ impl Cpu<'_> {
 
 /// The interpreter as a compiled function: run the guest function at `pc`, which the last
 /// frame called, until it returns.
-unsafe extern "C" fn interpret(state: *mut u8, pc: u32) -> u32 {
-    called(state, |c| run_inside(c, pc, None))
+unsafe extern "C" fn interpret<V: Variant>(state: *mut u8, pc: u32) -> u32 {
+    called(state, |c: &mut Cpu<'static, V>| run_inside(c, pc, None))
 }
 
 /// A jump to `pc` in the function of a place, to an address without compiled code.
-unsafe extern "C" fn jump(state: *mut u8, id: u32, pc: u32) -> u32 {
-    called(state, |c| c.jump_outside(id, pc))
+unsafe extern "C" fn jump<V: Variant>(state: *mut u8, id: u32, pc: u32) -> u32 {
+    called(state, |c: &mut Cpu<'static, V>| c.jump_outside(id, pc))
 }
 
-impl Cpu<'_> {
+impl<V: Variant> Cpu<'_, V> {
     fn jump_outside(&mut self, id: u32, pc: u32) -> u32 {
         if self.code.depth == self.code.known {
             // nobody called: the run loop is the next to see it
@@ -882,7 +885,7 @@ impl Cpu<'_> {
     }
 }
 
-fn run_inside(c: &mut Cpu, pc: u32, from: Option<u32>) -> u32 {
+fn run_inside<V: Variant>(c: &mut Cpu<'_, V>, pc: u32, from: Option<u32>) -> u32 {
     c.take_back();
     c.probe.changed = true; // as in `enter`
     c.go(pc);

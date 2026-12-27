@@ -693,9 +693,11 @@ and the few behaviours that differ, such as interworking on loads to pc and
 misaligned loads. An instruction the core does not have must stay undefined.
 
 This needs one CPU state and one interpreter for all cores as well, because the
-JIT works on that state and is checked against that interpreter. The architecture
-plans a separate ARM7 core taken from ngfxe instead. The 3310 does not need the
-JIT, so this can be decided when a second fast phone comes up.
+JIT works on that state and is checked against that interpreter. That is so since
+2026-12-27: `Cpu` has the core as a type parameter, a `Variant`, and the ARM7TDMI is
+one of them. A `Jit` is for one variant. The translator is for the ARM926 and can not
+be attached to another; the 3310 does not need it. Its lifter gets the description
+when a second fast phone comes up.
 
 ### What must not be taken from the 2700
 
