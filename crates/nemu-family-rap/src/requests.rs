@@ -1,7 +1,7 @@
 //! Messages from nemu to servers of the phone.
 //!
 //! The link to the DSP ([`crate::dsp`]) reaches every server of the firmware, so nemu uses it
-//! for two settings that a phone gets in the factory \[H\], and for the clock. The settings go
+//! for three settings that a phone gets in the factory \[H\], and for the clock. The settings go
 //! out at every start, and nothing before the phone asks for the transmitter. A server that
 //! does not run yet answers `F0 14`, and is asked again.
 //!
@@ -10,10 +10,15 @@
 //! | 0x48, cards | `BE 25 00 02 00`: use the firmware's own fake SIM (0xF04237AA) | `BF 25 3D` |
 //! | 0x1B, information | `0B 00 01`: read the serial numbers (0xF04732F8) | `0C`, status, number of blocks, blocks |
 //! | 0x1B, information | `0D 00`, number of blocks, blocks: save them (0xF04738D8) | `0E 00` |
+//! | 0x1B, information | `07 00 02`: read the version of the hardware (0xF0472452) | `08`, the same |
+//! | 0x1B, information | `09 00`, number of blocks, blocks: save it (0xF0472748) | `0A 00` |
 //! | 0x19, time | see [`crate::clock`]; only when the host wants something | |
 //!
 //! A block is 0x4D (9 characters) or 0x59 (15), its length, 0, the length of the text with
-//! its final 0, then the text.
+//! its final 0, then the text. The version is block 0x49 and has 4 characters.
+//!
+//! **Without a version, the phone restarts itself when a computer starts a synchronisation**
+//! (0xF0845B4E) \[H\]. PC Suite does that some seconds after the cable is in.
 
 use crate::clock::{Clock, ASK_TIME};
 use crate::dsp::{DELAY, DEVICE, MEDIUM, MODE};
@@ -57,14 +62,16 @@ pub(crate) struct Requests {
     open: Vec<Request>,
     /// The serial numbers the phone should have, as blocks.
     serials: Vec<Vec<u8>>,
+    /// The version of the hardware for a phone that has none. Empty if the profile has none, either.
+    hardware: Vec<u8>,
     pub clock: Clock,
     /// The phone has asked for the transmitter.
     up: bool,
 }
 
 impl Requests {
-    pub fn new(hz: Hz) -> Self {
-        let mut requests = Requests::default();
+    pub fn new(hz: Hz, hardware: &str) -> Self {
+        let mut requests = Requests { hardware: hardware.into(), ..Requests::default() };
         requests.clock.hz = hz;
         requests
     }
@@ -79,12 +86,15 @@ impl Requests {
         self.open.iter().any(|r| r.message[3] == CARDS.0)
     }
 
-    /// Have the phone save these serial numbers if it has others.
-    pub fn set_serials(&mut self, identity: &Identity) {
+    /// Have the phone save these serial numbers if it has others, and a version if it has none.
+    pub fn set_identity(&mut self, identity: &Identity) {
         let serials = [identity.serial.map(|s| block(0x4D, s.bytes())), identity.long_serial.map(|s| block(0x59, s.bytes()))];
         self.serials = serials.into_iter().flatten().collect();
         if !self.serials.is_empty() {
             self.open.push(Request::new(INFORMATION, &[0x0B, 0, 1], State::Waiting));
+        }
+        if !self.hardware.is_empty() {
+            self.open.push(Request::new(INFORMATION, &[0x07, 0, 2], State::Waiting));
         }
     }
 
@@ -108,7 +118,9 @@ impl Requests {
                 r.state = State::At(at);
             }
         }
-        let asked = |r: &Request| r.state == State::Sent && r.message[3] == *resource;
+        // two questions can be open there
+        let answers = |r: &Request| *resource != INFORMATION.0 || matches!(body, [id, ..] if *id == 0xF0 || *id == r.message[9] + 1);
+        let asked = |r: &Request| r.state == State::Sent && r.message[3] == *resource && answers(r);
         let Some(i) = self.open.iter().position(asked) else { return };
         if body.starts_with(&[0xF0, 0x14]) {
             self.open[i].state = State::At(now + self.clock.hz.millis(RETRY));
@@ -123,6 +135,10 @@ impl Requests {
         let has = |b: &Vec<u8>| body.windows(usize::from(b[3]) + 4).any(|w| *w == b[..w.len()]);
         if *resource == INFORMATION.0 && body.starts_with(&[0x0C]) && !self.serials.iter().all(has) {
             let save = [&[0x0D, 0, self.serials.len() as u8], &self.serials.concat()[..]].concat();
+            self.open.push(Request::new(INFORMATION, &save, State::At(now + self.clock.hz.millis(DELAY))));
+        }
+        if *resource == INFORMATION.0 && matches!(body, [0x08, _, 0, ..]) {
+            let save = [&[0x09, 0, 1], &block(0x49, &self.hardware)[..]].concat();
             self.open.push(Request::new(INFORMATION, &save, State::At(now + self.clock.hz.millis(DELAY))));
         }
     }
@@ -159,11 +175,13 @@ mod tests {
     #[test]
     fn serial_numbers_are_saved_only_when_they_differ() {
         let identity = Identity::from_random(*b"nemu test phone 1");
-        let mut requests = Requests::new(HZ);
-        requests.set_serials(&identity);
+        let mut requests = Requests::new(HZ, "1000");
+        requests.set_identity(&identity);
         requests.hear(0, &from_phone(MODE, &[0xF0, 0x15, 1]));
         let read = requests.due(DELAY_INSNS).unwrap();
         assert_eq!(read, [0x12, 0, 0x7C, 0x1B, 0, 6, 0x39, 0, 1, 0x0B, 0, 1]);
+        assert_eq!(requests.due(DELAY_INSNS).unwrap()[9..], [0x07, 0, 2]);
+        requests.hear(0, &from_phone(0x1B, &[0x08, 0, 1, 0x49, 12, 0, 5]));
         // a new phone has one empty number
         requests.hear(0, &from_phone(0x1B, &[0x0C, 0, 1, 0x4D, 8, 0, 2, b'0', 0, 0, 0]));
         let save = requests.due(DELAY_INSNS).unwrap();
@@ -174,12 +192,26 @@ mod tests {
         assert_eq!(requests.due(u64::MAX), None);
 
         // the next start: the same numbers, with other padding
-        requests.set_serials(&identity);
+        requests.set_identity(&identity);
         requests.hear(0, &from_phone(MODE, &[0xF0, 0x15, 1]));
         requests.due(DELAY_INSNS).unwrap();
+        requests.due(DELAY_INSNS).unwrap();
+        requests.hear(0, &from_phone(0x1B, &[0x08, 0, 1, 0x49, 12, 0, 5]));
         let mut blocks = save[12..].to_vec();
         blocks[14..16].fill(0xFF);
         requests.hear(0, &from_phone(0x1B, &[&[0x0C, 0, 2], &blocks[..]].concat()));
+        assert_eq!(requests.due(u64::MAX), None);
+    }
+    #[test]
+    fn a_phone_without_a_hardware_version_gets_one() {
+        let mut requests = Requests::new(HZ, "1000");
+        requests.set_identity(&Identity::default());
+        requests.hear(0, &from_phone(MODE, &[0xF0, 0x15, 1]));
+        assert_eq!(requests.due(DELAY_INSNS).unwrap()[9..], [0x07, 0, 2]);
+        requests.hear(0, &from_phone(0x1B, &[0x08, 1, 0]));
+        let save = requests.due(DELAY_INSNS).unwrap();
+        assert_eq!(save[9..], *b"\x09\0\x01\x49\x0C\0\x051000\0\0\0\0");
+        requests.hear(0, &from_phone(0x1B, &[0x0A, 0]));
         assert_eq!(requests.due(u64::MAX), None);
     }
 }

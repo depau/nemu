@@ -28,6 +28,11 @@ model "RM-561" format=1 family="rap" name="Nokia 2700 classic" {
         // picture.
         started-after-ms 9000 evidence="H"
 
+        // What the factory writes into the flash, for a phone that has none: the firmware asserts
+        // when a computer wants to synchronise and asks for it (0xF0845B4E). gammu read it from a
+        // real 2700 classic.
+        hardware-version "1000" evidence="H"
+
         // Setting, not a fact, and off. The boot stops in service group 24 without a DRM
         // key from the secure ROM (0xF0750834). #true gives it one that nemu made up:
         // nothing a real phone encrypted can be read with it, and what the firmware

@@ -9,6 +9,37 @@ the path of the `.mcusw` if it is not in `firmware/`). It goes on from the state
 last run left in `target/`; the first line it prints says where. Delete that directory for a
 first boot, which is what the entries before "settings survive" describe.
 
+## 2026-12-27 (night): PC Suite synchronises
+
+**Result:** Nokia PC Suite 7.1.180 on Windows XP stays connected, runs its automatic
+synchronisation to the end, and the Nokia Phone Browser shows the phone's folders \[H\]. Before, the
+phone reset itself with reason 13 about 30 s after the cable was in.
+
+- **Cause:** PC Suite starts a SyncML session by itself. The firmware then asks its own information
+  server for the IMEI and the versions, and asserts if the version of the hardware is missing
+  (0xF0845B4E). The factory writes it to settings group 4, item 9.
+- **Now** Nemu asks for it at every start and has the firmware save the profile's `hardware-version`
+  if there is none. A phone that exists gets it at its next start and loses nothing.
+- **The `java` run** ends with state hash 1968f004f05bc71c, because the version is in its flash.
+
+What else the information server (resource 0x1B) can be asked for, by the bit in the question
+\[H\]. Nothing in this table stops the phone: the only code found that asserts on an answer of
+this server is the one above, and it wants blocks 0x41, 0x48 and 0x49 \[M\].
+
+| Question | Bit | Block | Answer |
+|---|---|---|---|
+| `07` | 0x1 | 0x48 | version of the program |
+| | 0x2 | 0x49 | version of the hardware |
+| | 0x4 | 0x4A | empty; written like 0x49, meaning unknown |
+| | 0x8, 0x10 | 0x4B, 0x4C | missing |
+| | 0x80 | 0x57 | SEIKO, the display |
+| | 0x100 | 0x58 | version of the content |
+| | 0x20, 0x40, 0x200 | | no answer seen |
+| `0B` | 0x1, 0x80 | 0x4D, 0x59 | serial numbers, Nemu's own |
+| | 0x2 | 0x4E | empty: product code |
+| | 0x4 to 0x20 | 0x50, 0x4F, 0x51, 0x52 | empty: four more production codes |
+| | 0x100, 0x800 | 0x5C, 0x53 | empty, meaning unknown |
+
 ## 2026-12-27 (night): the interrupt mask counts
 
 **Result:** a phone no longer restarts itself, or stops answering, when an interrupt comes at a bad

@@ -46,7 +46,7 @@ Pins 0x20 to 0x3F are GPIO bank 1, 0x40 to 0x4F bank 2. "Must" components are in
 
 | Component | Facts |
 |---|---|
-| `firmware`, must | What every version for this model has in common. `program-va`: the address that the program is linked to. `started-after-ms`: the first screen is there by then. `fake-sim`: the firmware has a SIM card of its own. `synthetic-drm-key`: a setting; `#true` lets Nemu answer the request for a DRM key with a made-up one, see decision 5 in [architecture.md](../docs/architecture.md#decisions). The last two are `#false` if missing |
+| `firmware`, must | What every version for this model has in common. `program-va`: the address that the program is linked to. `started-after-ms`: the first screen is there by then. `fake-sim`: the firmware has a SIM card of its own. `synthetic-drm-key`: a setting; `#true` lets Nemu answer the request for a DRM key with a made-up one, see decision 5 in [architecture.md](../docs/architecture.md#decisions). The last two are `#false` if missing. `hardware-version`: 4 characters that the factory writes into the flash; without it, a phone that has none may restart itself when a computer starts to synchronise |
 | `cpu`, must | `clock-hz` |
 | `nor-flash`, must | `size` (32 to 128 MB), `erase-block-size`, `command-set` (`"intel"`), `manufacturer-id`, `device-id` |
 | `sdram`, must | `base`, `size` (4 to 128 MB) |

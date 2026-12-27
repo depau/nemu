@@ -144,6 +144,8 @@ pub struct Board {
     /// The first screen is there by then, in cycles of the phone's time.
     pub started_after: u64,
     pub synthetic_drm_key: bool,
+    /// 4 characters that a phone gets in the factory. Empty if unknown.
+    pub(crate) hardware_version: String,
     pub hz: Hz,
     pub usb: bool,
     pub vibra: bool,
@@ -194,6 +196,11 @@ impl Board {
         let fake_sim = f.flag("fake-sim")?;
         let started_after = hz.millis(f.number("started-after-ms", 0..=600_000)?.into());
         let synthetic_drm_key = f.flag("synthetic-drm-key")?;
+        let line = f.line_of("hardware-version");
+        let hardware_version = if f.has("hardware-version") { f.texts("hardware-version", 1..=1)?.remove(0) } else { String::new() };
+        if ![0, 4].contains(&hardware_version.len()) || !hardware_version.is_ascii() {
+            return error(line, "`hardware-version` must have 4 letters or digits");
+        }
         f.finish()?;
 
         let mut c = p.take("nor-flash")?;
@@ -323,6 +330,7 @@ impl Board {
             fake_sim,
             started_after,
             synthetic_drm_key,
+            hardware_version,
             hz,
             usb,
             vibra,

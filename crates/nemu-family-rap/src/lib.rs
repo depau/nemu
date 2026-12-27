@@ -1072,7 +1072,7 @@ impl RapMachine {
     /// flash, and corrected there if they differ. Another identity costs the phone its
     /// Bluetooth pairings, because the other side knows the old address.
     pub fn set_identity(&mut self, identity: Identity) {
-        self.dsp.lock().unwrap().requests.set_serials(&identity);
+        self.dsp.lock().unwrap().requests.set_identity(&identity);
         self.identity = identity;
     }
 
