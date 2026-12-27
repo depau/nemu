@@ -380,7 +380,8 @@ bus behind the accessor before boot work, not after).
 
 ## Backlog
 
-Wishes of the user that nobody works on yet, in no order.
+Wishes of the user in his own words, in no order. What is open, and what comes
+first: [roadmap.md](roadmap.md).
 
 - **Microphone** (2026-12-27): "at some point in the backlog can you add
   microphone support?" A probe has shown that it works: a test tone went
