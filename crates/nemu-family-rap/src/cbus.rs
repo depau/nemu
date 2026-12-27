@@ -143,6 +143,9 @@ pub struct CbusState {
     /// The firmware has switched the phone off.
     pub(crate) powered_off: bool,
     unsettled: Option<Unsettled>,
+    /// Seconds the clock is behind, which [`crate::RapMachine::advance_clock`] has not yet
+    /// made up for. A saved phone has them.
+    owed: u64,
     /// Transactions by (device, register, is-write): count and last value.
     pub log: BTreeMap<(u32, u32, bool), (u64, u16)>,
 }
@@ -175,7 +178,7 @@ impl CbusState {
     pub(crate) fn rtc(&self) -> [u16; 4] {
         let (seconds, [alarm, calibration]) = match &self.unsettled {
             Some(u) => (u.seconds + (self.now - u.since) / CPU_HZ as u64, u.regs),
-            None => (self.seconds(), [5, 6].map(|register| self.chip_read(AVILMA, register))),
+            None => (self.seconds() + self.owed, [5, 6].map(|register| self.chip_read(AVILMA, register))),
         };
         let [day_second, hour_minute] = clock_registers(seconds);
         [day_second, hour_minute, alarm, calibration]
@@ -189,6 +192,10 @@ impl CbusState {
         }
     }
 
+    pub(crate) fn settling(&self) -> bool {
+        self.unsettled.is_some()
+    }
+
     /// Where a flash write puts what it replaces, if that may be needed.
     pub(crate) fn undo(&mut self) -> Option<&mut Undo> {
         self.unsettled.as_mut().map(|u| &mut u.undo)
@@ -196,10 +203,23 @@ impl CbusState {
 
     /// The firmware is about to change the clock or the alarm.
     fn unsettle(&mut self) {
-        let (since, seconds) = (self.now, self.seconds());
+        let (since, seconds) = (self.now, self.seconds() + self.owed);
         let regs = [5, 6].map(|register| self.chip_read(AVILMA, register));
         let new = || Unsettled { until: 0, since, seconds, regs, undo: Undo::new() };
         self.unsettled.get_or_insert_with(new).until = since + SETTLE;
+    }
+
+    pub(crate) fn owe(&mut self, seconds: u64) {
+        self.owed += seconds;
+        if let Some(u) = &mut self.unsettled {
+            u.seconds += seconds;
+        }
+    }
+
+    /// The firmware has agreed to move the clock, and does it just before or after this.
+    pub(crate) fn paid(&mut self, seconds: u64) {
+        self.unsettle();
+        self.owed -= seconds;
     }
 
     /// Go on from an earlier [`crate::RapMachine::saved`]. The time in between is not added \[I\].

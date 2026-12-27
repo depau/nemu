@@ -1,6 +1,6 @@
 # Moving the clock of a running Nokia 2700 classic forward (RM-561)
 
-Firmware 09.98, 2026-12-27. Nothing is implemented. The runs used a throwaway copy of nemu based on `ba39035`, outside this folder; no real phone was used.
+Firmware 09.98, 2026-12-27. Sections 1 to 4 are the investigation, done with a throwaway copy of nemu based on `ba39035`. Sections 5 and 6 are what was built from it. No real phone was used.
 
 Tags: \[H\] seen by running the unmodified firmware in nemu, or documented; \[M\] read in the firmware at the address given; \[I\] inference. Addresses are virtual, code is Thumb. Times such as "2.25 s" are the phone's time.
 
@@ -16,9 +16,9 @@ Tags: \[H\] seen by running the unmodified firmware in nemu, or documented; \[M\
 
 > **What way A costs the user**
 >
-> - **An alarm inside the pause does not ring, and nothing says so.** A one-time alarm moves to the next day at the same time, a weekly one to its next day. A restart, which is today's correction, also moves a one-time alarm to the next day. Calendar reminders are shown late, not lost.
+> - **An alarm inside the pause does not ring, and the phone does not say so.** A one-time alarm moves to the next day at the same time, a weekly one to its next day. A restart, which is today's correction, also moves a one-time alarm to the next day. Calendar reminders are shown late, not lost. If the phone goes on 2 minutes before the alarm, it rings (section 5.3); otherwise the frontend learns its time and can show a notice.
 > - **An alarm that is ringing when the clock is set stops ringing.**
-> - **A save at the wrong moment loses the date, the time and possibly the alarms.** For about 2.25 s after each change, the phone's flash is not consistent. **This danger exists today**, at every midnight (section 6).
+> - **A time or an alarm set less than 3 s before a save is not in the saved phone** (section 6).
 
 ## 2. How the firmware uses the clock
 
@@ -52,10 +52,12 @@ Handler 0xF016B7CC. As nemu's DSP, device 0x7C:
 
 | Message | Bytes after the length |
 |---|---|
-| ask for the time | `00 01 01 0A` |
-| answer | `01 33 01 0B 01 02`, then `01 0C 01 03`, year (2 bytes), month, day, hour, minute, second, `00`, then 4 more |
-| set the time | `00 01 01 01 00 01 01 0C 01 03`, year (2), month, day, hour, minute, second, `00` |
-| answer | `01 33 01 02 01 00`: the 01 after 02 is "done" |
+| ask for the time | `33 00 01 0A` |
+| answer | `00 33 01 0B 01 02`, then `01 0C 01 03`, year (2 bytes), month, day, hour, minute, second, `00`, then `04 04`, state, `00` |
+| set the time | `33 00 01 01 00 01 01 0C 01 03`, year (2), month, day, hour, minute, second, `00` |
+| answer | `00 33 01 02 01 00`: the 01 after 02 is "done" |
+| ask for all alarms | `33 00 01 19 00 08` |
+| answer | `00 33 01 1A 01`, number, times of 12 bytes; `1A 09` = none |
 
 - **The seconds are not lost.** The clock first shows the minute with 0 seconds. When the real minute ends, the firmware sets it a second time \[M, H\]. After that the runs were exact to the second. Seconds 58 and 59 round up.
 - It sorts out both alarm lists, and shifts a snoozed alarm: with 3 minutes to go before, 3 minutes to go after \[H\].
@@ -99,47 +101,75 @@ The firmware's setting through the phone's own form gave the same result for ala
 
 **Load:** A needs next to nothing. B took up to 9.5 G instructions for 3 days with a ringing alarm, which is over a minute on a device that runs 135 million per second \[I\].
 
-## 5. Proposal
+## 5. What nemu does
 
-`RapMachine::advance_clock(seconds)`, next to the fake SIM and the serial numbers in `requests.rs`:
+Way A is built (`clock.rs`), with everything below seen on the new code unless marked. The text in backticks is the interface of `RapMachine`.
 
-1. Ask resource 0x19 for the time (`0A`).
-2. Add `seconds` to the answer, with a small calendar calculation in the core.
-3. Send the new time. If the answer is not "done", report it and leave the clock alone.
+### 5.1 Moving the clock
 
-Asking first keeps a time that the user set differently from the host. The core never reads the host's clock.
+`advance_clock(seconds)` asks the phone for its time, then for its alarms, adds the seconds and sends the new time. All of it takes less than a millisecond of the phone's time. `clock_advance()` tells what became of it:
 
-**When it may be called**
+| Answer | Meaning |
+|---|---|
+| `Kept` | under a minute, or the phone is off. The seconds count in the next call |
+| `Pending` | the phone has not started yet, or the last time is less than 65 s ago. It happens by itself |
+| `Done` | with the seconds, and **the time of the alarm that was skipped**, if there was one |
+| `Unset` | the phone does not know the time; there is nothing to correct |
+| `Refused` | the server said no. The next call tries again with the same seconds |
 
-- Between two calls of `run`, with the phone started. A server that does not run yet answers `F0 14`; `requests.rs` already repeats such requests.
-- For gaps of 60 s and more. The app adds up shorter pauses until they reach that.
-- **Not twice within about 65 s of the phone's time.** Until the second setting at the end of the minute, the clock can be up to 57 s behind, and a new call would keep that error: 37 s in one run. The core can hold the next call back and add the seconds up.
-- No upper limit was found; tried up to 8 days. The firmware's calendar ends in 2079 \[M\].
+- Seconds that are still to be done are already in `saved()`. A phone saved right after the call has the right time at the next start.
+- **An alarm in the minute after the new time:** the server would ring it, and also leave a one-time alarm set for the next day. So nemu then leaves out the seconds, and makes up for them in the next call. The alarm rings up to a minute late.
+- **Replays:** each call is an input, like a key press. The core never reads the host's clock.
 
-**Replays:** record one input, the guest time and `seconds`. Question, answer and setting follow from it. The host measures the pause and must not appear in the core. Runs without the call stay as they are.
+### 5.2 The next alarm
 
-**The app:** the line "The phone's clock is 2 h behind. A restart corrects it." can go. Because an alarm may have been skipped, the app should compare register 5 before the call with the length of the pause, and say "The alarm at 07:00 was missed while the phone was paused." Register 5 has no date, so the text must allow for an alarm on another day.
+`ask_next_alarm()`, then after a moment `next_alarm(others)`: kind, date, time, and the seconds until then.
 
-**To decide by the user:** may an alarm inside a pause be skipped with such a notice (A), or must it ring late (B)? This report recommends A.
+| Alarm | In register 5 of the chip? | In the answer of the server? |
+|---|---|---|
+| alarm clock, once | hour and minute | yes. Form 1: only the time of day |
+| alarm clock on certain days | hour and minute **without the day**, days before it is due | yes, with the date |
+| snoozed | hour and minute | yes, as a kind of its own |
+| reminder of the calendar | **no** | yes, with the date |
+| something of the firmware's own | no | yes. It looks the same as a reminder. The fake SIM causes one, two days after the start |
 
-## 6. Two faults in nemu found on the way
+- **So the register alone is not enough**, and a saved phone cannot be asked. The frontend asks before it pauses or saves the phone, and keeps the answer beside the saved state.
+- The server also names a one-time alarm that is over. nemu recognises that by the register.
+- With `others`, reminders count too. nemu cannot tell which of them make a sound, nor sort out the firmware's own. Waking up for one of those does no harm; ask again afterwards.
 
-**1. A save shortly after midnight can lose the date.** The firmware keeps the date twice in flash. The second copy follows 1.25 s after a new day, and 2.25 s after a setting. If a start finds them different, it takes the clock as unset, asks for date and time, and clears the alarm lists (0xF016CEDA, 0xF016A222) \[M\]. Saves inside these times did that, also at an ordinary midnight \[H\]. That alarms are lost was read, not run.
+### 5.3 Waking a paused phone for an alarm
 
-- **Rule:** do not save within 3 s of the phone's time after a write to register 3, or to register 5 with bit 15. A method such as `clock_settled()` can tell. With A this happens twice, at the setting and at the end of the minute.
-- A save before the message, or between the two times, is fine; the latter can be up to a minute behind.
+The frontend goes on **2 minutes before the alarm** and calls `advance_clock` with the length of the pause. The phone then rings by itself, at the right time, also with its display asleep. Seen for a one-time alarm, a weekly one and a reminder.
 
-**2. `CbusState::set_clock` can add a day.** The firmware writes register 5 in three steps: bit 15, minutes, hours. In between it still holds the old alarm, often "23:61". nemu turns that into 24:01 and moves to the next day. Setting 23:59:37 gave a date one day too late after midnight; ignoring values with a minute above 59 fixed it \[H\]. The user's own setting can meet it too, whenever the hour in register 5 is 23. **Fix this before or with `advance_clock`.** What the real chip does with a half-written time is unknown.
+| Clock goes on so long before the alarm | Result |
+|---|---|
+| 61 to 120 s | rings on time |
+| 1 to 59 s | rings, up to a minute late (5.1) |
+| 0 s or after it | skipped, and named in `Done` |
+
+- Two minutes leave a minute for a late wake-up by the host. More does no harm. The time to load a phone that is not running, and its start, come on top.
+- **Snoozed alarms:** the server moves them along with the clock. With 9 minutes to go before the pause there are 9 minutes to go after it. So they ring late, unless the phone goes on running for those minutes. `next_alarm` says that it is a snoozed one: do not pause then.
+- After a call within the last 65 s, the next one waits. An alarm that is due sooner than about 3 minutes after the last call is not worth a pause.
+
+## 6. Two faults in nemu found on the way, both fixed
+
+**1. A phone saved at the wrong moment lost its date.** The firmware keeps the date twice in flash, and the alarm as well. For up to 2.25 s these do not match each other or the chip. A start that finds this takes the clock as unset, asks for date and time, and clears the alarms (0xF016CE36, 0xF016CEDA, 0xF016A222) \[M\]. It happened with saves
+
+- up to 1.25 s after midnight,
+- up to 2.25 s after the time was set,
+- **up to 0.35 s after an alarm was set** \[H\].
+
+`saved()` now returns flash and clock together, and is safe at any moment. nemu remembers what the flash writes replace, from the first change of register 3, 5 or 6 until 3 s after the last one, and returns the phone as it was before. Registers alone could not do it, because the two copies in flash differ. The cost: **a time or an alarm set in the last 3 s is not in the saved phone.** `settling()` says so. 70 saves around midnight, a new time and a new alarm, also during Snake III, all kept the date.
+
+**2. `CbusState::set_clock` could add a day.** The firmware writes register 5 in three steps: bit 15, minutes, hours. In between it still holds the old alarm, often "23:61", which nemu turned into 24:01. nemu now ignores minutes above 59. What the real chip does with a half-written time is unknown.
 
 ## 7. Not run
 
-- The current main, which now separates guest time from the instruction count, and its own code for long messages. The messages were sent with the probe's code.
-- The question `0A` while the clock is unset or before the server runs; the question and the setting joined into one call.
-- Two or more different alarms or reminders in one gap; a reminder during a game with way A; a call or an active Bluetooth or internet connection.
-- Time zones and daylight saving time; the automatic update of the time from a network.
+- Several alarms in one gap on the phone. Which one is named is tested only against made-up answers.
+- A call or an active Bluetooth, USB or internet connection while the clock moves.
+- Time zones, daylight saving time and the automatic update of the time from a network.
 - Other Java programs. One that reads `currentTimeMillis` will see the jump \[I\].
-- Way A for a sleeping display with 2 h and 3 days.
-- A comparison with idle skipping switched off: stopped, too slow.
+- A question while the clock is unset, on the phone: the answer's state 2 is \[M\], and tested only against a made-up answer.
 - A real phone.
 
 ## 8. How it was done

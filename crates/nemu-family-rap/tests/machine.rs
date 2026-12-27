@@ -4,7 +4,7 @@ use std::time::Duration;
 use nemu_core::usb::{Answer, UsbDevice, UsbHost};
 use nemu_core::{block::BLOCK, fat::format_fat32, BlockDevice};
 use nemu_cpu_arm926::{uc_error, RegisterARM};
-use nemu_family_rap::{dsp::Output, identity::Identity, *};
+use nemu_family_rap::{clock::ClockAdvance, dsp::Output, identity::Identity, *};
 use nemu_firmware::{load_fpsx, FpsxImage, FpsxRecord};
 
 fn record(flash_addr: u32, words: &[u32]) -> FpsxRecord {
@@ -990,6 +990,39 @@ fn the_fake_sim_is_asked_for_until_the_phone_agrees() {
     dsp_say(&mut m, 4, 0xE6, &[0xF0, 0x15, 0]);
     m.run(100 * MS).unwrap();
     assert_eq!(dsp_received(&mut m), [(0xE6, vec![0xF0, 0x16, 0])], "asked for once");
+}
+
+#[test]
+fn the_phone_moves_its_clock_when_the_host_asks() {
+    let mut m = dsp_machine();
+    m.cbus.lock().unwrap().set_rtc([0x25, 0xC22, 0x7D, 0]); // 12:34:37, no alarm
+    assert_eq!(m.advance_clock(72000), ClockAdvance::Pending);
+    assert_eq!(m.saved().1[..2], [0x125, 0x822], "a phone saved now has them");
+    dsp_send(&mut m, 0, 0, &DSP_HELLO);
+    m.run(3 * MS).unwrap();
+    dsp_received(&mut m);
+    dsp_say(&mut m, 1, 0xE6, &[0xF0, 0x15, 1]);
+    assert_eq!(dsp_received(&mut m)[1..], [(0x19, vec![0x0A])], "once it has started");
+
+    // 2010-12-25 12:34:37, as a long message
+    let time = [0x0B, 1, 2, 1, 0x0C, 1, 3, 7, 0xDA, 12, 25, 12, 34, 37, 0, 4, 4, 1, 0];
+    let message = [&[0x12, 0x7C, 0, 0x19, 0, 22, 0, 0x33, 1], &time[..]].concat();
+    m.write_ram(0x1800_0100, &message);
+    let mut cell = [0; 16];
+    cell[..10].copy_from_slice(&message[..10]);
+    cell[10..].copy_from_slice(&[0, 6, 0, 1, 0, 8]);
+    dsp_send(&mut m, 2, 1, &cell);
+    m.run(3 * MS).unwrap();
+    assert_eq!(dsp_received(&mut m), [(0x19, vec![0x19, 0, 8])]);
+    dsp_say(&mut m, 3, 0x19, &[0x1A, 9, 0]);
+    // the answer, 26 bytes long with header, goes through the shared memory
+    let set = vec![1, 0, 1, 1, 0x0C, 1, 3, 7, 0xDA, 12, 26, 8, 34, 37, 0];
+    assert_eq!(dsp_received(&mut m), [(0x19, set)]);
+    assert_eq!(m.clock_advance(), ClockAdvance::Pending);
+    dsp_say(&mut m, 4, 0x19, &[2, 1, 0]);
+    assert_eq!(m.clock_advance(), ClockAdvance::Done { seconds: 72000, missed: None });
+    assert!(m.settling());
+    assert_eq!(m.saved().1[..2], [0x125, 0x822], "the chip has not been set yet");
 }
 
 #[test]

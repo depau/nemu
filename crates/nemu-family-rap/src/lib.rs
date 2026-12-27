@@ -41,6 +41,7 @@
 pub mod bluetooth;
 pub mod bootinfo;
 pub mod cbus;
+pub mod clock;
 pub mod dma;
 pub mod dsp;
 pub mod gpio;
@@ -72,6 +73,7 @@ use nemu_firmware::FpsxImage;
 
 use bluetooth::{Bluetooth, BtState};
 use cbus::{Cbus, CbusState};
+use clock::{ClockAdvance, NextAlarm};
 use dma::{Dma, DmaState};
 use dsp::{Dsp, DspState, Event};
 use gpio::{Gpio, GpioState};
@@ -905,9 +907,17 @@ impl RapMachine {
             if avilma.powered_off {
                 cpu.emu_stop().unwrap();
             }
+            let alarm = avilma.chip_read(cbus::AVILMA, 5);
             drop(avilma);
             i2c_bus.lock().unwrap().poll(now, &mut lines.lock().unwrap());
-            coprocessor.lock().unwrap().poll(now, &mut memory.borrow_mut(), &mut lines.lock().unwrap());
+            let mut dsp = coprocessor.lock().unwrap();
+            dsp.requests.clock.register = alarm;
+            dsp.poll(now, &mut memory.borrow_mut(), &mut lines.lock().unwrap());
+            let paid = dsp.requests.clock.take_paid();
+            drop(dsp);
+            if paid > 0 {
+                power.lock().unwrap().paid(paid);
+            }
             cpu.irq_request(irq_level(&clock, &lines, now));
         });
         let hook = poll.clone();
@@ -1043,6 +1053,54 @@ impl RapMachine {
         self.cbus.lock().unwrap().powered_off
     }
 
+    /// Move the phone's clock forward by this many seconds, for example after a pause in which
+    /// [`RapMachine::run`] was not called. The firmware does it itself, as when the user sets
+    /// the time, within some milliseconds of the phone's time after it has started.
+    ///
+    /// * An alarm in this time does not ring; the answer names it. It moves to the next day it
+    ///   is set for. Reminders of the calendar are shown late. An alarm that rings now stops.
+    ///   To let an alarm ring, see [`RapMachine::next_alarm`].
+    /// * Less than a minute is kept for the next call. So is a call within 65 s of the last
+    ///   time the clock was moved, until these are over.
+    /// * Whatever is still to be done is already in [`RapMachine::saved`].
+    ///
+    /// The seconds are an input like a key press. Ask [`RapMachine::clock_advance`] later for
+    /// the result.
+    pub fn advance_clock(&mut self, seconds: u64) -> ClockAdvance {
+        let now = self.guest_time();
+        self.cbus.lock().unwrap().owe(seconds);
+        let requests = &mut self.dsp.lock().unwrap().requests;
+        if let Some(at) = requests.clock.advance(now, seconds, !self.powered_off()) {
+            requests.ask_time(at);
+        }
+        requests.clock.status()
+    }
+
+    /// What became of the last [`RapMachine::advance_clock`].
+    pub fn clock_advance(&self) -> ClockAdvance {
+        self.dsp.lock().unwrap().requests.clock.status()
+    }
+
+    /// Ask the phone for its alarms. The answer is in [`RapMachine::next_alarm`] after a few
+    /// milliseconds of its time, if it has started. An input like a key press.
+    pub fn ask_next_alarm(&mut self) {
+        let now = self.guest_time();
+        let requests = &mut self.dsp.lock().unwrap().requests;
+        requests.clock.ask_alarms();
+        requests.ask_time(now);
+    }
+
+    /// The next alarm, as of the last [`RapMachine::ask_next_alarm`]. Later changes by the
+    /// user are not in it, so ask before the phone is paused or saved. With `others`, not only
+    /// the alarm clock counts, see [`clock::AlarmKind::Other`].
+    ///
+    /// To let a paused phone ring in time, go on 2 minutes before the alarm, with the length
+    /// of the pause for [`RapMachine::advance_clock`]. That does not work for
+    /// [`clock::AlarmKind::Snooze`].
+    pub fn next_alarm(&self, others: bool) -> NextAlarm {
+        self.dsp.lock().unwrap().requests.clock.next_alarm(self.guest_time(), others)
+    }
+
     /// Collect the sound, the tones and the vibration for [`RapMachine::take_outputs`], from
     /// now on. Off in a new machine. The phone does the same either way.
     pub fn set_outputs(&mut self, on: bool) {
@@ -1098,6 +1156,12 @@ impl RapMachine {
         let cbus = self.cbus.lock().unwrap();
         cbus.settle_flash(&mut flash);
         (flash, cbus.rtc())
+    }
+
+    /// Does [`RapMachine::saved`] return an earlier state now? It takes 3 s of the phone's time
+    /// until the last change of the clock or the alarm is in it.
+    pub fn settling(&self) -> bool {
+        self.cbus.lock().unwrap().settling()
     }
 
     /// Most recent distinct block addresses of the last run, oldest first.

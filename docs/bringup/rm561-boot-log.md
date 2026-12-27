@@ -39,6 +39,17 @@ Linux 7.3.9 guest in QEMU \[H\]:
 - **Not tried:** Windows, PC Suite itself, MTP with this version.
 - **Without a cable** nothing changes: the `java` run has the same state hash as before.
 
+## 2026-12-27 (evening): the clock after a pause, and the next alarm
+
+**Result:** the host can move the clock of a running phone forward and ask when the next alarm is
+due. Both go to the firmware's own time server, resource 0x19. A phone can be saved at any moment
+without losing its date. Details and limits are in the
+[clock report](../research/2026-12-27-rm561-clock-advance.md).
+
+- **Alarms:** one that the clock passes is skipped and named. A phone that goes on 2 minutes
+  before it rings by itself.
+- Without a call from the host nothing changes: the `java` run has the same state hash as before.
+
 ## 2026-12-27 (evening): a memory card
 
 **Result:** the phone reads and writes a memory card, notices when it goes in or out while it

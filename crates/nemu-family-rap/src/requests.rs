@@ -1,19 +1,21 @@
 //! Messages from nemu to servers of the phone.
 //!
 //! The link to the DSP ([`crate::dsp`]) reaches every server of the firmware, so nemu uses it
-//! for two settings that a phone gets in the factory \[H\]. A request goes out at every start,
-//! once the phone asks for the transmitter. A server that does not run yet answers `F0 14`,
-//! and is asked again.
+//! for two settings that a phone gets in the factory \[H\], and for the clock. The settings go
+//! out at every start, and nothing before the phone asks for the transmitter. A server that
+//! does not run yet answers `F0 14`, and is asked again.
 //!
 //! | Resource | Message | Answer |
 //! |---|---|---|
 //! | 0x48, cards | `BE 25 00 02 00`: use the firmware's own fake SIM (0xF04237AA) | `BF 25 3D` |
 //! | 0x1B, information | `0B 00 01`: read the serial numbers (0xF04732F8) | `0C`, status, number of blocks, blocks |
 //! | 0x1B, information | `0D 00`, number of blocks, blocks: save them (0xF04738D8) | `0E 00` |
+//! | 0x19, time | see [`crate::clock`]; only when the host wants something | |
 //!
 //! A block is 0x4D (9 characters) or 0x59 (15), its length, 0, the length of the text with
 //! its final 0, then the text.
 
+use crate::clock::{Clock, ASK_TIME};
 use crate::dsp::{DELAY_INSNS, DEVICE, MEDIUM, MODE};
 use crate::identity::Identity;
 
@@ -21,6 +23,8 @@ use crate::identity::Identity;
 const CARDS: (u8, u8) = (0x48, 0x43);
 /// The same for the server that knows the phone's numbers.
 const INFORMATION: (u8, u8) = (0x1B, 0x39);
+/// The same for the time server (0xF0E1741C) \[M\].
+const TIME: (u8, u8) = (0x19, 0x33);
 /// Time before a server that does not run yet is asked again \[I\].
 const RETRY_INSNS: u64 = 20 * DELAY_INSNS;
 
@@ -52,6 +56,9 @@ pub(crate) struct Requests {
     open: Vec<Request>,
     /// The serial numbers the phone should have, as blocks.
     serials: Vec<Vec<u8>>,
+    pub clock: Clock,
+    /// The phone has asked for the transmitter.
+    up: bool,
 }
 
 impl Requests {
@@ -69,10 +76,21 @@ impl Requests {
         }
     }
 
+    /// Ask for the phone's time at `at`, or as soon as it has started. [`Clock`] does the rest.
+    pub fn ask_time(&mut self, at: u64) {
+        let time = |r: &Request| r.message[3] == TIME.0;
+        if self.open.iter().any(|r| time(r) && r.state == State::Sent) {
+            return; // it comes to that by itself
+        }
+        self.open.retain(|r| !time(r));
+        self.open.push(Request::new(TIME, &ASK_TIME, if self.up { State::At(at) } else { State::Waiting }));
+    }
+
     /// Look at a message from the phone.
     pub fn hear(&mut self, now: u64, message: &[u8]) {
         let [_, _, _, resource, _, _, _, _, _, body @ ..] = message else { return };
         if *resource == MODE && body.starts_with(&[0xF0, 0x15]) {
+            self.up = true;
             for r in self.open.iter_mut().filter(|r| r.state == State::Waiting) {
                 r.state = State::At(now + DELAY_INSNS);
             }
@@ -84,6 +102,10 @@ impl Requests {
             return;
         }
         self.open.remove(i);
+        if *resource == TIME.0 {
+            let next = self.clock.hear(now, body);
+            self.open.extend(next.map(|(at, body)| Request::new(TIME, &body, State::At(at))));
+        }
         // up to the end of the text, the rest is padding
         let has = |b: &Vec<u8>| body.windows(usize::from(b[3]) + 4).any(|w| *w == b[..w.len()]);
         if *resource == INFORMATION.0 && body.starts_with(&[0x0C]) && !self.serials.iter().all(has) {
