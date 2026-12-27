@@ -92,7 +92,7 @@ pub fn show(context: egui::Context, phone: Arc<Phone>, folder: &Path) -> eframe:
         phone,
         keyboard: Keyboard::default(),
         texture: None,
-        whole: true,
+        whole: false,
         help: false,
         cable: false,
         ask: None,
@@ -189,17 +189,8 @@ impl Window {
             }
         });
         ui.menu_button("Display", |ui| {
-            for times in 1..=4 {
-                if ui.button(format!("{times} × {} by {}", SCREEN[0], SCREEN[1])).clicked() {
-                    self.whole = true;
-                    let points = ui.ctx().pixels_per_point();
-                    let size = egui::vec2(SCREEN[0] as f32, SCREEN[1] as f32) * times as f32 / points;
-                    ui.ctx().send_viewport_cmd(ViewportCommand::InnerSize(size + egui::vec2(0.0, BARS)));
-                }
-            }
-            ui.separator();
-            ui.radio_value(&mut self.whole, true, "Whole multiples, sharp");
             ui.radio_value(&mut self.whole, false, "Fill the window");
+            ui.radio_value(&mut self.whole, true, "Whole multiples, sharp");
         });
         ui.menu_button("Help", |ui| {
             if ui.add(Button::new("Keys").shortcut_text(text(ui, HELP))).clicked() {
