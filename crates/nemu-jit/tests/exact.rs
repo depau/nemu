@@ -231,7 +231,13 @@ fn compare(sides: &mut [Side; 2], random: &mut Random, at: u32, thumb: bool, cod
     }
 }
 
+/// How much random code to try: a few seconds of it, or `NEMU_JIT_EFFORT` times as much.
+fn effort() -> u32 {
+    std::env::var("NEMU_JIT_EFFORT").map_or(1, |n| n.parse().expect("a number"))
+}
+
 fn instructions(scattered: bool, thumb: bool, n: u32) {
+    let n = n * effort();
     let mut sides = [Side::new(false, scattered), Side::new(true, scattered)];
     let mut random = Random(0x1234_5678 + thumb as u32);
     let mut at = RAM + 0x1000;
@@ -263,18 +269,18 @@ fn instructions(scattered: bool, thumb: bool, n: u32) {
 
 #[test]
 fn arm_instructions() {
-    instructions(false, false, 20_000);
+    instructions(false, false, 4_000);
 }
 
 #[test]
 fn thumb_instructions() {
-    instructions(false, true, 20_000);
+    instructions(false, true, 4_000);
 }
 
 #[test]
 fn instructions_without_windows() {
-    instructions(true, false, 5_000);
-    instructions(true, true, 5_000);
+    instructions(true, false, 1_000);
+    instructions(true, true, 1_000);
 }
 
 // ----- random programs ------------------------------------------------------------------
@@ -564,7 +570,8 @@ fn run_program(side: &mut Side, seed: u32, base: u32, code: &[u8], regs: &[u32; 
     format!("{result:?} {:x?}", side.state())
 }
 
-fn programs(seeds: Range<u32>, trouble: Option<u64>, scattered: bool, haste: u64, half: bool) {
+fn programs(first: u32, n: u32, trouble: Option<u64>, scattered: bool, haste: u64, half: bool) {
+    let seeds = first..first + n * effort();
     let (mut all, mut interpreted) = (0, 0);
     for seed in seeds {
         let mut random = Random(seed.wrapping_mul(0x9E37_79B1) | 1);
@@ -600,24 +607,24 @@ fn programs(seeds: Range<u32>, trouble: Option<u64>, scattered: bool, haste: u64
 
 #[test]
 fn random_programs() {
-    programs(1..400, None, false, SOON, false);
+    programs(1, 80, None, false, SOON, false);
 }
 
 #[test]
 fn random_programs_without_windows() {
-    programs(400..500, None, true, SOON, false);
+    programs(1_000_000, 20, None, true, SOON, false);
 }
 
 #[test]
 fn random_programs_when_code_is_dropped() {
-    programs(500..700, Some(977), false, SOON, false);
+    programs(2_000_000, 40, Some(977), false, SOON, false);
 }
 
 /// The other functions stay with the interpreter, so that both call each other.
 #[test]
 fn random_programs_compiled_in_part() {
-    programs(700..900, None, false, SOON, true);
-    programs(900..950, Some(1499), false, 1, false);
+    programs(3_000_000, 40, None, false, SOON, true);
+    programs(4_000_000, 10, Some(1499), false, 1, false);
 }
 
 /// Compiled code counts in memory between two calls of an interpreted function, whose own
