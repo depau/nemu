@@ -280,6 +280,12 @@ Other documents refer to these numbers.
       native Wayland at first, and a build that downloads libraries.
     - Both old frontends stay until the new one does what they do; then they
       are deleted.
+    - The mockups for a computer are approved. The phone fits the window; no
+      fixed display sizes.
+    - Several phones may run at once, each in its own window, on a computer
+      from the start. On Android too, with several windows of the app, but that
+      is not urgent; picture-in-picture shows only one there. So nothing below
+      the screens may assume that there is one running phone.
 
 
 ## Validation plan
