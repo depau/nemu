@@ -6,13 +6,13 @@ import android.content.SharedPreferences;
 /** The preferences of the app, with their defaults. */
 final class Settings {
     /** Booleans. The performance overlay has the name of the switch that it replaced. */
-    static final String VIBRATION = "vibration", OVERLAY = "show_speed", DEFAULT_LARGE = "default_large_keys",
+    static final String VIBRATION = "vibration", PHONE_VIBRATION = "phone_vibration", OVERLAY = "show_speed", DEFAULT_LARGE = "default_large_keys",
         PANEL_KNOWN = "panel_known", PANEL_DOCKED = "panel_docked";
     /** Where the overlay is, from 0 to 1. */
     static final String OVERLAY_X = "overlay_x", OVERLAY_Y = "overlay_y";
-    /** Vibration: 0 light, 1 medium, 2 strong. */
+    /** Of the vibration of the keys: 0 light, 1 medium, 2 strong. */
     static final String STRENGTH = "strength";
-    /** The target speed in percent. */
+    /** The target speed in percent, one of {@link SpeedSlider#STOPS}. */
     static final String TARGET = "target_speed";
 
     // For each phone:

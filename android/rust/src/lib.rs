@@ -9,27 +9,35 @@
 //! to nemu's synthetic DRM key, exactly as the host example does; those files
 //! ship inside the APK and are never sent anywhere.
 
+mod sound;
+mod speed;
+
+use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::Instant;
 
 use jni::objects::{JClass, JPrimitiveArray, ReleaseMode, JString};
-use jni::sys::{jboolean, jint, jlong, jbyte, jstring, JNI_FALSE, JNI_TRUE};
+use jni::sys::{jboolean, jint, jlong, jbyte, jshort, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use nemu_family_rap::{
     bootinfo::{rm561_boot_info, RM561_TAGS},
+    dsp::samples_at,
     keypad::Key,
     nor::BLOCK_SIZE,
     nor_from_fpsx, RapMachine, NOR_SIZE,
 };
-use nemu_cpu_arm926::{uc_error, RegisterARM};
+use nemu_cpu_arm926::RegisterARM;
 use nemu_firmware::load_fpsx;
+use sound::Mixer;
+use speed::Governor;
 
 /// IRAM (tag 5) and SDRAM (tag 4), as the host example has them.
 const RAM: [(u32, u32); 2] = [(0x0800_0000, 0x10_0000), (0x1800_0000, 0x0200_0000)];
@@ -48,16 +56,21 @@ const LCD_COMMAND: u64 = 0xF021_FA9C;
 const DISPLAY_OFF: u64 = 0x28;
 const DISPLAY_ON: u64 = 0x29;
 
-/// What `Nemu.drive` returns instead of the icount.
+/// What `Nemu.drive` returns instead of the time.
 const NO_MACHINE: jlong = -1;
 const CRASHED: jlong = -2;
 const POWERED_OFF: jlong = -3;
 
+/// Bits in what `Nemu.playing` returns, above the 16 of the vibra motor's level.
+const SOUND: jint = 1 << 16;
+const MUSIC: jint = 1 << 17;
+
 /// What the machine thread does. It ends when the last sender is gone.
 enum Order {
     Key(i32, bool),
-    /// Run this many instructions, then post the frame back.
-    Slice(jlong, Sender<jlong>),
+    /// Run for this many cycles of the phone's clock, at this target speed in percent,
+    /// then publish the frame.
+    Slice(jlong, jint, Sender<jlong>),
     /// Save the phone and go on.
     Save(Sender<Result<(), String>>),
 }
@@ -68,6 +81,9 @@ struct Thread {
     frame: Arc<Mutex<Vec<u8>>>,
     /// [`DARK`], [`LIT`] or [`ASLEEP`].
     display: Arc<AtomicU8>,
+    mixer: Arc<Mutex<Mixer>>,
+    /// How many instructions the machine has run, with those that it skipped.
+    instructions: Arc<AtomicU64>,
     handle: JoinHandle<()>,
 }
 
@@ -87,8 +103,8 @@ const KEYS: [Key; 20] = [
 /// The activity's number for the end key. It is the power key and hangs on the power chip.
 const END: usize = KEYS.len();
 
-/// The shortest press, 100 ms of the phone's time as in the host example. A tap
-/// is over sooner than that when the machine runs slower than the phone.
+/// The shortest press, 100 ms of the phone's time as in the host example. A tap can be
+/// over sooner than that.
 const KEY_HOLD: u64 = 23_500_000;
 
 /// One hash for each block of the flash. Another hash function in a later build only
@@ -187,6 +203,10 @@ fn start_machine(dir: PathBuf, state: PathBuf) -> Result<Thread, String> {
     // synthetic one, opt-in there and the only one this app knows.
     machine.synthetic_drm_key = true;
     machine.cpu.idle_skip = true;
+    machine.set_outputs(true);
+    let mut seed = [0; 32];
+    File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut seed)).map_err(|e| format!("random numbers: {e}"))?;
+    machine.set_random_seed(seed);
     let display = Arc::new(AtomicU8::new(DARK));
     // The first LIT comes from `machine_loop`: the panel is on long before there is a picture.
     let panel = display.clone();
@@ -210,13 +230,15 @@ fn start_machine(dir: PathBuf, state: PathBuf) -> Result<Thread, String> {
 
     let (tx, rx) = mpsc::channel::<Order>();
     let frame = Arc::new(Mutex::new(vec![0; FRAME_BYTES]));
-    let (frame_out, panel) = (frame.clone(), display.clone());
+    let mixer = Arc::new(Mutex::new(Mixer::new()));
+    let instructions = Arc::new(AtomicU64::new(0));
+    let (frame_out, panel, player, count) = (frame.clone(), display.clone(), mixer.clone(), instructions.clone());
     let machine = SendMachine(machine);
     let handle = std::thread::spawn(move || {
-        machine_loop(machine, state, rx, frame_out, panel)
+        machine_loop(machine, state, rx, frame_out, panel, player, count)
     });
 
-    Ok(Thread { tx, frame, display, handle })
+    Ok(Thread { tx, frame, display, mixer, instructions, handle })
 }
 
 /// The machine's guts are Rc/RefCell, so RapMachine is not Send. It moves
@@ -235,55 +257,67 @@ fn is_picture(frame: &[u8]) -> bool {
     frame.iter().filter(|&&b| b != 0 && b != 0xFF).count() > frame.len() / 4
 }
 
-/// The CPU takes a count of 0 for "no limit", which would move a paused phone.
-fn run(machine: &mut RapMachine, count: u64) -> Result<(), uc_error> {
-    if count == 0 {
-        return Ok(());
-    }
-    machine.run(count as usize)
-}
-
 fn machine_loop(
     machine: SendMachine,
     state: PathBuf,
     rx: std::sync::mpsc::Receiver<Order>,
     frame_out: Arc<Mutex<Vec<u8>>>,
     display: Arc<AtomicU8>,
+    mixer: Arc<Mutex<Mixer>>,
+    instructions: Arc<AtomicU64>,
 ) {
     let mut machine = machine.0;
     let mut pressed = [0; END + 1];
+    // Presses and releases that the phone has not seen yet. A release waits until the key was
+    // down for KEY_HOLD, and what comes after it waits behind it.
+    let mut keys = VecDeque::new();
+    let mut governor = Governor::new();
     loop {
         let Ok(order) = rx.recv() else { return };
         match order {
             Order::Key(code, down) => {
-                let Some(i) = usize::try_from(code).ok().filter(|&i| i <= END) else { continue };
-                if down {
-                    pressed[i] = machine.cpu.icount;
-                } else {
-                    let left = (pressed[i] + KEY_HOLD).saturating_sub(machine.cpu.icount);
-                    // an error here comes back in the next slice
-                    let _ = run(&mut machine, left);
-                }
-                match KEYS.get(i) {
-                    Some(&key) => machine.set_key(key, down),
-                    None => machine.set_power_key(down),
+                if let Some(i) = usize::try_from(code).ok().filter(|&i| i <= END) {
+                    keys.push_back((i, down));
                 }
             }
-            Order::Slice(count, reply) => {
-                let result = if let Err(e) = run(&mut machine, count.max(0) as u64) {
+            Order::Slice(cycles, target, reply) => {
+                let time = machine.guest_time();
+                while let Some((i, down)) = keys.pop_front_if(|&mut (i, down)| down || time >= pressed[i] + KEY_HOLD) {
+                    if down {
+                        pressed[i] = time;
+                    }
+                    match KEYS.get(i) {
+                        Some(&key) => machine.set_key(key, down),
+                        None => machine.set_power_key(down),
+                    }
+                }
+                let (icount, skipped) = (machine.cpu.icount, machine.cpu.skipped);
+                let count = cycles.max(0) as u64 * u64::from(governor.percent) / 100;
+                let began = Instant::now();
+                let ran = machine.run(count as usize);
+                let took = began.elapsed();
+                let result = if let Err(e) = ran {
                     rust_log(&format!("the machine stopped: {e:?} at pc 0x{:08X}", machine.pc()));
                     CRASHED
                 } else if machine.powered_off() {
                     POWERED_OFF
                 } else {
+                    let work = (machine.cpu.icount - icount) - (machine.cpu.skipped - skipped);
+                    if count > 0 && governor.slice(machine.guest_time() - time, work, took, target as u32) {
+                        machine.set_cpu_speed(governor.percent);
+                    }
+                    instructions.store(machine.cpu.icount, Ordering::Relaxed);
                     let lcd = machine.lcd.lock().unwrap();
                     if display.load(Ordering::Relaxed) == DARK
-                        && (machine.cpu.icount > STARTED_BY || is_picture(&lcd.frame))
+                        && (machine.guest_time() > STARTED_BY || is_picture(&lcd.frame))
                     {
                         display.store(LIT, Ordering::Relaxed);
                     }
                     frame_out.lock().unwrap().copy_from_slice(&lcd.frame);
-                    machine.cpu.icount as jlong
+                    drop(lcd);
+                    let outputs = machine.take_outputs();
+                    mixer.lock().unwrap().push(samples_at(machine.guest_time()), outputs);
+                    machine.guest_time() as jlong
                 };
                 let _ = reply.send(result);
             }
@@ -371,17 +405,59 @@ pub unsafe extern "C" fn Java_eu_depau_nemu_Nemu_key(_env: JNIEnv, _class: JClas
     }
 }
 
-/// Run `count` instructions, then publish the frame. Returns the icount, or a negative
-/// number: [`NO_MACHINE`], [`CRASHED`], [`POWERED_OFF`].
+/// Run for `cycles` of the phone's clock, then publish the frame. The processor gets `target`
+/// percent of its normal speed, or less if the device cannot keep up, or as much as it can
+/// from [`speed::NO_LIMIT`] on. [`speed::STARTING`] is for the start. Returns the phone's time
+/// in cycles, or a negative number: [`NO_MACHINE`], [`CRASHED`], [`POWERED_OFF`].
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn Java_eu_depau_nemu_Nemu_drive(_env: JNIEnv, _class: JClass, count: jlong) -> jlong {
-    ask(|reply| Order::Slice(count, reply)).unwrap_or(NO_MACHINE)
+pub unsafe extern "C" fn Java_eu_depau_nemu_Nemu_drive(
+    _env: JNIEnv,
+    _class: JClass,
+    cycles: jlong,
+    target: jint,
+) -> jlong {
+    ask(|reply| Order::Slice(cycles, target, reply)).unwrap_or(NO_MACHINE)
+}
+
+/// How many instructions the machine has run, with those that it skipped.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_eu_depau_nemu_Nemu_instructions(_env: JNIEnv, _class: JClass) -> jlong {
+    THREAD.lock().unwrap().as_ref().map_or(0, |t| t.instructions.load(Ordering::Relaxed)) as jlong
 }
 
 /// [`DARK`], [`LIT`] or [`ASLEEP`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn Java_eu_depau_nemu_Nemu_display(_env: JNIEnv, _class: JClass) -> jint {
     THREAD.lock().unwrap().as_ref().map_or(DARK, |t| t.display.load(Ordering::Relaxed)).into()
+}
+
+/// The level of the vibra motor (signed, 16 bits), with [`SOUND`] and [`MUSIC`] above it.
+fn playing(mixer: &Mixer) -> jint {
+    jint::from(mixer.vibra as u16)
+        | if mixer.sounds() { SOUND } else { 0 }
+        | if mixer.streams() { MUSIC } else { 0 }
+}
+
+/// What the phone plays now, see [`playing`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_eu_depau_nemu_Nemu_playing(_env: JNIEnv, _class: JClass) -> jint {
+    THREAD.lock().unwrap().as_ref().map_or(0, |t| playing(&t.mixer.lock().unwrap()))
+}
+
+/// Fill `out` with the next sound, 48 kHz, left and right in turn. Returns the same as
+/// `playing`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_eu_depau_nemu_Nemu_sound(
+    env: JNIEnv,
+    _class: JClass,
+    out: JPrimitiveArray<jshort>,
+) -> jint {
+    let Some(mixer) = THREAD.lock().unwrap().as_ref().map(|t| t.mixer.clone()) else { return 0 };
+    let mut samples = vec![0; env.get_array_length(&out).unwrap_or(0) as usize];
+    let mut mixer = mixer.lock().unwrap();
+    mixer.render(&mut samples);
+    let _ = env.set_short_array_region(&out, 0, &samples);
+    playing(&mixer)
 }
 
 /// Copy the latest frame into `out` (240*320*3 bytes). False if the display is dark.

@@ -41,6 +41,11 @@
                 android:text="Strong" />
         </RadioGroup>
 
+        <Switch
+            android:id="@+id/phone_vibration"
+            style="@style/Switch"
+            android:text="Phone\'s own vibration" />
+
         <View
             android:id="@+id/vibration_line"
             android:layout_width="match_parent"

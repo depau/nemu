@@ -10,9 +10,8 @@ import android.widget.SeekBar;
 /** Material's discrete slider for the target speed. The labels belong to the view, and the
  *  outer ones are wider than the ends of the track, so the view reaches 16 dp past it. */
 public final class SpeedSlider extends SeekBar {
-    /** Percent. There is no stop without a limit: with the waiting skipped, the phone's clock ran
-     *  18 times too fast on a Pixel 9 Pro, and its display went dark 1 s after a key. */
-    static final int[] STOPS = {50, 75, 100, 150, 200};
+    /** Percent. They set the speed of the processor; the phone's clock stays true. */
+    static final int[] STOPS = {50, 100, 200, Nemu.NO_LIMIT};
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final float dp = getResources().getDisplayMetrics().density;
@@ -32,15 +31,16 @@ public final class SpeedSlider extends SeekBar {
         paint.setTextAlign(Paint.Align.CENTER);
     }
 
+    /** -1 if there is no such stop. */
     static int indexOf(int percent) {
         for (int i = 0; i < STOPS.length; i++) if (STOPS[i] == percent) return i;
-        return 2;
+        return -1;
     }
 
     @Override public synchronized void setProgress(int progress) {
         super.setProgress(progress);
         if (Build.VERSION.SDK_INT >= 30)
-            setStateDescription(STOPS[progress] + " percent");
+            setStateDescription(STOPS[progress] == Nemu.NO_LIMIT ? "No limit" : STOPS[progress] + " percent");
     }
 
     @Override protected synchronized void onMeasure(int width, int height) {
@@ -76,10 +76,11 @@ public final class SpeedSlider extends SeekBar {
         for (int i = 0; i < STOPS.length; i++) {
             if (i != chosen && !allLabels) continue;
             paint.setTypeface(i == chosen ? Ui.medium(getContext()) : Ui.regular(getContext()));
-            paint.setTextSize((i == chosen ? 14 : 12) * sp);
+            // The sign for infinity is as low as a small letter.
+            paint.setTextSize((i == chosen ? 14 : 12) * (STOPS[i] == Nemu.NO_LIMIT ? 1.4f : 1) * sp);
             paint.setColor(color(i == chosen ? R.color.on_surface : R.color.on_surface_variant));
             float x = first + i * step, y = 50 * dp + 12.5f * sp;
-            canvas.drawText(STOPS[i] + " %", x, y, paint);
+            canvas.drawText(STOPS[i] == Nemu.NO_LIMIT ? "∞" : STOPS[i] + " %", x, y, paint);
         }
     }
 

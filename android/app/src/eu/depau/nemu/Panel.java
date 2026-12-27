@@ -249,7 +249,8 @@ final class Panel {
         }
         ring.set(phone.speed());
         TextView line = view.findViewById(R.id.speed_line);
-        String about = speedLine(state == Phone.State.STARTING ? 0 : phone.target(), phone.speed());
+        String about = speedLine(state == Phone.State.STARTING ? Nemu.NO_LIMIT : phone.target(),
+            phone.speed(), phone.clock());
         Ui.show(line, !about.isEmpty());
         Ui.text(line, about);
         view.findViewById(R.id.speed_now).setContentDescription(
@@ -312,10 +313,10 @@ final class Panel {
     }
 
     /** What there is to say about the target and the phone's clock. Target 0 is none, while the phone starts. */
-    static String speedLine(int target, int speed) {
-        boolean reached = target != 0 && speed >= target - 3;
-        if (reached && target == 100) return "";
-        String clock = speed < 97 ? " Its clock runs slow." : speed > 103 ? " Its clock runs fast." : "";
+    private static String speedLine(int target, int speed, int time) {
+        boolean reached = target != Nemu.NO_LIMIT && speed >= target - 3;
+        String clock = time < 97 ? " Its clock runs slow." : time > 103 ? " Its clock runs fast." : "";
+        if (reached && target == 100) return clock.trim();
         return (reached ? "As set." : "As fast as this device can.") + clock;
     }
 

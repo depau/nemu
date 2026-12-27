@@ -10,6 +10,7 @@ import android.database.Cursor;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
+import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -89,6 +90,7 @@ public class MainActivity extends Activity implements Phone.Listener, Panel.Host
         super.onCreate(saved);
         current = this;
         phone = Phone.get(this);
+        setVolumeControlStream(AudioManager.STREAM_MUSIC); // also while the phone is quiet
         keypad = new Keypad(this, phone);
         lcd = new Lcd(phone);
         SharedPreferences p = Settings.of(this);
@@ -293,6 +295,10 @@ public class MainActivity extends Activity implements Phone.Listener, Panel.Host
             keypad.configure();
             Ui.show(strength, keypad.hasStrength() && on);
         });
+        Switch own = v.findViewById(R.id.phone_vibration);
+        Ui.show(own, vibrates);
+        own.setChecked(p.getBoolean(Settings.PHONE_VIBRATION, true));
+        own.setOnCheckedChangeListener((b, on) -> p.edit().putBoolean(Settings.PHONE_VIBRATION, on).apply());
         ViewGroup steps = strength;
         for (int i = 0; i < steps.getChildCount(); i++) {
             int step = i;
@@ -573,8 +579,7 @@ public class MainActivity extends Activity implements Phone.Listener, Panel.Host
             return;
         }
         if (phones != null) phones.update();
-        // On Phones the card has the same button.
-        Ui.show(phoneBar, state.on() && place != Place.PHONES);
+        Ui.show(phoneBar, state.on());
         Ui.condition(phoneBar.findViewById(R.id.condition), state);
         if (state != signed) face.view().invalidate();
         updateSign();
@@ -683,13 +688,13 @@ public class MainActivity extends Activity implements Phone.Listener, Panel.Host
 
     @Override protected void onStart() {
         super.onStart();
-        visible = true;
+        visible = phone.visible = true;
         tick.run();
     }
 
     @Override protected void onStop() {
         super.onStop();
-        visible = false;
+        visible = phone.visible = false;
         clock.removeCallbacks(tick);
         keypad.releaseAll();
         if (!isChangingConfigurations()) phone.save();

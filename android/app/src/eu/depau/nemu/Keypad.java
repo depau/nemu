@@ -72,7 +72,8 @@ final class Keypad {
     void playClick() { vibrate(click); }
 
     private void vibrate(VibrationEffect e) {
-        if (e != null) vibrator.vibrate(e);
+        // It would end the phone's own vibration, under which nobody feels it anyway.
+        if (e != null && !phone.motor.running()) vibrator.vibrate(e);
     }
 
     /** False when the phone takes no keys now, or has none of this name. */

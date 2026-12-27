@@ -33,10 +33,10 @@ final class Phone {
         void notSaved(String reason);
     }
 
-    /** The clock of the phone, instructions per second. */
+    /** The clock of the phone, and how long it runs at a time. */
     private static final long HZ = 235_000_000;
     private static final long SLICE = 768_000;
-    /** So far behind the target, the lost time is given up instead of caught up with. */
+    /** So far behind, the lost time is given up instead of caught up with. */
     private static final long BEHIND_NS = 100_000_000;
 
     private static Phone phone;
@@ -49,6 +49,10 @@ final class Phone {
     private final Context context;
     final Storage storage;
     private final Handler ui = new Handler(Looper.getMainLooper());
+    private final Sound sound;
+    final Motor motor;
+    /** The app is on the screen. Without that the phone goes on, but is silent. */
+    volatile boolean visible;
     private final ExecutorService saver = Executors.newSingleThreadExecutor();
     volatile Listener listener;
 
@@ -65,7 +69,7 @@ final class Phone {
 
     /** Percent of a real phone. */
     private volatile int target;
-    private volatile int speed, megahertz;
+    private volatile int speed, clock, megahertz;
     /** The last save: when, or 0 for never, and why it failed, or null. */
     private volatile long savedAt;
     private volatile String saveError;
@@ -77,15 +81,19 @@ final class Phone {
     private Phone(Context c) {
         context = c;
         storage = new Storage(c);
+        sound = new Sound(c, this::pause);
+        motor = new Motor(c);
         storage.recover();
         savedAt = storage.savedAt();
         target = Settings.of(c).getInt(Settings.TARGET, 100);
-        if (target == 0) target = 200; // "No limit", which an earlier version had
+        if (SpeedSlider.indexOf(target) < 0) target = 100; // a stop of an earlier version
     }
 
     State state() { return state; }
-    /** Percent of a real phone, over the last second. */
+    /** Of the processor, in percent of a real phone, over the last second. */
     int speed() { return speed; }
+    /** Of the phone's clock, the same way. Below 100, time runs slow for the phone. */
+    int clock() { return clock; }
     /** Instructions in a second, as if each took one clock cycle. */
     int megahertz() { return megahertz; }
     int target() { return target; }
@@ -129,7 +137,7 @@ final class Phone {
         runner.start();
     }
 
-    /** Freeze the phone. The caller has let go of its keys: releasing one runs the machine. */
+    /** Freeze the phone, with its sound and its motor. */
     synchronized void pause() { paused = state.awake(); }
 
     synchronized void resume() {
@@ -226,12 +234,12 @@ final class Phone {
     /** Run the machine until it ends. True to load it again. */
     private boolean drive() throws InterruptedException {
         long began = System.nanoTime();
-        long icount, logged = began;
-        // The phone's time at `wall` was `base`; the target speed counts from there.
+        long guest, logged = began;
+        // The phone's time at `wall` was `base`. Its clock runs like ours from there.
         long wall = began, base = 0;
-        int pace = -1;
-        // The start of the second over which the speed is measured.
-        long second = began, counted = 0;
+        boolean paced = false;
+        // The start of the second over which the speeds are measured.
+        long second = began, guestThen = 0, workThen = 0;
         while (true) {
             Wish w;
             boolean freeze;
@@ -255,22 +263,23 @@ final class Phone {
             }
             if (freeze) {
                 // Comes after the released keys in the queue, and publishes the last frame.
-                Log.i(TAG, "paused at icount " + Nemu.drive(0));
+                Log.i(TAG, "paused at " + Nemu.drive(0, target));
                 set(State.PAUSED);
                 synchronized (this) {
                     while (paused && wish == null) wait();
                     if (paused) continue;
                 }
-                icount = Nemu.drive(0);
-                Log.i(TAG, "resumed at icount " + icount);
+                guest = Nemu.drive(0, target);
+                Log.i(TAG, "resumed at " + guest);
                 set(awakeOrStarting());
-                pace = -1;
+                paced = false;
                 second = System.nanoTime();
-                counted = icount;
+                guestThen = guest;
+                workThen = Nemu.instructions();
             }
 
-            icount = Nemu.drive(SLICE);
-            if (icount == Nemu.POWERED_OFF) {
+            guest = Nemu.drive(SLICE, state == State.STARTING ? Nemu.STARTING : target);
+            if (guest == Nemu.POWERED_OFF) {
                 // Switched off in the phone's own menu.
                 Log.i(TAG, "the phone switched itself off");
                 if (end() == null) {
@@ -283,8 +292,8 @@ final class Phone {
                 }
                 continue;
             }
-            if (icount < 0) {
-                Log.e(TAG, "the machine stopped: " + icount);
+            if (guest < 0) {
+                Log.e(TAG, "the machine stopped: " + guest);
                 if (state == State.STARTING)
                     Settings.of(context).edit().putBoolean(Settings.START_FAILED, true).apply();
                 set(State.CRASHED);
@@ -299,30 +308,37 @@ final class Phone {
                 }
                 set(now);
             }
+            int playing = visible ? Nemu.playing() : 0;
+            motor.drive((short) playing);
+            if ((playing & Nemu.SOUND) != 0) sound.on();
+            else if (!visible) sound.off();
             Listener l = listener;
             if (l != null && now == State.RUNNING) l.frame();
 
             long time = System.nanoTime();
             if (time - second >= 1_000_000_000) {
-                double perSecond = (icount - counted) * 1e9 / (time - second);
+                long work = Nemu.instructions();
+                double perSecond = (work - workThen) * 1e9 / (time - second);
                 speed = (int) Math.round(perSecond * 100 / HZ);
                 megahertz = (int) Math.round(perSecond / 1e6);
+                clock = (int) Math.round((guest - guestThen) * 1e11 / HZ / (time - second));
                 second = time;
-                counted = icount;
+                guestThen = guest;
+                workThen = work;
                 changed();
             }
             if (time - logged >= 5_000_000_000L) {
-                Log.i(TAG, "icount " + icount + " after " + (time - began) / 1_000_000 + " ms, " + speed + " %");
+                Log.i(TAG, "time " + guest + " after " + (time - began) / 1_000_000 + " ms, processor " + speed
+                    + " %, clock " + clock + " %");
                 logged = time;
             }
 
-            int percent = now == State.STARTING ? 0 : target;
-            long ahead = percent == 0 ? 0
-                : wall + (long) ((icount - base) * 1e11 / HZ / percent) - time;
-            if (percent != pace || percent == 0 || ahead < -BEHIND_NS) {
-                pace = percent;
+            // A start does not wait, and the clock counts from its end.
+            long ahead = wall + (long) ((guest - base) * 1e9 / HZ) - time;
+            if (!paced || now == State.STARTING || ahead < -BEHIND_NS) {
+                paced = now != State.STARTING;
                 wall = time;
-                base = icount;
+                base = guest;
             } else if (ahead > 0) {
                 LockSupport.parkNanos(ahead);
             }
@@ -358,6 +374,11 @@ final class Phone {
     private void set(State s) {
         if (s != state) Log.i(TAG, s.name());
         state = s;
+        // Nothing runs that would end a tone or the motor.
+        if (s != State.STARTING && !s.awake()) {
+            sound.off();
+            motor.drive(0);
+        }
         changed();
     }
 
