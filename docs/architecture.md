@@ -242,6 +242,18 @@ Other documents refer to these numbers.
     - Words: "fake SIM", and Android's own term "picture-in-picture". The
       notification can also pause and resume.
 
+12. **Same date, user — cable, touch, desktop.**
+    - The user plugs the cable in from the side panel; Nemu never does it by
+      itself. What Nemu offers follows from the mode it sees on the phone.
+    - Android's content provider is normally empty. It has a folder for each
+      phone whose cable is connected to Nemu, and nothing for others.
+    - System folders are shown behind a visible warning, as Windows XP did.
+    - Gestures on the phone's display stand for the scroll key.
+    - Large keys is a generic skin, built from the keys that a phone has.
+    - The bar that leads back to a running phone shows on every page, Home
+      included.
+    - A desktop window comes now, simple at first.
+
 ## Validation plan
 
 1. CPU: ARM926 SingleStepTests; interpreter is the oracle for any later JIT. ARMv4T suite for the 3310 core (adapted BE).
