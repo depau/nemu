@@ -67,6 +67,10 @@
 //!
 //! Resource 0xF0; see `radio.rs`.
 //!
+//! # Speech in videos
+//!
+//! Resource 0xE8; see `speech.rs`.
+//!
 //! # For the host
 //!
 //! [`crate::RapMachine::set_outputs`] switches [`Event`]s on: samples, tones and vibration.
@@ -76,7 +80,7 @@ use std::sync::{Arc, Mutex};
 
 use nemu_core::{Component, Event, Output, Width, SAMPLE_RATE};
 
-use crate::{intc::IntcState, note, radio::Radio, requests::Requests, Board, Hz, MmioLog, PhysBus, TimersState};
+use crate::{intc::IntcState, note, radio::Radio, requests::Requests, speech::{self, Speech}, Board, Hz, MmioLog, PhysBus, TimersState};
 
 pub(crate) const START: u32 = 0x2003_2D18;
 /// Base of the doorbell block.
@@ -272,6 +276,7 @@ pub struct DspState {
     hz: Hz,
     /// What nemu asks of the phone.
     pub(crate) requests: Requests,
+    speech: Speech,
     /// The radio, if there is a network.
     pub(crate) radio: Option<Radio>,
     /// When line 23 goes up next.
@@ -400,6 +405,11 @@ impl DspState {
         }
     }
 
+    fn speak(&mut self, at: u64, [to, from, object, own]: [u8; 4], body: &[u8]) {
+        let len = (body.len() as u16 + 2).to_be_bytes();
+        self.send(at, &[&[MEDIUM, to, from, speech::RESOURCE, len[0], len[1], object, own], body].concat());
+    }
+
     /// Take one cell from the CPU.
     fn take(&mut self, cell: Cell, now: u64, bus: &mut PhysBus) -> Option<()> {
         let len = u16::from_be_bytes([cell[4], cell[5]]) as usize + 6;
@@ -458,6 +468,12 @@ impl DspState {
                 }
             }
         }
+        if let [MEDIUM, DEVICE, from, speech::RESOURCE, _, _, to, object, body @ ..] = &bytes[..] {
+            let who = [*from, DEVICE, *object, *to];
+            if let Some(body) = self.speech.hear(self.hz.samples(now), who, body) {
+                self.speak(now + self.hz.millis(DELAY), who, &body);
+            }
+        }
         if let Some(output) = self.outputs.as_ref().and_then(|_| output(&bytes)) {
             self.emit(self.hz.samples(now), output);
         }
@@ -502,6 +518,9 @@ impl DspState {
                 let answer = s.answer.take().unwrap();
                 self.send(now, &answer);
             }
+        }
+        while let Some((who, body)) = self.speech.due(clock) {
+            self.speak(now, who, &body);
         }
         while self.outbox.front().is_some_and(|o| o.0 <= now) {
             let sent = match &self.outbox[0].1 {

@@ -60,7 +60,7 @@ Cost is relative: **S** a few registers or host code only, **M** one device mode
 | SMS | writes, cannot send | SMS over the cell | cell | none inside nemu; internet between phones | L after the cell |
 | Calls | flight mode | call control and a speech channel over the cell | cell, sound, microphone | microphone, internet | L after the cell |
 | MMS | composes, cannot send | packet data and a message centre | cell, packet data, SMS | internet between phones | L after SMS |
-| Camera, video recorder | photos work, see 3.13; was: "Camera on standby" | sensor, camera interface, **tuning record** | a record from a real phone | camera | **L, uncertain** |
+| Camera, video recorder | photos and silent videos work, see 3.13; was: "Camera on standby" | sensor, camera interface, **tuning record** | a record from a real phone | camera | **L, uncertain** |
 
 Not listed because they are only software and already open: calculator, stopwatch, countdown timer, notes, to-do list, calendar, profiles, equaliser, themes \[H for the menus; not all were used\]. Vibration is already decoded in `dsp.rs`; only the Android side is left.
 
@@ -217,7 +217,7 @@ djr's DCT3 emulator does calls, SMS and WAP on a synthetic cell. Its licence is 
 
 ### 3.13 Camera
 
-> **It works now**, for photos: [rm561-camera.md](2026-12-27-rm561-camera.md). What follows is from before.
+> **It works now**, for photos and silent videos: [rm561-camera.md](2026-12-27-rm561-camera.md). What follows is from before.
 
 - The sensor is an SMIA module: address 0x10 with 16-bit registers. The firmware reads 0x0000 (model), 0x0002 (revision), 0x0003 (maker), 0x1008 and 0x100A (0xF0403474), which are the names in Linux's [smiapp driver](https://github.com/torvalds/linux/blob/v5.4/drivers/media/i2c/smiapp/smiapp-reg-defs.h) \[H, probe\].
 - Pictures come through a camera interface at PA 0x20020700, DMA request 8, data at +0x1C (table at 0xF0EC3368) \[M for the table, I for the name\]. No known register map was found.

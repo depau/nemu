@@ -60,6 +60,7 @@ pub mod nor;
 mod radio;
 mod requests;
 pub mod secure_rom;
+mod speech;
 mod tearing;
 pub mod udc;
 

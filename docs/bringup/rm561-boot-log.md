@@ -9,6 +9,14 @@ the path of the `.mcusw` if it is not in `firmware/`). It goes on from the state
 last run left in `target/`; the first line it prints says where. Delete that directory for a
 first boot, which is what the entries before "settings survive" describe.
 
+## 2026-12-27 (night): videos
+
+**Result:** the phone records videos and plays them, both without sound \[H\]. Before, "Stop" never ended a recording.
+
+- **Cause:** a video has its speech encoded and decoded by the DSP, resource 0xE8, and that did not answer. Nemu's
+  DSP now gives silence. See [rm561-camera.md](../research/2026-12-27-rm561-camera.md).
+- The reference run does not change.
+
 ## 2026-12-27 (night): the camera takes photos
 
 **Result:** the phone's own camera application shows what the camera of the device sees, and saves photos \[H\]. How:
