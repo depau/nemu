@@ -1,7 +1,7 @@
 //! USB/IP server, version 1.1.1, for one device. All numbers are big-endian.
 
 use crate::remote::{Closed, Session, MAX_TRANSFER, MAX_WAITING};
-use crate::{Finished, Port, Status, Transfer};
+use crate::{Finished, Link, Port, Status, Transfer};
 
 pub const TCP_PORT: u16 = 3240;
 /// What the other computer asks for: `usbip attach -r ADDRESS -b 1-1`.

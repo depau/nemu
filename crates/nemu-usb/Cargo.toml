@@ -8,3 +8,4 @@ repository.workspace = true
 
 [dependencies]
 nemu-core = { path = "../nemu-core" }
+thiserror = { workspace = true }

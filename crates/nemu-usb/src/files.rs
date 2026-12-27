@@ -1,0 +1,551 @@
+//! The files of a Nokia phone, through the file server at Phonet resource 0x6D.
+//!
+//! One [`Files`] works on an emulated phone and on a real one. Requests wait in a queue and
+//! are done one after the other; nothing here blocks.
+//!
+//! Messages \[H, on 09.98\]; answers have the next number and begin with a status:
+//!
+//! | Message | Meaning | Content |
+//! |---|---|---|
+//! | 0x58 | write | 0 (2), handle (4), length (4), data |
+//! | 0x5E | read | 0 (2), handle (4), position (4), length (4) twice; the answer has the length at 2 and the data at 6 |
+//! | 0x62, 0x6A | delete a file, **a folder with everything in it** | length (2) and path |
+//! | 0x64 | make a folder | the same |
+//! | 0x68 | list | the same, ending in `/*`; an answer for each entry |
+//! | 0x6C | what is it | the same; if it is not there, the second byte of the answer says so |
+//! | 0x72 | open | mode (`00 02` read, `11 02` write or make), length and path; the answer has the handle at 2 |
+//! | 0x74 | close | 0 (2), handle (4) |
+//!
+//! Paths are UTF-16, big-endian, with a zero at the end: `a:/...` is the phone's memory, `b:/...`
+//! the card. 0x78 stopped the emulated phone when its content was wrong, so do not guess.
+
+use std::collections::VecDeque;
+use std::io::{Read, Write};
+use std::time::Duration;
+
+use crate::phonet::{Broken, Message, Phonet};
+use crate::{Finished, Link};
+
+const FILES: u8 = 0x6D;
+/// The part of the phone's memory that belongs to the user, and that its Gallery shows.
+const GALLERY: &str = "predefgallery";
+/// Read or write at most this much in one message.
+const PIECE: usize = 8000;
+/// Without an answer for so long, a request fails.
+const PATIENCE: Duration = Duration::from_secs(30);
+
+// messages
+const WRITE: u8 = 0x58;
+const READ: u8 = 0x5E;
+const DELETE: u8 = 0x62;
+const MAKE_FOLDER: u8 = 0x64;
+const LIST: u8 = 0x68;
+const DELETE_FOLDER: u8 = 0x6A;
+const LOOK: u8 = 0x6C;
+const OPEN: u8 = 0x72;
+const CLOSE: u8 = 0x74;
+
+// status
+const OK: u8 = 0;
+const REFUSED: u8 = 3;
+const EXISTS: u8 = 4;
+const NOT_FOUND: u8 = 6;
+const FULL: u8 = 8;
+const NO_CARD: u8 = 0x0C;
+/// An entry of a list, and more follow.
+const MORE: u8 = 0x0D;
+const EMPTY: u8 = 0x0E;
+const END: u8 = 0x10;
+
+// attributes
+const READ_ONLY: u8 = 1;
+const HIDDEN: u8 = 2;
+const FOLDER: u8 = 0x10;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phone {
+    Emulated,
+    /// There is no undo: system files can only be read.
+    Real,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Store {
+    Memory,
+    Card,
+}
+
+/// A file or folder on the phone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    pub store: Store,
+    /// Names with `/` between them; empty for the top.
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub name: String,
+    pub folder: bool,
+    pub size: u32,
+    pub changed: Option<Time>,
+    pub read_only: bool,
+    /// Not the user's: outside the gallery and the card, or hidden there.
+    pub system: bool,
+}
+
+/// By the phone's clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Time {
+    pub year: u16,
+    pub month: u8,
+    pub day: u8,
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+}
+
+pub enum Request {
+    List(Place),
+    /// Copy a file from the phone.
+    Get(Place, Box<dyn Write + Send>),
+    /// Copy a file to the phone. It must not exist there. If this fails or is cancelled, the
+    /// part on the phone is deleted, if the phone is still there.
+    Put(Place, Box<dyn Read + Send>),
+    MakeFolder(Place),
+    Delete(Place),
+    /// The folder must be empty.
+    DeleteFolder(Place),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("there is no such file or folder")]
+    NotFound,
+    #[error("the name is already used")]
+    Exists,
+    #[error("the phone cannot store this name")]
+    Name,
+    #[error("the phone or its card is full")]
+    Full,
+    #[error("there is no memory card")]
+    NoCard,
+    #[error("the folder is not empty")]
+    NotEmpty,
+    #[error("system files of a real phone cannot be changed")]
+    System,
+    /// With the phone's status.
+    #[error("the phone refuses this ({0:#04x})")]
+    Refused(u8),
+    #[error("the phone does not answer")]
+    NoAnswer,
+    #[error("the phone is no longer connected")]
+    Gone,
+    #[error("cancelled")]
+    Cancelled,
+    /// From the reader or writer in the request.
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+
+/// What came of a request. Entries only for [`Request::List`].
+pub type Outcome = Result<Vec<Entry>, Error>;
+
+/// What the running request does now.
+enum Step {
+    /// Look at the place and the folders above it, from the top, for hidden ones. How many
+    /// names of the path were checked.
+    Check(usize),
+    /// Make sure that nothing is there.
+    Free,
+    /// Collect the entries.
+    List(Vec<Entry>),
+    Open,
+    /// Copying, with the handle of the file.
+    Copy([u8; 4]),
+    Close,
+    /// Close, then delete what was written.
+    Abandon(Error),
+    Remove(Error),
+    /// The change itself.
+    Change,
+}
+
+struct Job {
+    id: u64,
+    request: Request,
+    step: Step,
+    bytes: u64,
+}
+
+pub struct Files {
+    phone: Phone,
+    phonet: Phonet,
+    waiting: VecDeque<(u64, Request)>,
+    job: Option<Job>,
+    cancel: bool,
+    next: u64,
+    transaction: u8,
+    /// When the phone must have answered. `None` until the first poll after a message.
+    deadline: Option<Duration>,
+    outcomes: Vec<(u64, Outcome)>,
+}
+
+impl Place {
+    pub fn new(store: Store, path: impl Into<String>) -> Self {
+        Place { store, path: path.into() }
+    }
+
+    /// Is this outside of what belongs to the user? Hidden files in there are system files as
+    /// well, but only the phone knows them.
+    pub fn is_system(&self) -> bool {
+        self.store == Store::Memory && self.path.split('/').next() != Some(GALLERY)
+    }
+
+    /// Only names that mean one thing on the phone: it takes `*` as "all files".
+    fn is_valid(&self) -> bool {
+        let good = |name: &str| {
+            !name.is_empty()
+                && !name.chars().all(|c| c == '.')
+                && !name.chars().any(|c| c.is_control() || "\\:*?\"<>|".contains(c))
+        };
+        self.path.is_empty() || self.path.split('/').all(good)
+    }
+
+    /// Length and path, with something after it.
+    fn encode(&self, end: &str) -> Vec<u8> {
+        let drive = if self.store == Store::Memory { "a:/" } else { "b:/" };
+        // the top alone is "a:", or "a:/*" in a list
+        let path = format!("{drive}{}{end}", self.path);
+        let path = if self.path.is_empty() { path.replacen("//", "/", 1) } else { path };
+        let path = if path.len() == 3 { &path[..2] } else { &path[..] };
+        let text: Vec<u8> = path.encode_utf16().chain([0]).flat_map(u16::to_be_bytes).collect();
+        [&(text.len() as u16).to_be_bytes(), &text[..]].concat()
+    }
+
+    /// The first `count` names.
+    fn above(&self, count: usize) -> Place {
+        let path = self.path.split('/').take(count).collect::<Vec<_>>().join("/");
+        Place { store: self.store, path }
+    }
+}
+
+impl Request {
+    fn place(&self) -> &Place {
+        match self {
+            Request::List(p) | Request::MakeFolder(p) | Request::Delete(p) | Request::DeleteFolder(p) => p,
+            Request::Get(p, _) | Request::Put(p, _) => p,
+        }
+    }
+
+    fn changes(&self) -> bool {
+        !matches!(self, Request::List(_) | Request::Get(..))
+    }
+}
+
+fn error(status: u8) -> Error {
+    match status {
+        EXISTS => Error::Exists,
+        NOT_FOUND => Error::NotFound,
+        FULL => Error::Full,
+        NO_CARD => Error::NoCard,
+        other => Error::Refused(other),
+    }
+}
+
+/// The status in the answer to [`LOOK`], which may be in the second byte.
+fn looked(content: &[u8]) -> u8 {
+    content.iter().take(2).copied().find(|&s| s != OK).unwrap_or(if content.len() < 2 { REFUSED } else { OK })
+}
+
+/// Size, time and attributes are at the same place in both kinds of answer.
+fn entry(content: &[u8], place: &Place) -> Option<Entry> {
+    let name = content.get(28..).unwrap_or_default();
+    let name: Vec<u16> = name.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
+    let name = String::from_utf16_lossy(&name);
+    let &[y0, y1, month, day, hour, minute, second, _] = content.get(10..18)? else {
+        return None;
+    };
+    let year = u16::from_be_bytes([y0, y1]);
+    let attributes = *content.get(25)?;
+    let inside = Place { store: place.store, path: if place.path.is_empty() { name.clone() } else { place.path.clone() } };
+    Some(Entry {
+        name,
+        folder: attributes & FOLDER != 0,
+        size: u32::from_be_bytes(content[6..10].try_into().expect("4 bytes")),
+        changed: (year != 0 && year != 0xFFFF).then_some(Time { year, month, day, hour, minute, second }),
+        read_only: attributes & READ_ONLY != 0,
+        system: attributes & HIDDEN != 0 || inside.is_system(),
+    })
+}
+
+impl Files {
+    /// Open the phone's Phonet function. `None` if the configuration has none, as when the
+    /// phone is in another USB mode.
+    pub fn open<'a>(phone: Phone, parts: impl Iterator<Item = (u8, &'a [u8])>, link: &mut dyn Link) -> Option<Self> {
+        Some(Files {
+            phone,
+            phonet: Phonet::open(parts, link)?,
+            waiting: VecDeque::new(),
+            job: None,
+            cancel: false,
+            next: 0,
+            transaction: 0,
+            deadline: None,
+            outcomes: Vec::new(),
+        })
+    }
+
+    /// Put a request in the queue. Its [`Outcome`] has the number that this returns.
+    pub fn request(&mut self, request: Request) -> u64 {
+        let id = self.next;
+        self.next += 1;
+        self.waiting.push_back((id, request));
+        id
+    }
+
+    /// Stop a request. It still has an outcome: [`Error::Cancelled`], or what it became before.
+    pub fn cancel(&mut self, id: u64) {
+        if self.job.as_ref().is_some_and(|j| j.id == id) {
+            self.cancel = true;
+        } else if let Some(i) = self.waiting.iter().position(|w| w.0 == id) {
+            self.waiting.remove(i);
+            self.outcomes.push((id, Err(Error::Cancelled)));
+        }
+    }
+
+    /// The request that is running, and how many bytes it has copied.
+    pub fn progress(&self) -> Option<(u64, u64)> {
+        self.job.as_ref().map(|j| (j.id, j.bytes))
+    }
+
+    /// The requests that are over since the last call.
+    pub fn outcomes(&mut self) -> Vec<(u64, Outcome)> {
+        std::mem::take(&mut self.outcomes)
+    }
+
+    /// The phone is gone: end everything.
+    pub fn close(mut self) -> Vec<(u64, Outcome)> {
+        let ids = self.job.map(|j| j.id).into_iter().chain(self.waiting.into_iter().map(|w| w.0));
+        self.outcomes.extend(ids.map(|id| (id, Err(Error::Gone))));
+        self.outcomes
+    }
+
+    /// Go on, at `now` in the time of the phone, with the transfers that are over.
+    pub fn poll(&mut self, now: Duration, finished: Vec<Finished>, link: &mut dyn Link) -> Result<(), Broken> {
+        for f in finished {
+            for message in self.phonet.finished(f, link)? {
+                self.answer(message, link);
+            }
+        }
+        if self.job.is_some() && now >= *self.deadline.get_or_insert(now + PATIENCE) {
+            self.end(Err(Error::NoAnswer));
+        }
+        while self.job.is_none() {
+            let Some((id, request)) = self.waiting.pop_front() else {
+                break;
+            };
+            self.job = Some(Job { id, request, step: Step::Change, bytes: 0 });
+            self.start(link);
+        }
+        Ok(())
+    }
+
+    fn send(&mut self, kind: u8, content: &[u8], link: &mut dyn Link) {
+        self.transaction = self.transaction.wrapping_add(1);
+        self.deadline = None;
+        self.phonet.send(FILES, self.transaction, kind, content, link);
+    }
+
+    fn end(&mut self, outcome: Outcome) {
+        if let Some(job) = self.job.take() {
+            self.outcomes.push((job.id, outcome));
+        }
+        self.cancel = false;
+    }
+
+    /// Do this step of the job next.
+    fn go(&mut self, step: Step, link: &mut dyn Link) {
+        let Some(job) = &mut self.job else {
+            return;
+        };
+        let place = job.request.place();
+        let (kind, content) = match &step {
+            Step::Check(count) => (LOOK, place.above(count + 1).encode("")),
+            Step::Free => (LOOK, place.encode("")),
+            Step::List(_) => (LIST, place.encode("/*")),
+            Step::Open => {
+                let mode = if job.request.changes() { [0x11, 2] } else { [0, 2] };
+                (OPEN, [&mode, &place.encode("")[..]].concat())
+            }
+            Step::Change | Step::Remove(_) => {
+                let kind = match &job.request {
+                    Request::MakeFolder(_) => MAKE_FOLDER,
+                    Request::DeleteFolder(_) => DELETE_FOLDER,
+                    _ => DELETE,
+                };
+                (kind, place.encode(""))
+            }
+            Step::Copy(_) | Step::Close | Step::Abandon(_) => unreachable!("these need the handle"),
+        };
+        job.step = step;
+        self.send(kind, &content, link);
+    }
+
+    fn start(&mut self, link: &mut dyn Link) {
+        let Some(job) = &self.job else {
+            return;
+        };
+        let (place, changes) = (job.request.place(), job.request.changes());
+        if !place.is_valid() || changes && place.path.is_empty() {
+            return self.end(Err(Error::Name));
+        }
+        if changes && self.phone == Phone::Real {
+            if place.is_system() {
+                return self.end(Err(Error::System));
+            }
+            return self.go(Step::Check(0), link);
+        }
+        self.begin(link);
+    }
+
+    /// The first step after the checks.
+    fn begin(&mut self, link: &mut dyn Link) {
+        let step = match self.job.as_ref().map(|j| &j.request) {
+            Some(Request::List(_) | Request::DeleteFolder(_)) => Step::List(Vec::new()),
+            Some(Request::Get(..)) => Step::Open,
+            Some(Request::Put(..)) => Step::Free,
+            _ => Step::Change,
+        };
+        self.go(step, link);
+    }
+
+    fn close_file(&mut self, handle: [u8; 4], step: Step, link: &mut dyn Link) {
+        if let Some(job) = &mut self.job {
+            job.step = step;
+            self.send(CLOSE, &[&[0, 0], &handle[..]].concat(), link);
+        }
+    }
+
+    /// Ask for the next piece of a file, or send it.
+    fn copy(&mut self, handle: [u8; 4], link: &mut dyn Link) {
+        let cancelled = std::mem::take(&mut self.cancel);
+        let Some(job) = &mut self.job else {
+            return;
+        };
+        if cancelled {
+            return self.close_file(handle, Step::Abandon(Error::Cancelled), link);
+        }
+        job.step = Step::Copy(handle);
+        match &mut job.request {
+            Request::Put(_, from) => {
+                let mut data = Vec::new();
+                match from.take(PIECE as u64).read_to_end(&mut data) {
+                    Ok(0) => self.close_file(handle, Step::Close, link),
+                    Ok(n) => {
+                        job.bytes += n as u64;
+                        let length = (n as u32).to_be_bytes();
+                        self.send(WRITE, &[&[0, 0], &handle[..], &length, &data].concat(), link);
+                    }
+                    Err(e) => self.close_file(handle, Step::Abandon(e.into()), link),
+                }
+            }
+            _ => {
+                let position = (job.bytes as u32).to_be_bytes();
+                let length = (PIECE as u32).to_be_bytes();
+                self.send(READ, &[&[0, 0], &handle[..], &position, &length, &length].concat(), link);
+            }
+        }
+    }
+
+    fn answer(&mut self, message: Message, link: &mut dyn Link) {
+        let Some(job) = &mut self.job else {
+            return;
+        };
+        // late answers to a request that has failed
+        if message.resource != FILES || message.transaction != self.transaction {
+            return;
+        }
+        let content = &message.content[..];
+        let status = content.first().copied().unwrap_or(REFUSED);
+        self.deadline = None;
+        match std::mem::replace(&mut job.step, Step::Change) {
+            Step::Check(count) => {
+                let found = entry(content, job.request.place()).filter(|_| looked(content) == OK);
+                let names = job.request.place().path.split('/').count();
+                let last = count + 1 == names;
+                match found {
+                    // the user's own folders are not hidden
+                    Some(e) if e.system => self.end(Err(Error::System)),
+                    Some(_) if !last => self.go(Step::Check(count + 1), link),
+                    Some(_) => self.begin(link),
+                    None if looked(content) == NOT_FOUND && last => self.begin(link),
+                    None => self.end(Err(error(looked(content)))),
+                }
+            }
+            Step::Free => match looked(content) {
+                NOT_FOUND => self.go(Step::Open, link),
+                OK => self.end(Err(Error::Exists)),
+                other => self.end(Err(error(other))),
+            },
+            Step::List(mut entries) => {
+                if matches!(status, OK | MORE) {
+                    // some phones have entries without a name
+                    entries.extend(entry(content, job.request.place()).filter(|e| !e.name.is_empty()));
+                }
+                match status {
+                    MORE => job.step = Step::List(entries),
+                    OK | EMPTY if !job.request.changes() => self.end(Ok(entries)),
+                    OK | EMPTY if entries.is_empty() => self.go(Step::Change, link),
+                    OK | EMPTY => self.end(Err(Error::NotEmpty)),
+                    _ => self.end(Err(error(status))),
+                }
+            }
+            Step::Open => match content.get(2..6) {
+                Some(handle) if status == OK => {
+                    let handle = handle.try_into().expect("4 bytes");
+                    self.copy(handle, link);
+                }
+                _ => self.end(Err(error(status))),
+            },
+            Step::Copy(handle) => match &mut job.request {
+                Request::Get(_, to) => {
+                    let length = content.get(2..6).map_or(0, |b| u32::from_be_bytes(b.try_into().expect("4 bytes")) as usize);
+                    let data = content.get(6..).unwrap_or_default();
+                    let data = &data[..length.min(data.len())];
+                    if status == END || status == OK && data.is_empty() {
+                        return self.close_file(handle, Step::Close, link);
+                    }
+                    if status != OK {
+                        return self.close_file(handle, Step::Abandon(error(status)), link);
+                    }
+                    job.bytes += data.len() as u64;
+                    match to.write_all(data) {
+                        // a full piece may be the last one; the next answer says so
+                        Ok(()) if length == PIECE => self.copy(handle, link),
+                        Ok(()) => self.close_file(handle, Step::Close, link),
+                        Err(e) => self.close_file(handle, Step::Abandon(e.into()), link),
+                    }
+                }
+                _ if status == OK => self.copy(handle, link),
+                _ => self.close_file(handle, Step::Abandon(error(status)), link),
+            },
+            Step::Close => {
+                let flushed = match &mut job.request {
+                    Request::Get(_, to) => to.flush(),
+                    _ => Ok(()),
+                };
+                match flushed {
+                    Ok(()) if status == OK => self.end(Ok(Vec::new())),
+                    Ok(()) => self.end(Err(error(status))),
+                    Err(e) => self.end(Err(e.into())),
+                }
+            }
+            // the phone closes a file by itself when it is full, so the status does not matter
+            Step::Abandon(e) if job.request.changes() => self.go(Step::Remove(e), link),
+            Step::Abandon(e) | Step::Remove(e) => self.end(Err(e)),
+            Step::Change if status == OK => self.end(Ok(Vec::new())),
+            Step::Change => self.end(Err(error(status))),
+        }
+    }
+}

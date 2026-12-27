@@ -2,7 +2,7 @@
 //! little-endian.
 
 use crate::remote::{Closed, Session, MAX_TRANSFER, MAX_WAITING};
-use crate::{Finished, Port, Status, Transfer};
+use crate::{Finished, Link, Port, Status, Transfer};
 
 /// The port in the texts that the user copies; usbredir has none of its own.
 pub const TCP_PORT: u16 = 4000;

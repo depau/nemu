@@ -29,12 +29,17 @@ pub struct Transfer {
     pub length: usize,
     /// End data that fills its last packet with an empty one.
     pub end_with_empty: bool,
-    pub(crate) stage: Stage,
-    pub(crate) sent: usize,
+}
+
+/// A transfer that is waiting or under way.
+struct Running {
+    transfer: Transfer,
+    stage: Stage,
+    sent: usize,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub(crate) enum Stage {
+enum Stage {
     #[default]
     Request,
     Data,
@@ -58,6 +63,26 @@ pub struct Finished {
     pub length: usize,
 }
 
+/// Where a client puts its transfers: [`Port`], or the USB system of the computer with a real
+/// phone on it. The owner of the link gives the client what is [`Finished`].
+pub trait Link {
+    fn submit(&mut self, transfer: Transfer);
+    /// Take back a transfer. False if it is over already.
+    fn cancel(&mut self, id: u64) -> bool;
+}
+
+impl Link for Port {
+    fn submit(&mut self, transfer: Transfer) {
+        self.waiting.push(Running { transfer, stage: Stage::Request, sent: 0 });
+    }
+
+    fn cancel(&mut self, id: u64) -> bool {
+        let before = self.waiting.len();
+        self.waiting.retain(|r| r.transfer.id != id);
+        self.waiting.len() < before
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum State {
     Empty,
@@ -72,7 +97,7 @@ enum State {
 
 pub struct Port {
     state: State,
-    waiting: Vec<Transfer>,
+    waiting: Vec<Running>,
     device: Vec<u8>,
     configuration: Vec<u8>,
 }
@@ -120,17 +145,6 @@ impl Port {
         if self.state != State::Empty {
             self.state = State::Settling(Duration::ZERO);
         }
-    }
-
-    pub fn submit(&mut self, transfer: Transfer) {
-        self.waiting.push(transfer);
-    }
-
-    /// Take back a transfer. False if it is over already.
-    pub fn cancel(&mut self, id: u64) -> bool {
-        let before = self.waiting.len();
-        self.waiting.retain(|t| t.id != id);
-        self.waiting.len() < before
     }
 
     /// How many transfers wait.
@@ -195,7 +209,8 @@ impl Port {
         let mut finished = Vec::new();
         let mut used = 0u32;
         let mut waiting = std::mem::take(&mut self.waiting);
-        waiting.retain_mut(|t| {
+        waiting.retain_mut(|r| {
+            let t = &r.transfer;
             // the device cannot be used before it has said what it is
             if self.state == State::Asking && t.id & OWN == 0 {
                 return true;
@@ -205,11 +220,12 @@ impl Port {
                 return true;
             }
             used |= 1 << endpoint;
-            let Some(status) = t.step(self.packet_size(t.endpoint), device) else {
+            let packet = self.packet_size(t.endpoint);
+            let Some(status) = r.step(packet, device) else {
                 return true;
             };
-            let transfer = std::mem::take(t);
-            let length = if transfer.fetches() { transfer.data.len() } else { transfer.sent };
+            let transfer = std::mem::take(&mut r.transfer);
+            let length = if transfer.fetches() { transfer.data.len() } else { r.sent };
             finished.push(Finished { transfer, status, length });
             false
         });
@@ -231,16 +247,19 @@ impl Transfer {
         let direction = if self.endpoint & 0xF == 0 { self.request[0] } else { self.endpoint };
         direction & 0x80 != 0
     }
+}
 
+impl Running {
     /// Move one packet. `Some` if this was the last one.
     fn step(&mut self, packet: usize, device: &mut dyn UsbDevice) -> Option<Status> {
-        let number = self.endpoint & 0xF;
-        let fetches = self.fetches();
+        let t = &mut self.transfer;
+        let number = t.endpoint & 0xF;
+        let fetches = t.fetches();
         let answer = match self.stage {
             Stage::Request if number == 0 => {
-                let answer = device.setup(self.request);
+                let answer = device.setup(t.request);
                 if answer == Answer::Done {
-                    let no_data = if fetches { self.length == 0 } else { self.data.is_empty() };
+                    let no_data = if fetches { t.length == 0 } else { t.data.is_empty() };
                     self.stage = if no_data { Stage::Status } else { Stage::Data };
                 }
                 answer
@@ -254,12 +273,12 @@ impl Transfer {
                 answer
             }
             _ if fetches => {
-                let before = self.data.len();
-                let answer = device.receive(number, &mut self.data);
+                let before = t.data.len();
+                let answer = device.receive(number, &mut t.data);
                 if answer == Answer::Done {
-                    let last = self.data.len() - before < packet || self.data.len() >= self.length;
-                    if self.data.len() > self.length {
-                        self.data.truncate(self.length);
+                    let last = t.data.len() - before < packet || t.data.len() >= t.length;
+                    if t.data.len() > t.length {
+                        t.data.truncate(t.length);
                         return Some(Status::Overflow);
                     }
                     if last && number != 0 {
@@ -270,13 +289,13 @@ impl Transfer {
                 answer
             }
             _ => {
-                let end = (self.sent + packet).min(self.data.len());
-                let part = &self.data[self.sent..end];
+                let end = (self.sent + packet).min(t.data.len());
+                let part = &t.data[self.sent..end];
                 let answer = device.send(number, part);
                 if answer == Answer::Done {
                     let full = part.len() == packet;
                     self.sent = end;
-                    if end == self.data.len() && !(full && self.end_with_empty) {
+                    if end == t.data.len() && !(full && t.end_with_empty) {
                         if number != 0 {
                             return Some(Status::Done);
                         }
