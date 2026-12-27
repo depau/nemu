@@ -17,7 +17,7 @@
 
 use std::cell::Cell;
 
-use super::{uc_error, Cpu, Ex, R, JUMPED, LEAVE, POLL, PAGE_BITS, TLB_N, MemType};
+use super::{uc_error, Cpu, Ex, Exit, Ran, R, BRANCH, JUMPED, LEAVE, POLL, PAGE_BITS, TLB_N, MemType};
 
 /// An operation: the handler for one instruction and its encoding.
 pub(super) type OpFn = for<'a, 'c> fn(&'c mut Cpu<'a>, u32) -> R<()>;
@@ -377,7 +377,9 @@ impl<'a> Cpu<'a> {
                 if let Err(e) = r {
                     self.flow = 0;
                     self.at_poll_point = true;
-                    if self.exception(e) {
+                    let ends = self.exception(e);
+                    self.report(blk, pc0, n + 1, 0);
+                    if ends {
                         break 'run;
                     }
                     continue 'run;
@@ -385,17 +387,38 @@ impl<'a> Cpu<'a> {
                 if self.flow != 0 {
                     self.pc = if self.flow & JUMPED != 0 { self.next } else { pc.wrapping_add(w) };
                     self.at_poll_point = self.flow & POLL != 0;
-                    self.flow = 0;
+                    let flow = std::mem::take(&mut self.flow);
+                    self.report(blk, pc0, n + 1, flow);
                     continue 'run;
                 }
                 pc = pc.wrapping_add(w);
             }
             self.pc = pc;
             self.at_poll_point = false;
+            self.report(blk, pc0, ops.len(), 0);
         }
         match self.err.take() {
             Some(e) => Err(e),
             None => Ok(()),
+        }
+    }
+
+    /// Tell the JIT that the first `len` instructions of `blk` ran.
+    #[inline(always)]
+    fn report(&mut self, blk: &Block, pc: u32, len: usize, flow: u8) {
+        if let Some(jit) = &mut self.jit {
+            jit.ran(Ran {
+                start: pc | blk.thumb as u32,
+                len: len as u32,
+                last: blk.ops[len - 1].raw,
+                next: self.pc | self.thumb as u32,
+                exit: match flow & (JUMPED | BRANCH) {
+                    0 => Exit::Fall,
+                    JUMPED => Exit::Jump,
+                    _ => Exit::Branch,
+                },
+                lr: self.regs[14],
+            });
         }
     }
 

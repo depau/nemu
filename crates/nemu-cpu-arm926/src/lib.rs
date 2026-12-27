@@ -44,7 +44,8 @@ use std::rc::Rc;
 
 mod arm;
 mod block;
-mod fxhash;
+pub mod fxhash;
+mod jit;
 mod thumb;
 
 #[cfg(test)]
@@ -52,6 +53,7 @@ mod tests;
 
 pub mod bus;
 pub use bus::{Bus, RamBus};
+pub use jit::{Exit, Jit, Ran};
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -257,6 +259,8 @@ const JUMPED: u8 = 1;
 const LEAVE: u8 = 2;
 /// With [`JUMPED`]: devices may be polled at the target, see [`Cpu::poll_at`].
 const POLL: u8 = 4;
+/// With [`JUMPED`]: by a direct branch without link.
+const BRANCH: u8 = 8;
 
 /// Condition-code table: bit `nzcv` of COND[cond] is set when `cond` passes.
 const COND: [u16; 16] = {
@@ -367,6 +371,7 @@ pub struct Cpu<'a> {
     single: bool,
     /// Set by every store to memory; for the caller to clear.
     pub stored: bool,
+    pub jit: Option<Box<dyn Jit + 'a>>,
     /// Go straight to `poll_at` when the guest loops without changing anything (block.rs).
     /// Guest state and icount are the same with and without it.
     pub idle_skip: bool,
@@ -453,6 +458,7 @@ impl<'a> Cpu<'a> {
             stat_slow: 0,
             poll_at: 0,
             at_poll_point: true,
+            jit: None,
             single: false,
             stored: false,
             idle_skip: false,
@@ -574,7 +580,7 @@ impl<'a> Cpu<'a> {
     #[inline(always)]
     pub(crate) fn branch(&mut self, to: u32) {
         self.next = to & if self.thumb { !1 } else { !3 };
-        self.flow |= if self.next <= self.pc { JUMPED | POLL } else { JUMPED };
+        self.flow |= if self.next <= self.pc { JUMPED | BRANCH | POLL } else { JUMPED | BRANCH };
     }
 
     /// Branch with interworking (BX, and loads into pc on ARMv5).

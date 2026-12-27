@@ -1,0 +1,10 @@
+[package]
+name = "nemu-jit"
+description = "Finds the guest's functions and translates the hot ones, see docs/jit.md"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+nemu-cpu-arm926 = { path = "../nemu-cpu-arm926" }
