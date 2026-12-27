@@ -49,11 +49,11 @@ impl Machine {
         // The boot needs a DRM key; this is Nemu's own (docs/architecture.md, decision 5).
         machine.synthetic_drm_key = true;
         machine.cpu.idle_skip = true;
-        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        #[cfg(all(any(target_os = "linux", target_os = "android"), any(target_arch = "x86_64", target_arch = "aarch64")))]
         if jit {
             machine.cpu.jit = nemu_jit::Translator::new().map(|t| Box::new(t) as _);
         }
-        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        #[cfg(not(all(any(target_os = "linux", target_os = "android"), any(target_arch = "x86_64", target_arch = "aarch64"))))]
         let _ = jit;
         machine.set_outputs(true);
         machine.set_identity(settings.identity.clone());
