@@ -45,7 +45,10 @@ fn main() {
             break;
         }
         for event in phone.take_outputs() {
-            println!("{ms} ms: {:?}", event.output);
+            match event.output {
+                nemu_core::Output::Wave { quarter_hz, .. } => println!("{ms} ms: the buzzer, {} Hz", quarter_hz / 4),
+                output => println!("{ms} ms: {output:?}"),
+            }
         }
         let picture = phone.lcd().to_string();
         if ms % 500 == 499 && picture != seen {

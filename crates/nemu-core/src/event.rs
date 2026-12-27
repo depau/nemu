@@ -1,5 +1,7 @@
 //! What a phone does to the outside, for the host to play.
 
+use std::sync::Arc;
+
 /// The clock of [`Event::at`] and the rate of music.
 pub const SAMPLE_RATE: u64 = 48_000;
 
@@ -13,6 +15,8 @@ pub enum Output {
     /// The phone makes a tone, until the next one. Up to four frequencies in 1/4 Hz, 0 =
     /// unused; all 0 = silence. The unit of the level is unknown.
     Tone { level: u16, quarter_hz: [u16; 4] },
+    /// The phone repeats this one period of a sound, until the next tone. It starts and ends at 0.
+    Wave { quarter_hz: u16, wave: Arc<[i16]> },
     /// Drive of the vibra motor until the next one, 0x7FFF = 100 %. Below 0 it brakes, 0 = off.
     Vibra { level: i16 },
 }

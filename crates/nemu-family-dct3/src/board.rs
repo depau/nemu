@@ -4,7 +4,7 @@ use nemu_profile::{Link, Profile, ProfileError, KEYS};
 
 use crate::lcd::{HEIGHT, WIDTH};
 
-const COMPONENTS: [&str; 8] = ["soc", "nor-flash", "settings", "sram", "lcd", "keypad", "ccont", "battery"];
+const COMPONENTS: [&str; 9] = ["soc", "nor-flash", "settings", "sram", "lcd", "keypad", "ccont", "battery", "buzzer"];
 
 /// Where the firmware keeps what other phones have in an EEPROM, as offsets in the flash.
 #[derive(Debug, Clone, PartialEq)]
@@ -46,6 +46,8 @@ pub struct Board {
     pub border: [usize; 2],
     /// The channel with the voltage of the battery.
     pub(crate) voltage_channel: usize,
+    /// Frequencies in Hz, and by how many dB the buzzer is quieter there than at its loudest.
+    pub(crate) buzzer: Vec<(u32, u32)>,
 }
 
 fn error<T>(line: u32, reason: impl Into<String>) -> Result<T, ProfileError> {
@@ -166,10 +168,19 @@ impl Board {
         }
         c.finish()?;
 
+        let mut c = p.take("buzzer")?;
+        let line = c.line_of("response");
+        let response = c.numbers("response", 4..=64, 0..=20_000)?;
+        c.finish()?;
+        let buzzer: Vec<_> = response.chunks_exact(2).map(|p| (p[0], p[1])).collect();
+        if response.len() % 2 != 0 || buzzer[0].0 == 0 || !buzzer.is_sorted_by(|a, b| a.0 < b.0) || buzzer.iter().any(|p| p.1 > 200) {
+            return error(line, "`response` needs pairs of a frequency, each higher than the last, and up to 200 dB");
+        }
+
         let (model, name) = (p.model.clone(), p.name.clone());
         let firmware_links = std::mem::take(&mut p.firmware_links);
         p.finish()?;
-        Ok(Board { model, name, firmware_links, version, flash, flash_ids, flash_blocks, settings, ram, row_lines, column_lines, keys, power_key, adc, colours, pixel_shape, border, voltage_channel: channels[0] })
+        Ok(Board { model, name, firmware_links, version, flash, flash_ids, flash_blocks, settings, ram, row_lines, column_lines, keys, power_key, adc, colours, pixel_shape, border, voltage_channel: channels[0], buzzer })
     }
 
     /// The size of the flash in bytes.

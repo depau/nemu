@@ -134,6 +134,7 @@ fn keys_click_and_the_nokia_tune_plays() {
         }
         let heard = phone.take_outputs().into_iter().filter_map(|event| match event.output {
             Output::Tone { level: 1.., quarter_hz } => Some((event.at, quarter_hz.map(|q| q / 4))),
+            Output::Wave { quarter_hz, .. } => Some((event.at, [quarter_hz / 4, 0, 0, 0])),
             _ => None,
         });
         // the firmware writes a new frequency in two steps
@@ -184,5 +185,5 @@ fn the_snake_of_a_new_phone_starts_slowly() {
     play(&mut phone, &[("2", 500), ("4", 500), ("8", 3000)]);
     let outputs = phone.take_outputs();
     let heard = |wanted: fn(&Output) -> bool| outputs.iter().any(|event| wanted(&event.output));
-    assert!(heard(|o| matches!(o, Output::Tone { level: 1.., .. })) && heard(|o| matches!(o, Output::Vibra { level: 1.. })));
+    assert!(heard(|o| matches!(o, Output::Wave { .. })) && heard(|o| matches!(o, Output::Vibra { level: 1.. })));
 }

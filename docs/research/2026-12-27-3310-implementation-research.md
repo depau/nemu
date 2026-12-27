@@ -426,6 +426,19 @@ earpiece, through the DSP: the halfwords 0xAE and 0xB0 of the shared memory are 
 loud, taken over with the next command at 0x30000. The digits have the tones of any telephone, 5 is 770 and 1336 Hz; the
 other keys 900 Hz \[H\].
 
+Register 0x1E is not a loudness but the width of the buzzer's pulses, in 256ths of a period: MADos plays samples of 8 bits
+with it \[H\]. The firmware has five widths for each semitone, one for each volume (5.79: table at 0x32C9F8, 5 bytes a
+note): 11, 17, 25, 34 and 71 for 2093 Hz, but 4, 7, 11, 16 and 92 or similar for others. They make up for the buzzer's
+response, so that all notes are as loud \[M\].
+
+How it sounds is measured \[M\], on ringing tones in videos of real phones (YouTube Dt7OxJWt5dA, Lu0NUlBtc_o, YJNySc2L8OU,
+archive.org youtube-TOc84Z-y8g8), aligned with the notes that 5.79 plays here. Narrow pulses with the firmware's widths
+through one curve explain 2070 harmonics of the first with a median error of 0.9 dB; a square wave misses by 9 dB. The
+curve in `models/nhm5.kdl` is the mean of the three from YouTube: nothing much below 1.5 kHz, all from 2.2 to 6 kHz. A note
+of 880 Hz is itself 30 dB quieter than its fifth harmonic. With this curve the notes of volume 4 differ by 1.2 dB (standard
+deviation), which confirms it: the firmware's table was made for that. Rooms, microphones and phones differ by some 5 dB;
+one's own phone, recorded close by, would be better.
+
 **Speed.** A step of Snake takes 635, 465, 364, 287, 217, 170, 131, 101 and 85 ms at the levels 1 to 9. The table of
 github.com/oddurs/3310, made after the original, has 658, 478, 378, 298, 228, 178, 138, 108 and 88.
 

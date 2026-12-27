@@ -8,7 +8,7 @@
 //! own. FIQ 0 and IRQ 4 come from the DSP, FIQ 4 is the timer with a target, FIQ 5 the slow
 //! timer, FIQ 6 the reader of the SIM card (`simi.rs`), IRQ 0 the keypad, IRQ 2 the power chip, IRQ 3 the end of a sleep.
 
-use std::collections::VecDeque;
+use std::{collections::VecDeque, f64::consts::PI, sync::Arc};
 
 use nemu_core::{Event, Output, SAMPLE_RATE};
 
@@ -72,6 +72,9 @@ pub(crate) struct Mad2 {
     pub(crate) simi: Simi,
     pub(crate) outputs: Option<VecDeque<Event>>,
     earpiece: (u16, [u16; 2]),
+    /// How the buzzer sounds, see [`Board::buzzer`], and what it played last: divider, width, sound.
+    buzzer: Vec<(u32, u32)>,
+    buzz: (u16, u8, Arc<[i16]>),
     tone: Output,
     vibra: Output,
 }
@@ -98,6 +101,8 @@ impl Mad2 {
             simi: Simi::new(),
             outputs: None,
             earpiece: (0, [0; 2]),
+            buzzer: board.buzzer.clone(),
+            buzz: (0, 0, Arc::default()),
             tone: Output::Tone { level: 0, quarter_hz: [0; 4] },
             vibra: Output::Vibra { level: 0 },
         };
@@ -289,6 +294,28 @@ impl Mad2 {
         self.play(now);
     }
 
+    /// One period of what the buzzer makes of pulses that are on for `width` / 256 of the time.
+    /// It has only the harmonics that it plays well, so no rate of a sound card can distort it.
+    fn buzz(&self, hz: f64, width: u8) -> Arc<[i16]> {
+        /// The loudest notes of 5.79 just fit.
+        const LOUDNESS: f64 = 24_000.0;
+        const SAMPLES: usize = 1024;
+        let quieter = |hz: f64| {
+            let next = self.buzzer.partition_point(|p| f64::from(p.0) < hz).clamp(1, self.buzzer.len() - 1);
+            let [(x0, y0), (x1, y1)] = [next - 1, next].map(|i| (f64::from(self.buzzer[i].0).ln(), f64::from(self.buzzer[i].1)));
+            y0 + (y1 - y0) * (hz.ln() - x0) / (x1 - x0)
+        };
+        let highest = f64::from(self.buzzer[self.buzzer.len() - 1].0);
+        let harmonics: Vec<f64> = (1..=(highest / hz) as usize).map(|k| {
+            let pulse = (PI * k as f64 * f64::from(width) / 256.0).sin() / k as f64;
+            LOUDNESS * pulse * 10f64.powf(-quieter(k as f64 * hz) / 20.0)
+        }).collect();
+        (0..SAMPLES).map(|i| {
+            let at = 2.0 * PI * i as f64 / SAMPLES as f64;
+            harmonics.iter().enumerate().map(|(k, a)| a * ((k + 1) as f64 * at).sin()).sum::<f64>() as i16
+        }).collect()
+    }
+
     /// Tell the host if the buzzer or the motor do something else now.
     fn play(&mut self, now: u64) {
         let on = |bit| self.regs[0x15] & bit != 0;
@@ -297,9 +324,13 @@ impl Mad2 {
         // For a rest it goes on far above what anybody hears.
         let heard = u64::from(divider) > CLOCK / 16_000;
         let tone = if on(0x20) && heard && volume != 0 {
-            let quarter_hz = (4 * CLOCK / u64::from(divider)) as u16;
-            // 5.79 uses 6 to 29
-            Output::Tone { level: u16::from(volume.min(63)) << 9, quarter_hz: [quarter_hz, 0, 0, 0] }
+            // The "volume" is the width of the pulses: MADos plays samples of 8 bits with it, at
+            // 25 kHz \[H\]. 5.79 has five widths for every note, one for each volume, which make up
+            // for the buzzer's response, so that all notes are as loud (table at 0x32C9F8) \[M\].
+            if (self.buzz.0, self.buzz.1) != (divider, volume) {
+                self.buzz = (divider, volume, self.buzz(CLOCK as f64 / f64::from(divider), volume));
+            }
+            Output::Wave { quarter_hz: (4 * CLOCK / u64::from(divider)) as u16, wave: self.buzz.2.clone() }
         } else if loudness != 0 && (low, high) != (0, 0) {
             // [I] much quieter than the buzzer's loudest
             Output::Tone { level: loudness.min(0x7FFF) / 4, quarter_hz: [low, high, 0, 0] }
@@ -385,8 +416,14 @@ mod tests {
             m.write(r, value, CLOCK);
         }
         // 13 MHz / 0x32C8 = 1000 Hz
-        let events: Vec<_> = m.outputs.unwrap().into();
-        let tone = |level, quarter_hz| Event { at: SAMPLE_RATE, output: Output::Tone { level, quarter_hz: [quarter_hz, 0, 0, 0] } };
-        assert_eq!(events, [tone(0x2000, 4000), tone(0, 0)]);
+        let events: Vec<_> = m.outputs.unwrap().into_iter().map(|event| event.output).collect();
+        let [Output::Wave { quarter_hz: 4000, wave }, Output::Tone { level: 0, .. }] = &events[..] else { panic!("{events:?}") };
+        // As in recordings of real phones: the note itself is much quieter than its harmonics.
+        let harmonic = |k: usize| {
+            let part = |turn: f64| wave.iter().enumerate().map(|(i, &s)| f64::from(s) * (2.0 * PI * (k * i) as f64 / wave.len() as f64 + turn).sin()).sum::<f64>();
+            part(0.0).hypot(part(PI / 2.0))
+        };
+        assert!(harmonic(3) > 10.0 * harmonic(1) && harmonic(5) > 10.0 * harmonic(1) && harmonic(3) > 4.0 * harmonic(9));
+        assert_eq!(wave[0], 0);
     }
 }

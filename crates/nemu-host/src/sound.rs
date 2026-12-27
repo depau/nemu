@@ -7,6 +7,7 @@
 
 use std::collections::VecDeque;
 use std::f64::consts::TAU;
+use std::sync::Arc;
 
 use nemu_core::{Event, Output};
 
@@ -69,6 +70,18 @@ impl Stream {
     }
 }
 
+/// Up to four sines, or a wave at the first frequency.
+#[derive(Default)]
+struct Tone {
+    at: u64,
+    loudness: f64,
+    hz: [f64; 4],
+    wave: Option<Arc<[i16]>>,
+}
+
+/// The loudness of a wave as it is.
+const FULL: f64 = 8192.0;
+
 pub struct Mixer {
     /// How far the phone has got.
     now: u64,
@@ -76,13 +89,14 @@ pub struct Mixer {
     place: f64,
     music: Stream,
     voice: Stream,
-    /// The next changes of the tone: when, how loud, and the frequencies in Hz.
-    tones: VecDeque<(u64, f64, [f64; 4])>,
+    /// The next changes of the tone.
+    tones: VecDeque<Tone>,
     /// The present tone, and how far it has faded in.
-    loudness: f64,
-    hz: [f64; 4],
+    tone: Tone,
     faded: f64,
     phases: [f64; 4],
+    /// A wave is not at its start, the only place where it can change without a click.
+    within: bool,
     /// The drive of the vibra motor.
     pub vibra: i16,
     /// The phone stands still, and so does its sound.
@@ -99,10 +113,10 @@ impl Mixer {
             music: Stream::new(1),
             voice: Stream::new(6),
             tones: VecDeque::new(),
-            loudness: 0.0,
-            hz: [0.0; 4],
+            tone: Tone::default(),
             faded: 0.0,
             phases: [0.0; 4],
+            within: false,
             vibra: 0,
             still: false,
             quiet: false,
@@ -115,7 +129,7 @@ impl Mixer {
     }
 
     pub fn sounds(&self) -> bool {
-        self.streams() || !self.tones.is_empty() || self.loudness > 0.0 || self.faded > 0.0
+        self.streams() || !self.tones.is_empty() || self.tone.loudness > 0.0 || self.faded > 0.0
     }
 
     /// What there is to hear: anything, and music or voice.
@@ -129,8 +143,8 @@ impl Mixer {
         self.place = self.now as f64;
         self.music.forget(self.place);
         self.voice.forget(self.place);
-        while let Some((_, loudness, hz)) = self.tones.pop_front_if(|t| t.0 as f64 <= self.place) {
-            (self.loudness, self.hz) = (loudness, hz);
+        while let Some(tone) = self.tones.pop_front_if(|t| t.at as f64 <= self.place) {
+            self.tone = tone;
         }
         self.quiet = !may_end || self.sounds() || self.vibra != 0;
     }
@@ -161,7 +175,11 @@ impl Mixer {
                 Output::Tone { level, quarter_hz } => {
                     let hz = quarter_hz.map(|q| f64::from(q) / 4.0);
                     let loudness = if hz == [0.0; 4] { 0.0 } else { f64::from(level) };
-                    self.tones.push_back((at, loudness, hz));
+                    self.tones.push_back(Tone { at, loudness, hz, wave: None });
+                }
+                Output::Wave { quarter_hz, wave } => {
+                    let hz = [f64::from(quarter_hz) / 4.0, 0.0, 0.0, 0.0];
+                    self.tones.push_back(Tone { at, loudness: FULL, hz, wave: Some(wave) });
                 }
                 Output::Vibra { level } => self.vibra = level,
             }
@@ -176,19 +194,28 @@ impl Mixer {
         let behind = (self.now as f64 - self.place).max(0.0);
         let step = 1f64.clamp(behind / FAR, behind / NEAR) * RATE / rate;
         for frame in out.chunks_exact_mut(2) {
-            while let Some((_, loudness, hz)) = self.tones.pop_front_if(|t| t.0 as f64 <= self.place) {
-                self.loudness = loudness;
+            while let Some(tone) = self.tones.pop_front_if(|t| !self.within && t.at as f64 <= self.place) {
                 // The old tone fades out with its own frequencies.
-                if loudness > 0.0 {
-                    self.hz = hz;
+                if tone.loudness > 0.0 {
+                    self.tone = tone;
+                } else {
+                    self.tone.loudness = 0.0;
                 }
             }
             let mut tone = 0.0;
-            let wanted = self.loudness;
-            let change = 8192.0 / (FADE * rate);
+            let wanted = self.tone.loudness;
+            let change = FULL / (FADE * rate);
             self.faded += (wanted - self.faded).clamp(-change, change);
-            if self.faded > 0.0 {
-                for (phase, hz) in self.phases.iter_mut().zip(self.hz) {
+            self.within = false;
+            if let (true, Some(wave)) = (self.faded > 0.0, &self.tone.wave) {
+                let x = self.phases[0] * wave.len() as f64;
+                let (a, b) = (f64::from(wave[x as usize]), f64::from(wave[(x as usize + 1) % wave.len()]));
+                tone = (a + (b - a) * x.fract()) * self.faded / FULL;
+                self.phases[0] += self.tone.hz[0] / rate;
+                self.within = self.phases[0] < 1.0;
+                self.phases[0] = self.phases[0].fract();
+            } else if self.faded > 0.0 {
+                for (phase, hz) in self.phases.iter_mut().zip(self.tone.hz) {
                     // Late or early, a tone keeps its pitch and only changes its length.
                     *phase = (*phase + hz / rate).fract();
                     tone += (*phase * TAU).sin() * self.faded;
@@ -305,6 +332,26 @@ mod tests {
         let now = 200_000;
         mixer.push(now, [samples(now, 1), Event { at: now + 100, output: Output::Cut { voice: false } }, samples(now + 500, 2)]);
         assert_eq!([0, 99, 100, 499, 500].map(|i| mixer.music.samples[i][0]), [1, 1, 0, 0, 2]);
+    }
+
+    #[test]
+    fn a_wave_changes_only_at_its_start() {
+        let mut mixer = Mixer::new();
+        let wave = |at, hz: u16, loud: f64| {
+            let wave = (0..1024).map(|i| (loud * (f64::from(i) * TAU / 1024.0).sin()) as i16).collect();
+            Event { at, output: Output::Wave { quarter_hz: 4 * hz, wave } }
+        };
+        let mut out = vec![0; 2 * 4800];
+        mixer.push(4800, [wave(500, 500, 20_000.0), wave(2030, 750, 5_000.0)]);
+        mixer.push(4800, [Event { at: 4000, output: Output::Tone { level: 0, quarter_hz: [0; 4] } }]);
+        mixer.place = 0.0;
+        mixer.render(&mut out, RATE);
+        let left: Vec<i32> = out.iter().step_by(2).map(|&s| s.into()).collect();
+        // the steepest that the louder one gets by itself: 20000 * TAU * 500 / 48000
+        assert!(left.windows(2).all(|w| (w[1] - w[0]).abs() < 1320), "a click");
+        let loudest = |range: std::ops::Range<usize>| left[range].iter().max().copied().unwrap();
+        assert!((19_900..=20_000).contains(&loudest(1000..2000)) && (4_900..=5_000).contains(&loudest(2200..3900)));
+        assert!(!mixer.sounds() && left[4300..].iter().all(|&s| s == 0));
     }
 
     #[test]
