@@ -779,9 +779,16 @@ Further rules:
 | Browsers | `WebAssembly.Module`, instantiated on the emulator's own memory and called through its function table |
 | Neither available | the JIT turns itself off at start-up, after a test function fails |
 
-Not yet tested: Cranelift code inside the Android app's sandbox (the spike ran
-from `adb shell`), and the wasm backend in a real browser (it ran in Node and
-Bun).
+Tested with the spike on 2026-12-27:
+
+- **Android 17 on the Pixel**, inside an app's sandbox (target SDK 34): Cranelift code
+  runs, at the same speed as from `adb shell`.
+- **Chromium 159 and Firefox 162**, on the main thread of a page: a batch compiles
+  synchronously in about 1 ms and gives the interpreter's results. Chromium refuses
+  synchronous compilation above 8 MB, far more than a batch.
+- Functions with host calls reach 750 to 950 MIPS in Chromium and about 1,400 in
+  Firefox, against 96 and 104 for the interpreter. Chromium is slower than Node in
+  all modes, so it is not the price of calls. The cause is not known.
 
 ## Checks
 
@@ -806,9 +813,8 @@ Bun).
 
 1. Interpreter fixes, with reference hashes from the old core. **Done:** the
    Snake run takes 27 s instead of 199 s on a desktop, with the same state.
-2. **Two short tests that could remove a backend:** Cranelift code inside the Android
-   app, and the wasm backend on the main thread of a browser page. The spike is enough
-   for both.
+2. Two short tests that could have removed a backend: Cranelift code inside an Android
+   app, and the wasm backend on the main thread of a browser page. **Done:** both work.
 3. The timing change, the layout of the CPU state and `trait Jit`, no backend. Fewer
    TLB flushes: a change of domain access that affects no cached entry needs none, and
    invalidating one address can drop one entry, unless it lies in a section or large
