@@ -305,6 +305,7 @@ impl<'a> Cpu<'a> {
         let limit = if count > 0 { self.insn_limit.min(self.icount + count as u64) } else { self.insn_limit };
         let mut first = true;
         let until = until as u32 & !1;
+        self.polled = false;
         let trace_all = !self.all_code_hooks.is_empty();
         let mut prev: *const Block = std::ptr::null();
         'run: loop {
@@ -330,9 +331,11 @@ impl<'a> Cpu<'a> {
             let w = if blk.thumb { 2 } else { 4 };
             self.recent[self.recent_at % RECENT] = pc0;
             self.recent_at += 1;
-            if self.at_poll_point && self.icount >= self.poll_at && !self.block_hooks.is_empty() {
+            if self.at_poll_point && !self.polled && self.icount >= self.poll_at && !self.block_hooks.is_empty() {
                 let hs = self.block_hooks.clone();
+                let world = self.world;
                 self.flow = 0;
+                self.polled = true;
                 let size = blk.ops.len() as u32 * w;
                 for h in hs {
                     (h.borrow_mut())(self, pc0 as u64, size);
@@ -342,10 +345,14 @@ impl<'a> Cpu<'a> {
                 if self.stop {
                     break;
                 }
+                self.polled &= self.pc == pc0;
                 if self.pc != pc0 || self.flow != 0 {
                     self.flow = 0;
                     first = false;
                     continue;
+                }
+                if self.world != world {
+                    continue; // the block may be stale
                 }
             }
             if self.idle_skip && self.at_poll_point && self.skip_idle(limit) {
@@ -361,6 +368,7 @@ impl<'a> Cpu<'a> {
             }
             first = false;
             self.flow = 0;
+            self.polled = false;
             let mut pc = pc0;
             let ops = if self.single { &blk.ops[..1] } else { &blk.ops[..] };
             for (n, op) in ops.iter().enumerate() {

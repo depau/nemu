@@ -467,6 +467,5 @@ fn remapped_code_runs_the_new_code() {
     })
     .unwrap();
     assert!(c.run(0x4010_0000, 0, 0, 60).is_err(), "the domain is closed");
-    // the hook runs after the block of its poll was looked up, which therefore still runs
-    assert_eq!((rd(&c, R0), c.icount), (11 + 9 * 2 + 2, 42));
+    assert_eq!((rd(&c, R0), c.icount), (10 + 10 * 2, 40));
 }

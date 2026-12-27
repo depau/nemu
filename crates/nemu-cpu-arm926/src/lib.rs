@@ -367,6 +367,8 @@ pub struct Cpu<'a> {
     pub poll_at: u64,
     /// The next instruction is at a poll point.
     at_poll_point: bool,
+    /// The poll that was due there has been made.
+    polled: bool,
     /// Run one instruction only, see [`Cpu::step`].
     single: bool,
     /// Set by every store to memory; for the caller to clear.
@@ -458,6 +460,7 @@ impl<'a> Cpu<'a> {
             stat_slow: 0,
             poll_at: 0,
             at_poll_point: true,
+            polled: false,
             jit: None,
             single: false,
             stored: false,
