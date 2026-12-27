@@ -110,7 +110,8 @@ class NativePhone internal constructor(
         }
         status = PhoneStatus(
             state, numbers[Native.SPEED], numbers[Native.CLOCK], numbers[Native.TARGET], numbers[Native.MEGAHERTZ],
-            pictures, flags and Native.LIT != 0, flags and Native.REFUSES_IMEI != 0, flags and Native.NEEDS_RESTART != 0,
+            pictures, flags and Native.LIT != 0, flags and Native.LIGHT != 0,
+            flags and Native.REFUSES_IMEI != 0, flags and Native.NEEDS_RESTART != 0,
             startError, error, numbers[Native.NOT_SAVED],
         )
     }
@@ -174,6 +175,8 @@ class NativePhone internal constructor(
                 Native.save(handle)
             } catch (e: IOException) {
                 println("$id is not saved: ${e.message}")
+            } catch (_: IllegalStateException) {
+                // It was closed or deleted just now.
             }
         }
     }
