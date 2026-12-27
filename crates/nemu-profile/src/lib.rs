@@ -52,11 +52,11 @@ struct Fact {
     values: Vec<Value>,
 }
 
-/// A part of the phone, or its firmware, with the facts that nobody has taken yet.
+/// A part of the phone, with the facts that nobody has taken yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Component {
     pub kind: String,
-    /// Its own name if there are several of a kind, otherwise `kind`. The version, for the firmware.
+    /// Its own name if there are several of a kind, otherwise `kind`.
     pub id: String,
     pub line: u32,
     facts: Vec<Fact>,
@@ -70,7 +70,6 @@ pub struct Profile {
     /// For the user.
     pub name: String,
     pub family: String,
-    pub firmware: Component,
     pub line: u32,
     components: Vec<Component>,
 }
@@ -251,30 +250,22 @@ impl Profile {
             _ => return error(line, "`model` needs its code: up to 40 letters, digits, `.`, `_` and `-`, in quotes"),
         };
 
-        let (mut firmware, mut components) = (None, Vec::<Component>::new());
+        let mut components = Vec::<Component>::new();
         for node in model.children {
-            let (kind, line) = (node.name.clone(), node.line);
-            match &kind[..] {
-                "firmware" if firmware.is_none() => firmware = Some(Component::new(node)?),
-                "firmware" => return error(line, "there is already a `firmware`"),
-                "component" => {
-                    let c = Component::new(node)?;
-                    if components.iter().any(|other| other.id == c.id) {
-                        return error(line, format!("there is already a component `{}`", short(&c.id)));
-                    }
-                    if components.len() == MAX_COMPONENTS {
-                        return error(line, format!("a phone can have up to {MAX_COMPONENTS} components"));
-                    }
-                    components.push(c);
-                }
-                other => return error(line, format!("a model has `firmware` and `component`, not `{}`", short(other))),
+            let line = node.line;
+            if node.name != "component" {
+                return error(line, format!("a model has only `component`, not `{}`", short(&node.name)));
             }
+            let c = Component::new(node)?;
+            if components.iter().any(|other| other.id == c.id) {
+                return error(line, format!("there is already a component `{}`", short(&c.id)));
+            }
+            if components.len() == MAX_COMPONENTS {
+                return error(line, format!("a phone can have up to {MAX_COMPONENTS} components"));
+            }
+            components.push(c);
         }
-        let Some(firmware) = firmware else { return error(line, "the model has no `firmware`") };
-        if !is_text(&firmware.id) {
-            return error(firmware.line, "`firmware` needs its version, in quotes");
-        }
-        Ok(Profile { model: code, name, family, firmware, line, components })
+        Ok(Profile { model: code, name, family, line, components })
     }
 
     /// Take a component out, if there is one.
@@ -290,7 +281,6 @@ impl Profile {
 
     /// Everything was taken. `known` are the kinds that the family has.
     pub fn finish(self, known: &[&str]) -> Result<(), ProfileError> {
-        self.firmware.finish()?;
         let Some(c) = self.components.first() else { return Ok(()) };
         if known.contains(&&c.kind[..]) {
             return error(c.line, format!("a phone of this family has only one `{}`", c.kind));
@@ -304,7 +294,7 @@ mod tests {
     use super::*;
 
     fn profile(body: &str) -> Result<Profile, ProfileError> {
-        Profile::load(&format!("model \"X-1\" format=1 family=\"y\" name=\"A phone\" {{\nfirmware \"1\"\n{body}\n}}"))
+        Profile::load(&format!("model \"X-1\" format=1 family=\"y\" name=\"A phone\" {{\n\n{body}\n}}"))
     }
 
     fn refused(body: &str) -> String {
@@ -317,7 +307,7 @@ mod tests {
             "component \"lcd\" width=240 evidence=\"M\" { // two\n  id-bytes 0x01 0x8_0 \\\n    82 evidence=\"I\"\n  kind \"a \\\"b\\\"\"; on #true\n}",
         )
         .unwrap();
-        assert_eq!((&p.model[..], &p.name[..], &p.family[..], &p.firmware.id[..]), ("X-1", "A phone", "y", "1"));
+        assert_eq!((&p.model[..], &p.name[..], &p.family[..]), ("X-1", "A phone", "y"));
         let mut lcd = p.take("lcd").unwrap();
         assert_eq!(lcd.number("width", 1..=1024), Ok(240));
         assert_eq!(lcd.numbers("id-bytes", 3..=3, 0..=0xFF), Ok(vec![1, 0x80, 82]));
@@ -349,8 +339,7 @@ mod tests {
             ("component \"a\" evidence=\"X\"", "line 3: `evidence` must be \"H\", \"M\" or \"I\""),
             ("component \"a\" b=", "line 3: `b=` has no value"),
             ("component", "line 3: `component` needs one text"),
-            ("compnent \"a\"", "line 3: a model has `firmware` and `component`, not `compnent`"),
-            ("firmware \"2\"", "line 3: there is already a `firmware`"),
+            ("compnent \"a\"", "line 3: a model has only `component`, not `compnent`"),
             ("component \"a", "line 3: this text has no `\"` at its end"),
             ("/* a\n/* b */", "line 3: this comment has no end"),
             ("(u8)a 1", "line 3: profiles do not use `(`"),
@@ -363,7 +352,6 @@ mod tests {
             ("", "line 1: a profile is one `model` with everything in its block"),
             ("model \"../x\" format=1 family=\"y\" name=\"z\"", "line 1: `model` needs its code: up to 40 letters, digits, `.`, `_` and `-`, in quotes"),
             ("model \"x\" format=2 family=\"y\" name=\"z\"", "line 1: this Nemu knows only profiles with format=1"),
-            ("model \"x\" format=1 family=\"y\" name=\"z\"", "line 1: the model has no `firmware`"),
         ] {
             assert_eq!(Profile::load(source).expect_err(source).to_string(), message);
         }

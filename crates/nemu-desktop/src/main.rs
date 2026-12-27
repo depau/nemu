@@ -11,13 +11,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui;
-use nemu_host::{find_firmware, first_model, taken_over, Files, Phone, RANGE_FILE};
+use nemu_host::{first_model, has_firmware, taken_over, Files, Phone, RANGE_FILE};
 
 const HELP: &str = "\
 Usage: nemu [FIRMWARE] [--phone FOLDER] [--card FILE] [--no-jit] [--quick-start]
 
-  FIRMWARE        folder with the firmware files of the Nokia 2700 classic (RM-561) 9.98,
-                  or one above it. Without it, Nemu looks for a folder \"firmware\" here, next
+  FIRMWARE        folder with the firmware files of the Nokia 2700 classic (RM-561), or one
+                  above it. Of several versions, the newest. Tested with 9.98. Without it, Nemu looks for a folder \"firmware\" here, next
                   to the program and above both, and then in its data folder.
   --phone FOLDER  the saved phone, made if it does not exist. Give a second window another one.
   --card FILE     the image of a memory card, made with 1 GB if it does not exist. Without
@@ -46,7 +46,7 @@ fn data_folder() -> Option<PathBuf> {
 fn search_firmware(data: Option<&Path>) -> Option<PathBuf> {
     let starts = [std::env::current_dir().ok(), std::env::current_exe().ok()];
     let above = starts.iter().flatten().flat_map(|start| start.ancestors());
-    above.chain(data).find_map(|folder| find_firmware(&first_model(), &folder.join("firmware")))
+    above.chain(data).map(|folder| folder.join("firmware")).find(|folder| has_firmware(folder))
 }
 
 struct Arguments {
@@ -103,9 +103,8 @@ fn run() -> Result<(), String> {
         println!("this phone is in {} now", moved.display());
     }
     let firmware = match arguments.firmware {
-        Some(given) => Some(find_firmware(&model, &given).ok_or_else(|| {
-            format!("{}: the firmware files of the {} {} are not there", given.display(), model.model, model.version)
-        })?),
+        Some(given) if !has_firmware(&given) => return Err(format!("{}: there is no firmware in it", given.display())),
+        Some(given) => Some(given),
         None => search_firmware(data.as_deref()),
     };
 

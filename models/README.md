@@ -8,8 +8,7 @@ One KDL file for each model of phone. Nemu builds the phone from it. What belong
 
 ```kdl
 model "RM-561" format=1 family="rap" name="Nokia 2700 classic" {
-    firmware "9.98" {
-        files "rm561__09.98.mcusw" "rm561__09.98.ppm_mh" "rm561__09.98.image_mh_blac"
+    component "firmware" {
         fake-sim #true
     }
     component "lcd" width=240 height=320 evidence="H" {
@@ -19,7 +18,6 @@ model "RM-561" format=1 family="rap" name="Nokia 2700 classic" {
 ```
 
 - `model`: the maker's code, with letters, digits, `.`, `_` and `-`. `format` is always 1. `family` says which chipset it is, `name` is for the user.
-- `firmware`: one, with its version.
 - `component`: a part of the phone. If there are several of a kind, each needs an `id`.
 - A fact is a name with one or more values: whole numbers up to 0xFFFFFFFF, texts in quotes, `#true` or `#false`. A fact with one value can also stand behind the component, as `width=240`.
 - `//` starts a comment, `\` at the end of a line continues it. Other things that KDL has, such as `/-` or types in brackets, are not used here.
@@ -43,7 +41,7 @@ Pins 0x20 to 0x3F are GPIO bank 1, 0x40 to 0x4F bank 2. "Must" components are in
 
 | Component | Facts |
 |---|---|
-| `firmware` | `files`: first the one with the program. `program-va`: the address that the program is linked to. `started-after-ms`: the first screen is there by then. `fake-sim`: the firmware has a SIM card of its own. `synthetic-drm-key`: a setting; `#true` lets Nemu answer the request for a DRM key with a made-up one, see decision 5 in [architecture.md](../docs/architecture.md#decisions). The last two are `#false` if missing |
+| `firmware`, must | What every version for this model has in common. `program-va`: the address that the program is linked to. `started-after-ms`: the first screen is there by then. `fake-sim`: the firmware has a SIM card of its own. `synthetic-drm-key`: a setting; `#true` lets Nemu answer the request for a DRM key with a made-up one, see decision 5 in [architecture.md](../docs/architecture.md#decisions). The last two are `#false` if missing |
 | `cpu`, must | `clock-hz` |
 | `nor-flash`, must | `size` (32 to 128 MB), `erase-block-size`, `command-set` (`"intel"`), `manufacturer-id`, `device-id` |
 | `sdram`, must | `base`, `size` (4 to 128 MB) |

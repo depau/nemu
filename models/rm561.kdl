@@ -5,22 +5,21 @@
 // section 2.2. What every phone with this chipset has, such as registers and interrupt lines,
 // is in crates/nemu-family-rap.
 model "RM-561" format=1 family="rap" name="Nokia 2700 classic" {
-    firmware "9.98" {
-        // The program, texts and fonts, and content. The package has three content images; this
-        // one belongs to product code 0579811 (its .vpl).
-        files "rm561__09.98.mcusw" "rm561__09.98.ppm_mh" "rm561__09.98.image_mh_blac"
-
-        // Where the program expects to be. The rest comes from the image: the chip's table of
-        // contents (at 0x40000) has the partitions, the program's header has the entry.
-        // Also in the flash, and only the firmware looks for them: the content from 0x2160000,
-        // 504 records of the image_mh_blac that end at 0x2940000; the settings from 0x1DC0000,
-        // 29 blocks of records, one of them in use (format of a record: boot log).
+    // Any firmware for this model will do. Nemu reads its version, and where its parts are, from the
+    // flash. What stands here was seen in 9.98, the only version that nemu could be tested with.
+    component "firmware" {
+        // Where the program expects to be. Also in the flash, and only the firmware looks for them:
+        // the content from 0x2160000, 504 records of the image_mh_blac that end at 0x2940000; the
+        // settings from 0x1DC0000, 29 blocks of records, one of them in use (format of a record: boot
+        // log).
         program-va 0xF0100000 evidence="H"
 
-        // The program has a SIM card of its own that a message switches on (0xF0420904).
+        // The program has a SIM card of its own that a message switches on (0xF0420904). A firmware
+        // without one refuses the message, and the phone goes on without a card.
         fake-sim #true evidence="H"
 
-        // Its first screen is there by then, whatever it shows.
+        // Its first screen is there by then, whatever it shows. Usually nemu sees it earlier, in the
+        // picture.
         started-after-ms 9000 evidence="H"
 
         // Setting, not a fact, and off. The boot stops in service group 24 without a DRM

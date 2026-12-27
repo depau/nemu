@@ -101,7 +101,7 @@ pub fn load_fpsx(bytes: &[u8]) -> Result<FpsxImage, FpsxError> {
     if bytes.len() < 9 {
         return Err(FpsxError::Truncated(0, 9));
     }
-    let token_end = 5 + be32(bytes, 1) as usize;
+    let token_end = (be32(bytes, 1) as usize).saturating_add(5);
     let token_count = be32(bytes, 5) as usize;
     if bytes.len() < token_end {
         return Err(FpsxError::Truncated(bytes.len(), token_end));
@@ -110,9 +110,11 @@ pub fn load_fpsx(bytes: &[u8]) -> Result<FpsxImage, FpsxError> {
     let mut img = FpsxImage::default();
     let mut p = 9;
     for _ in 0..token_count {
-        let id = bytes[p];
+        // the longest way to say a length has 5 bytes
+        let (Some(&id), Some(rest)) = (bytes.get(p), bytes.get(p + 1..).filter(|rest| rest.len() >= 5)) else {
+            return Err(FpsxError::Truncated(p, 6));
+        };
         p += 1;
-        let rest = &bytes[p..];
         let Some(len) = token_len(rest, id) else {
             return Err(FpsxError::Truncated(p, 4));
         };
@@ -122,7 +124,9 @@ pub fn load_fpsx(bytes: &[u8]) -> Result<FpsxImage, FpsxError> {
             0xFA => 5,
             _ => 1,
         };
-        let data = &bytes[p + dstart..p + dstart + len];
+        let Some(data) = rest.get(dstart..len.saturating_add(dstart)) else {
+            return Err(FpsxError::Truncated(p, len));
+        };
         match id {
             0xC2 => img.platform = Some(String::from_utf8_lossy(data).trim_end_matches('\0').to_string()),
             0xC3 => img.flash_algorithm = Some(String::from_utf8_lossy(data).trim_end_matches('\0').to_string()),
@@ -160,8 +164,8 @@ pub fn load_fpsx(bytes: &[u8]) -> Result<FpsxImage, FpsxError> {
                 }
                 let dlen = be32(h, 0xA) as usize;
                 let flash_addr = be32(h, 0xE);
-                if p + 19 + dlen > bytes.len() {
-                    return Err(FpsxError::Truncated(p, 19 + dlen));
+                if dlen > bytes.len() - p - 19 {
+                    return Err(FpsxError::Truncated(p, dlen));
                 }
                 let data = &bytes[p + 19..p + 19 + dlen];
                 if xor16(data) as u16 != be16(h, 7) as u16 {
@@ -189,8 +193,8 @@ pub fn load_fpsx(bytes: &[u8]) -> Result<FpsxImage, FpsxError> {
                 let hck = 4 + (bytes[p + 3] as usize).max(0x2D);
                 let dlen = be32(bytes, p + 0x29) as usize;
                 let start = p + hck + 1;
-                if start + dlen > bytes.len() {
-                    return Err(FpsxError::Truncated(p, hck + 1 + dlen));
+                if start.saturating_add(dlen) > bytes.len() {
+                    return Err(FpsxError::Truncated(p, dlen));
                 }
                 let sum = bytes[p + 1..p + hck].iter().fold(0u8, |a, &b| a.wrapping_add(b));
                 if !sum != bytes[p + hck] {
@@ -220,7 +224,7 @@ fn parse_erase_areas(img: &mut FpsxImage, data: &[u8]) {
     let Some(&count) = data.first() else { return };
     p += 1;
     for _ in 0..count {
-        if p >= data.len() || data[p] != 0x12 {
+        if p + 6 > data.len() || data[p] != 0x12 {
             break;
         }
         let len = data[p + 1] as usize;
@@ -247,6 +251,27 @@ mod tests {
         env!("CARGO_MANIFEST_DIR"),
         "/../../firmware/rm561/files/Nokia 2700 (RM-561) 9.98/RM-561/rm561__09.98.mcusw"
     );
+
+    /// The user can choose any file.
+    #[test]
+    fn a_damaged_file_is_an_error() {
+        let token = |id: u8, data: &[u8]| [&[id, data.len() as u8][..], data].concat();
+        let tokens = [token(0xC2, b"BB5"), token(0xC8, &[1, 0x12, 11, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0xFF, 0xFF])].concat();
+        let mut file = [&[0xB2][..], &(tokens.len() as u32 + 4).to_be_bytes(), &2u32.to_be_bytes(), &tokens].concat();
+        let data = [1, 2, 3, 4];
+        let mut record = vec![0x54, 1, 0x17, 0x0E, 0, 0, 0, 2, 6, 1, 0, 0, 0, 4, 0, 0x15, 0, 0];
+        record.push(!record[1..].iter().fold(0u8, |a, &b| a.wrapping_add(b)));
+        file.extend(record.iter().chain(&data));
+        assert_eq!(load_fpsx(&file).unwrap().records[0].data, data);
+        for len in 0..file.len() {
+            let _ = load_fpsx(&file[..len]);
+            for value in [0, 1, 0x12, 0x5D, 0x7F, 0xEE, 0xFA, 0xFF] {
+                let mut other = file.clone();
+                other[len] = value;
+                let _ = load_fpsx(&other);
+            }
+        }
+    }
 
     #[test]
     fn parses_real_rm561_mcusw() {

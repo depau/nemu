@@ -19,6 +19,7 @@ use nemu_group::Names;
 
 use crate::cable::{Cable, End, Plugged};
 use crate::files::{result, Job, Jobs, Part};
+use crate::firmware::newest_in;
 use crate::machine::Machine;
 use crate::model::{self, Model};
 use crate::phones::described;
@@ -150,6 +151,8 @@ pub(crate) trait Owner: Send + Sync {
     fn changed(&self) {}
     /// The phone is about to boot: with what?
     fn boots(&self) -> Result<Settings, String>;
+    /// It has no contents: the files of its firmware.
+    fn firmware(&self) -> Result<[PathBuf; 3], String>;
     /// Translate hot code of the phone, where the computer can?
     fn jit(&self) -> bool;
     /// Start as fast as possible, in silence?
@@ -165,6 +168,9 @@ pub(crate) trait Owner: Send + Sync {
 /// The owner of a phone that is alone.
 struct Alone<F> {
     settings: Settings,
+    /// The folder with the firmware, and for which model.
+    firmware: Option<PathBuf>,
+    model: String,
     jit: bool,
     quick_start: bool,
     /// The key file of its Bluetooth range, and what others see there.
@@ -179,6 +185,10 @@ impl<F: Fn() + Send + Sync> Owner for Alone<F> {
 
     fn boots(&self) -> Result<Settings, String> {
         Ok(self.settings.clone())
+    }
+
+    fn firmware(&self) -> Result<[PathBuf; 3], String> {
+        newest_in(self.firmware.as_deref().ok_or("there is no firmware")?, &self.model)
     }
 
     fn jit(&self) -> bool {
@@ -284,7 +294,7 @@ enum Order {
 /// What the phone needs besides its folder.
 #[derive(Default)]
 pub struct Files {
-    /// The folder with the firmware, for a new phone.
+    /// A folder with firmware, or one above it, for a new phone. It gets the newest version.
     pub firmware: Option<PathBuf>,
     /// The image of the memory card, made if it does not exist. Without it, a phone has the
     /// one in its folder.
@@ -327,7 +337,8 @@ impl Phone {
         let name = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let names = Names { phone: name, model: model.name.clone(), device: range::HERE.into() };
         let range = files.range.clone().map(|file| (file, names));
-        Self::of(model, storage, files, Box::new(Alone { settings, jit, quick_start, range, changed }))
+        let (firmware, code) = (files.firmware.clone(), model.model.clone());
+        Self::of(model, storage, files, Box::new(Alone { settings, firmware, model: code, jit, quick_start, range, changed }))
     }
 
     pub(crate) fn of(model: Arc<Model>, storage: Storage, files: Files, owner: Box<dyn Owner>) -> Result<Self, String> {
@@ -383,7 +394,6 @@ impl Phone {
             model: model.clone(),
             shared: shared.clone(),
             storage: storage.clone(),
-            firmware: files.firmware,
             inbox,
             end: Cell::new(End::Nothing),
             jobs: RefCell::default(),
@@ -653,7 +663,6 @@ struct Runner {
     model: Arc<Model>,
     shared: Arc<Shared>,
     storage: Arc<Storage>,
-    firmware: Option<PathBuf>,
     inbox: Receiver<Order>,
     /// Where the user has plugged in the cable.
     end: Cell<End>,
@@ -731,7 +740,7 @@ impl Runner {
         self.shared.set(State::Starting);
         let settings = self.shared.owner.boots()?;
         *self.shared.booted.lock().unwrap() = Some(settings.clone());
-        let phone = Machine::new(&self.model, self.storage.load()?, self.firmware.as_deref(), &settings, self.shared.owner.jit())?;
+        let phone = Machine::new(&self.model, self.storage.load()?, || self.shared.owner.firmware(), &settings, self.shared.owner.jit())?;
         Ok(self.drive(phone))
     }
 

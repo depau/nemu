@@ -5,6 +5,7 @@ A model of phone is a KDL file, its *profile*. Nemu builds the phone from it. Ou
 - [What belongs in a profile](#what-belongs-in-a-profile)
 - [Write your own](#write-your-own)
 - [Add a phone to Nemu](#add-a-phone-to-nemu)
+- [Firmware](#firmware)
 - [Phones that are already there](#phones-that-are-already-there)
 - [Why it is like this](#why-it-is-like-this)
 
@@ -15,7 +16,8 @@ A model of phone is a KDL file, its *profile*. Nemu builds the phone from it. Ou
 | The board: what one model has and another with the same chipset does not | display, keys, memory, pins, chips, battery, card slot | profile |
 | The chipset | registers, interrupt lines, the memory inside it, what the secure ROM answers | code of the family, such as `crates/nemu-family-rap` |
 | How a part behaves | the commands of a display controller or a flash chip | code; the profile names the part |
-| One version of the firmware | files, the address of the program, whether it has a SIM card of its own | profile, under `firmware`, and only if Nemu cannot read it in the firmware |
+| What the firmware of this model needs | the address of the program, whether it has a SIM card of its own | profile, under `firmware`, and only if Nemu cannot read it in the firmware |
+| Version, date, names of the files | | nowhere: Nemu reads what a file is in the file. See [Firmware](#firmware) |
 
 Where the program, the texts and the applications of the secure ROM are in the flash is in no profile: the flash has a table of contents. Whether the display is on follows from the commands that it gets.
 
@@ -33,7 +35,7 @@ You need the firmware files of the phone and what its schematic or its firmware 
    NEMU_PROFILE=my-phone.kdl cargo run --release -p nemu-family-rap --example nemu-boot-rm561 -- path/to/the/program.mcusw
    ```
 
-   The other files that the profile names must lie beside the first one. The example presses keys as on the 2700, so for another phone the first pictures in `target/` say most.
+   The files with the same name and the endings `.ppm_mh` and `.image_mh_blac` must lie beside it. `NEMU_CONTENT=path/to/file` takes another content. The example presses keys as on the 2700, so for another phone the first pictures in `target/` say most.
 
 A wrong file is refused with the line and the reason, for example `line 59: \`width\` must be from 16 to 1024`. Nemu names one mistake at a time. It also refuses every fact and component that it does not know, so a spelling mistake cannot go unnoticed.
 
@@ -58,6 +60,25 @@ A file without mistakes can still describe a phone that does not work. Then the 
 
 **A phone of another family,** such as the 3310, needs a crate of its own beside `nemu-family-rap`. It reads the same format with `nemu_profile::Profile` and decides which components and facts it knows. `nemu-host` then has to choose the crate by the `family` in the first line; today it has only `rap`.
 
+## Firmware
+
+A profile fits every firmware for its model. Nemu was tested with 9.98 for the 2700.
+
+A firmware of the family `rap` is a set of three files. Nemu knows them by what is in them. Their names do not matter.
+
+| Part | Usual ending | What Nemu reads in it |
+|---|---|---|
+| Program | `.mcusw` | model, version, date |
+| Languages: the texts and fonts | `.ppm_…` | the same, and the letters of the language pack, such as "MH" |
+| Content: pictures, sounds, games | `.image_…` | the same, and its name, such as "mh_black" |
+
+- The three must be for the same model and version. Several contents for one version make several firmwares, which share the other files on the disk.
+- The product code is in none of the files. It is in the list of the package (`.vpl`), and Nemu shows it if that file is added with the others. If there are several language packs, the list also says which one belongs to which content.
+- Which languages a pack has is not known, because its texts are compressed.
+- A phone gets its firmware at its first start. After that it is in its flash, and the phone keeps it until it is erased.
+
+In the code: `crates/nemu-firmware/src/about.rs` reads the files, `crates/nemu-host/src/firmware.rs` keeps them.
+
 ## Phones that are already there
 
 A saved phone keeps no copy of its profile. It remembers which one it uses and reads the current one at each start, so a correction reaches every phone.
@@ -72,5 +93,5 @@ A file of yours never replaces one of ours. Several files can describe the same 
 - **KDL** because hardware is a tree, and TOML has none. Devicetree has the same shape, but brings a preprocessor and references by number.
 - **Every fact is used.** Until 2026-12-27 `rm561.kdl` also listed registers and interrupt lines, and each of them stood a second time in the code. Nobody noticed that they differed, for example in the size of the IRAM. Now a fact that no code reads is an error, and what is worth knowing but not used is a comment.
 - **A reader of our own.** The `kdl` crate overflows the stack on some broken files, and nothing can catch that. A profile can come from a stranger, so `nemu-profile` reads the part of KDL that profiles use itself. A test compares our files with the crate.
-- **One firmware for each profile.** More than one can stand in a file once Nemu runs a second version of one.
+- **No firmware version in a profile** (decided by the user on 2026-12-27). A version differs from the next in what Nemu can read in it. If one ever needs something of its own, it gets a place in the format then.
 - **No common parts of two families yet.** The Intel flash, the display commands and the start of an interrupt are still in `nemu-family-rap`. They move when a second family needs them.

@@ -25,7 +25,7 @@ fn a_wrong_profile_is_refused_with_the_reason_and_the_line() {
         ("width=240", "width=240 depth=3", "Nemu does not know the fact `depth` of `lcd` <- component \"lcd\" width=240 depth=3 height=320 evidence=\"H\" {"),
         ("width=240", "width=100000", "`width` must be from 16 to 1024 <- component \"lcd\" width=100000 height=320 evidence=\"H\" {"),
         ("\"mipi-dcs\"", "\"pcd8544\"", "`controller` must be \"mipi-dcs\" <- controller \"pcd8544\""),
-        ("component \"vibra\"", "component \"vibrator\"", "Nemu does not know the component `vibrator`. This family has cpu, nor-flash, sdram, lcd, keypad, avilma, betty, battery, i2c-chip, bcm2048, vibra, usb, card-slot <- component \"vibrator\" evidence=\"H\""),
+        ("component \"vibra\"", "component \"vibrator\"", "Nemu does not know the component `vibrator`. This family has firmware, cpu, nor-flash, sdram, lcd, keypad, avilma, betty, battery, i2c-chip, bcm2048, vibra, usb, card-slot <- component \"vibrator\" evidence=\"H\""),
         ("family=\"rap\"", "family=\"dct3\"", "the family must be \"rap\", not \"dct3\" <- model \"RM-561\" format=1 family=\"dct3\" name=\"Nokia 2700 classic\" {"),
         ("size=0x2000000", "size=0x40000000", "`size` must be from 0x400000 to 0x8000000 <- component \"sdram\" size=0x40000000 evidence=\"H\" {"),
         ("base 0x18000000", "base 0x20000000", "the memory at 0x20000000 overlaps block-20010000 at 0x20010000 <- base 0x20000000 evidence=\"I\""),
@@ -35,7 +35,6 @@ fn a_wrong_profile_is_refused_with_the_reason_and_the_line() {
         ("\"hash\"", "\"star\"", "there are two keys `star` <- keys \\"),
         ("\"hash\"", "\"pound\"", "Nemu does not know the key `pound`. There are 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, star, hash, up, down, left, right, centre, soft_left, soft_right, call, end <- keys \\"),
         ("detect-pin 0x2E", "detect-pin 0x20", "the pins of the rows, the columns and the card slot must all be different <- column-pins 0x27 0x28 0x29 0x2A"),
-        ("files \"", "files \"../../", "`files` must be names of files, without a folder <- files \"../../rm561__09.98.mcusw\" \"rm561__09.98.ppm_mh\" \"rm561__09.98.image_mh_blac\""),
         ("0xF0100000", "0xF0100001", "`program-va` must be a multiple of 0x1000 <- program-va 0xF0100001 evidence=\"H\""),
         ("address=0x60", "address=0x32", "there are two I2C chips at the address 0x32 <- component \"i2c-chip\" id=\"tpa6130a2\" address=0x32 evidence=\"H\" {"),
     ] {

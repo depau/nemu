@@ -1,7 +1,7 @@
 //! The machine of a phone that is on, with what a frontend needs besides it.
 
 use std::fs;
-use std::path::Path;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::SystemTime;
 
@@ -14,11 +14,10 @@ use crate::storage::{Saved, Settings};
 use crate::{Key, State};
 
 /// The flash of a first boot.
-fn first_flash(model: &Model, folder: &Path) -> Result<Rc<[u8]>, String> {
+fn first_flash(model: &Model, files: &[PathBuf]) -> Result<Rc<[u8]>, String> {
     let mut images = Vec::new();
-    for name in &model.files {
-        let path = folder.join(name);
-        let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    for path in files {
+        let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         images.push(load_fpsx(&bytes).map_err(|e| format!("{}: {e}", path.display()))?);
     }
     nor_from_fpsx(model, &images).map_err(|e| e.to_string())
@@ -33,12 +32,18 @@ pub(crate) struct Machine {
 }
 
 impl Machine {
-    /// From the saved phone, or as a new one from the firmware files. Nothing is written if the
+    /// From the saved phone, or as a new one from the files that `firmware` returns. Nothing is written if the
     /// model does not fit what is saved.
-    pub fn new(model: &Model, saved: Option<Saved>, firmware: Option<&Path>, settings: &Settings, jit: bool) -> Result<Self, String> {
+    pub fn new(
+        model: &Model,
+        saved: Option<Saved>,
+        firmware: impl FnOnce() -> Result<[PathBuf; 3], String>,
+        settings: &Settings,
+        jit: bool,
+    ) -> Result<Self, String> {
         let (flash, clock) = match saved {
             Some(saved) => (saved.flash.into(), Some((saved.rtc, saved.at))),
-            None => (first_flash(model, firmware.ok_or("there is no firmware")?)?, None),
+            None => (first_flash(model, &firmware()?)?, None),
         };
         let mut machine = RapMachine::new(model, flash).map_err(|e| e.to_string())?;
         if let Some((rtc, at)) = clock {

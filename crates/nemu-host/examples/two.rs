@@ -118,14 +118,14 @@ fn main() -> Result<(), String> {
     let firmware = PathBuf::from(args.next().expect("a firmware folder"));
     let only = args.next();
     let phones = Phones::new(&data, None, Legacy::default())?;
-    let files = ["mcusw", "ppm_mh", "image_mh_blac"].map(|e| firmware.join(format!("rm561__09.98.{e}")));
-    print!("{}", phones.install_firmware(MODEL, &files, false)?);
+    let added = phones.add_firmware(&[firmware])?;
+    added.problems.iter().for_each(|p| println!("{p}"));
     let mut threads = Vec::new();
     for (name, keys) in [("host", HOST), ("guest", GUEST)] {
         if only.as_ref().is_some_and(|o| o != name) {
             continue;
         }
-        let id = phones.add(MODEL, name, "")?;
+        let id = phones.add(MODEL, None, name, "")?;
         let Value::Object(no_sim) = json!({"fakeSim": false}) else { unreachable!() };
         phones.change(&id, &no_sim)?;
         let phone = phones.phone(phones.open(&id)?).expect("it is open");

@@ -28,7 +28,7 @@ internal object Native {
      * @param data where the phones and the firmware are: Android's data directory, or `nemu` in the
      *   user's data folder on a computer.
      * @param bundled a folder with the firmware files that came with the app, or null. It may be a
-     *   folder above them. If it has `state/nor.bin` and `state/rtc.bin`, the very first start makes
+     *   folder above them. They are added once, so the user can remove them. If it has `state/nor.bin` and `state/rtc.bin`, the very first start makes
      *   a phone from these.
      * @param legacy what the Java app kept in its preferences about its only phone, or null:
      *   `{"skin": "…", "started": true, "failed": false}`. Used only if there still is an `app_state`.
@@ -362,7 +362,8 @@ internal object Native {
     /**
      * All phones as JSON, an array with the one used last first:
      * ```
-     * {"id": "…", "name": "Snake phone", "model": "RM-561", "firmware": "9.98", "skin": "…",
+     * {"id": "…", "name": "Snake phone", "model": "RM-561", "skin": "…",
+     *  "firmware": "9.98", "languages": "MH", "content": "mh_black", "firmwareId": "5f0c13aa",
      *  "open": true, "handle": 3, "used": 1798…, "started": 1798…, "savedAt": 1798…, "failed": false,
      *  "hasStorage": true, "canStart": true, "fakeSim": true, "simUsed": true,
      *  "fakeNetwork": true,
@@ -373,6 +374,9 @@ internal object Native {
      * - Times are milliseconds since 1970, 0 = never.
      * - `failed`: its last start did not get to a phone that can be used; do not open the app on it.
      * - `hasStorage`: it has contents that could be lost. Without them it needs the firmware to start.
+     * - `firmware`, `languages`, `content`: of the firmware that it was made with, or will be at its first
+     *   start; see [models]. Each can be "": there was no firmware yet, or Nemu could not read it.
+     * - `firmwareId`: that firmware, or "" if it is not in Nemu (any more). A phone with contents does not need it.
      * - `simUsed`: it was on with the fake SIM, so its call log is gone already.
      * - `fakeNetwork`: the phone finds a GSM network called Nemu that leads nowhere. True for all phones at
      *   first, but nothing happens without the fake SIM.
@@ -394,9 +398,20 @@ internal object Native {
     @Throws(IOException::class)
     external fun cardSpace(id: String, out: LongArray)
 
-    /** Add a phone of this model, with the fake SIM and identifiers of its own. Returns its id. Slow. */
+    /**
+     * Add a phone of this model, with the fake SIM and identifiers of its own. [firmware] is the `id` of one
+     * for this model, or null for the newest. If there is none at all, the phone cannot start until one is
+     * added. Returns its id. Slow.
+     */
     @Throws(IOException::class)
-    external fun add(model: String, name: String, skin: String): String
+    external fun add(model: String, firmware: String?, name: String, skin: String): String
+
+    /**
+     * Let a phone start with another firmware. Only for one without contents, see `hasStorage`: a phone
+     * keeps its firmware until it is erased. Slow.
+     */
+    @Throws(IOException::class)
+    external fun setFirmware(id: String, firmware: String)
 
     /**
      * Change what [fields] names, a JSON object with some of `name`, `skin`, `fakeSim`, `fakeNetwork`, `imei`, `bluetooth`,
@@ -470,21 +485,53 @@ internal object Native {
      *            "centre": 16, "soft_left": 17, "soft_right": 18, "call": 19, "end": 20},
      *   "can": ["card", "cable", "bluetooth", "fakeSim", "fakeNetwork"],
      *   "identifiers": ["imei", "bluetooth", "serial", "longSerial"],
-     *   "firmware": {"version": "9.98", "added": false,
-     *                "files": [{"name": "rm561__09.98.mcusw", "there": true}, …]}}]
+     *   "firmwares": [{"id": "5f0c13aa", "version": "9.98", "date": "2010-09-06", "languages": "MH",
+     *                  "content": "mh_black", "products": ["0579811"], "bundled": true, "phones": ["…"]}, …]}]
      * ```
      * - `keys`: the keys that it has, by the names that skins use, with the numbers for [key]. A name
      *   has the same number in all models.
      * - `can`: what else it has, so that the app shows only that.
-     * - `added`: the user has added firmware files; else they came with the app.
+     * - `firmwareParts`: the files that a firmware for this model needs, `[{"name": "Program", "ending": ".mcusw"}, …]`.
+     *   `ending` is how the name usually ends, with "…" for what is different in each package. Only a hint
+     *   for the user: Nemu looks at the content.
+     * - `firmwares`: those that phones can be made from, the newest version first. Any firmware for the model will do;
+     *   Nemu was tested with 9.98. What tells two of the same version apart is `languages` and `content`:
+     *   - `languages`: the letters of the language pack. Which languages these are cannot be read.
+     *   - `content`: the name that the maker gave to the pictures, sounds and games. Not for translation.
+     *   - `products`: the product codes that it was made for, if the list of the package (.vpl) was added with
+     *     it, else empty.
+     *   - `bundled`: it came with the app.
+     *   - `phones`: the ids of the phones that were made with it, and are to start with it once they are erased.
      */
     external fun models(): String
 
     /**
-     * Check these files and install the good ones for this model; with [replace] all or none. Phones that
-     * were on before keep the firmware in their storage. The files are only read, and must have the names
-     * that the user knows. Returns what was wrong, one sentence in each line, or "". Slow.
+     * Add the firmwares in these files, and in these folders and those inside them. Each needs three files: program (.mcusw),
+     * languages (.ppm…) and content (.image…). Nemu reads in the files what they are, for which model and
+     * which version; the names do not matter. A file that is here already can complete the set, so a second
+     * content for a version can be added alone. The files are only read, and can be deleted afterwards.
+     * ```
+     * {"added": [{"model": "RM-561", "id": "5f0c13aa"}], "known": [],
+     *  "incomplete": [{"model": "RM-561", "version": "9.97", "parts": [
+     *     {"name": "Program", "ending": ".mcusw", "file": "rm561__09.97.mcusw"},
+     *     {"name": "Languages", "ending": ".ppm_…", "file": null}, …]}],
+     *  "problems": ["holiday.jpg was not added: it is no firmware file."]}
+     * ```
+     * - `known`: these were there before.
+     * - `incomplete`: versions with some files, but not all; `file` is null for the missing ones. Their files are
+     *   not kept: once the user has the others, give all of them again. If none is null, the list of the
+     *   package (.vpl) names other files than these.
+     * - `problems`: sentences for the user. In a folder, files that have nothing to do with firmware are none.
+     *
+     * Throws only if nothing can be saved, for example on a full disk. Takes some seconds.
      */
     @Throws(IOException::class)
-    external fun installFirmware(model: String, paths: Array<String>, replace: Boolean): String
+    external fun addFirmware(paths: Array<String>): String
+
+    /**
+     * Remove a firmware. Phones that have contents go on without it; the others, and those that are erased
+     * later, cannot start before they get another one, see [setFirmware]. Slow.
+     */
+    @Throws(IOException::class)
+    external fun removeFirmware(model: String, id: String)
 }

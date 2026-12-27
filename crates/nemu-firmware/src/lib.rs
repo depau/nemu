@@ -3,9 +3,11 @@
 //! Format facts + confidence tags: docs/research/2026-12-26-firmware-formats.md.
 //! Users supply firmware; nothing is downloaded or shipped here.
 
+mod about;
 mod dct3;
 mod fpsx;
 
+pub use about::{about_file, about_flash, About, Part};
 pub use dct3::{load_fls, Dct3Error};
 pub use fpsx::{load_fpsx, Certificate, FpsxError, FpsxImage, FpsxRecord};
 

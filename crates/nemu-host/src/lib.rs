@@ -9,6 +9,7 @@
 mod cable;
 mod files;
 mod network;
+mod firmware;
 mod machine;
 mod model;
 mod phone;
@@ -27,7 +28,9 @@ pub use network::addresses;
 pub use phone::{Files, Frame, Phone, State, Status};
 pub use phones::{taken_over, Legacy, Phones};
 pub use range::{InRange, Waiting, FILE as RANGE_FILE};
-pub use model::{find_firmware, first as first_model, models, Model};
+pub use nemu_family_rap::FIRMWARE_PARTS;
+pub use firmware::{has_firmware, Added, Firmware, Incomplete};
+pub use model::{first as first_model, models, Model};
 pub use sound::Mixer;
 pub use storage::{new_identity, reason};
 pub use nemu_family_rap::identity::{Identity, Oddity};

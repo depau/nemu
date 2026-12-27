@@ -13,9 +13,14 @@ use crate::{bootinfo, dsp::SAMPLE_RATE, gpio, NOR_BASE, PERIPHERALS};
 const MB: u32 = 1 << 20;
 const PAGE: u32 = 0x1000;
 
+/// The files of a firmware, in the order of [`nemu_firmware::Part::ALL`]: what each is for, and how its
+/// name usually ends. `…` is different in each package. The ending is a hint for the user: what a
+/// file is shows in its content.
+pub const FIRMWARE_PARTS: [(&str, &str); 3] = [("Program", ".mcusw"), ("Languages", ".ppm_…"), ("Content", ".image_…")];
+
 /// The components that a profile of this family can have.
-const COMPONENTS: [&str; 13] = [
-    "cpu", "nor-flash", "sdram", "lcd", "keypad", "avilma", "betty", "battery", "i2c-chip", "bcm2048", "vibra",
+const COMPONENTS: [&str; 14] = [
+    "firmware", "cpu", "nor-flash", "sdram", "lcd", "keypad", "avilma", "betty", "battery", "i2c-chip", "bcm2048", "vibra",
     "usb", "card-slot",
 ];
 
@@ -123,16 +128,12 @@ pub(crate) struct I2cChip {
     pub registers: Vec<(u8, u8)>,
 }
 
-/// One model of phone with one version of its firmware.
+/// One model of phone, whatever version of its firmware it has.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Board {
     /// The maker's code, such as RM-561.
     pub model: String,
     pub name: String,
-    /// Of the firmware.
-    pub version: String,
-    /// The files of the firmware.
-    pub files: Vec<String>,
     /// The firmware has a SIM card of its own, for [`crate::RapMachine::insert_fake_sim`].
     pub fake_sim: bool,
     /// The first screen is there by then, in cycles of the phone's time.
@@ -179,13 +180,7 @@ impl Board {
         let hz = Hz(c.number("clock-hz", 10_000_000..=1_000_000_000)?.into());
         c.finish()?;
 
-        let f = &mut p.firmware;
-        let line = f.line_of("files");
-        let files = f.texts("files", 1..=8)?;
-        let plain = |name: &String| !name.is_empty() && !name.contains(['/', '\\', ':']) && !name.starts_with('.');
-        if !files.iter().all(plain) {
-            return error(line, "`files` must be names of files, without a folder");
-        }
+        let mut f = p.take("firmware")?;
         let line = f.line_of("program-va");
         let program_va = f.number("program-va", NOR_BASE..=0xFFFF_F000)?;
         if program_va % PAGE != 0 {
@@ -194,6 +189,7 @@ impl Board {
         let fake_sim = f.flag("fake-sim")?;
         let started_after = hz.millis(f.number("started-after-ms", 0..=600_000)?.into());
         let synthetic_drm_key = f.flag("synthetic-drm-key")?;
+        f.finish()?;
 
         let mut c = p.take("nor-flash")?;
         let line = c.line_of("size");
@@ -313,8 +309,6 @@ impl Board {
         let board = Board {
             model: p.model.clone(),
             name: p.name.clone(),
-            version: p.firmware.id.clone(),
-            files,
             fake_sim,
             started_after,
             synthetic_drm_key,

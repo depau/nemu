@@ -83,7 +83,7 @@ class NativeTest {
             val keys = model.jsonObject.getValue("keys").jsonObject.mapValues { it.value.jsonPrimitive.int }
             assertEquals(21, keys.size)
 
-            val id = Native.add(model.text("model"), "Snake phone", "skin")
+            val id = Native.add(model.text("model"), null, "Snake phone", "skin")
             assertEquals("Snake phone 2", Native.freeName("Snake phone"))
             val phone = Native.openPhone(id)
             assertFailsWith<IOException> { Native.openPhone(id) }
@@ -329,8 +329,8 @@ class NativeTest {
         assertTrue(!closed.isAlive, "who waits hears that it is closed")
         assertFailsWith<IllegalStateException> { other.state() }
         assertEquals(Native.RUNNING, one.state())
-        assertFailsWith<IOException> { Native.add("NHM-5", "Old", "skin") }
-        Native.delete(Native.add(model, "Never started", "skin"))
+        assertFailsWith<IOException> { Native.add("NHM-5", null, "Old", "skin") }
+        Native.delete(Native.add(model, null, "Never started", "skin"))
     }
 
     private fun mistakesAreExceptions(phone: Long) {

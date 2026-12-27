@@ -4,7 +4,8 @@
 //!
 //! `cargo run --release --example nemu-boot-rm561 [path/to/rm561__09.98.mcusw [icount limit [java|end|off|sim|network|bluetooth|card|usb]]]`
 //!
-//! The other files that the profile names must lie beside it.
+//! The other files of the package ([`OTHER_FILES`]) must lie beside it. `NEMU_CONTENT=<file>` takes
+//! another content file than the usual one.
 //!
 //! The phone's flash and clock are saved at the end, in a directory under `target/`
 //! ([`state_dir`]), and the next run goes on from them. Delete the directory for a first
@@ -54,6 +55,9 @@ const FIRMWARE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../firmware/rm561/files/Nokia 2700 (RM-561) 9.98/RM-561/rm561__09.98.mcusw"
 );
+/// Extensions of the texts and fonts, and the content. The package has three content files; this one
+/// belongs to product code 0579811 (its .vpl), and the hashes in the documents are of a phone with it.
+const OTHER_FILES: [&str; 2] = ["ppm_mh", "image_mh_blac"];
 /// Where the frames go, as `rm561-<name>.ppm`; the last one is `rm561-frame.ppm`.
 const FRAMES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target");
 /// The saved chip: a plain dump, the byte at flash offset n at file offset n.
@@ -672,7 +676,9 @@ fn main() -> ExitCode {
     // The boot needs a DRM key in group 24. This opts in to nemu's own, which the
     // profile leaves off; everything after that point ran with a synthetic DRM key.
     board.synthetic_drm_key = true;
-    let paths = [path.clone()].into_iter().chain(board.files[1..].iter().map(|name| path.with_file_name(name)));
+    let [texts, content] = OTHER_FILES.map(|extension| path.with_extension(extension));
+    let content = std::env::var_os("NEMU_CONTENT").map_or(content, PathBuf::from);
+    let paths = [path.clone(), texts, content].into_iter();
     let files: Result<Vec<_>, _> = paths.map(|p| load(&p)).collect();
     let nor = match files.and_then(|f| nor_from_fpsx(&board, &f).map_err(|e| e.to_string())) {
         Ok(nor) => nor,
@@ -731,7 +737,7 @@ fn main() -> ExitCode {
         }
     }
     m.cpu.idle_skip = std::env::var_os("NEMU_NO_IDLE_SKIP").is_none();
-    println!("{}, firmware {}, entry 0x{:08X}", m.board().name, m.board().version, m.pc());
+    println!("{}, entry 0x{:08X}", m.board().name, m.pc());
 
     let mut played = Played::default();
     let cable = match (script == "-usb").then(Cable::new).transpose() {

@@ -13,7 +13,7 @@ use std::time::Duration;
 use jni::objects::{JByteBuffer, JIntArray, JLongArray, JObject, JObjectArray, JShortArray, JString};
 use jni::sys::{jboolean, jint, jlong, jsize};
 use jni::JNIEnv;
-use nemu_host::{
+use nemu_host::{Added, Firmware, FIRMWARE_PARTS, 
     contact_request, contacts, new_identity, Cable, End, Identity, Key, Legacy, Oddity, Offer, Phone, Phones,
     Place, Request, State, Store,
 };
@@ -435,9 +435,10 @@ fn phones(env) -> JString<'l> {
     Ok(env.new_string(list()?.list().to_string())?)
 }
 
-fn add(env, model: JString<'l>, name: JString<'l>, skin: JString<'l>) -> JString<'l> {
+fn add(env, model: JString<'l>, firmware: JString<'l>, name: JString<'l>, skin: JString<'l>) -> JString<'l> {
     let (model, name, skin) = (text(env, &model)?, text(env, &name)?, text(env, &skin)?);
-    Ok(env.new_string(list()?.add(&model, &name, &skin)?)?)
+    let firmware = text_or_null(env, &firmware)?;
+    Ok(env.new_string(list()?.add(&model, firmware.as_deref(), &name, &skin)?)?)
 }
 
 fn change(env, id: JString<'l>, fields: JString<'l>) -> () {
@@ -510,14 +511,35 @@ fn models(env) -> JString<'l> {
     Ok(env.new_string(list()?.models().to_string())?)
 }
 
-fn installFirmware(env, model: JString<'l>, paths: JObjectArray<'l>, replace: jboolean) -> JString<'l> {
-    let (model, mut files) = (text(env, &model)?, Vec::new());
+fn addFirmware(env, paths: JObjectArray<'l>) -> JString<'l> {
+    let mut files = Vec::new();
     for i in 0..env.get_array_length(&paths)? {
         let path = env.get_object_array_element(&paths, i)?.into();
         files.push(PathBuf::from(text(env, &path)?));
         env.delete_local_ref(path)?;
     }
-    Ok(env.new_string(list()?.install_firmware(&model, &files, replace != 0)?)?)
+    let Added { added, known, incomplete, problems } = list()?.add_firmware(&files)?;
+    let ids = |sets: Vec<Firmware>| sets.into_iter().map(|f| json!({"model": f.model, "id": f.id})).collect::<Vec<_>>();
+    let incomplete = incomplete.into_iter().map(|i| {
+        let file = |f: Option<PathBuf>| f.map(|f| f.file_name().unwrap_or_default().to_string_lossy().into_owned());
+        let parts = i.files.into_iter().zip(FIRMWARE_PARTS);
+        let parts = parts.map(|(f, (name, ending))| json!({"name": name, "ending": ending, "file": file(f)}));
+        json!({"model": i.model, "version": i.version, "parts": parts.collect::<Vec<_>>()})
+    });
+    let done = json!({
+        "added": ids(added), "known": ids(known), "incomplete": incomplete.collect::<Vec<_>>(), "problems": problems,
+    });
+    Ok(env.new_string(done.to_string())?)
+}
+
+fn removeFirmware(env, model: JString<'l>, id: JString<'l>) -> () {
+    let (model, id) = (text(env, &model)?, text(env, &id)?);
+    Ok(list()?.remove_firmware(&model, &id)?)
+}
+
+fn setFirmware(env, id: JString<'l>, firmware: JString<'l>) -> () {
+    let (id, firmware) = (text(env, &id)?, text(env, &firmware)?);
+    Ok(list()?.set_firmware(&id, &firmware)?)
 }
 
 }

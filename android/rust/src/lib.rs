@@ -169,7 +169,7 @@ fn reason(e: &io::Error) -> String {
 /// The flash of a first boot, from the firmware files.
 fn first_flash(board: &Board, dir: &Path) -> Result<Rc<[u8]>, String> {
     let mut images = Vec::new();
-    for name in &board.files {
+    for name in ["rm561__09.98.mcusw", "rm561__09.98.ppm_mh", "rm561__09.98.image_mh_blac"] {
         let p = dir.join(name);
         let bytes = fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
         images.push(load_fpsx(&bytes).map_err(|e| format!("{}: {e}", p.display()))?);

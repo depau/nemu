@@ -82,7 +82,7 @@ pub use nemu_gsm::Network;
 pub use nemu_profile::ProfileError;
 
 use bluetooth::{Bluetooth, BtState};
-pub use board::{Board, Hz};
+pub use board::{Board, Hz, FIRMWARE_PARTS};
 use board::overlap;
 pub use bootinfo::Unfit;
 use bootinfo::{Layout, IRAM};
