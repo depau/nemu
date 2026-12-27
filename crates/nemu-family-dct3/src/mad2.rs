@@ -273,10 +273,11 @@ impl Mad2 {
         true
     }
 
-    /// One signal for the display and the keys. Register 0x20 has the outputs, 0x24 which of
-    /// them are on \[M, MAME\]; 0x33 has a second switch that MADos uses.
+    /// The light of the display. That of the keys is bit 3 of register 0x20, if the same bit in
+    /// 0x24 makes it an output \[H, MADos' lights.c\]; 5.79 switches both together, off 30 s after
+    /// the last key \[M\].
     pub(crate) fn lit(&self) -> bool {
-        self.regs[0x20] & self.regs[0x24] & 8 != 0 || self.regs[0x33] & 2 != 0
+        self.regs[0x33] & 2 != 0
     }
 
     /// Tell the host if the buzzer or the motor do something else now.

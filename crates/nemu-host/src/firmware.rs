@@ -1,6 +1,7 @@
-//! The firmwares that phones can be made from. Each is a set of three files: the program, the texts
-//! for some languages, and the content. What a file is, and for which model and version, Nemu
-//! reads in the file itself; its name does not matter.
+//! The firmwares that phones can be made from. Each is a set of files. For the 2700 classic these
+//! are three: the program, the texts for some languages, and the content. The 3310 has all in one.
+//! What a file is, and for which model and version, Nemu reads in the file itself; its name does
+//! not matter.
 //!
 //! | In the data folder | Content |
 //! |---|---|
@@ -8,14 +9,16 @@
 //! | `firmware/RM-561/parts/<CRC-32>` | a file; several sets can share it |
 //! | `firmware/bundled` | which files that came with the app were added already |
 //!
+//! The image of a 3310 can have somebody's settings at its end, with his names and his IMEI. They
+//! are cut off before anything else is done with it.
+//!
 //! A phone needs its firmware only for a start without contents. After that it is in its flash.
 
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use nemu_family_rap::FIRMWARE_PARTS;
-use nemu_firmware::{about_file, load_fpsx, About, Part};
+use nemu_firmware::{about_file, about_fls, is_fls, load_fpsx, About, Part};
 use serde_json::{json, Value};
 
 use crate::model::known;
@@ -45,20 +48,21 @@ pub struct Firmware {
     /// It came with the app.
     pub bundled: bool,
     /// CRC-32 of each part, in the order of [`Part::ALL`].
-    parts: [u32; 3],
+    parts: Vec<u32>,
 }
 
 impl Firmware {
-    fn new(files: [&Found; 3], products: Vec<String>) -> Self {
-        let [program, texts, content] = files.map(|f| &f.about);
-        let parts = files.map(|f| f.crc);
+    /// The files in the order of [`Part::ALL`]. If there is only one, everything is in it.
+    fn new(files: &[&Found], products: Vec<String>) -> Self {
+        let program = &files[0].about;
+        let parts: Vec<_> = files.iter().map(|f| f.crc).collect();
         Firmware {
-            id: format!("{:08x}", crc32(&parts.map(u32::to_be_bytes).concat())),
+            id: format!("{:08x}", crc32(&parts.iter().flat_map(|crc| crc.to_be_bytes()).collect::<Vec<_>>())),
             model: program.model.clone(),
             version: program.version.clone(),
             date: program.date.clone(),
-            languages: texts.name.clone(),
-            content: content.name.clone(),
+            languages: files.get(1).unwrap_or(&files[0]).about.name.clone(),
+            content: files.get(2).map(|f| f.about.name.clone()).unwrap_or_default(),
             products,
             bundled: false,
             parts,
@@ -77,14 +81,14 @@ impl Firmware {
             content: text("content")?,
             products: v["products"].as_array()?.iter().filter_map(|p| Some(p.as_str()?.to_owned())).collect(),
             bundled: v["bundled"] == true,
-            parts: parts.collect::<Option<Vec<_>>>()?.try_into().ok()?,
+            parts: parts.collect::<Option<Vec<_>>>().filter(|parts| !parts.is_empty())?,
         })
     }
 
     pub(crate) fn to_json(&self) -> Value {
         json!({
             "version": self.version, "date": self.date, "languages": self.languages, "content": self.content,
-            "products": self.products, "bundled": self.bundled, "parts": self.parts.map(name),
+            "products": self.products, "bundled": self.bundled, "parts": self.parts.iter().map(|&crc| name(crc)).collect::<Vec<_>>(),
         })
     }
 
@@ -106,7 +110,15 @@ fn name(crc: u32) -> String {
 struct Found {
     path: PathBuf,
     crc: u32,
+    /// How much of the file it is.
+    size: usize,
     about: About,
+}
+
+/// The firmware in what was read from a file, without anything that comes after it.
+fn part_of(mut bytes: Vec<u8>, size: usize) -> Vec<u8> {
+    bytes.truncate(size);
+    bytes
 }
 
 /// What there is in some files and folders.
@@ -150,7 +162,7 @@ impl Look {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             self.problems.push(format!("{name} was not added: {what}"));
         };
-        let kind = match first_byte(path) {
+        let kind = match kind(path) {
             Ok(kind) => kind,
             Err(e) => return problem(&format!("it cannot be read ({}).", reason(&e))),
         };
@@ -158,23 +170,30 @@ impl Look {
             self.lists.extend(fs::read_to_string(path).ok().and_then(|text| list(&text)));
             return;
         }
-        if kind != Some(0xB2) {
+        let Some(kind) = kind else {
             if chosen {
                 problem("it is no firmware file.");
             }
             return;
-        }
+        };
         let bytes = match fs::read(path) {
             Ok(bytes) => bytes,
             Err(e) => return problem(&format!("it cannot be read ({}).", reason(&e))),
         };
-        let Ok(image) = load_fpsx(&bytes) else { return problem("it is damaged.") };
-        match about_file(&image) {
-            Some(about) if known(&about.model).is_err() => {
-                problem(&format!("it is for the {}, which Nemu does not know.", about.model));
+        let about = match kind {
+            Kind::Fpsx => {
+                let Ok(image) = load_fpsx(&bytes) else { return problem("it is damaged.") };
+                about_file(&image)
             }
+            Kind::Fls => about_fls(&bytes),
+        };
+        match about {
             Some(about) => {
-                let found = Found { path: path.into(), crc: crc32(&bytes), about };
+                let Ok(model) = known(&about.model) else {
+                    return problem(&format!("it is for the {}, which Nemu does not know.", about.model));
+                };
+                let bytes = part_of(bytes, model.firmware_size());
+                let found = Found { path: path.into(), crc: crc32(&bytes), size: bytes.len(), about };
                 if self.files.iter().all(|f| f.crc != found.crc) {
                     self.files.push(found);
                 }
@@ -186,10 +205,14 @@ impl Look {
 
     /// The sets that these files make. Files of another version never belong together. If a list
     /// names a content, then only with the program and texts that it names.
-    fn sets(&self) -> Vec<(Firmware, [&Found; 3])> {
+    fn sets(&self) -> Vec<(Firmware, Vec<&Found>)> {
         let of = |part| self.files.iter().filter(move |f| f.about.part == part);
         let mut sets = Vec::new();
         for program in of(Part::Program) {
+            if parts(&program.about.model).len() == 1 {
+                sets.push((Firmware::new(&[program], Vec::new()), vec![program]));
+                continue;
+            }
             let fits = |f: &&Found| f.about.model == program.about.model && f.about.version == program.about.version;
             for texts in of(Part::Texts).filter(fits) {
                 for content in of(Part::Content).filter(fits) {
@@ -201,7 +224,7 @@ impl Look {
                     products.sort();
                     products.dedup();
                     if !any || !products.is_empty() {
-                        sets.push((Firmware::new(files, products), files));
+                        sets.push((Firmware::new(&files, products), files.into()));
                     }
                 }
             }
@@ -210,7 +233,7 @@ impl Look {
     }
 
     /// The versions with files that are in no set.
-    fn incomplete(&self, sets: &[(Firmware, [&Found; 3])]) -> Vec<Incomplete> {
+    fn incomplete(&self, sets: &[(Firmware, Vec<&Found>)]) -> Vec<Incomplete> {
         let mut all = Vec::<Incomplete>::new();
         for file in self.files.iter().filter(|file| sets.iter().all(|s| s.1.iter().all(|f| f.crc != file.crc))) {
             let (model, version) = (&file.about.model, &file.about.version);
@@ -218,7 +241,7 @@ impl Look {
                 continue;
             }
             let of = |part| move |f: &&Found| f.about.part == part && f.about.model == *model && f.about.version == *version;
-            let files = Part::ALL.map(|part| self.files.iter().find(of(part)).map(|f| f.path.clone()));
+            let files = Part::ALL.into_iter().zip(parts(model)).map(|(part, _)| self.files.iter().find(of(part)).map(|f| f.path.clone())).collect();
             all.push(Incomplete { model: model.clone(), version: version.clone(), files });
         }
         all
@@ -230,24 +253,42 @@ impl Look {
 pub struct Incomplete {
     pub model: String,
     pub version: String,
-    /// In the order of [`Part::ALL`]. If none is `None`, the list of the package names other files.
-    pub files: [Option<PathBuf>; 3],
+    /// In the order of [`parts`]. If none is `None`, the list of the package names other files.
+    pub files: Vec<Option<PathBuf>>,
+}
+
+/// The files that make a firmware for this model: what each has, and how its name ends.
+pub fn parts(model: &str) -> &'static [(&'static str, &'static str)] {
+    known(model).map_or(&[], |m| m.firmware_parts())
 }
 
 impl std::fmt::Display for Incomplete {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        let missing = self.files.iter().zip(FIRMWARE_PARTS).filter(|(file, _)| file.is_none());
+        let missing = self.files.iter().zip(parts(&self.model)).filter(|(file, _)| file.is_none());
         let missing: Vec<_> = missing.map(|(_, (name, ending))| format!("{name} ({ending})")).collect();
         let missing = if missing.is_empty() { "the other files of its list (.vpl)".into() } else { missing.join(", ") };
         write!(f, "Version {} for the {} is not complete. Missing: {missing}.", self.version, self.model)
     }
 }
 
-fn first_byte(path: &Path) -> io::Result<Option<u8>> {
-    let mut byte = [0];
+enum Kind {
+    /// With a head and check sums, as Nokia gave it to its service shops.
+    Fpsx,
+    /// The flash of a DCT3 phone, as it is.
+    Fls,
+}
+
+/// What a file looks like from its start. `None`: like no firmware.
+fn kind(path: &Path) -> io::Result<Option<Kind>> {
     let mut file = File::open(path)?;
-    let long = file.metadata()?.len() > MAX_FILE;
-    Ok((file.read(&mut byte)? == 1 && !long).then_some(byte[0]))
+    let size = file.metadata()?.len();
+    let mut start = Vec::new();
+    file.by_ref().take(0x40).read_to_end(&mut start)?;
+    Ok(match start.first() {
+        Some(0xB2) if size <= MAX_FILE => Some(Kind::Fpsx),
+        _ if is_fls(&start, size) => Some(Kind::Fls),
+        _ => None,
+    })
 }
 
 /// Product code and check sums in the list of a package.
@@ -280,12 +321,12 @@ fn crc32(bytes: &[u8]) -> u32 {
     !bytes.iter().fold(!0, |crc, &b| crc >> 8 ^ TABLE[(crc as u8 ^ b) as usize])
 }
 
-/// Is there a file of a firmware in this folder, or in one inside it? Looks only at the first byte.
+/// Is there a file of a firmware in this folder, or in one inside it? Looks only at their starts.
 pub fn has_firmware(folder: &Path) -> bool {
     fn inside(folder: &Path, depth: usize) -> bool {
         fs::read_dir(folder).into_iter().flatten().flatten().any(|entry| match entry.file_type() {
             Ok(t) if t.is_dir() => depth > 1 && inside(&entry.path(), depth - 1),
-            Ok(t) => t.is_file() && matches!(first_byte(&entry.path()), Ok(Some(0xB2))),
+            Ok(t) => t.is_file() && matches!(kind(&entry.path()), Ok(Some(_))),
             _ => false,
         })
     }
@@ -293,13 +334,13 @@ pub fn has_firmware(folder: &Path) -> bool {
 }
 
 /// The files of the newest firmware for this model in a folder, or in one inside it.
-pub(crate) fn newest_in(folder: &Path, model: &str) -> Result<[PathBuf; 3], String> {
+pub(crate) fn newest_in(folder: &Path, model: &str) -> Result<Vec<PathBuf>, String> {
     let look = Look::at(&[folder.into()]);
     let mut sets = look.sets();
     sets.retain(|s| s.0.model == model);
     sets.sort_by(|a, b| a.0.order().cmp(&b.0.order()));
     let none = || look.problems.iter().cloned().chain(look.incomplete(&sets).iter().map(|i| i.to_string())).next().unwrap_or_else(|| format!("there is no firmware for the {model}"));
-    sets.first().map(|s| s.1.map(|f| f.path.clone())).ok_or_else(none)
+    sets.first().map(|s| s.1.iter().map(|f| f.path.clone()).collect()).ok_or_else(none)
 }
 
 /// What became of files that were to be added.
@@ -337,8 +378,8 @@ impl Store {
     }
 
     /// The files of a set, in the order of [`Part::ALL`].
-    pub fn files(&self, set: &Firmware) -> [PathBuf; 3] {
-        set.parts.map(|crc| self.part(&set.model, crc))
+    pub fn files(&self, set: &Firmware) -> Vec<PathBuf> {
+        set.parts.iter().map(|&crc| self.part(&set.model, crc)).collect()
     }
 
     /// The newest version first. Only those with all their files.
@@ -405,10 +446,10 @@ impl Store {
             return Ok(());
         }
         fs::create_dir_all(to.parent().expect("it is in a folder"))?;
-        if take {
+        if take && fs::metadata(&file.path)?.len() == file.size as u64 {
             return fs::rename(&file.path, to);
         }
-        let bytes = fs::read(&file.path)?;
+        let bytes = part_of(fs::read(&file.path)?, file.size);
         if crc32(&bytes) != file.crc {
             return Err(io::Error::other("a file has just changed"));
         }
@@ -419,15 +460,16 @@ impl Store {
     fn parts(&self, model: &str, sets: &[Firmware]) -> Vec<Found> {
         let mut found = Vec::<Found>::new();
         for set in sets.iter().filter(|s| s.model == model) {
-            for (part, crc) in Part::ALL.into_iter().zip(set.parts) {
+            for (part, crc) in Part::ALL.into_iter().zip(set.parts.iter().copied()) {
                 let name = match part {
+                    Part::Program if set.parts.len() == 1 => &set.languages,
                     Part::Program => "",
                     Part::Texts => &set.languages,
                     Part::Content => &set.content,
                 };
                 let [model, version, date, name] = [model, &set.version, &set.date, name].map(String::from);
                 if found.iter().all(|f| f.crc != crc) {
-                    found.push(Found { path: self.part(&model, crc), crc, about: About { part, model, version, date, name } });
+                    found.push(Found { path: self.part(&model, crc), crc, size: usize::MAX, about: About { part, model, version, date, name } });
                 }
             }
         }
@@ -448,7 +490,7 @@ impl Store {
 
     /// Delete the files that no set needs.
     fn tidy(&self, model: &str) {
-        let needed: Vec<_> = self.list(model).iter().flat_map(|s| s.parts).map(name).collect();
+        let needed: Vec<_> = self.list(model).iter().flat_map(|s| s.parts.clone()).map(name).collect();
         for entry in fs::read_dir(self.folder(model).join("parts")).into_iter().flatten().flatten() {
             if !needed.iter().any(|n| entry.file_name() == n[..]) {
                 let _ = fs::remove_file(entry.path());
@@ -486,7 +528,7 @@ fn names(folder: &Path, depth: usize, all: &mut Vec<String>) {
     for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
         match entry.file_type() {
             Ok(t) if t.is_dir() && depth > 1 => names(&entry.path(), depth - 1, all),
-            Ok(t) if t.is_file() && matches!(first_byte(&entry.path()), Ok(Some(0xB2))) => {
+            Ok(t) if t.is_file() && matches!(kind(&entry.path()), Ok(Some(_))) => {
                 let size = entry.metadata().map_or(0, |m| m.len());
                 all.push(format!("{} {size}", entry.file_name().to_string_lossy()));
             }
@@ -523,6 +565,19 @@ pub(crate) mod testing {
         let path = folder.join(file);
         fs::write(&path, [&[0xB2, 0, 0, 0, 4, 0, 0, 0, 0][..], &certificate, &record, &data].concat()).unwrap();
         path
+    }
+
+    /// The full image of a 3310, with this in its settings.
+    pub fn image(path: &Path, version: &str, settings: u8) -> PathBuf {
+        let mut image = vec![0xFF; 0x20_0000];
+        image[0x1D_0000..].fill(settings);
+        let texts = [&b"\0\x20\x02\x1C"[..], b"\0\x20\x01\xFC", format!("V 0{version}\n11-11-02\nNHM-5\n(c) NMP.\0").as_bytes(), b"PPM\0", b"N\0"].map(<[u8]>::to_vec);
+        for (at, text) in [0x3C, 0x21C, 0x1FC, 0x14_0000, 0x14_0028].into_iter().zip(texts) {
+            image[at..at + text.len()].copy_from_slice(&text);
+        }
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, image).unwrap();
+        path.into()
     }
 
     /// The three files of a set, with this content.
@@ -606,6 +661,25 @@ mod tests {
             "Version 9.98 for the RM-561 is not complete. Missing: Program (.mcusw), Content (.image_…).",
         ]);
         assert_eq!((added.added.len(), parts(&store)), (0, 0));
+    }
+
+    #[test]
+    fn the_image_of_a_3310_is_a_set_without_its_settings() {
+        let temp = Temp::new("firmware-image");
+        let (chosen, store) = (temp.0.join("chosen"), Store(temp.0.join("firmware")));
+        // the same firmware from two phones, and one with their settings in a folder from before
+        let files = [image(&chosen.join("a.fls"), "5.79", 1), image(&chosen.join("b.bin"), "5.79", 2)];
+        let added = store.add(&files, From::User).unwrap();
+        assert_eq!((added.added.len(), &added.problems[..], &added.incomplete[..]), (1, &[][..], &[][..]));
+        image(&store.folder("NHM-5").join("c.fls"), "5.13", 3);
+        store.take_files_from_before("NHM-5").unwrap();
+        let sets = store.list("NHM-5");
+        assert_eq!(sets.iter().map(|s| [&s.version[..], &s.languages, &s.content]).collect::<Vec<_>>(), [["5.79", "N", ""], ["5.13", "N", ""]]);
+        for set in &sets {
+            assert_eq!(fs::metadata(&store.files(set)[0]).unwrap().len(), 0x1D_0000);
+        }
+        assert_eq!(store.add(&files[1..], From::User).unwrap().known.len(), 1);
+        assert_eq!(newest_in(&chosen, "NHM-5").unwrap().len(), 1);
     }
 
     #[test]

@@ -3,12 +3,132 @@
 
 use std::sync::{Arc, LazyLock};
 
+use nemu_family_rap::Hz;
+use nemu_firmware::{about_flash, about_fls};
+use nemu_profile::{Link, Profile, ProfileError};
+
 use crate::Key;
 
-/// A model, from its profile. [`Model::load`] makes one from a user's file, or says in which line
-/// of it what is wrong.
-// ponytail: an enum of the families once there is a second one
-pub use nemu_family_rap::Board as Model;
+/// A model, from its profile.
+#[derive(Debug, Clone)]
+pub struct Model {
+    /// The maker's code, such as RM-561.
+    pub model: String,
+    pub name: String,
+    /// Pages where a user can get its firmware.
+    pub firmware_links: Vec<Link>,
+    /// The unit of its time.
+    pub hz: Hz,
+    /// Nemu has a SIM card for it.
+    pub fake_sim: bool,
+    pub usb: bool,
+    pub(crate) board: Board,
+}
+
+/// What only its family knows. [`crate::machine`] has the machines for it.
+#[derive(Debug, Clone)]
+pub(crate) enum Board {
+    Rap(nemu_family_rap::Board),
+    Dct3(nemu_family_dct3::Board),
+}
+
+impl Model {
+    /// From a user's file, or say in which line of it what is wrong.
+    pub fn load(source: &str) -> Result<Self, ProfileError> {
+        let profile = Profile::load(source)?;
+        Ok(if profile.family == "dct3" {
+            let b = nemu_family_dct3::Board::new(profile)?;
+            Model {
+                model: b.model.clone(),
+                name: b.name.clone(),
+                firmware_links: b.firmware_links.clone(),
+                hz: Hz(nemu_family_dct3::mad2::CLOCK),
+                fake_sim: true,
+                usb: false,
+                board: Board::Dct3(b),
+            }
+        } else {
+            let b = nemu_family_rap::Board::new(profile)?;
+            Model {
+                model: b.model.clone(),
+                name: b.name.clone(),
+                firmware_links: b.firmware_links.clone(),
+                hz: b.hz,
+                fake_sim: b.fake_sim,
+                usb: b.usb,
+                board: Board::Rap(b),
+            }
+        })
+    }
+
+    /// Width and height of the display in pixels, with its border.
+    pub fn display(&self) -> [usize; 2] {
+        match &self.board {
+            Board::Rap(b) => b.display(),
+            Board::Dct3(b) => std::array::from_fn(|i| b.display()[i] + 2 * b.border[i]),
+        }
+    }
+
+    /// Width and height of a pixel, in relation to each other.
+    pub fn pixel_shape(&self) -> [u32; 2] {
+        match &self.board {
+            Board::Rap(_) => [1, 1],
+            Board::Dct3(b) => b.pixel_shape,
+        }
+    }
+
+    /// The names of all keys, as in [`nemu_profile::KEYS`].
+    pub fn keys(&self) -> impl Iterator<Item = &str> {
+        let names: Vec<_> = match &self.board {
+            Board::Rap(b) => b.keys().collect(),
+            Board::Dct3(b) => b.key_names().collect(),
+        };
+        names.into_iter()
+    }
+
+    /// The size of the flash in bytes.
+    pub fn flash_size(&self) -> usize {
+        match &self.board {
+            Board::Rap(b) => b.flash_size(),
+            Board::Dct3(b) => b.flash_size(),
+        }
+    }
+
+    pub fn card_slot(&self) -> bool {
+        matches!(&self.board, Board::Rap(b) if b.card_slot())
+    }
+
+    pub fn bluetooth(&self) -> bool {
+        matches!(&self.board, Board::Rap(b) if b.bluetooth())
+    }
+
+    /// The files of a firmware, in the order of [`nemu_firmware::Part::ALL`]: what each has, and how its name ends.
+    pub fn firmware_parts(&self) -> &'static [(&'static str, &'static str)] {
+        match self.board {
+            Board::Rap(_) => &nemu_family_rap::FIRMWARE_PARTS,
+            Board::Dct3(_) => &[("Program", ".fls")],
+        }
+    }
+
+    /// How much of a file belongs to the firmware.
+    pub(crate) fn firmware_size(&self) -> usize {
+        match &self.board {
+            Board::Rap(_) => usize::MAX,
+            Board::Dct3(b) => b.firmware_size(),
+        }
+    }
+
+    /// Version, languages and content of the firmware in the flash of a phone, each empty if unknown.
+    pub(crate) fn firmware_in(&self, flash: &[u8]) -> [String; 3] {
+        match self.board {
+            Board::Rap(_) => {
+                let [program, texts, content] = about_flash(flash).map(|a| a.map(|a| (a.version, a.name)).unwrap_or_default());
+                [program.0, texts.1, content.1]
+            }
+            Board::Dct3(_) => about_fls(flash).map_or_else(Default::default, |a| [a.version, a.name, String::new()]),
+        }
+    }
+}
 
 /// Those that are part of the program. They are read once.
 static MODELS: LazyLock<Vec<Arc<Model>>> = LazyLock::new(|| {
@@ -36,13 +156,19 @@ pub(crate) fn can(model: &Model) -> Vec<&'static str> {
         ("cable", model.usb),
         ("bluetooth", model.bluetooth()),
         ("fakeSim", model.fake_sim),
-        ("fakeNetwork", model.fake_sim), // a phone without a SIM does not look for one
+        // a phone without a SIM does not look for one
+        ("fakeNetwork", model.fake_sim && matches!(model.board, Board::Rap(_))),
     ];
     can.into_iter().filter(|c| c.1).map(|c| c.0).collect()
 }
 
-/// Which identifiers it has, by the names of `Native.kt`. Every phone of the family has all.
-pub(crate) const IDENTIFIERS: [&str; 4] = ["imei", "bluetooth", "serial", "longSerial"];
+/// Which identifiers it can be given, by the names of `Native.kt`.
+pub(crate) fn identifiers(model: &Model) -> &'static [&'static str] {
+    match model.board {
+        Board::Rap(_) => &["imei", "bluetooth", "serial", "longSerial"],
+        Board::Dct3(_) => &[],
+    }
+}
 
 pub(crate) fn keys(model: &Model) -> impl Iterator<Item = Key> + '_ {
     Key::ALL.into_iter().filter(|key| model.keys().any(|name| name == key.name()))
@@ -57,6 +183,7 @@ mod tests {
         for model in models() {
             assert_eq!(keys(model).count(), model.keys().count(), "{}", model.model);
         }
+        assert_eq!((&first().model[..], can(&known("NHM-5").unwrap())), ("RM-561", vec!["fakeSim"]));
         assert!(Key::ALL.iter().map(|k| k.name()).eq(nemu_profile::KEYS));
     }
 }

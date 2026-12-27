@@ -33,6 +33,10 @@ pub(crate) fn new_phone(size: usize) -> Vec<u8> {
     (0..6).for_each(|picture| eeprom[0x22F0 + 0x100 * picture..][..8].fill(0));
     // The service command that was sent last: none.
     eeprom[0x758] = 0;
+    // At the start, no text of the user or the operator and no picture of one's own, but animation
+    // 1: the hands. 2 is for Orange, 3 for Itineris; 0 is none.
+    (eeprom[0x7A0], eeprom[0x7C5], eeprom[0x687]) = (0, 0, 1);
+    eeprom[0x7EA..][..504].fill(0);
     // Two sums without which it says "contact service": identity, and tuning but for a word.
     let sum = |eeprom: &[u8], range: Range<usize>| eeprom[range].iter().fold(0u16, |sum, &b| sum.wrapping_add(b.into()));
     let identity = sum(&eeprom, 0..0x11C);

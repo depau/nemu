@@ -385,7 +385,7 @@ class NativeTest {
         assertTrue(!closed.isAlive, "who waits hears that it is closed")
         assertFailsWith<IllegalStateException> { other.state() }
         assertEquals(Native.RUNNING, one.state())
-        assertFailsWith<IOException> { Native.add("NHM-5", null, "Old", "skin") }
+        assertFailsWith<IOException> { Native.add("XYZ-1", null, "Old", "skin") }
         Native.delete(Native.add(model, null, "Never started", "skin"))
     }
 

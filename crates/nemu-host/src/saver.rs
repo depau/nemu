@@ -6,9 +6,8 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
-use nemu_family_rap::RapMachine;
-
-use crate::storage::Storage;
+use crate::machine::AnyMachine;
+use crate::storage::{Rest, Storage};
 
 /// The flash must not have changed for so long. The firmware writes in bursts.
 const STILL: Duration = Duration::from_secs(3);
@@ -47,12 +46,12 @@ impl Saver {
     }
 
     /// Is something not on the disk yet?
-    pub fn busy(&self, machine: &RapMachine) -> bool {
-        self.thread.is_some() || self.asked() || self.saved != Some(machine.bus().flash_changes) && !machine.settling()
+    pub fn busy(&self, machine: &AnyMachine) -> bool {
+        self.thread.is_some() || self.asked() || self.saved != Some(machine.changes()) && !machine.settling()
     }
 
     /// Between two runs of the machine. Returns the result of a save that has just ended.
-    pub fn step(&mut self, machine: &mut RapMachine) -> Option<Result<(), String>> {
+    pub fn step(&mut self, machine: &mut AnyMachine) -> Option<Result<(), String>> {
         let now = Instant::now();
         if let Some(thread) = self.thread.take_if(|t| t.is_finished()) {
             let result = thread.join().unwrap_or_else(|_| Err("a fault in Nemu itself".into()));
@@ -63,7 +62,7 @@ impl Saver {
             self.waiting.drain(..).for_each(|w| drop(w.send(result.clone())));
             return Some(result);
         }
-        let changes = machine.bus().flash_changes;
+        let changes = machine.changes();
         if changes != self.changes {
             self.changes = changes;
             self.wait = self.wait.max(now + STILL);
@@ -79,33 +78,27 @@ impl Saver {
                 return None;
             }
             // In one piece, 64 MB in about 25 ms. With `settling` it is an earlier state.
-            let (flash, rtc) = machine.saved();
+            let (flash, rest) = machine.saved();
             self.copy = Vec::new();
             let (flash, settled) = (flash.to_vec(), !machine.settling());
-            self.write(flash, rtc, settled.then_some(changes), machine.cpu.learned());
+            self.write(flash, rest, settled.then_some(changes), machine.learned());
             return None;
         }
         if self.saved == Some(changes) || now < self.wait || machine.settling() {
             return None;
         }
-        let flash = machine.flash();
-        let done = self.copy.len();
-        self.copy.reserve_exact(flash.len() - done);
-        self.copy.extend_from_slice(&flash[done..flash.len().min(done + PIECE)]);
-        let complete = self.copy.len() == flash.len();
-        drop(flash);
-        if complete {
+        if machine.copy_flash(&mut self.copy, PIECE) {
             let copy = std::mem::take(&mut self.copy);
-            let rtc = machine.saved().1;
-            self.write(copy, rtc, Some(changes), machine.cpu.learned());
+            let rest = machine.saved().1;
+            self.write(copy, rest, Some(changes), machine.learned());
         }
         None
     }
 
-    fn write(&mut self, copy: Vec<u8>, rtc: [u16; 4], changes: Option<u64>, learned: Vec<u8>) {
+    fn write(&mut self, copy: Vec<u8>, rest: Rest, changes: Option<u64>, learned: Vec<u8>) {
         let (storage, at) = (self.storage.clone(), SystemTime::now());
         self.saved = changes;
-        self.thread = Some(thread::spawn(move || storage.save(&copy, rtc, at, &learned)));
+        self.thread = Some(thread::spawn(move || storage.save(&copy, &rest, at, &learned)));
     }
 
     /// Wait until nothing is being written any more.

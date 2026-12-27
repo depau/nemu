@@ -6,6 +6,7 @@
 //! | `phone.json` | format, model, name, settings; which firmware is in the flash |
 //! | `flash.bin` | the flash |
 //! | `clock.bin` | the four registers of the clock, at the time `saved` in `phone.json` |
+//! | `sim.bin` | what the phone wrote to Nemu's SIM card, if it has one |
 //! | `learned.bin` | what the JIT learned about the program, if there is any. Only hints |
 //! | `card/00000` … | the memory card in pieces of 1 MB, without those that are all zeros |
 //!
@@ -33,6 +34,7 @@ const PIECE: usize = 1 << 20;
 /// Of a memory card that a phone takes.
 const LARGEST_CARD: u64 = 32 << 30;
 const LARGEST_JSON: u64 = 64 << 10;
+const LARGEST_SIM: u64 = 64 << 10;
 /// Longer texts in `phone.json` are not from Nemu.
 const LONGEST: usize = 200;
 
@@ -40,6 +42,7 @@ const JSON: &str = "phone.json";
 const FLASH: &str = "flash.bin";
 const CLOCK: &str = "clock.bin";
 const LEARNED: &str = "learned.bin";
+const SIM: &str = storage::SIM;
 
 fn piece_name(n: u32) -> String {
     format!("card/{n:05}")
@@ -320,6 +323,10 @@ impl Phones {
         zip.write_all(&serde_json::to_vec_pretty(&json).expect("it has only texts as keys"))?;
         zip.start_file(CLOCK, packed)?;
         zip.write_all(&clock)?;
+        if let Ok(sim) = fs::read(saved.join(SIM)) {
+            zip.start_file(SIM, packed)?;
+            zip.write_all(&sim)?;
+        }
         if let Some(learned) = storage::learned(dir) {
             zip.start_file(LEARNED, packed)?;
             zip.write_all(&learned)?;
@@ -435,9 +442,12 @@ impl Phones {
         // Not in the future, whatever the file says.
         let saved = SystemTime::UNIX_EPOCH + Duration::from_millis(number(&contents.json, "saved").min(now()));
         let flash = contents.read(FLASH, contents.model.flash_size(), progress)?;
-        let learned = contents.zip.by_name(LEARNED).map(|e| e.size()).ok().filter(|&size| size <= storage::LARGEST_LEARNED);
-        let learned = learned.map(|size| contents.read(LEARNED, size as usize, &Progress::default())).transpose()?;
-        storage.save(&flash, clock, saved, &learned.unwrap_or_default())?;
+        let mut optional = |name, largest| {
+            let size = contents.zip.by_name(name).map(|e| e.size()).ok().filter(|&size| size <= largest);
+            size.map(|size| contents.read(name, size as usize, &Progress::default())).transpose()
+        };
+        let (sim, learned) = (optional(SIM, LARGEST_SIM)?, optional(LEARNED, storage::LARGEST_LEARNED)?);
+        storage.save(&flash, &storage::Rest { rtc: clock, sim }, saved, &learned.unwrap_or_default())?;
         drop(flash);
         if let Some((size, pieces)) = contents.card.take() {
             let mut card = File::create_new(own_card(dir))?;
@@ -643,15 +653,15 @@ mod tests {
         };
         check(with("nemu", json!(2)), &flash, &clock, "newer Nemu");
         check(with("nemu", json!("1")), &flash, &clock, "not a phone");
-        check(with("model", json!("NHM-5")), &flash, &clock, "NHM-5");
+        check(with("model", json!("XYZ-1")), &flash, &clock, "XYZ-1");
         check(good.to_string(), &flash[1..], &clock, "damaged");
         check(good.to_string(), &flash, &[0; 7], "damaged");
         check(with("cardSize", json!(1u64 << 40)), &flash, &clock, "damaged");
         check(with("name", json!("x".repeat(70_000))), &flash, &clock, "not a phone");
         write_zip(&file, &[("other.txt", b"hello")]);
         failed_with(phones.import(&file, "x", false, None, &Progress::default()), "not a phone");
-        write_zip(&file, &[(JSON, with("modelName", json!("Nokia 3310")).replace("RM-561", "NHM-5").as_bytes())]);
-        assert_eq!(phones.look_into(&file)["needsModel"], "Nokia 3310");
+        write_zip(&file, &[(JSON, with("modelName", json!("Nokia 1234")).replace("RM-561", "XYZ-1").as_bytes())]);
+        assert_eq!(phones.look_into(&file)["needsModel"], "Nokia 1234");
         // A piece of the card that is longer than it can be.
         let long = vec![1; PIECE + 1];
         write_zip(&file, &[(JSON, with("cardSize", json!(4 << 20)).as_bytes()), (CLOCK, &clock), (FLASH, &flash), ("card/00001", &long)]);

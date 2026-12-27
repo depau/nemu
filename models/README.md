@@ -3,7 +3,7 @@
 One KDL file for each model of phone. Nemu builds the phone from it. What belongs in one, how to write one and how to add a phone: [phones-as-data.md](../docs/phones-as-data.md). The files here are part of the program.
 
 - [rm561.kdl](rm561.kdl): Nokia 2700 classic
-- [nhm5.kdl](nhm5.kdl): Nokia 3310. The apps do not have it yet.
+- [nhm5.kdl](nhm5.kdl): Nokia 3310
 
 ## Format
 

@@ -16,7 +16,7 @@ use jni::objects::{JByteBuffer, JIntArray, JLongArray, JObject, JObjectArray, JS
 use jni::sys::{jboolean, jint, jlong, jsize};
 use jni::JNIEnv;
 use nemu_host::{
-    contact_request, contacts, new_identity, Added, Cable, End, FIRMWARE_PARTS, Firmware, Identity, Key, Legacy,
+    contact_request, contacts, new_identity, Added, Cable, End, firmware_parts, Firmware, Identity, Key, Legacy,
     Oddity, Offer, Phone, Phones, Place, Progress, RangeProblem, Request, State, Stopped, Store,
 };
 use serde_json::{json, Map, Value};
@@ -147,6 +147,7 @@ const CARD: jint = 64;
 const BLUETOOTH: jint = 128;
 const WAITS: jint = 256;
 const LIT: jint = 512;
+const LIGHT: jint = 1024;
 
 /// Those bits of `bits` that are true.
 fn flags(bits: &[(bool, jint)]) -> jint {
@@ -237,6 +238,7 @@ fn status(env, phone: jlong, out: JIntArray<'l>) -> () {
             (s.bluetooth, BLUETOOTH),
             (s.waiting.is_some(), WAITS),
             (s.lit, LIT),
+            (s.light, LIGHT),
         ]);
         let cable = match s.cable {
             Cable::Unplugged => 0,
@@ -614,7 +616,7 @@ fn addFirmware(env, paths: JObjectArray<'l>) -> JString<'l> {
     let ids = |sets: Vec<Firmware>| sets.into_iter().map(|f| json!({"model": f.model, "id": f.id})).collect::<Vec<_>>();
     let incomplete = incomplete.into_iter().map(|i| {
         let file = |f: Option<PathBuf>| f.map(|f| f.file_name().unwrap_or_default().to_string_lossy().into_owned());
-        let parts = i.files.into_iter().zip(FIRMWARE_PARTS);
+        let parts = i.files.into_iter().zip(firmware_parts(&i.model));
         let parts = parts.map(|(f, (name, ending))| json!({"name": name, "ending": ending, "file": file(f)}));
         json!({"model": i.model, "version": i.version, "parts": parts.collect::<Vec<_>>()})
     });

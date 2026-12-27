@@ -21,8 +21,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use nemu_family_rap::FIRMWARE_PARTS;
-use nemu_firmware::about_flash;
 use nemu_group::Names;
 use serde_json::{json, Map, Value};
 
@@ -199,9 +197,9 @@ fn remove(dir: &Path, lock: File) -> io::Result<()> {
 /// Copy a saved phone, with the time of its save, into a new folder.
 fn copy_saved(from: &Path, to: &Path) -> io::Result<()> {
     fs::create_dir_all(to)?;
-    for name in ["nor.bin", "rtc.bin", "nor.hashes"] {
+    for name in ["nor.bin", "rtc.bin", "nor.hashes", storage::SIM] {
         let source = from.join(name);
-        if name == "nor.hashes" && !source.exists() {
+        if !["nor.bin", "rtc.bin"].contains(&name) && !source.exists() {
             continue;
         }
         fs::copy(&source, to.join(name))?;
@@ -349,8 +347,8 @@ impl Folder {
             let packed = || flag(&d, "packed").then(|| self.bundled_state()).flatten();
             let Some(saved) = saved_dir(dir).or_else(packed) else { return Ok(()) };
             let flash = fs::read(saved.join("nor.bin")).map_err(failed)?;
-            let [program, texts, content] = about_flash(&flash).map(|a| a.map(|a| (a.version, a.name)).unwrap_or_default());
-            for (key, value) in [("firmware", program.0), ("languages", texts.1), ("content", content.1)] {
+            let found = known(&code(&d)).map_or_else(|_| Default::default(), |model| model.firmware_in(&flash));
+            for (key, value) in ["firmware", "languages", "content"].into_iter().zip(found) {
                 d.insert(key.into(), value.into());
             }
         }
@@ -417,7 +415,7 @@ impl Owner for Keeper {
         Ok(settings(&d))
     }
 
-    fn firmware(&self) -> Result<[PathBuf; 3], String> {
+    fn firmware(&self) -> Result<Vec<PathBuf>, String> {
         let d = read(&self.folder.dir(&self.id)?).ok_or("its description is damaged")?;
         Ok(self.folder.store().files(&self.folder.firmware(&d)?))
     }
@@ -784,8 +782,10 @@ impl Phones {
             let keys: Map<_, _> = model::keys(model).map(|key| (key.name(), number(key).into())).collect();
             let [width, height] = model.display();
             json!({
-                "model": model.model, "name": model.name, "width": width, "height": height, "keys": keys,
-                "can": model::can(model), "identifiers": model::IDENTIFIERS, "firmwareParts": FIRMWARE_PARTS.map(|(name, ending)| json!({"name": name, "ending": ending})),
+                "model": model.model, "name": model.name, "width": width, "height": height,
+                "pixelShape": model.pixel_shape(), "keys": keys,
+                "can": model::can(model), "identifiers": model::identifiers(model),
+                "firmwareParts": model.firmware_parts().iter().map(|(name, ending)| json!({"name": name, "ending": ending})).collect::<Vec<_>>(),
                 "firmwares": self.firmwares(model),
                 "firmwareLinks": model.firmware_links.iter().map(|l| {
                     json!({"address": l.address, "host": l.host(), "label": l.label})
@@ -1051,11 +1051,11 @@ mod tests {
     fn a_phone_of_a_later_nemu_is_left_alone() {
         let temp = Temp::new("model");
         let phones = phones(&temp);
-        assert!(phones.add("NHM-5", None, "Old", "skin").is_err());
+        assert!(phones.add("XYZ-1", None, "Old", "skin").is_err());
         fake(&dir(&temp, "x").join("state"), 1);
-        fs::write(dir(&temp, "x").join(FILE), "{\"model\": \"NHM-5\", \"name\": \"Old\"}").unwrap();
-        assert_eq!((all(&phones, "model"), all(&phones, "canStart")), (vec![json!("NHM-5")], vec![json!(false)]));
-        assert!(phones.open("x").unwrap_err().contains("NHM-5"));
+        fs::write(dir(&temp, "x").join(FILE), "{\"model\": \"XYZ-1\", \"name\": \"Old\"}").unwrap();
+        assert_eq!((all(&phones, "model"), all(&phones, "canStart")), (vec![json!("XYZ-1")], vec![json!(false)]));
+        assert!(phones.open("x").unwrap_err().contains("XYZ-1"));
         assert_eq!(all(&self::phones(&temp), "name"), ["Old"]);
     }
 
@@ -1109,10 +1109,10 @@ mod tests {
     fn free_names() {
         let temp = Temp::new("names");
         let phones = phones(&temp);
-        for name in ["Snake", "Snake 2", "Nokia 3310"] {
+        for name in ["Snake", "Snake 2", "Nokia 1234"] {
             phones.add(MODEL, None, name, "skin").unwrap();
         }
-        for (wanted, free) in [("Work", "Work"), ("Snake", "Snake 3"), ("Snake 2", "Snake 3"), ("Nokia 3310", "Nokia 3310 2")] {
+        for (wanted, free) in [("Work", "Work"), ("Snake", "Snake 3"), ("Snake 2", "Snake 3"), ("Nokia 1234", "Nokia 1234 2")] {
             assert_eq!(phones.free_name(wanted), free);
         }
     }

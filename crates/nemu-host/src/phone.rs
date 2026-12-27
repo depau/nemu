@@ -12,7 +12,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
 use chrono::Local;
-use nemu_family_rap::{clock::ClockAdvance, identity::Oddity, Restart};
+use nemu_family_rap::{clock::ClockAdvance, identity::Oddity, RapMachine, Restart};
 use nemu_group::Names;
 use nemu_usb::files::{Error, Place, Request};
 use serde_json::Value;
@@ -79,6 +79,8 @@ pub struct Status {
     pub state: State,
     /// The display is on. Already while the phone is [`State::Starting`], for its animation.
     pub lit: bool,
+    /// The light of the display and the keys is on. The 3310 can be read without it, too.
+    pub light: bool,
     /// Of the processor, in percent of a real phone, over the last second.
     pub speed: u32,
     /// Of the phone's clock, the same way. Below 100, time runs slow for the phone.
@@ -157,7 +159,7 @@ pub(crate) trait Owner: Send + Sync {
     /// The phone is about to boot: with what?
     fn boots(&self) -> Result<Settings, String>;
     /// It has no contents: the files of its firmware.
-    fn firmware(&self) -> Result<[PathBuf; 3], String>;
+    fn firmware(&self) -> Result<Vec<PathBuf>, String>;
     /// Translate hot code of the phone, where the computer can?
     fn jit(&self) -> bool;
     /// Start as fast as possible, in silence?
@@ -192,7 +194,7 @@ impl<F: Fn() + Send + Sync> Owner for Alone<F> {
         Ok(self.settings.clone())
     }
 
-    fn firmware(&self) -> Result<[PathBuf; 3], String> {
+    fn firmware(&self) -> Result<Vec<PathBuf>, String> {
         newest_in(self.firmware.as_deref().ok_or("there is no firmware")?, &self.model)
     }
 
@@ -270,6 +272,7 @@ impl Shared {
         self.update(|s| {
             s.state = state;
             s.lit &= state.awake();
+            s.light &= state.awake();
             s.vibrating &= state.awake();
             if !state.awake() {
                 (s.vibra, s.sounds, s.music) = (0, false, false);
@@ -301,6 +304,8 @@ enum Order {
 /// What the phone needs besides its folder.
 #[derive(Default)]
 pub struct Files {
+    /// Without it, the phone is of the first model.
+    pub model: Option<Arc<Model>>,
     /// A folder with firmware, or one above it, for a new phone. It gets the newest version.
     pub firmware: Option<PathBuf>,
     /// The image of the memory card, made if it does not exist. Without it, a phone has the
@@ -338,7 +343,7 @@ impl Phone {
         if storage.is_new() && files.firmware.is_none() {
             return Err("found no firmware for a new phone".into());
         }
-        let model = model::first();
+        let model = files.model.clone().unwrap_or_else(model::first);
         let (settings, jit) = (described(folder).map_or_else(|| storage.settings(), Ok)?, !files.no_jit);
         let quick_start = files.quick_start;
         let name = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -353,6 +358,7 @@ impl Phone {
         let status = Status {
             state: State::Off,
             lit: false,
+            light: false,
             speed: 0,
             clock: 0,
             target: 100,
@@ -773,12 +779,11 @@ impl Runner {
     /// Put the wanted card into the phone, which has none.
     fn card(&self, phone: &mut Machine) {
         let (inside, file) = self.shared.card.lock().unwrap().clone();
+        let inside = inside && self.model.card_slot();
         self.shared.update(|s| (s.card, s.card_error) = (inside, None));
-        if !inside {
-            return;
-        }
+        let Some(machine) = phone.machine.rap_mut().filter(|_| inside) else { return };
         let inserted = open_card(&file.unwrap_or_else(|| self.storage.card()))
-            .and_then(|file| phone.machine.insert_card(Box::new(file), false).map_err(|e| e.to_string()));
+            .and_then(|file| machine.insert_card(Box::new(file), false).map_err(|e| e.to_string()));
         if let Err(e) = inserted {
             self.shared.update(|s| {
                 (s.card, s.error, s.card_error) = (false, Some(format!("No memory card: {e}")), Some(e));
@@ -788,11 +793,15 @@ impl Runner {
 
     /// Plug the cable into something else or pull it out.
     fn cable(&self, phone: &mut Machine, cable: &mut Option<Plugged>, end: End) {
-        phone.machine.unplug_usb();
+        phone.machine.rap_mut().map(RapMachine::unplug_usb);
         self.collect(cable);
         *cable = None;
         self.shared.answer(self.jobs.borrow_mut().give_up());
-        let new = Plugged::new(&mut phone.machine, end);
+        let new = match phone.machine.rap_mut() {
+            Some(machine) => Plugged::new(machine, end),
+            None if end == End::Nothing => Ok(None),
+            None => Err("it has no socket for one".into()),
+        };
         self.end.set(if new.is_ok() { end } else { End::Nothing });
         let error = new.as_ref().err().cloned();
         *cable = new.ok().flatten();
@@ -816,9 +825,9 @@ impl Runner {
     fn save(&self, phone: &mut Machine, saver: &mut Saver) -> bool {
         self.shared.set(State::Saving);
         saver.finish();
-        let learned = phone.machine.cpu.learned();
-        let (flash, rtc) = phone.machine.saved();
-        let result = self.storage.save(&flash, rtc, SystemTime::now(), &learned);
+        let learned = phone.machine.learned();
+        let (flash, rest) = phone.machine.saved();
+        let result = self.storage.save(&flash, &rest, SystemTime::now(), &learned);
         let saved = result.is_ok();
         self.shared.update(|s| s.failed_saves += u32::from(!saved));
         self.saved(result);
@@ -858,8 +867,8 @@ impl Runner {
     /// Exchange messages with the phones in Bluetooth range. True if this one has to wait for one
     /// of them; the user hears of it only if that takes longer.
     fn range(&self, range: &mut Option<Range>, phone: &mut Machine, paused: bool) -> bool {
-        let Some(range) = range else { return false };
-        let waits = range.step(&phone.machine, paused);
+        let (Some(range), Some(machine)) = (range, phone.machine.rap()) else { return false };
+        let waits = range.step(machine, paused);
         let View { bluetooth, in_range, waiting, problem } = range.view();
         // the user's own pause comes first
         let waiting = waiting.as_ref().filter(|_| !paused);
@@ -887,7 +896,7 @@ impl Runner {
         // The keys that are down, for the frontend; and when they went down, for the phone.
         let mut held: Vec<Key> = Vec::new();
         let mut pressed: Vec<(Key, u64)> = Vec::new();
-        let mut governor = Governor::new(phone.machine.board().hz);
+        let mut governor = Governor::new(self.model.hz);
         // The battery and the signal that the phone has been told.
         let mut shown = device::FULL;
         self.card(&mut phone);
@@ -902,7 +911,7 @@ impl Runner {
         let (mut seen, mut behind, mut resumed) = (SystemTime::now(), 0, Instant::now());
         let mut advance = phone.machine.clock_advance();
         let (mut paused, mut started) = (false, false);
-        let mut range = self.shared.owner.range().map(|(key, names)| Range::new(key, names));
+        let mut range = self.shared.owner.range().filter(|_| self.model.bluetooth()).map(|(key, names)| Range::new(key, names));
         // A phone that this one is connected with stands still, so this one does, too.
         let mut waits = false;
         // The phone's time at `wall` was `base`. Its clock runs like ours from there.
@@ -924,7 +933,7 @@ impl Runner {
                                 resumed = Instant::now();
                                 paced = false;
                                 (second, time_then, work_then) =
-                                    (resumed, phone.machine.guest_time(), phone.machine.cpu.icount);
+                                    (resumed, phone.machine.guest_time(), phone.machine.icount());
                             }
                             if paused || waits {
                                 continue;
@@ -969,7 +978,7 @@ impl Runner {
                         paused = false;
                         paced = false;
                         (second, time_then, work_then) =
-                            (Instant::now(), phone.machine.guest_time(), phone.machine.cpu.icount);
+                            (Instant::now(), phone.machine.guest_time(), phone.machine.icount());
                     }
                     Ok(order @ (Order::Restart | Order::TurnOff)) => {
                         behind += passed(&mut seen);
@@ -983,7 +992,7 @@ impl Runner {
                     Ok(Order::Card) => {
                         let inside = self.shared.card.lock().unwrap().0;
                         self.shared.update(|s| (s.card, s.card_error) = (inside, None));
-                        if phone.machine.remove_card().is_some() {
+                        if phone.machine.rap_mut().and_then(RapMachine::remove_card).is_some() {
                             card_at = Some(phone.machine.guest_time() + self.model.hz.millis(NO_CARD));
                         } else if card_at.is_none() {
                             card_at = Some(0);
@@ -1028,12 +1037,12 @@ impl Runner {
                         if !paused {
                             behind += passed(&mut seen);
                             (resumed, paced) = (Instant::now(), false);
-                            (second, time_then, work_then) = (resumed, phone.machine.guest_time(), phone.machine.cpu.icount);
+                            (second, time_then, work_then) = (resumed, phone.machine.guest_time(), phone.machine.icount());
                         }
                     }
                     Ok(Order::ContinueAlone) => {
-                        if let Some(range) = &mut range {
-                            range.continue_alone(&phone.machine);
+                        if let (Some(range), Some(machine)) = (&mut range, phone.machine.rap()) {
+                            range.continue_alone(machine);
                         }
                     }
                     Ok(Order::Start) => {}
@@ -1069,10 +1078,10 @@ impl Runner {
                 machine.set_battery(device.0);
                 machine.set_signal(device.1);
             }
-            let (icount, skipped) = (machine.cpu.icount, machine.cpu.skipped);
+            let (icount, skipped) = (machine.icount(), machine.skipped());
             let count = self.model.hz.micros(SLICE) * u64::from(governor.percent) / 100;
             let began = Instant::now();
-            let ran = catch_unwind(AssertUnwindSafe(|| machine.run(count as usize)));
+            let ran = catch_unwind(AssertUnwindSafe(|| machine.run(count)));
             let took = began.elapsed();
             match ran {
                 Ok(Ok(())) => {}
@@ -1081,10 +1090,7 @@ impl Runner {
                         self.shared.owner.started(false);
                     }
                     return Ended::Crashed(match failed {
-                        Ok(Err(e)) => match machine.fault() {
-                            Some(fault) => format!("{fault}, then {e} at 0x{:08X}", machine.pc()),
-                            None => format!("{e} at 0x{:08X}", machine.pc()),
-                        },
+                        Ok(Err(e)) => e,
                         _ => FAULT.into(), // told on stderr
                     });
                 }
@@ -1099,7 +1105,7 @@ impl Runner {
             }
             if let Some(Restart { reason, from, fault }) = machine.restart() {
                 let why = fault.map_or_else(|| format!("reason 0x{reason:X} from 0x{from:08X}"), |fault| fault.to_string());
-                let lived = machine.duration(machine.guest_time());
+                let lived = self.model.hz.duration(machine.guest_time());
                 let after = lived.as_secs_f64();
                 eprintln!("{}: the phone restarted itself: {why}, {after:.3} s after its start", Local::now().format("%F %T"));
                 if self.restarted.get() && lived < AGAIN {
@@ -1120,14 +1126,14 @@ impl Runner {
                 self.shared.set(State::Paused);
                 continue;
             }
-            let work = (machine.cpu.icount - icount) - (machine.cpu.skipped - skipped);
+            let work = (machine.icount() - icount) - (machine.skipped() - skipped);
             let guest = machine.guest_time();
             let target = self.shared.status.lock().unwrap().target;
             // With a slower processor the first boot of a new phone hangs before the display
             // lights up.
             let target = if phone.state().awake() { target } else { STARTING };
             // Faster, its Bluetooth would not wait long enough for the other phone.
-            let connected = phone.machine.with_bluetooth(|b, _| b.needs_real_time());
+            let connected = phone.machine.rap().is_some_and(|m| m.with_bluetooth(|b, _| b.needs_real_time()));
             let target = if connected { target.min(100) } else { target };
             if governor.slice(guest - before, work, took, target) {
                 phone.machine.set_cpu_speed(governor.percent);
@@ -1181,13 +1187,13 @@ impl Runner {
             self.shared.update(|s| {
                 s.state = state;
                 (s.vibra, s.sounds, s.music) = (vibra, sounds, music);
-                (s.lit, s.vibrating, s.pictures) = (phone.lit(), vibra > 0, pictures);
+                (s.lit, s.light, s.vibrating, s.pictures) = (phone.lit(), phone.light(), vibra > 0, pictures);
                 s.cable = end;
                 if progress.map(|p| p.0) != s.progress.map(|p| p.0) || told.elapsed() > PROGRESS {
                     (s.progress, told) = (progress, now);
                 }
                 if measured >= Duration::from_secs(1) {
-                    let icount = phone.machine.cpu.icount;
+                    let icount = phone.machine.icount();
                     let percent = |cycles| (self.model.hz.duration(cycles).as_secs_f64() / measured.as_secs_f64() * 100.0).round() as u32;
                     (s.speed, s.clock) = (percent(icount - work_then), percent(guest - time_then));
                     s.megahertz = ((icount - work_then) as f64 / measured.as_secs_f64() / 1e6).round() as u32;

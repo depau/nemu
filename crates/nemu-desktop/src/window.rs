@@ -11,7 +11,7 @@ use eframe::egui::{
     KeyboardShortcut, Layout, MenuBar, Modal, Modifiers, Panel, Popup, Rect, RichText, TextureHandle, TextureOptions,
     Ui, ViewportBuilder, ViewportCommand,
 };
-use nemu_host::{Cable, RangeProblem, Phone, State, Status, NO_LIMIT};
+use nemu_host::{Cable, Key, Model, NO_LIMIT, Phone, RangeProblem, State, Status};
 
 use crate::cable;
 use crate::keys::{Keyboard, KEYS, OTHER_KEYS};
@@ -70,12 +70,14 @@ struct Window {
 pub fn show(context: egui::Context, phone: Arc<Phone>, folder: &Path) -> eframe::Result {
     let name = folder.file_name().map_or(phone.model().model[..].into(), |n| n.to_string_lossy());
     let title = format!("{name} – {} – Nemu", phone.model().name);
-    let [width, height] = phone.model().display().map(|n| n as f32);
+    let [width, height] = shape(phone.model());
+    // about 480 points wide, and never too small for the bars
+    let scale = (480.0 / width).round();
     let viewport = ViewportBuilder::default()
         .with_title(title)
         .with_app_id("eu.depau.nemu")
-        .with_inner_size([2.0 * width, 2.0 * height + BARS])
-        .with_min_inner_size([width, height + BARS]);
+        .with_inner_size([scale * width, scale * height + BARS])
+        .with_min_inner_size([width.max(240.0), height + BARS]);
     let options = eframe::NativeOptions { viewport, ..Default::default() };
     let interrupted = Arc::new(AtomicBool::new(false));
     let (flag, repaint) = (interrupted.clone(), context.clone());
@@ -92,7 +94,7 @@ pub fn show(context: egui::Context, phone: Arc<Phone>, folder: &Path) -> eframe:
         phone,
         keyboard: Keyboard::default(),
         texture: None,
-        whole: false,
+        whole: width < 128.0, // of so few, one sees each pixel
         help: false,
         cable: false,
         ask: None,
@@ -269,7 +271,7 @@ impl Window {
 
     fn display(&mut self, ui: &mut Ui, status: &Status) {
         let (area, scale) = (ui.max_rect(), ui.ctx().pixels_per_point());
-        let size = egui::Vec2::from(self.phone.model().display().map(|n| n as f32));
+        let size = egui::Vec2::from(shape(self.phone.model()));
         let fit = (area.size() * scale / size).min_elem();
         // A window that is too small shows less than one pixel for each of the display's.
         let sharp = self.whole && fit >= 1.0;
@@ -305,7 +307,8 @@ impl Window {
                 (&*format!("Waiting for {}\n{why}\n\n{text}", waiting.phone), Some("Continue alone"))
             }
             State::Running => return,
-            State::Starting if lit => return,
+            // the display of a 3310 can be read without light, too
+            State::Starting | State::Sleeping if lit => return,
             State::Starting => ("Starting…", None),
             State::Sleeping => ("Sleeping", None),
             State::Saving => ("Saving…", None),
@@ -391,6 +394,22 @@ impl Window {
     }
 }
 
+/// Width and height of the display in the widths of a pixel.
+fn shape(model: &Model) -> [f32; 2] {
+    let ([width, height], [w, h]) = (model.display().map(|n| n as f32), model.pixel_shape().map(|n| n as f32));
+    [width, height * h / w]
+}
+
+/// The key of a phone without selection keys that is the most like this one.
+fn on(model: &Model, key: Key) -> Key {
+    match key {
+        _ if model.keys().any(|name| name == key.name()) => key,
+        Key::SoftRight => Key::Clear,
+        Key::Centre | Key::SoftLeft | Key::Call => Key::Menu,
+        _ => key,
+    }
+}
+
 impl eframe::App for Window {
     /// The keys for the phone never get to the window, or the arrows would move its focus.
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
@@ -399,7 +418,7 @@ impl eframe::App for Window {
         }
         let busy = self.help || self.ask.is_some() || Popup::is_any_open(ctx) || ctx.memory(|m| m.focused().is_some());
         for (key, down) in self.keyboard.take(&mut input.events, !busy) {
-            self.phone.key(key, down);
+            self.phone.key(on(self.phone.model(), key), down);
         }
     }
 

@@ -17,8 +17,8 @@ pub use kdl::Value;
 use kdl::{short, Node};
 
 /// The profiles that are part of the program.
-pub const MODELS: [&str; 1] = [RM561];
-/// Nokia 3310. Not in [`MODELS`] yet: only its family's crate can start it.
+pub const MODELS: [&str; 2] = [RM561, NHM5];
+/// Nokia 3310.
 pub const NHM5: &str = include_str!("../../../models/nhm5.kdl");
 /// Nokia 2700 classic.
 pub const RM561: &str = include_str!("../../../models/rm561.kdl");
@@ -459,7 +459,7 @@ mod tests {
 
     #[test]
     fn our_profiles_are_real_kdl() {
-        for source in MODELS.into_iter().chain([NHM5]) {
+        for source in MODELS {
             Profile::load(source).unwrap();
             ::kdl::KdlDocument::parse(source).unwrap();
         }

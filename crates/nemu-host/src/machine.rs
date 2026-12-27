@@ -1,33 +1,206 @@
 //! The machine of a phone that is on, with what a frontend needs besides it.
 
+use std::collections::VecDeque;
 use std::fs;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::SystemTime;
 
 use chrono::Local;
-use nemu_family_rap::{nor_from_fpsx, Network, RapMachine};
+use nemu_core::Event;
+use nemu_family_dct3::Dct3Machine;
+use nemu_family_rap::clock::ClockAdvance;
+use nemu_family_rap::{nor_from_fpsx, Network, RapMachine, Restart};
 use nemu_firmware::load_fpsx;
 
-use crate::model::Model;
-use crate::storage::{Saved, Settings};
+use crate::model::{Board, Model};
+use crate::storage::{Rest, Saved, Settings};
 use crate::{Key, State};
 
 /// The flash of a first boot.
-fn first_flash(model: &Model, files: &[PathBuf]) -> Result<Rc<[u8]>, String> {
+fn first_flash(board: &nemu_family_rap::Board, files: &[PathBuf]) -> Result<Rc<[u8]>, String> {
     let mut images = Vec::new();
     for path in files {
         let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         images.push(load_fpsx(&bytes).map_err(|e| format!("{}: {e}", path.display()))?);
     }
-    nor_from_fpsx(model, &images).map_err(|e| e.to_string())
+    nor_from_fpsx(board, &images).map_err(|e| e.to_string())
+}
+
+/// The machine of one family or the other, and what both can do. Its time is counted in
+/// [`Model::hz`], which is also what the CPU executes in a second at its normal speed.
+pub(crate) enum AnyMachine {
+    Rap(Box<RapMachine>),
+    Dct3(Box<Dct3Machine>),
+}
+
+use AnyMachine::{Dct3, Rap};
+
+/// Cycles for so many instructions of a DCT3 phone.
+fn cycles(instructions: u64) -> u64 {
+    let (cycles, per) = nemu_family_dct3::CYCLES;
+    instructions * cycles / per
+}
+
+impl AnyMachine {
+    /// For what only this family has: Bluetooth, the cable, the memory card, a network.
+    pub fn rap(&self) -> Option<&RapMachine> {
+        if let Rap(m) = self { Some(m) } else { None }
+    }
+
+    pub fn rap_mut(&mut self) -> Option<&mut RapMachine> {
+        if let Rap(m) = self { Some(m) } else { None }
+    }
+
+    /// Execute for this long. The error is for the user.
+    pub fn run(&mut self, count: u64) -> Result<(), String> {
+        let result = match self {
+            Rap(m) => m.run(count as usize),
+            Dct3(m) => m.run(count * nemu_family_dct3::CYCLES.1 / nemu_family_dct3::CYCLES.0),
+        };
+        result.map_err(|e| match self {
+            Rap(m) => match m.fault() {
+                Some(fault) => format!("{fault}, then {e} at 0x{:08X}", m.pc()),
+                None => format!("{e} at 0x{:08X}", m.pc()),
+            },
+            Dct3(m) => format!("{e} at 0x{:08X}", m.pc()),
+        })
+    }
+
+    pub fn guest_time(&self) -> u64 {
+        match self {
+            Rap(m) => m.guest_time(),
+            Dct3(m) => m.guest_time(),
+        }
+    }
+
+    /// What the CPU has executed, with what it skipped while it waited.
+    pub fn icount(&self) -> u64 {
+        match self {
+            Rap(m) => m.cpu.icount,
+            Dct3(m) => cycles(m.cpu.icount),
+        }
+    }
+
+    pub fn skipped(&self) -> u64 {
+        match self {
+            Rap(m) => m.cpu.skipped,
+            Dct3(m) => cycles(m.cpu.skipped),
+        }
+    }
+
+    pub fn powered_off(&self) -> bool {
+        match self {
+            Rap(m) => m.powered_off(),
+            Dct3(m) => m.powered_off(),
+        }
+    }
+
+    /// The firmware asks for a new start. A DCT3 phone does that by itself.
+    pub fn restart(&mut self) -> Option<Restart> {
+        self.rap_mut()?.restart()
+    }
+
+    pub fn set_battery(&mut self, percent: u8) {
+        match self {
+            Rap(m) => m.set_battery(percent),
+            Dct3(m) => m.set_battery(percent),
+        }
+    }
+
+    pub fn set_signal(&mut self, bars: u8) {
+        if let Rap(m) = self {
+            m.set_signal(bars);
+        }
+    }
+
+    pub fn set_cpu_speed(&mut self, percent: u32) {
+        match self {
+            Rap(m) => m.set_cpu_speed(percent),
+            Dct3(m) => m.set_cpu_speed(percent),
+        }
+    }
+
+    pub fn take_outputs(&mut self) -> VecDeque<Event> {
+        match self {
+            Rap(m) => m.take_outputs(),
+            Dct3(m) => m.take_outputs(),
+        }
+    }
+
+    pub fn advance_clock(&mut self, seconds: u64) {
+        match self {
+            Rap(m) => drop(m.advance_clock(seconds)),
+            Dct3(m) => m.advance_clock(seconds),
+        }
+    }
+
+    /// What became of it. The clock of a DCT3 phone is a counter in a chip, so it is done at once.
+    pub fn clock_advance(&self) -> ClockAdvance {
+        self.rap().map_or(ClockAdvance::Idle, |m| m.clock_advance())
+    }
+
+    /// The phone as it is without power. Drop the flash before the next run.
+    pub fn saved(&self) -> (Rc<[u8]>, Rest) {
+        match self {
+            Rap(m) => {
+                let (flash, rtc) = m.saved();
+                (flash, Rest { rtc, sim: None })
+            }
+            Dct3(m) => (m.flash().into(), Rest { rtc: registers(m.clock()), sim: m.sim() }),
+        }
+    }
+
+    /// Append the next `piece` bytes of the flash. True if that was the end.
+    pub fn copy_flash(&self, copy: &mut Vec<u8>, piece: usize) -> bool {
+        match self {
+            Rap(m) => {
+                let (flash, done) = (m.flash(), copy.len());
+                copy.reserve_exact(flash.len() - done);
+                copy.extend_from_slice(&flash[done..flash.len().min(done + piece)]);
+                copy.len() == flash.len()
+            }
+            // 2 MB
+            Dct3(m) => {
+                *copy = m.flash();
+                true
+            }
+        }
+    }
+
+    /// Does [`AnyMachine::saved`] return an earlier state now?
+    pub fn settling(&self) -> bool {
+        self.rap().is_some_and(|m| m.settling())
+    }
+
+    /// Counts the changes that a save has to keep, but for the clock.
+    pub fn changes(&self) -> u64 {
+        match self {
+            Rap(m) => m.bus().flash_changes,
+            Dct3(m) => m.changes(),
+        }
+    }
+
+    /// What the JIT learned. The DCT3 phones are fast enough without one.
+    pub fn learned(&mut self) -> Vec<u8> {
+        self.rap_mut().map_or_else(Vec::new, |m| m.cpu.learned())
+    }
+}
+
+/// A clock that only counts seconds, in the place of the other family's four registers.
+fn registers(seconds: u64) -> [u16; 4] {
+    [0, 16, 32, 48].map(|bit| (seconds >> bit) as u16)
+}
+
+fn seconds(registers: [u16; 4]) -> u64 {
+    registers.iter().rev().fold(0, |all, &part| all << 16 | u64::from(part))
 }
 
 pub(crate) struct Machine {
-    pub machine: RapMachine,
+    pub machine: AnyMachine,
     /// There has been a picture since the start.
     started: bool,
-    /// Bytes that the display had received at the last [`Machine::new_picture`].
+    /// The count of changes of the display at the last [`Machine::new_picture`].
     received: u64,
 }
 
@@ -37,20 +210,51 @@ impl Machine {
     pub fn new(
         model: &Model,
         saved: Option<Saved>,
-        firmware: impl FnOnce() -> Result<[PathBuf; 3], String>,
+        firmware: impl FnOnce() -> Result<Vec<PathBuf>, String>,
         settings: &Settings,
         jit: bool,
         learned: Option<Vec<u8>>,
     ) -> Result<Self, String> {
-        let (flash, clock) = match saved {
-            Some(saved) => (saved.flash.into(), Some((saved.rtc, saved.at))),
-            None => (first_flash(model, &firmware()?)?, None),
+        // 0 if the computer's clock went back
+        let since = |at: SystemTime| SystemTime::now().duration_since(at).unwrap_or_default().as_secs();
+        let board = match &model.board {
+            Board::Rap(board) => board,
+            Board::Dct3(board) => {
+                let _ = (jit, learned); // it is fast enough, see `AnyMachine::learned`
+                let (flash, rest) = match saved {
+                    Some(saved) if saved.flash.len() != board.flash_size() => return Err("the saved flash has the wrong size".into()),
+                    Some(saved) => (saved.flash, Some((saved.rest, saved.at))),
+                    None => {
+                        let files = firmware()?;
+                        let path = files.first().ok_or("there is no firmware")?;
+                        let mut image = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+                        // what comes after it are somebody's settings
+                        image.truncate(board.firmware_size());
+                        (image, None)
+                    }
+                };
+                let mut machine = Dct3Machine::new(board.clone(), &flash);
+                let sim = rest.as_ref().and_then(|(rest, _)| rest.sim.clone());
+                if settings.fake_sim {
+                    machine.insert_fake_sim(sim.as_deref());
+                }
+                if let Some((rest, at)) = rest {
+                    machine.set_clock(seconds(rest.rtc));
+                    machine.advance_clock(since(at));
+                }
+                machine.set_outputs(true);
+                return Ok(Self { machine: Dct3(Box::new(machine)), started: false, received: u64::MAX });
+            }
         };
-        let mut machine = RapMachine::new(model, flash).map_err(|e| e.to_string())?;
+        let (flash, clock) = match saved {
+            Some(saved) => (saved.flash.into(), Some((saved.rest.rtc, saved.at))),
+            None => (first_flash(board, &firmware()?)?, None),
+        };
+        let mut machine = RapMachine::new(board, flash).map_err(|e| e.to_string())?;
         if let Some((rtc, at)) = clock {
             machine.cbus.lock().unwrap().set_rtc(rtc);
-            // 0 if the computer's clock went back. The phone sets its clock once it has started.
-            machine.advance_clock(SystemTime::now().duration_since(at).unwrap_or_default().as_secs());
+            // The phone sets its clock once it has started.
+            machine.advance_clock(since(at));
         }
         // The boot needs a DRM key; this is Nemu's own (docs/architecture.md, decision 5).
         machine.synthetic_drm_key = true;
@@ -80,36 +284,72 @@ impl Machine {
                 machine.set_network_clock(now.timestamp().max(0) as u64, zone as i8);
             }
         }
-        Ok(Self { machine, started: false, received: 0 })
+        Ok(Self { machine: Rap(Box::new(machine)), started: false, received: 0 })
     }
 
     pub fn set_key(&mut self, key: Key, down: bool) {
-        self.machine.set_key(&key.name(), down);
+        match &mut self.machine {
+            Rap(m) => m.set_key(&key.name(), down),
+            Dct3(m) => m.set_key(&key.name(), down),
+        };
     }
 
     /// Copy the picture into `frame` if it is another one.
     pub fn new_picture(&mut self, frame: &mut Vec<u8>) -> bool {
-        let lcd = self.machine.lcd.lock().unwrap();
-        if lcd.received == self.received {
-            return false;
+        match &self.machine {
+            Rap(m) => {
+                let lcd = m.lcd.lock().unwrap();
+                if lcd.received == self.received {
+                    return false;
+                }
+                self.received = lcd.received;
+                if *frame == lcd.frame {
+                    return false;
+                }
+                frame.clone_from(&lcd.frame);
+                self.started |= is_picture(frame);
+            }
+            Dct3(m) => {
+                let serial = m.picture_serial();
+                if serial == self.received {
+                    return false;
+                }
+                self.received = serial;
+                let (lcd, board) = (m.lcd(), m.board());
+                let (colours, [width, height], [left, top]) = (board.colours[usize::from(!m.lit())], board.display(), board.border);
+                let dots = (0..height + 2 * top).flat_map(|y| (0..width + 2 * left).map(move |x| (x, y)));
+                let dark = |(x, y)| (left..left + width).contains(&x) && (top..top + height).contains(&y) && lcd.dark(x - left, y - top);
+                let new: Vec<_> = dots.clone().flat_map(|dot| colours[usize::from(dark(dot))]).collect();
+                if *frame == new {
+                    return false;
+                }
+                // before the first picture the display is all empty or all dark
+                let dark = dots.filter(|&dot| dark(dot)).count();
+                self.started |= (1..width * height).contains(&dark);
+                *frame = new;
+            }
         }
-        self.received = lcd.received;
-        if *frame == lcd.frame {
-            return false;
-        }
-        frame.clone_from(&lcd.frame);
-        self.started |= is_picture(frame);
         true
     }
 
-    /// Has the firmware switched the display on?
+    /// Does the display shine, and the keys with it?
+    pub fn light(&self) -> bool {
+        match &self.machine {
+            Rap(m) => m.lcd.lock().unwrap().on,
+            Dct3(m) => m.lit(),
+        }
+    }
+
+    /// Is the display on? That of a DCT3 phone can be read without light, too.
     pub fn lit(&self) -> bool {
-        self.machine.lcd.lock().unwrap().on
+        self.machine.rap().is_none_or(|m| m.lcd.lock().unwrap().on)
     }
 
     pub fn state(&mut self) -> State {
-        self.started |= self.machine.guest_time() > self.machine.board().started_after;
-        match (self.started, self.machine.lcd.lock().unwrap().on) {
+        if let Rap(m) = &self.machine {
+            self.started |= m.guest_time() > m.board().started_after;
+        }
+        match (self.started, self.light()) {
             (false, _) => State::Starting,
             (true, true) => State::Running,
             (true, false) => State::Sleeping,
@@ -121,4 +361,14 @@ impl Machine {
 /// screen after that, the question about the SIM card or the time, is mostly grey.
 fn is_picture(frame: &[u8]) -> bool {
     frame.iter().filter(|&&b| b != 0 && b != 0xFF).count() > frame.len() / 4
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_clock_of_seconds_goes_through_the_registers() {
+        assert_eq!(seconds(registers(0x1234_5678_9ABC)), 0x1234_5678_9ABC);
+    }
 }

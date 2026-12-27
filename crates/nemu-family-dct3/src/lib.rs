@@ -62,7 +62,7 @@ const NOTHING: Range<u32> = 0x60_0000..0x100_0000;
 const LOW: u32 = 0x1_0000;
 
 /// Cycles per instruction, as a fraction.
-const CYCLES: (u64, u64) = (27, 10);
+pub const CYCLES: (u64, u64) = (27, 10);
 /// Undefined instructions that the firmware may handle itself.
 const MAX_UNDEFINED: u32 = 16;
 /// Instructions between two looks at the timers, about one step of the fastest.
@@ -452,7 +452,13 @@ impl Dct3Machine {
         self.hardware.borrow().mad2.lcd.clone()
     }
 
-    /// Are the display and the keys lit?
+    /// Changes with each change of the picture and of the light.
+    pub fn picture_serial(&self) -> u64 {
+        let mad2 = &self.hardware.borrow().mad2;
+        mad2.lcd.received * 2 + u64::from(mad2.lit())
+    }
+
+    /// Is the light of the display on?
     pub fn lit(&self) -> bool {
         self.hardware.borrow().mad2.lit()
     }

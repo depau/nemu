@@ -11,14 +11,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui;
-use nemu_host::{first_model, has_firmware, taken_over, Files, Phone, RANGE_FILE};
+use nemu_host::{first_model, has_firmware, models, taken_over, Files, Model, Phone, RANGE_FILE};
 
 const HELP: &str = "\
-Usage: nemu [FIRMWARE] [--phone FOLDER] [--card FILE] [--no-jit] [--quick-start]
+Usage: nemu [FIRMWARE] [--model CODE] [--phone FOLDER] [--card FILE] [--no-jit] [--quick-start]
 
-  FIRMWARE        folder with the firmware files of the Nokia 2700 classic (RM-561), or one
-                  above it. Of several versions, the newest. Tested with 9.98. Without it, Nemu looks for a folder \"firmware\" here, next
+  FIRMWARE        folder with the firmware files of the model, or one above it. Of several
+                  versions, the newest. Without it, Nemu looks for a folder \"firmware\" here, next
                   to the program and above both, and then in its data folder.
+  --model CODE    RM-561, the Nokia 2700 classic (tested with firmware 9.98), or NHM-5, the
+                  Nokia 3310 (tested with 5.79). Without it, RM-561.
   --phone FOLDER  the saved phone, made if it does not exist. Give a second window another one.
   --card FILE     the image of a memory card, made with 1 GB if it does not exist. Without
                   it, the menu Phone can put one in, which is kept with the phone.
@@ -26,7 +28,7 @@ Usage: nemu [FIRMWARE] [--phone FOLDER] [--card FILE] [--no-jit] [--quick-start]
   --quick-start   start in about 3 s instead of 8, without the startup tune
   --help          this text
 
-Without --phone, the phone is in RM-561 in Nemu's data folder: ~/.local/share/nemu on Linux,
+Without --phone, the phone is in the folder RM-561 or NHM-5 in Nemu's data folder: ~/.local/share/nemu on Linux,
 ~/Library/Application Support/nemu on macOS, %APPDATA%\\nemu on Windows.
 F1 in the window shows the keys.";
 
@@ -50,6 +52,7 @@ fn search_firmware(data: Option<&Path>) -> Option<PathBuf> {
 }
 
 struct Arguments {
+    model: Arc<Model>,
     firmware: Option<PathBuf>,
     phone: Option<PathBuf>,
     card: Option<PathBuf>,
@@ -59,10 +62,15 @@ struct Arguments {
 
 /// `None` if the user wants the help.
 fn arguments(mut given: impl Iterator<Item = std::ffi::OsString>) -> Result<Option<Arguments>, String> {
-    let mut arguments = Arguments { firmware: None, phone: None, card: None, no_jit: false, quick_start: false };
+    let mut arguments = Arguments { model: first_model(), firmware: None, phone: None, card: None, no_jit: false, quick_start: false };
     while let Some(argument) = given.next() {
         match argument.to_str() {
             Some("--help" | "-h") => return Ok(None),
+            Some("--model") => {
+                let code = given.next().ok_or("--model needs a code, such as NHM-5")?;
+                let model = models().iter().find(|m| code.eq_ignore_ascii_case(&m.model));
+                arguments.model = model.ok_or("this Nemu does not know that model, see --help")?.clone();
+            }
             Some("--phone") => arguments.phone = Some(given.next().ok_or("--phone needs a folder")?.into()),
             Some("--card") => arguments.card = Some(given.next().ok_or("--card needs a file")?.into()),
             Some("--no-jit") => arguments.no_jit = true,
@@ -94,7 +102,7 @@ fn run() -> Result<(), String> {
         println!("{HELP}");
         return Ok(());
     };
-    let (data, model) = (data_folder(), first_model());
+    let (data, model) = (data_folder(), arguments.model);
     let folder = arguments.phone.or_else(|| data.as_ref().map(|data| data.join(&model.model)));
     let folder = folder.ok_or("found no data folder; give one with --phone")?;
     // The app for several phones has moved it.
@@ -113,7 +121,7 @@ fn run() -> Result<(), String> {
     let context = egui::Context::default();
     context.set_embed_viewports(false); // eframe does this only for a context of its own
     let repaint = context.clone();
-    let phone = Arc::new(Phone::open(moved.as_ref().unwrap_or(&folder), Files { firmware, card: arguments.card, no_jit: arguments.no_jit, quick_start: arguments.quick_start, range }, move || repaint.request_repaint())?);
+    let phone = Arc::new(Phone::open(moved.as_ref().unwrap_or(&folder), Files { model: Some(model), firmware, card: arguments.card, no_jit: arguments.no_jit, quick_start: arguments.quick_start, range }, move || repaint.request_repaint())?);
     phone.start();
     let _save = SaveAtEnd(phone.clone());
     window::show(context, phone, &folder).map_err(|e| e.to_string())

@@ -8,7 +8,7 @@ mod dct3;
 mod fpsx;
 
 pub use about::{about_file, about_flash, About, Part};
-pub use dct3::{load_fls, Dct3Error};
+pub use dct3::{about_fls, is_fls, load_fls, Dct3Error};
 pub use fpsx::{load_fpsx, Certificate, FpsxError, FpsxImage, FpsxRecord};
 
 /// Raw flash contents: offset into the chip + bytes.

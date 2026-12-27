@@ -7,6 +7,11 @@
 // of NHM-5NX, "3390 manual" the System Module manual of the NPB-1, which has the same chips,
 // "Blacksphere" the project's archived pages, "bitplane" the documents of nokia-dct3-re.
 model "NHM-5" format=1 family="dct3" name="Nokia 3310" {
+    firmware-links {
+        // Looked at on 2026-12-27: a plain list of files that anybody can open.
+        link "https://cosconor.fr/GSM/Nokia/Netmonitor/DCT-3/Nokia%203310/Flash%20Files/" "\"3310 v6.39 Converted MCU+PPM B.fls\", 1.8 MB, no account"
+    }
+
     component "soc" evidence="H" {
         // MAD2WD1 on the schematic, with ROM6 in the DSP.
         // Disputed: the version it reports in its register 0. djr read 0xA1 from a real 3310,
@@ -41,8 +46,15 @@ model "NHM-5" format=1 family="dct3" name="Nokia 3310" {
 
     component "lcd" width=84 height=48 evidence="H" {
         // One bit for each pixel. Whether the modules had the original chip or a compatible one
-        // is not known. The backlight is yellow-green (570 nm); one signal lights it and the keys.
+        // is not known. The backlight is yellow-green (570 nm).
         controller "pcd8544"
+        // From photographs, see android/design/nhm5.md: width and height of a pixel in relation to
+        // each other, the empty border in pixels, at the sides and above and below, and the colours
+        // of an empty pixel and of a dark one, 0xRRGGBB. That of the light is an estimate.
+        pixel-shape 4 5 evidence="M"
+        border 4 2 evidence="M"
+        colours-unlit 0x7B866A 0x1F251C evidence="M"
+        colours-lit 0xA9C53F 0x1C2A14 evidence="I"
     }
 
     // Rows are bits 0 to 4 of register 0x28, driven low one at a time; columns are bits 1 to 4

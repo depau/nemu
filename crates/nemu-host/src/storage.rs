@@ -3,6 +3,7 @@
 //! | File | Content |
 //! |---|---|
 //! | `state/nor.bin`, `state/rtc.bin` | the flash and the clock, as the Android app saves them |
+//! | `state/sim.bin` | what the phone wrote to a SIM card that Nemu made, if it has one |
 //! | `state/nor.hashes` | tells the next save whether the flash has changed |
 //! | `card.img` | the memory card, if the phone has one |
 //! | `phone.txt` | the identity and the fake SIM, see [`Settings`] |
@@ -25,15 +26,24 @@ use nemu_family_rap::identity::{self, Identity};
 use crate::phone::milliseconds;
 
 const RTC_SIZE: usize = 8;
+pub(crate) const SIM: &str = "sim.bin";
 /// Hashed at a time, to see whether the flash has changed. With another size in a later build the
 /// next save writes all once more.
 const BLOCK_SIZE: usize = 0x2_0000;
 /// Of a new memory card. The file takes only the space that is used.
 const CARD_SIZE: u64 = 1 << 30;
 
+/// What a phone keeps besides its flash.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Rest {
+    /// The registers of its clock, or whatever its family has in their place.
+    pub rtc: [u16; 4],
+    pub sim: Option<Vec<u8>>,
+}
+
 pub(crate) struct Saved {
     pub flash: Vec<u8>,
-    pub rtc: [u16; 4],
+    pub rest: Rest,
     /// When it was saved. It is the time of `rtc.bin`, so it survives a trip through the app.
     pub at: SystemTime,
 }
@@ -167,13 +177,18 @@ impl Storage {
         let (flash, rtc) = (read("nor.bin")?, read("rtc.bin")?);
         let time = fs::metadata(dir.join("rtc.bin")).and_then(|m| m.modified());
         let at = time.map_err(|e| format!("{}: {e}", dir.display()))?;
-        Ok(Some(Saved { flash, at, rtc: std::array::from_fn(|i| u16::from_le_bytes([rtc[2 * i], rtc[2 * i + 1]])) }))
+        let rtc = std::array::from_fn(|i| u16::from_le_bytes([rtc[2 * i], rtc[2 * i + 1]]));
+        let sim = match fs::read(dir.join(SIM)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            sim => Some(sim.map_err(|e| format!("{}: {e}", dir.join(SIM).display()))?),
+        };
+        Ok(Some(Saved { flash, at, rest: Rest { rtc, sim } }))
     }
 
-    /// `at` is when `rtc` was read, and `learned` what the JIT says, or nothing.
-    pub fn save(&self, flash: &[u8], rtc: [u16; 4], at: SystemTime, learned: &[u8]) -> Result<(), String> {
+    /// `at` is when the clock was read, and `learned` what the JIT says, or nothing.
+    pub fn save(&self, flash: &[u8], rest: &Rest, at: SystemTime, learned: &[u8]) -> Result<(), String> {
         let _held = self.hold();
-        save(flash, rtc, at, &self.folder.join("state")).map_err(|e| reason(&e))?;
+        save(flash, rest, at, &self.folder.join("state")).map_err(|e| reason(&e))?;
         keep_learned(&self.folder, learned);
         Ok(())
     }
@@ -308,10 +323,11 @@ fn block_hashes(flash: &[u8]) -> Vec<u8> {
 
 /// Write the files into a new directory, move the old one aside, put the new one in its
 /// place. Every step leaves one complete save; [`recover`] finishes what a kill interrupted.
-/// If the flash has not changed, only the clock is written, or the phone's clock would go
-/// back at the next start.
-fn save(flash: &[u8], rtc: [u16; 4], at: SystemTime, dir: &Path) -> io::Result<()> {
-    let (hashes, rtc) = (block_hashes(flash), rtc.map(u16::to_le_bytes));
+/// If flash and SIM card have not changed, only the clock is written, or the phone's clock would
+/// go back at the next start.
+fn save(flash: &[u8], rest: &Rest, at: SystemTime, dir: &Path) -> io::Result<()> {
+    let (mut hashes, rtc) = (block_hashes(flash), rest.rtc.map(u16::to_le_bytes));
+    hashes.extend(rest.sim.iter().flat_map(|sim| block_hashes(sim)));
     if fs::read(dir.join("nor.hashes")).is_ok_and(|saved| saved == hashes) {
         let part = dir.join("rtc.part");
         write_as_of(&part, rtc.as_flattened(), at)?;
@@ -323,6 +339,9 @@ fn save(flash: &[u8], rtc: [u16; 4], at: SystemTime, dir: &Path) -> io::Result<(
     let written = (|| {
         fs::create_dir(&new)?;
         write(&new.join("nor.bin"), flash)?;
+        if let Some(sim) = &rest.sim {
+            write(&new.join(SIM), sim)?;
+        }
         write_as_of(&new.join("rtc.bin"), rtc.as_flattened(), at)?;
         write(&new.join("nor.hashes"), &hashes)?;
         sync_folder(&new)
@@ -412,6 +431,10 @@ mod tests {
     use super::testing::*;
     use super::*;
 
+    fn rtc(rtc: [u16; 4]) -> Rest {
+        Rest { rtc, sim: None }
+    }
+
     #[test]
     fn a_save_replaces_the_old_one_or_leaves_it() {
         let temp = Temp::new("save");
@@ -420,26 +443,32 @@ mod tests {
         fs::write(dir.join("nor.bin"), b"from the app").unwrap();
         let mut flash = vec![0xFF; 2 * BLOCK_SIZE];
 
-        save(&flash, [1, 2, 3, 4], SystemTime::now(), &dir).unwrap();
+        save(&flash, &rtc([1, 2, 3, 4]), SystemTime::now(), &dir).unwrap();
         assert_eq!(fs::read(dir.join("nor.bin")).unwrap(), flash);
         assert_eq!(fs::read(dir.join("rtc.bin")).unwrap(), [1, 0, 2, 0, 3, 0, 4, 0]);
 
         // The same flash: only the clock is written.
         fs::write(dir.join("nor.bin"), b"untouched").unwrap();
-        save(&flash, [9; 4], SystemTime::now(), &dir).unwrap();
+        save(&flash, &rtc([9; 4]), SystemTime::now(), &dir).unwrap();
         assert_eq!(fs::read(dir.join("rtc.bin")).unwrap()[0], 9);
         assert_eq!(fs::read(dir.join("nor.bin")).unwrap(), b"untouched");
 
         // The new directory cannot be made: the old save stays.
         flash[BLOCK_SIZE] = 0;
         fs::write(dir.with_extension("new"), b"in the way").unwrap();
-        assert!(save(&flash, [9; 4], SystemTime::now(), &dir).is_err());
+        assert!(save(&flash, &rtc([9; 4]), SystemTime::now(), &dir).is_err());
         assert_eq!(fs::read(dir.join("nor.bin")).unwrap(), b"untouched");
 
         fs::remove_file(dir.with_extension("new")).unwrap();
-        save(&flash, [9; 4], SystemTime::now(), &dir).unwrap();
+        save(&flash, &rtc([9; 4]), SystemTime::now(), &dir).unwrap();
         assert_eq!(fs::read(dir.join("nor.bin")).unwrap()[BLOCK_SIZE], 0);
         assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 1, "a leftover");
+
+        // The same flash, but another SIM card.
+        for sim in [b"one", b"two"] {
+            save(&flash, &Rest { sim: Some(sim.into()), ..rtc([9; 4]) }, SystemTime::now(), &dir).unwrap();
+            assert_eq!(fs::read(dir.join(SIM)).unwrap(), sim);
+        }
     }
 
     #[test]
@@ -482,7 +511,7 @@ mod tests {
         let flash = vec![1; FLASH];
         for time in [at(1_000_000_000), at(1_100_000_000)] {
             // the second one writes only the clock
-            storage.save(&flash, [0; 4], time, &[]).unwrap();
+            storage.save(&flash, &rtc([0; 4]), time, &[]).unwrap();
             assert_eq!(storage.load().unwrap().unwrap().at, time);
         }
     }
@@ -517,7 +546,7 @@ mod tests {
         assert_eq!(storage.learned(), None);
         let flash = vec![1; 1 << 20];
         for (learned, kept) in [(&b"one"[..], b"one"), (b"", b"one"), (b"two", b"two")] {
-            storage.save(&flash, [0; 4], SystemTime::now(), learned).unwrap();
+            storage.save(&flash, &rtc([0; 4]), SystemTime::now(), learned).unwrap();
             assert_eq!(storage.learned().unwrap(), kept);
         }
         let file = File::options().write(true).open(temp.0.join(LEARNED)).unwrap();
@@ -546,7 +575,7 @@ mod tests {
         let storage = Storage::open(&temp.0).unwrap();
         assert!(!storage.settings().unwrap().fake_sim, "it was used without one");
         assert_eq!(storage.load().unwrap().unwrap().flash[0], 7);
-        storage.save(&vec![8; FLASH], [0; 4], SystemTime::now(), &[]).unwrap();
+        storage.save(&vec![8; FLASH], &rtc([0; 4]), SystemTime::now(), &[]).unwrap();
         assert_eq!(storage.load().unwrap().unwrap().flash[0], 8);
         let mut first = [0];
         io::Read::read_exact(&mut File::open(temp.0.join("nor.bin")).unwrap(), &mut first).unwrap();

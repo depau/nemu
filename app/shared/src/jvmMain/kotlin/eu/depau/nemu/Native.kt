@@ -147,6 +147,8 @@ internal object Native {
     const val WAITS = 256
     /** The display is on. Already while the phone is [STARTING]: show [picture] then, for the phone's animation. */
     const val LIT = 512
+    /** The light of the display and the keys is on. A display like that of the 3310 can be read without it, too. */
+    const val LIGHT = 1024
 
     /**
      * Rare things, as JSON. Only the keys that there is something to say about:
@@ -554,7 +556,7 @@ internal object Native {
     /**
      * The models that Nemu knows, as JSON. Nothing about a model is fixed in this interface. Slow.
      * ```
-     * [{"model": "RM-561", "name": "Nokia 2700 classic", "width": 240, "height": 320,
+     * [{"model": "RM-561", "name": "Nokia 2700 classic", "width": 240, "height": 320, "pixelShape": [1, 1],
      *   "keys": {"0": 0, …, "9": 9, "star": 10, "hash": 11, "up": 12, "down": 13, "left": 14, "right": 15,
      *            "centre": 16, "soft_left": 17, "soft_right": 18, "call": 19, "end": 20},
      *   "can": ["card", "cable", "bluetooth", "fakeSim", "fakeNetwork"],
@@ -563,6 +565,8 @@ internal object Native {
      *                  "content": "mh_black", "products": ["0579811"], "bundled": true, "phones": ["…"]}, …],
      *   "firmwareLinks": [{"address": "https://…", "host": "archive.org", "label": "Internet Archive, …"}, …]}]
      * ```
+     * - `width`, `height`: of the display in pixels, with its border. `pixelShape`: width and height of one
+     *   pixel in relation to each other, such as [4, 5].
      * - `keys`: the keys that it has, by the names that skins use, with the numbers for [key]. A name
      *   has the same number in all models.
      * - `can`: what else it has, so that the app shows only that.
@@ -583,8 +587,8 @@ internal object Native {
     external fun models(): String
 
     /**
-     * Add the firmwares in these files, and in these folders and those inside them. Each needs three files: program (.mcusw),
-     * languages (.ppm…) and content (.image…). Nemu reads in the files what they are, for which model and
+     * Add the firmwares in these files, and in these folders and those inside them. Which files each needs is in
+     * `firmwareParts` of [models], such as program (.mcusw), languages (.ppm…) and content (.image…). Nemu reads in the files what they are, for which model and
      * which version; the names do not matter. A file that is here already can complete the set, so a second
      * content for a version can be added alone. The files are only read, and can be deleted afterwards.
      * ```

@@ -38,6 +38,12 @@ pub struct Board {
     pub(crate) power_key: String,
     /// What the ADC reads at its inputs.
     pub(crate) adc: [u16; 8],
+    /// Red, green and blue of an empty pixel and of a dark one, first with light, then without.
+    pub colours: [[[u8; 3]; 2]; 2],
+    /// Width and height of a pixel, in relation to each other.
+    pub pixel_shape: [u32; 2],
+    /// Empty pixels around the display, at each side and above and below.
+    pub border: [usize; 2],
     /// The channel with the voltage of the battery.
     pub(crate) voltage_channel: usize,
 }
@@ -107,6 +113,13 @@ impl Board {
         c.number("width", WIDTH as u32..=WIDTH as u32)?;
         c.number("height", HEIGHT as u32..=HEIGHT as u32)?;
         c.choice("controller", &["pcd8544"])?;
+        let mut two = |name, range| c.numbers(name, 2..=2, range).map(|two| [two[0], two[1]]);
+        let (pixel_shape, border) = (two("pixel-shape", 1..=16)?, two("border", 0..=16)?.map(|n| n as usize));
+        let mut colours = |name| {
+            let two = c.numbers(name, 2..=2, 0..=0xFF_FFFF)?;
+            Ok([two[0], two[1]].map(|rgb| [rgb >> 16, rgb >> 8, rgb].map(|part| part as u8)))
+        };
+        let colours = [colours("colours-lit")?, colours("colours-unlit")?];
         c.finish()?;
 
         let mut c = p.take("keypad")?;
@@ -155,7 +168,17 @@ impl Board {
         let (model, name) = (p.model.clone(), p.name.clone());
         let firmware_links = std::mem::take(&mut p.firmware_links);
         p.finish(&COMPONENTS)?;
-        Ok(Board { model, name, firmware_links, version, flash, flash_ids, flash_blocks, settings, ram, row_lines, column_lines, keys, power_key, adc, voltage_channel: channels[0] })
+        Ok(Board { model, name, firmware_links, version, flash, flash_ids, flash_blocks, settings, ram, row_lines, column_lines, keys, power_key, adc, colours, pixel_shape, border, voltage_channel: channels[0] })
+    }
+
+    /// The size of the flash in bytes.
+    pub fn flash_size(&self) -> usize {
+        self.flash as usize
+    }
+
+    /// How much of the flash belongs to the firmware. After it come the settings of the user.
+    pub fn firmware_size(&self) -> usize {
+        self.settings.start
     }
 
     /// Width and height of the display.
