@@ -210,6 +210,13 @@ impl<'a> Look<'a> {
         }
         let Some(kind) = kind else {
             if chosen {
+                let mut start = Vec::new();
+                let _ = File::open(path).and_then(|file| file.take(START as u64).read_to_end(&mut start));
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let size = path.metadata().map_or(0, |m| m.len());
+                if let Some(why) = web_page(&start, &name).or_else(|| crate::downloads::cut_off(&name, size)) {
+                    return self.problems.push(why);
+                }
                 problem("it is no firmware file.");
             }
             return;
@@ -359,6 +366,15 @@ fn kind(path: &Path) -> io::Result<Option<Kind>> {
     let mut start = Vec::new();
     file.by_ref().take(START as u64).read_to_end(&mut start)?;
     Ok(kind_of(&start, size))
+}
+
+/// Browsers save the page of a login or an error under the name of the file. Then this says so.
+pub(crate) fn web_page(start: &[u8], name: &str) -> Option<String> {
+    let text = String::from_utf8_lossy(start).to_lowercase();
+    let text = text.trim_start_matches('\u{feff}').trim_start();
+    let is_page = ["<!doctype html", "<html", "<head", "<?xml"].iter().any(|tag| text.starts_with(tag));
+    let login = crate::downloads::login_host().map(|host| format!(" Log in at {host} first, then download it.")).unwrap_or_default();
+    is_page.then(|| format!("{name} is a web page, not the firmware.{login}"))
 }
 
 /// The same from the first [`START`] bytes.

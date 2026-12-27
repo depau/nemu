@@ -36,6 +36,7 @@ import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
 private fun JsonObject.list(name: String) = (this[name] as? JsonArray).orEmpty()
+private fun JsonObject.texts(name: String) = list(name).map { it.jsonPrimitive.content }
 
 /** From what the native side says about it. */
 private fun model(json: JsonObject) = Model(
@@ -46,7 +47,8 @@ private fun model(json: JsonObject) = Model(
         val firmware = it.jsonObject
         Firmware(
             firmware.text("id"), firmware.text("version"), firmware.text("content"), firmware.boolean("bundled"),
-            firmware.list("phones").map { id -> id.jsonPrimitive.content },
+            firmware.texts("phones"), languageNames(firmware.texts("speaks")), firmware.texts("products").zip(firmware.texts("descriptions")),
+            (firmware["changed"] as? JsonObject)?.text("by"),
         )
     }.sortedBy { !it.bundled },
     json.list("identifiers").map { it.jsonPrimitive.content }.toSet(),
@@ -55,6 +57,31 @@ private fun model(json: JsonObject) = Model(
     json.list("pixelShape").map { it.jsonPrimitive.float }.let { (width, height) -> width / height },
     json.list("can").map { it.jsonPrimitive.content }.toSet(),
 )
+
+private fun variant(json: JsonObject, there: Boolean, download: Download? = null) = Variant(
+    json.text("id"), json.text("product"), json.text("version"), json.text("description"), json.text("colour"),
+    languageNames(json.texts("languages")), json.texts("games").sortedBy { !it.startsWith("Snake") }, json.long("size"), there,
+    json.texts("missing"), download,
+)
+
+private fun download(json: JsonObject) = Download(
+    json.text("address"), json.text("host"), json.boolean("account"), json.text("installer"), json.boolean("unpack"),
+    json.long("suggested").toInt(), (json["changed"] as? JsonObject)?.let { it.text("by") to it.text("from") },
+)
+
+/** It is this one, as far as the lists of Nemu say. */
+private fun Firmware.same(variant: Variant) = version == variant.version &&
+    if (variant.product.length > 1) products.any { it.first == variant.product }
+    else changedBy == variant.download?.changed?.first && languages == variant.languages
+
+/** A file at a path. */
+class FileChosen(path: String) : Chosen {
+    private val file = File(path)
+    override val name: String get() = file.name
+    override val size get() = file.length()
+    override suspend fun <T> open(use: suspend (String) -> T) = use(file.path)
+    override suspend fun copy(): String = file.path
+}
 
 private fun entry(json: JsonObject, models: List<Model>) = Entry(
     json.text("id"), json.text("name"), models.first { it.id == json.text("model") }, json.text("skin"),
@@ -171,22 +198,66 @@ class Phones(private val scope: CoroutineScope) : Store {
         read()
     }
 
-    override suspend fun addFirmware(paths: List<String>): AddedFirmware {
-        val answer = Json.parseToJsonElement(slowly { Native.addFirmware(paths.toTypedArray()) }).jsonObject
+    override suspend fun addFirmware(paths: List<String>) = added(slowly { Native.addFirmware(paths.toTypedArray()) })
+
+    private suspend fun added(result: String): AddedFirmware {
+        val answer = Json.parseToJsonElement(result).jsonObject
         read()
         fun model(json: JsonObject) = models.first { it.id == json.text("model") }
-        fun names(list: String) = answer.list(list).map { it.jsonObject }.map { json ->
-            model(json).let { model -> model to model.firmwares.find { it.id == json.text("id") }?.name.orEmpty() }
+        fun firmwares(list: String) = answer.list(list).map { it.jsonObject }.mapNotNull { json ->
+            model(json).let { model -> model.firmwares.find { it.id == json.text("id") }?.let { model to it } }
         }
         return AddedFirmware(
-            names("added"), names("known"),
+            firmwares("added"), firmwares("known"),
             answer.list("incomplete").map { it.jsonObject }.map { json ->
                 val found = json.list("parts").map { it.jsonObject }.filter { it.textOrNull("file") != null }
-                Incomplete(model(json), json.text("version"), found.map { it.text("name") }.toSet())
+                Incomplete(model(json), json.text("version"), found.map { it.text("name") }.toSet(), found.map { it.text("file") }.toSet())
             },
             answer.list("problems").map { it.jsonPrimitive.content },
         )
     }
+
+    override suspend fun downloads(model: Model): List<Variant> = withContext(Dispatchers.IO) {
+        Json.parseToJsonElement(Native.knownFirmware(model.id)).jsonArray.map { it.jsonObject }.map { json ->
+            val new = variant(json, false, download(json))
+            if (model.firmwares.any { it.same(new) }) variant(json, true, new.download) else new
+        }
+    }
+
+    override suspend fun open(file: Chosen, progress: (Float) -> Unit): Package? {
+        suspend fun look(path: String): JsonObject {
+            // It opens the file itself before it returns.
+            return Json.parseToJsonElement(job(progress) { Native.openPackage(path, file.name) }).jsonObject
+        }
+        val found = file.open { look(it) }
+        // One that comes from the internet may be a stream.
+        return opened(if (found.boolean("copy")) look(file.copy()) else found)
+    }
+
+    override suspend fun open(file: Package, installer: Installer, progress: (Float) -> Unit) =
+        opened(Json.parseToJsonElement(job(progress) { Native.openInstaller(file.number, installer.name) }).jsonObject)!!
+
+    private fun opened(json: JsonObject): Package? {
+        val number = json.long("package")
+        if (number == 0L) return null
+        return Package(
+            number, json.list("variants").map { it.jsonObject }.map { variant(it, it.text("firmwareId").isNotEmpty()) },
+            json.list("installers").map { it.jsonObject }.map { Installer(it.text("name"), it.long("size")) }, json.long("from").toInt(),
+        )
+    }
+
+    override suspend fun addFirmware(file: Package, variants: List<Variant>, progress: (Float) -> Unit): AddedFirmware {
+        val ids = variants.map { it.id }.toTypedArray()
+        try {
+            return added(job(progress) { Native.addFromPackage(file.number, ids) })
+        } catch (e: CancellationException) {
+            withContext(NonCancellable) { read() } // those that were complete
+            throw e
+        }
+    }
+
+    override fun close(file: Package) = Native.closePackage(file.number)
+    override val language get() = languageName(Locale.getDefault().language)
 
     override suspend fun removeFirmware(model: Model, firmware: Firmware) {
         slowly { Native.removeFirmware(model.id, firmware.id) }

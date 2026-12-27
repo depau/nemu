@@ -63,6 +63,10 @@ impl Window {
         fits.then(|| Window { file: self.file.clone(), start: self.start + start, len, at: 0 })
     }
 
+    pub fn len(&self) -> u64 {
+        self.len
+    }
+
     /// The bytes from here, fewer at the end.
     pub fn peek(&self, at: u64, most: usize) -> io::Result<Vec<u8>> {
         let mut bytes = Vec::new();

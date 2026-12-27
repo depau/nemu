@@ -12,6 +12,7 @@
         {
           "address": "https://archive.org/login?referer=%2Fdownload%2FNokia_BB5_firmwares%2Fnon-Symbian%2F2700c%2520RM-561.zip%2F{file}",
           "label": "Internet Archive, free account needed",
+          "account": true,
           "note": "The installers in 2700c RM-561.zip. Without a login there is only an error, so the address goes over the login page, which goes on at once if one is logged in. One installer has only programs for a computer, and rm561_CareDP_9.1_OperatorDP.exe is damaged: both have no variants.",
           "files": [
             {"name": "rm561_CareDP_4.0_07.15.exe", "size": 114199955, "crc": "6a0e5f02", "variants": [

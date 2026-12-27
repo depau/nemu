@@ -89,6 +89,7 @@ One file for all models. It is part of the program now, and is to come from the 
 - `suggested`: what "Add firmware" shows first, in this order: product code, a space and version, or only the version if there is no code. Each must be in one of the files.
 - `pages`: for looking around. `sources`: where single files are. The name of the file goes to the place of `{file}` in the address, encoded; twice if there is a `?` before it. Only `https://`.
 - `label`: what the user reads beside the name of the host, up to 100 letters. Say whether an account is needed.
+- `account` in a source: `true` if only people with an account there get the files.
 - `size` in bytes and `crc` (CRC-32, hexadecimal) are those of the file as it is downloaded. Nemu recognises it by them.
 - `variants`: what is in the file. Empty if there is no firmware in it or if it is damaged. For a language pack of the 3310, `product` is its letter. `product`, `languages`, `games` and `description` can be left out.
 - `changed` in a file: `{"by": "…", "from": "5.57", "crc": "…"}` if somebody has changed the maker's firmware. `crc` is that of the firmware itself, as Nemu stores it.

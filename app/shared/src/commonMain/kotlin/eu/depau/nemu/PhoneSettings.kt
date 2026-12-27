@@ -210,7 +210,11 @@ private fun EraseDialog(entry: Entry, close: () -> Unit, erase: (Firmware?) -> U
                 Arrangement.spacedBy(16.dp), Alignment.CenterVertically,
             ) {
                 RadioButton(firmware == chosen, null)
-                Text(firmware.name, color = MaterialTheme.colorScheme.onSurface)
+                Column {
+                    Text(firmware.name, color = MaterialTheme.colorScheme.onSurface)
+                    // Those of a 3310 have the same name.
+                    if (firmware.languages.isNotEmpty()) Text(languages(firmware.languages), style = MaterialTheme.typography.bodySmall)
+                }
             }
         }
     }) { erase(chosen) }

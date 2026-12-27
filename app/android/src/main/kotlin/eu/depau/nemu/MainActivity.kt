@@ -8,7 +8,6 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.Bundle
 import android.provider.DocumentsContract
-import android.provider.OpenableColumns
 import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -58,27 +57,20 @@ class MainActivity : ComponentActivity() {
     private val one = registerForActivityResult(ActivityResultContracts.OpenDocument()) { picked.complete(listOfNotNull(it)) }
     private val several = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { picked.complete(it) }
 
-    /** Files that the user chooses, as copies that the native side can read. */
-    private suspend fun pick(many: Boolean): List<String> {
+    /** Files that the user chooses. */
+    private suspend fun look(many: Boolean): List<Chosen> {
         picked.cancel()
         picked = CompletableDeferred()
         if (many) several.launch(arrayOf("*/*")) else one.launch(arrayOf("*/*"))
         val chosen = picked.await()
-        return withContext(Dispatchers.IO) {
-            val folder = File(cacheDir, "picked").apply { deleteRecursively(); mkdirs() }
-            try {
-                chosen.map { uri ->
-                    val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                        ?.use { if (it.moveToFirst()) it.getString(0) else null }
-                    val to = File(folder, File(name ?: "file").name)
-                    contentResolver.openInputStream(uri)!!.use { from -> to.outputStream().use(from::copyTo) }
-                    to.path
-                }
-            } catch (e: IOException) {
-                println("picked: $e")
-                throw Refused("the file cannot be read")
-            }
-        }
+        return withContext(Dispatchers.IO) { chosen.map { UriChosen(applicationContext, it) } }
+    }
+
+    /** The same as copies that the native side can read. */
+    private suspend fun pick(many: Boolean): List<String> {
+        val chosen = look(many)
+        withContext(Dispatchers.IO) { picked(this@MainActivity).deleteRecursively() }
+        return chosen.map { it.copy() }
     }
 
     private var place = CompletableDeferred<Uri?>()
@@ -184,7 +176,8 @@ class MainActivity : ComponentActivity() {
                 screen?.question = Question.RESTART
             },
             pick = ::pick,
-            forget = { File(cacheDir, "picked").deleteRecursively() },
+            look = { look(true) },
+            forget = { picked(this).deleteRecursively() },
             save = ::save,
             preferences = app.preferences,
             haptics = app.haptics,

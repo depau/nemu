@@ -59,6 +59,11 @@ object NoSkins : Skins {
     override suspend fun preview(skin: Skin, width: Int): ImageBitmap = throw AssertionError()
 }
 
+class FakeChosen(override val name: String, override val size: Long = 1000) : Chosen {
+    override suspend fun <T> open(use: suspend (String) -> T) = use("/$name")
+    override suspend fun copy() = "/$name"
+}
+
 /** Phones that are only in memory. What it is told to do is in [log]. */
 class FakeStore(vararg entries: Entry) : Store {
     val log = mutableListOf<String>()
@@ -88,6 +93,20 @@ class FakeStore(vararg entries: Entry) : Store {
         work("files $paths")
         return files
     }
+    var known = emptyList<Variant>()
+    override suspend fun downloads(model: Model) = known
+
+    /** What is in the packages, by the name of the file or the installer. */
+    val packages = mutableMapOf<String, Package>()
+    override suspend fun open(file: Chosen, progress: (Float) -> Unit) = packages[file.name].also { work("open ${file.name}") }
+    override suspend fun open(file: Package, installer: Installer, progress: (Float) -> Unit) =
+        packages.getValue(installer.name).also { work("open ${installer.name} in ${file.number}") }
+    override suspend fun addFirmware(file: Package, variants: List<Variant>, progress: (Float) -> Unit): AddedFirmware {
+        work("add ${variants.map { it.id }} of ${file.number}")
+        return files
+    }
+    override fun close(file: Package) { log += "close ${file.number}" }
+    override val language = "Italian"
     override suspend fun removeFirmware(model: Model, firmware: Firmware) = work("remove ${firmware.id}")
     override suspend fun export(entry: Entry, to: String, card: Boolean, progress: (Float) -> Unit) = work("export ${entry.id} $to $card")
     override fun exportName(entry: Entry) = "${entry.name}.nemu"

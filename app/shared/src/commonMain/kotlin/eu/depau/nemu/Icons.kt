@@ -33,6 +33,8 @@ object Icons {
     val Done = lines(1.8f, "M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0zM8 12.500l2.800 2.800l5.400 -6")
     val Disc = lines(1.8f, "M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0zM9.500 12a2.500 2.500 0 1 0 5 0a2.500 2.500 0 1 0 -5 0z")
     val Out = lines(1.8f, "M13.500 4.500H19.500V10.500M19.500 4.500L11 13M17.500 13.500V18.500a1 1 0 0 1 -1 1H5.500a1 1 0 0 1 -1 -1V7.500a1 1 0 0 1 1 -1H10.500")
+    val Search = lines(1.8f, "M4 10.500a6.500 6.500 0 1 0 13 0a6.500 6.500 0 1 0 -13 0zM15.300 15.300L20 20")
+    val Close = lines(1.8f, "M6 6l12 12M18 6l-12 12")
     val Info = lines(1.8f, "M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0zM12 11v5.500M12 7.600v.1")
 
     private fun lines(width: Float, path: String) = icon(width, false, path)

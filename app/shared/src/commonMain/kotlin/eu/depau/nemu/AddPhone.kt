@@ -1,7 +1,6 @@
 package eu.depau.nemu
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,8 +24,6 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -44,14 +41,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
@@ -91,6 +86,13 @@ class Draft(models: List<Model>, model: Model) {
             Step.ADD_FIRMWARE -> lacked
             Step.NAME -> true
         }
+    }
+
+    /** Firmware for [ADD_FIRMWARE][Step.ADD_FIRMWARE] or [CHOOSE_FIRMWARE][Step.CHOOSE_FIRMWARE] is there now. */
+    fun added(models: List<Model>, new: Firmware) {
+        update(models)
+        firmware = new
+        if (step == Step.ADD_FIRMWARE) step = Step.NAME
     }
 
     /** One step back. False on the first one. */
@@ -148,21 +150,28 @@ fun AddPhone(pages: Pages, store: Store, ways: Ways, dialog: Boolean) {
             LinearProgressIndicator({ (at + 1f) / steps.size }, Modifier.fillMaxWidth().padding(horizontal = side).clearAndSetSemantics {}, drawStopIndicator = {})
             Text("Step ${at + 1} of ${steps.size}", Modifier.padding(side, 8.dp), style = MaterialTheme.typography.bodySmall)
         }
+        val scroll = rememberScrollState()
         Column(
-            Modifier.weight(1f, fill = !dialog).verticalScroll(rememberScrollState()).padding(horizontal = side), Arrangement.spacedBy(12.dp),
+            Modifier.weight(1f, fill = !dialog).verticalScroll(scroll).padding(horizontal = side), Arrangement.spacedBy(12.dp),
         ) {
             if (steps.size > 1) Text(step.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
             when (step) {
                 Step.PHONE -> ChoosePhone(draft, store)
                 Step.CHOOSE_FIRMWARE -> ChooseFirmware(draft) { pages.go(Page.AddFirmware(draft.model.id)) }
-                Step.ADD_FIRMWARE -> FirmwareParts(draft.model, pages, store, ways)
+                Step.ADD_FIRMWARE -> Downloads(draft.model, pages, store, scroll)
                 Step.NAME -> NameAndSkin(draft, pages, store)
             }
         }
         Row(Modifier.fillMaxWidth().padding(side - 8.dp, 12.dp, side, 16.dp), Arrangement.SpaceBetween) {
             if (at > 0 || dialog) TextButton({ pages.back() }) { Text(if (at > 0) "Back" else "Cancel") } else Spacer(Modifier)
             if (step == Step.NAME) Button(add, enabled = draft.name.text.isNotBlank()) { Text("Add") }
-            else Button({ draft.step = steps[at + 1] }, enabled = step != Step.ADD_FIRMWARE || draft.model.firmwares.isNotEmpty()) { Text("Next") }
+            else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                // After the files, the next step follows by itself.
+                val there = draft.model.firmwares.isNotEmpty()
+                val choose = { pages.addFirmware(draft.model, store, ways) }
+                if (step == Step.ADD_FIRMWARE) if (there) TextButton(choose) { Text("Choose files") } else Button(choose) { Text("Choose files") }
+                if (step != Step.ADD_FIRMWARE || there) Button({ draft.step = steps[at + 1] }) { Text("Next") }
+            }
         }
     }
 }
@@ -220,20 +229,31 @@ private fun ColumnScope.ChooseFirmware(draft: Draft, add: () -> Unit) {
     LaunchedEffect(chosen) { draft.firmware = chosen }
     Column(Modifier.selectableGroup()) {
         for (firmware in draft.model.firmwares) Row(
-            Modifier.fillMaxWidth().selectable(firmware.id == chosen?.id, role = Role.RadioButton) { draft.firmware = firmware }.heightIn(min = 64.dp),
+            Modifier.fillMaxWidth().selectable(firmware.id == chosen?.id, role = Role.RadioButton) { draft.firmware = firmware }.heightIn(min = 64.dp).padding(vertical = 8.dp),
             Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
         ) {
             RadioButton(firmware.id == chosen?.id, null)
             Column {
                 Text(firmware.name, style = MaterialTheme.typography.bodyLarge)
-                Dim(origin(firmware))
+                AboutFirmware(firmware)
             }
         }
     }
     TextButton(add) { Text("Add firmware") }
 }
 
-fun origin(firmware: Firmware) = if (firmware.bundled) "Came with the app" else "Added by you"
+/** What tells it apart from others, and where it comes from. */
+@Composable
+fun AboutFirmware(firmware: Firmware) {
+    if (firmware.languages.isNotEmpty()) Dim(languages(firmware.languages))
+    // Some were made for dozens of codes.
+    firmware.products.firstOrNull()?.let { (code, description) ->
+        val more = firmware.products.size - 1
+        Dim(listOf(code, description).filter { it.isNotEmpty() }.joinToString(" · ") + if (more > 0) " and $more more" else "")
+    }
+    firmware.changedBy?.let { Dim("Changed by $it") }
+    Dim(if (firmware.bundled) "Came with the app" else "Added by you")
+}
 
 @Composable
 private fun ColumnScope.NameAndSkin(draft: Draft, pages: Pages, store: Store) {
@@ -252,58 +272,4 @@ private fun ColumnScope.NameAndSkin(draft: Draft, pages: Pages, store: Store) {
     )
     Section("Skin")
     SkinChoice(draft.skin ?: "", all, skins::preview, { pages.skins { draft.skin = it } }, 0.dp) { draft.skin = it }
-}
-
-/** The files that a firmware needs, the button to choose them, and where they can be found. */
-@Composable
-fun FirmwareParts(model: Model, pages: Pages, store: Store, ways: Ways, added: () -> Unit = {}) {
-    val scheme = MaterialTheme.colorScheme
-    /** The version and the parts that the files had; null before any were chosen. */
-    var found by remember(model.id) { mutableStateOf<Pair<String, Set<String>>?>(null) }
-    Column {
-        model.parts.forEachIndexed { i, part ->
-            if (i > 0) HorizontalDivider()
-            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                val (version, names) = found ?: ("" to emptySet())
-                Column(Modifier.weight(1f)) {
-                    Text("${part.name} · ${part.ending}", style = MaterialTheme.typography.bodyLarge)
-                    if (part.name in names) Dim(version)
-                }
-                if (found != null) if (part.name in names) Icon(Icons.Done, "There", tint = scheme.primary) else Dim("missing")
-            }
-        }
-    }
-    FilledTonalButton({
-        pages.work("Adding firmware…", "The firmware was not added") {
-            val files = ways.pick(true).ifEmpty { return@work }
-            val result = store.addFirmware(files)
-            val new = result.added + result.known
-            new.find { it.first.id == model.id }?.let { (_, name) -> found = name.substringBefore(" · ") to model.parts.map { it.name }.toSet() }
-                ?: result.incomplete.find { it.model.id == model.id }?.let { found = it.version to it.found }
-            for ((other, name) in result.added)
-                pages.say(if (other.id == model.id) "$name added" else "${name.substringBefore(" · ")} added to ${other.name}")
-            for ((_, name) in result.known) pages.say("$name is there already")
-            if (result.problems.isNotEmpty()) pages.fail("Not all files were added", result.problems.joinToString("\n\n"))
-            else if (new.any { it.first.id == model.id }) added()
-        }
-    }) { Text("Choose files") }
-    Dim("To see the version of a real phone, type *#0000# on it.")
-    if (model.links.isEmpty()) return
-    val browser = LocalUriHandler.current
-    Section("Where to find it", Modifier.padding(top = 8.dp))
-    Column {
-        model.links.forEachIndexed { i, link ->
-            if (i > 0) HorizontalDivider()
-            Row(
-                Modifier.fillMaxWidth().clickable(role = Role.Button) { browser.openUri(link.address) }.heightIn(min = 56.dp).padding(vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(link.label, overflow = TextOverflow.Ellipsis, maxLines = 1, style = MaterialTheme.typography.bodyLarge)
-                    Dim(link.host)
-                }
-                Icon(Icons.Out, "Opens the browser", Modifier.size(20.dp), scheme.onSurfaceVariant)
-            }
-        }
-    }
 }

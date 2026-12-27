@@ -783,7 +783,7 @@ internal object Native {
      *   "description": "EURO AE GRAY LATIN AUSTRI", "colour": "grey", "languages": ["en", "fr", "de", "it"],
      *   "games": ["Diamond Rush", "Rally 3D", "Snake III"], "size": 34737585,
      *   "firmwareId": "", "missing": []}, …],
-     *  "installers": [{"name": "rm561_CareDP_12.00_NDT_09.97.exe", "size": 129214454}, …]}
+     *  "from": 55, "installers": [{"name": "rm561_CareDP_12.00_NDT_09.97.exe", "size": 129214454}, …]}
      * ```
      * - `package`: for the calls below. 0: this is no package, use [addFirmware]. Nothing else is there then, but
      *   perhaps `"copy": true`: this descriptor cannot be read at any place, so copy it to a file first. Both are
@@ -802,6 +802,7 @@ internal object Native {
      *   - `size`: how many bytes will be read for it at most, about.
      *   - `firmwareId`: its id in [models] if it is there already, else "".
      *   - `missing`: names of the `firmwareParts` that are neither in the package nor here. It cannot be added then.
+     * - `from`: only with variants that Nemu knows: how many installers in the package they come from.
      * - `installers`: those in a .zip that Nemu does not know, for [openInstaller]. This or `variants` can be missing.
      *
      * It fails with a sentence for the user if there is no firmware in it, or if it is damaged.
@@ -831,7 +832,8 @@ internal object Native {
      * [{"id": "0581007 9.97", "product": "0581007", "version": "9.97", "description": "EURO AE GRAY LATIN AUSTRI",
      *   "colour": "grey", "languages": ["en", "fr", "de", "it"], "games": ["Diamond Rush", …], "suggested": 2,
      *   "installer": "rm561_CareDP_12.00_NDT_09.97.exe", "size": 129214454, "address": "https://archive.org/…",
-     *   "unpack": false, "changed": null, "host": "archive.org", "label": "Internet Archive, free account needed"}, …]
+     *   "unpack": false, "changed": null, "host": "archive.org", "label": "Internet Archive, free account needed",
+     *   "account": true}, …]
      * ```
      * - `id`: the same as in [openPackage], so what the user chose here can be added there without a question. The
      *   3310's .fls is no package: give it to [addFirmware]. Its `product` is empty. The 3310's other languages are
@@ -841,6 +843,7 @@ internal object Native {
      * - `unpack`: Nemu cannot unpack this file, a .rar. The user has to do it.
      * - `suggested`: 0, or 1 and up for a few that Nemu suggests, in this order.
      * - `size`: of the download.
+     * - `account`: only people with an account on that host get it.
      *
      * Show `host` and `label`, and only open `address` in the browser, as with `firmwareLinks` in [models]. This one is never from a user's file.
      */

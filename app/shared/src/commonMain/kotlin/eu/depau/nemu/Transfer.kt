@@ -63,10 +63,11 @@ fun ExportDialog(entry: Entry, pages: Pages, store: Store, ways: Ways, close: ()
     }
 }
 
-/** "120 MB" or "1.2 GB". */
-private fun size(bytes: Long): String {
-    val mega = (bytes + 999_999) / 1_000_000
-    return if (mega < 1000) "$mega MB" else "${mega / 1000}.${mega % 1000 / 100} GB"
+/** "1.9 MB", "120 MB" or "1.2 GB". */
+fun size(bytes: Long): String {
+    fun tenths(unit: Long) = ((bytes + unit / 20) / (unit / 10)).let { "${it / 10}.${it % 10}" }
+    return if (bytes < 9_950_000) "${tenths(1_000_000)} MB"
+    else if (bytes < 999_500_000) "${(bytes + 500_000) / 1_000_000} MB" else "${tenths(1_000_000_000)} GB"
 }
 
 /** Let the user choose the file of a phone. [ImportDialog] asks what to do with it. */

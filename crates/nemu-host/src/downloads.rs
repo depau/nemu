@@ -41,6 +41,8 @@ pub(crate) struct Installer {
     changed: Option<Changed>,
     /// Where it is, with [`FILE`] in the address.
     source: Arc<Link>,
+    /// Only people with an account there get it.
+    account: bool,
 }
 
 struct Changed {
@@ -114,6 +116,7 @@ fn files_of(source: &Value, model: &str) -> Vec<Installer> {
             variants: list(&v["variants"]).filter_map(|v| variant(v, model)).collect(),
             changed: changed(&v["changed"]),
             source: link.clone(),
+            account: source["account"] == true,
         })
     };
     list(&source["files"]).filter_map(file).collect()
@@ -147,6 +150,18 @@ fn address(source: &Link, file: &str) -> String {
 
 pub(crate) fn find(size: u64, crc: u32) -> Option<&'static Installer> {
     files().find(|i| (i.size, i.crc) == (size, crc))
+}
+
+/// If this file is shorter than the one of that name: why, for the user.
+pub(crate) fn cut_off(name: &str, size: u64) -> Option<String> {
+    let whole = files().find(|i| i.name == name).map(|i| i.size).filter(|&whole| size < whole)?;
+    let megabytes = |bytes: u64| (bytes + 500_000) / 1_000_000;
+    Some(format!("{name} is not complete: {} of {} MB.", megabytes(size), megabytes(whole)))
+}
+
+/// A host that gives its files only to people with an account, and others a page to log in.
+pub(crate) fn login_host() -> Option<&'static str> {
+    files().find(|i| i.account).map(|i| i.source.host())
 }
 
 /// Pages where the user can look for firmware for this model.
@@ -192,7 +207,7 @@ fn rows(model: &Model) -> Value {
             "product": v.product, "version": v.version, "description": v.description, "colour": v.colour(),
             "languages": v.languages, "games": v.games, "suggested": model.suggested.iter().position(|s| *s == id).map_or(0, |at| at + 1),
             "changed": i.changed.as_ref().map(Changed::to_json), "unpack": i.name.ends_with(".rar"),
-            "installer": i.name, "size": i.size, "address": address(&i.source, &i.name), "host": i.source.host(), "label": i.source.label, "id": id,
+            "installer": i.name, "size": i.size, "address": address(&i.source, &i.name), "host": i.source.host(), "label": i.source.label, "account": i.account, "id": id,
         })
     };
     variants(model.files.iter()).into_iter().map(row).collect()

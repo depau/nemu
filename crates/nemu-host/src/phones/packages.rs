@@ -12,8 +12,8 @@ use nemu_firmware::{about_file, load_fpsx, Part, Variant};
 
 use super::export::{room, stop};
 use super::*;
-use crate::firmware::id_of;
 use crate::downloads::{self, id, Installer};
+use crate::firmware::{id_of, web_page, START};
 use crate::package::{self, is_installer, is_list, Contents, Opened, Window, LONGEST};
 
 /// The one variant of a package without lists.
@@ -130,10 +130,15 @@ impl Phones {
         // some apps give a stream instead of a file
         let window = file.metadata().ok().filter(|m| m.is_file()).and_then(|_| Window::new(file).ok()).filter(|w| w.peek(0, 1).is_ok());
         let Some(window) = window else { return Ok(json!({"package": 0, "copy": true})) };
-        let contents = match package::open(window)? {
-            Opened::Other => return Ok(json!({"package": 0})),
-            Opened::Empty => return Err(nothing_in(name)),
-            Opened::Contents(contents) => contents,
+        if let Some(why) = web_page(&window.peek(0, START)?, name) {
+            return Err(stop(why));
+        }
+        let size = window.len();
+        let contents = match package::open(window) {
+            Ok(Opened::Contents(contents)) => contents,
+            Ok(Opened::Other) => return Ok(json!({"package": 0})),
+            Ok(Opened::Empty) => return Err(downloads::cut_off(name, size).map_or_else(|| nothing_in(name), stop)),
+            Err(why) => return Err(downloads::cut_off(name, size).map_or(why, stop)),
         };
         let package = Arc::new(Package {
             inside: Mutex::new(Inside { contents, chosen: None, variants: Vec::new(), known: Vec::new() }),
@@ -156,6 +161,7 @@ impl Phones {
             let all = downloads::variants(known.iter().filter_map(|k| k.0)).into_iter().filter(|(v, _)| models.iter().any(|m| m.model == v.model));
             let all: Vec<_> = all.collect();
             shown["variants"] = self.show_known(&all);
+            shown["from"] = known.len().into();
             inside.known = all.into_iter().filter_map(|(v, i)| Some((v.clone(), name_of(i)?))).collect();
             if inside.known.is_empty() && unknown.is_empty() {
                 return Err(nothing_in(name));
@@ -619,6 +625,10 @@ mod tests {
         let test = Test::new("package-damaged");
         assert_eq!(test.open(b"\xB2 a firmware file").unwrap(), json!({"package": 0}));
         assert!(message(test.open(b"Rar!\x1A\x07")).starts_with("Nemu cannot unpack a .rar."));
+        assert_eq!(message(test.open(b"\n<!DOCTYPE HTML>")), "this.exe is a web page, not the firmware. Log in at archive.org first, then download it.");
+        let known = "rm561_CareDP_12.00_NDT_09.97.exe";
+        assert_eq!(downloads::cut_off(known, 12_400_000).unwrap(), format!("{known} is not complete: 12 of 129 MB."));
+        assert_eq!(downloads::cut_off(known, 129_214_454), None);
         assert_eq!(test.open(b"").unwrap(), json!({"package": 0}));
         let archive = test.archive();
         let halves = [None, Some("B")].map(|pack| (pack.unwrap_or("0"), fs::read(service(&test.temp.0.join("made"), "6.39", pack)).unwrap()));

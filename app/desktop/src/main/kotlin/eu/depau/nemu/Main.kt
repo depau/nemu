@@ -175,6 +175,7 @@ private class Desk(private val data: File) {
             }
         },
         pick = ::pick,
+        look = { pick(true).map(::FileChosen) },
         forget = {}, // they are the user's own files
         save = ::save,
         preferences = preferences,

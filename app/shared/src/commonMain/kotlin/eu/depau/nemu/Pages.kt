@@ -61,6 +61,11 @@ sealed interface Page {
     data object Models : Page
     data class OneModel(val id: String) : Page
     data class AddFirmware(val model: String) : Page
+    data class AllVersions(val model: String) : Page
+
+    /** What is in the files that the user has chosen, see [Pages.files]. */
+    data class Installers(val model: String) : Page
+    data class Variants(val model: String) : Page
 }
 
 /** What a window shows, where Back leads, and what is asked or said over it. */
@@ -85,6 +90,10 @@ class Pages(first: Page, private val scope: CoroutineScope) {
 
     /** Title and reason. */
     internal var failure by mutableStateOf<Pair<String, String>?>(null)
+
+    /** The files with firmware that the user has chosen. */
+    internal var files by mutableStateOf(FirmwareFiles())
+        private set
 
     /** The model that is chosen where the list of them stands beside it. */
     internal var model by mutableStateOf<String?>(null)
@@ -114,6 +123,24 @@ class Pages(first: Page, private val scope: CoroutineScope) {
         leave()
         if (to == Page.Running || to == Page.Home) before.clear() else before += page
         page = to
+        closeFiles()
+    }
+
+    /** They stay as long as the user is on one of the pages for firmware. */
+    private fun closeFiles() = when (page) {
+        is Page.Installers, is Page.Variants -> Unit
+        is Page.AddFirmware, is Page.AllVersions, Page.Add -> files.close()
+        else -> {
+            files.close()
+            files = FirmwareFiles()
+        }
+    }
+
+    /** Leave the pages about files that were added; [all] of the pages for firmware, if the user has what he came for. */
+    internal fun leaveFiles(all: Boolean) {
+        while (page is Page.Installers || page is Page.Variants || page is Page.AllVersions || all && page is Page.AddFirmware)
+            page = before.removeLastOrNull() ?: Page.Home
+        closeFiles()
     }
 
     private fun leave() {
@@ -127,6 +154,7 @@ class Pages(first: Page, private val scope: CoroutineScope) {
         if (page == Page.Add && draft!!.back()) return true
         leave()
         page = before.removeLastOrNull() ?: if (page == Page.Home) return false else Page.Home
+        closeFiles()
         return true
     }
 
@@ -175,6 +203,8 @@ data class Ways(
     val restart: (Entry) -> Unit,
     /** Let the user choose files, one or several. The paths of real files, or none. */
     val pick: suspend (Boolean) -> List<String>,
+    /** The same for files that can be very large: none is copied before that is needed. */
+    val look: suspend () -> List<Chosen>,
     /** They are not needed any more. Only copies are deleted. */
     val forget: () -> Unit,
     /** Let the user choose where a file of this name goes, and write it to the path. False if he did not. */
@@ -215,6 +245,9 @@ fun PagesScreen(pages: Pages, store: Store, ways: Ways, phone: Phone?, modifier:
                         Page.Models -> Models(pages, store)
                         is Page.OneModel -> model(page.id)?.let { OneModel(it, pages, store) }
                         is Page.AddFirmware -> model(page.model)?.let { AddFirmware(it, pages, store, ways) }
+                        is Page.AllVersions -> model(page.model)?.let { AllVersions(it, pages, store) }
+                        is Page.Installers -> model(page.model)?.let { Installers(it, pages, store) }
+                        is Page.Variants -> model(page.model)?.let { Variants(it, pages, store) }
                         Page.Running -> Unit
                     }
                     // Above the button in the corner.

@@ -31,12 +31,13 @@ class PagesTest {
     private val store = FakeStore(snake, work)
     private val log = mutableListOf<String>()
     private val preferences = FakePreferences()
+    private var chosen = listOf<Chosen>(FakeChosen("a.bin"))
     private lateinit var pages: Pages
 
     private fun show(first: Page, test: suspend ComposeUiTest.() -> Unit) = runComposeUiTest {
         pages = Pages(first, CoroutineScope(Dispatchers.Unconfined))
         val ways = Ways({ log += "start ${it.id}" }, { log += "open ${it.id}" }, { pages.go(Page.Home) }, { log += "restart ${it.id}" },
-            { listOf("/a.bin") }, { log += "forget" },
+            { listOf("/a.bin") }, { chosen }, { log += "forget" },
             { name, write -> write("/$name"); true }, preferences, Haptics.None, { log += "quick $it" })
         setContent { NemuTheme { PagesScreen(pages, store, ways, null) {} } }
         waitForIdle()
@@ -165,28 +166,131 @@ class PagesTest {
             onNodeWithText("Nokia 3310").performClick()
             onNodeWithText("Step 1 of 3").assertIsDisplayed()
             onNodeWithText("Next").performClick()
-            onNodeWithText("Next").assertIsNotEnabled()
+            onNodeWithText("Next").assertDoesNotExist()
             onNodeWithText("missing").assertDoesNotExist()
 
-            store.files = AddedFirmware(emptyList(), emptyList(), listOf(Incomplete(bare, "6.39", setOf("Program"))), emptyList())
+            store.files = AddedFirmware(emptyList(), emptyList(), listOf(Incomplete(bare, "6.39", setOf("Program"), setOf("a.bin"))), emptyList())
             onNodeWithText("Choose files").performClick()
             waitForIdle()
             onNodeWithText("6.39").assertIsDisplayed()
             onNodeWithText("missing").assertIsDisplayed()
-            onNodeWithText("Next").assertIsNotEnabled()
+            onNodeWithText("Next").assertDoesNotExist()
 
             val full = Model("NHM-5", "Nokia 3310", 84, 48, RM561.keys, listOf(Firmware("f", "6.39", "", bundled = false)), parts = RM561.parts)
-            store.files = AddedFirmware(listOf(full to "6.39"), emptyList(), emptyList(), emptyList())
+            store.files = AddedFirmware(listOf(full to full.firmwares[0]), emptyList(), emptyList(), emptyList())
             store.models = listOf(RM561, full)
+            chosen = listOf(FakeChosen("b.bin"))
             onNodeWithText("Choose files").performClick()
             waitForIdle()
-            onNodeWithText("Step 2 of 3").assertIsDisplayed()
-            onNodeWithText("Next").performClick()
-            waitForIdle()
+            assertEquals("files [/a.bin, /b.bin]", store.log.last()) // the first one again, because nothing was kept
+            onNodeWithText("Step 3 of 3").assertIsDisplayed() // by itself
             onNodeWithText("Nokia 3310 2").assertIsDisplayed()
             onNodeWithText("Back").performClick()
             onNodeWithText("Add its firmware").assertIsDisplayed()
+            onNodeWithText("Next").assertIsDisplayed()
         }
+    }
+
+    private fun variant(id: String, languages: List<String>, colour: String = "", description: String = "", there: Boolean = false, download: Download? = null) =
+        Variant(id, id.substringBefore(" "), id.substringAfter(" "), description, colour, languages, listOf("Snake III"), 34_000_000, there, download = download)
+
+    private fun download(suggested: Int, account: Boolean = true, changed: Pair<String, String>? = null) =
+        Download("https://archive.org/x", "archive.org", account, "x.exe", false, suggested, changed)
+
+    @Test fun downloadsStandBelowTheirHostAndTheMakersOwnComeFirst() {
+        store.known = listOf(
+            variant("0000001 9.98", listOf("English", "Hindi"), download = download(3, account = false)),
+            variant("0000002 9.97", listOf("English", "Italian"), download = download(1), there = true),
+            variant(" 1.00", listOf("English"), description = "27 more games", download = download(2, changed = "RetroHack" to "5.57")),
+            variant("0000003 9.80", listOf("English", "Russian"), download = download(0)),
+        )
+        show(Page.AddFirmware("RM-561")) {
+            onNodeWithText("Needs a free account there. The files are Windows programs (.exe); Nemu only reads them.").assertIsDisplayed()
+            onNodeWithText("From archive.org, without an account").assertExists()
+            onNodeWithText("Suggested").assertExists()
+            onNodeWithText("Already added").assertExists()
+            onNodeWithText("By RetroHack, from 5.57").assertExists()
+            onNodeWithText("27 more games").assertExists()
+            onNodeWithText("More places").assertDoesNotExist() // the same host
+            onNodeWithText("Files that you have already are fine too: .mcusw and .image_… together, an installer (.exe), or a .zip.").assertExists()
+            onNodeWithText("All versions").performScrollTo().performClick()
+            waitForIdle()
+            onNodeWithText("Language").performClick()
+            onNodeWithText("Russian").performClick()
+            waitForIdle()
+            onNodeWithText("English, Hindi").assertDoesNotExist()
+            onNodeWithText("English, Russian").assertIsDisplayed()
+        }
+    }
+
+    @Test fun ofSeveralVariantsTheTappedOneIsChosenAndAllIsClosedAtTheEnd() {
+        val black = variant("0581102 9.98", listOf("English", "French"), "black", "EURO BLACK LATIN EURO3")
+        val grey = variant("0581007 9.97", listOf("English", "Italian"), "grey", "EURO AE GRAY LATIN AUSTRI")
+        store.packages["all.zip"] = Package(7, listOf(black, grey, variant("0580999 9.98", emptyList(), there = true)), emptyList(), 55)
+        chosen = listOf(FakeChosen("all.zip"))
+        val new = RM561.firmwares[0]
+        store.files = AddedFirmware(listOf(RM561 to new, RM561 to new), emptyList(), emptyList(), emptyList())
+        show(Page.OneModel("RM-561")) {
+            pages.go(Page.AddFirmware("RM-561"))
+            pages.files.tapped = "0581007 9.97"
+            waitForIdle()
+            onNodeWithText("Choose files").performClick()
+            waitForIdle()
+            onNodeWithText("From 55 installers").assertIsDisplayed()
+            onNodeWithText("Add").assertIsEnabled()
+            onNode(hasSetTextAction()).performTextReplacement("austria")
+            onNodeWithText("English, French").assertDoesNotExist()
+            onNode(hasSetTextAction()).performTextReplacement("0581102")
+            onNodeWithText("English, French").performClick()
+            onNodeWithText("Add 2").performClick()
+            waitForIdle()
+            assertEquals(setOf("add [0581007 9.97, 0581102 9.98] of 7", "close 7", "open all.zip"), store.log.toSet())
+            assertEquals(Page.OneModel("RM-561"), pages.page)
+            onNodeWithText("2 firmwares added").assertIsDisplayed()
+        }
+    }
+
+    @Test fun aSingleFirmwareIsAddedWithoutAQuestionAndABadFileIsNamed() {
+        store.packages["one.exe"] = Package(3, listOf(variant("0581007 9.97", emptyList())), emptyList(), 0)
+        chosen = listOf(FakeChosen("one.exe"), FakeChosen("holiday.mp4", 5L shl 30))
+        store.files = AddedFirmware(emptyList(), listOf(RM561 to RM561.firmwares[0]), emptyList(), emptyList())
+        show(Page.AddFirmware("RM-561")) {
+            onNodeWithText("Choose files").performClick()
+            waitForIdle()
+            assertEquals(listOf("open one.exe", "open holiday.mp4", "add [0581007 9.97] of 3", "close 3"), store.log)
+            onNodeWithText("holiday.mp4 was not added: it is no firmware file.").assertIsDisplayed()
+        }
+    }
+
+    @Test fun severalInstallersAreOpenedOnlyWhenTheyAreChosen() {
+        val names = listOf("rm561_CareDP_10.00_OPR_07.65.exe", "rm561_CareDP_12.00_NDT_09.97.exe", "setup.exe")
+        store.packages["all.zip"] = Package(4, emptyList(), names.map { Installer(it, 129_000_000) }, 0)
+        store.packages[names[1]] = Package(4, listOf(variant("0581007 9.97", listOf("English")), variant("0581008 9.97", listOf("Maltese"))), emptyList(), 0)
+        chosen = listOf(FakeChosen("all.zip"))
+        show(Page.AddFirmware("RM-561")) {
+            onNodeWithText("Choose files").performClick()
+            waitForIdle()
+            onNodeWithText("7.65 · For a network operator").assertIsDisplayed()
+            onNodeWithText("From Nokia").performClick()
+            onNodeWithText("setup.exe").assertDoesNotExist()
+            onNodeWithText("9.97 · From Nokia").performClick()
+            waitForIdle()
+            onNodeWithText("Maltese").assertIsDisplayed()
+            onNodeWithText("Add").assertIsNotEnabled()
+            onNodeWithContentDescription("Back").performClick()
+            waitForIdle()
+            assertEquals(Page.Installers("RM-561"), pages.page)
+            onNodeWithContentDescription("Back").performClick()
+            waitForIdle()
+            assertEquals(listOf("open all.zip", "open ${names[1]} in 4", "close 4"), store.log)
+        }
+    }
+
+    @Test fun theLanguageThatWasAskedForIsAlwaysNamed() {
+        val names = listOf("English", "Arabic", "Czech", "Danish", "French", "German", "Italian", "Polish")
+        assertEquals("English, Arabic, Czech and 5 more", languages(names))
+        assertEquals("English, Arabic, Italian and 5 more", languages(names, "Italian"))
+        assertEquals("English, Italian", languages(listOf("English", "Italian")))
     }
 
     @Test fun aFileThatIsNoSkinIsRefused() = show(Page.Skins) {

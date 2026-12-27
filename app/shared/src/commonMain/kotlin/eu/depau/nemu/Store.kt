@@ -20,8 +20,79 @@ data class Firmware(
     val bundled: Boolean = true,
     /** The ids of the phones that were made with it. */
     val phones: List<String> = emptyList(),
+    /** The names of its languages. */
+    val languages: List<String> = emptyList(),
+    /** The product codes that it was made for, and what the maker wrote to each, or "". */
+    val products: List<Pair<String, String>> = emptyList(),
+    /** Who has changed it, or null. */
+    val changedBy: String? = null,
 ) {
     val name get() = firmwareName(version, content)
+}
+
+/** A firmware in a package, or one that can be downloaded. */
+@Immutable
+class Variant(
+    /** The same in every package. */
+    val id: String,
+    /** The code under the battery, the letter of a language pack, or "". */
+    val product: String,
+    val version: String,
+    /** As the maker wrote it; for one that somebody has changed, what is different. */
+    val description: String,
+    /** "grey", or "". */
+    val colour: String,
+    /** Their names. Empty if they are not known, as [games]. */
+    val languages: List<String>,
+    val games: List<String>,
+    val size: Long,
+    /** It is in Nemu already. */
+    val there: Boolean,
+    /** The parts that are neither in the package nor here. It cannot be added then. */
+    val missing: List<String> = emptyList(),
+    val download: Download? = null,
+)
+
+/** Where a firmware can be downloaded. */
+@Immutable
+class Download(
+    val address: String,
+    val host: String,
+    /** Only people with an account there get it. */
+    val account: Boolean,
+    /** The name of the file. */
+    val file: String,
+    /** Nemu cannot unpack it. */
+    val unpack: Boolean,
+    /** 1 and up for the few that Nemu suggests, or 0. */
+    val suggested: Int,
+    /** Who has changed the firmware, and from which version, or null. */
+    val changed: Pair<String, String>?,
+)
+
+/** An installer whose content is not known yet. */
+@Immutable
+class Installer(val name: String, val size: Long)
+
+/** A file with firmware that is open, until [Store.close]. */
+class Package(
+    val number: Long,
+    val variants: List<Variant>,
+    val installers: List<Installer>,
+    /** How many installers the [variants] come from. */
+    val from: Int,
+)
+
+/** A file that the user has chosen, where it is. */
+interface Chosen {
+    val name: String
+    val size: Long
+
+    /** Its path, or "fd:87" while [use] runs. */
+    suspend fun <T> open(use: suspend (String) -> T): T
+
+    /** The path of a real file with this name: a copy where there is none. It stays until [Ways.forget]. */
+    suspend fun copy(): String
 }
 
 /** One of the files of a firmware: "Program", and how its name usually ends, ".mcusw". */
@@ -34,17 +105,23 @@ data class Link(val label: String, val host: String, val address: String)
 
 /** What became of files that were to be firmware. */
 class AddedFirmware(
-    /** The model and the name of each new one. */
-    val added: List<Pair<Model, String>>,
+    /** Each new one with its model. */
+    val added: List<Pair<Model, Firmware>>,
     /** These were there before. */
-    val known: List<Pair<Model, String>>,
+    val known: List<Pair<Model, Firmware>>,
     /** For a model and a version that lack something: the names of the parts that were found. */
     val incomplete: List<Incomplete>,
     /** Sentences for the user. */
     val problems: List<String>,
 )
 
-class Incomplete(val model: Model, val version: String, val found: Set<String>)
+class Incomplete(
+    val model: Model,
+    val version: String,
+    val found: Set<String>,
+    /** The names of the files that have them. */
+    val files: Set<String> = emptySet(),
+)
 
 /** "9.98 · mh_black", or "" if nothing is known. */
 fun firmwareName(version: String, content: String) = listOf(version, content).filter { it.isNotEmpty() }.joinToString(" · ")
@@ -97,6 +174,22 @@ interface Store {
 
     /** Files on this device, whose names do not matter. */
     suspend fun addFirmware(paths: List<String>): AddedFirmware
+
+    /** The firmware that is known to be on the internet, the newest version first. */
+    suspend fun downloads(model: Model): List<Variant>
+
+    /** Look into an installer or an archive. Null: it is neither, so perhaps a file for [addFirmware]. */
+    suspend fun open(file: Chosen, progress: (Float) -> Unit): Package?
+
+    /** Look into one of its installers. That one is closed with it. */
+    suspend fun open(file: Package, installer: Installer, progress: (Float) -> Unit): Package
+
+    /** If this is cancelled, those that are complete stay. */
+    suspend fun addFirmware(file: Package, variants: List<Variant>, progress: (Float) -> Unit): AddedFirmware
+    fun close(file: Package)
+
+    /** The name of the user's language. */
+    val language: String
     suspend fun removeFirmware(model: Model, firmware: Firmware)
 
     /** What has another value there than now. */

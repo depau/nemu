@@ -107,7 +107,7 @@ private fun ModelDetails(model: Model, pages: Pages, store: Store) {
             Icon(Icons.Disc, null, Modifier.size(20.dp), MaterialTheme.colorScheme.onSurfaceVariant)
             Column(Modifier.weight(1f)) {
                 Text(firmware.name, style = MaterialTheme.typography.bodyLarge)
-                Dim(origin(firmware))
+                AboutFirmware(firmware)
                 users(firmware).ifEmpty { null }?.let { Dim(usedBy(it)) }
             }
             if (!firmware.bundled) Box {
@@ -141,12 +141,3 @@ private fun ModelDetails(model: Model, pages: Pages, store: Store) {
 
 fun names(phones: List<Entry>) = phones.joinToString { it.name }
 fun usedBy(phones: List<Entry>) = "Used by ${names(phones)}"
-
-/** The page for adding firmware to a model, the same as the step for a new phone. */
-@Composable
-fun AddFirmware(model: Model, pages: Pages, store: Store, ways: Ways) = SettingsPage("Add firmware", pages) {
-    Column(Modifier.padding(horizontal = 16.dp), Arrangement.spacedBy(12.dp)) {
-        Dim("For the ${model.name}.")
-        FirmwareParts(model, pages, store, ways) { pages.back() }
-    }
-}
