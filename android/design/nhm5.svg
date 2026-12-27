@@ -70,7 +70,7 @@
       <stop offset="1" stop-color="#35a51d" stop-opacity="0"/>
     </linearGradient>
     <path id="shape_glass" d="M86 318Q240 310 394 318C402 318.5 408 324 408 332L401 532C400.5 541 395 545.5 386 546Q240 550 94 546C85 545.5 79.5 541 79 532L72 332C72 324 78 318.5 86 318Z"/>
-    <path id="shape_menu" d="M144 614Q240 584 336 614Q240 688 144 614Z"/>
+    <path id="shape_menu" d="M146.3 615.5C145.5 612.3 148 609.8 153 608.5Q240 587.5 327 608.5C332 609.8 334.5 612.3 333.7 615.5C333 618.5 330 621.5 326.5 624.5C305 642 275 650.5 240 650.5C205 650.5 175 642 153.5 624.5C150 621.5 147 618.5 146.3 615.5Z"/>
     <path id="shape_clear" d="M73 638L94 629.5C97.5 628 101 628.5 104 630.5Q128.4 652.4 159 664C163 666.5 164 671 161.5 675L138 708C135 712 130.5 712.5 127 709C106 688 88 668 71.5 647.5C68.5 644 69.5 639.5 73 638Z"/>
     <path id="shape_scroll" d="M273 672Q324.6 654.8 370 625C373 623.5 376.5 623.5 379.5 625L403 634.5C407 636 408.5 640 407 644C395 674 374 698 347 716C330 727.5 310 736 290 742C286 743 282.5 741 281.5 737L269.5 680C268.8 676.5 270 673.5 273 672Z"/>
     <!-- The faces of the twelve ovals. The side columns are tilted by 17 degrees; they are
@@ -168,7 +168,7 @@
     <path d="M277 678Q326 661 372 631.5" fill="none" stroke="#fff" stroke-opacity=".55" stroke-width="2" stroke-linecap="round"/>
     <path d="M77 641L97 633" fill="none" stroke="#fff" stroke-opacity=".55" stroke-width="2" stroke-linecap="round"/>
     <use xlink:href="#shape_menu" fill="#3f413c" stroke="#3f413c" stroke-width="1.5"/>
-    <path d="M146.5 614Q240 586.5 333.5 614Q240 684 146.5 614Z" fill="url(#silver)"/>
+    <path d="M148.6 614.7C148.1 612.3 150.3 610.7 154 609.8Q240 590.2 326 609.8C329.7 610.7 331.9 612.3 331.4 614.7C330.7 617.2 328.3 619.8 325 622.5C304 639.3 275 647.8 240 647.8C205 647.8 176 639.3 155 622.5C151.7 619.8 149.3 617.2 148.6 614.7Z" fill="url(#silver)"/>
     <path d="M203.5 620Q240.5 629 277.5 620" fill="none" stroke="#2c9dc6" stroke-width="8" stroke-linecap="round"/>
     <use xlink:href="#leg_clear" stroke="#1d4a38"/>
     <use xlink:href="#leg_scroll" fill="#1d4a38"/>
@@ -178,7 +178,7 @@
   <g id="key_menu">
     <rect x="150" y="559" width="187" height="95" fill="#000" fill-opacity="0"/>
     <g opacity="0">
-      <path d="M150 613.2Q240 586.5 333.5 614Q240 684 150 616.5Z" fill="url(#down_menu)"/>
+      <path d="M150 612.1Q151.5 610.4 154 609.8Q240 590.2 326 609.8C329.7 610.7 331.9 612.3 331.4 614.7C330.7 617.2 328.3 619.8 325 622.5C304 639.3 275 647.8 240 647.8C205 647.8 176 639.3 155 622.5C152.8 620.7 151 618.9 150 617.2Z" fill="url(#down_menu)"/>
       <path d="M162 610Q240 588.5 318 610Q240 597 162 610Z" fill="#14160f" fill-opacity=".4"/>
     </g>
   </g>
