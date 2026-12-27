@@ -84,7 +84,7 @@ class PanelActions(
 )
 
 @Composable
-fun Panel(phone: Phone, skins: List<Skin>, preview: suspend (Skin, Int) -> ImageBitmap, overlay: Boolean, actions: PanelActions, docked: Boolean, modifier: Modifier = Modifier) {
+fun Panel(phone: Phone, cable: CableState, skins: List<Skin>, preview: suspend (Skin, Int) -> ImageBitmap, overlay: Boolean, actions: PanelActions, docked: Boolean, modifier: Modifier = Modifier) {
     val status = phone.status
     val left = 16.dp
     Surface(
@@ -100,6 +100,7 @@ fun Panel(phone: Phone, skins: List<Skin>, preview: suspend (Skin, Int) -> Image
             ) {
                 PhoneCard(phone, status, actions)
                 SkinCard(phone, skins, preview, actions.library, actions.wear)
+                if ("cable" in phone.model.can && status.state.on) CableCard(cable)
                 if (status.state.awake || status.state == PhoneState.STARTING) SpeedCard(phone, status, overlay, actions.overlay)
             }
             HorizontalDivider()
@@ -112,13 +113,13 @@ fun Panel(phone: Phone, skins: List<Skin>, preview: suspend (Skin, Int) -> Image
 }
 
 @Composable
-private fun Card(padding: Dp = 16.dp, content: @Composable ColumnScope.() -> Unit) =
+fun PanelCard(padding: Dp = 16.dp, content: @Composable ColumnScope.() -> Unit) =
     Surface(Modifier.fillMaxWidth(), RoundedCornerShape(12.dp), MaterialTheme.colorScheme.surfaceContainerHigh) {
         Column(Modifier.padding(padding), content = content)
     }
 
 @Composable
-private fun Title(text: String, modifier: Modifier = Modifier) =
+fun PanelTitle(text: String, modifier: Modifier = Modifier) =
     Text(text, modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
 
 /** A way out of the panel. */
@@ -157,10 +158,10 @@ fun SignLine(icon: ImageVector?, colour: Color, text: AnnotatedString, style: Te
 }
 
 @Composable
-private fun PhoneCard(phone: Phone, status: PhoneStatus, actions: PanelActions) = Card {
+private fun PhoneCard(phone: Phone, status: PhoneStatus, actions: PanelActions) = PanelCard {
     val state = status.state
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
-    Title(phone.name)
+    PanelTitle(phone.name)
     Text("Model ${phone.model.id}", Modifier.padding(top = 4.dp), dim, style = MaterialTheme.typography.bodyMedium)
     Condition(status.said, Modifier.padding(top = 10.dp, bottom = 6.dp))
     val note = when (state) {
@@ -179,7 +180,7 @@ private fun PhoneCard(phone: Phone, status: PhoneStatus, actions: PanelActions) 
     Spacer(Modifier.size(12.dp))
     if (!state.on) {
         Control(Icons.Power, "Start", true, Modifier.fillMaxWidth(), actions.start)
-        return@Card
+        return@PanelCard
     }
     val paused = state == PhoneState.PAUSED
     val saving = state == PhoneState.SAVING
@@ -233,9 +234,9 @@ private fun Control(icon: ImageVector, label: String, enabled: Boolean, modifier
 @Composable
 private fun SkinCard(
     phone: Phone, skins: List<Skin>, preview: suspend (Skin, Int) -> ImageBitmap, library: () -> Unit, wear: (String) -> Unit,
-) = Card(0.dp) {
+) = PanelCard(0.dp) {
     Unfolding(Modifier.padding(16.dp), {
-        Title("Skin")
+        PanelTitle("Skin")
         Text(skinName(skins, phone.skin), Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodyMedium)
     }) { SkinChoice(phone.skin, skins, preview, library, choose = wear) }
 }
@@ -243,9 +244,9 @@ private fun SkinCard(
 // ---- The speed ----
 
 @Composable
-private fun SpeedCard(phone: Phone, status: PhoneStatus, overlay: Boolean, switch: (Boolean) -> Unit) = Card {
+private fun SpeedCard(phone: Phone, status: PhoneStatus, overlay: Boolean, switch: (Boolean) -> Unit) = PanelCard {
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
-    Title("Speed", Modifier.padding(bottom = 4.dp))
+    PanelTitle("Speed", Modifier.padding(bottom = 4.dp))
     val about = speedLine(if (status.state == PhoneState.STARTING) NO_LIMIT else status.target, status.speed, status.clock)
     Row(
         Modifier.fillMaxWidth().clearAndSetSemantics {

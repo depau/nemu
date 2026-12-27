@@ -34,6 +34,13 @@ class FakePhone(state: PhoneState = PhoneState.RUNNING) : Phone {
         log += "target $percent"
         status = status.copy(target = percent)
     }
+    var addresses = listOf(Address("this", "", "127.0.0.1"), Address("wifi", "wlan0", "192.168.1.20"))
+    override fun addresses() = addresses
+    override fun plug(end: End, address: String?) {
+        log += "plug $end $address"
+        val cable = listOf(Cable.OUT, Cable.WAITING, Cable.CONNECTING)[end.ordinal]
+        status = status.copy(cable = cable, lent = address?.let { Lent(it, 3240, 4000, null) })
+    }
     override fun wear(skin: String) {
         log += "wear $skin"
         this.skin = skin

@@ -111,6 +111,11 @@ data class PhoneStatus(
     val saveError: String? = null,
     /** How often it stayed on because it could not be saved. */
     val notSaved: Int = 0,
+    val cable: Cable = Cable.OUT,
+    /** While the cable is for a computer. */
+    val lent: Lent? = null,
+    /** Why the cable is not where the user wanted it. */
+    val cableError: String? = null,
 ) {
     /** The display shows the picture. One without a light of its own does so also while the phone sleeps. */
     val shows get() = state == PhoneState.RUNNING || lit && (state == PhoneState.STARTING || state == PhoneState.SLEEPING)
@@ -154,6 +159,13 @@ interface Phone {
     fun turnOff()
     fun setTarget(percent: Int)
     fun wear(skin: String)
+
+    /** Those of this device that [plug] can take, this device itself first. */
+    fun addresses(): List<Address>
+
+    /** Plug its cable into something else, as the user wants it. With an [address], **everybody who reaches that gets
+     *  the phone.** */
+    fun plug(end: End, address: String?)
 }
 
 /** Makes the keys feel like keys, where a device can. */

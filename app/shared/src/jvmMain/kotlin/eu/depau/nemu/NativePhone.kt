@@ -18,7 +18,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 
@@ -96,12 +98,15 @@ class NativePhone internal constructor(
         }
         var error = status.saveError
         var startError = status.startError
+        var (lent, cableError) = status.lent to status.cableError
         if (numbers[Native.TEXTS] != texts) {
             texts = numbers[Native.TEXTS]
             val new = Json.parseToJsonElement(Native.texts(handle)).jsonObject
             error = new.textOrNull("saveError")
             savedAt = new.long("savedAt")
             startError = new.textOrNull("startError")?.also { notices.trySend("The phone could not start: $it.") }
+            lent = (new["cable"] as? JsonObject)?.let { Lent(it.text("address"), it.long("usbip").toInt(), it.long("usbredir").toInt(), it.textOrNull("computer")) }
+            cableError = new.textOrNull("cableError")
             new.textOrNull("crash")?.let { println("${entry.id}: $it") }
             new.textOrNull("notice")?.let {
                 notices.trySend(it)
@@ -113,7 +118,7 @@ class NativePhone internal constructor(
             pictures, flags and Native.LIT != 0, flags and Native.LIGHT != 0,
             flags and Native.WANTS_CAMERA != 0,
             flags and Native.REFUSES_IMEI != 0, flags and Native.NEEDS_RESTART != 0,
-            startError, error, numbers[Native.NOT_SAVED],
+            startError, error, numbers[Native.NOT_SAVED], Cable.entries[numbers[Native.CABLE]], lent, cableError,
         )
     }
 
@@ -168,6 +173,10 @@ class NativePhone internal constructor(
             }
         }
     }
+
+    override fun addresses() = Json.parseToJsonElement(Native.addresses()).jsonArray.map { it.jsonObject }
+        .map { Address(it.text("kind"), it.text("interface"), it.text("address")) }
+    override fun plug(end: End, address: String?) = Native.plugCable(handle, end.ordinal, address)
 
     /** Show this once. */
     fun tell(text: String) {

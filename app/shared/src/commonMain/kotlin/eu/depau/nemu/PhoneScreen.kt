@@ -116,7 +116,8 @@ class PhoneScreenState(val phone: Phone, val preferences: Preferences, haptics: 
     }
 
     /** There is a dialog, which gets the keyboard. */
-    val asks get() = question != null || notSaved
+    val asks get() = question != null || notSaved || cable.explains
+    val cable = CableState(phone)
 
     var overlay by mutableStateOf(preferences.boolean(OVERLAY, false))
         private set
@@ -214,6 +215,8 @@ fun PhoneScreen(
             if (question == Question.RESTART) phone.restart() else phone.turnOff()
         }
     }
+
+    if (screen.cable.explains) HowToConnect(screen.cable)
 
     // It was to restart or turn off, and stayed on.
     val status = phone.status
@@ -351,7 +354,7 @@ private fun BoxScope.PanelLayer(
             .drawBehind { drawRect(Color.Black, alpha = 0.5f * (1 - panel.requireOffset() / width)) },
     )
     if (visible) Panel(
-        phone, all, skins::preview, screen.overlay,
+        phone, screen.cable, all, skins::preview, screen.overlay,
         remember(screen) {
             PanelActions(
                 screen::pauseOrResume, { screen.question = Question.RESTART }, { screen.question = Question.TURN_OFF },

@@ -8,5 +8,8 @@ expect fun Modifier.excludeSystemGestures(): Modifier
 
 expect fun clipOf(text: String): ClipEntry
 
+/** Not Android. */
+expect val onComputer: Boolean
+
 /** The system itself says that something was copied. */
 expect val saysCopied: Boolean
