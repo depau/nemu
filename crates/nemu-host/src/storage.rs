@@ -1,0 +1,360 @@
+//! The folder of a saved phone:
+//!
+//! | File | Content |
+//! |---|---|
+//! | `state/nor.bin`, `state/rtc.bin` | the flash and the clock, as the Android app saves them |
+//! | `state/nor.hashes` | tells the next save whether the flash has changed |
+//! | `phone.txt` | the identity and the fake SIM, see [`Settings`] |
+//! | `lock` | locked while a Nemu uses the folder |
+//!
+//! A save replaces `state` as a whole. If the folder holds `nor.bin` and `rtc.bin` itself, as
+//! the app's own folder does, the phone starts from them; they are never written.
+
+use std::fs::{self, File, TryLockError};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use nemu_family_rap::identity::{self, Identity};
+use nemu_family_rap::{nor::BLOCK_SIZE, NOR_SIZE};
+
+const RTC_SIZE: usize = 8;
+
+pub(crate) struct Saved {
+    pub flash: Vec<u8>,
+    pub rtc: [u16; 4],
+}
+
+/// What belongs to one phone and is not in its flash.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Settings {
+    pub identity: Identity,
+    pub fake_sim: bool,
+}
+
+impl Settings {
+    fn to_text(&self) -> String {
+        let mut text = String::new();
+        let mut line = |name: &str, value: Option<String>| {
+            if let Some(value) = value {
+                text += &format!("{name} = {value}\n");
+            }
+        };
+        line("imei", self.identity.imei.map(|v| v.to_string()));
+        line("bluetooth", self.identity.bluetooth.map(|v| v.to_string()));
+        line("serial", self.identity.serial.map(|v| v.to_string()));
+        line("long-serial", self.identity.long_serial.map(|v| v.to_string()));
+        line("fake-sim", Some(if self.fake_sim { "yes" } else { "no" }.into()));
+        text
+    }
+
+    fn from_text(text: &str) -> Result<Self, String> {
+        let mut settings = Settings { identity: Identity::default(), fake_sim: false };
+        for line in text.lines().filter(|l| !l.is_empty()) {
+            let (name, value) = line.split_once(" = ").ok_or_else(|| format!("not \"name = value\": {line}"))?;
+            let unfit = |e: identity::Unfit| format!("{line}: {e}");
+            match (name, value) {
+                ("imei", v) => settings.identity.imei = Some(v.parse().map_err(unfit)?),
+                ("bluetooth", v) => settings.identity.bluetooth = Some(v.parse().map_err(unfit)?),
+                ("serial", v) => settings.identity.serial = Some(v.parse().map_err(unfit)?),
+                ("long-serial", v) => settings.identity.long_serial = Some(v.parse().map_err(unfit)?),
+                ("fake-sim", "yes") => settings.fake_sim = true,
+                ("fake-sim", "no") => settings.fake_sim = false,
+                _ => return Err(format!("unknown: {line}")),
+            }
+        }
+        Ok(settings)
+    }
+}
+
+pub(crate) struct Storage {
+    folder: PathBuf,
+    /// The system lets go of it when the process ends, however that happens.
+    _lock: File,
+}
+
+impl Storage {
+    /// Make the folder if there is none, lock it, and finish a save that was killed.
+    pub fn open(folder: &Path) -> Result<Self, String> {
+        let failed = |e: io::Error| format!("{}: {e}", folder.display());
+        fs::create_dir_all(folder).map_err(failed)?;
+        let lock = File::options().create(true).truncate(false).write(true).open(folder.join("lock")).map_err(failed)?;
+        lock.try_lock().map_err(|e| match e {
+            TryLockError::WouldBlock => format!("{}: this phone is already open in another Nemu", folder.display()),
+            TryLockError::Error(e) => failed(e),
+        })?;
+        let state = folder.join("state");
+        recover(&state).map_err(failed)?;
+        // A save would replace it.
+        if !complete(&state) && fs::read_dir(&state).is_ok_and(|mut files| files.next().is_some()) {
+            return Err(format!("{}: this is not a complete saved phone", state.display()));
+        }
+        Ok(Self { folder: folder.into(), _lock: lock })
+    }
+
+    /// Where the saved phone is, if there is one.
+    fn saved(&self) -> Option<PathBuf> {
+        [self.folder.join("state"), self.folder.clone()].into_iter().find(|dir| complete(dir))
+    }
+
+    pub fn is_new(&self) -> bool {
+        self.saved().is_none()
+    }
+
+    pub fn load(&self) -> Result<Option<Saved>, String> {
+        let Some(dir) = self.saved() else { return Ok(None) };
+        let read = |name| fs::read(dir.join(name)).map_err(|e| format!("{}: {e}", dir.join(name).display()));
+        let (flash, rtc) = (read("nor.bin")?, read("rtc.bin")?);
+        Ok(Some(Saved { flash, rtc: std::array::from_fn(|i| u16::from_le_bytes([rtc[2 * i], rtc[2 * i + 1]])) }))
+    }
+
+    pub fn save(&self, flash: &[u8], rtc: [u16; 4]) -> Result<(), String> {
+        save(flash, rtc, &self.folder.join("state")).map_err(|e| match e.kind() {
+            io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => "not enough space on this device".into(),
+            io::ErrorKind::PermissionDenied => "Nemu may not write to its storage".into(),
+            _ => e.to_string(),
+        })
+    }
+
+    /// Made at the first start. A new phone gets the fake SIM; one that was used without it
+    /// does not, because its call log would be deleted.
+    pub fn settings(&self) -> Result<Settings, String> {
+        let path = self.folder.join("phone.txt");
+        let failed = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+        match fs::read_to_string(&path) {
+            Ok(text) => Settings::from_text(&text).map_err(|e| failed(&e)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let mut random = [0; identity::RANDOM];
+                getrandom::fill(&mut random).map_err(|e| failed(&e))?;
+                let settings = Settings { identity: Identity::from_random(random), fake_sim: self.is_new() };
+                let part = self.folder.join("phone.part");
+                write(&part, settings.to_text().as_bytes())
+                    .and_then(|()| fs::rename(&part, &path))
+                    .and_then(|()| sync_folder(&self.folder))
+                    .map_err(|e| failed(&e))?;
+                Ok(settings)
+            }
+            Err(e) => Err(failed(&e)),
+        }
+    }
+}
+
+fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = File::create(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+/// Windows cannot open a folder like this, and has no need to.
+fn sync_folder(folder: &Path) -> io::Result<()> {
+    if cfg!(unix) {
+        File::open(folder)?.sync_all()?;
+    }
+    Ok(())
+}
+
+/// One hash for each block of the flash. Another hash function in a later build only
+/// costs one save that was not needed.
+fn block_hashes(flash: &[u8]) -> Vec<u8> {
+    flash
+        .chunks(BLOCK_SIZE)
+        .flat_map(|block| {
+            let mut h = DefaultHasher::new();
+            block.hash(&mut h);
+            h.finish().to_le_bytes()
+        })
+        .collect()
+}
+
+/// Write the files into a new directory, move the old one aside, put the new one in its
+/// place. Every step leaves one complete save; [`recover`] finishes what a kill interrupted.
+/// If the flash has not changed, only the clock is written, or the phone's clock would go
+/// back at the next start.
+fn save(flash: &[u8], rtc: [u16; 4], dir: &Path) -> io::Result<()> {
+    let (hashes, rtc) = (block_hashes(flash), rtc.map(u16::to_le_bytes));
+    if fs::read(dir.join("nor.hashes")).is_ok_and(|saved| saved == hashes) {
+        let part = dir.join("rtc.part");
+        write(&part, rtc.as_flattened())?;
+        fs::rename(part, dir.join("rtc.bin"))?;
+        return sync_folder(dir);
+    }
+    let (new, old) = (dir.with_extension("new"), dir.with_extension("old"));
+    let _ = fs::remove_dir_all(&new);
+    let written = (|| {
+        fs::create_dir(&new)?;
+        for (name, bytes) in [("nor.bin", flash), ("rtc.bin", rtc.as_flattened()), ("nor.hashes", &hashes)] {
+            write(&new.join(name), bytes)?;
+        }
+        sync_folder(&new)
+    })();
+    if let Err(e) = written {
+        let _ = fs::remove_dir_all(&new); // gives the space back
+        return Err(e);
+    }
+    if dir.exists() {
+        let _ = fs::remove_dir_all(&old);
+        fs::rename(dir, &old)?;
+    }
+    if let Err(e) = fs::rename(&new, dir) {
+        let _ = fs::rename(&old, dir);
+        return Err(e);
+    }
+    if let Some(parent) = dir.parent() {
+        sync_folder(parent)?;
+    }
+    let _ = fs::remove_dir_all(&old);
+    Ok(())
+}
+
+fn complete(dir: &Path) -> bool {
+    let size = |name| fs::metadata(dir.join(name)).map_or(0, |m| m.len());
+    size("nor.bin") == NOR_SIZE as u64 && size("rtc.bin") == RTC_SIZE as u64
+}
+
+/// Finish or undo a save that was killed while it swapped the directories.
+fn recover(dir: &Path) -> io::Result<()> {
+    let (new, old) = (dir.with_extension("new"), dir.with_extension("old"));
+    if !complete(dir) {
+        // The old one was moved away only after the new one was complete.
+        if let Some(best) = [&new, &old].into_iter().find(|d| complete(d)) {
+            if dir.exists() {
+                fs::remove_dir_all(dir)?;
+            }
+            fs::rename(best, dir)?;
+        }
+    }
+    for rest in [new, old] {
+        if rest.exists() {
+            fs::remove_dir_all(rest)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A folder that is deleted at the end.
+    struct Temp(PathBuf);
+
+    impl Temp {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("nemu-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            Temp(dir)
+        }
+    }
+
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A complete save whose flash is all `byte`, without using the disk for it.
+    fn fake(dir: &Path, byte: u8) {
+        fs::create_dir_all(dir).unwrap();
+        let mut nor = File::create(dir.join("nor.bin")).unwrap();
+        nor.write_all(&[byte]).unwrap();
+        nor.set_len(NOR_SIZE as u64).unwrap();
+        fs::write(dir.join("rtc.bin"), [byte; RTC_SIZE]).unwrap();
+    }
+
+    #[test]
+    fn a_save_replaces_the_old_one_or_leaves_it() {
+        let temp = Temp::new("save");
+        let dir = temp.0.join("state");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("nor.bin"), b"from the app").unwrap();
+        let mut flash = vec![0xFF; 2 * BLOCK_SIZE];
+
+        save(&flash, [1, 2, 3, 4], &dir).unwrap();
+        assert_eq!(fs::read(dir.join("nor.bin")).unwrap(), flash);
+        assert_eq!(fs::read(dir.join("rtc.bin")).unwrap(), [1, 0, 2, 0, 3, 0, 4, 0]);
+
+        // The same flash: only the clock is written.
+        fs::write(dir.join("nor.bin"), b"untouched").unwrap();
+        save(&flash, [9; 4], &dir).unwrap();
+        assert_eq!(fs::read(dir.join("rtc.bin")).unwrap()[0], 9);
+        assert_eq!(fs::read(dir.join("nor.bin")).unwrap(), b"untouched");
+
+        // The new directory cannot be made: the old save stays.
+        flash[BLOCK_SIZE] = 0;
+        fs::write(dir.with_extension("new"), b"in the way").unwrap();
+        assert!(save(&flash, [9; 4], &dir).is_err());
+        assert_eq!(fs::read(dir.join("nor.bin")).unwrap(), b"untouched");
+
+        fs::remove_file(dir.with_extension("new")).unwrap();
+        save(&flash, [9; 4], &dir).unwrap();
+        assert_eq!(fs::read(dir.join("nor.bin")).unwrap()[BLOCK_SIZE], 0);
+        assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 1, "a leftover");
+    }
+
+    #[test]
+    fn a_killed_save_leaves_the_old_phone_or_the_new_one() {
+        // (complete before the kill, begun but incomplete, whose phone is there afterwards)
+        for (saves, begun, expected) in [
+            (&[("state", 1)][..], Some("state.new"), Some(1)),
+            (&[("state", 1), ("state.new", 2)], None, Some(1)),
+            (&[("state.old", 1), ("state.new", 2)], None, Some(2)),
+            (&[("state.old", 1), ("state", 2)], None, Some(2)),
+            (&[("state.new", 2)], None, Some(2)),
+            (&[], Some("state.new"), None),
+        ] {
+            let temp = Temp::new("kill");
+            saves.iter().for_each(|&(name, byte)| fake(&temp.0.join(name), byte));
+            if let Some(name) = begun {
+                fs::create_dir_all(temp.0.join(name)).unwrap();
+                fs::write(temp.0.join(name).join("nor.bin"), b"half").unwrap();
+            }
+            let storage = Storage::open(&temp.0).unwrap();
+            assert_eq!(storage.load().unwrap().map(|s| s.flash[0]), expected, "{saves:?} {begun:?}");
+            assert!(!temp.0.join("state.new").exists() && !temp.0.join("state.old").exists());
+        }
+    }
+
+    #[test]
+    fn a_folder_is_used_once_at_a_time() {
+        let temp = Temp::new("lock");
+        let first = Storage::open(&temp.0).unwrap();
+        assert!(Storage::open(&temp.0).err().unwrap().contains("already open"));
+        drop(first);
+        Storage::open(&temp.0).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_phone_is_not_replaced_by_a_new_one() {
+        let temp = Temp::new("damaged");
+        fs::create_dir_all(temp.0.join("state")).unwrap();
+        fs::write(temp.0.join("state/nor.bin"), b"half").unwrap();
+        assert!(Storage::open(&temp.0).is_err());
+        assert_eq!(fs::read(temp.0.join("state/nor.bin")).unwrap(), b"half");
+    }
+
+    #[test]
+    fn settings_are_made_once_and_kept() {
+        let temp = Temp::new("settings");
+        let storage = Storage::open(&temp.0).unwrap();
+        let settings = storage.settings().unwrap();
+        assert!(settings.fake_sim, "a new phone has it");
+        fake(&temp.0.join("state"), 1);
+        assert_eq!(storage.settings().unwrap(), settings);
+        fs::write(temp.0.join("phone.txt"), "imei = nonsense\n").unwrap();
+        assert!(storage.settings().is_err());
+    }
+
+    #[test]
+    fn the_folder_of_the_app_opens_and_stays_as_it_is() {
+        let temp = Temp::new("app");
+        fake(&temp.0, 7);
+        let storage = Storage::open(&temp.0).unwrap();
+        assert!(!storage.settings().unwrap().fake_sim, "it was used without one");
+        assert_eq!(storage.load().unwrap().unwrap().flash[0], 7);
+        storage.save(&vec![8; NOR_SIZE], [0; 4]).unwrap();
+        assert_eq!(storage.load().unwrap().unwrap().flash[0], 8);
+        let mut first = [0];
+        io::Read::read_exact(&mut File::open(temp.0.join("nor.bin")).unwrap(), &mut first).unwrap();
+        assert_eq!(first, [7]);
+    }
+}

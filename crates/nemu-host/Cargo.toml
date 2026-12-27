@@ -1,0 +1,13 @@
+[package]
+name = "nemu-host"
+description = "Runs an emulated phone for a frontend: storage, pace, keys, picture and sound"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+nemu-cpu-arm926 = { path = "../nemu-cpu-arm926" }
+nemu-family-rap = { path = "../nemu-family-rap" }
+nemu-firmware = { path = "../nemu-firmware" }
+getrandom = "0.4"
