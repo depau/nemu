@@ -2,7 +2,7 @@
 //!
 //! What is special about a model comes from its profile, see [`board`]. What all of them have is
 //! here: the ARM7TDMI, the registers of the MAD2 ([`mad2`]), the power chip ([`ccont`]) and the
-//! display ([`lcd`]).
+//! display ([`lcd`]). The DSP's program does not run, `dsp.rs` answers for it.
 //!
 //! Evidence tags as in docs/phones-as-data.md; sources and details in
 //! docs/research/2026-12-26-3310-hardware.md.
@@ -12,10 +12,10 @@
 //! | Address | What |
 //! |---|---|
 //! | 0x000000 | the first 64 KB of the RAM. The boot ROM is here at reset, but it is not emulated: the phone starts at 0x200040 in the flash |
-//! | 0x010000 | 4 KB shared with the DSP, again at 0x011000. There is no DSP yet |
-//! | 0x020000 | [`mad2`] |
-//! | 0x030000 | interface to the DSP: keeps what is written |
-//! | 0x040000 | what is where in memory: keeps what is written |
+//! | 0x010000 | 4 KB shared with the DSP, 16 times |
+//! | 0x020000 | [`mad2`], 256 bytes, 256 times |
+//! | 0x030000 | a word for the interface to the DSP, again and again |
+//! | 0x040000 | a word that says what is where in memory, the same. It keeps what is written |
 //! | 0x100000 | RAM |
 //! | 0x200000 | flash, again at 0x400000 |
 //!
@@ -30,6 +30,8 @@
 
 pub mod board;
 pub mod ccont;
+mod dsp;
+mod flash;
 pub mod lcd;
 pub mod mad2;
 
@@ -39,6 +41,8 @@ use nemu_core::Event;
 use nemu_cpu_arm926::{uc_error, Arm7tdmiBe, Bus, Cpu, RegisterARM};
 
 pub use board::Board;
+use dsp::Dsp;
+use flash::Flash;
 use lcd::Lcd;
 use mad2::Mad2;
 
@@ -46,6 +50,10 @@ use mad2::Mad2;
 const ENTRY: u64 = 0x20_0040;
 const RAM: u32 = 0x10_0000;
 const FLASH: u32 = 0x20_0000;
+const FLASH_END: u32 = 0x5F_FFFF;
+/// Room for a second flash and an EEPROM, which this phone does not have. RetroHack looks there.
+/// That it then reads ones is \[I\].
+const NOTHING: Range<u32> = 0x60_0000..0x100_0000;
 /// The part of the RAM that is also at address 0.
 const LOW: u32 = 0x1_0000;
 
@@ -57,15 +65,17 @@ const POLL: u64 = 146;
 /// Everything but the CPU.
 struct Hardware {
     ram: Vec<u8>,
-    flash: Vec<u8>,
-    dsp: Vec<u8>,
+    flash: Flash,
+    dsp: Dsp,
     /// The word at 0x30000 and the one at 0x40000.
     control: [[u8; 4]; 2],
     mad2: Mad2,
     now: u64,
-    /// Bytes stored in the RAM that is there twice: the CPU may have decoded them at the other
-    /// address.
-    twice: Vec<Range<u32>>,
+    /// Bytes that changed at another address than the CPU stored to, see
+    /// [`Bus::take_code_changes`].
+    changes: Vec<Range<u32>>,
+    /// The flash started or stopped to answer with its array.
+    remap: bool,
     /// The exception to enter: its vector and mode.
     interrupt: Option<(u32, u32)>,
 }
@@ -77,23 +87,50 @@ fn cycles(icount: u64) -> u64 {
 impl Hardware {
     /// Memory from this address on, and may the CPU write to it?
     fn memory(&mut self, at: u32) -> Option<(&mut [u8], bool)> {
-        let (ram, flash) = (self.ram.len() as u32, self.flash.len() as u32);
+        let (ram, flash) = (self.ram.len() as u32, self.flash.array.len() as u32);
         Some(match at {
             0..LOW => (&mut self.ram[at as usize..LOW as usize], true),
-            0x1_0000..=0x1_1FFF => (&mut self.dsp[at as usize & 0xFFF..], true),
-            0x3_0000..=0x3_0003 => (&mut self.control[0][at as usize & 3..], true),
-            0x4_0000..=0x4_0003 => (&mut self.control[1][at as usize & 3..], true),
+            0x1_0000..=0x1_FFFF => (&mut self.dsp.memory[at as usize & 0xFFF..], true),
+            0x3_0000..=0x3_FFFF => (&mut self.control[0][at as usize & 3..], true),
+            0x4_0000..=0x4_FFFF => (&mut self.control[1][at as usize & 3..], true),
             RAM.. if at < RAM + ram => (&mut self.ram[(at - RAM) as usize..], true),
-            FLASH..=0x5F_FFFF => (&mut self.flash[((at - FLASH) % flash) as usize..], false),
+            FLASH..=FLASH_END => (&mut self.flash.array[((at - FLASH) % flash) as usize..], false),
             _ => return None,
         })
     }
 
+    /// Let the time pass until now and look for interrupts. True if the CPU has to stop.
+    fn poll(&mut self, cpu: &mut Cpu<'static, Arm7tdmiBe>) -> bool {
+        let now = cycles(cpu.icount);
+        self.mad2.poll(now);
+        let lines = self.dsp.poll(now);
+        self.mad2.raise(lines);
+        cpu.poll_at = cpu.icount + POLL;
+        // ponytail: an interrupt that the guest unmasks waits for the next poll, at most 30 µs, and
+        // so does going to sleep
+        let cpsr = cpu.reg_read(RegisterARM::CPSR).unwrap();
+        self.interrupt = if self.mad2.fiq() && cpsr & 0x40 == 0 {
+            Some((0x1C, 0x11))
+        } else if self.mad2.irq() && cpsr & 0x80 == 0 {
+            Some((0x18, 0x12))
+        } else {
+            None
+        };
+        self.interrupt.is_some() || self.mad2.reboot || self.mad2.ccont.off || self.mad2.asleep
+    }
+
     fn read<const N: usize>(&mut self, at: u32) -> Result<[u8; N], uc_error> {
-        if at >> 8 == mad2::BASE >> 8 {
+        if at >> 16 == 2 {
             // the first register is the highest byte
             let first = at as u8 ^ (4 - N as u8);
             return Ok(std::array::from_fn(|i| self.mad2.read(first + (N - 1 - i) as u8, self.now)));
+        }
+        if (FLASH..=FLASH_END).contains(&at) && !self.flash.reads_array() {
+            let offset = (at - FLASH) as usize % self.flash.array.len();
+            return Ok(std::array::from_fn(|i| (self.flash.read16((offset + i) & !1) >> ((offset + i) % 2 * 8)) as u8));
+        }
+        if NOTHING.contains(&at) {
+            return Ok([0xFF; N]);
         }
         let (memory, _) = self.memory(at).ok_or(uc_error::READ_UNMAPPED)?;
         Ok(memory[..N].try_into().unwrap())
@@ -101,18 +138,39 @@ impl Hardware {
 
     fn write(&mut self, at: u32, bytes: &[u8]) -> Result<(), uc_error> {
         let size = bytes.len() as u32;
-        if at >> 8 == mad2::BASE >> 8 {
+        if at >> 16 == 2 {
             let first = at as u8 ^ (4 - size as u8);
             for (register, &byte) in (first..=u8::MAX).zip(bytes.iter().rev()) {
                 self.mad2.write(register, byte, self.now);
             }
             return Ok(());
         }
+        if let (FLASH..=FLASH_END, &[low, high]) = (at, bytes) {
+            let (offset, size) = ((at - FLASH) as usize % self.flash.array.len(), self.flash.array.len() as u32);
+            let read = self.flash.reads_array();
+            let changed = self.flash.write16(offset, u16::from_le_bytes([low, high])).ok_or(uc_error::WRITE_UNMAPPED)?;
+            self.remap |= read != self.flash.reads_array();
+            if !changed.is_empty() {
+                let mirrors = (FLASH..=FLASH_END).step_by(size as usize);
+                self.changes.extend(mirrors.map(|base| base + changed.start as u32..base + changed.end as u32));
+            }
+            return Ok(());
+        }
         let Some((memory, true)) = self.memory(at) else { return Err(uc_error::WRITE_UNMAPPED) };
         memory[..bytes.len()].copy_from_slice(bytes);
+        match at >> 16 {
+            // the guest's address of the halfword
+            1 if size == 4 => {
+                self.dsp.written(at & 0xFFC, self.now);
+                self.dsp.written(at & 0xFFC | 2, self.now);
+            }
+            1 => self.dsp.written((at ^ 2) & 0xFFE, self.now),
+            3 => self.dsp.command(u16::from_be_bytes([self.control[0][3], self.control[0][2]])),
+            _ => {}
+        }
         let other = if at < LOW { at + RAM } else { at.wrapping_sub(RAM) };
         if at < LOW || other < LOW {
-            self.twice.push(other..other + size);
+            self.changes.push(other..other + size);
         }
         Ok(())
     }
@@ -141,18 +199,26 @@ impl Bus for Shared {
     }
 
     fn take_code_changes(&mut self) -> Vec<Range<u32>> {
-        std::mem::take(&mut self.0.borrow_mut().twice)
+        std::mem::take(&mut self.0.borrow_mut().changes)
     }
 
     fn host_page(&mut self, at: u32, write: bool) -> *mut u8 {
-        // stores to the RAM that is there twice must come here
-        if write && (at < LOW || (RAM..RAM + LOW).contains(&at)) {
+        // stores to the RAM that is there twice must come here, and those that the DSP sees
+        if write && (at < 2 * LOW || (RAM..RAM + LOW).contains(&at)) {
             return std::ptr::null_mut();
         }
-        match self.0.borrow_mut().memory(at) {
+        let mut hardware = self.0.borrow_mut();
+        if (FLASH..=FLASH_END).contains(&at) && !hardware.flash.reads_array() {
+            return std::ptr::null_mut();
+        }
+        match hardware.memory(at) {
             Some((memory, writable)) if (writable || !write) && memory.len() >= 0x1000 => memory.as_mut_ptr(),
             _ => std::ptr::null_mut(),
         }
+    }
+
+    fn take_remap(&mut self) -> bool {
+        std::mem::take(&mut self.0.borrow_mut().remap)
     }
 
     fn set_time(&mut self, icount: u64) {
@@ -179,12 +245,13 @@ impl Dct3Machine {
         }
         let hardware = Rc::new(RefCell::new(Hardware {
             ram: vec![0; board.ram as usize],
-            flash,
-            dsp: vec![0; 0x1000],
+            flash: Flash::new(flash, board.flash_ids, board.flash_blocks.clone()),
+            dsp: Dsp::new(),
             control: [[0; 4]; 2],
             mad2: Mad2::new(&board),
             now: 0,
-            twice: Vec::new(),
+            changes: Vec::new(),
+            remap: false,
             interrupt: None,
         }));
         let mut cpu = Cpu::with_variant(Box::new(Shared(hardware.clone())));
@@ -192,19 +259,7 @@ impl Dct3Machine {
 
         let h = hardware.clone();
         cpu.add_block_hook(0, u64::MAX, move |cpu: &mut Cpu<'static, Arm7tdmiBe>, _, _| {
-            let mut h = h.borrow_mut();
-            h.mad2.poll(cycles(cpu.icount));
-            cpu.poll_at = cpu.icount + POLL;
-            // ponytail: an interrupt that the guest unmasks waits for the next poll, at most 30 µs
-            let cpsr = cpu.reg_read(RegisterARM::CPSR).unwrap();
-            h.interrupt = if h.mad2.fiq() && cpsr & 0x40 == 0 {
-                Some((0x1C, 0x11))
-            } else if h.mad2.irq() && cpsr & 0x80 == 0 {
-                Some((0x18, 0x12))
-            } else {
-                None
-            };
-            if h.interrupt.is_some() || h.mad2.reboot || h.mad2.ccont.off {
+            if h.borrow_mut().poll(cpu) {
                 cpu.emu_stop().unwrap();
             }
         })
@@ -233,6 +288,15 @@ impl Dct3Machine {
                 h.interrupt = None;
                 self.cpu.reg_write(RegisterARM::CPSR, 0xD3).unwrap();
                 self.cpu.set_pc(ENTRY).unwrap();
+            }
+            if h.mad2.asleep {
+                let to = self.cpu.poll_at.clamp(self.cpu.icount, end);
+                self.cpu.skipped += to - self.cpu.icount;
+                self.cpu.icount = to;
+                if to == self.cpu.poll_at {
+                    h.poll(&mut self.cpu);
+                }
+                continue;
             }
             let interrupt = h.interrupt.take();
             drop(h);

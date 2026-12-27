@@ -16,15 +16,18 @@ model "NHM-5" format=1 family="dct3" name="Nokia 3310" {
 
     // ---- Memory ----
 
-    component "nor-flash" size=0x200000 evidence="H"
-    // Not used yet:
-    // - ST M28W160, manufacturer 0x0020, device 0x0090, read from a real phone. The firmware's
-    //   table also has Intel 0x0089 with 0x8890, 0x88C2 and 0x88C4, ST 0x0020 with 0x88CE, and
-    //   Sharp 0x00B0 with 0x0048 and 0x00E8.
-    // - It erases 31 blocks of 64 KB, then 8 of 8 KB.
-    // - From 0x1D0000 to the end are the phone's settings, which other phones keep in an EEPROM.
-    //   A real phone has its IMEI and phonebook there. All versions that MAME knows have them at
-    //   this offset.
+    component "nor-flash" size=0x200000 evidence="H" {
+        // ST M28W160, read from a real phone. The firmware's table also has Intel 0x0089 with
+        // 0x8890, 0x88C2 and 0x88C4, ST 0x0020 with 0x88CE, and Sharp 0x00B0 with 0x0048 and
+        // 0x00E8.
+        manufacturer-id 0x0020
+        device-id 0x0090
+        // Number and size, from the start of the chip.
+        erase-blocks 31 0x10000 8 0x2000
+        // Not used yet: from 0x1D0000 to the end are the phone's settings, which other phones
+        // keep in an EEPROM. A real phone has its IMEI and phonebook there. All versions that
+        // MAME knows have them at this offset.
+    }
 
     component "sram" size=0x20000 evidence="H"
 
@@ -72,11 +75,13 @@ model "NHM-5" format=1 family="dct3" name="Nokia 3310" {
     component "battery" evidence="I" {
         // 3.9 V, nearly full. MADos takes (value + 22) * 6.25 mV.
         voltage-adc 602
-        // The resistor is about 75 kOhm (H), against 100 kOhm in the phone. The 3390 manual gives
-        // both 100 and 150 kOhm for the latter. MADos takes everything below 800 for Li-ion.
-        type-adc 438
-        // The middle. A thermistor of 47 kOhm (H), against an unknown resistor.
-        temperature-adc 512
+        // Its resistor is about 75 kOhm (H), against 150 kOhm to 2.8 V, and the ADC compares with
+        // 1.5 V: so bitplane explains the 5510, and only that fits here. Firmware 5.79 switches off
+        // unless it reads 0 to 140, 205 to 292 or 490 to 999 (0x2E0B26). For MADos, everything
+        // below 800 is Li-ion.
+        type-adc 636
+        // 25 degrees: a thermistor of 47 kOhm (H) against 100 kOhm, as in the 5510.
+        temperature-adc 327
     }
 
     // Every phone of the family has a buzzer and a vibration motor at the same registers.

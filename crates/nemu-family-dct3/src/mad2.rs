@@ -5,15 +5,14 @@
 //! comment says otherwise \[M\]. A register that is not here keeps what was written to it.
 //!
 //! Interrupts 0 to 7 have a bit in the pending and mask registers; FIQ 8 has a register of its
-//! own. FIQ 4 is the timer with a target, FIQ 5 the slow timer, IRQ 0 the keypad.
+//! own. FIQ 0 and IRQ 4 come from the DSP, FIQ 4 is the timer with a target, FIQ 5 the slow
+//! timer, IRQ 0 the keypad, IRQ 2 the power chip, IRQ 3 the end of a sleep.
 
 use std::collections::VecDeque;
 
 use nemu_core::{Event, Output, SAMPLE_RATE};
 
-use crate::{board::Board, ccont::Ccont, lcd::Lcd};
-
-pub(crate) const BASE: u32 = 0x2_0000;
+use crate::{board::Board, ccont::Ccont, dsp::Lines, lcd::Lcd};
 
 /// Cycles per second.
 pub const CLOCK: u64 = 13_000_000;
@@ -25,12 +24,16 @@ const FAST: (u64, u64) = (125, 384 * 128);
 const SLOW: (u64, u64) = (32_768, 31 * CLOCK);
 /// It goes back to 0 here, with FIQ 5 \[M, MADos adds as much to its time\].
 const SLOW_PERIOD: u64 = 0x7FFF;
-/// FIQ 8. MAME has 1000 Hz, bitplane 100 Hz.
-const PERIODIC: (u64, u64) = (1000, CLOCK);
+/// FIQ 8. Nokia's firmware counts hundredths of a second with it \[M, bitplane\].
+const PERIODIC: (u64, u64) = (100, CLOCK);
 
+const FIQ_DSP: u8 = 1 << 0;
 const FIQ_FAST: u8 = 1 << 4;
 const FIQ_SLOW: u8 = 1 << 5;
 const IRQ_KEYPAD: u8 = 1 << 0;
+const IRQ_CCONT: u8 = 1 << 2;
+const IRQ_AWAKE: u8 = 1 << 3;
+const IRQ_DSP: u8 = 1 << 4;
 
 /// Events kept for a host that does not take them.
 const MAX_EVENTS: usize = 1024;
@@ -55,6 +58,10 @@ pub(crate) struct Mad2 {
     power_key: bool,
     /// The line that the power key pulls low, whatever row is driven.
     power_line: u8,
+    /// The lines of the keypad that were low.
+    low: u8,
+    /// The CPU's clock stands still until an interrupt that is not masked.
+    pub(crate) asleep: bool,
     /// The firmware wants to start again.
     pub(crate) reboot: bool,
     pub(crate) ccont: Ccont,
@@ -77,6 +84,8 @@ impl Mad2 {
             row_lines: board.row_lines.clone(),
             power_key: false,
             power_line: 1 << board.column_lines[0],
+            low: 0,
+            asleep: false,
             reboot: false,
             ccont: Ccont::new(board),
             lcd: Lcd::default(),
@@ -96,7 +105,11 @@ impl Mad2 {
         self.regs[0x01] = 0x01;
         self.regs[0x03] = 0xFF;
         self.regs[0x0C] = 0x0A;
-        (self.fiq, self.irq, self.periodic, self.reboot) = (0, 0, false, false);
+        if self.reboot {
+            // it says why it started
+            self.regs[0x01] = 0x04;
+        }
+        (self.fiq, self.irq, self.periodic, self.reboot, self.asleep) = (0, 0, false, false, false);
         self.play(self.polled);
     }
 
@@ -115,7 +128,7 @@ impl Mad2 {
             0x04 => slow.to_be_bytes()[0],
             0x05 => slow.to_be_bytes()[1],
             0x08 => self.fiq,
-            0x09 => self.irq,
+            0x09 => self.irqs(),
             0x10 => (self.fast(now) >> 8) as u8,
             0x11 => self.fast(now) as u8,
             0x16 => self.regs[0x16] | (self.periodic as u8) << 1,
@@ -139,6 +152,10 @@ impl Mad2 {
                 self.periodic &= value & 2 == 0;
                 keep = value & !2;
             }
+            0x0D => {
+                keep = value & !2;
+                self.asleep = value & 2 != 0 && !self.wakes();
+            }
             // the reset of the serial port ends by itself
             0x18 => keep = value & 0x7F,
             0x2C => self.ccont.write(value, now),
@@ -149,6 +166,9 @@ impl Mad2 {
         self.regs[usize::from(r)] = keep;
         if matches!(r, 0x15 | 0x1B..=0x1E) {
             self.play(now);
+        }
+        if r == 0x28 {
+            self.scan();
         }
     }
 
@@ -171,6 +191,37 @@ impl Mad2 {
         let (start, end) = steps(PERIODIC);
         self.periodic |= start != end && self.regs[0x16] & 1 != 0;
         self.ccont.poll(now);
+        if self.asleep && self.wakes() {
+            self.asleep = false;
+            self.irq |= IRQ_AWAKE;
+        }
+    }
+
+    /// The pending IRQs. That of the power chip stays as long as it has a reason.
+    fn irqs(&self) -> u8 {
+        self.irq | u8::from(self.ccont.irq()) * IRQ_CCONT
+    }
+
+    /// Is there an interrupt that is not masked? The switches for all of them do not count.
+    fn wakes(&self) -> bool {
+        self.fiq & !self.regs[0x0A] != 0
+            || self.periodic && self.regs[0x16] & 4 == 0
+            || self.irqs() & !self.regs[0x0B] != 0
+    }
+
+    /// The keypad's lines may have changed: those that count and are not masked by register 0x6B
+    /// raise the interrupt, both ways \[M, bitplane\].
+    fn scan(&mut self) {
+        let low = self.columns();
+        if (low ^ self.low) & !self.regs[0x6B] & 0x1F != 0 {
+            self.irq |= IRQ_KEYPAD;
+        }
+        self.low = low;
+    }
+
+    pub(crate) fn raise(&mut self, dsp: Lines) {
+        self.fiq |= u8::from(dsp.packet) * FIQ_DSP;
+        self.irq |= u8::from(dsp.done) * IRQ_DSP;
     }
 
     /// The cycle at which the divider was changed last, or just after.
@@ -183,7 +234,7 @@ impl Mad2 {
     }
 
     pub(crate) fn irq(&self) -> bool {
-        self.regs[0x0C] & 4 != 0 && self.irq & !self.regs[0x0B] != 0
+        self.regs[0x0C] & 4 != 0 && self.irqs() & !self.regs[0x0B] != 0
     }
 
     /// The lines of the keypad that are low.
@@ -204,8 +255,7 @@ impl Mad2 {
         } else {
             return false;
         }
-        // Both ways, as MAME does. Register 0x6B can mask lines, which is not modelled.
-        self.irq |= IRQ_KEYPAD;
+        self.scan();
         true
     }
 

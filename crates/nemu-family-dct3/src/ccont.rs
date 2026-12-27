@@ -1,9 +1,11 @@
 //! CCONT, the power chip: ADC, clock, watchdog and the switch that turns the phone off.
 //!
 //! It hangs on a serial line. The first byte says which register (bits 3 to 7) and whether to
-//! read it (bit 2); to write, the value follows \[M: MAME, MADos\].
+//! read it (bit 2); to write, the value follows \[M: MAME, MADos\]. What the registers do is
+//! mostly from bitplane's ccont_subsystem.md \[M\].
 //!
-//! Not modelled: its interrupts, the alarm, the charger.
+//! Not modelled: the charger, and what a write to the seconds does: MADos takes it for setting
+//! the clock, bitplane saw that Nokia's firmware does something else with it.
 
 use crate::{board::Board, mad2::CLOCK};
 
@@ -11,20 +13,36 @@ const ADC: u8 = 0x0;
 const ADC_LOW: u8 = 0x2;
 const ADC_HIGH: u8 = 0x3;
 const WATCHDOG: u8 = 0x5;
-/// Seconds, minutes, hours and days, each in a register, and how long one of them lasts.
-const TIME: u8 = 0x7;
-const UNITS: [(i64, i64); 4] = [(1, 60), (60, 60), (3600, 24), (86_400, 256)];
+/// The time. Bit 7 of the seconds says that the clock runs.
+const SECONDS: u8 = 0x7;
+const MINUTES: u8 = 0x8;
+const HOURS: u8 = 0x9;
+const DAYS: u8 = 0xA;
+/// Time of the alarm. With bit 7 of the hours it sets the clock instead.
+const ALARM_MINUTES: u8 = 0xB;
+const ALARM_HOURS: u8 = 0xC;
+/// Bit 0: ready, always. Bit 1: switched on with the power key. The others are interrupts.
+/// Writing a 1 clears any but the first.
+const STATUS: u8 = 0xE;
+const MASK: u8 = 0xF;
+const EVERY_SECOND: u8 = 1 << 4;
+const EVERY_MINUTE: u8 = 1 << 5;
+const ALARM: u8 = 1 << 7;
+
+const DAY: u64 = 86_400;
 
 pub(crate) struct Ccont {
-    regs: [u8; 0x20],
+    regs: [u8; 0x10],
     /// The next byte is for this register.
     writing: Option<u8>,
     answer: Option<u8>,
     /// Values of the ADC's inputs, 10 bits.
     inputs: [u16; 8],
-    /// Seconds between the start of the phone and the start of its clock.
-    clock: i64,
+    /// What the clock showed when the phone started, in seconds.
+    clock: u64,
     now: u64,
+    status: u8,
+    alarm: bool,
     /// The phone goes off at this cycle.
     deadline: u64,
     pub(crate) off: bool,
@@ -34,11 +52,27 @@ impl Ccont {
     pub(crate) fn new(board: &Board) -> Self {
         // ponytail: not running until the firmware sets it. The time that the chip starts with
         // is 32 s [M, MADos], but the boot ROM is not emulated either.
-        Ccont { regs: [0; 0x20], writing: None, answer: None, inputs: board.adc, clock: 0, now: 0, deadline: u64::MAX, off: false }
+        Ccont {
+            regs: [0; 0x10],
+            writing: None,
+            answer: None,
+            inputs: board.adc,
+            clock: 0,
+            now: 0,
+            status: 0x03,
+            alarm: false,
+            deadline: u64::MAX,
+            off: false,
+        }
     }
 
-    fn seconds(&self) -> i64 {
-        self.clock + (self.now / CLOCK) as i64
+    fn seconds(&self, now: u64) -> u64 {
+        self.clock + now / CLOCK
+    }
+
+    /// IRQ 2, as long as there is a reason.
+    pub(crate) fn irq(&self) -> bool {
+        self.status & !self.regs[usize::from(MASK)] & 0xF8 != 0
     }
 
     pub(crate) fn write(&mut self, byte: u8, now: u64) {
@@ -46,9 +80,9 @@ impl Ccont {
         if let Some(register) = self.writing.take() {
             self.set(register, byte);
         } else if byte & 4 != 0 {
-            self.answer = Some(self.get(byte >> 3));
+            self.answer = Some(self.get(byte >> 3 & 0xF));
         } else {
-            self.writing = Some(byte >> 3);
+            self.writing = Some(byte >> 3 & 0xF);
         }
     }
 
@@ -63,14 +97,16 @@ impl Ccont {
 
     fn get(&self, register: u8) -> u8 {
         let input = self.inputs[usize::from(self.regs[usize::from(ADC)] >> 4 & 7)];
+        let time = self.seconds(self.now);
         match register {
             ADC_LOW => input as u8,
             // the other bits are always these [M, MAME]
             ADC_HIGH => 0xB0 | (input >> 8) as u8,
-            TIME..=0xA => {
-                let (unit, count) = UNITS[usize::from(register - TIME)];
-                (self.seconds().div_euclid(unit) % count) as u8
-            }
+            SECONDS => 0x80 | (time % 60) as u8,
+            MINUTES => (time / 60 % 60) as u8,
+            HOURS => (time / 3600 % 24) as u8,
+            DAYS => (time / DAY) as u8,
+            STATUS => self.status,
             _ => self.regs[usize::from(register)],
         }
     }
@@ -78,20 +114,39 @@ impl Ccont {
     fn set(&mut self, register: u8, value: u8) {
         self.regs[usize::from(register)] = value;
         match register {
-            // Seconds; 0 is now, and 0x3F stops it [M, Blacksphere].
-            WATCHDOG => match value & 0x3F {
-                0x3F => self.deadline = u64::MAX,
-                seconds => self.deadline = self.now + u64::from(seconds) * CLOCK,
-            },
-            TIME..=0xA => {
-                let (unit, count) = UNITS[usize::from(register - TIME)];
-                self.clock += (i64::from(value) % count - self.seconds().div_euclid(unit) % count) * unit;
+            // Seconds; 0 is now.
+            WATCHDOG => self.deadline = self.now + u64::from(value) * CLOCK,
+            DAYS => self.set_time(self.seconds(self.now) % DAY + u64::from(value) * DAY),
+            ALARM_HOURS if value & 0x80 != 0 => {
+                let minutes = u64::from(value & 0x1F) * 60 + u64::from(self.regs[usize::from(ALARM_MINUTES)] & 0x3F);
+                self.regs[usize::from(ALARM_HOURS)] = value & 0x7F;
+                self.set_time(self.seconds(self.now) / DAY * DAY + minutes * 60);
             }
+            ALARM_HOURS => self.alarm = true,
+            STATUS => self.status &= !value | 1,
             _ => {}
         }
     }
 
+    fn set_time(&mut self, seconds: u64) {
+        // before its start the phone was off, so that no time of day needs a negative number
+        self.clock = (seconds + 256 * DAY - self.now / CLOCK % (256 * DAY)) % (256 * DAY);
+    }
+
     pub(crate) fn poll(&mut self, now: u64) {
+        let (before, time) = (self.seconds(self.now), self.seconds(now));
+        self.now = now;
+        if time != before {
+            self.status |= EVERY_SECOND;
+            if time / 60 != before / 60 {
+                self.status |= EVERY_MINUTE;
+                let alarm = [ALARM_HOURS, ALARM_MINUTES].map(|r| u64::from(self.regs[usize::from(r)]));
+                if self.alarm && time / 60 % (24 * 60) == alarm[0] * 60 + alarm[1] {
+                    self.alarm = false;
+                    self.status |= ALARM;
+                }
+            }
+        }
         self.off |= now >= self.deadline;
     }
 }
@@ -101,26 +156,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn clock_and_watchdog() {
+    fn clock_alarm_and_watchdog() {
         let mut c = Ccont::new(&Board::nhm5());
-        let day = 86_400 * CLOCK;
-        for (register, value) in [(7, 58), (8, 59), (9, 23), (0xA, 4)] {
-            c.write(register << 3, 5 * day);
-            c.write(value, 5 * day);
-        }
-        let mut time = |now| [7u8, 8, 9, 0xA].map(|r| {
-            c.write(r << 3 | 4, now);
+        let mut now = 5 * DAY * CLOCK;
+        c.poll(now);
+        let write = |c: &mut Ccont, now, register: u8, value| {
+            c.write(register << 3, now);
+            c.write(value, now);
+        };
+        let read = |c: &mut Ccont, now, register: u8| {
+            c.write(register << 3 | 4, now);
             assert!(c.ready());
             c.answer()
-        });
-        assert_eq!(time(5 * day + CLOCK), [59, 59, 23, 4]);
-        assert_eq!(time(5 * day + 2 * CLOCK), [0, 0, 0, 5]);
+        };
+        // the time is 23:59 on day 4, the alarm at 0:01
+        for (register, value) in [(ALARM_MINUTES, 59), (ALARM_HOURS, 0x80 | 23), (DAYS, 4), (ALARM_MINUTES, 1), (ALARM_HOURS, 0)] {
+            write(&mut c, now, register, value);
+        }
+        write(&mut c, now, STATUS, 0xFF);
+        write(&mut c, now, MASK, !ALARM);
+        now += 59 * CLOCK;
+        c.poll(now);
+        assert_eq!([SECONDS, MINUTES, HOURS, DAYS, STATUS].map(|r| read(&mut c, now, r)), [0x80 | 59, 59, 23, 4, 0x11]);
+        now += CLOCK;
+        c.poll(now);
+        assert_eq!([SECONDS, MINUTES, HOURS, DAYS, STATUS].map(|r| read(&mut c, now, r)), [0x80, 0, 0, 5, 0x31]);
+        assert!(!c.irq());
+        now += 60 * CLOCK;
+        c.poll(now);
+        assert!(c.irq());
+        write(&mut c, now, STATUS, ALARM);
+        assert!(!c.irq());
 
-        c.write(WATCHDOG << 3, day);
-        c.write(0x20, day);
-        c.poll(day + 32 * CLOCK - 1);
+        write(&mut c, now, WATCHDOG, 0x20);
+        c.poll(now + 32 * CLOCK - 1);
         assert!(!c.off);
-        c.poll(day + 32 * CLOCK);
+        c.poll(now + 32 * CLOCK);
         assert!(c.off);
     }
 }

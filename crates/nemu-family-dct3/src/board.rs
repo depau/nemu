@@ -14,6 +14,10 @@ pub struct Board {
     /// What register 0 of the MAD2 says.
     pub(crate) version: u8,
     pub(crate) flash: u32,
+    /// Manufacturer and device.
+    pub(crate) flash_ids: [u16; 2],
+    /// Number and size of the blocks to erase, from the start of the chip.
+    pub(crate) flash_blocks: Vec<(u32, u32)>,
     pub(crate) ram: u32,
     /// Bits of register 0x28, and of 0x2A.
     pub(crate) row_lines: Vec<u32>,
@@ -52,9 +56,17 @@ impl Board {
         let mut c = p.take("nor-flash")?;
         let line = c.line_of("size");
         let flash = c.number("size", 0x10_0000..=0x40_0000)?;
+        let flash_ids = [c.number("manufacturer-id", 0..=0xFFFF)? as u16, c.number("device-id", 0..=0xFFFF)? as u16];
+        let blocks_line = c.line_of("erase-blocks");
+        let blocks = c.numbers("erase-blocks", 2..=8, 1..=0x10_0000)?;
         c.finish()?;
         if !flash.is_power_of_two() {
             return error(line, "`size` must be a power of 2");
+        }
+        let flash_blocks: Vec<_> = blocks.chunks_exact(2).map(|b| (b[0], b[1])).collect();
+        let covered = flash_blocks.iter().map(|&(count, size)| u64::from(count) * u64::from(size)).sum::<u64>();
+        if blocks.len() % 2 != 0 || covered != u64::from(flash) || flash_blocks.iter().any(|b| b.1 % 0x1000 != 0) {
+            return error(blocks_line, "`erase-blocks` needs pairs of a number and a size, which make up the whole chip");
         }
 
         let mut c = p.take("sram")?;
@@ -117,7 +129,7 @@ impl Board {
         let (model, name) = (p.model.clone(), p.name.clone());
         let firmware_links = std::mem::take(&mut p.firmware_links);
         p.finish(&COMPONENTS)?;
-        Ok(Board { model, name, firmware_links, version, flash, ram, row_lines, column_lines, keys, power_key, adc })
+        Ok(Board { model, name, firmware_links, version, flash, flash_ids, flash_blocks, ram, row_lines, column_lines, keys, power_key, adc })
     }
 
     /// Width and height of the display.

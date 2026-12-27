@@ -367,8 +367,18 @@ Only the synthesized template ships.
 
 ## 7. The machine, 2026-12-27
 
-`crates/nemu-family-dct3` runs MADos to its menu, takes keys, reboots and switches off. Not there yet: the DSP,
-writing the flash, the settings, the charger, the serial port, the SIM reader. The apps cannot start it yet.
+`crates/nemu-family-dct3` runs MADos to its menu, takes keys, reboots and switches off. Nokia's 5.13, 5.79, 6.07 and
+6.39 and RetroHack 1.00 start up to "Insert SIM card" and take keys, as a phone without a card does. That took what
+bitplane's documents say about the DSP's answers and the CCONT (its code is BSD-3-Clause, contrary to djr's). Three older
+mods (6.07 Mod4, 6.33 Mod3, 8.1 ShadoW) stay blank; not looked into.
+
+5.13 and 6.39 come without the settings area and were tried with the public empty one (CRC 8393b1f7) behind them. Without
+any settings the display stays blank. Not there yet: settings of our own, the SIM reader, the radio and sound of the DSP, the
+charger, the serial port. The apps cannot start it yet.
+
+What Nokia's firmware 5.79 says about the hardware \[M\]: it switches off at the start if the ADC reads the battery's
+type as something other than 0 to 140, 205 to 292 or 490 to 999 (0x2E0B26). A resistor of 75 kOhm falls in there only with
+150 kOhm to 2.8 V and a reference of 1.5 V, bitplane's numbers for the 5510.
 
 What MADos (LGPL-2.1, github.com/g3gg0/mados) says about the hardware \[M\]:
 
