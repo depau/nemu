@@ -334,6 +334,10 @@ fn texts(env, phone: jlong) -> JString<'l> {
             };
             texts.insert("rangeProblem".into(), shown);
         }
+        if let Some(adapter) = &s.adapter {
+            let problem = adapter.problem.as_ref().map(|p| p.show());
+            texts.insert("adapter".into(), json!({"links": adapter.links, "problem": problem}));
+        }
         if !s.in_range.is_empty() {
             let phones = s.in_range.iter().map(|p| {
                 json!({
@@ -473,6 +477,30 @@ fn plugCable(env, phone: jlong, end: jint, address: JString<'l>) -> () {
         _ => return Err(Fault::Caller("the cable has no such end")),
     };
     open(phone)?.plug_cable(end);
+    Ok(())
+}
+
+fn adapters(env) -> JString<'l> {
+    Ok(env.new_string(list()?.adapters().to_string())?)
+}
+
+fn adapterPlugged(env, device: JString<'l>, name: JString<'l>, vendor: jint, product: jint, file: jint) -> () {
+    let (_device, _name) = (text(env, &device)?, text_or_null(env, &name)?);
+    let (_kind, _file) = ([vendor as u16, product as u16], file);
+    #[cfg(target_os = "android")]
+    {
+        use std::os::fd::BorrowedFd;
+        // SAFETY: the app closes the connection only after this call.
+        let file = (_file >= 0).then(|| unsafe { BorrowedFd::borrow_raw(_file) });
+        nemu_host::adapter_plugged(&_device, _name.as_deref(), _kind, file)?;
+    }
+    Ok(())
+}
+
+fn adapterUnplugged(env, device: JString<'l>) -> () {
+    let _device = text(env, &device)?;
+    #[cfg(target_os = "android")]
+    nemu_host::adapter_unplugged(&_device);
     Ok(())
 }
 

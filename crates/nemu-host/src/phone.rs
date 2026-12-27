@@ -18,6 +18,7 @@ use nemu_family_rap::{clock::ClockAdvance, identity::Oddity, RapMachine, Restart
 use nemu_usb::files::{Error, Place, Request};
 use serde_json::Value;
 
+use crate::adapter::{AdapterState, Radio};
 use crate::code;
 use crate::cable::{Cable, End, Plugged};
 use crate::device;
@@ -118,6 +119,8 @@ pub struct Status {
     pub waiting: Option<Waiting>,
     /// Why it does not see others that should be in range.
     pub range_problem: Option<RangeProblem>,
+    /// The phone is on and uses a USB adapter for its Bluetooth, so it is not in that range.
+    pub adapter: Option<AdapterState>,
     /// The request to the phone that is running, see [`Phone::request`], and how many bytes it has
     /// copied, or contacts read.
     pub progress: Option<(u64, u64)>,
@@ -171,7 +174,7 @@ impl Status {
             Cable::Connected(ports, computer) => Some((ports, Some(computer))),
         };
         let errors = (&self.start_error, &self.save_error, &self.crash, &self.card_error, &self.cable_error);
-        let range = (self.bluetooth, &self.in_range, &self.waiting, &self.range_problem);
+        let range = (self.bluetooth, &self.in_range, &self.waiting, &self.range_problem, &self.adapter);
         (&self.error, &self.notice, errors, self.saved_at, ports, range, self.alarm)
     }
 }
@@ -431,6 +434,7 @@ impl Phone {
             in_range: Arc::new([]),
             waiting: None,
             range_problem: None,
+            adapter: None,
             progress: None,
             results: 0,
             megahertz: 0,
@@ -479,6 +483,7 @@ impl Phone {
             jobs: RefCell::default(),
             restarted: Cell::new(false),
             rest: Cell::new(false),
+            radio: RefCell::default(),
         };
         let thread = thread::Builder::new().name("nemu-phone".into()).spawn(move || runner.run());
         let thread = Some(thread.map_err(|e| e.to_string())?);
@@ -773,6 +778,8 @@ pub(crate) fn milliseconds(time: SystemTime) -> u64 {
     time.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_millis() as u64
 }
 
+/// The end of a notice that goes when it is no longer true.
+const NO_BLUETOOTH: &str = "The phone has no Bluetooth.";
 const FAULT: &str = "a fault in Nemu itself";
 
 /// How a phone ended.
@@ -812,6 +819,8 @@ struct Runner {
     restarted: Cell<bool>,
     /// See [`Phone::rest`].
     rest: Cell<bool>,
+    /// It keeps its Bluetooth adapter while it restarts.
+    radio: RefCell<Option<Radio>>,
 }
 
 impl Runner {
@@ -854,6 +863,7 @@ impl Runner {
                 }
             };
             self.end.set(End::Nothing);
+            self.radio.take();
             self.restarted.set(false);
             let (state, error) = match &end {
                 Ok(Ended::Crashed(e)) => (State::Crashed, Some(e.clone())),
@@ -871,6 +881,7 @@ impl Runner {
                 (s.off_by_itself, s.refuses_imei) = (matches!(end, Ok(Ended::OffByItself)), refuses_imei);
                 (s.bluetooth, s.in_range, s.waiting, s.range_problem) = (false, Arc::new([]), None, None);
                 (s.rests, s.paused_by_user, s.alarm) = (false, false, None);
+                s.adapter = None;
                 match &end {
                     Ok(Ended::Crashed(e)) => s.crash = Some(e.clone()),
                     Err(e) => s.start_error = Some(e.clone()),
@@ -924,7 +935,13 @@ impl Runner {
                 machine.send_settings("http://nemu/");
             }
         }
-        Ok(self.drive(phone))
+        let adapter = settings.adapter.filter(|_| model.bluetooth()).zip(phone.machine.rap());
+        let mut radio = adapter.map(|(id, machine)| Radio::new(id, self.radio.take(), machine));
+        let ended = self.drive(phone, &mut radio);
+        if let Ended::Restart = ended {
+            self.radio.replace(radio);
+        }
+        Ok(ended)
     }
 
     /// Put the wanted card into the phone, which has none.
@@ -1077,7 +1094,29 @@ impl Runner {
         !phone.machine.settling() && !late && alarm.is_some() || now > times.from + hz.seconds(at_last)
     }
 
-    fn drive(&self, mut phone: Machine) -> Ended {
+    /// Exchange packets with the phone's Bluetooth adapter.
+    fn exchange(&self, radio: &mut Option<Radio>, phone: &mut Machine, paused: bool) {
+        let (Some(radio), Some(machine)) = (radio, phone.machine.rap()) else { return };
+        radio.step(machine, paused);
+        let on = machine.with_adapter(|a| a.is_on()).unwrap_or_default();
+        let state = radio.state();
+        let shown = self.shared.status.lock().unwrap();
+        if shown.bluetooth == on && shown.adapter.as_ref() == Some(&state) {
+            return;
+        }
+        let news = shown.adapter.as_ref().map(|a| &a.problem) != Some(&state.problem);
+        drop(shown);
+        self.shared.update(|s| {
+            if news {
+                s.notice.take_if(|n| n.ends_with(NO_BLUETOOTH));
+                let notice = state.problem.as_ref().map(|problem| format!("{problem} {NO_BLUETOOTH}"));
+                s.notice = notice.or(s.notice.take());
+            }
+            (s.bluetooth, s.adapter) = (on, Some(state));
+        });
+    }
+
+    fn drive(&self, mut phone: Machine, radio: &mut Option<Radio>) -> Ended {
         let model = self.model.borrow().clone();
         // Presses and releases that the phone has not seen yet. A release waits until the key
         // was down for KEY_HOLD, and what comes after it waits behind it.
@@ -1105,7 +1144,8 @@ impl Runner {
         // The save before it rests, and whether the answer about the next alarm is still to come.
         let (mut rest_saved, mut alarm_asked) = (None::<Receiver<Result<(), String>>>, false);
         let mut started = false;
-        let place = self.shared.owner.range().filter(|_| model.bluetooth());
+        // One with an adapter meets those that the adapter reaches, and no others.
+        let place = self.shared.owner.range().filter(|_| model.bluetooth() && radio.is_none());
         let mut range = place.map(|(place, name)| (Range::new(place, name, model.name.clone()), Instant::now()));
         // A phone that this one is connected with stands still, so this one does, too.
         let mut waits = false;
@@ -1134,10 +1174,12 @@ impl Runner {
                     self.shared.set(State::Paused);
                 }
                 // Also if that failed: it is told, and tried again.
-                if rest_saved.take_if(|r| r.try_recv() != Err(TryRecvError::Empty)).is_some() {
+                // An adapter first ends its links.
+                let busy = radio.as_ref().is_some_and(Radio::is_busy);
+                if rest_saved.take_if(|r| !busy && r.try_recv() != Err(TryRecvError::Empty)).is_some() {
                     self.shared.update(|s| s.rests = true);
                 }
-                let listens = waits || paused && range.as_ref().is_some_and(|r| r.0.must_answer());
+                let listens = waits || paused && (range.as_ref().is_some_and(|r| r.0.must_answer()) || busy);
                 if paused && !listens {
                     // It is out of range, and does not hear when the user closes the network.
                     if let (Some((range, _)), Some(machine)) = (&mut range, phone.machine.rap()) {
@@ -1150,6 +1192,7 @@ impl Runner {
                         Err(RecvTimeoutError::Timeout) => {
                             let waited = waits;
                             waits = self.range(&mut range, &mut phone, paused);
+                            self.exchange(radio, &mut phone, paused);
                             if waited && !waits && !paused {
                                 behind += passed(&mut seen);
                                 resumed = Instant::now();
@@ -1286,6 +1329,7 @@ impl Runner {
                 self.collect(&cable); // some need nothing of the phone
                 self.range(&mut range, &mut phone, paused);
                 self.shared.update(|s| s.paused_by_user = user);
+                self.exchange(radio, &mut phone, paused);
                 let waiting = self.shared.status.lock().unwrap().waiting.is_some();
                 self.shared.set(if paused || waiting { State::Paused } else { phone.state() });
             }
@@ -1394,7 +1438,9 @@ impl Runner {
             // lights up.
             let target = if phone.state().awake() { target } else { STARTING };
             // Faster, its Bluetooth would not wait long enough for the other phone.
-            let connected = phone.machine.rap().is_some_and(|m| m.with_bluetooth(|b, _| b.needs_real_time()));
+            let connected = phone.machine.rap().is_some_and(|m| {
+                m.with_adapter(|a| a.is_on()).unwrap_or_else(|| m.with_bluetooth(|b, _| b.needs_real_time()))
+            });
             let target = if connected { target.min(100) } else { target };
             if governor.slice(guest - before, work, took, target) {
                 phone.machine.set_cpu_speed(governor.percent);
@@ -1468,6 +1514,7 @@ impl Runner {
             }
 
             waits = self.range(&mut range, &mut phone, false);
+            self.exchange(radio, &mut phone, false);
             let now = Instant::now();
             let state = phone.state();
             let end = cable.as_mut().map_or(Cable::Unplugged, Plugged::poll);

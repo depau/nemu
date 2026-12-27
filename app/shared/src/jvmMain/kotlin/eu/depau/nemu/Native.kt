@@ -181,6 +181,9 @@ internal object Native {
      *   on this device has the same Bluetooth address and was first. In both cases this one is out of range.
      *   `{"kind": "sameAddressElsewhere", "phone": …, "device": …}`: the same on another device; only these two
      *   cannot see each other.
+     * - `adapter`: the phone uses a USB adapter for its Bluetooth, so it has no `inRange`. `{"links": 1, "problem": null}`:
+     *   with how many devices it is connected, and why it has no Bluetooth, as in [adapters]. When the problem
+     *   begins, there is a `notice`, too. Once the adapter is there again, the phone's Bluetooth goes on by itself.
      * - `waitsFor`: with [WAITS], `{"phone": "Snake phone", "device": "Pixel 9", "paused": true}`. If it
      *   is not `paused`, nothing is heard from the other phone any more.
      * - `crash`: why the phone crashed, for a log.
@@ -333,6 +336,44 @@ internal object Native {
      * this computer), `vpn` and `other`. Mobile data is left out. Takes less than a millisecond.
      */
     external fun addresses(): String
+
+    // ---- USB adapters, for Bluetooth with real devices ----
+
+    /**
+     * The USB Bluetooth adapters that are plugged in, as JSON. Which one a phone uses is `adapter` in [phones] and
+     * [change]. Slow.
+     * ```
+     * [{"id": "0a12:0001@3-1", "name": "CSR8510 A10", "system": true, "phones": ["…"], "problem": null},
+     *  {"id": "0a5c:21e8@3-2", "name": "BCM20702A0", "system": true, "phones": [],
+     *   "problem": {"kind": "rights", "text": "This user may not use …", "line": "echo … | sudo tee …"}}]
+     * ```
+     * - `id`: on a computer it belongs to the socket, on Android to the kind of adapter.
+     * - `system`: this computer uses it for its own Bluetooth. While a phone uses it, the computer and all that is
+     *   connected through it are without it, so say that before.
+     * - `phones`: the ids of the phones that are to use it. It serves only one at a time.
+     * - `problem`: why it cannot be used, or null. Some are found out only when a phone tries it. `text` is a sentence
+     *   or two, `line` is null except for `rights`. `kind`:
+     *   `permission`: Android asks the user, see `UsbAdapters.ask`.
+     *   `rights`: on Linux, `line` is a command for the terminal that helps; then the adapter must be plugged in again.
+     *   `busy`: another phone or program has it now.
+     *   `firmware`, `copy`: this kind does not work with Nemu.
+     *   `missing`: only in [texts]: it is not plugged in.
+     *   `failed`: something else.
+     *
+     * Tell the user when he chooses one: the phone then meets real devices, not those in the Bluetooth range of this
+     * Nemu. Games such as Snake III contact every phone nearby that can be found, also those of neighbours.
+     */
+    external fun adapters(): String
+
+    /**
+     * Android only, called by `UsbAdapters`: the adapter that Android calls [device] is there. [file] is the descriptor
+     * of an open connection, which can be closed afterwards, or -1 if the user has not allowed it yet.
+     */
+    @Throws(IOException::class)
+    external fun adapterPlugged(device: String, name: String?, vendor: Int, product: Int, file: Int)
+
+    /** Android only: it was pulled out. */
+    external fun adapterUnplugged(device: String)
 
     // ---- The Bluetooth range: which devices share it ----
     //
@@ -569,7 +610,7 @@ internal object Native {
      *  "hardware": "", "hardwareMissing": false,
      *  "open": true, "handle": 3, "used": 1798…, "started": 1798…, "savedAt": 1798…, "failed": false,
      *  "hasStorage": true, "canStart": true, "fakeSim": true, "simUsed": true,
-     *  "fakeNetwork": true, "internet": false, "number": "482913",
+     *  "fakeNetwork": true, "internet": false, "adapter": "", "number": "482913",
      *  "imei": "…", "bluetooth": "…", "serial": "…", "longSerial": "…",
      *  "card": true, "cardFile": "", "ownCard": true, "cardSize": 125829120}
      * ```
@@ -592,6 +633,7 @@ internal object Native {
      * - `number`: the phone's number for text messages from the other phones here, 6 digits. It stays the same, also
      *   for a phone that comes from a file, unless another one here has it. The phone cannot show it. Nemu has 6368.
      *   Nothing else can be reached, and nothing leaves this device.
+     * - `adapter`: the `id` of the USB adapter that is the phone's Bluetooth, see [adapters], or "" for none.
      * - `card`: the memory card is in the phone. If that did not work, [CARD] is not set and there is a
      *   `cardError`.
      * - `cardFile`: the image that the user has chosen as the card, or "" for the phone's own.
@@ -630,7 +672,7 @@ internal object Native {
 
     /**
      * Change what [fields] names, a JSON object with some of `name`, `skin`, `fakeSim`, `fakeNetwork`, `internet`, `imei`, `bluetooth`,
-     * `serial`, `longSerial`, `card`, `cardFile`. `fakeSim`, `fakeNetwork`, `internet` and the identifiers count from the phone's next start,
+     * `serial`, `longSerial`, `card`, `cardFile`, `adapter`. `fakeSim`, `fakeNetwork`, `internet`, `adapter` and the identifiers count from the phone's next start,
      * see [NEEDS_RESTART]. Slow.
      *
      * The card goes in or out at once, as with a real phone: what the phone is writing then is lost. If

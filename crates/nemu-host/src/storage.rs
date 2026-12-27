@@ -58,6 +58,8 @@ pub(crate) struct Settings {
     pub fake_network: bool,
     /// Let that network lead to the internet.
     pub internet: bool,
+    /// The USB adapter that is the phone's Bluetooth, see [`crate::adapters`].
+    pub adapter: Option<String>,
 }
 
 const SETTINGS: &str = "phone.txt";
@@ -94,7 +96,7 @@ impl Settings {
     }
 
     fn from_text(text: &str) -> Result<Self, String> {
-        let mut settings = Settings { identity: Identity::default(), fake_sim: false, fake_network: true, internet: false };
+        let mut settings = Settings { identity: Identity::default(), fake_sim: false, fake_network: true, internet: false, adapter: None };
         for line in text.lines().filter(|l| !l.is_empty()) {
             let (name, value) = line.split_once(" = ").ok_or_else(|| format!("not \"name = value\": {line}"))?;
             let unfit = |e: identity::Unfit| format!("{line}: {e}");
@@ -222,7 +224,7 @@ impl Storage {
         if let Some(settings) = Settings::read(&self.folder)? {
             return Ok(settings);
         }
-        let settings = Settings { identity: new_identity()?, fake_sim: self.is_new(), fake_network: true, internet: false };
+        let settings = Settings { identity: new_identity()?, fake_sim: self.is_new(), fake_network: true, internet: false, adapter: None };
         let path = self.folder.join(SETTINGS);
         replace(&path, settings.to_text().as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
         Ok(settings)

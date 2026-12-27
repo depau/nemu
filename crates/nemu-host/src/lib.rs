@@ -6,6 +6,7 @@
 //! [`Phone::mixer`]. [`Phones`] is for an app with a list of them. What is special about
 //! a model comes from its profile, see [`Model`].
 
+mod adapter;
 mod cable;
 #[cfg(all(any(target_os = "linux", target_os = "android"), any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod code;
@@ -34,6 +35,9 @@ mod sound;
 mod speed;
 mod storage;
 
+#[cfg(target_os = "android")]
+pub use adapter::{adapter_plugged, adapter_unplugged};
+pub use adapter::{adapters, AdapterState, FoundAdapter, Problem as AdapterProblem};
 pub use cable::{Cable, End, Ports, BUS_ID};
 pub use device::set_device;
 pub use files::contact_request;

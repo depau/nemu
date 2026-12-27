@@ -8,6 +8,10 @@
 //! code, the guest finds its link in the file and uses it, and both users agree. `two.sh` does that
 //! in two networks of their own.
 //!
+//! With `ADAPTER=<id>` a phone that is alone uses this USB adapter, and `ADAPTER=list` shows which there are.
+//! **Set `NEMU_ADAPTER_ONLY` to the address of the other end, too:** a search for a game or a file
+//! contacts every device nearby otherwise.
+//!
 //! In the game the host's user pauses for 10 s, so the guest has to wait. Pictures go to the data folder.
 
 use std::path::{Path, PathBuf};
@@ -43,9 +47,9 @@ fn play(phone: Arc<Phone>, name: &str, keys: &Keys, data: &Path) {
     let (mut shown, mut n) = (None, 0);
     let mut until = |time: f64| loop {
         let s = phone.status();
-        let now = (s.state, s.bluetooth, s.in_range.clone(), s.waiting.clone());
+        let now = (s.state, s.bluetooth, s.in_range.clone(), s.waiting.clone(), s.adapter.clone());
         if shown.as_ref() != Some(&now) {
-            println!("{:5.1} s  {name}: {:?}, Bluetooth {}, {:?}, {:?}", begin.elapsed().as_secs_f64(), s.state, s.bluetooth, s.in_range, s.waiting);
+            println!("{:5.1} s  {name}: {:?}, Bluetooth {}, {:?}, {:?}, {:?}", begin.elapsed().as_secs_f64(), s.state, s.bluetooth, s.in_range, s.waiting, s.adapter);
             shown = Some(now);
         }
         if begin.elapsed().as_secs_f64() >= time {
@@ -63,7 +67,7 @@ fn play(phone: Arc<Phone>, name: &str, keys: &Keys, data: &Path) {
         until(at);
         if what == "connected" {
             // the phones did not start at the same instant; this one waits for the other's call
-            while !phone.with_status(|s| s.in_range.iter().any(|p| p.connected)) && begin.elapsed().as_secs_f64() < at + 60.0 {
+            while !phone.with_status(|s| s.in_range.iter().any(|p| p.connected) || s.adapter.as_ref().is_some_and(|a| a.links > 0)) && begin.elapsed().as_secs_f64() < at + 60.0 {
                 until(begin.elapsed().as_secs_f64() + 0.1);
             }
             late += (begin.elapsed().as_secs_f64() - at).max(0.0);
@@ -216,24 +220,24 @@ const FILE_GUEST: &Keys = &[
     (5600, C, ""),
     (6000, Key::Right, ""),
     (6200, C, ""),
-    (6700, Key::Down, ""),
-    (6850, Key::Down, ""),
-    (7000, Key::Down, ""),
-    (7150, Key::Down, ""),
+    (6900, Key::Down, ""),
+    (7200, Key::Down, ""),
     (7500, Key::Down, ""),
-    (7800, C, ""),
-    (8300, Key::Down, ""),
-    (8450, Key::Down, ""),
-    (8700, C, ""),
-    (9300, Key::SoftLeft, ""),
-    (9800, Key::Down, ""),
-    (9950, Key::Down, ""),
-    (10_100, Key::Down, ""),
-    (10_300, C, ""),
-    (10_900, Key::Up, ""),
-    (11_800, C, ""),
-    (15_200, C, ""),
-    (20_500, Key::Digit(1), ""),
+    (7800, Key::Down, ""),
+    (8100, Key::Down, ""),
+    (8500, C, ""),
+    (9100, Key::Down, ""),
+    (9400, Key::Down, ""),
+    (9800, C, ""),
+    (10_500, Key::SoftLeft, ""),
+    (11_000, Key::Down, ""),
+    (11_300, Key::Down, ""),
+    (11_600, Key::Down, ""),
+    (11_900, C, ""),
+    (12_500, Key::Up, ""),
+    (13_400, C, ""),
+    (16_800, C, ""),
+    (22_100, Key::Digit(1), ""),
 ];
 
 /// Two devices share a range: both users see the same number, and say so.
@@ -271,6 +275,11 @@ fn add_device(phones: &Phones, shows: bool, file: &Path) -> Result<(), String> {
 }
 
 fn main() -> Result<(), String> {
+    let adapter = std::env::var("ADAPTER").ok();
+    if adapter.as_deref() == Some("list") {
+        nemu_host::adapters().iter().for_each(|a| println!("{a:?}"));
+        return Ok(());
+    }
     let mut args = std::env::args().skip(1);
     let data = PathBuf::from(args.next().expect("a data folder"));
     let firmware = PathBuf::from(args.next().expect("a firmware folder"));
@@ -296,6 +305,9 @@ fn main() -> Result<(), String> {
         let id = phones.add(MODEL, None, None, name, "")?;
         let Value::Object(no_sim) = json!({"fakeSim": false}) else { unreachable!() };
         phones.change(&id, &no_sim)?;
+        if let Some(adapter) = &adapter {
+            phones.change(&id, json!({"adapter": adapter}).as_object().unwrap())?;
+        }
         let phone = phones.phone(phones.open(&id)?).expect("it is open");
         let (keys, data) = (keys.concat(), data.clone());
         threads.push(std::thread::spawn(move || play(phone, name, &keys, &data)));

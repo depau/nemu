@@ -74,7 +74,7 @@ fn number(d: &Description, key: &str) -> u64 {
 }
 
 /// The names in the file, by those in [`Phones::list`] and [`Phones::change`].
-const FIELDS: [(&str, &str); 11] = [
+const FIELDS: [(&str, &str); 12] = [
     ("name", "name"),
     ("skin", "skin"),
     ("fakeSim", "fake_sim"),
@@ -86,6 +86,7 @@ const FIELDS: [(&str, &str); 11] = [
     ("longSerial", "long_serial"),
     ("card", "card"),
     ("cardFile", "card_file"),
+    ("adapter", "adapter"),
 ];
 
 /// The phone's date is still that of the factory: see [`Owner::needs_date`].
@@ -131,6 +132,11 @@ fn network(d: &Description) -> bool {
     d.get("fake_network").and_then(Value::as_bool).unwrap_or(true)
 }
 
+/// The USB adapter that is its Bluetooth.
+fn adapter(d: &Description) -> Option<String> {
+    Some(text(d, "adapter")).filter(|a| !a.is_empty()).map(Into::into)
+}
+
 /// What the phone reads at its start. It keeps what it has for a part that it cannot take.
 fn settings(d: &Description) -> Settings {
     let identity = nemu_family_rap::identity::Identity {
@@ -141,7 +147,7 @@ fn settings(d: &Description) -> Settings {
     };
     // It needs the SIM. Without one, changing it changes nothing for the phone.
     let fake_sim = flag(d, "fake_sim");
-    Settings { identity, fake_sim, fake_network: fake_sim && network(d), internet: flag(d, "internet") }
+    Settings { identity, fake_sim, fake_network: fake_sim && network(d), internet: flag(d, "internet"), adapter: adapter(d) }
 }
 
 fn read(dir: &Path) -> Option<Description> {
@@ -551,7 +557,7 @@ impl Phones {
         }
         folder.take_app_state(legacy)?;
         if first && folder.dirs().is_empty() && folder.bundled_state().is_some() {
-            let mut d = describe(&model::first().model, &model::first().name, BUILT_IN, &Settings { identity: new_identity()?, fake_sim: true, fake_network: true, internet: false });
+            let mut d = describe(&model::first().model, &model::first().name, BUILT_IN, &Settings { identity: new_identity()?, fake_sim: true, fake_network: true, internet: false, adapter: None });
             d.insert(NEEDS_DATE.into(), true.into());
             d.insert("packed".into(), true.into());
             folder.create(&d)?;
@@ -697,6 +703,7 @@ impl Phones {
             shown["fakeNetwork"] = network(&d).into();
             shown["number"] = text(&d, "number").into();
             shown["internet"] = flag(&d, "internet").into();
+            shown["adapter"] = text(&d, "adapter").into();
             let (inside, file) = card(&dir, &d);
             shown["card"] = inside.into();
             shown["cardFile"] = file.as_deref().unwrap_or(Path::new("")).to_string_lossy().into();
@@ -717,7 +724,7 @@ impl Phones {
             hardware => hardware.map(Into::into),
         }.unwrap_or_default();
         let model = self.folder.hardware(model, &hardware)?;
-        let mut d = describe(&model.model, name, skin, &Settings { identity: new_identity()?, fake_sim: true, fake_network: true, internet: false });
+        let mut d = describe(&model.model, name, skin, &Settings { identity: new_identity()?, fake_sim: true, fake_network: true, internet: false, adapter: None });
         d.insert(NEEDS_DATE.into(), true.into());
         d.insert("hardware".into(), hardware.into());
         let sets = self.folder.store().list(&model.model);
@@ -767,6 +774,20 @@ impl Phones {
             Ok(Some((size, free))) => Some((size, Some(free))),
             _ => Some((size, None)),
         })
+    }
+
+    /// The USB Bluetooth adapters that are plugged in, and which phones are to use each.
+    pub fn adapters(&self) -> Value {
+        let dirs = self.folder.dirs().into_iter().filter(|(_, dir)| is_phone(dir));
+        let chosen: Vec<_> = dirs.filter_map(|(id, dir)| Some((id, adapter(&read(&dir)?)?))).collect();
+        let show = |found: crate::FoundAdapter| {
+            let phones: Vec<_> = chosen.iter().filter(|c| c.1 == found.id).map(|c| &c.0).collect();
+            json!({
+                "id": found.id, "name": found.name, "system": found.system, "phones": phones,
+                "problem": found.problem.map(|p| p.show()),
+            })
+        };
+        crate::adapters().into_iter().map(show).collect()
     }
 
     /// Copy a phone, with identifiers of its own, without its memory card. Returns the id of the
@@ -983,11 +1004,12 @@ impl Folder {
     /// A copy of the phone in `from`, whose storage nobody writes now.
     fn copy(&self, from: &Path, name: &str) -> Result<String, String> {
         let old = read(from).ok_or("its description is damaged")?;
-        let settings = Settings { identity: new_identity()?, fake_sim: flag(&old, "fake_sim"), fake_network: network(&old), internet: flag(&old, "internet") };
+        let settings = Settings { identity: new_identity()?, fake_sim: flag(&old, "fake_sim"), fake_network: network(&old), internet: flag(&old, "internet"), adapter: None };
         let mut d = old.clone();
         d.extend(describe(&code(&old), name, text(&old, "skin"), &settings));
         d.remove("card");
         d.remove("card_file");
+        d.remove("adapter"); // it serves one phone
         for key in ["sim_used", "packed"] {
             d.insert(key.into(), flag(&old, key).into());
         }
@@ -1041,7 +1063,7 @@ impl Folder {
         }
         let settings = match desktop {
             Some(settings) => settings,
-            None => Settings { identity: new_identity()?, fake_sim: false, fake_network: true, internet: false },
+            None => Settings { identity: new_identity()?, fake_sim: false, fake_network: true, internet: false, adapter: None },
         };
         self.adopt(dir, &model::first().name, &settings)
     }
@@ -1101,7 +1123,7 @@ impl Folder {
             Some(begun) => begun,
             None => {
                 let skin = legacy.skin.as_deref().unwrap_or(BUILT_IN);
-                let mut d = describe(&model::first().model, &model::first().name, skin, &Settings { identity: new_identity()?, fake_sim: false, fake_network: true, internet: false });
+                let mut d = describe(&model::first().model, &model::first().name, skin, &Settings { identity: new_identity()?, fake_sim: false, fake_network: true, internet: false, adapter: None });
                 let started = if legacy.started { now() } else { 0 };
                 d.insert("started".into(), started.into());
                 d.insert("failed".into(), legacy.failed.into());
@@ -1216,6 +1238,21 @@ mod tests {
         assert_eq!(all(&self::phones(&temp), "cardFile"), [photo.to_str().unwrap()]);
         phones.delete(&id).unwrap();
         assert!(photo.exists());
+    }
+
+    #[test]
+    fn an_adapter_belongs_to_one_phone_and_not_to_its_copy() {
+        let temp = Temp::new("adapter");
+        let phones = phones(&temp);
+        let id = phones.add(MODEL, None, None, "Work", "skin").unwrap();
+        fake(&dir(&temp, &id).join("state"), 1);
+        phones.change(&id, json!({"adapter": "0a12:0001@3-1"}).as_object().unwrap()).unwrap();
+        assert_eq!(settings(&read(&dir(&temp, &id)).unwrap()).adapter.as_deref(), Some("0a12:0001@3-1"));
+        phones.duplicate(&id, "Copy").unwrap();
+        let mut chosen = all(&phones, "adapter");
+        chosen.sort_by_key(|a| a.to_string());
+        assert_eq!(chosen, ["", "0a12:0001@3-1"]);
+        assert!(phones.change(&id, json!({"adapter": 5}).as_object().unwrap()).is_err());
     }
 
     #[test]
