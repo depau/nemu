@@ -1,0 +1,395 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Nokia 3310 (NHM-5), dark blue: front skin for nemu. See nhm5.md.
+     10 units = 1 mm on the real phone (48 x 113 mm); the upper 14 units are room for the power key. -->
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     viewBox="0 0 480 1144" width="480" height="1144"
+     font-family="'Liberation Sans', Arimo, Arial, Helvetica, sans-serif">
+  <defs>
+    <linearGradient id="shell_round" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="480" y2="0">
+      <stop offset="0" stop-color="#191d2b"/>
+      <stop offset=".12" stop-color="#262c40"/>
+      <stop offset=".5" stop-color="#2a3046"/>
+      <stop offset=".88" stop-color="#262c40"/>
+      <stop offset="1" stop-color="#191d2b"/>
+    </linearGradient>
+    <linearGradient id="band_round" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="480" y2="0">
+      <stop offset="0" stop-color="#dcddd6"/>
+      <stop offset=".5" stop-color="#cfd0c8"/>
+      <stop offset="1" stop-color="#b9bab2"/>
+    </linearGradient>
+    <linearGradient id="silver" gradientUnits="objectBoundingBox" x1=".2" y1="0" x2=".8" y2="1">
+      <stop offset="0" stop-color="#f4f4ee"/>
+      <stop offset=".5" stop-color="#d9dad3"/>
+      <stop offset="1" stop-color="#a5a79f"/>
+    </linearGradient>
+    <linearGradient id="silver_down" gradientUnits="objectBoundingBox" x1=".2" y1="0" x2=".8" y2="1">
+      <stop offset="0" stop-color="#a2a49c"/>
+      <stop offset=".5" stop-color="#bdbeb7"/>
+      <stop offset="1" stop-color="#cfd0c9"/>
+    </linearGradient>
+    <linearGradient id="grey_key" gradientUnits="objectBoundingBox" x1=".1" y1="0" x2=".9" y2="1">
+      <stop offset="0" stop-color="#e2e3dc"/>
+      <stop offset="1" stop-color="#a9aba3"/>
+    </linearGradient>
+    <!-- Shadows of the slanted keys when pressed. Each fades out towards the neighbouring
+         touch area, so that the edge of the area does not show. -->
+    <linearGradient id="down_menu" gradientUnits="userSpaceOnUse" x1="150" y1="0" x2="337" y2="0">
+      <stop offset="0" stop-color="#14160f" stop-opacity="0"/>
+      <stop offset=".22" stop-color="#14160f" stop-opacity=".3"/>
+      <stop offset=".78" stop-color="#14160f" stop-opacity=".3"/>
+      <stop offset="1" stop-color="#14160f" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="down_clear" gradientUnits="userSpaceOnUse" x1="84" y1="0" x2="150" y2="0">
+      <stop offset="0" stop-color="#14160f" stop-opacity=".36"/>
+      <stop offset="1" stop-color="#14160f" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="down_up" gradientUnits="userSpaceOnUse" x1="337" y1="0" x2="392" y2="0">
+      <stop offset="0" stop-color="#14160f" stop-opacity="0"/>
+      <stop offset="1" stop-color="#14160f" stop-opacity=".36"/>
+    </linearGradient>
+    <linearGradient id="down_down" gradientUnits="userSpaceOnUse" x1="284" y1="0" x2="337" y2="0">
+      <stop offset="0" stop-color="#14160f" stop-opacity=".36"/>
+      <stop offset="1" stop-color="#14160f" stop-opacity="0"/>
+    </linearGradient>
+    <path id="shape_glass" d="M86 318Q240 310 394 318C402 318.5 408 324 408 332L401 532C400.5 541 395 545.5 386 546Q240 550 94 546C85 545.5 79.5 541 79 532L72 332C72 324 78 318.5 86 318Z"/>
+    <path id="shape_menu" d="M144 614Q240 584 336 614Q240 688 144 614Z"/>
+    <path id="shape_clear" d="M73 638L94 629.5C97.5 628 101 628.5 104 630.5Q128.4 652.4 159 664C163 666.5 164 671 161.5 675L138 708C135 712 130.5 712.5 127 709C106 688 88 668 71.5 647.5C68.5 644 69.5 639.5 73 638Z"/>
+    <path id="shape_scroll" d="M273 672Q324.6 654.8 370 625C373 623.5 376.5 623.5 379.5 625L403 634.5C407 636 408.5 640 407 644C395 674 374 698 347 716C330 727.5 310 736 290 742C286 743 282.5 741 281.5 737L269.5 680C268.8 676.5 270 673.5 273 672Z"/>
+    <!-- The faces of the twelve ovals. The side columns are tilted by 17 degrees; they are
+         written out as curves, so that no key carries a transform. -->
+    <path id="oval_1" d="M143 793.2C141.1 799.4 134.8 803.9 125.4 805.9C116 807.8 104.3 806.9 92.8 803.4C81.4 799.9 71.2 794.1 64.5 787.3C57.8 780.4 55.1 773.1 57 766.8C58.9 760.6 65.2 756.1 74.6 754.1C84 752.2 95.7 753.1 107.2 756.6C118.6 760.1 128.8 765.9 135.5 772.7C142.2 779.6 144.9 786.9 143 793.2Z"/>
+    <ellipse id="oval_2" cx="240" cy="797" rx="47" ry="23.5"/>
+    <path id="oval_3" d="M423 766.8C424.9 773.1 422.2 780.4 415.5 787.3C408.8 794.1 398.6 799.9 387.2 803.4C375.7 806.9 364 807.8 354.6 805.9C345.2 803.9 338.9 799.4 337 793.2C335.1 786.9 337.8 779.6 344.5 772.7C351.2 765.9 361.4 760.1 372.8 756.6C384.3 753.1 396 752.2 405.4 754.1C414.8 756.1 421.1 760.6 423 766.8Z"/>
+    <path id="oval_4" d="M148 872.2C146.1 878.4 139.8 882.9 130.4 884.9C121 886.8 109.3 885.9 97.8 882.4C86.4 878.9 76.2 873.1 69.5 866.3C62.8 859.4 60.1 852.1 62 845.8C63.9 839.6 70.2 835.1 79.6 833.1C89 831.2 100.7 832.1 112.2 835.6C123.6 839.1 133.8 844.9 140.5 851.7C147.2 858.6 149.9 865.9 148 872.2Z"/>
+    <ellipse id="oval_5" cx="240" cy="878" rx="47" ry="23.5"/>
+    <path id="oval_6" d="M418 845.8C419.9 852.1 417.2 859.4 410.5 866.3C403.8 873.1 393.6 878.9 382.2 882.4C370.7 885.9 359 886.8 349.6 884.9C340.2 882.9 333.9 878.4 332 872.2C330.1 865.9 332.8 858.6 339.5 851.7C346.2 844.9 356.4 839.1 367.8 835.6C379.3 832.1 391 831.2 400.4 833.1C409.8 835.1 416.1 839.6 418 845.8Z"/>
+    <path id="oval_7" d="M153 952.2C151.1 958.4 144.8 962.9 135.4 964.9C126 966.8 114.3 965.9 102.8 962.4C91.4 958.9 81.2 953.1 74.5 946.3C67.8 939.4 65.1 932.1 67 925.8C68.9 919.6 75.2 915.1 84.6 913.1C94 911.2 105.7 912.1 117.2 915.6C128.6 919.1 138.8 924.9 145.5 931.7C152.2 938.6 154.9 945.9 153 952.2Z"/>
+    <ellipse id="oval_8" cx="240" cy="959" rx="47" ry="23.5"/>
+    <path id="oval_9" d="M413 925.8C414.9 932.1 412.2 939.4 405.5 946.3C398.8 953.1 388.6 958.9 377.2 962.4C365.7 965.9 354 966.8 344.6 964.9C335.2 962.9 328.9 958.4 327 952.2C325.1 945.9 327.8 938.6 334.5 931.7C341.2 924.9 351.4 919.1 362.8 915.6C374.3 912.1 386 911.2 395.4 913.1C404.8 915.1 411.1 919.6 413 925.8Z"/>
+    <path id="oval_star" d="M158 1034.2C156.1 1040.4 149.8 1044.9 140.4 1046.9C131 1048.8 119.3 1047.9 107.8 1044.4C96.4 1040.9 86.2 1035.1 79.5 1028.3C72.8 1021.4 70.1 1014.1 72 1007.8C73.9 1001.6 80.2 997.1 89.6 995.1C99 993.2 110.7 994.1 122.2 997.6C133.6 1001.1 143.8 1006.9 150.5 1013.7C157.2 1020.6 159.9 1027.9 158 1034.2Z"/>
+    <ellipse id="oval_0" cx="240" cy="1039" rx="47" ry="23.5"/>
+    <path id="oval_hash" d="M408 1007.8C409.9 1014.1 407.2 1021.4 400.5 1028.3C393.8 1035.1 383.6 1040.9 372.2 1044.4C360.7 1047.9 349 1048.8 339.6 1046.9C330.2 1044.9 323.9 1040.4 322 1034.2C320.1 1027.9 322.8 1020.6 329.5 1013.7C336.2 1006.9 346.4 1001.1 357.8 997.6C369.3 994.1 381 993.2 390.4 995.1C399.8 997.1 406.1 1001.6 408 1007.8Z"/>
+    <clipPath id="clip_cover"><path d="M240 36C200 36 160 36 135 38C115 40 100 44 92 50C82 57 77 64 74 69C68 92 62 119 58 144C52 184 47 244 44 294C42 324 43 354 44 369C46 414 50 454 55 494C59 519 66 542 78 569C84 582 90 590 96 594C110 604 128 610 144 614C175 621 205 626 240 626C275 626 305 621 336 614C352 610 370 604 384 594C390 590 396 582 402 569C414 542 421 519 425 494C430 454 434 414 436 369C437 354 438 324 436 294C433 244 428 184 422 144C418 119 412 92 406 69C403 64 398 57 388 50C380 44 365 40 345 38C320 36 280 36 240 36Z"/></clipPath>
+    <!-- Legends, drawn once: dark on the keys, bright in the group "lit". -->
+    <g id="legends" font-weight="700" stroke-linecap="round" stroke-linejoin="round">
+      <g id="leg_1"><text x="64" y="782" font-size="31" stroke="currentColor" stroke-width=".9">1</text><path d="M96 792.5L119 792.5" fill="none" stroke="currentColor" stroke-width="2.4"/><circle cx="96" cy="787" r="5.5" fill="none" stroke="currentColor" stroke-width="2.4"/><circle cx="119" cy="787" r="5.5" fill="none" stroke="currentColor" stroke-width="2.4"/></g>
+      <g id="leg_2"><text x="210" y="807" font-size="31" stroke="currentColor" stroke-width=".9">2</text><text x="230" y="806" font-size="17.5" letter-spacing="1.6">abc</text></g>
+      <g id="leg_3"><text x="349" y="792" font-size="17.5" letter-spacing="1.6">def</text><text x="396" y="780" font-size="31" stroke="currentColor" stroke-width=".9">3</text></g>
+      <g id="leg_4"><text x="70" y="863" font-size="31" stroke="currentColor" stroke-width=".9">4</text><text x="95" y="873" font-size="17.5" letter-spacing="1.6">ghi</text></g>
+      <g id="leg_5"><text x="213" y="888" font-size="31" stroke="currentColor" stroke-width=".9">5</text><text x="236.5" y="887" font-size="17.5" letter-spacing="1.6">jkl</text></g>
+      <g id="leg_6"><text x="340" y="872" font-size="17.5" letter-spacing="1.6">mno</text><text x="390" y="861" font-size="31" stroke="currentColor" stroke-width=".9">6</text></g>
+      <g id="leg_7"><text x="74" y="940" font-size="31" stroke="currentColor" stroke-width=".9">7</text><text x="92" y="952" font-size="17.5" letter-spacing="1.6">pqrs</text></g>
+      <g id="leg_8"><text x="211" y="969" font-size="31" stroke="currentColor" stroke-width=".9">8</text><text x="231" y="968" font-size="17.5" letter-spacing="1.6">tuv</text></g>
+      <g id="leg_9"><text x="334" y="952" font-size="17.5" letter-spacing="1.6">wxyz</text><text x="385" y="940" font-size="31" stroke="currentColor" stroke-width=".9">9</text></g>
+      <g id="leg_star"><path d="M97 1004L97 1028M86.6 1010L107.4 1022M86.6 1022L107.4 1010" fill="none" stroke="currentColor" stroke-width="3"/><path d="M118 1029L130 1029M124 1023L124 1035" fill="none" stroke="currentColor" stroke-width="2.4"/></g>
+      <g id="leg_0"><text x="215" y="1049" font-size="31" stroke="currentColor" stroke-width=".9">0</text><path d="M238 1042L238 1048L259 1048L259 1042" fill="none" stroke="currentColor" stroke-width="2.4"/></g>
+      <g id="leg_hash"><path d="M352 1022L363 1031L359 1031L359 1036L345 1036L345 1031L341 1031Z" fill="none" stroke="currentColor" stroke-width="2"/><text x="374" y="1024" font-size="31" stroke="currentColor" stroke-width=".9">#</text></g>
+      <g id="leg_clear"><path d="M116 654Q87.5 666 116.5 678.5L120.5 675.5Q101 666.2 120 657Z"/></g>
+      <g id="leg_scroll"><path d="M369 648.5L380 646.5L380 657" fill="none" stroke="currentColor" stroke-width="7"/><path d="M301.5 695.5L300.5 704.5L311 705.5" fill="none" stroke="currentColor" stroke-width="7"/></g>
+    </g>
+  </defs>
+
+  <g id="body">
+    <!-- foot of the power key: it reaches the upper edge, so that the body fills the viewBox -->
+    <path fill="#0c0e13" d="M140 20Q240 -20 340 20Z"/>
+    <path fill="url(#shell_round)" d="M240 14C200 14 160 15 135 19C95 25 62 32 48 44C38 52 33 60 30 69C24 89 18 124 12 169C6 214 0 284 0 344L0 494C0 574 4 674 10 794C15 874 24 954 33 1044C37 1079 45 1104 62 1119C80 1134 110 1144 150 1144L240 1144L330 1144C370 1144 400 1134 418 1119C435 1104 443 1079 447 1044C456 954 465 874 470 794C476 674 480 574 480 494L480 344C480 284 474 214 468 169C462 124 456 89 450 69C447 60 442 52 432 44C418 32 385 25 345 19C320 15 280 14 240 14Z"/>
+    <path fill="url(#band_round)" stroke="#131724" stroke-width="2" d="M240 18C200 18 165 19 140 23C100 29 78 34 64 44C56 51 53 59 51 69C45 94 38 129 31 169C25 209 18 274 15 344C13 384 12 414 14 444C16 484 22 519 28 544C35 574 45 604 53 619C66 646 85 669 108 694C135 722 185 755 240 755C295 755 345 722 372 694C395 669 414 646 427 619C435 604 445 574 452 544C458 519 464 484 466 444C468 414 467 384 465 344C462 274 455 209 449 169C442 129 435 94 429 69C427 59 424 51 416 44C402 34 380 29 340 23C315 19 280 18 240 18Z"/>
+    <path fill="#262c40" stroke="#131724" stroke-width="2" d="M240 36C200 36 160 36 135 38C115 40 100 44 92 50C82 57 77 64 74 69C68 92 62 119 58 144C52 184 47 244 44 294C42 324 43 354 44 369C46 414 50 454 55 494C59 519 66 542 78 569C84 582 90 590 96 594C110 604 128 610 144 614C175 621 205 626 240 626C275 626 305 621 336 614C352 610 370 604 384 594C390 590 396 582 402 569C414 542 421 519 425 494C430 454 434 414 436 369C437 354 438 324 436 294C433 244 428 184 422 144C418 119 412 92 406 69C403 64 398 57 388 50C380 44 365 40 345 38C320 36 280 36 240 36Z"/>
+    <!-- the cover falls towards the display -->
+    <g clip-path="url(#clip_cover)" fill="none">
+      <path stroke="#fff" stroke-opacity=".05" stroke-width="26" d="M240 36C200 36 160 36 135 38C115 40 100 44 92 50C82 57 77 64 74 69C68 92 62 119 58 144C52 184 47 244 44 294C42 324 43 354 44 369C46 414 50 454 55 494C59 519 66 542 78 569C84 582 90 590 96 594C110 604 128 610 144 614C175 621 205 626 240 626C275 626 305 621 336 614C352 610 370 604 384 594C390 590 396 582 402 569C414 542 421 519 425 494C430 454 434 414 436 369C437 354 438 324 436 294C433 244 428 184 422 144C418 119 412 92 406 69C403 64 398 57 388 50C380 44 365 40 345 38C320 36 280 36 240 36Z"/>
+      <use xlink:href="#shape_glass" stroke="#1c2131" stroke-width="30"/>
+      <use xlink:href="#shape_glass" stroke="#131724" stroke-width="10"/>
+    </g>
+    <!-- two marks between the 5 and the 8 -->
+    <circle cx="227" cy="919" r="2.2" fill="#131724"/>
+    <circle cx="253" cy="919" r="2.2" fill="#131724"/>
+  </g>
+
+  <g id="earpiece">
+    <path fill="#1e2333" d="M240 32C247 32 252 44 252 64L252 174C252 190 247 204 240 204C233 204 228 190 228 174L228 64C228 44 233 32 240 32Z"/>
+    <ellipse cx="240" cy="51.5" rx="10.5" ry="5.5" fill="#080a10"/>
+    <path d="M231 55.5Q240 60 249 55.5" fill="none" stroke="#fff" stroke-opacity=".12" stroke-width="1.2"/>
+    <ellipse cx="240" cy="81.5" rx="10.5" ry="5.5" fill="#080a10"/>
+    <path d="M231 85.5Q240 90 249 85.5" fill="none" stroke="#fff" stroke-opacity=".12" stroke-width="1.2"/>
+    <ellipse cx="240" cy="111.5" rx="10.5" ry="5.5" fill="#080a10"/>
+    <path d="M231 115.5Q240 120 249 115.5" fill="none" stroke="#fff" stroke-opacity=".12" stroke-width="1.2"/>
+    <ellipse cx="240" cy="141.5" rx="10.5" ry="5.5" fill="#080a10"/>
+    <path d="M231 145.5Q240 150 249 145.5" fill="none" stroke="#fff" stroke-opacity=".12" stroke-width="1.2"/>
+    <ellipse cx="240" cy="171.5" rx="10.5" ry="5.5" fill="#080a10"/>
+    <path d="M231 175.5Q240 180 249 175.5" fill="none" stroke="#fff" stroke-opacity=".12" stroke-width="1.2"/>
+  </g>
+
+  <g id="logo">
+    <rect x="165" y="222" width="150" height="35" rx="2" fill="#15181f" stroke="#7e828c" stroke-width="1.5"/>
+    <text id="nokia" transform="translate(240 250) scale(1.46 1)" text-anchor="middle" font-size="29" font-weight="700" fill="#d8dad4">NOKIA</text>
+  </g>
+
+  <!-- The display. Nemu draws into "screen": 84 x 48 dots in the middle, 4 dots free at the
+       left and right, 2 above and below. "screen_frame" lies over it and gives the glass its shape. -->
+  <rect id="screen" x="72" y="314" width="336" height="234" fill="#7b866a"/>
+  <g id="screen_frame">
+    <path fill="#131724" fill-rule="evenodd" d="M70 312h340v238h-340ZM86 318Q240 310 394 318C402 318.5 408 324 408 332L401 532C400.5 541 395 545.5 386 546Q240 550 94 546C85 545.5 79.5 541 79 532L72 332C72 324 78 318.5 86 318Z"/>
+    <use xlink:href="#shape_glass" fill="none" stroke="#0b0e17" stroke-width="3"/>
+    <path fill="none" stroke="#fff" stroke-opacity=".16" stroke-width="1.5" d="M96 547Q240 551 384 547"/>
+  </g>
+
+  <!-- Keys. In every key_* group the first child <rect> is the touch area; it is never
+       visible. The group with opacity="0" after the artwork is the key pressed down. -->
+  <g id="navi" color="#1d4a38" fill="currentColor">
+    <use xlink:href="#shape_clear" fill="url(#grey_key)" stroke="#3b3d39" stroke-width="2"/>
+    <use xlink:href="#shape_scroll" fill="url(#grey_key)" stroke="#3b3d39" stroke-width="2"/>
+    <path d="M277 678Q326 661 372 631.5" fill="none" stroke="#fff" stroke-opacity=".55" stroke-width="2" stroke-linecap="round"/>
+    <path d="M77 641L97 633" fill="none" stroke="#fff" stroke-opacity=".55" stroke-width="2" stroke-linecap="round"/>
+    <use xlink:href="#shape_menu" fill="#3f413c" stroke="#3f413c" stroke-width="1.5"/>
+    <path d="M146.5 614Q240 586.5 333.5 614Q240 684 146.5 614Z" fill="url(#silver)"/>
+    <path d="M199 620Q240 630 281 620" fill="none" stroke="#2c9dc6" stroke-width="8" stroke-linecap="round"/>
+    <use xlink:href="#leg_clear"/>
+    <use xlink:href="#leg_scroll" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <!-- The touch areas of the three keys. Their artwork is in "navi": the keys are slanted
+       and each outline reaches into the rectangle of its neighbour. -->
+  <g id="key_menu">
+    <rect x="150" y="559" width="187" height="95" fill="#000" fill-opacity="0"/>
+    <g opacity="0">
+      <path d="M150 613.2Q240 586.5 333.5 614Q240 684 150 616.5Z" fill="url(#down_menu)"/>
+      <path d="M162 610Q240 588.5 318 610Q240 597 162 610Z" fill="#14160f" fill-opacity=".4"/>
+    </g>
+  </g>
+  <g id="key_clear">
+    <rect x="0" y="610" width="150" height="137" fill="#000" fill-opacity="0"/>
+    <g opacity="0">
+      <path d="M73 638L94 629.5C97.5 628 101 628.5 104 630.5Q124.7 649.1 150 660.3L150 691L138 708C135 712 130.5 712.5 127 709C106 688 88 668 71.5 647.5C68.5 644 69.5 639.5 73 638Z" fill="url(#down_clear)"/>
+      <path d="M73 638C69.5 639.5 68.5 644 71.5 647.5C88 668 106 688 127 709C130.5 712.5 135 712 138 708C133 709.5 130.5 708 128 705.5C108 685 91 666 76 647C73.5 643.5 72.5 640.5 73 638Z" fill="#14160f" fill-opacity=".45"/>
+    </g>
+  </g>
+  <g id="key_up">
+    <rect x="337" y="559" width="143" height="188" fill="#000" fill-opacity="0"/>
+    <g opacity="0">
+      <path d="M337 644.6Q353.9 635.6 370 625C373 623.5 376.5 623.5 379.5 625L403 634.5C407 636 408.5 640 407 644C395 674 374 698 347 716L337 722.5Z" fill="url(#down_up)"/>
+      <path d="M379.5 625L403 634.5C407 636 408.5 640 407 644C397 669 381 690 361 706C379 689 393 668 401 646C402.5 641.5 401.5 638.5 398 637Z" fill="#14160f" fill-opacity=".45"/>
+    </g>
+  </g>
+  <g id="key_down">
+    <rect x="240" y="654" width="97" height="93" fill="#000" fill-opacity="0"/>
+    <g opacity="0">
+      <path d="M337 654L318 654Q296.1 664.3 273 672C270 673.5 268.8 676.5 269.5 680L281.5 737C282.5 741 286 743 290 742C306 737.5 323 730.5 337 722.5Z" fill="url(#down_down)"/>
+      <path d="M269.5 680L281.5 737C282.5 741 286 743 290 742C303 738.5 316 733.5 328 727.5C315 732 303 735.5 292 737.5C288.5 738 286.5 736.5 286 733.5L275.5 678.5Z" fill="#14160f" fill-opacity=".45"/>
+    </g>
+  </g>
+  <g id="key_end">
+    <rect x="100" y="0" width="280" height="64" fill="#000" fill-opacity="0"/>
+    <path fill="#2a2d35" d="M132 19Q240 -11 348 19Q240 26 132 19Z"/>
+    <path fill="none" stroke="#aeb3bd" stroke-opacity=".6" stroke-width="1.6" stroke-linecap="round" d="M170 11Q240 -5 310 11"/>
+    <g opacity="0">
+      <path fill="#0c0e13" d="M140 20Q240 -20 340 20Z"/>
+      <path fill="#060709" d="M132 20Q240 12 348 20Q240 26 132 20Z"/>
+    </g>
+  </g>
+
+  <g color="#1d4a38" fill="currentColor" font-weight="700" stroke-linecap="round" stroke-linejoin="round">
+    <g id="key_1">
+      <rect x="0" y="747" width="168" height="72" fill="#000" fill-opacity="0"/>
+      <use xlink:href="#oval_1" y="2.5" fill="#080a10" stroke="#080a10" stroke-width="7"/>
+      <use xlink:href="#oval_1" fill="#131724" stroke="#131724" stroke-width="5"/>
+      <use xlink:href="#oval_1" fill="url(#silver)" stroke="#70726b"/>
+      <use xlink:href="#leg_1"/>
+      <g opacity="0">
+        <use xlink:href="#oval_1" y="2.5" fill="#06070b" stroke="#06070b" stroke-width="7"/>
+        <use xlink:href="#oval_1" fill="#0c0f19" stroke="#0c0f19" stroke-width="5"/>
+        <path d="M140.9 793.3C139.2 799 133.2 803.1 124.3 804.7C115.4 806.4 104.3 805.4 93.5 802.1C82.6 798.8 72.9 793.4 66.4 787C60 780.7 57.3 773.9 59.1 768.3C60.8 762.6 66.8 758.5 75.7 756.9C84.6 755.2 95.7 756.2 106.5 759.5C117.4 762.8 127.1 768.2 133.6 774.6C140 780.9 142.7 787.7 140.9 793.3Z" fill="url(#silver_down)"/>
+        <use xlink:href="#leg_1"/>
+      </g>
+    </g>
+    <g id="key_2">
+      <rect x="168" y="759" width="144" height="78" fill="#000" fill-opacity="0"/>
+      <use xlink:href="#oval_2" y="2.5" fill="#080a10" stroke="#080a10" stroke-width="7"/>
+      <use xlink:href="#oval_2" fill="#131724" stroke="#131724" stroke-width="5"/>
+      <use xlink:href="#oval_2" fill="url(#silver)" stroke="#70726b"/>
+      <use xlink:href="#leg_2"/>
+      <g opacity="0">
+        <use xlink:href="#oval_2" y="2.5" fill="#06070b" stroke="#06070b" stroke-width="7"/>
+        <use xlink:href="#oval_2" fill="#0c0f19" stroke="#0c0f19" stroke-width="5"/>
+        <ellipse cx="240" cy="797.8" rx="44.8" ry="21.3" fill="url(#silver_down)"/>
+        <use xlink:href="#leg_2"/>
+      </g>
+    </g>
+    <g id="key_3">
+      <rect x="312" y="747" width="168" height="72" fill="#000" fill-opacity="0"/>
+      <use xlink:href="#oval_3" y="2.5" fill="#080a10" stroke="#080a10" stroke-width="7"/>
+      <use xlink:href="#oval_3" fill="#131724" stroke="#131724" stroke-width="5"/>
+      <use xlink:href="#oval_3" fill="url(#silver)" stroke="#70726b"/>
+      <use xlink:href="#leg_3"/>
+      <g opacity="0">
+        <use xlink:href="#oval_3" y="2.5" fill="#06070b" stroke="#06070b" stroke-width="7"/>
+        <use xlink:href="#oval_3" fill="#0c0f19" stroke="#0c0f19" stroke-width="5"/>
+        <path d="M420.9 768.3C422.7 773.9 420 780.7 413.6 787C407.1 793.4 397.4 798.8 386.5 802.1C375.7 805.4 364.6 806.4 355.7 804.7C346.8 803.1 340.8 799 339.1 793.3C337.3 787.7 340 780.9 346.4 774.6C352.9 768.2 362.6 762.8 373.5 759.5C384.3 756.2 395.4 755.2 404.3 756.9C413.2 758.5 419.2 762.6 420.9 768.3Z" fill="url(#silver_down)"/>
+        <use xlink:href="#leg_3"/>
+      </g>
+    </g>
+    <g id="key_4">
+      <rect x="0" y="819" width="168" height="80" fill="#000" fill-opacity="0"/>
+      <use xlink:href="#oval_4" y="2.5" fill="#080a10" stroke="#080a10" stroke-width="7"/>
+      <use xlink:href="#oval_4" fill="#131724" stroke="#131724" stroke-width="5"/>
+      <use xlink:href="#oval_4" fill="url(#silver)" stroke="#70726b"/>
+      <use xlink:href="#leg_4"/>
+      <g opacity="0">
+        <use xlink:href="#oval_4" y="2.5" fill="#06070b" stroke="#06070b" stroke-width="7"/>
+        <use xlink:href="#oval_4" fill="#0c0f19" stroke="#0c0f19" stroke-width="5"/>
+        <path d="M145.9 872.3C144.2 878 138.2 882.1 129.3 883.7C120.4 885.4 109.3 884.4 98.5 881.1C87.6 877.8 77.9 872.4 71.4 866C65 859.7 62.3 852.9 64.1 847.3C65.8 841.6 71.8 837.5 80.7 835.9C89.6 834.2 100.7 835.2 111.5 838.5C122.4 841.8 132.1 847.2 138.6 853.6C145 859.9 147.7 866.7 145.9 872.3Z" fill="url(#silver_down)"/>
+        <use xlink:href="#leg_4"/>
+      </g>
+    </g>
+    <g id="key_5">
+      <rect x="168" y="837" width="144" height="81" fill="#000" fill-opacity="0"/>
+      <use xlink:href="#oval_5" y="2.5" fill="#080a10" stroke="#080a10" stroke-width="7"/>
+      <use xlink:href="#oval_5" fill="#131724" stroke="#131724" stroke-width="5"/>
+      <use xlink:href="#oval_5" fill="url(#silver)" stroke="#70726b"/>
+      <use xlink:href="#leg_5"/>
+      <g opacity="0">
+        <use xlink:href="#oval_5" y="2.5" fill="#06070b" stroke="#06070b" stroke-width="7"/>
+        <use xlink:href="#oval_5" fill="#0c0f19" stroke="#0c0f19" stroke-width="5"/>
+        <ellipse cx="240" cy="878.8" rx="44.8" ry="21.3" fill="url(#silver_down)"/>
+        <use xlink:href="#leg_5"/>
+      </g>
+    </g>
+    <g id="key_6">
+      <rect x="312" y="819" width="168" height="80" fill="#000" fill-opacity="0"/>
+      <use xlink:href="#oval_6" y="2.5" fill="#080a10" stroke="#080a10" stroke-width="7"/>
+      <use xlink:href="#oval_6" fill="#131724" stroke="#131724" stroke-width="5"/>
+      <use xlink:href="#oval_6" fill="url(#silver)" stroke="#70726b"/>
+      <use xlink:href="#leg_6"/>
+      <g opacity="0">
+        <use xlink:href="#oval_6" y="2.5" fill="#06070b" stroke="#06070b" stroke-width="7"/>
+        <use xlink:href="#oval_6" fill="#0c0f19" stroke="#0c0f19" stroke-width="5"/>
+        <path d="M415.9 847.3C417.7 852.9 415 859.7 408.6 866C402.1 872.4 392.4 877.8 381.5 881.1C370.7 884.4 359.6 885.4 350.7 883.7C341.8 882.1 335.8 878 334.1 872.3C332.3 866.7 335 859.9 341.4 853.6C347.9 847.2 357.6 841.8 368.5 838.5C379.3 835.2 390.4 834.2 399.3 835.9C408.2 837.5 414.2 841.6 415.9 847.3Z" fill="url(#silver_down)"/>
+        <use xlink:href="#leg_6"/>
+      </g>
+    </g>
+    <g id="key_7">
+      <rect x="0" y="899" width="168" height="81" fill="#000" fill-opacity="0"/>
+      <use xlink:href="#oval_7" y="2.5" fill="#080a10" stroke="#080a10" stroke-width="7"/>
+      <use xlink:href="#oval_7" fill="#131724" stroke="#131724" stroke-width="5"/>
+      <use xlink:href="#oval_7" fill="url(#silver)" stroke="#70726b"/>
+      <use xlink:href="#leg_7"/>
+      <g opacity="0">
+        <use xlink:href="#oval_7" y="2.5" fill="#06070b" stroke="#06070b" stroke-width="7"/>
+        <use xlink:href="#oval_7" fill="#0c0f19" stroke="#0c0f19" stroke-width="5"/>
+        <path d="M150.9 952.3C149.2 958 143.2 962.1 134.3 963.7C125.4 965.4 114.3 964.4 103.5 961.1C92.6 957.8 82.9 952.4 76.4 946C70 939.7 67.3 932.9 69.1 927.3C70.8 921.6 76.8 917.5 85.7 915.9C94.6 914.2 105.7 915.2 116.5 918.5C127.4 921.8 137.1 927.2 143.6 933.6C150 939.9 152.7 946.7 150.9 952.3Z" fill="url(#silver_down)"/>
+        <use xlink:href="#leg_7"/>
+      </g>
+    </g>
+    <g id="key_8">
+      <rect x="168" y="918" width="144" height="81" fill="#000" fill-opacity="0"/>
+      <use xlink:href="#oval_8" y="2.5" fill="#080a10" stroke="#080a10" stroke-width="7"/>
+      <use xlink:href="#oval_8" fill="#131724" stroke="#131724" stroke-width="5"/>
+      <use xlink:href="#oval_8" fill="url(#silver)" stroke="#70726b"/>
+      <use xlink:href="#leg_8"/>
+      <g opacity="0">
+        <use xlink:href="#oval_8" y="2.5" fill="#06070b" stroke="#06070b" stroke-width="7"/>
+        <use xlink:href="#oval_8" fill="#0c0f19" stroke="#0c0f19" stroke-width="5"/>
+        <ellipse cx="240" cy="959.8" rx="44.8" ry="21.3" fill="url(#silver_down)"/>
+        <use xlink:href="#leg_8"/>
+      </g>
+    </g>
+    <g id="key_9">
+      <rect x="312" y="899" width="168" height="81" fill="#000" fill-opacity="0"/>
+      <use xlink:href="#oval_9" y="2.5" fill="#080a10" stroke="#080a10" stroke-width="7"/>
+      <use xlink:href="#oval_9" fill="#131724" stroke="#131724" stroke-width="5"/>
+      <use xlink:href="#oval_9" fill="url(#silver)" stroke="#70726b"/>
+      <use xlink:href="#leg_9"/>
+      <g opacity="0">
+        <use xlink:href="#oval_9" y="2.5" fill="#06070b" stroke="#06070b" stroke-width="7"/>
+        <use xlink:href="#oval_9" fill="#0c0f19" stroke="#0c0f19" stroke-width="5"/>
+        <path d="M410.9 927.3C412.7 932.9 410 939.7 403.6 946C397.1 952.4 387.4 957.8 376.5 961.1C365.7 964.4 354.6 965.4 345.7 963.7C336.8 962.1 330.8 958 329.1 952.3C327.3 946.7 330 939.9 336.4 933.6C342.9 927.2 352.6 921.8 363.5 918.5C374.3 915.2 385.4 914.2 394.3 915.9C403.2 917.5 409.2 921.6 410.9 927.3Z" fill="url(#silver_down)"/>
+        <use xlink:href="#leg_9"/>
+      </g>
+    </g>
+    <g id="key_star">
+      <rect x="0" y="980" width="168" height="94" fill="#000" fill-opacity="0"/>
+      <use xlink:href="#oval_star" y="2.5" fill="#080a10" stroke="#080a10" stroke-width="7"/>
+      <use xlink:href="#oval_star" fill="#131724" stroke="#131724" stroke-width="5"/>
+      <use xlink:href="#oval_star" fill="url(#silver)" stroke="#70726b"/>
+      <use xlink:href="#leg_star"/>
+      <g opacity="0">
+        <use xlink:href="#oval_star" y="2.5" fill="#06070b" stroke="#06070b" stroke-width="7"/>
+        <use xlink:href="#oval_star" fill="#0c0f19" stroke="#0c0f19" stroke-width="5"/>
+        <path d="M155.9 1034.3C154.2 1040 148.2 1044.1 139.3 1045.7C130.4 1047.4 119.3 1046.4 108.5 1043.1C97.6 1039.8 87.9 1034.4 81.4 1028C75 1021.7 72.3 1014.9 74.1 1009.3C75.8 1003.6 81.8 999.5 90.7 997.9C99.6 996.2 110.7 997.2 121.5 1000.5C132.4 1003.8 142.1 1009.2 148.6 1015.6C155 1021.9 157.7 1028.7 155.9 1034.3Z" fill="url(#silver_down)"/>
+        <use xlink:href="#leg_star"/>
+      </g>
+    </g>
+    <g id="key_0">
+      <rect x="168" y="999" width="144" height="90" fill="#000" fill-opacity="0"/>
+      <use xlink:href="#oval_0" y="2.5" fill="#080a10" stroke="#080a10" stroke-width="7"/>
+      <use xlink:href="#oval_0" fill="#131724" stroke="#131724" stroke-width="5"/>
+      <use xlink:href="#oval_0" fill="url(#silver)" stroke="#70726b"/>
+      <use xlink:href="#leg_0"/>
+      <g opacity="0">
+        <use xlink:href="#oval_0" y="2.5" fill="#06070b" stroke="#06070b" stroke-width="7"/>
+        <use xlink:href="#oval_0" fill="#0c0f19" stroke="#0c0f19" stroke-width="5"/>
+        <ellipse cx="240" cy="1039.8" rx="44.8" ry="21.3" fill="url(#silver_down)"/>
+        <use xlink:href="#leg_0"/>
+      </g>
+    </g>
+    <g id="key_hash">
+      <rect x="312" y="980" width="168" height="94" fill="#000" fill-opacity="0"/>
+      <use xlink:href="#oval_hash" y="2.5" fill="#080a10" stroke="#080a10" stroke-width="7"/>
+      <use xlink:href="#oval_hash" fill="#131724" stroke="#131724" stroke-width="5"/>
+      <use xlink:href="#oval_hash" fill="url(#silver)" stroke="#70726b"/>
+      <use xlink:href="#leg_hash"/>
+      <g opacity="0">
+        <use xlink:href="#oval_hash" y="2.5" fill="#06070b" stroke="#06070b" stroke-width="7"/>
+        <use xlink:href="#oval_hash" fill="#0c0f19" stroke="#0c0f19" stroke-width="5"/>
+        <path d="M405.9 1009.3C407.7 1014.9 405 1021.7 398.6 1028C392.1 1034.4 382.4 1039.8 371.5 1043.1C360.7 1046.4 349.6 1047.4 340.7 1045.7C331.8 1044.1 325.8 1040 324.1 1034.3C322.3 1028.7 325 1021.9 331.4 1015.6C337.9 1009.2 347.6 1003.8 358.5 1000.5C369.3 997.2 380.4 996.2 389.3 997.9C398.2 999.5 404.2 1003.6 405.9 1009.3Z" fill="url(#silver_down)"/>
+        <use xlink:href="#leg_hash"/>
+      </g>
+    </g>
+  </g>
+
+  <!-- The light of the keys: only what shines, for drawing over the keys. -->
+  <g id="lit" opacity="0" color="#5fb800" fill="currentColor" font-weight="700" stroke-linecap="round" stroke-linejoin="round">
+    <use xlink:href="#oval_1" fill="none" stroke="#c6ee3a" stroke-opacity=".12" stroke-width="16"/>
+    <use xlink:href="#oval_1" fill="#c6ee3a" fill-opacity=".1" stroke="#c6ee3a" stroke-opacity=".5" stroke-width="4.5"/>
+    <use xlink:href="#leg_1"/>
+    <use xlink:href="#oval_2" fill="none" stroke="#c6ee3a" stroke-opacity=".12" stroke-width="16"/>
+    <use xlink:href="#oval_2" fill="#c6ee3a" fill-opacity=".1" stroke="#c6ee3a" stroke-opacity=".5" stroke-width="4.5"/>
+    <use xlink:href="#leg_2"/>
+    <use xlink:href="#oval_3" fill="none" stroke="#c6ee3a" stroke-opacity=".12" stroke-width="16"/>
+    <use xlink:href="#oval_3" fill="#c6ee3a" fill-opacity=".1" stroke="#c6ee3a" stroke-opacity=".5" stroke-width="4.5"/>
+    <use xlink:href="#leg_3"/>
+    <use xlink:href="#oval_4" fill="none" stroke="#c6ee3a" stroke-opacity=".12" stroke-width="16"/>
+    <use xlink:href="#oval_4" fill="#c6ee3a" fill-opacity=".1" stroke="#c6ee3a" stroke-opacity=".5" stroke-width="4.5"/>
+    <use xlink:href="#leg_4"/>
+    <use xlink:href="#oval_5" fill="none" stroke="#c6ee3a" stroke-opacity=".12" stroke-width="16"/>
+    <use xlink:href="#oval_5" fill="#c6ee3a" fill-opacity=".1" stroke="#c6ee3a" stroke-opacity=".5" stroke-width="4.5"/>
+    <use xlink:href="#leg_5"/>
+    <use xlink:href="#oval_6" fill="none" stroke="#c6ee3a" stroke-opacity=".12" stroke-width="16"/>
+    <use xlink:href="#oval_6" fill="#c6ee3a" fill-opacity=".1" stroke="#c6ee3a" stroke-opacity=".5" stroke-width="4.5"/>
+    <use xlink:href="#leg_6"/>
+    <use xlink:href="#oval_7" fill="none" stroke="#c6ee3a" stroke-opacity=".12" stroke-width="16"/>
+    <use xlink:href="#oval_7" fill="#c6ee3a" fill-opacity=".1" stroke="#c6ee3a" stroke-opacity=".5" stroke-width="4.5"/>
+    <use xlink:href="#leg_7"/>
+    <use xlink:href="#oval_8" fill="none" stroke="#c6ee3a" stroke-opacity=".12" stroke-width="16"/>
+    <use xlink:href="#oval_8" fill="#c6ee3a" fill-opacity=".1" stroke="#c6ee3a" stroke-opacity=".5" stroke-width="4.5"/>
+    <use xlink:href="#leg_8"/>
+    <use xlink:href="#oval_9" fill="none" stroke="#c6ee3a" stroke-opacity=".12" stroke-width="16"/>
+    <use xlink:href="#oval_9" fill="#c6ee3a" fill-opacity=".1" stroke="#c6ee3a" stroke-opacity=".5" stroke-width="4.5"/>
+    <use xlink:href="#leg_9"/>
+    <use xlink:href="#oval_star" fill="none" stroke="#c6ee3a" stroke-opacity=".12" stroke-width="16"/>
+    <use xlink:href="#oval_star" fill="#c6ee3a" fill-opacity=".1" stroke="#c6ee3a" stroke-opacity=".5" stroke-width="4.5"/>
+    <use xlink:href="#leg_star"/>
+    <use xlink:href="#oval_0" fill="none" stroke="#c6ee3a" stroke-opacity=".12" stroke-width="16"/>
+    <use xlink:href="#oval_0" fill="#c6ee3a" fill-opacity=".1" stroke="#c6ee3a" stroke-opacity=".5" stroke-width="4.5"/>
+    <use xlink:href="#leg_0"/>
+    <use xlink:href="#oval_hash" fill="none" stroke="#c6ee3a" stroke-opacity=".12" stroke-width="16"/>
+    <use xlink:href="#oval_hash" fill="#c6ee3a" fill-opacity=".1" stroke="#c6ee3a" stroke-opacity=".5" stroke-width="4.5"/>
+    <use xlink:href="#leg_hash"/>
+    <use xlink:href="#shape_menu" fill="none" stroke="#c6ee3a" stroke-opacity=".14" stroke-width="10"/>
+    <use xlink:href="#shape_menu" fill="none" stroke="#c6ee3a" stroke-opacity=".6" stroke-width="2.6"/>
+    <use xlink:href="#shape_clear" fill="#c6ee3a" fill-opacity=".1" stroke="#c6ee3a" stroke-opacity=".5" stroke-width="2.6"/>
+    <use xlink:href="#shape_scroll" fill="#c6ee3a" fill-opacity=".1" stroke="#c6ee3a" stroke-opacity=".5" stroke-width="2.6"/>
+    <use xlink:href="#leg_clear"/>
+    <use xlink:href="#leg_scroll"/>
+  </g>
+</svg>

@@ -1,0 +1,221 @@
+# Skin: 3310 Dark Blue (Nokia 3310, NHM-5)
+
+`nhm5.svg` is the front of the phone and the only source of the skin's geometry
+and artwork. It follows the rules of `rm561.svg` (see `README.md`); this file
+says where it differs and how to read it.
+
+```sh
+rsvg-convert -z 2 nhm5.svg -o idle.png                                        # idle sheet
+sed '/id="lit"/!s/ opacity="0"//g' nhm5.svg | rsvg-convert -z 2 -o pressed.png   # every key pressed
+sed 's/id="lit" opacity="0"/id="lit"/' nhm5.svg |
+  resvg -z 2 --export-id lit --export-area-page - lit.png                     # light of the keys, alone
+resvg -z 2 --export-id screen_frame nhm5.svg frame.png                        # edge of the glass, alone
+resvg --query-all nhm5.svg                                                    # id,x,y,w,h of every id below
+```
+
+`resvg` 0.51 and `rsvg-convert` 2.63 draw the file alike: at 2 pixels per unit
+about 150 of 2.2 million pixels differ by more than 6 %, in all three states.
+
+## Geometry
+
+- `viewBox="0 0 480 1144"`, portrait. 10 units are 1 mm on the real phone
+  (48 × 113 mm). The shell takes the lower 1130 units. The upper 14 are room
+  for the power key, which sits on the top edge of the real phone and would
+  not be seen from the front; here it stands out above the shell.
+- `body` fills the viewBox from 0,0. Outside the shell it is transparent.
+- No element with an id has a transform on it or above it, except `nokia`.
+  The tilted ovals of the keypad are written out as curves for that reason.
+
+## Elements
+
+| id | what it is |
+|---|---|
+| `body` | Shell, the light grey band with its bowl, the cover inside the band, and the foot of the power key. Fills the viewBox. |
+| `earpiece` | The groove with five holes. |
+| `logo`, `nokia` | The plate and the logotype, a `<text>` stretched 1.46× horizontally. |
+| `screen` | The glass of the display, a plain `<rect>`, 336 × 234. |
+| `screen_frame` | The edge of the glass. It lies over `screen` and gives it its shape. |
+| `navi` | The artwork of the three keys below the display. Not a touch area. |
+| `key_menu` | The wide silver key with the blue stroke. |
+| `key_clear` | The `C` key at its left. |
+| `key_up`, `key_down` | The two halves of the double key at its right. |
+| `key_end` | The power key. Held, it switches the phone on and off, so the app gives a long press no meaning of its own. |
+| `key_1` … `key_9`, `key_0`, `key_star`, `key_hash` | The twelve ovals, rows 1 2 3 / 4 5 6 / 7 8 9 / * 0 #. |
+| `lit` | The light of the keys, hidden. |
+
+`shape_*`, `oval_*`, `leg_*` and the gradients are in `<defs>`: outlines and
+legends that are drawn more than once. `resvg --query-all` does not list them.
+
+**The double key: the upper right half is up.** Its mark there points up and to
+the right, the one at the lower left points down and to the left. All five
+photographs of the front show it so.
+
+## Touch areas
+
+The touch area of a key is **the first child `<rect>` of its group**. It is
+never visible, in any state. The areas do not overlap, and `resvg --query-all`
+gives exactly these rectangles for the `key_*` groups:
+
+| key | x, y, width, height | key | x, y, width, height |
+|---|---|---|---|
+| `end` | 100, 0, 280, 64 | `menu` | 150, 559, 187, 95 |
+| `clear` | 0, 610, 150, 137 | `up` | 337, 559, 143, 188 |
+| `down` | 240, 654, 97, 93 | | |
+| `1` | 0, 747, 168, 72 | `2` | 168, 759, 144, 78 |
+| `3` | 312, 747, 168, 72 | `4` | 0, 819, 168, 80 |
+| `5` | 168, 837, 144, 81 | `6` | 312, 819, 168, 80 |
+| `7` | 0, 899, 168, 81 | `8` | 168, 918, 144, 81 |
+| `9` | 312, 899, 168, 81 | `star` | 0, 980, 168, 94 |
+| `0` | 168, 999, 144, 90 | `hash` | 312, 980, 168, 94 |
+
+- The twelve ovals tile the keypad in three columns. The middle column lies
+  lower than the outer ones, as the keys do.
+- When the whole front is 876 dp high, one unit is 0.766 dp and 48 dp are
+  63 units. No area is lower than 64 units or narrower than 97, so none is
+  smaller than 48 dp.
+- `key_end` reaches 50 units down into the shell, to have room for a finger.
+  Nothing else is there.
+- The three keys below the display are slanted, and the outline of each
+  reaches into the rectangle of its neighbour. So their artwork is in `navi`
+  and not in the key groups, which hold only the rectangle and the pressed
+  look. Three things follow:
+  - The tips of the menu key (6 units at the left) and the inner corner of
+    the `C` key (12 units) lie outside their own areas. A touch there goes
+    to the neighbour.
+  - The double key is divided by the vertical line x = 337, between its two
+    marks.
+  - The band between `C` and the double key belongs to no key.
+- A touch between two areas or just outside the outer ones should go to the
+  nearest area, as for the 2700.
+
+## Display
+
+Nemu draws into `screen`: 84 × 48 dots in the middle, with 4 dots free at the
+left and right and 2 above and below. That makes 92 × 52 cells of
+3.652 × 4.5 units.
+
+- **The dots are not square.** Width to height is 0.81, about 4 : 5. Measured
+  as the distance from dot to dot in three photographs: 0.807 (Smial),
+  0.810 (Multicherry), 0.813 (Brandtner). Fairly sure: the three agree within
+  1 %, and the outline of the phone in the first has the right proportions
+  within 0.5 %. In millimetres a dot with its gap is 0.365 × 0.455.
+- **The border** is less sure, one dot more or less: the photographs show
+  3.8 to 4.9 dots at the sides, 2.2 to 2.4 above and 3 below, if the lowest
+  line of the text is the last row.
+- `screen` is filled with the ground of the display with the light off, shown
+  before the first frame arrives.
+- The glass is not a rectangle: its upper edge is arched, the sides come in
+  by 7 units towards the bottom, the corners are round. `screen_frame`
+  covers what lies outside. Render it alone and draw it over the display
+  after each frame, as the glare of the 2700. Its area is 70, 312, 340, 238.
+  Without it the display is a plain rectangle; the dots are never covered.
+
+Colours for `models/nhm5.kdl`, taken from the photographs and then adjusted
+by eye:
+
+| | light off | light on |
+|---|---|---|
+| ground | `#7b866a` | `#a9c53f` |
+| dots | `#1f251c` | `#1c2a14` |
+
+The ground with the light off is close to Brandtner (`#717a65`) and Beamish4
+(`#6b7665`). With the light on no photograph helps: the one of Smial has it
+on in daylight and shows `#5f7f4a`. The value here is that hue made as bright
+as LEDs of 570 nm look in the dark.
+
+## Three states
+
+| state | how it is made | how it is drawn |
+|---|---|---|
+| idle | The file as it is. The light is off. | The whole front. |
+| pressed | Every `opacity="0"` removed, except the one of `lit` (second command above). | Clipped to the touch area of the key that is held, over the idle sheet. |
+| `lit` | The group `lit` alone, without its `opacity="0"` (third command). Transparent except for what shines. | Over the keys while the light of the phone is on, after the pressed key. |
+
+**Pressed.** These keys travel. An oval shows a darker and slightly smaller
+face in a darker rim. The slanted keys get a shadow on the side that goes
+down: the menu key in the middle, `C` at its outer edge, the double key at
+the end that is held. Each of these shadows fades out towards the neighbouring
+touch area, so the edge of the area never shows. The power key gets lower.
+
+The elements of the pressed look are the groups with `opacity="0"` inside the
+`key_*` groups, after the artwork. None of them is in `lit`.
+
+**Lit.** On the real phone yellow-green light shines through digits, letters
+and signs and a little around the keys. The legends in `lit` are `#5fb800`,
+darker than the light itself, so that they can be read on the silver of a key
+in daylight; the glow around the keys is `#c6ee3a`. `lit` holds no ground and
+no shell. The light of the display is not in it: that is the ground colour
+above.
+
+## Colours and materials
+
+| part | finish | colour |
+|---|---|---|
+| Shell and cover | Dark blue plastic | `#262c40`, towards the edges `#191d2b` |
+| Seams, rims of the keys | | `#131724`; below each oval `#080a10`, wider, because the keys sit deep there |
+| Band and bowl | Light grey plastic | `#cfd0c8`, from `#dcddd6` at the left to `#b9bab2` |
+| Menu key, ovals | Silver | gradient `#f4f4ee` … `#a5a79f` (`#silver`) |
+| `C` key, double key | Grey | gradient `#e2e3dc` … `#a9aba3` (`#grey_key`) |
+| Stroke on the menu key | Blue print | `#2c9dc6` |
+| Legends | Dark green print | `#1d4a38`. `C` is an open arc, thick in the middle, and not a letter; the marks of the double key are thick rounded angles |
+| Logotype | Silver on a dark plate | `#d8dad4` on `#15181f` |
+| Power key | Black rubber | `#2a2d35`, lighter than the real one so that it shows on black |
+
+The photographs show a blue that is greyer than this, `#3c4048` to `#464e58`,
+and one that is darker and bluer, `#252938` (Beamish4). The value here is as
+dark as the second and half way to the grey of the first: a dark phone with
+blue in it.
+
+## Fonts
+
+Legends and logotype are live text in Liberation Sans, falling back to Arimo,
+Arial and Helvetica, as in `rm561.svg`. The digits have an outline of 0.9
+units in their own colour, which makes them heavier. Render the sheets at
+build time; do not depend on fonts on the device.
+
+## Skin package
+
+| field | value |
+|---|---|
+| `name` | `3310 Dark Blue` |
+| `models` | `["NHM-5"]` |
+| `size` | `[480, 1144]` |
+| `screen` | `[72, 314, 336, 234]` |
+| `layers` | `idle`; `overlay`: `screen_frame`, area `[70, 312, 340, 238]`; `pressed`; `lit`, the whole front |
+| `keys` | `menu`, `clear`, `up`, `down`, `end`, `0` to `9`, `star`, `hash`, with the areas above |
+
+## Sources
+
+Photographs from Wikimedia Commons. They were looked at and measured; nothing
+of them is traced, embedded or copied.
+
+| on Commons | author | licence | used for |
+|---|---|---|---|
+| Nokia 3310 blue R7309170 wp.jpg | Smial | FAL | All proportions: the straightest one. The dots. |
+| Nokia 3310 blue.jpg | Michael Brandtner | public domain | Proportions, a second time. The dots, the display with the light off. |
+| Nokia 3310 - Front.jpg | Beamish4 | CC BY-SA 4.0 | The blue, the display with the light off. |
+| Nokia 3310 in hand.jpg | Asimzb | CC BY-SA 3.0 | The double key. |
+| Nokia 3310 grey front.jpg | Multicherry | CC BY-SA 4.0 | Shapes, the dots. |
+| Nokia 3310 grey top.jpg | Multicherry | CC BY-SA 4.0 | The power key: about half as wide as the phone, in the middle. |
+
+The size of the real phone, 48 × 113 mm, is from Nokia's own page of 2000.
+The outline, the band, the display and the keys lie within about 5 units of
+the first photograph when the drawing is laid over it.
+
+## Where it leaves the real phone
+
+- The power key stands 10 units above the shell. On the real phone it is
+  flush with the top.
+- The ovals are plain ellipses. The real keys of the outer columns are a
+  little fatter at one end.
+- The shell and the keys are flat colours with one gradient each, as in the
+  2700 skin. The real cover falls away towards the sides and towards the
+  display.
+- The digits and letters are in the font of the system, heavier and narrower
+  than the print of the phone.
+
+## Provenance
+
+Drawn from scratch for nemu from the proportions of the real phone
+(GPL-3.0-or-later, like the rest of the repository). It contains no traced
+or embedded third-party artwork; the logotype is plain text.
