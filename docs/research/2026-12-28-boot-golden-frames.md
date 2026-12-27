@@ -163,3 +163,23 @@ the original had `PS` (protected): an upload cannot set the DRM attribute \[H\].
   as the only SIM-dependent UI.
 - Golden-frame comparison can run on raw 240×320 BGRA dumps of the emulator's panel:
   the BMP bitfield quirk is only in gammu's container, not the phone's pixel format.
+
+## 10. Emulator parity at M1 (checked 2026-12-28, after commit `a88675d` \[H\])
+
+The emulated boot (nemu, firmware 09.98, product 0579811) produces a home screen of
+the same composition as this phone's key-5 frame \[H\]: status strip on top, text
+rows mid-screen, softkey banner at the bottom. Sizes match (240×320).
+
+The palettes differ by product variant, not by defect \[I\]: the live phone (product
+code 0581007) shows the light theme — white background, blue softkey banner, 301
+unique colours — while the emulator runs the `image_mh_blac` content variant (black
+theme with a wallpaper; 1010 unique colours). Shared-pixel fraction is ~2%,
+consistent with different themes of the same screens. Exact visual parity would need
+the 0581007 content image loaded into the emulator; composition parity is already
+met, so M1's goldens stay what this report captured.
+
+The comparison frame from the emulator (standard run, home screen stationary after
+"Save") is committed beside the golden frames as
+`boot-frames/emu-2018-home-synthetic-drm.png`; it ran under the opt-in synthetic
+DRM key (`#false` in the profile, example opt-in; see
+`docs/architecture.md`, decision 5).
