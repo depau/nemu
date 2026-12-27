@@ -241,16 +241,16 @@ impl Window {
             let (connected, all) = (names(true), names(false));
             let text = match (&*connected, &*all) {
                 _ if let Some(problem) = &status.range_problem => match problem {
-                    RangeProblem::Full => "Out of Bluetooth range: eight phones are on already".into(),
+                    RangeProblem::Full => "Cannot be reached: eight phones are on already".into(),
                     RangeProblem::SameAddress { phone } => {
-                        format!("Out of range: {phone} has the same Bluetooth address")
+                        format!("Cannot be reached: {phone} has the same Bluetooth address")
                     }
                     RangeProblem::SameAddressElsewhere { phone, device } => format!(
                         "{phone} on {device} has the same Bluetooth address, so the two cannot see each other"
                     ),
                 },
-                (_, "") => "Bluetooth: nobody in range".into(),
-                ("", all) => format!("In Bluetooth range: {all}"),
+                (_, "") => "No other phone is reachable".into(),
+                ("", all) => format!("Reachable: {all}"),
                 (connected, _) => format!("Connected with {connected}"),
             };
             ui.add(Label::new(&text).truncate()).on_hover_text(&text);
