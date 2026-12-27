@@ -98,8 +98,9 @@ class MainActivity : ComponentActivity() {
             ) { start(entry) }
         }
 
-        // Android slows an app down behind a dark screen. Paused, there is nothing to slow.
-        val on = status.state.on && status.state != PhoneState.PAUSED
+        // Android slows an app down behind a dark screen. Paused, there is nothing to slow, and a sleeping phone
+        // would keep the screen on for hours.
+        val on = status.state.on && status.state != PhoneState.PAUSED && status.state != PhoneState.SLEEPING
         LaunchedEffect(on) {
             val flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
             window.setFlags(if (on) flag else 0, flag)
