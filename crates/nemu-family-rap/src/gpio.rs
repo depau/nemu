@@ -37,7 +37,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use nemu_core::Component;
+use nemu_core::{Component, Width};
 
 use crate::{
     bluetooth::{self, BtState},
@@ -95,7 +95,7 @@ pub(crate) struct Gpio {
 }
 
 impl Component for Gpio {
-    fn read(&mut self, offset: u32) -> u32 {
+    fn read(&mut self, offset: u32, _: Width) -> u32 {
         let addr = self.base + offset;
         let s = self.state.lock().unwrap();
         match addr {
@@ -109,7 +109,7 @@ impl Component for Gpio {
         }
     }
 
-    fn write(&mut self, offset: u32, value: u32) {
+    fn write(&mut self, offset: u32, value: u32, _: Width) {
         let addr = self.base + offset;
         let mut s = self.state.lock().unwrap();
         let mut bt = self.bluetooth.lock().unwrap();
@@ -161,24 +161,24 @@ mod tests {
         }
 
         fn chip(&mut self, device: u32, register: u32, value: u32) {
-            self.cbus.write(0x20, value);
-            self.cbus.write(0x1C, device << 6 | register);
+            self.cbus.write(0x20, value, Width::Word);
+            self.cbus.write(0x1C, device << 6 | register, Width::Word);
         }
 
         /// As 0xF04796F2: does the input go high and low with the output?
         fn follows(&mut self, output: u32, input: u32) -> bool {
-            let old = self.gpio.read(SET);
-            self.gpio.write(SET, old | output);
-            let high = self.gpio.read(LEVEL) & input != 0;
-            self.gpio.write(CLEAR, output);
-            high && self.gpio.read(LEVEL) & input == 0
+            let old = self.gpio.read(SET, Width::Word);
+            self.gpio.write(SET, old | output, Width::Word);
+            let high = self.gpio.read(LEVEL, Width::Word) & input != 0;
+            self.gpio.write(CLEAR, output, Width::Word);
+            high && self.gpio.read(LEVEL, Width::Word) & input == 0
         }
     }
 
     #[test]
     fn ear_data_loop_connects_the_selected_output_only_while_closed() {
         let mut b = Board::new();
-        b.gpio.write(FUNCTION, 0x3);
+        b.gpio.write(FUNCTION, 0x3, Width::Word);
         for (route, closed, other) in [(0, 0x10000, 0x8000), (4, 0x8000, 0x10000)] {
             b.chip(AVILMA, 0x18, route << 5 | 0x10);
             b.chip(AVILMA, 0x19, 0x2000);
@@ -192,12 +192,12 @@ mod tests {
     #[test]
     fn sim_loop_needs_the_switch_and_the_direction_pin() {
         let mut b = Board::new();
-        b.gpio.write(FUNCTION, 0xC);
-        b.gpio.write(SET, 0x40000);
+        b.gpio.write(FUNCTION, 0xC, Width::Word);
+        b.gpio.write(SET, 0x40000, Width::Word);
         assert!(!b.follows(0x20000, 0x20000), "an open loop is no read-back");
         b.chip(AVILMA, 0x0E, 0x2000);
         assert!(b.follows(0x20000, 0x20000));
-        b.gpio.write(CLEAR, 0x40000);
+        b.gpio.write(CLEAR, 0x40000, Width::Word);
         assert!(!b.follows(0x20000, 0x20000));
     }
 
@@ -205,22 +205,22 @@ mod tests {
     fn sleep_loop_needs_both_chips_and_the_pin_function() {
         let mut b = Board::new();
         b.chip(AVILMA, 0x0E, 0x2000);
-        b.gpio.write(FUNCTION, 0x20);
+        b.gpio.write(FUNCTION, 0x20, Width::Word);
         assert!(!b.follows(0x100000, 0x40000));
         b.chip(BETTY, 7, 0x10);
         assert!(b.follows(0x100000, 0x40000));
-        b.gpio.write(FUNCTION, 0);
+        b.gpio.write(FUNCTION, 0, Width::Word);
         assert!(!b.follows(0x100000, 0x40000));
     }
 
     #[test]
     fn setting_other_pins_does_not_restart_the_bluetooth_chip() {
         let mut b = Board::new();
-        b.gpio.write(SET, bluetooth::RESET);
-        assert_eq!(b.gpio.read(LEVEL) & 0x28, 0x28, "awake, not yet clear to send");
-        b.gpio.write(CLEAR, 0x8000);
-        assert_eq!(b.gpio.read(LEVEL) & 0x8, 0x8);
-        b.gpio.write(CLEAR, bluetooth::RESET);
-        assert_eq!(b.gpio.read(LEVEL) & 0x8, 0);
+        b.gpio.write(SET, bluetooth::RESET, Width::Word);
+        assert_eq!(b.gpio.read(LEVEL, Width::Word) & 0x28, 0x28, "awake, not yet clear to send");
+        b.gpio.write(CLEAR, 0x8000, Width::Word);
+        assert_eq!(b.gpio.read(LEVEL, Width::Word) & 0x8, 0x8);
+        b.gpio.write(CLEAR, bluetooth::RESET, Width::Word);
+        assert_eq!(b.gpio.read(LEVEL, Width::Word) & 0x8, 0);
     }
 }

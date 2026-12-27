@@ -4,8 +4,8 @@
 //!
 //! * `nemu_cpu_arm926::Bus` is what the CPU calls: byte/halfword/word accesses
 //!   that can fail.
-//! * [`nemu_core::Bus`] dispatches device registers to [`Component`]s. It is
-//!   word-valued and has no access width, so it cannot carry code or RAM.
+//! * [`nemu_core::Bus`] dispatches device registers to [`Component`]s, with
+//!   the width of the access. It is word-valued and carries no code or RAM.
 //!
 //! [`PhysBus`] implements the first and owns the second: memory windows (NOR,
 //! RAM) are served directly, everything else goes to the component bus. All
@@ -60,7 +60,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use chacha20::{rand_core::SeedableRng, ChaCha20Rng};
-use nemu_core::Component;
+use nemu_core::{Component, Width};
 use nemu_cpu_arm926::{uc_error, Cpu, RegisterARM};
 use nemu_firmware::FpsxImage;
 
@@ -261,11 +261,11 @@ impl MmioLogger {
 }
 
 impl Component for MmioLogger {
-    fn read(&mut self, offset: u32) -> u32 {
+    fn read(&mut self, offset: u32, _: Width) -> u32 {
         self.record(offset, false, 0);
         0
     }
-    fn write(&mut self, offset: u32, value: u32) {
+    fn write(&mut self, offset: u32, value: u32, _: Width) {
         self.record(offset, true, value);
     }
     fn name(&self) -> &str {
@@ -287,7 +287,7 @@ struct ReadyRegs {
 }
 
 impl Component for ReadyRegs {
-    fn read(&mut self, offset: u32) -> u32 {
+    fn read(&mut self, offset: u32, _: Width) -> u32 {
         if let Some(&(_, bits)) = self.ready.iter().find(|r| r.0 == offset) {
             note(&self.log, self.base + offset, false, bits, self.name);
             return bits;
@@ -295,7 +295,7 @@ impl Component for ReadyRegs {
         note(&self.log, self.base + offset, false, 0, self.name);
         0
     }
-    fn write(&mut self, offset: u32, value: u32) {
+    fn write(&mut self, offset: u32, value: u32, _: Width) {
         note(&self.log, self.base + offset, true, value, self.name);
     }
     fn name(&self) -> &str {
@@ -408,7 +408,7 @@ struct RapTimers {
 }
 
 impl Component for RapTimers {
-    fn read(&mut self, offset: u32) -> u32 {
+    fn read(&mut self, offset: u32, _: Width) -> u32 {
         let offset = self.start + offset;
         match offset {
             0x128 => self.state.lock().unwrap().remaining(),
@@ -421,7 +421,7 @@ impl Component for RapTimers {
         }
     }
 
-    fn write(&mut self, offset: u32, value: u32) {
+    fn write(&mut self, offset: u32, value: u32, _: Width) {
         let offset = self.start + offset;
         match offset {
             0x128 => self.state.lock().unwrap().load(value, &mut self.intc.lock().unwrap()),
@@ -450,6 +450,16 @@ enum Backing {
     /// View of the chip from this flash offset.
     Nor(u32),
     Ram(Vec<u8>),
+}
+
+/// The width of an access of `N` bytes.
+const fn width<const N: usize>() -> Width {
+    match N {
+        1 => Width::Byte,
+        2 => Width::Half,
+        4 => Width::Word,
+        _ => panic!("the CPU has no such access"),
+    }
 }
 
 /// A directly served memory window.
@@ -627,7 +637,7 @@ impl PhysBus {
                 Backing::Ram(ram) => ram[o..o + N].try_into().unwrap(),
             });
         }
-        match self.regs.read(addr) {
+        match self.regs.read(addr, width::<N>()) {
             Ok(v) => Ok(v.to_le_bytes()[..N].try_into().unwrap()),
             Err(_) => {
                 self.last_fault = Some(Access { addr, size: N as u32, stored: None });
@@ -666,7 +676,7 @@ impl PhysBus {
                     Backing::Nor(_) => false,
                 }
             }
-            None => self.regs.write(addr, value).is_ok(),
+            None => self.regs.write(addr, value, width::<N>()).is_ok(),
         };
         if ok {
             return Ok(());

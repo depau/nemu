@@ -59,7 +59,8 @@ const BYTE_INSNS: u64 = CPU_HZ as u64 * 10 / 921_600;
 /// One packet, with its padding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Packet {
-    pub icount: u64,
+    /// Guest time.
+    pub time: u64,
     pub to_chip: bool,
     pub bytes: Vec<u8>,
 }
@@ -110,7 +111,7 @@ impl std::fmt::Display for Packet {
         if self.to_chip && answer(&self.bytes).is_none() {
             write!(f, ", NOT ANSWERED")?;
         }
-        write!(f, ", icount {}", self.icount)
+        write!(f, ", time {}", self.time)
     }
 }
 
@@ -207,7 +208,7 @@ impl Bluetooth {
                 s.answers.push_back((sent_at + ANSWER_INSNS, a));
             }
             if s.log {
-                s.packets.push(Packet { icount: now, to_chip: true, bytes });
+                s.packets.push(Packet { time: now, to_chip: true, bytes });
             }
         }
         while s.answers.front().is_some_and(|a| a.0 <= now && dma.receive(RX_DATA, &a.1, bus, &mut intc)) {
@@ -220,7 +221,7 @@ impl Bluetooth {
                 s.update_irq(&mut intc);
             }
             if s.log {
-                s.packets.push(Packet { icount: now, to_chip: false, bytes });
+                s.packets.push(Packet { time: now, to_chip: false, bytes });
             }
         }
     }

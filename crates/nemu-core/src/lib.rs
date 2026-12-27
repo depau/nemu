@@ -9,6 +9,6 @@ pub mod bus;
 pub mod event;
 pub mod machine;
 
-pub use bus::{Bus, Component};
+pub use bus::{Bus, Component, Width};
 pub use event::Event;
 pub use machine::Machine;

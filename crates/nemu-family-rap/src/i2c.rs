@@ -31,7 +31,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use nemu_core::Component;
+use nemu_core::{Component, Width};
 
 use crate::{intc::IntcState, note, MmioLog, TimersState};
 
@@ -93,7 +93,8 @@ const ENABLE: u32 = 0x8000;
 /// One transfer, from a start condition to the next stop or start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Transfer {
-    pub icount: u64,
+    /// Guest time.
+    pub time: u64,
     pub target: u16,
     pub read: bool,
     pub acked: bool,
@@ -125,7 +126,7 @@ impl std::fmt::Display for Transfer {
             };
             write!(f, " (LP5521 from register 0x{reg:02X}, {name})")?;
         }
-        write!(f, ", icount {}", self.icount)
+        write!(f, ", time {}", self.time)
     }
 }
 
@@ -177,20 +178,20 @@ impl I2cState {
         self.stat & self.regs[IE as usize / 4] & EVENTS != 0
     }
 
-    fn start(&mut self, icount: u64, control: u32) {
+    fn start(&mut self, now: u64, control: u32) {
         let target = self.regs[SA as usize / 4] as u16;
         let acked = self.targets.iter().any(|t| t.address == target);
         let read = control & TRANSMIT == 0;
         if !self.log {
             self.transfers.clear();
         }
-        self.transfers.push(Transfer { icount, target, read, acked, bytes: Vec::new() });
+        self.transfers.push(Transfer { time: now, target, read, acked, bytes: Vec::new() });
         self.left = self.regs[CNT as usize / 4];
         self.stat |= BUSY;
         if acked {
             self.next();
         } else {
-            self.nack_at = Some(icount + NACK_INSNS);
+            self.nack_at = Some(now + NACK_INSNS);
         }
     }
 
@@ -246,7 +247,7 @@ impl I2cState {
         }
     }
 
-    fn write(&mut self, offset: u32, value: u32, icount: u64) {
+    fn write(&mut self, offset: u32, value: u32, now: u64) {
         match offset {
             STAT => {
                 let cleared = self.stat & value;
@@ -271,7 +272,7 @@ impl I2cState {
                     self.nack_at = None;
                 }
                 if value & START != 0 {
-                    self.start(icount, value);
+                    self.start(now, value);
                 }
             }
             0 | SYSS | DATA => {}
@@ -289,7 +290,7 @@ pub(crate) struct RapI2c {
 }
 
 impl Component for RapI2c {
-    fn read(&mut self, offset: u32) -> u32 {
+    fn read(&mut self, offset: u32, _: Width) -> u32 {
         let v = self.state.lock().unwrap().read(offset);
         if UNKNOWN.contains(&offset) {
             note(&self.log, BASE + offset, false, v, "i2c");
@@ -297,7 +298,7 @@ impl Component for RapI2c {
         v
     }
 
-    fn write(&mut self, offset: u32, value: u32) {
+    fn write(&mut self, offset: u32, value: u32, _: Width) {
         if UNKNOWN.contains(&offset) {
             note(&self.log, BASE + offset, true, value, "i2c");
         }
@@ -324,40 +325,40 @@ mod tests {
             intc: intc.clone(),
             log: Default::default(),
         };
-        RapIntc::new(intc.clone(), &MmioLog::default()).write(0x0C, IRQ); // enable the line
+        RapIntc::new(intc.clone(), &MmioLog::default()).write(0x0C, IRQ, Width::Word); // enable the line
         c.state.lock().unwrap().log = true;
         (c, intc)
     }
 
     fn init(c: &mut RapI2c) {
-        c.write(SYSC, 2);
-        assert_eq!(c.read(SYSS) & 1, 0);
-        c.write(CON, ENABLE);
-        assert_eq!(c.read(SYSS) & 1, 1);
-        c.write(STAT, EVENTS);
-        c.write(IE, EVENTS);
+        c.write(SYSC, 2, Width::Word);
+        assert_eq!(c.read(SYSS, Width::Word) & 1, 0);
+        c.write(CON, ENABLE, Width::Word);
+        assert_eq!(c.read(SYSS, Width::Word) & 1, 1);
+        c.write(STAT, EVENTS, Width::Word);
+        c.write(IE, EVENTS, Width::Word);
     }
 
     fn begin(c: &mut RapI2c, target: u16, count: u32, control: u32) {
-        c.write(SA, target.into());
-        c.write(CNT, count);
-        let con = c.read(CON);
-        c.write(CON, con | control);
+        c.write(SA, target.into(), Width::Word);
+        c.write(CNT, count, Width::Word);
+        let con = c.read(CON, Width::Word);
+        c.write(CON, con | control, Width::Word);
     }
 
     /// The driver's interrupt handler: act on each bit, then clear it.
     fn service(c: &mut RapI2c, intc: &Mutex<IntcState>, tx: &mut Vec<u8>) -> u32 {
         assert!(intc.lock().unwrap().irq_level());
-        let stat = c.read(STAT) & 0x603F;
+        let stat = c.read(STAT, Width::Word) & 0x603F;
         if stat & TX != 0 {
             let n = tx.len().min(2);
             let word = tx.drain(..n).enumerate().map(|(i, b)| u32::from(b) << (8 * i)).sum();
-            c.write(DATA, word);
-            c.write(STAT, TX);
+            c.write(DATA, word, Width::Word);
+            c.write(STAT, TX, Width::Word);
         }
         if stat & RX != 0 {
-            c.read(DATA);
-            c.write(STAT, RX);
+            c.read(DATA, Width::Word);
+            c.write(STAT, RX, Width::Word);
         }
         stat
     }
@@ -368,19 +369,19 @@ mod tests {
         init(&mut c);
         assert!(!intc.lock().unwrap().irq_level());
         begin(&mut c, LP5521, 3, 0x601);
-        assert_eq!(c.read(CON) & START, 0, "the start bit clears itself");
-        assert_ne!(c.read(STAT) & 0x103F, 0, "the driver must see it busy");
+        assert_eq!(c.read(CON, Width::Word) & START, 0, "the start bit clears itself");
+        assert_ne!(c.read(STAT, Width::Word) & 0x103F, 0, "the driver must see it busy");
 
         let mut tx = vec![0x0D, 0x12, 0x34];
         assert_eq!(service(&mut c, &intc, &mut tx), TX);
         assert_eq!(service(&mut c, &intc, &mut tx), TX);
         assert_eq!(service(&mut c, &intc, &mut tx), DONE);
-        let con = c.read(CON);
-        c.write(CON, con | STOP);
-        assert_eq!(c.read(CON) & STOP, 0, "the driver spins on the stop bit");
-        c.write(STAT, DONE);
+        let con = c.read(CON, Width::Word);
+        c.write(CON, con | STOP, Width::Word);
+        assert_eq!(c.read(CON, Width::Word) & STOP, 0, "the driver spins on the stop bit");
+        c.write(STAT, DONE, Width::Word);
 
-        assert_eq!(c.read(STAT) & 0x103F, 0, "idle again");
+        assert_eq!(c.read(STAT, Width::Word) & 0x103F, 0, "idle again");
         assert!(!intc.lock().unwrap().irq_level());
         let t = c.state.lock().unwrap().transfers.clone();
         assert_eq!(t.len(), 1);
@@ -393,17 +394,17 @@ mod tests {
         init(&mut c);
         begin(&mut c, LP5521, 1, 0x601);
         service(&mut c, &intc, &mut vec![0x0C]);
-        assert_eq!(c.read(STAT) & EVENTS, DONE);
+        assert_eq!(c.read(STAT, Width::Word) & EVENTS, DONE);
         // 0xF0481474: read 3 bytes, started before DONE is cleared
-        let con = c.read(CON);
-        c.write(CON, con & !TRANSMIT);
+        let con = c.read(CON, Width::Word);
+        c.write(CON, con & !TRANSMIT, Width::Word);
         begin(&mut c, LP5521, 3, 0x401);
-        c.write(STAT, DONE);
+        c.write(STAT, DONE, Width::Word);
 
         assert_eq!(service(&mut c, &intc, &mut vec![]), RX);
-        assert_eq!(c.read(STAT) & (SINGLE | RX), SINGLE | RX, "one odd byte left");
+        assert_eq!(c.read(STAT, Width::Word) & (SINGLE | RX), SINGLE | RX, "one odd byte left");
         service(&mut c, &intc, &mut vec![]);
-        assert_eq!(c.read(STAT) & (SINGLE | EVENTS), DONE);
+        assert_eq!(c.read(STAT, Width::Word) & (SINGLE | EVENTS), DONE);
         assert_eq!(c.state.lock().unwrap().transfers[1].bytes.len(), 3);
     }
 
@@ -416,9 +417,9 @@ mod tests {
         let mut transfer = |count, control, mut tx: Vec<u8>| {
             begin(&mut c, TPA6130A2, count, control | START);
             while service(&mut c, &intc, &mut tx) != DONE {}
-            c.write(CON, ENABLE | STOP);
-            c.write(STAT, DONE);
-            c.write(CON, ENABLE);
+            c.write(CON, ENABLE | STOP, Width::Word);
+            c.write(STAT, DONE, Width::Word);
+            c.write(CON, ENABLE, Width::Word);
             c.state.lock().unwrap().transfers.last().unwrap().bytes.clone()
         };
         assert_eq!(transfer(5, 0x400, vec![]), [0, 0, 0, 0, 2]);
@@ -437,18 +438,18 @@ mod tests {
         wait(&c, NACK_INSNS);
         assert_eq!(service(&mut c, &intc, &mut vec![]), NACK);
         // 0xF0481762: stop, clear, start again; then the handler clears once more
-        let con = c.read(CON);
-        c.write(CON, con | STOP);
-        c.write(STAT, NACK);
-        c.write(CON, con | 0x601);
-        c.write(STAT, NACK);
+        let con = c.read(CON, Width::Word);
+        c.write(CON, con | STOP, Width::Word);
+        c.write(STAT, NACK, Width::Word);
+        c.write(CON, con | 0x601, Width::Word);
+        c.write(STAT, NACK, Width::Word);
         assert!(!intc.lock().unwrap().irq_level());
         wait(&c, 2 * NACK_INSNS);
         assert_eq!(service(&mut c, &intc, &mut vec![]), NACK);
 
-        c.write(CON, con | STOP);
-        c.write(STAT, NACK);
-        assert_eq!(c.read(STAT) & 0x103F, 0, "idle again");
+        c.write(CON, con | STOP, Width::Word);
+        c.write(STAT, NACK, Width::Word);
+        assert_eq!(c.read(STAT, Width::Word) & 0x103F, 0, "idle again");
         assert!(!intc.lock().unwrap().irq_level());
         let t = c.state.lock().unwrap().transfers.clone();
         assert_eq!(t.iter().map(|t| t.acked).collect::<Vec<_>>(), [false, false]);

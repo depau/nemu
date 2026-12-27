@@ -36,7 +36,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use nemu_core::Component;
+use nemu_core::{Component, Width};
 
 use crate::{bluetooth, intc::IntcState, lcd, note, MmioLog, PhysBus};
 
@@ -162,7 +162,7 @@ fn one_shot_at(offset: u32) -> Option<(usize, usize)> {
 }
 
 impl Component for Dma {
-    fn read(&mut self, offset: u32) -> u32 {
+    fn read(&mut self, offset: u32, _: Width) -> u32 {
         let s = self.state.lock().unwrap();
         match (one_shot_at(offset), ring_at(offset)) {
             (Some((n, word)), _) => s.one_shot[n][word],
@@ -175,7 +175,7 @@ impl Component for Dma {
         }
     }
 
-    fn write(&mut self, offset: u32, value: u32) {
+    fn write(&mut self, offset: u32, value: u32, _: Width) {
         let mut s = self.state.lock().unwrap();
         let mut intc = self.intc.lock().unwrap();
         if let Some((n, word)) = one_shot_at(offset) {

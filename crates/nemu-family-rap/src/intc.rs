@@ -26,7 +26,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use nemu_core::Component;
+use nemu_core::{Component, Width};
 
 use crate::MmioLog;
 
@@ -90,7 +90,7 @@ impl RapIntc {
 }
 
 impl Component for RapIntc {
-    fn read(&mut self, offset: u32) -> u32 {
+    fn read(&mut self, offset: u32, _: Width) -> u32 {
         let v = match offset {
             0x08 => self.state.lock().unwrap().pending().unwrap_or(u32::MAX),
             0x90 => self.state.lock().unwrap().masked.into(),
@@ -100,7 +100,7 @@ impl Component for RapIntc {
         v
     }
 
-    fn write(&mut self, offset: u32, value: u32) {
+    fn write(&mut self, offset: u32, value: u32, _: Width) {
         self.record(offset, true, value);
         let mut s = self.state.lock().unwrap();
         match offset {
@@ -132,58 +132,58 @@ mod tests {
     fn a_line_is_pending_only_while_asserted_and_enabled() {
         let (s, mut c) = intc();
         s.lock().unwrap().set_line(44, true);
-        assert_eq!(c.read(0x08), u32::MAX, "lines are disabled at reset");
-        c.write(0x0C, 44);
-        assert_eq!(c.read(0x08), 44);
-        c.write(0x10, 44);
-        assert_eq!(c.read(0x08), u32::MAX);
-        c.write(0x0C, 44);
+        assert_eq!(c.read(0x08, Width::Word), u32::MAX, "lines are disabled at reset");
+        c.write(0x0C, 44, Width::Word);
+        assert_eq!(c.read(0x08, Width::Word), 44);
+        c.write(0x10, 44, Width::Word);
+        assert_eq!(c.read(0x08, Width::Word), u32::MAX);
+        c.write(0x0C, 44, Width::Word);
         s.lock().unwrap().set_line(44, false);
-        assert_eq!(c.read(0x08), u32::MAX);
+        assert_eq!(c.read(0x08, Width::Word), u32::MAX);
     }
 
     #[test]
     fn disable_all_and_priority() {
         let (s, mut c) = intc();
         for n in [153, 44] {
-            c.write(0x0C, n);
+            c.write(0x0C, n, Width::Word);
             s.lock().unwrap().set_line(n, true);
         }
-        assert_eq!(c.read(0x08), 44, "lowest line first");
-        c.write(0x10, u32::MAX);
-        assert_eq!(c.read(0x08), u32::MAX);
+        assert_eq!(c.read(0x08, Width::Word), 44, "lowest line first");
+        c.write(0x10, u32::MAX, Width::Word);
+        assert_eq!(c.read(0x08, Width::Word), u32::MAX);
     }
 
     #[test]
     fn global_mask_strobes_gate_the_cpu_but_not_the_pending_number() {
         let (s, mut c) = intc();
-        c.write(0x0C, 44);
+        c.write(0x0C, 44, Width::Word);
         s.lock().unwrap().set_line(44, true);
         assert!(s.lock().unwrap().irq_level());
 
-        c.write(0x88, 0); // strobes act on 1 only
-        assert_eq!(c.read(0x90), 0);
-        c.write(0x88, 1);
-        assert_eq!(c.read(0x90), 1);
+        c.write(0x88, 0, Width::Word); // strobes act on 1 only
+        assert_eq!(c.read(0x90, Width::Word), 0);
+        c.write(0x88, 1, Width::Word);
+        assert_eq!(c.read(0x90, Width::Word), 1);
         assert!(!s.lock().unwrap().irq_level());
-        assert_eq!(c.read(0x08), 44);
+        assert_eq!(c.read(0x08, Width::Word), 44);
 
-        c.write(0x8C, 0);
-        assert_eq!(c.read(0x90), 1);
-        c.write(0x8C, 1);
+        c.write(0x8C, 0, Width::Word);
+        assert_eq!(c.read(0x90, Width::Word), 1);
+        c.write(0x8C, 1, Width::Word);
         assert!(s.lock().unwrap().irq_level());
 
-        c.write(0x88, 1);
-        c.write(0x90, 0); // the scheduler's way out
+        c.write(0x88, 1, Width::Word);
+        c.write(0x90, 0, Width::Word); // the scheduler's way out
         assert!(s.lock().unwrap().irq_level());
     }
 
     #[test]
     fn fiq_mask_strobe_leaves_irqs_alone() {
         let (s, mut c) = intc();
-        c.write(0x0C, 44);
+        c.write(0x0C, 44, Width::Word);
         s.lock().unwrap().set_line(44, true);
-        c.write(0x94, 1);
+        c.write(0x94, 1, Width::Word);
         assert!(s.lock().unwrap().irq_level());
     }
 }

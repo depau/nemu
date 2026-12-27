@@ -70,7 +70,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use nemu_core::Component;
+use nemu_core::{Component, Width};
 
 use crate::{intc::IntcState, note, requests::Requests, MmioLog, PhysBus, TimersState, CPU_HZ};
 
@@ -144,7 +144,8 @@ type Cell = [u8; 16];
 /// One ISI message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message {
-    pub icount: u64,
+    /// Guest time.
+    pub time: u64,
     pub to_dsp: bool,
     pub bytes: Vec<u8>,
 }
@@ -164,7 +165,7 @@ impl std::fmt::Display for Message {
         if self.to_dsp && !audio && answer(&self.bytes).is_none() {
             write!(f, ", no answer")?;
         }
-        write!(f, ", icount {}", self.icount)
+        write!(f, ", time {}", self.time)
     }
 }
 
@@ -444,7 +445,7 @@ impl DspState {
         if let Some(output) = self.outputs.as_ref().and_then(|_| output(&bytes)) {
             self.emit(samples_at(now), output);
         }
-        self.note(Message { icount: now, to_dsp: true, bytes });
+        self.note(Message { time: now, to_dsp: true, bytes });
         Some(())
     }
 
@@ -513,7 +514,7 @@ impl DspState {
                 Out::Cell(_) => continue,
                 Out::Long(bytes) => bytes,
             };
-            self.note(Message { icount: now, to_dsp: false, bytes });
+            self.note(Message { time: now, to_dsp: false, bytes });
         }
         self.update_irq(intc);
     }
@@ -578,12 +579,12 @@ pub(crate) struct Dsp {
 }
 
 impl Component for Dsp {
-    fn read(&mut self, offset: u32) -> u32 {
+    fn read(&mut self, offset: u32, _: Width) -> u32 {
         note(&self.log, self.base + offset, false, 0, "dsp");
         0
     }
 
-    fn write(&mut self, offset: u32, value: u32) {
+    fn write(&mut self, offset: u32, value: u32, _: Width) {
         let addr = self.base + offset;
         note(&self.log, addr, true, value, "dsp");
         let mut s = self.state.lock().unwrap();

@@ -22,7 +22,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use nemu_core::Component;
+use nemu_core::{Component, Width};
 
 use crate::{intc::IntcState, note, MmioLog};
 
@@ -133,7 +133,7 @@ pub(crate) struct Keypad {
 }
 
 impl Component for Keypad {
-    fn read(&mut self, offset: u32) -> u32 {
+    fn read(&mut self, offset: u32, _: Width) -> u32 {
         let addr = self.base + offset;
         let s = self.state.lock().unwrap();
         match addr {
@@ -152,7 +152,7 @@ impl Component for Keypad {
         }
     }
 
-    fn write(&mut self, offset: u32, value: u32) {
+    fn write(&mut self, offset: u32, value: u32, _: Width) {
         let addr = self.base + offset;
         let mut s = self.state.lock().unwrap();
         match addr {
@@ -181,7 +181,7 @@ mod tests {
     use crate::intc::RapIntc;
 
     fn write(k: &mut Keypad, addr: u32, value: u32) {
-        k.write(addr.wrapping_sub(k.base), value);
+        k.write(addr.wrapping_sub(k.base), value, Width::Word);
     }
 
     /// As 0xF017749E does it: the keys whose column is low while their row is.
@@ -191,7 +191,7 @@ mod tests {
         for row in 0..5 {
             write(k, MAKE_OUTPUT, 1 << row);
             write(k, CLEAR, 1 << row);
-            let levels = k.read(LEVEL.wrapping_sub(k.base));
+            let levels = k.read(LEVEL.wrapping_sub(k.base), Width::Word);
             keys.extend((0..4).filter(|c| levels & 0x80 << c == 0).map(|c| c * 5 + row));
             write(k, MAKE_INPUT, 1 << row);
         }
@@ -205,18 +205,18 @@ mod tests {
         let mut k = Keypad { base: 0, state: Default::default(), intc: Default::default(), log: Default::default() };
         let (state, intc) = (k.state.clone(), k.intc.clone());
         let press = |key, down| state.lock().unwrap().set(Key(key), down, &mut intc.lock().unwrap());
-        RapIntc::new(intc.clone(), &MmioLog::default()).write(0x0C, IRQ);
+        RapIntc::new(intc.clone(), &MmioLog::default()).write(0x0C, IRQ, Width::Word);
         let pending = || intc.lock().unwrap().pending();
 
         assert_eq!(scan(&mut k), []);
         write(&mut k, IRQ_ON_LOW, 0x780);
         write(&mut k, IRQ_ENABLE, 0x780);
         assert_eq!(pending(), None);
-        assert_eq!(k.read(PENDING), u32::MAX);
+        assert_eq!(k.read(PENDING, Width::Word), u32::MAX);
 
         press(13, true);
         assert_eq!(pending(), Some(IRQ));
-        assert_eq!(k.read(PENDING), 9, "third column");
+        assert_eq!(k.read(PENDING, Width::Word), 9, "third column");
         write(&mut k, IRQ_DISABLE, 0x780);
         assert_eq!(pending(), None);
         assert_eq!(scan(&mut k), [13]);

@@ -3,15 +3,25 @@
 //! A phone's memory map is a list of (kind, base, size, component) windows.
 //! Profiles supply the windows; components supply register behavior.
 
+/// Size of a register access. FIFOs move as many bytes as the access has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Width {
+    Byte,
+    Half,
+    Word,
+}
+
 /// Register-level device behavior, as seen by the bus.
 ///
 /// One trait object per address window; the bus forwards reads/writes to it.
 /// Families implement this for their silicon; profiles attach instances.
 pub trait Component: Send {
     /// Read a register. `offset` is relative to the component's base.
-    fn read(&mut self, offset: u32) -> u32;
-    /// Write a register. `offset` is relative to the component's base.
-    fn write(&mut self, offset: u32, value: u32);
+    /// The caller drops the bits above `width`.
+    fn read(&mut self, offset: u32, width: Width) -> u32;
+    /// Write a register. `offset` is relative to the component's base; the bits of
+    /// `value` above `width` are 0.
+    fn write(&mut self, offset: u32, value: u32, width: Width);
     /// Component name as used in the profile (diagnostics).
     fn name(&self) -> &str;
 }
@@ -67,14 +77,14 @@ impl Bus {
             .ok_or(BusError::Unmapped(addr))
     }
 
-    pub fn read(&mut self, addr: u32) -> Result<u32, BusError> {
+    pub fn read(&mut self, addr: u32, width: Width) -> Result<u32, BusError> {
         let w = self.find(addr)?;
-        Ok(w.comp.read(addr - w.base))
+        Ok(w.comp.read(addr - w.base, width))
     }
 
-    pub fn write(&mut self, addr: u32, value: u32) -> Result<(), BusError> {
+    pub fn write(&mut self, addr: u32, value: u32, width: Width) -> Result<(), BusError> {
         let w = self.find(addr)?;
-        w.comp.write(addr - w.base, value);
+        w.comp.write(addr - w.base, value, width);
         Ok(())
     }
 }

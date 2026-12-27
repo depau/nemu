@@ -1,6 +1,6 @@
 //! Machine: a CPU core attached to a bus, running scheduled input.
 
-use crate::{bus::BusError, Bus, Event};
+use crate::{bus::BusError, Bus, Event, Width};
 
 /// The assembled phone: bus + everything cycling.
 ///
@@ -31,11 +31,11 @@ impl Machine {
         std::mem::take(&mut self.events)
     }
 
-    pub fn read(&mut self, addr: u32) -> Result<u32, BusError> {
-        self.bus.read(addr)
+    pub fn read(&mut self, addr: u32, width: Width) -> Result<u32, BusError> {
+        self.bus.read(addr, width)
     }
 
-    pub fn write(&mut self, addr: u32, value: u32) -> Result<(), BusError> {
-        self.bus.write(addr, value)
+    pub fn write(&mut self, addr: u32, value: u32, width: Width) -> Result<(), BusError> {
+        self.bus.write(addr, value, width)
     }
 }

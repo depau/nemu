@@ -16,7 +16,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use nemu_core::Component;
+use nemu_core::{Component, Width};
 
 use crate::{dma::DmaState, intc::IntcState, note, MmioLog, PhysBus, CPU_HZ};
 
@@ -141,7 +141,7 @@ pub(crate) struct Lcd {
 }
 
 impl Component for Lcd {
-    fn read(&mut self, offset: u32) -> u32 {
+    fn read(&mut self, offset: u32, _: Width) -> u32 {
         match offset {
             // transfers by the CPU finish at once
             0x08 => READY,
@@ -153,7 +153,7 @@ impl Component for Lcd {
         }
     }
 
-    fn write(&mut self, offset: u32, value: u32) {
+    fn write(&mut self, offset: u32, value: u32, _: Width) {
         let mut s = self.state.lock().unwrap();
         match offset {
             0x04 => {
@@ -185,11 +185,11 @@ mod tests {
     /// As the driver does it: count and kind first, then words with the first
     /// byte lowest.
     fn send(l: &mut Lcd, kind: u32, bytes: &[u8]) {
-        l.write(0x04, 0x0550_0000 | kind | (bytes.len() as u32 - 1));
+        l.write(0x04, 0x0550_0000 | kind | (bytes.len() as u32 - 1), Width::Word);
         for word in bytes.chunks(4) {
             let mut w = [0xAA; 4]; // what lies behind the last byte does not count
             w[..word.len()].copy_from_slice(word);
-            l.write(0x10, u32::from_le_bytes(w));
+            l.write(0x10, u32::from_le_bytes(w), Width::Word);
         }
     }
 
@@ -199,15 +199,15 @@ mod tests {
         let mut l = Lcd { state: Default::default(), log: Default::default() };
         for command in [0xDA, 0xDB, 0xDC] {
             send(&mut l, 0, &[command]);
-            l.write(0x04, 0x0BB4_0000);
-            l.read(0x10);
-            let id = l.read(0x10);
+            l.write(0x04, 0x0BB4_0000, Width::Word);
+            l.read(0x10, Width::Word);
+            let id = l.read(0x10, Width::Word);
             assert!(![0, u32::from(command), 0xFF].contains(&id), "{command:X}: {id:X}");
         }
         // status, not modelled
         send(&mut l, 0, &[0x0F]);
-        l.write(0x04, 0x0BB4_0000);
-        assert_eq!([l.read(0x10), l.read(0x10)], [0, 0]);
+        l.write(0x04, 0x0BB4_0000, Width::Word);
+        assert_eq!([l.read(0x10, Width::Word), l.read(0x10, Width::Word)], [0, 0]);
     }
 
     #[test]

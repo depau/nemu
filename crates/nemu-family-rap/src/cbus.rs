@@ -33,7 +33,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use nemu_core::Component;
+use nemu_core::{Component, Width};
 
 use crate::{intc::IntcState, note, MmioLog, TimersState, CPU_HZ};
 
@@ -238,7 +238,7 @@ pub(crate) struct Cbus {
 }
 
 impl Component for Cbus {
-    fn read(&mut self, offset: u32) -> u32 {
+    fn read(&mut self, offset: u32, _: Width) -> u32 {
         match offset {
             0x20 => self.state.lock().unwrap().data,
             // transactions finish at once, so it is never busy
@@ -250,7 +250,7 @@ impl Component for Cbus {
         }
     }
 
-    fn write(&mut self, offset: u32, value: u32) {
+    fn write(&mut self, offset: u32, value: u32, _: Width) {
         let mut s = self.state.lock().unwrap();
         let now = self.timers.lock().unwrap().now;
         s.poll(now, &mut self.intc.lock().unwrap());
@@ -276,13 +276,13 @@ mod tests {
     use super::*;
 
     fn read(c: &mut Cbus, device: u32, register: u32) -> u32 {
-        c.write(0x18, device << 6 | 0x20 | register);
-        c.read(0x20)
+        c.write(0x18, device << 6 | 0x20 | register, Width::Word);
+        c.read(0x20, Width::Word)
     }
 
     fn write(c: &mut Cbus, device: u32, register: u32, value: u32) {
-        c.write(0x20, value);
-        c.write(0x1C, device << 6 | register);
+        c.write(0x20, value, Width::Word);
+        c.write(0x1C, device << 6 | register, Width::Word);
     }
 
     /// As 0xF03D2118 does it: change the channel bits only, read the result.
@@ -320,7 +320,7 @@ mod tests {
             log: Default::default(),
         };
         let (timers, intc) = (c.timers.clone(), c.intc.clone());
-        crate::intc::RapIntc::new(intc.clone(), &MmioLog::default()).write(0x0C, IRQ);
+        crate::intc::RapIntc::new(intc.clone(), &MmioLog::default()).write(0x0C, IRQ, Width::Word);
         let pending = || intc.lock().unwrap().pending() == Some(IRQ);
         let at = |c: &mut Cbus, seconds: u64| {
             timers.lock().unwrap().now = seconds * CPU_HZ as u64;
@@ -368,7 +368,7 @@ mod tests {
     fn the_power_key_interrupts_at_both_edges_and_starts_down() {
         let mut c = Cbus { state: Default::default(), timers: Default::default(), intc: Default::default(), log: Default::default() };
         let (state, timers, intc) = (c.state.clone(), c.timers.clone(), c.intc.clone());
-        crate::intc::RapIntc::new(intc.clone(), &MmioLog::default()).write(0x0C, IRQ);
+        crate::intc::RapIntc::new(intc.clone(), &MmioLog::default()).write(0x0C, IRQ, Width::Word);
         let pending = || intc.lock().unwrap().pending() == Some(IRQ);
         let press = |down| state.lock().unwrap().set_power_key(down, &mut intc.lock().unwrap());
         let up = |c: &mut Cbus| read(c, AVILMA, 0x16) & 0x20 != 0;
