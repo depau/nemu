@@ -128,6 +128,13 @@ internal object Native {
     const val NO_SOUND = 32
     /** The memory card is in the phone, or will be when it starts. */
     const val CARD = 64
+    /** The phone's Bluetooth is on. */
+    const val BLUETOOTH = 128
+    /**
+     * It is [PAUSED], but not by its user: it is connected over Bluetooth with a phone that stands still,
+     * see `waitsFor` in [texts]. It goes on by itself, or with [continueAlone].
+     */
+    const val WAITS = 256
 
     /**
      * Rare things, as JSON. Only the keys that there is something to say about:
@@ -136,6 +143,11 @@ internal object Native {
      * - `cable`: while it goes to a computer, `{"address": "192.168.1.20", "usbip": 3240, "usbredir": 4000,
      *   "computer": "192.168.1.5"}`: the address and the ports of this device for the texts to copy, and who
      *   is connected, or null.
+     * - `inRange`: the other phones in Bluetooth range, `[{"phone": "Snake phone", "model": "Nokia 2700 classic",
+     *   "device": "This device", "paused": false, "connected": true}, …]`: those that are on in the same data
+     *   folder. `connected`: their Bluetooth has a connection with this phone's.
+     * - `waitsFor`: with [WAITS], `{"phone": "Snake phone", "device": "This device", "paused": true}`. If it
+     *   is not `paused`, nothing is heard from the other phone any more.
      * - `crash`: why the phone crashed, for a log.
      * - `notice`: a whole sentence to show once, such as "The alarm at 07:00 was missed." It stays
      *   until [dismissNotice].
@@ -176,6 +188,9 @@ internal object Native {
      * Ignored while it starts.
      */
     external fun pause(phone: Long, on: Boolean)
+
+    /** Do not wait any more for the phone in `waitsFor`: end the Bluetooth connection with it. */
+    external fun continueAlone(phone: Long)
 
     /** Save the phone and boot it again. If it cannot be saved it stays on, see [NOT_SAVED]. */
     external fun restart(phone: Long)
@@ -389,8 +404,8 @@ internal object Native {
      * The card goes in or out at once, as with a real phone: what the phone is writing then is lost. If
      * the phone has no card of its own, it gets an empty one with 1 GB, which takes only as much space as is
      * written. `cardFile` is the path of a raw image, which the phone writes to; a new one is made if there
-     * is no such file. The phone needs about a second to see a new card; until then listing its files ends with
-     * `noCard` or `refused`. Two phones cannot have the same file at the same time.
+     * is no such file. The phone needs about a second to see a new card; until then, and after it was
+     * taken out, listing its files ends with `noCard` or `refused`. Two phones cannot have the same file at the same time.
      */
     @Throws(IOException::class)
     external fun change(id: String, fields: String)

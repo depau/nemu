@@ -112,6 +112,8 @@ const NEEDS_RESTART: jint = 8;
 const REFUSES_IMEI: jint = 16;
 const NO_SOUND: jint = 32;
 const CARD: jint = 64;
+const BLUETOOTH: jint = 128;
+const WAITS: jint = 256;
 
 /// Those bits of `bits` that are true.
 fn flags(bits: &[(bool, jint)]) -> jint {
@@ -194,6 +196,8 @@ fn status(env, phone: jlong, out: JIntArray<'l>) -> () {
             (s.refuses_imei, REFUSES_IMEI),
             (no_sound, NO_SOUND),
             (s.card, CARD),
+            (s.bluetooth, BLUETOOTH),
+            (s.waiting.is_some(), WAITS),
         ]);
         let cable = match s.cable {
             Cable::Unplugged => 0,
@@ -237,6 +241,15 @@ fn texts(env, phone: jlong) -> JString<'l> {
             let address = ports.address.to_string();
             let shown = json!({"address": address, "usbip": ports.usbip, "usbredir": ports.redir, "computer": computer});
             texts.insert("cable".into(), shown);
+        }
+        if let Some(w) = &s.waiting {
+            texts.insert("waitsFor".into(), json!({"phone": w.phone, "device": w.device, "paused": w.paused}));
+        }
+        if !s.in_range.is_empty() {
+            let phones = s.in_range.iter().map(|p| {
+                json!({"phone": p.phone, "model": p.model, "device": p.device, "paused": p.paused, "connected": p.connected})
+            });
+            texts.insert("inRange".into(), phones.collect());
         }
         Value::from(texts).to_string()
     });
@@ -295,6 +308,11 @@ fn start(env, phone: jlong) -> () {
 
 fn pause(env, phone: jlong, on: jboolean) -> () {
     open(phone)?.pause(on != 0);
+    Ok(())
+}
+
+fn continueAlone(env, phone: jlong) -> () {
+    open(phone)?.continue_alone();
     Ok(())
 }
 

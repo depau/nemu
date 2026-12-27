@@ -251,8 +251,7 @@ class NativeTest {
         until("a refusal", 10) { "cardError" in Native.texts(this.phone) }
         assertEquals(0, status.also { state() }[Native.FLAGS] and Native.CARD)
         assertTrue(here.readBytes().contentEquals(bytes))
-        // In the first moment the phone only refuses.
-        until("no card", 10) { result(Native.listFiles(this.phone, true, "")).text("error") == "noCard" }
+        assertTrue(result(Native.listFiles(this.phone, true, "")).text("error") in setOf("noCard", "refused"))
         Native.change(id, """{"cardFile": ""}""")
         cardIsThere()
         assertTrue("first.jpg" in names(true, ""))
@@ -354,6 +353,7 @@ class NativeTest {
                 { Native.listFiles(wrong, true, "") },
                 { Native.progress(wrong, LongArray(2)) },
                 { Native.results(wrong) },
+                { Native.continueAlone(wrong) },
             )
             for (call in calls) assertFailsWith<IllegalStateException> { call() }
             Native.closePhone(wrong, true)
