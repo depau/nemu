@@ -1,7 +1,7 @@
 //! The settings of a new phone. Nokia's firmware keeps them in the flash, in place of an EEPROM.
 //! If the area is erased the firmware formats it, but then says "contact service", because the
-//! factory's part is missing. This is that part, with values of our own; everything else stays
-//! erased, and the firmware makes its defaults from it.
+//! factory's part is missing. This is that part, with values of our own; where erased memory stays,
+//! the firmware makes its defaults from it.
 //!
 //! The flash has a journal: a header, one record with all of the EEPROM, then later changes
 //! \[M, bitplane's nse5_pmm_journal.py\]. The meaning of the values was found with firmware 5.79,
@@ -15,15 +15,17 @@ const HEADER: [u8; 0x20] = [
     0xFF, 0xFF, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
 ];
 
-/// General, Silent, Discreet, Loud and two of the user's own: volume, alert, tune, keys, warnings,
-/// vibration, message, and two that two used phones have like this \[M\].
-const PROFILES: [[u8; 9]; 6] = [
-    [9, 1, 0x3A, 1, 4, 0, 1, 0x19, 0],
-    [6, 4, 0x3A, 0xFF, 0xFF, 0, 0, 0x19, 0],
-    [6, 2, 0x3A, 0, 0xFF, 1, 3, 0x19, 0],
-    [10, 1, 0x3A, 2, 4, 1, 2, 0x19, 0],
-    [8, 1, 0x3A, 1, 4, 0, 1, 0x19, 0],
-    [8, 1, 0x3A, 1, 4, 0, 1, 0x19, 0],
+/// How General, Silent, Discreet, Loud and two of the user's own sound, as "Restore factory settings"
+/// of 5.79 writes it \[H\]: volume (6 to 10), alert (1 = ringing, 2 = one beep, 4 = none), tune (0x3A is
+/// Nokia's), tones of the keys (0 to 2, 0xFF = off), of warnings and games (4, 0xFF = off), vibration,
+/// alert for messages (0 to 4), and five of unknown meaning.
+const PROFILES: [[u8; 12]; 6] = [
+    [9, 1, 0x3A, 1, 4, 1, 1, 0x19, 0, 0, 0x0E, 0],
+    [6, 4, 0x3A, 0xFF, 0xFF, 0, 0, 0x19, 1, 0, 0x0F, 0],
+    [6, 2, 0x3A, 0, 0xFF, 1, 3, 0x19, 1, 0, 0x10, 0],
+    [10, 1, 0x3A, 2, 4, 1, 2, 0x19, 1, 0, 0x11, 0],
+    [8, 1, 0x7C, 1, 4, 1, 1, 0x19, 1, 0, 0x12, 0],
+    [8, 1, 0x3A, 1, 4, 1, 1, 0x19, 0, 0, 0x0E, 0],
 ];
 
 /// Start of the journal for an EEPROM of this size, which must have room for the values.
@@ -36,24 +38,18 @@ pub(crate) fn new_phone(size: usize) -> Vec<u8> {
     // The phone is not locked: 17 and the sum of the IMEI as text, which is this without one.
     let not_locked: u16 = 17 + b"??????????????4".iter().map(|&c| u16::from(c)).sum::<u16>();
     eeprom[0x672..0x674].copy_from_slice(&not_locked.to_be_bytes());
-    // The user has given no name to the profiles from "Silent" on, 10 letters of UCS-2 each.
-    (0..5).for_each(|profile| eeprom[0x1534 + 0x14 * profile..][..2].fill(0));
-    // There are no picture messages: no number, no text, a width of 0. Otherwise it reads a length
-    // from erased memory and goes on behind the end of the RAM.
-    (0..8).for_each(|picture| eeprom[0x1670 + 0x190 * picture..][..8].fill(0));
-    (0..6).for_each(|picture| eeprom[0x22F0 + 0x100 * picture..][..8].fill(0));
+    // What the user has not filled yet is 0, as in two used phones and in empty settings for service
+    // shops: names, lists, picture messages, levels and scores of the games, text and picture at the
+    // start. Erased memory there is a level beyond 9 of Snake, or a length that goes past the RAM.
+    eeprom[0x79C..0x4358].fill(0);
+    eeprom[0xC50..0xCB0].fill(0xFF);
+    // With 0 here the keys are locked.
+    eeprom[0x34E0] = 0xFF;
     // The service command that was sent last: none.
     eeprom[0x758] = 0;
-    // At the start, no text of the user or the operator and no picture of one's own, but animation
-    // 1: the hands. 2 is for Orange, 3 for Itineris; 0 is none.
-    (eeprom[0x7A0], eeprom[0x7C5], eeprom[0x687]) = (0, 0, 1);
-    eeprom[0x7EA..][..504].fill(0);
-    // How each profile sounds. The volume is 6 to 10, the alert 1 = ringing, 2 = one beep, 4 = none; the
-    // tones of the keys 0 to 2 for the levels, of warnings and games 4, both 0xFF for off; vibration
-    // 0 or 1; the alert for messages 0 to 4. Tune 0x3A is Nokia's, 0x19 "Ring ring".
-    for (i, sound) in PROFILES.into_iter().enumerate() {
-        eeprom[0x3B4C + 12 * i..][..9].copy_from_slice(&sound);
-    }
+    // The start is animation 1, the hands. 2 is for Orange, 3 for Itineris; 0 is none.
+    eeprom[0x687] = 1;
+    eeprom[0x3B4C..][..72].copy_from_slice(PROFILES.as_flattened());
     // Two sums without which it says "contact service": identity, and tuning but for a word.
     let sum = |eeprom: &[u8], range: Range<usize>| eeprom[range].iter().fold(0u16, |sum, &b| sum.wrapping_add(b.into()));
     let identity = sum(&eeprom, 0..0x11C);

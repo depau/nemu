@@ -388,21 +388,20 @@ the factory writes. Five values over erased memory are enough (`settings.rs`), o
 | 0x670 | wrong security codes so far; from 5 on every code is wrong |
 | 0x672, 16 bits | sum of the IMEI as text, and 17 if the phone is not locked (0x2E7DEA in 5.79; 36 and 57 are kinds of lock); else it asks for the security code at each start |
 
-With only these it runs, but shows what a new phone does not have, or reads past the end of the RAM. So these are empty:
+With only these it runs, but everything that the user has not set is read from erased memory: Snake was faster than level 9
+with a level that could not be changed, there was no ringing tone, and a picture message of 65535 letters went past the end of the
+RAM. The user's part, 0x79C to 0x4357, has to be **0**, as in two used phones and in the public empty settings. Then:
 
 | Offset | What |
 |---|---|
 | 0x687 | animation at the start: 1 = the hands, 2 = Orange, 3 = Itineris; 0 = none |
 | 0x758 | last service command, up to 0x1F bytes |
-| 0x7A0 | the user's text at the start: length and up to 0x24 letters |
-| 0x7C5 | the operator's text at the start, 0x25 bytes |
-| 0x7EA | the picture at the start, 504 bytes as the display takes them |
+| 0x7A0, 0x7C5, 0x7EA | the user's text, the operator's text and the picture at the start |
+| 0xC50 to 0xCAF, 0x34E0 | stay 0xFF. With 0 in the second, the keys are locked |
 | 0x1534 | names of the profiles from "Silent" on, 5 of 0x14 bytes |
-| 0x1670 | picture messages, 8 of 0x190 bytes and, from 0x22F0 on, 6 of 0x100: length of the number, number, type, length of the text (2 bytes), text, then 0, width, height, 1, picture. A new phone from Nokia has some |
-
-At 0x3B4C, 12 bytes for each of the 6 profiles say how they sound: volume 6 to 10, alert (1 ringing, 2 one beep, 4 none,
-5 ring once, 6 ascending), tune (0x3A Nokia's, 0x19 "Ring ring"), tones of the keys (0 to 2, 0xFF off), of warnings and games (4,
-0xFF off), vibration, alert for messages (0 to 4). Without them there is no tune, and nothing sounds.
+| 0x1598 to 0x166F | the games. 0x159A is the level of Snake, 0 to 8 |
+| 0x1670, 0x22F0 | picture messages, 8 of 0x190 and 6 of 0x100 bytes. A new phone from Nokia has some |
+| 0x3B4C | how the 6 profiles sound, 12 bytes each, see `settings.rs`. "Restore factory settings" writes Nokia's own \[H\] |
 
 All menus of 5.79 were tried that way, 1327 pictures. The profile in use is 0x682. The reading routine of 5.79 is
 0x2EF2C4 (offset, address, size), the writing one 0x2EF294.
@@ -424,6 +423,9 @@ is set. 5.79 switches both off 30 s after the last key.
 earpiece, through the DSP: the halfwords 0xAE and 0xB0 of the shared memory are two tones in quarters of a hertz, 0xB6 how
 loud, taken over with the next command at 0x30000. The digits have the tones of any telephone, 5 is 770 and 1336 Hz; the
 other keys 900 Hz \[H\].
+
+**Speed.** A step of Snake takes 635, 465, 364, 287, 217, 170, 131, 101 and 85 ms at the levels 1 to 9. The table of
+github.com/oddurs/3310, made after the original, has 658, 478, 378, 298, 228, 178, 138, 108 and 88.
 
 **The battery's bars** follow the voltage only at the start: 3.5 to 4.1 V are 1 to 4 bars. While the phone runs, 5.79 did not
 take a change within 15 minutes.

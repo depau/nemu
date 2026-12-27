@@ -154,3 +154,25 @@ fn keys_click_and_the_nokia_tune_plays() {
     let notes = [1318, 1174, 739, 830, 1109, 987, 586, 658, 987, 879, 553, 658, 879];
     assert_eq!(tune, notes.map(|hz| [hz, 0, 0, 0]));
 }
+
+/// The original takes 658 ms for a step at level 1, says github.com/oddurs/3310.
+#[test]
+fn the_snake_of_a_new_phone_starts_slowly() {
+    let Some(mut phone) = phone(true) else { return };
+    phone.insert_fake_sim(None);
+    phone.run(15_000 * MS).unwrap();
+    for (key, wait) in [("menu", 700), ("8", 1500), ("menu", 2000), ("down", 500), ("menu", 300)] {
+        phone.set_key(key, true);
+        phone.run(200 * MS).unwrap();
+        phone.set_key(key, false);
+        phone.run(wait * MS).unwrap();
+    }
+    let mut steps = 0;
+    for _ in 0..100 {
+        let before = phone.picture_serial();
+        phone.run(100 * MS).unwrap();
+        steps += u32::from(phone.picture_serial() != before);
+    }
+    // 10 s, in which it hits no wall
+    assert!((14..=17).contains(&steps), "{steps}");
+}
