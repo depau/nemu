@@ -2,7 +2,7 @@
 //! discovery). Runs from reset until something stops the firmware and reports
 //! the state there; the next model change comes from that report.
 //!
-//! `cargo run --release --example nemu-boot-rm561 [path/to/rm561__09.98.mcusw [icount limit [java|end|off|sim]]]`
+//! `cargo run --release --example nemu-boot-rm561 [path/to/rm561__09.98.mcusw [icount limit [java|end|off|sim|bluetooth]]]`
 //!
 //! The other flash files of the package ([`OTHER_FILES`]) must lie beside it.
 //!
@@ -16,7 +16,8 @@
 //! With `java` the keys start the game "Snake III" instead ([`JAVA_KEYS`]). That run has its
 //! own state directory and frames, `rm561-java-<name>.ppm`. With `end` ([`END_KEYS`])
 //! and `off` ([`OFF_KEYS`]) they press the end/power key, in the same way. `sim`
-//! ([`SIM_KEYS`]) starts the phone with the fake SIM; the others have no SIM.
+//! ([`SIM_KEYS`]) starts the phone with the fake SIM; the others have no SIM. `bluetooth`
+//! ([`BLUETOOTH_KEYS`]) switches Bluetooth on and searches for devices.
 //!
 //! The IMEI, the Bluetooth address and the serial numbers are always the same ([`IDENTITY`]),
 //! and so are the phone's random numbers ([`RANDOM_SEED`]).
@@ -179,6 +180,35 @@ const SIM_KEYS: [(u64, Key, &str); 9] = [
     (9_300_000_000, Key::digit(0), ""),
     (9_450_000_000, Key::digit(6), ""),
     (9_600_000_000, Key::HASH, ""),
+];
+/// The keys for `bluetooth`: Settings > Connectivity > Bluetooth > On, visible, then "Paired
+/// devices" > "Add new device", which searches. They need a limit of 18000000000. A digit
+/// only switches the display's light on again.
+const BLUETOOTH_KEYS: [(u64, Key, &str); 24] = [
+    (1_500_000_000, Key::CENTRE, "no-sim"),
+    (4_800_000_000, Key::CENTRE, FIRST_DATE_TIME),
+    (5_600_000_000, Key::CENTRE, "home"),
+    (6_300_000_000, Key::DOWN, "menu"),
+    (6_450_000_000, Key::LEFT, ""),
+    (6_600_000_000, Key::CENTRE, "menu-settings"),
+    (7_000_000_000, Key::DOWN, "submenu"),
+    (7_150_000_000, Key::DOWN, ""),
+    (7_300_000_000, Key::DOWN, ""),
+    (7_450_000_000, Key::DOWN, ""),
+    (7_600_000_000, Key::DOWN, ""),
+    (7_750_000_000, Key::DOWN, ""),
+    (7_900_000_000, Key::DOWN, ""),
+    (8_050_000_000, Key::DOWN, ""),
+    (8_250_000_000, Key::CENTRE, "submenu-connectivity"),
+    (8_600_000_000, Key::CENTRE, "connectivity"),
+    (9_000_000_000, Key::CENTRE, "off"),
+    (9_400_000_000, Key::UP, "on-off"),
+    (9_600_000_000, Key::CENTRE, "on"),
+    (10_500_000_000, Key::CENTRE, "visible"),
+    (11_600_000_000, Key::DOWN, "switched-on"),
+    (11_800_000_000, Key::DOWN, ""),
+    (12_000_000_000, Key::CENTRE, "paired-devices"),
+    (13_200_000_000, Key::CENTRE, "add-device"),
 ];
 /// The end key. It is not in the matrix, so these two are names for [`run`] only.
 const END: Key = Key(100);
@@ -501,8 +531,9 @@ fn main() -> ExitCode {
         Some("end") => (&END_KEYS[..], "end-", "-end"),
         Some("off") => (&OFF_KEYS[..], "off-", "-off"),
         Some("sim") => (&SIM_KEYS[..], "sim-", "-sim"),
+        Some("bluetooth") => (&BLUETOOTH_KEYS[..], "bluetooth-", "-bluetooth"),
         Some(other) => {
-            eprintln!("error: the third argument can only be \"java\", \"end\", \"off\" or \"sim\", not {other:?}");
+            eprintln!("error: the third argument can only be \"java\", \"end\", \"off\", \"sim\" or \"bluetooth\", not {other:?}");
             return ExitCode::FAILURE;
         }
     };

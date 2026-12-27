@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/nemu-bluetooth",
     "crates/nemu-core",
     "crates/nemu-cpu-arm926",
     "crates/nemu-jit",

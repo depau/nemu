@@ -1,0 +1,7 @@
+[package]
+name = "nemu-bluetooth"
+description = "A Bluetooth controller without a radio, for phones whose firmware brings the rest"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true

@@ -1,5 +1,5 @@
-//! Bluetooth chip (BCM2048) as the boot sees it: three pins and the packets the
-//! firmware sends. Not a model of the chip.
+//! Bluetooth chip (BCM2048): three pins, its transport and its maker's commands. Standard
+//! commands go to a [`Controller`], which is the same for every chip.
 //!
 //! The link is the one Linux's `hci_nokia` driver calls H4+: H4 packets, padded
 //! to an even length, plus Nokia's own types 6 (negotiation) and 7 (alive).
@@ -24,11 +24,13 @@
 //! | 0x43 | in: the chip keeps the host awake (line 215, 0xF01C0980) |
 //! | 0x45 | in: CTS, low = clear to send (line 207, 0xF01C08F8) |
 //!
-//! Every answer below is to a packet seen in the boot of 09.98. Other packets
+//! Every answer below is to a packet seen in a run of 09.98. Other packets of these kinds
 //! are logged and get none.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
+
+use nemu_bluetooth::Controller;
 
 use crate::{dma::DmaState, intc::IntcState, PhysBus, CPU_HZ};
 
@@ -65,9 +67,40 @@ pub struct Packet {
     pub bytes: Vec<u8>,
 }
 
-/// The commands the boot sends. `None` = purpose unknown.
+/// The commands seen so far. `None` = purpose unknown.
 fn command_name(opcode: u16) -> Option<&'static str> {
     Some(match opcode {
+        0x0401 => "inquiry",
+        0x0402 => "inquiry cancel",
+        0x0405 => "create connection",
+        0x0406 => "disconnect",
+        0x0409 => "accept connection",
+        0x040F => "change packet type",
+        0x0419 => "remote name",
+        0x041B => "remote features",
+        0x041D => "remote version",
+        0x080D => "write link policy",
+        0x0C03 => "reset",
+        0x0C13 => "write name",
+        0x0C14 => "read name",
+        0x0C18 => "write page timeout",
+        0x0C19 => "read scan enable",
+        0x0C1A => "write scan enable",
+        0x0C1E => "write inquiry scan activity",
+        0x0C24 => "write class",
+        0x0C25 => "read voice setting",
+        0x0C31 => "controller to host flow control",
+        0x0C33 => "host buffer size",
+        0x0C35 => "host completed packets",
+        0x0C39 => "read access codes",
+        0x0C3A => "write access codes",
+        0x0C3F => "set channel map",
+        0x0C45 => "write inquiry mode",
+        0x0C49 => "write channel assessment",
+        0x1001 => "read version",
+        0x1003 => "read features",
+        0x1005 => "read buffer size",
+        0x1009 => "read BD_ADDR",
         0x0C43 => "write inquiry scan type",
         0x0C47 => "write page scan type",
         0xFC01 => "write BD_ADDR",
@@ -90,6 +123,8 @@ impl std::fmt::Display for Packet {
         let kind = match self.bytes[..] {
             [1, ..] => "command",
             [4, 0x0E, ..] => "command complete",
+            [4, ..] => "event",
+            [2, ..] => "data",
             [6, ..] => "negotiation",
             [7, ..] => "alive",
             _ => "unknown packet",
@@ -108,14 +143,24 @@ impl std::fmt::Display for Packet {
         if shown < self.bytes.len() {
             write!(f, " ... {} bytes", self.bytes.len())?;
         }
-        if self.to_chip && answer(&self.bytes).is_none() {
+        if self.to_chip && standard(&self.bytes).is_none() && answer(&self.bytes).is_none() {
             write!(f, ", NOT ANSWERED")?;
         }
         write!(f, ", time {}", self.time)
     }
 }
 
-/// What the chip sends back.
+/// A packet of standard HCI. All others end in this chip.
+fn standard(packet: &[u8]) -> Option<&[u8]> {
+    match *packet {
+        // the upper six bits are the group; 0x3F is the maker's
+        [1, _, hi, ..] if hi >> 2 != 0x3F => Some(packet),
+        [2, ..] => Some(packet),
+        _ => None,
+    }
+}
+
+/// What the chip itself sends back.
 fn answer(packet: &[u8]) -> Option<Vec<u8>> {
     match *packet {
         // Negotiation request, answered with 0x20 = accepted, the same speed and
@@ -131,7 +176,7 @@ fn answer(packet: &[u8]) -> Option<Vec<u8>> {
         // may follow, opcode, status 0. None of these returns more than the
         // status, and the firmware checks only the event code (0xF01C1C26) [M].
         [1, lo, hi, ..] => match u16::from_le_bytes([lo, hi]) {
-            0x0C43 | 0x0C47 | 0xFC01 | 0xFC0B | 0xFC18 | 0xFC1C | 0xFC1E | 0xFC22 | 0xFC4C | 0xFC4E | 0xFC61 => {
+            0xFC01 | 0xFC0B | 0xFC18 | 0xFC1C | 0xFC1E | 0xFC22 | 0xFC4C | 0xFC4E | 0xFC61 => {
                 Some(vec![4, 0x0E, 4, 1, lo, hi, 0, 0])
             }
             _ => None,
@@ -142,6 +187,7 @@ fn answer(packet: &[u8]) -> Option<Vec<u8>> {
 
 #[derive(Default)]
 pub struct BtState {
+    pub controller: Controller,
     /// Out of reset, so it holds the host awake. It never lets go: the firmware
     /// would only use that to switch the receiver off.
     running: bool,
@@ -173,6 +219,7 @@ impl BtState {
             self.clear_to_send = false;
             self.clear_at = None;
             self.answers.clear();
+            self.controller.power_off();
         }
     }
 
@@ -182,6 +229,10 @@ impl BtState {
         let wanted = !(self.pins() ^ self.irq_on_high);
         intc.set_line(CTS_IRQ, self.irq_enabled & wanted & CTS != 0);
     }
+}
+
+fn micros(time: u64) -> nemu_bluetooth::Time {
+    (u128::from(time) * 1_000_000 / CPU_HZ) as u64
 }
 
 /// The chip and what it is wired to.
@@ -204,12 +255,23 @@ impl Bluetooth {
             s.update_irq(&mut intc);
         }
         for (sent_at, bytes) in dma.run_to(TX_DATA, BYTE_INSNS, now, bus, &mut intc) {
-            if let Some(a) = answer(&bytes) {
+            if let Some(packet) = standard(&bytes) {
+                s.controller.from_phone(micros(sent_at), packet);
+            } else if let Some(a) = answer(&bytes) {
+                if let [1, 0x01, 0xFC, 6, a, b, c, d, e, f, ..] = bytes[..] {
+                    s.controller.set_address([a, b, c, d, e, f]);
+                }
                 s.answers.push_back((sent_at + ANSWER_INSNS, a));
             }
             if s.log {
                 s.packets.push(Packet { time: now, to_chip: true, bytes });
             }
+        }
+        while let Some(mut packet) = s.controller.to_phone(micros(now)) {
+            if packet.len() % 2 == 1 {
+                packet.push(0);
+            }
+            s.answers.push_back((now, packet));
         }
         while s.answers.front().is_some_and(|a| a.0 <= now && dma.receive(RX_DATA, &a.1, bus, &mut intc)) {
             let bytes = s.answers.pop_front().unwrap().1;

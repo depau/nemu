@@ -642,13 +642,13 @@ fn bluetooth_negotiation_goes_through_dma_and_cts() {
 }
 
 #[test]
-fn bluetooth_answers_only_packets_seen_in_the_boot() {
+fn the_bluetooth_chip_answers_its_makers_commands_and_passes_on_the_others() {
     let mut m = bluetooth_machine();
     m.keep_logs();
     m.run(20 * MS).unwrap();
     m.cpu.bus_mut().write32(0x2003_1DD4, 0x20).unwrap();
-    // HCI reset is not among them; write BD_ADDR is
-    for packet in [&[1, 3, 0x0C, 0][..], &[1, 1, 0xFC, 6, 0xA5, 0xA5, 0, 0x5B, 2, 0]] {
+    // an unknown one of the maker's, write BD_ADDR, and the standard command to read it
+    for packet in [&[1, 3, 0xFC, 0][..], &[1, 1, 0xFC, 6, 0xA5, 0xA5, 0, 0x5B, 2, 0], &[1, 9, 0x10, 0]] {
         bluetooth_send(&mut m, packet);
         m.run(3 * MS).unwrap();
         m.cpu.bus_mut().write32(0x2004_0C08, 0).unwrap();
@@ -658,9 +658,12 @@ fn bluetooth_answers_only_packets_seen_in_the_boot() {
     assert_eq!(
         packets,
         [
-            (true, &[1, 3, 0x0C, 0][..]),
+            (true, &[1, 3, 0xFC, 0][..]),
             (true, &[1, 1, 0xFC, 6, 0xA5, 0xA5, 0, 0x5B, 2, 0]),
             (false, &[4, 0x0E, 4, 1, 1, 0xFC, 0, 0]),
+            (true, &[1, 9, 0x10, 0]),
+            // padded to an even length
+            (false, &[4, 0x0E, 10, 1, 9, 0x10, 0, 0xA5, 0xA5, 0, 0x5B, 2, 0, 0]),
         ]
     );
     assert!(bt.packets[0].to_string().contains("NOT ANSWERED"));
