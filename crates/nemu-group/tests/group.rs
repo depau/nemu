@@ -107,6 +107,84 @@ fn a_copy_of_a_phone_stays_out_of_range() {
     assert!(std::iter::from_fn(|| a.bluetooth.to_phone(3_000_000)).any(|p| p[1] == 2 && p[4] == 2), "a finds b");
 }
 
+/// `from` calls `to`, and that one accepts.
+fn connect(phones: &mut [&mut Phone], from: usize, to: usize) {
+    let address = |p: &Phone| p.bluetooth.state().address;
+    let [caller, called] = [address(phones[from]), address(phones[to])];
+    let command = |opcode: [u8; 2], address: Address, rest: &[u8]| {
+        [&[1, opcode[0], opcode[1], 6 + rest.len() as u8], &address[..], rest].concat()
+    };
+    phones[from].bluetooth.from_phone(0, &command([0x05, 0x04], called, &[0x18, 0xCC, 1, 0, 0, 0, 1]));
+    until(phones, |p| p[to].bluetooth.links().any(|a| a == caller));
+    phones[to].bluetooth.from_phone(0, &command([0x09, 0x04], caller, &[1]));
+    // for the answer
+    let begin = Instant::now();
+    until(phones, |_| begin.elapsed() > Duration::from_millis(50));
+}
+
+fn waits(p: &Phone) -> Option<(&str, bool)> {
+    p.group.waiting_for(&p.bluetooth).map(|w| (w.device, w.paused))
+}
+
+#[test]
+fn a_pause_stops_the_linked_phones_and_no_others() {
+    let _ports = PORTS.lock().unwrap_or_else(|e| e.into_inner());
+    let key = Key::random();
+    let [mut a, mut b, mut c, mut d] = [("a", 1), ("b", 2), ("c", 3), ("d", 4)].map(|(name, n)| phone(&key, name, n));
+    let phones = &mut [&mut a, &mut b, &mut c, &mut d];
+    until(phones, |p| p.iter().all(|p| members(p).len() == 3));
+    connect(phones, 0, 1);
+    connect(phones, 1, 2);
+    assert!(phones.iter().all(|p| waits(p).is_none()));
+
+    // c waits for a through b
+    phones[0].group.set_paused(true);
+    until(phones, |p| waits(p[2]).is_some());
+    assert_eq!([&*phones[1], &*phones[2]].map(waits), [Some(("a", true)); 2]);
+    assert_eq!([&*phones[0], &*phones[3]].map(waits), [None; 2]);
+    phones[0].group.set_paused(false);
+    until(phones, |p| p.iter().all(|p| waits(p).is_none()));
+
+    // in a circle, too
+    connect(phones, 2, 0);
+    phones[1].group.set_paused(true);
+    until(phones, |p| waits(p[0]).is_some() && waits(p[2]).is_some());
+    phones[1].group.set_paused(false);
+    until(phones, |p| p.iter().all(|p| waits(p).is_none()));
+
+    // without a link it is only out of range
+    phones[3].group.set_paused(true);
+    until(phones, |p| p[..3].iter().all(|p| members(p).len() == 2));
+    assert!(phones.iter().all(|p| waits(p).is_none()));
+
+    // c does not want to wait for b any more: only that link ends
+    phones[1].group.set_paused(true);
+    until(phones, |p| waits(p[2]) == Some(("b", true)));
+    while waits(phones[2]).is_some() {
+        let c = &mut *phones[2];
+        c.group.stop_waiting(&mut c.bluetooth, 0);
+    }
+    // through a and through b itself
+    assert_eq!(phones[2].bluetooth.links().count(), 0);
+    until(phones, |p| p[0].bluetooth.links().count() == 1 && p[1].bluetooth.links().count() == 1);
+    assert_eq!(waits(phones[0]), Some(("b", true)));
+}
+
+#[test]
+fn a_silent_phone_stops_the_other_one() {
+    let _ports = PORTS.lock().unwrap_or_else(|e| e.into_inner());
+    let key = Key::random();
+    let (mut a, mut b) = (phone(&key, "a", 1), phone(&key, "b", 2));
+    let phones = &mut [&mut a, &mut b];
+    until(phones, |p| p.iter().all(|p| members(p).len() == 1));
+    connect(phones, 0, 1);
+    let begin = Instant::now();
+    until(&mut phones[..1], |p| waits(p[0]).is_some());
+    assert!(begin.elapsed() > Duration::from_millis(500), "a short delay is not a pause");
+    assert_eq!(waits(phones[0]), Some(("b", false)));
+    until(phones, |p| p.iter().all(|p| waits(p).is_none()));
+}
+
 const HERE: [IpAddr; 1] = [IpAddr::V4(Ipv4Addr::LOCALHOST)];
 
 /// Join, with this answer to the question. Both results.

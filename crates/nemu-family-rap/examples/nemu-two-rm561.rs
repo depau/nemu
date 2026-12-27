@@ -1,13 +1,15 @@
 //! Two RM-561 phones play a game over Bluetooth.
 //!
-//! `cargo run --release --example nemu-two-rm561 snake|rally [path/to/rm561__09.98.mcusw [icount limit [host|guest]]]`
+//! `cargo run --release --example nemu-two-rm561 snake|rally [path/to/rm561__09.98.mcusw [icount limit [host|guest|replay-host|replay-guest]]]`
 //!
 //! Each phone has a thread. They wait for each other after every slice of guest time to
 //! exchange the messages of their controllers, so every run is the same.
 //!
 //! With `host` or `guest` this process runs only that phone, at the speed of a real one from
 //! [`Game::meet`] on, and finds the other one through the group whose key is `target/group.key`.
-//! Run the other one at the same time.
+//! Run the other one at the same time. It records what its Bluetooth controller said, in
+//! `target/rm561-<phone>.bluetooth`; `replay-host` and `replay-guest` run that phone alone with
+//! it, and end in the same state.
 //!
 //! The phones are new ones, and they are not saved. The game asks for Bluetooth itself.
 //!
@@ -20,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use nemu_bluetooth::{Air, State};
 use nemu_group::{Key as GroupKey, Participant};
-use nemu_family_rap::{bootinfo::RM561_RAM, identity::Identity, keypad::Key, lcd, nor_from_fpsx, RapMachine, CPU_HZ};
+use nemu_family_rap::{bluetooth::Input, bootinfo::RM561_RAM, identity::Identity, keypad::Key, lcd, nor_from_fpsx, RapMachine, CPU_HZ};
 use nemu_firmware::load_fpsx;
 
 const FIRMWARE: &str = concat!(
@@ -30,6 +32,8 @@ const FIRMWARE: &str = concat!(
 const TARGET: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target");
 /// Instructions between two looks at the messages, 0.4 ms.
 const SLICE: usize = 100_000;
+/// Between two looks at the others while the phone waits.
+const PATIENCE: Duration = Duration::from_millis(10);
 /// A press of 100 ms.
 const KEY_HOLD: u64 = 23_500_000;
 
@@ -122,6 +126,12 @@ struct Game {
     /// By then both phones have switched Bluetooth on. The guest has just begun to search.
     meet: u64,
     end: u64,
+}
+
+impl Game {
+    fn keys(&self, name: &str) -> &'static Keys {
+        if name == "host" { self.host } else { self.guest }
+    }
 }
 
 struct Phone {
@@ -244,27 +254,66 @@ fn one(firmware: &Path, game: &Game, end: u64, name: &str) -> Result<(), String>
     let path = Path::new(TARGET).join("group.key");
     let key = GroupKey::load_or_create(&path);
     let mut group = Participant::new(key.map_err(|e| format!("{}: {e}", path.display()))?, name);
-    let keys = if name == "host" { game.host } else { game.guest };
-    let mut met = None;
-    Phone::new(name, firmware, keys)?.run(end, |m| {
+    let mut phone = Phone::new(name, firmware, game.keys(name))?;
+    phone.machine.record_bluetooth();
+    let (mut met, mut paced) = (false, None);
+    phone.run(end, |m| {
         let mut step = || m.with_bluetooth(|c, now| group.step(c, now));
         step();
         if m.cpu.icount < game.meet {
             return Ok(());
         }
-        if met.is_none() {
+        if !met {
             println!("{name}: waiting for the other phone");
             while group.members().next().is_none() {
-                std::thread::sleep(Duration::from_millis(10));
+                std::thread::sleep(PATIENCE);
                 m.with_bluetooth(|c, now| group.step(c, now));
             }
             println!("{name}: found {:?}", group.members().collect::<Vec<_>>());
+            met = true;
         }
-        let &mut (begin, time) = met.get_or_insert_with(|| (Instant::now(), m.guest_time()));
-        let due = Duration::from_secs_f64((m.guest_time() - time) as f64 / CPU_HZ as f64);
-        std::thread::sleep(due.saturating_sub(begin.elapsed()));
+        while let Some(waiting) = m.with_bluetooth(|c, _| group.waiting_for(c).map(|w| format!("{w:?}"))) {
+            if paced.take().is_some() {
+                println!("{name}: {waiting}");
+            }
+            std::thread::sleep(PATIENCE);
+            m.with_bluetooth(|c, now| group.step(c, now));
+        }
+        let due = |(begin, time)| begin + Duration::from_secs_f64((m.guest_time() - time) as f64 / CPU_HZ as f64);
+        let now = Instant::now();
+        // after a pause the lost time is not made up for
+        if paced.is_none_or(|p| now > due(p) + Duration::from_millis(100)) {
+            paced = Some((now, m.guest_time()));
+        }
+        std::thread::sleep(due(paced.unwrap()).saturating_duration_since(now));
         Ok(())
-    })
+    })?;
+    let recording = phone.machine.take_bluetooth_recording();
+    let lines: String = recording
+        .iter()
+        .map(|i| format!("{} {}\n", i.time, i.packet.iter().map(|b| format!("{b:02x}")).collect::<String>()))
+        .collect();
+    std::fs::write(recording_path(name), lines).map_err(|e| e.to_string())
+}
+
+fn recording_path(name: &str) -> PathBuf {
+    Path::new(TARGET).join(format!("rm561-{name}.bluetooth"))
+}
+
+/// Run one phone alone, with what its controller said in [`one`].
+fn replay(firmware: &Path, game: &Game, end: u64, name: &str) -> Result<(), String> {
+    let path = recording_path(name);
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let read = |line: &str| {
+        let (time, hex) = line.split_once(' ')?;
+        let digits = |i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok();
+        let packet = (0..hex.len()).step_by(2).map(digits).collect::<Option<_>>()?;
+        Some(Input { time: time.parse().ok()?, packet })
+    };
+    let inputs = text.lines().map(read).collect::<Option<_>>().ok_or("the recording is damaged")?;
+    let mut phone = Phone::new(name, firmware, game.keys(name))?;
+    phone.machine.replay_bluetooth(inputs);
+    phone.run(end, |_| Ok(()))
 }
 
 fn main() -> ExitCode {
@@ -284,7 +333,9 @@ fn main() -> ExitCode {
     let result = match args.next().as_deref() {
         None => both(&firmware, &game, end),
         Some(name @ ("host" | "guest")) => one(&firmware, &game, end, name),
-        Some(other) => Err(format!("a process can be \"host\" or \"guest\", not {other:?}")),
+        Some("replay-host") => replay(&firmware, &game, end, "host"),
+        Some("replay-guest") => replay(&firmware, &game, end, "guest"),
+        Some(other) => Err(format!("a process can be \"host\", \"guest\" or a replay of one, not {other:?}")),
     };
     if let Err(e) = result {
         eprintln!("error: {e}");

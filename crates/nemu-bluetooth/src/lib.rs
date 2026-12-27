@@ -239,6 +239,19 @@ impl Controller {
         !self.links.is_empty()
     }
 
+    /// The phones that this one talks to, or tries to.
+    pub fn links(&self) -> impl Iterator<Item = Address> + '_ {
+        self.links.iter().map(|l| l.peer)
+    }
+
+    /// End the link to `peer`, for both phones like one that broke.
+    pub fn drop_link(&mut self, now: Time, peer: Address) {
+        if self.links.iter().any(|l| l.peer == peer) {
+            self.air.push_back((peer, Air::Hangup { reason: LINK_LOST }));
+            self.hung_up(now, peer, LINK_LOST);
+        }
+    }
+
     /// Another phone came into range or changed.
     pub fn in_range(&mut self, peer: State) {
         self.peers.insert(peer.address, peer);

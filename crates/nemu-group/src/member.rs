@@ -23,6 +23,10 @@ const DIAL: Duration = Duration::from_millis(100);
 const UNPROVED: usize = 8;
 /// After this silence a phone shows that it is still there.
 const SIGN_OF_LIFE: Duration = Duration::from_secs(1);
+/// The same between phones that are linked, and when the other one stops to wait. Snake III
+/// survives a pause of 1.5 s on one side alone, and not one of 8 s.
+const LINKED_SIGN_OF_LIFE: Duration = Duration::from_millis(300);
+const SILENT: Duration = Duration::from_secs(1);
 /// After this silence a phone is out of range.
 const LOST: Duration = Duration::from_secs(15);
 
@@ -39,6 +43,25 @@ struct Hello {
     name: String,
 }
 
+/// What the pause of one phone means for the others, see [`Participant::waiting_for`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct Status {
+    paused: bool,
+    /// The phones that it is linked to.
+    links: Vec<Address>,
+}
+
+/// Why a phone has to stop although its own user has not paused it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Waiting<'a> {
+    /// The device that it waits for.
+    pub device: &'a str,
+    /// Its user has paused it. Otherwise nothing is heard from it.
+    pub paused: bool,
+    /// The link of this phone that leads there.
+    link: Address,
+}
+
 struct Peer {
     wire: Wire,
     dialled: bool,
@@ -48,8 +71,9 @@ struct Peer {
     replaced: bool,
     /// What it says about its phone.
     state: Option<State>,
-    /// What it knows of this phone's.
-    told: Option<State>,
+    status: Status,
+    /// What it knows of this phone.
+    told: Option<(State, Status)>,
     heard: Instant,
     spoke: Instant,
 }
@@ -63,19 +87,57 @@ pub struct Participant {
     listener: Option<(TcpListener, u16)>,
     peers: Vec<Peer>,
     looked: Option<Instant>,
+    paused: bool,
 }
 
 impl Participant {
     /// `name` is what the others see: the device, not the phone.
     pub fn new(key: Key, name: &str) -> Self {
         let started = Instant::now();
-        Participant { key, name: name.into(), id: random(), started, listener: None, peers: Vec::new(), looked: None }
+        Participant { key, name: name.into(), id: random(), started, listener: None, peers: Vec::new(), looked: None, paused: false }
     }
 
     /// Where the others reach this phone. `None` while its Bluetooth is off, or if eight others
     /// already run on this computer.
     pub fn port(&self) -> Option<u16> {
         self.listener.as_ref().map(|l| l.1)
+    }
+
+    /// The user has paused the phone, or lets it go on. A paused phone keeps its links, and
+    /// the phones at their other ends stop too. Without a link it is out of range.
+    pub fn set_paused(&mut self, paused: bool) {
+        self.paused = paused;
+    }
+
+    /// Must this phone stop now? It must while any phone is paused that it is linked to,
+    /// directly or through others, and while a linked one is silent. Everyone finds this out
+    /// from what all say about themselves, so nobody passes a stop on.
+    ///
+    /// After 15 s of silence the link ends by itself. A pause lasts as long as it lasts.
+    pub fn waiting_for(&self, bluetooth: &Controller) -> Option<Waiting<'_>> {
+        let find = |address| self.peers.iter().find(|p| p.state.as_ref().is_some_and(|s| s.address == address));
+        // (a phone to look at, the own link that leads there)
+        let mut next: Vec<(Address, Address)> = bluetooth.links().map(|a| (a, a)).collect();
+        let mut seen: HashSet<Address> = [bluetooth.state().address].into();
+        while let Some((address, link)) = next.pop() {
+            if !seen.insert(address) {
+                continue;
+            }
+            let Some(peer) = find(address) else { continue };
+            let device = peer.hello.as_ref().map_or("", |h| &h.name);
+            if peer.status.paused || address == link && peer.heard.elapsed() > SILENT {
+                return Some(Waiting { device, paused: peer.status.paused, link });
+            }
+            next.extend(peer.status.links.iter().map(|&a| (a, link)));
+        }
+        None
+    }
+
+    /// Go on without the phone that this one waits for: end the link to it.
+    pub fn stop_waiting(&self, bluetooth: &mut Controller, now: Time) {
+        if let Some(waiting) = self.waiting_for(bluetooth) {
+            bluetooth.drop_link(now, waiting.link);
+        }
     }
 
     /// The devices whose phones are in range.
@@ -92,8 +154,8 @@ impl Participant {
     }
 
     /// Find the others and exchange messages with them. Call it after every slice of the
-    /// phone's time, a few milliseconds at most while [`Controller::needs_real_time`], and
-    /// also now and then while the phone is paused.
+    /// phone's time, a few milliseconds at most while [`Controller::needs_real_time`]. While
+    /// the phone is paused or waits, go on calling it about every 10 ms.
     pub fn step(&mut self, bluetooth: &mut Controller, now: Time) {
         if !bluetooth.is_on() {
             self.listener = None;
@@ -109,8 +171,10 @@ impl Participant {
                 self.lose(i, bluetooth, now);
             }
         }
+        let status = Status { paused: self.paused, links: bluetooth.links().collect() };
         let own = bluetooth.state();
-        let own = if self.same_address(own.address).is_some() { State::default() } else { own };
+        let away = self.same_address(own.address).is_some() || self.paused && status.links.is_empty();
+        let own = if away { State::default() } else { own };
         while let Some((to, message)) = bluetooth.to_air() {
             let peer = self.peers.iter_mut().find(|p| p.state.as_ref().is_some_and(|s| s.address == to));
             if let Some(peer) = peer {
@@ -118,10 +182,18 @@ impl Participant {
             }
         }
         for peer in self.peers.iter_mut().filter(|p| p.greeted) {
-            if peer.told.as_ref() != Some(&own) {
+            let told = peer.told.as_ref();
+            let news = [told.is_none_or(|t| t.0 != own), told.is_none_or(|t| t.1 != status)];
+            if news[0] {
                 peer.say(&Message::State(own.clone()));
-                peer.told = Some(own.clone());
-            } else if peer.spoke.elapsed() > SIGN_OF_LIFE {
+            }
+            if news[1] {
+                peer.say(&Message::Status(status.clone()));
+            }
+            let linked = peer.state.as_ref().is_some_and(|s| status.links.contains(&s.address));
+            if news != [false; 2] {
+                peer.told = Some((own.clone(), status.clone()));
+            } else if peer.spoke.elapsed() > if linked { LINKED_SIGN_OF_LIFE } else { SIGN_OF_LIFE } {
                 peer.say(&Message::Alive);
             }
             // an error shows up at the next `hear`
@@ -164,7 +236,7 @@ impl Participant {
         let Ok(wire) = Wire::new(stream, dialled, Purpose::Group, &self.key.0) else { return };
         let now = Instant::now();
         let peer =
-            Peer { wire, dialled, hello: None, greeted: false, replaced: false, state: None, told: None, heard: now, spoke: now };
+            Peer { wire, dialled, hello: None, greeted: false, replaced: false, state: None, status: Status::default(), told: None, heard: now, spoke: now };
         self.peers.push(peer);
     }
 
@@ -206,6 +278,7 @@ impl Participant {
                         bluetooth.in_range(state);
                     }
                 }
+                (Message::Status(status), _) => peer.status = status,
                 (Message::Air(message), Some(state)) => bluetooth.from_air(now, state.address, message),
                 (Message::Alive, _) => {}
                 _ => return None,
@@ -228,6 +301,7 @@ impl Participant {
         }
         // It stays in the list until the loop in `step` comes to it.
         self.peers[new].state = self.peers[other].state.take();
+        self.peers[new].status = std::mem::take(&mut self.peers[other].status);
         self.peers[other].replaced = true;
         Some(())
     }
@@ -266,6 +340,7 @@ enum Message {
     State(State),
     Air(Air),
     Alive,
+    Status(Status),
 }
 
 impl Message {
@@ -285,6 +360,7 @@ impl Message {
             Message::Air(Air::Data { flags, bytes }) => [&[5, *flags], &bytes[..]].concat(),
             Message::Air(Air::Delivered { count }) => [&[6][..], &count.to_be_bytes()].concat(),
             Message::Alive => vec![7],
+            Message::Status(s) => [&[8, s.paused.into()], s.links.as_flattened()].concat(),
         }
     }
 
@@ -314,6 +390,9 @@ impl Message {
             (5, [flags @ 0..=15, bytes @ ..]) => Message::Air(Air::Data { flags: *flags, bytes: bytes.to_vec() }),
             (6, &[a, b]) => Message::Air(Air::Delivered { count: u16::from_be_bytes([a, b]) }),
             (7, []) => Message::Alive,
+            (8, [paused, links @ ..]) => {
+                Message::Status(Status { paused: *paused != 0, links: links.as_chunks().0.to_vec() })
+            }
             _ => return None,
         })
     }
@@ -342,6 +421,7 @@ mod tests {
             Message::Air(Air::Data { flags: 2, bytes: vec![0; 1021] }),
             Message::Air(Air::Delivered { count: 300 }),
             Message::Alive,
+            Message::Status(Status { paused: true, links: vec![[1; 6], [2; 6]] }),
         ] {
             let written = message.write();
             assert_eq!(Message::read(&written), Some(message));

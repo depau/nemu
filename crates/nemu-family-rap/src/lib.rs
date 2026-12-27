@@ -1094,6 +1094,24 @@ impl RapMachine {
         f(&mut self.bluetooth.lock().unwrap().controller, bluetooth::micros(self.guest_time()))
     }
 
+    /// Keep the packets of the Bluetooth controller from now on, for
+    /// [`RapMachine::replay_bluetooth`]. Before the first [`RapMachine::run`].
+    pub fn record_bluetooth(&mut self) {
+        self.bluetooth.lock().unwrap().recording = Some(Vec::new());
+    }
+
+    /// What was kept since the last call.
+    pub fn take_bluetooth_recording(&mut self) -> Vec<bluetooth::Input> {
+        self.bluetooth.lock().unwrap().recording.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+
+    /// Give the phone these packets at their times, instead of what the controller says. The
+    /// same start, keys and packets give the same run, without the other phones. Before the
+    /// first [`RapMachine::run`].
+    pub fn replay_bluetooth(&mut self, inputs: Vec<bluetooth::Input>) {
+        self.bluetooth.lock().unwrap().replay = Some(inputs.into());
+    }
+
     /// Press or release a key.
     pub fn set_key(&mut self, key: Key, down: bool) {
         self.keypad.lock().unwrap().set(key, down, &mut self.intc.lock().unwrap());

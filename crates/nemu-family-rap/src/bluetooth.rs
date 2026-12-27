@@ -185,8 +185,21 @@ fn answer(packet: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
+/// A packet that the controller gave to the phone, padded, and when. What other phones and the
+/// network do reaches this phone only in this form, so together with the keys these are all the
+/// inputs of a run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Input {
+    pub time: u64,
+    pub packet: Vec<u8>,
+}
+
 #[derive(Default)]
 pub struct BtState {
+    /// See [`crate::RapMachine::record_bluetooth`].
+    pub(crate) recording: Option<Vec<Input>>,
+    /// Takes the controller's place, see [`crate::RapMachine::replay_bluetooth`].
+    pub(crate) replay: Option<VecDeque<Input>>,
     /// See [`crate::RapMachine::with_bluetooth`].
     pub(crate) controller: Controller,
     /// Out of reset, so it holds the host awake. It never lets go: the firmware
@@ -222,6 +235,18 @@ impl BtState {
             self.answers.clear();
             self.controller.power_off();
         }
+    }
+
+    /// The next packet of the controller, or of the one that is replayed.
+    fn next_input(&mut self, now: u64) -> Option<Vec<u8>> {
+        if let Some(replay) = &mut self.replay {
+            return replay.pop_front_if(|i| i.time <= now).map(|i| i.packet);
+        }
+        let mut packet = self.controller.to_phone(micros(now))?;
+        if packet.len() % 2 == 1 {
+            packet.push(0);
+        }
+        Some(packet)
     }
 
     /// The driver always arms the level the pin does not have, so level and
@@ -269,9 +294,9 @@ impl Bluetooth {
                 s.packets.push(Packet { time: now, to_chip: true, bytes });
             }
         }
-        while let Some(mut packet) = s.controller.to_phone(micros(now)) {
-            if packet.len() % 2 == 1 {
-                packet.push(0);
+        while let Some(packet) = s.next_input(now) {
+            if let Some(recording) = &mut s.recording {
+                recording.push(Input { time: now, packet: packet.clone() });
             }
             s.answers.push_back((now, packet));
         }

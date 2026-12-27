@@ -712,6 +712,35 @@ fn the_bluetooth_chip_answers_its_makers_commands_and_passes_on_the_others() {
     assert!(bt.packets[0].to_string().contains("NOT ANSWERED"));
 }
 
+#[test]
+fn a_recorded_bluetooth_controller_can_be_replayed() {
+    let run = |replay: Option<Vec<bluetooth::Input>>| {
+        let mut m = bluetooth_machine();
+        m.keep_logs();
+        m.record_bluetooth();
+        let live = replay.is_none();
+        replay.into_iter().for_each(|r| m.replay_bluetooth(r));
+        for packet in [&[1, 9, 0x10, 0][..], &[1, 1, 4, 5, 0x33, 0x8B, 0x9E, 1, 1]] {
+            m.run(20 * MS).unwrap();
+            if live {
+                // another phone comes into range; this one answers a search after 0.1 s
+                let peer = nemu_bluetooth::State { address: [0, 0, 0, 0, 0, 2], access_codes: vec![[0x33, 0x8B, 0x9E]], ..Default::default() };
+                m.with_bluetooth(|c, _| c.in_range(peer));
+            }
+            bluetooth_send(&mut m, packet);
+            m.run(3 * MS).unwrap();
+            m.cpu.bus_mut().write32(0x2004_0C08, 0).unwrap();
+        }
+        m.run(120 * MS).unwrap();
+        let packets = m.bluetooth.lock().unwrap().packets.clone();
+        (packets, m.take_bluetooth_recording())
+    };
+    let (packets, inputs) = run(None);
+    let events: Vec<_> = inputs.iter().map(|i| i.packet[1]).collect();
+    assert_eq!(events, [0x0E, 0x0F, 2, 1], "address, search, one phone, end");
+    assert_eq!(run(Some(inputs.clone())), (packets, inputs));
+}
+
 const TO_DSP: u32 = 0x0800_3800;
 const FROM_DSP: u32 = 0x0800_3C00;
 const DSP_BELL: u32 = 0x2004_0284;

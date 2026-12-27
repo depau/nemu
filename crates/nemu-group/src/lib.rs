@@ -18,7 +18,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 pub use invitation::{Invitation, Joining, LinkError, Progress};
-pub use member::{Participant, PORTS};
+pub use member::{Participant, Waiting, PORTS};
 
 /// The secret of a group. Whoever has it is a member.
 #[derive(Clone, PartialEq, Eq)]
