@@ -77,14 +77,16 @@ fun PhoneSettings(entry: Entry, pages: Pages, store: Store, ways: Ways) {
                     if (on && !entry.simUsed && entry.hasStorage) over = Over.SIM else change(entry.copy(fakeSim = on))
                 }
                 // It does nothing without the fake SIM.
-                Toggle(
+                if ("fakeNetwork" in entry.model.can) Toggle(
                     "Fake network", "The phone finds a network called Nemu. Calls and messages go nowhere.",
                     entry.fakeNetwork && entry.fakeSim, entry.fakeSim,
                 ) { change(entry.copy(fakeNetwork = it)) }
                 Line()
 
-                Identifiers(entry) { over = it }
-                Line()
+                if (entry.model.identifiers.isNotEmpty()) {
+                    Identifiers(entry) { over = it }
+                    Line()
+                }
                 if (entry.firmware.isNotEmpty()) {
                     Text("Firmware ${entry.firmware}", Modifier.padding(16.dp), style = MaterialTheme.typography.bodyLarge)
                     HorizontalDivider(Modifier.padding(horizontal = 16.dp))
@@ -169,7 +171,6 @@ private fun RestartLine(enabled: Boolean, restart: () -> Unit) = Surface(
 private fun Identifiers(entry: Entry, edit: (Over) -> Unit) {
     val (imei, bluetooth, serial, longSerial) = entry.identity
     val has = entry.model.identifiers
-    if (has.isEmpty()) return
     Section("Identifiers", Modifier.padding(16.dp, 16.dp, 16.dp, 4.dp))
     if ("imei" in has) IdentifierRow("IMEI", imei) { edit(Over.IMEI) }
     if ("bluetooth" in has) IdentifierRow("Bluetooth address", bluetooth) { edit(Over.BLUETOOTH) }

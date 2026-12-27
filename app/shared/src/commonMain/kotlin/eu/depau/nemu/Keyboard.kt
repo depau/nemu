@@ -56,7 +56,7 @@ class Keyboard(private val keypad: Keypad) {
         }
         // A letter also comes a second time, as text.
         if (event.type != KeyEventType.KeyDown) return false
-        val key = phoneKey(event) ?: return false
+        val key = phoneKey(event)?.let { if (it in keypad.keys) it else INSTEAD[it] } ?: return false
         // A key that is held repeats itself.
         if (event.key !in down && keypad.press(key)) down[event.key] = key
         return true
@@ -67,6 +67,9 @@ class Keyboard(private val keypad: Keypad) {
         keypad.releaseAll()
     }
 }
+
+/** On a phone without selection keys and centre key. */
+private val INSTEAD = mapOf(Key.CENTRE to Key.MENU, Key.SOFT_LEFT to Key.MENU, Key.SOFT_RIGHT to Key.CLEAR)
 
 private fun phoneKey(event: KeyEvent): Key? = when (event.key) {
     Button.DirectionUp -> Key.UP

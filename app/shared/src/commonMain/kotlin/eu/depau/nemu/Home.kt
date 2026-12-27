@@ -83,7 +83,7 @@ private fun PhoneCard(entry: Entry, pages: Pages, store: Store, ways: Ways, modi
                     style = MaterialTheme.typography.titleLarge,
                 )
                 Text(entry.model.id, color = scheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-                Condition(status.state, Modifier.padding(top = 12.dp))
+                Condition(status.said, Modifier.padding(top = 12.dp))
                 val problem = status.startError?.let { "The phone could not start: $it." } ?: status.saveError?.let { "Could not save: $it." }
                 if (problem != null) SignLine(
                     Icons.Error, scheme.error, AnnotatedString(problem), MaterialTheme.typography.bodyMedium, Modifier.padding(top = 8.dp),

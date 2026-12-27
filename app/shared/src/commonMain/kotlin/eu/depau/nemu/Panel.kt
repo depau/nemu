@@ -162,7 +162,7 @@ private fun PhoneCard(phone: Phone, status: PhoneStatus, actions: PanelActions) 
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
     Title(phone.name)
     Text("Model ${phone.model.id}", Modifier.padding(top = 4.dp), dim, style = MaterialTheme.typography.bodyMedium)
-    Condition(state, Modifier.padding(top = 10.dp, bottom = 6.dp))
+    Condition(status.said, Modifier.padding(top = 10.dp, bottom = 6.dp))
     val note = when (state) {
         PhoneState.CRASHED -> phone.lost()
         PhoneState.PAUSED -> "The clock stands still. Open apps are lost if Nemu is closed."

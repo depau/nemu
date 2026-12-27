@@ -23,6 +23,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
+/** The setting that says which version has brought its firmware. */
+private const val BUNDLED = "bundled"
+
 /** A phone that is open, and the device that plays its sound. */
 class OpenPhone(val phone: NativePhone, val device: AndroidDevice)
 
@@ -31,12 +34,17 @@ class NemuApp : Application() {
     val scope: CoroutineScope = MainScope()
     val phones = Phones(scope)
     val pages = Pages(Page.Home, scope)
-    val preferences by lazy { AppPreferences(getSharedPreferences("app", MODE_PRIVATE)) }
+    private val settings by lazy { getSharedPreferences("app", MODE_PRIVATE) }
+    val preferences by lazy { AppPreferences(settings) }
+
+    /** When this version of the app was installed. */
+    private val installed get() = packageManager.getPackageInfo(packageName, 0).lastUpdateTime
     val haptics by lazy { KeyHaptics(this, preferences) { current?.device?.vibrates == true } }
 
-    /** The only phone that can be on. */
-    var current by mutableStateOf<OpenPhone?>(null)
-        private set
+    private var opened by mutableStateOf<OpenPhone?>(null)
+
+    /** The only phone that can be on. None after it was deleted. */
+    val current get() = opened?.takeIf { phones.running(it.phone.id) === it.phone }
     private var isSetUp = false
 
     override fun onCreate() {
@@ -53,6 +61,7 @@ class NemuApp : Application() {
         phones.setUp(dataDir, bundled, File(filesDir, "skins"), null)
         // The firmware is in the phones' own folder now. The storage of the phone is taken at its first start.
         withContext(Dispatchers.IO) { bundled?.listFiles(File::isFile)?.forEach(File::delete) }
+        settings.edit().putLong(BUNDLED, installed).apply()
         scope.launch { followDevice() }
         // Where Android has to translate this app itself, on a computer with an x86 processor, code that is
         // made while it runs is very slow.
@@ -91,7 +100,7 @@ class NemuApp : Application() {
             close()
             lateinit var device: AndroidDevice
             val phone = phones.open(entry) { handle -> AndroidDevice(this, handle).also { device = it } }
-            current = OpenPhone(phone, device)
+            opened = OpenPhone(phone, device)
         }
         current!!.phone.start()
         pages.go(Page.Running)
@@ -100,7 +109,6 @@ class NemuApp : Application() {
     /** Save the phone and turn it off. */
     suspend fun close() {
         phones.close(current?.phone ?: return)
-        current = null
     }
 
     /** The firmware that came with a private build, as files that the native side can read. */
@@ -112,6 +120,9 @@ class NemuApp : Application() {
             val new = File(filesDir, "bundled.new").apply { deleteRecursively() }
             assets.copy("firmware", new)
             new.renameTo(to)
+        } else if (installed != settings.getLong(BUNDLED, 0)) {
+            // An update may bring more firmware. Its phone is there already, or the user has deleted it.
+            for (name in assets.list("firmware")!!) if (name != "state") assets.copy("firmware/$name", File(to, name))
         }
         return to
     }

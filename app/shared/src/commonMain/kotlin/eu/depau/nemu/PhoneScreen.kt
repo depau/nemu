@@ -95,7 +95,8 @@ enum class Question(val title: String, val text: String, val yes: String) {
 fun reason(error: String?) = when (error) {
     null -> ""
     "not enough space on this device" -> "There is not enough space on this device."
-    else -> "The reason: $error."
+    // Some are whole sentences.
+    else -> if (error.endsWith('.')) error else "The reason: $error."
 }
 
 /** What the screen of the running phone keeps, for whoever handles Back and the keyboard. */

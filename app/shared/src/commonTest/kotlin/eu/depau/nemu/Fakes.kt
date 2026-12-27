@@ -10,7 +10,7 @@ import kotlinx.coroutines.flow.emptyFlow
 
 val RM561 = Model("RM-561", "Nokia 2700 classic", 240, 320, (Key.entries - Key.MENU - Key.CLEAR).associateWith { it.ordinal },
     listOf(Firmware("a", "9.98", "mh_black")), setOf("imei", "bluetooth", "serial", "longSerial"),
-    listOf(Part("Program", ".mcusw"), Part("Content", ".image_…")), listOf(Link("Firmware collection", "archive.org", "https://archive.org/x")))
+    listOf(Part("Program", ".mcusw"), Part("Content", ".image_…")), listOf(Link("Firmware collection", "archive.org", "https://archive.org/x")), can = setOf("card", "cable", "bluetooth", "fakeSim", "fakeNetwork"))
 
 /** A phone without the native side. What it is told to do is in [log]. */
 class FakePhone(state: PhoneState = PhoneState.RUNNING) : Phone {
@@ -20,7 +20,7 @@ class FakePhone(state: PhoneState = PhoneState.RUNNING) : Phone {
     override var status by mutableStateOf(PhoneStatus(state, 100, 100, 100, 235, 24))
     override val picture by lazy { ImageBitmap(model.width, model.height) }
     override var serial by mutableLongStateOf(1)
-    override var skin by mutableStateOf(BUILT_IN_SKIN)
+    override var skin by mutableStateOf(LARGE_KEYS)
     override val messages = emptyFlow<String>()
     override fun savedAgo() = "12 min ago"
     override fun lost() = "Everything since 14:20 today is lost."

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -70,18 +71,19 @@ private val Dim = Color(0xA0000000)
 /** The phone's display fills the whole of `this`. A new picture only draws it again. */
 private fun DrawScope.lcd(phone: Phone) = display(phone, Rect(Offset.Zero, size))
 
-/** What the display of the phone shows now. */
+/** What the display of the phone shows now. Nothing if it is dark. */
 fun DrawScope.display(phone: Phone, at: Rect) {
     val state = phone.status.state
     val still = state == PhoneState.PAUSED || state == PhoneState.CRASHED
-    if (!still && !phone.status.shows) {
-        drawRect(Unlit, at.topLeft, at.size)
-        return
-    }
+    if (phone.status.dark) return
     phone.serial // draw again when it changes
     val left = at.left.roundToInt()
     val top = at.top.roundToInt()
-    drawImage(phone.picture, dstOffset = IntOffset(left, top), dstSize = IntSize(at.right.roundToInt() - left, at.bottom.roundToInt() - top))
+    drawImage(
+        phone.picture, dstOffset = IntOffset(left, top), dstSize = IntSize(at.right.roundToInt() - left, at.bottom.roundToInt() - top),
+        // Dots that are this large have edges.
+        filterQuality = if (at.width > phone.model.width * 3) FilterQuality.None else FilterQuality.Low,
+    )
     if (still) drawRect(Dim, at.topLeft, at.size)
 }
 
@@ -155,15 +157,16 @@ fun SkinFace(loaded: LoadedSkin, phone: Phone, keypad: Keypad, onDown: () -> Uni
             // Each layer is a node of its own, so that a new picture on the display draws only that.
             Spacer(Modifier.drawBehind { picture(loaded.idle) })
             Spacer(Modifier.drawBehind { lcd(phone) })
-            Spacer(Modifier.drawBehind { loaded.overlay?.let { picture(it) } })
+            Spacer(Modifier.drawBehind { loaded.overlay?.takeIf { !phone.status.dark }?.let { picture(it) } })
             Spacer(Modifier.drawBehind { pressed(loaded, keypad.held) })
+            Spacer(Modifier.drawBehind { loaded.lit?.takeIf { phone.status.light }?.let { picture(it) } })
             Box(Modifier.wheel(keypad), content = sign)
             for (key in order) Spacer(Modifier.pointerHoverIcon(PointerIcon.Hand).keySemantics(key, keypad))
         },
     ) { parts, constraints ->
         val fit = Fit(skin.size, IntSize(constraints.maxWidth, constraints.maxHeight))
         val front = Rect(Offset.Zero, skin.size)
-        val areas = listOf(skin.idle.area, skin.screen, skin.overlay?.area ?: skin.screen, front, skin.screen) +
+        val areas = listOf(skin.idle.area, skin.screen, skin.overlay?.area ?: skin.screen, front, skin.lit?.area ?: front, skin.screen) +
             order.map { skin.keys.getValue(it) }
         val placed = parts.mapIndexed { i, part ->
             val area = areas[i]
@@ -226,11 +229,19 @@ private val KeyText = Color(0xFFE8E8EA)
  *  cannot be loaded. The keys keep the typeface of the system. */
 @Composable
 fun LargeKeys(phone: Phone, keypad: Keypad, onDown: () -> Unit, modifier: Modifier = Modifier, sign: @Composable BoxScope.() -> Unit) {
+    val menu = Key.MENU in phone.model.keys // as on a 3310
     Column(modifier.fillMaxSize().background(Color.Black)) {
-        Box(Modifier.weight(1f).fillMaxWidth(), Alignment.TopCenter) {
+        // The key is on the top edge of the phone.
+        if (menu) FlatKey(Key.END, keypad, onDown, Modifier.align(Alignment.End).fillMaxWidth(1 / 3f).height(48.dp)) {
+            Icon(Icons.Power, null, tint = KeyText)
+        }
+        Box(Modifier.weight(1f).fillMaxWidth(), if (menu) Alignment.Center else Alignment.TopCenter) {
             Box(
-                Modifier.aspectRatio(phone.model.width / phone.model.height.toFloat(), matchHeightConstraintsFirst = true)
-                    .drawBehind { lcd(phone) }.keys(keypad, onDown, ::screenKey).wheel(keypad),
+                Modifier.aspectRatio(phone.model.shape, matchHeightConstraintsFirst = phone.model.shape < 1)
+                    .drawBehind {
+                        drawRect(Unlit)
+                        lcd(phone)
+                    }.keys(keypad, onDown, ::screenKey).wheel(keypad),
                 content = sign,
             )
         }
@@ -240,9 +251,20 @@ fun LargeKeys(phone: Phone, keypad: Keypad, onDown: () -> Unit, modifier: Modifi
                 FlatKey(soft, keypad, onDown, Modifier.weight(1f)) { KeyLabel("—") }
                 FlatKey(below, keypad, onDown, Modifier.weight(1f)) { Handset(colour, below == Key.END) }
             }
-            Side(Key.SOFT_LEFT, Key.CALL, Color(0xFF35C04A))
-            ScrollKey(keypad, onDown)
-            Side(Key.SOFT_RIGHT, Key.END, Color(0xFFE53040))
+            if (menu) {
+                FlatKey(Key.CLEAR, keypad, onDown, Modifier.weight(1f)) { KeyLabel("C") }
+                FlatKey(Key.MENU, keypad, onDown, Modifier.weight(1f)) {
+                    Spacer(Modifier.size(64.dp, 8.dp).background(Silver, RoundedCornerShape(4.dp)))
+                }
+                Column(Modifier.weight(1f)) {
+                    FlatKey(Key.UP, keypad, onDown, Modifier.weight(1f)) { KeyLabel("▴") }
+                    FlatKey(Key.DOWN, keypad, onDown, Modifier.weight(1f)) { KeyLabel("▾") }
+                }
+            } else {
+                Side(Key.SOFT_LEFT, Key.CALL, Color(0xFF35C04A))
+                ScrollKey(keypad, onDown)
+                Side(Key.SOFT_RIGHT, Key.END, Color(0xFFE53040))
+            }
         }
         Spacer(Modifier.fillMaxWidth().height(3.dp).background(Silver))
         // Like on the phone, the digit is on the outer side in the right column.
@@ -291,7 +313,7 @@ private fun KeyLabel(label: String) {
     val text = remember(label) {
         buildAnnotatedString {
             for (c in label)
-                if (c in "0123456789*#—") withStyle(SpanStyle(fontSize = 22.4.sp)) { append(c) } else append(c)
+                if (c in "0123456789*#—C") withStyle(SpanStyle(fontSize = 22.4.sp)) { append(c) } else append(c)
         }
     }
     Text(text, color = KeyText, fontSize = 14.sp, fontFamily = FontFamily.Default, maxLines = 1)

@@ -31,7 +31,7 @@ val cargo = tasks.register<Exec>("cargo") {
 
 /** See nemu.firmware in gradle.properties. */
 val firmware = tasks.register<Sync>("firmware") {
-    providers.gradleProperty("nemu.firmware").orNull?.let { from(it) { include("rm561__*", "state/*.bin") } }
+    providers.gradleProperty("nemu.firmware").orNull?.let { from(it) { include("rm561__*", "*.fls", "state/*.bin") } }
     into(bundled.map { it.dir("firmware") })
 }
 tasks.named("preBuild") { dependsOn(cargo, firmware) }
@@ -49,8 +49,8 @@ android {
         applicationId = "eu.depau.nemu.next"
         minSdk = 29
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.1.2"
+        versionCode = 4
+        versionName = "0.1.3"
         // The firmware is not ours to give away.
         if (providers.gradleProperty("nemu.firmware").isPresent) versionNameSuffix = "-private"
         ndk { abiFilters += abi }

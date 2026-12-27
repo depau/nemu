@@ -67,7 +67,14 @@ class Model(
     val parts: List<Part> = emptyList(),
     /** Where its firmware can be found. */
     val links: List<Link> = emptyList(),
-)
+    /** The shape of one pixel, width to height. */
+    pixel: Float = 1f,
+    /** What else it has: "card", "cable", "bluetooth", "fakeSim", "fakeNetwork". */
+    val can: Set<String> = emptySet(),
+) {
+    /** The shape of the display, width to height. */
+    val shape = width * pixel / height
+}
 
 /** No limit: as fast as the device can. */
 const val NO_LIMIT = 1000
@@ -90,6 +97,8 @@ data class PhoneStatus(
     val pictures: Int = 0,
     /** Its display is on. While it starts, that begins some seconds after the start. */
     val lit: Boolean = false,
+    /** The light of the display and the keys is on. */
+    val light: Boolean = false,
     /** It went off because it does not accept its IMEI. */
     val refusesImei: Boolean = false,
     /** Something was changed that it only reads at its start. */
@@ -103,6 +112,12 @@ data class PhoneStatus(
 ) {
     /** The display shows the picture. One without a light of its own does so also while the phone sleeps. */
     val shows get() = state == PhoneState.RUNNING || lit && (state == PhoneState.STARTING || state == PhoneState.SLEEPING)
+
+    /** The state for the user, to whom a phone with a picture does not sleep. */
+    val said get() = if (state == PhoneState.SLEEPING && lit) PhoneState.RUNNING else state
+
+    /** Nothing is on the display, not even the last picture. */
+    val dark get() = !shows && state != PhoneState.PAUSED && state != PhoneState.CRASHED
 }
 
 /** The phone that the screens show. All properties can be observed by Compose. */
@@ -167,6 +182,9 @@ const val QUICK_START = "quick_start"
 /** What fingers, mouse and keyboard press. */
 class Keypad(private val phone: Phone, private val haptics: Haptics) {
     private val down = mutableStateSetOf<Key>()
+
+    /** All that the phone has. */
+    val keys get() = phone.model.keys.keys
 
     /** The keys that are down now. */
     val held: Set<Key> get() = down

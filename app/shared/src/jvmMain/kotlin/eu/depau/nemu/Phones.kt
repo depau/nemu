@@ -27,6 +27,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.float
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -51,6 +52,8 @@ private fun model(json: JsonObject) = Model(
     json.list("identifiers").map { it.jsonPrimitive.content }.toSet(),
     json.list("firmwareParts").map { Part(it.jsonObject.text("name"), it.jsonObject.text("ending")) },
     json.list("firmwareLinks").map { Link(it.jsonObject.text("label"), it.jsonObject.text("host"), it.jsonObject.text("address")) },
+    json.list("pixelShape").map { it.jsonPrimitive.float }.let { (width, height) -> width / height },
+    json.list("can").map { it.jsonPrimitive.content }.toSet(),
 )
 
 private fun entry(json: JsonObject, models: List<Model>) = Entry(
@@ -232,6 +235,7 @@ class Phones(private val scope: CoroutineScope) : Store {
     override suspend fun import(file: PhoneFile, asCopy: Boolean, replaces: Entry?, progress: (Float) -> Unit) {
         val name = if (asCopy) freeName(file.name) else file.name
         val id = job(progress) { Native.importPhone(file.path, name, asCopy, replaces?.id, false) }
+        if (replaces != null) open -= replaces.id
         read()
         // Its skin may not be here.
         val new = find(id) ?: return

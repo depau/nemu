@@ -15,7 +15,9 @@ import kotlinx.serialization.json.intOrNull
 
 /** Takes the place of an id for the face that is not a package, [LargeKeys]. */
 const val LARGE_KEYS = "large_keys"
-const val BUILT_IN_SKIN = "eu.depau.nemu.rm561-onyx"
+
+/** The skin that comes with the app for a model. */
+val BUILT_IN_SKINS = mapOf("RM-561" to "eu.depau.nemu.rm561-onyx", "NHM-5" to "eu.depau.nemu.nhm5-blue")
 private const val FORMAT = 1
 
 /** A skin package: a manifest, skin.json, and its pictures. The format is described in
@@ -32,18 +34,20 @@ class Skin(
     val idle: Layer,
     val pressed: Layer?,
     val overlay: Layer?,
+    /** The light of the keys, over all others. */
+    val lit: Layer?,
     val keys: Map<Key, Rect>,
 ) {
-    val builtIn get() = id == BUILT_IN_SKIN
+    val builtIn get() = id in BUILT_IN_SKINS.values
 
     /** The picture in `file` fills `area`. */
     class Layer(val file: String, val area: Rect)
 
-    val layers get() = listOfNotNull(idle, pressed, overlay)
+    val layers get() = listOfNotNull(idle, pressed, overlay, lit)
 }
 
 /** A skin with its pictures decoded, ready to draw. */
-class LoadedSkin(val skin: Skin, val idle: ImageBitmap, val pressed: ImageBitmap?, val overlay: ImageBitmap?)
+class LoadedSkin(val skin: Skin, val idle: ImageBitmap, val pressed: ImageBitmap?, val overlay: ImageBitmap?, val lit: ImageBitmap?)
 
 /** A skin that the user wants to add. */
 class SkinCandidate(
@@ -116,6 +120,7 @@ fun readManifest(text: String, model: Model): Pair<Skin?, List<String>> {
     if (idle == null && "idle" !in bad) bad += "idle"
     val pressed = layer("pressed")
     val overlay = layer("overlay")
+    val lit = layer("lit")
 
     val areas = json["keys"] as? JsonObject
     val endLeftOut = (json["optional"] as? JsonArray)?.any { (it as? JsonPrimitive)?.contentOrNull == Key.END.id } == true
@@ -142,7 +147,7 @@ fun readManifest(text: String, model: Model): Pair<Skin?, List<String>> {
     }
     if (problems.isNotEmpty() || idle == null || screen == null) return null to problems
     return Skin(id, name, text("author"), text("license"), text("version"), front.size, screen, idle, pressed,
-        overlay, keys) to emptyList()
+        overlay, lit, keys) to emptyList()
 }
 
 private fun JsonElement?.numbers(count: Int): List<Float>? =

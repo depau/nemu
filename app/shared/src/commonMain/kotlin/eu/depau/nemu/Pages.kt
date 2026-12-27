@@ -272,7 +272,7 @@ private fun PhoneBar(phone: Phone, store: Store, open: () -> Unit) = Surface(ope
             }
             Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
                 Text(phone.name, overflow = TextOverflow.Ellipsis, maxLines = 1, style = MaterialTheme.typography.labelLarge)
-                Condition(phone.status.state)
+                Condition(phone.status.said)
             }
             FilledTonalButton(open) { Text("Open") }
         }

@@ -28,7 +28,7 @@ class FileSkins(private val added: File, private val model: Model) : Skins {
         private set
     override suspend fun all(): List<Skin> = withContext(Dispatchers.IO) {
         val own = added.listFiles().orEmpty().filter { it.isDirectory }.map { it.name }.sorted()
-        (listOf(BUILT_IN_SKIN) + own).mapNotNull { id ->
+        (listOfNotNull(BUILT_IN_SKINS[model.id]) + own).mapNotNull { id ->
             try {
                 manifest(id)
             } catch (e: IOException) {
@@ -45,7 +45,7 @@ class FileSkins(private val added: File, private val model: Model) : Skins {
     }
 
     private suspend fun read(id: String, file: String): ByteArray =
-        if (id == BUILT_IN_SKIN) Res.readBytes("files/skins/$id/$file") else File(File(added, id), file).readBytes()
+        if (id in BUILT_IN_SKINS.values) Res.readBytes("files/skins/$id/$file") else File(File(added, id), file).readBytes()
 
     private suspend fun picture(skin: Skin, layer: Skin.Layer) = read(skin.id, layer.file).decodeToImageBitmap()
 
@@ -54,9 +54,9 @@ class FileSkins(private val added: File, private val model: Model) : Skins {
         return withContext(Dispatchers.IO) {
             val skin = manifest(id)
             // All at the same time: nothing is on the screen before they are there.
-            val (idle, pressed, overlay) = listOf(skin.idle, skin.pressed, skin.overlay)
+            val (idle, pressed, overlay, lit) = listOf(skin.idle, skin.pressed, skin.overlay, skin.lit)
                 .map { layer -> async { layer?.let { picture(skin, it) } } }.awaitAll()
-            LoadedSkin(skin, idle!!, pressed, overlay)
+            LoadedSkin(skin, idle!!, pressed, overlay, lit)
         }
     }
 
@@ -70,7 +70,6 @@ class FileSkins(private val added: File, private val model: Model) : Skins {
             picture(skin, skin.idle), dstOffset = skin.idle.area.at(), dstSize = skin.idle.area.wide(),
             paint = Paint().apply { filterQuality = FilterQuality.High },
         )
-        canvas.drawRect(skin.screen.let { Rect(it.left * scale, it.top * scale, it.right * scale, it.bottom * scale) }, Paint().apply { color = Unlit })
         small
     }
 
@@ -85,8 +84,8 @@ class FileSkins(private val added: File, private val model: Model) : Skins {
                 val (skin, problems) = readManifest(text.decodeToString(), model)
                 if (skin == null) return@withContext refuse(file.name, *problems.toTypedArray())
                 val same = all().find { it.id == skin.id }
-                if (same?.builtIn == true)
-                    return@withContext refuse(skin.name, "This skin has the same id as ${same.name}, which is built in and cannot be replaced.")
+                if (skin.builtIn)
+                    return@withContext refuse(skin.name, "This skin has the same id as ${(same ?: skin).name}, which is built in and cannot be replaced.")
                 work.mkdirs()
                 File(work, "skin.json").writeBytes(text)
                 val broken = skin.layers.filter { layer ->

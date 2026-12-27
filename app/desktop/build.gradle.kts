@@ -26,7 +26,7 @@ val cargo = tasks.register<Exec>("cargo") {
 }
 /** See nemu.firmware in gradle.properties. */
 val firmware = tasks.register<Sync>("firmware") {
-    providers.gradleProperty("nemu.firmware").orNull?.let { from(it) { include("rm561__*", "state/*.bin") } }
+    providers.gradleProperty("nemu.firmware").orNull?.let { from(it) { include("rm561__*", "*.fls", "state/*.bin") } }
     into(native.map { it.dir("common/firmware") })
 }
 tasks.configureEach { if (name == "prepareAppResources") dependsOn(cargo, firmware) }

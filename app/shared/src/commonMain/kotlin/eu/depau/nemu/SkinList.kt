@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.math.min
 
 /** A row that opens to show more below it. */
 @Composable
@@ -136,7 +137,10 @@ private fun SmallLargeKeys(width: Dp, phone: Phone?) {
         val unit = size.width / 56
         drawRect(Color.Black)
         drawRect(Unlit, Offset(5 * unit, 7 * unit), Size(46 * unit, 62 * unit))
-        if (phone != null) display(phone, Rect(Offset(5 * unit, 7 * unit), Size(46 * unit, 62 * unit)))
+        if (phone != null) {
+            val height = min(62f, 46 / phone.model.shape)
+            display(phone, Rect(Offset(5 * unit, (7 + (62 - height) / 2) * unit), Size(46 * unit, height * unit)))
+        }
         drawRect(edge, style = Stroke(1.5f * unit))
         drawRect(Color(0xFFB8B8BC), Offset(20.5f * unit, 74 * unit), Size(15 * unit, 15 * unit), style = Stroke(2 * unit))
         for (row in 0..3) for (column in 0..2) {
