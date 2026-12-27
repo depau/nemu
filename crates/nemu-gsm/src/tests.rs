@@ -479,6 +479,83 @@ fn the_settings_come_as_a_text_message() {
     assert!(document.windows(12).any(|w| w == b"http://nemu/"));
 }
 
+impl Phone {
+    /// Send a message on the link for text messages, and return the answer when it is complete.
+    fn say_mail(&mut self, numbers: &mut (u8, u8), message: &[u8]) -> Vec<Vec<u8>> {
+        let (sent, got) = numbers;
+        let parts: Vec<_> = message.chunks(20).collect();
+        let (mut heard, mut partial) = (vec![], vec![]);
+        let mut take = |block: Block, got: &mut u8| {
+            if block[0] == 0x0F && block[1] & 1 == 0 {
+                assert_eq!(block[1] >> 1 & 7, *got);
+                *got = (*got + 1) % 8;
+                partial.extend(&block[3..][..usize::from(block[2] >> 2)]);
+                if block[2] & 2 == 0 {
+                    heard.push(std::mem::take(&mut partial));
+                }
+            }
+        };
+        for (i, part) in parts.iter().enumerate() {
+            let block = self.say(link::frame(0x0D, *got << 5 | *sent << 1, part, i + 1 < parts.len()));
+            *sent = (*sent + 1) % 8;
+            take(block, got);
+        }
+        for _ in 0..4 {
+            let block = self.say(link::frame(0x0F, *got << 5 | 1, &[], false));
+            take(block, got);
+        }
+        heard
+    }
+}
+
+/// CP-DATA with RP-DATA to a message centre, with an SMS-SUBMIT of 10 octets to 6368.
+fn submit(number: u8, length: u8) -> Vec<u8> {
+    let message = [&[0x21, number, 4, 0x81, 0x36, 0x86, 0, 4, length], &[number; 10][..]].concat();
+    let relay = [&[0, number, 0, 3, 0x81, 0x36, 0x86, message.len() as u8], &message[..]].concat();
+    [&[9, 1, relay.len() as u8], &relay[..]].concat()
+}
+
+#[test]
+fn a_phone_sends_text_messages() {
+    let mut p = Phone::new(0);
+    p.cell.take_texts();
+    p.call(&[&[5, 0x24, 0x74], &WHO[..]].concat());
+    assert_eq!(p.say(link::frame(1, 0x03, &[], false)), link::frame(3, 0x00, &[5, 0x21], false));
+    assert_eq!(p.say(link::frame(0x0D, 0x3F, &[], false))[..2], [0x0D, 0x73], "the phone starts the link");
+    let mut numbers = (0, 0);
+    for (number, answer) in [(1, Ok(())), (2, Err(1))] {
+        assert_eq!(p.say_mail(&mut numbers, &submit(number, 10)), [[0x89, 4]]);
+        let sent = p.cell.take_sent().unwrap();
+        assert_eq!((&sent.to[..], sent.report, &sent.text.data[..]), ("6368", Some(number), &[number; 10][..]));
+        assert_eq!(p.cell.take_sent(), None);
+        if number == 1 {
+            // it wants to send another one
+            let accepted = p.say(link::frame(1, 1 << 5 | 0, &[&[5, 0x24, 0x74], &WHO[..]].concat(), false));
+            assert_eq!(accepted[..5], [3, 1 << 5 | 1 << 1, 2 << 2 | 1, 5, 0x21]);
+            p.say(link::frame(3, 2 << 5 | 1, &[], false));
+        }
+        p.cell.answer_sent(answer.is_ok());
+        let expected = match answer {
+            Ok(()) => vec![0x89, 1, 2, 3, number],
+            Err(cause) => vec![0x89, 1, 4, 5, number, 1, cause],
+        };
+        assert_eq!(p.say_mail(&mut numbers, &[9, 4]), [expected]);
+    }
+    let releases = p.log.iter().filter(|(up, channel, _, block)| !up && *channel == Channel::Sdcch && block[3..6] == messages::RELEASE);
+    assert_eq!(releases.count(), 1, "after the last one");
+}
+
+#[test]
+fn a_damaged_text_message_is_refused() {
+    let mut p = Phone::new(0);
+    p.cell.take_texts();
+    p.call(&[&[5, 0x24, 0x74], &WHO[..]].concat());
+    p.say(link::frame(1, 0x03, &[], false));
+    p.say(link::frame(0x0D, 0x3F, &[], false));
+    assert_eq!(p.say_mail(&mut (0, 0), &submit(1, 11)), [vec![0x89, 4], vec![0x89, 1, 4, 5, 1, 1, 95]]);
+    assert_eq!(p.cell.take_sent(), None);
+}
+
 /// An independent look at the contents of all blocks, if `tshark` is installed.
 #[test]
 fn wireshark_agrees() {

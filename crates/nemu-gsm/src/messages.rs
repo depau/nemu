@@ -152,7 +152,7 @@ pub(crate) fn no_call(protocol: u8) -> Vec<u8> {
 }
 
 /// Year, month, day, hour, minute, second and zone, each as two digits, the first one low.
-fn date(utc: u64, zone: i8) -> [u8; 7] {
+pub(crate) fn date(utc: u64, zone: i8) -> [u8; 7] {
     let (days, seconds) = (utc / 86_400, utc % 86_400);
     // Days since 1 March of year 0, by eras of 400 years: Howard Hinnant, "chrono-compatible
     // low-level date algorithms".

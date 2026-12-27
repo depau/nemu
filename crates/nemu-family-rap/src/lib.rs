@@ -79,7 +79,7 @@ use nemu_core::{
 };
 use nemu_cpu_arm926::{uc_error, Cpu, RegisterARM};
 use nemu_firmware::FpsxImage;
-pub use nemu_gsm::{Network, HOST, LONGEST, PHONE};
+pub use nemu_gsm::{text, Network, HOST, LONGEST, PHONE};
 pub use nemu_profile::ProfileError;
 
 use bluetooth::{Bluetooth, BtState};
@@ -1291,6 +1291,23 @@ impl RapMachine {
     /// Has the phone not received all of [`RapMachine::send_settings`] yet?
     pub fn is_sending_settings(&self) -> bool {
         self.dsp.lock().unwrap().radio.as_ref().is_some_and(|r| r.is_sending())
+    }
+
+    /// Let the phone send text messages to the network, see [`nemu_gsm::Cell::take_texts`], and
+    /// have it save a number for the message centre if it has none: without one it does not send.
+    /// Before the first [`RapMachine::run`]. Ignored without a network.
+    pub fn take_texts(&mut self) {
+        let dsp = &mut *self.dsp.lock().unwrap();
+        if let Some(radio) = &mut dsp.radio {
+            radio.cell().take_texts();
+            dsp.requests.set_message_centre();
+        }
+    }
+
+    /// The network, for text messages. `None` without one. Messages for the phone are an input
+    /// like a key press.
+    pub fn with_cell<T>(&mut self, f: impl FnOnce(&mut nemu_gsm::Cell) -> T) -> Option<T> {
+        self.dsp.lock().unwrap().radio.as_mut().map(|radio| f(radio.cell()))
     }
 
     /// The next IP packet that the phone sends over its data connection. Between two calls of

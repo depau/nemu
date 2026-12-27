@@ -118,6 +118,11 @@ impl Radio {
         self.cell.is_sending()
     }
 
+    /// For [`crate::RapMachine::with_cell`].
+    pub fn cell(&mut self) -> &mut Cell {
+        &mut self.cell
+    }
+
     /// See [`crate::RapMachine::take_packet`].
     pub fn take_packet(&mut self) -> Option<Vec<u8>> {
         self.cell.take_packet()

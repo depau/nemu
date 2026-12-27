@@ -5,10 +5,12 @@
 //! No sockets, no threads and no clock: every call gets the guest's time in microseconds, so
 //! the same calls give the same blocks.
 //!
-//! **It connects to nothing by itself.** Calls, text messages and everything else are refused.
-//! Emergency calls are forbidden in the system information, so that a phone does not even try,
-//! and refused if it does. Nobody calls the phone either, except the network itself with the
-//! settings for packets, see [`Cell::send_settings`].
+//! **It connects to nothing by itself.** Calls and everything else are refused. Emergency calls
+//! are forbidden in the system information, so that a phone does not even try, and refused if it
+//! does. Nobody calls the phone either, except the network itself with a text message.
+//!
+//! Text messages are given to the caller, who says whether there is such a number, and brings the
+//! phone others, see [`Cell::take_texts`] and [`Cell::deliver`].
 //!
 //! A phone can open a data connection (GPRS). Its IP packets are given to the caller, who
 //! decides what becomes of them, see [`Cell::take_packet`].
@@ -27,10 +29,12 @@ mod link;
 mod messages;
 mod operator;
 mod packet;
+pub mod text;
 
 use gprs::Gprs;
 use link::Link;
 use packet::Packets;
+use text::{Heard, Mail, Sent};
 pub use gprs::{HOST, LONGEST, PHONE};
 pub use messages::Network;
 pub use packet::SLOT;
@@ -131,12 +135,20 @@ pub struct Cell {
     /// Assignments, and the first frame at which each may be complete.
     assignments: VecDeque<(u64, Block)>,
     link: Link,
-    /// The link for text messages, while one goes to the phone.
-    mail: Option<Link>,
+    /// While the phone sends text messages or gets one.
+    mail: Option<Mail>,
+    /// Phones can send text messages. Otherwise they are refused.
+    takes_texts: bool,
+    /// The one that waits for [`Cell::answer_sent`].
+    sent: Option<Sent>,
     /// The start page for the operator's message with the settings, until the phone is there.
     page: Option<String>,
-    /// That message, in parts that the phone does not have yet.
-    settings: VecDeque<Vec<u8>>,
+    /// So many of the first messages in `texts` are the operator's.
+    settings: usize,
+    /// Text messages that the phone does not have yet.
+    texts: VecDeque<Vec<u8>>,
+    /// What became of the last one from [`Cell::deliver`].
+    delivered: Option<Result<(), u8>>,
     /// When the phone was first called for that, in frames.
     called: u64,
     /// The number of the phone (IMSI) with its length, from its registration.
@@ -162,7 +174,11 @@ impl Cell {
             link: Link::default(),
             mail: None,
             page: None,
-            settings: VecDeque::new(),
+            takes_texts: false,
+            sent: None,
+            settings: 0,
+            texts: VecDeque::new(),
+            delivered: None,
             called: 0,
             identity: vec![],
             packets: Packets::default(),
@@ -206,6 +222,7 @@ impl Cell {
         self.assignments.clear();
         self.link = Link::default();
         self.mail = None;
+        self.sent = None;
         if tuned != Tuned::Packet {
             self.packets.leave();
         }
@@ -247,8 +264,11 @@ impl Cell {
         if self.tuned != Tuned::Dedicated || channel != Channel::Sdcch {
             return; // the SACCH only has measurements
         }
-        if let Some(message) = self.mail.as_mut().and_then(|mail| mail.from_phone(data)) {
-            self.answer_mail(&message);
+        if let Some(mail) = &mut self.mail {
+            if let Some(message) = mail.link.from_phone(data) {
+                let heard = mail.hear(&message);
+                self.answer_mail(heard);
+            }
         }
         if let Some(message) = self.link.from_phone(data) {
             self.answer(now, &message);
@@ -263,28 +283,63 @@ impl Cell {
 
     /// Is there a message that the phone has not received yet?
     pub fn is_sending(&self) -> bool {
-        self.page.is_some() || !self.settings.is_empty()
+        self.page.is_some() || self.settings > 0
     }
 
-    /// A message about text messages. Each one of ours is confirmed on two layers.
-    fn answer_mail(&mut self, message: &[u8]) {
-        let [_, kind, body @ ..] = message else { return };
-        match (kind, body) {
-            // confirmed by the lower layer
-            (0x04, _) => return,
-            // data: the upper one, "received"
-            (0x01, [_, 0x02, ..]) => {
-                self.settings.pop_front();
+    /// Let phones send text messages. The caller then has to look at [`Cell::take_sent`].
+    pub fn take_texts(&mut self) {
+        self.takes_texts = true;
+    }
+
+    /// The text message that the phone is sending. It waits for [`Cell::answer_sent`], up to about
+    /// half a minute.
+    pub fn take_sent(&mut self) -> Option<Sent> {
+        self.sent.take()
+    }
+
+    /// Accept the message, or refuse it because nobody has that number.
+    pub fn answer_sent(&mut self, accepted: bool) {
+        if let Some(mail) = &mut self.mail {
+            mail.answer(if accepted { Ok(()) } else { Err(text::UNKNOWN) });
+        }
+    }
+
+    /// Is the phone there, and does no other message wait for it?
+    pub fn can_deliver(&self) -> bool {
+        self.registered && self.texts.is_empty() && self.page.is_none()
+    }
+
+    /// Bring the phone a message from [`text`]. It is called until it comes.
+    pub fn deliver(&mut self, message: Vec<u8>) {
+        self.texts.push_back(message);
+    }
+
+    /// Does the phone have it, or for which cause does it not want it? 22 = it is full.
+    pub fn take_delivered(&mut self) -> Option<Result<(), u8>> {
+        self.delivered.take()
+    }
+
+    fn answer_mail(&mut self, heard: Heard) {
+        match heard {
+            Heard::Nothing => return,
+            Heard::Sent(sent) => return self.sent = Some(sent),
+            Heard::Done => {}
+            Heard::Taken(result) => {
+                self.texts.pop_front();
+                if self.settings == 0 {
+                    self.delivered = Some(result);
+                } else if result.is_err() {
+                    self.texts.drain(..self.settings - 1);
+                    self.settings = 0;
+                } else {
+                    self.settings -= 1;
+                }
+                if let (Some(next), Some(mail)) = (self.texts.front(), &mut self.mail) {
+                    return mail.bring(next);
+                }
             }
-            // or an error, on either
-            _ => self.settings.clear(),
         }
-        let Some(mail) = &mut self.mail else { return };
-        mail.send(vec![operator::SMS, 0x04]);
-        match self.settings.front() {
-            Some(part) => mail.send(part.clone()),
-            None => self.link.send(messages::RELEASE.to_vec()),
-        }
+        self.link.send(messages::RELEASE.to_vec());
     }
 
     /// A block from the phone on the packet channel.
@@ -331,9 +386,11 @@ impl Cell {
             return false;
         }
         if let Some(page) = self.page.take() {
-            self.settings = operator::settings(self.network.name(), &page, self.identity.get(1..).unwrap_or_default());
+            let settings = operator::settings(self.network.name(), &page, self.identity.get(1..).unwrap_or_default());
+            self.settings = settings.len();
+            settings.into_iter().rev().for_each(|part| self.texts.push_front(part));
         }
-        if self.settings.is_empty() {
+        if self.texts.is_empty() {
             return false;
         }
         if self.frame > self.called + CALL_AGAIN {
@@ -390,7 +447,7 @@ impl Cell {
             },
             (Tuned::Dedicated, 26) => {
                 let link = match &mut self.mail {
-                    Some(mail) if !self.link.replies() && !mail.quiet() => mail,
+                    Some(mail) if !self.link.replies() && !mail.link.quiet() => &mut mail.link,
                     _ => &mut self.link,
                 };
                 (Channel::Sdcch, link.to_phone())
@@ -418,11 +475,17 @@ impl Cell {
                 self.link.send(self.network.names(time));
             }
             // paging response
-            (messages::RR, 0x27, _) if !self.settings.is_empty() => {
-                let mut mail = Link::for_messages();
-                mail.send(self.settings[0].clone());
-                self.mail = Some(mail);
+            (messages::RR, 0x27, _) if !self.texts.is_empty() => {
+                self.mail = Some(Mail::bringing(&self.texts[0]));
                 return;
+            }
+            // CM service request for text messages, or for the next one
+            (messages::MM, 0x24, [service, ..]) if service & 0xF == 4 && self.takes_texts => {
+                match &mut self.mail {
+                    Some(mail) => mail.more = mail.more.saturating_add(1),
+                    None => self.mail = Some(Mail::taking()),
+                }
+                return self.link.send(messages::ACCEPTED.to_vec());
             }
             // IMSI detach: the phone switches off
             (messages::MM, 0x01, _) => self.registered = false,

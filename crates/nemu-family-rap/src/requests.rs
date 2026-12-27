@@ -1,7 +1,7 @@
 //! Messages from nemu to servers of the phone.
 //!
 //! The link to the DSP ([`crate::dsp`]) reaches every server of the firmware, so nemu uses it
-//! for four settings that a phone gets in the factory \[H\], and for the clock. The settings go
+//! for five settings that a phone gets in the factory \[H\], and for the clock. The settings go
 //! out at every start, and nothing before the phone asks for the transmitter. A server that
 //! does not run yet answers `F0 14`, and is asked again.
 //!
@@ -14,6 +14,8 @@
 //! | 0x1B, information | `09 00`, number of blocks, blocks: save it (0xF0472748) | `0A 00` |
 //! | 0x23, permanent settings | `04`, group, item, 0, offset, length: read | `05`, status, the item; status 0x11 = there is none |
 //! | 0x23, permanent settings | `02`, group, item, 0, length, the item: save it | `03 00` |
+//! | 0x02, text messages | `14 01 00`: the first message centre | `15 00 01 0B`, length, 6 bytes, number of blocks, blocks |
+//! | 0x02, text messages | `12 55 01 0B`, length, 6 bytes, number of blocks, blocks: save it | `13 00 00` |
 //! | 0x19, time | see [`crate::clock`]; only when the host wants something | |
 //!
 //! A block is 0x4D (9 characters) or 0x59 (15), its length, 0, the length of the text with
@@ -38,6 +40,15 @@ const SETTINGS: (u8, u8) = (0x23, 0);
 const TUNING: [u8; 6] = [0x01, 0x63, 0, 1, 0, 0];
 /// The same for the time server (0xF0E1741C) \[M\].
 const TIME: (u8, u8) = (0x19, 0x33);
+/// The same for the server for text messages. It takes any object.
+const TEXTS: (u8, u8) = (0x02, 0);
+/// Save a message centre for texts, with the number 6368 and the name "Nemu". The layout is that
+/// of Gammu (GPL-2.0-or-later, `n6510.c`, `N6510_SetSMSC`); the lengths count from the block's kind.
+const CENTRE: [u8; 53] = [
+    0x12, 0x55, 1, 0x0B, 0x32, 1, 0, 0, 0, 0xFF, 2, // no format; as long as possible
+    0x82, 0x1A, 2, 4, 3, 0x81, 0x36, 0x86, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, //
+    0x81, 0x10, 10, 0, 0, b'N', 0, b'e', 0, b'm', 0, b'u', 0, 0, 0, 0,
+];
 /// Milliseconds before a server that does not run yet is asked again \[I\].
 const RETRY: u64 = 20;
 
@@ -88,6 +99,11 @@ impl Requests {
     /// See [`crate::RapMachine::insert_fake_sim`].
     pub fn insert_fake_sim(&mut self) {
         self.open.push(Request::new(CARDS, &[0xBE, 0x25, 0, 2, 0], State::Waiting));
+    }
+
+    /// See [`crate::RapMachine::take_texts`].
+    pub fn set_message_centre(&mut self) {
+        self.open.push(Request::new(TEXTS, &[0x14, 1, 0], State::Waiting));
     }
 
     /// Was a fake SIM asked for? Only before the phone has agreed.
@@ -145,6 +161,14 @@ impl Requests {
         if *resource == TIME.0 {
             let next = self.clock.hear(now, body);
             self.open.extend(next.map(|(at, body)| Request::new(TIME, &body, State::At(at))));
+        }
+        // It has to read the card first.
+        if *resource == TEXTS.0 && body.starts_with(&[0x15, 0x0A]) {
+            self.open.push(Request::new(TEXTS, &[0x14, 1, 0], State::At(now + self.clock.hz.millis(RETRY))));
+        }
+        // The phone's user may have saved another one.
+        if *resource == TEXTS.0 && body.starts_with(&[0x15, 0]) && body.get(10) == Some(&0) {
+            self.open.push(Request::new(TEXTS, &CENTRE, State::At(now + self.clock.hz.millis(DELAY))));
         }
         // up to the end of the text, the rest is padding
         let has = |b: &Vec<u8>| body.windows(usize::from(b[3]) + 4).any(|w| *w == b[..w.len()]);
@@ -223,6 +247,29 @@ mod tests {
         requests.hear(0, &from_phone(0x1B, &[&[0x0C, 0, 2], &blocks[..]].concat()));
         assert_eq!(requests.due(u64::MAX), None);
     }
+    #[test]
+    fn a_message_centre_is_saved_only_when_there_is_none() {
+        let mut requests = Requests::new(HZ, "", false);
+        requests.set_message_centre();
+        requests.hear(0, &from_phone(MODE, &[0xF0, 0x15, 1]));
+        let read = requests.due(DELAY_INSNS).unwrap();
+        assert_eq!(read, [0x12, 0, 0x7C, 2, 0, 6, 0, 0, 1, 0x14, 1, 0]);
+        // the card is not read yet
+        requests.hear(0, &from_phone(2, &[0x15, 0x0A, 0, 0]));
+        assert_eq!(requests.due(HZ.millis(RETRY)), Some(read.clone()));
+        let empty = [0x15, 0, 1, 0x0B, 8, 1, 0xFF, 0xFF, 0, 0xFF, 0];
+        requests.hear(0, &from_phone(2, &empty));
+        assert_eq!(requests.due(DELAY_INSNS).unwrap()[9..], CENTRE);
+        requests.hear(0, &from_phone(2, &[0x13, 0, 0]));
+        assert_eq!(requests.due(u64::MAX), None);
+
+        requests.set_message_centre();
+        requests.hear(0, &from_phone(MODE, &[0xF0, 0x15, 1]));
+        assert_eq!(requests.due(DELAY_INSNS), Some(read));
+        requests.hear(0, &from_phone(2, &[0x15, 0, 1, 0x0B, 0x18, 1, 0xE0, 0, 0, 0xFF, 2, 0x82, 8, 2, 4, 3, 0x81, 0x36, 0x86]));
+        assert_eq!(requests.due(u64::MAX), None);
+    }
+
     #[test]
     fn a_phone_without_a_hardware_version_gets_one() {
         let mut requests = Requests::new(HZ, "1000", false);

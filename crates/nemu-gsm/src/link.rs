@@ -61,9 +61,9 @@ pub(crate) struct Link {
 }
 
 impl Link {
-    /// A link for text messages, which the network starts.
-    pub fn for_messages() -> Self {
-        Link { point: 3 << 2, calling: true, ..Default::default() }
+    /// A link for text messages. `calling`: the network starts it.
+    pub fn to_messages(calling: bool) -> Self {
+        Link { point: 3 << 2, calling, ..Default::default() }
     }
 
     /// Does the phone wait for an answer to the start or the end of the link?
