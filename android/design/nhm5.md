@@ -36,7 +36,7 @@ about 150 of 2.2 million pixels differ by more than 6 %, in all three states.
 |---|---|
 | `body` | Shell, the light grey band with its bowl, the cover inside the band, and the foot of the power key. Fills the viewBox. |
 | `earpiece` | The groove with five holes. |
-| `logo`, `nokia` | The plate, 150 × 32, and the logotype: five letters **drawn here** from straight lines and arcs, no longer text. |
+| `logo`, `nokia` | The plate, 155 × 32, and the logotype, see "Sources". |
 | `screen` | The glass of the display, a plain `<rect>`, 336 × 234. |
 | `screen_frame` | The edge of the glass. It lies over `screen` and gives it its shape. |
 | `navi` | The artwork of the three keys below the display. Not a touch area. |
@@ -174,7 +174,7 @@ that is the ground colour above, and it is much stronger than the keys.
 | Menu key, ovals | Silver | gradient `#f4f4ee` … `#a5a79f` (`#silver`) |
 | `C` key, double key | Grey | gradient `#e2e3dc` … `#a9aba3` (`#grey_key`) |
 | Stroke on the menu key | Blue print | `#2c9dc6` |
-| Legends | Dark green print | `#1d4a38`. `C` is an open arc, thick in the middle, and not a letter; the marks of the double key are thick rounded angles |
+| Legends | Dark green print | `#1d4a38`. `C` is a round, open "C", evenly thick, with upright ends; the marks of the double key are angles that taper to points |
 | Logotype | Matt silver on a dark grey plate | `#c6c8c2` on `#25272b`; the rim of the plate `#363940`, hardly seen |
 | Power key | Black rubber | `#2a2d35`, lighter than the real one so that it shows on black |
 
@@ -183,12 +183,16 @@ and one that is darker and bluer, `#252938` (Beamish4). The value here is as
 dark as the second and half way to the grey of the first: a dark phone with
 blue in it.
 
-## Fonts
+## Legends
 
-The legends are live text in Liberation Sans, falling back to Arimo, Arial
-and Helvetica, as in `rm561.svg`. The digits have an outline of 0.9
-units in their own colour, which makes them heavier. Render the sheets at
-build time; do not depend on fonts on the device.
+There is no live text in the drawing, so it needs no fonts. The letters and the digits 2, 3, 4, 5, 8 and 0 are
+outlines of Liberation Sans Bold (OFL 1.1), stretched: the letters are 16 units high and 22 wide (font size), the
+digits 27.4 and 32.6. The rest is drawn: the 1 has no foot, 6 and 9 have straight slanted tails, the 7 a straight leg,
+the star lies on its side, and the `#` leans.
+
+Positions and sizes are measured: photographs were laid over the drawing by the centres of the twelve keys (0.8 units
+off on average), and each sign put into the middle of the box that it fills in "Nokia 3310 Blue R7309170 (retouch).jpg".
+"European Nokia 3310.jpg" has them within a unit or two of that. All eight groups of letters gave the same font size.
 
 ## Skin package
 
@@ -208,26 +212,22 @@ of them is traced, embedded or copied.
 
 | on Commons | author | licence | used for |
 |---|---|---|---|
-| Nokia 3310 blue R7309170 wp.jpg | Smial | FAL | All proportions: the straightest one. The dots. |
+| Nokia 3310 blue R7309170 wp.jpg, and its "(retouch)" | Smial | FAL | All proportions: the straightest one. The dots. Place and shape of the legends. |
 | Nokia 3310 blue.jpg | Michael Brandtner | public domain | Proportions, a second time. The dots, the display with the light off. |
 | Nokia 3310 - Front.jpg | Beamish4 | CC BY-SA 4.0 | The blue, the display with the light off. |
 | Nokia 3310 in hand.jpg | Asimzb | CC BY-SA 3.0 | The double key. |
 | Nokia 3310 grey front.jpg | Multicherry | CC BY-SA 4.0 | Shapes, the dots. |
 | Nokia 3310 grey top.jpg | Multicherry | CC BY-SA 4.0 | The power key: about half as wide as the phone, in the middle. |
 | Nokia3310.jpg | Rtz | public domain | The light of the keys, and where it escapes. |
-| European Nokia 3310.jpg | BosnaIHercegovinaYT | CC BY-SA 4.0 | The light of the keys: which marks are lit. The logotype. |
+| European Nokia 3310.jpg | BosnaIHercegovinaYT | CC BY-SA 4.0 | The light of the keys: which marks are lit. The legends, a second time. |
 
 The size of the real phone, 48 × 113 mm, is from Nokia's own page of 2000.
 The outline, the band, the display and the keys lie within about 5 units of
 the first photograph when the drawing is laid over it.
 
-The logotype was measured in three photographs (Smial, Multicherry,
-BosnaIHercegovinaYT). The plate is 4.6 to 5.0 times as wide as high there and
-4.7 here: 150 units wide and in the middle, its upper edge 209 units below the
-top of the shell.
-The letters fill it to 5.5 units at the sides and 4.5 above and below. They
-are heavy and square-shouldered, with stems of 7.8 units, and stand 1.6 to 2.9
-units apart; the "O" is a rounded rectangle.
+The logotype is that of "Nokia wordmark.svg" on Wikimedia Commons, which has it as public domain; it is a trademark of
+Nokia. The plate is 4.8 times as wide as high in the photographs, 155 units wide here and in the middle, its upper edge
+209 units below the top of the shell. The letters fill 92 to 93 % of its width.
 
 ## Where it leaves the real phone
 
@@ -238,12 +238,10 @@ units apart; the "O" is a rounded rectangle.
 - The shell and the keys are flat colours with one gradient each, as in the
   2700 skin. The real cover falls away towards the sides and towards the
   display.
-- The digits and letters are in the font of the system, heavier and narrower
-  than the print of the phone.
 
 ## Provenance
 
 Drawn from scratch for nemu from the proportions of the real phone
-(GPL-3.0-or-later, like the rest of the repository). It contains no traced
-or embedded third-party artwork; the logotype is drawn from straight lines
-and arcs after the measurements above.
+(GPL-3.0-or-later, like the rest of the repository). The outlines of most legends are from
+Liberation Sans, the logotype from Wikimedia Commons, see above; nothing else is
+third-party artwork.
