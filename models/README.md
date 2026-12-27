@@ -42,7 +42,7 @@ A tag on a component covers its facts, unless one has its own. Nemu checks only 
 
 ## The family `rap`
 
-Pins 0x20 to 0x3F are GPIO bank 1, 0x40 to 0x4F bank 2. "Must" components are in every phone; the others mean that the phone has that part.
+Pins 0 to 0x1F are GPIO bank 0, 0x20 to 0x3F bank 1, 0x40 to 0x4F bank 2. "Must" components are in every phone; the others mean that the phone has that part.
 
 | Component | Facts |
 |---|---|
@@ -50,7 +50,7 @@ Pins 0x20 to 0x3F are GPIO bank 1, 0x40 to 0x4F bank 2. "Must" components are in
 | `cpu`, must | `clock-hz` |
 | `nor-flash`, must | `size` (32 to 128 MB), `erase-block-size`, `command-set` (`"intel"`), `manufacturer-id`, `device-id` |
 | `sdram`, must | `base`, `size` (4 to 128 MB) |
-| `lcd`, must | `width`, `height` (16 to 1024), `controller` (`"mipi-dcs"`), `panel-id` (3 bytes), `byte-time-ns` |
+| `lcd`, must | `width`, `height` (16 to 1024), `controller` (`"mipi-dcs"`), `panel-id` (3 bytes), `byte-time-ns`. `tearing-pin`, on bank 0: the display says there when it begins to show its memory anew; can be left out |
 | `keypad`, must | `row-pins`: driven by the scan. `column-pins`: read by it. `keys`: the names, for the first column all rows, then for the second and so on; `""` where there is no key |
 | `avilma`, must | `chip-id`, `irq-pin`, `power-key`: the key that hangs on this chip |
 | `betty`, must | `chip-id`, `irq-pin` |
@@ -58,6 +58,7 @@ Pins 0x20 to 0x3F are GPIO bank 1, 0x40 to 0x4F bank 2. "Must" components are in
 | `i2c-chip` | `address`, `reset-values`: pairs of a register and its value; the other registers are 0. Each needs an `id` |
 | `bcm2048` | `manufacturer-id`, `version-id`, `reset-pin`, `host-wake-pin`, `cts-pin`: Bluetooth |
 | `card-slot` | `detect-pin`: high = card in |
+| `camera` | `address` on I2C, `width` and `height` as it is mounted, lying (640x480 to 4000x4000, multiples of 4). The sensor is Nemu's own and shows what the camera of the device sees |
 | `usb`, `vibra` | none |
 
 Names of keys: `0` to `9`, `star`, `hash`, `up`, `down`, `left`, `right`, `centre`, `soft_left`, `soft_right`, `call`, `end`, `menu`, `clear`.

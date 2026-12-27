@@ -1,7 +1,7 @@
 //! Messages from nemu to servers of the phone.
 //!
 //! The link to the DSP ([`crate::dsp`]) reaches every server of the firmware, so nemu uses it
-//! for three settings that a phone gets in the factory \[H\], and for the clock. The settings go
+//! for four settings that a phone gets in the factory \[H\], and for the clock. The settings go
 //! out at every start, and nothing before the phone asks for the transmitter. A server that
 //! does not run yet answers `F0 14`, and is asked again.
 //!
@@ -12,6 +12,8 @@
 //! | 0x1B, information | `0D 00`, number of blocks, blocks: save them (0xF04738D8) | `0E 00` |
 //! | 0x1B, information | `07 00 02`: read the version of the hardware (0xF0472452) | `08`, the same |
 //! | 0x1B, information | `09 00`, number of blocks, blocks: save it (0xF0472748) | `0A 00` |
+//! | 0x23, permanent settings | `04`, group, item, 0, offset, length: read | `05`, status, the item; status 0x11 = there is none |
+//! | 0x23, permanent settings | `02`, group, item, 0, length, the item: save it | `03 00` |
 //! | 0x19, time | see [`crate::clock`]; only when the host wants something | |
 //!
 //! A block is 0x4D (9 characters) or 0x59 (15), its length, 0, the length of the text with
@@ -20,6 +22,7 @@
 //! **Without a version, the phone restarts itself when a computer starts a synchronisation**
 //! (0xF0845B4E) \[H\]. PC Suite does that some seconds after the cable is in.
 
+use crate::camera;
 use crate::clock::{Clock, ASK_TIME};
 use crate::dsp::{DELAY, DEVICE, MEDIUM, MODE};
 use crate::identity::Identity;
@@ -29,6 +32,10 @@ use crate::Hz;
 const CARDS: (u8, u8) = (0x48, 0x43);
 /// The same for the server that knows the phone's numbers.
 const INFORMATION: (u8, u8) = (0x1B, 0x39);
+/// The same for the server that keeps the permanent settings. Any object will do \[H\].
+const SETTINGS: (u8, u8) = (0x23, 0);
+/// Where the tuning of the camera is: group and item, then 0.
+const TUNING: [u8; 6] = [0x01, 0x63, 0, 1, 0, 0];
 /// The same for the time server (0xF0E1741C) \[M\].
 const TIME: (u8, u8) = (0x19, 0x33);
 /// Milliseconds before a server that does not run yet is asked again \[I\].
@@ -64,14 +71,16 @@ pub(crate) struct Requests {
     serials: Vec<Vec<u8>>,
     /// The version of the hardware for a phone that has none. Empty if the profile has none, either.
     hardware: Vec<u8>,
+    /// The phone has a camera, which needs a tuning record.
+    camera: bool,
     pub clock: Clock,
     /// The phone has asked for the transmitter.
     up: bool,
 }
 
 impl Requests {
-    pub fn new(hz: Hz, hardware: &str) -> Self {
-        let mut requests = Requests { hardware: hardware.into(), ..Requests::default() };
+    pub fn new(hz: Hz, hardware: &str, camera: bool) -> Self {
+        let mut requests = Requests { hardware: hardware.into(), camera, ..Requests::default() };
         requests.clock.hz = hz;
         requests
     }
@@ -86,7 +95,8 @@ impl Requests {
         self.open.iter().any(|r| r.message[3] == CARDS.0)
     }
 
-    /// Have the phone save these serial numbers if it has others, and a version if it has none.
+    /// Have the phone save these serial numbers if it has others, and a version and the tuning of the camera if
+    /// it has none.
     pub fn set_identity(&mut self, identity: &Identity) {
         let serials = [identity.serial.map(|s| block(0x4D, s.bytes())), identity.long_serial.map(|s| block(0x59, s.bytes()))];
         self.serials = serials.into_iter().flatten().collect();
@@ -95,6 +105,11 @@ impl Requests {
         }
         if !self.hardware.is_empty() {
             self.open.push(Request::new(INFORMATION, &[0x07, 0, 2], State::Waiting));
+        }
+        if self.camera {
+            // from the start, as much as shows that it is there
+            let read = [&[0x04], &TUNING[..], &[0, 0, 0, 0, 0, 0, 0, 0x28]].concat();
+            self.open.push(Request::new(SETTINGS, &read, State::Waiting));
         }
     }
 
@@ -141,6 +156,12 @@ impl Requests {
             let save = [&[0x09, 0, 1], &block(0x49, &self.hardware)[..]].concat();
             self.open.push(Request::new(INFORMATION, &save, State::At(now + self.clock.hz.millis(DELAY))));
         }
+        // One that is there stays, even if it is for the module of a real phone, which nemu's camera is not.
+        if *resource == SETTINGS.0 && body.starts_with(&[0x05, 0x11]) {
+            let record = camera::record();
+            let save = [&[0x02], &TUNING[..], &(record.len() as u32).to_be_bytes(), &record].concat();
+            self.open.push(Request::new(SETTINGS, &save, State::At(now + self.clock.hz.millis(DELAY))));
+        }
     }
 
     /// The next message to send by now.
@@ -175,7 +196,7 @@ mod tests {
     #[test]
     fn serial_numbers_are_saved_only_when_they_differ() {
         let identity = Identity::from_random(*b"nemu test phone 1");
-        let mut requests = Requests::new(HZ, "1000");
+        let mut requests = Requests::new(HZ, "1000", false);
         requests.set_identity(&identity);
         requests.hear(0, &from_phone(MODE, &[0xF0, 0x15, 1]));
         let read = requests.due(DELAY_INSNS).unwrap();
@@ -204,7 +225,7 @@ mod tests {
     }
     #[test]
     fn a_phone_without_a_hardware_version_gets_one() {
-        let mut requests = Requests::new(HZ, "1000");
+        let mut requests = Requests::new(HZ, "1000", false);
         requests.set_identity(&Identity::default());
         requests.hear(0, &from_phone(MODE, &[0xF0, 0x15, 1]));
         assert_eq!(requests.due(DELAY_INSNS).unwrap()[9..], [0x07, 0, 2]);
@@ -213,5 +234,25 @@ mod tests {
         assert_eq!(save[9..], *b"\x09\0\x01\x49\x0C\0\x051000\0\0\0\0");
         requests.hear(0, &from_phone(0x1B, &[0x0A, 0]));
         assert_eq!(requests.due(u64::MAX), None);
+    }
+
+    /// The record of a real module must stay: it cannot be made again.
+    #[test]
+    fn a_phone_without_a_tuning_of_its_camera_gets_one() {
+        for (status, saves) in [(0x11, true), (0, false)] {
+            let mut requests = Requests::new(HZ, "", true);
+            requests.set_identity(&Identity::default());
+            requests.hear(0, &from_phone(MODE, &[0xF0, 0x15, 1]));
+            assert_eq!(requests.due(DELAY_INSNS).unwrap()[9..], [0x04, 1, 0x63, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x28]);
+            requests.hear(0, &from_phone(0x23, &[0x05, status, 0]));
+            let save = requests.due(DELAY_INSNS);
+            assert_eq!(save.is_some(), saves);
+            if let Some(save) = save {
+                assert_eq!(save[9..20], [0x02, 1, 0x63, 0, 1, 0, 0, 0, 0, 0, 0x40]);
+                assert_eq!(save.len(), 20 + 0x40);
+                requests.hear(0, &from_phone(0x23, &[0x03, 0]));
+            }
+            assert_eq!(requests.due(u64::MAX), None);
+        }
     }
 }

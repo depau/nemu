@@ -44,6 +44,7 @@
 pub mod bluetooth;
 pub mod board;
 pub mod bootinfo;
+mod camera;
 pub mod cbus;
 pub mod clock;
 pub mod dma;
@@ -59,6 +60,7 @@ pub mod nor;
 mod radio;
 mod requests;
 pub mod secure_rom;
+mod tearing;
 pub mod udc;
 
 use std::cell::{Cell, Ref, RefCell};
@@ -72,7 +74,7 @@ use std::time::Duration;
 use chacha20::{rand_core::SeedableRng, ChaCha20Rng};
 use nemu_core::{
     usb::{Unplugged, UsbHost},
-    BlockDevice, Component, Event, Width,
+    BlockDevice, CameraFrame, Component, Event, Width,
 };
 use nemu_cpu_arm926::{uc_error, Cpu, RegisterARM};
 use nemu_firmware::FpsxImage;
@@ -84,6 +86,7 @@ pub use board::{Board, Hz, FIRMWARE_PARTS};
 use board::overlap;
 pub use bootinfo::Unfit;
 use bootinfo::{Layout, IRAM};
+use camera::{Camera, CameraState};
 use cbus::{Cbus, CbusState};
 use clock::{ClockAdvance, NextAlarm};
 use dma::{Dma, DmaState};
@@ -98,6 +101,7 @@ use mmc::{CardError, Mmc, MmcState};
 use nor::Nor;
 use radio::Radio;
 use secure_rom::SecureCall;
+use tearing::{Tearing, TearingState};
 use udc::{Port, Udc, UdcState};
 
 /// NOR window: flash offset 0 \[M\].
@@ -149,14 +153,16 @@ impl Pace {
 /// Peripheral windows (name, physical base, size), from the static MMU table
 /// at MCUSW+0x5500 \[M\]. The trace port takes the data of channel n at base + (n << 12), short
 /// ones at + 0x800; the FIQ dispatcher writes to channel 0xED. Names say what is known to live inside. The table's
-/// 0x20020000 window is split around the display controller, the 0x20030000
-/// window around the CBUS and I2C controllers, GPIO banks 1 and 2 and the DSP's
+/// 0x20020000 window is split around the camera and the display controller, the 0x20030000
+/// window around the CBUS and I2C controllers, the GPIO banks and the DSP's
 /// start bit, the 0x20040000 window around the semaphore block, the DSP's
 /// doorbell and the DMA controller.
-pub const PERIPHERALS: [(&str, u32, u32); 38] = [
+pub const PERIPHERALS: [(&str, u32, u32); 41] = [
     ("block-14000000", 0x1400_0000, 0x1000),
     ("block-20010000", 0x2001_0000, 0x1000),
-    ("block-20020000", 0x2002_0000, 0x2200),
+    ("block-20020000", 0x2002_0000, 0x700),
+    ("camera", camera::BASE, camera::SIZE),
+    ("block-20020000", 0x2002_0740, 0x1AC0),
     ("lcd", lcd::BASE, lcd::SIZE),
     ("block-20020000", 0x2002_2220, 0xDE0),
     ("block-20030000", 0x2003_0000, 0x700),
@@ -169,8 +175,9 @@ pub const PERIPHERALS: [(&str, u32, u32); 38] = [
     ("gpio-2", gpio::OUTPUT_BASE, 0x10),
     ("pin-mux (0x20031C00)", 0x2003_1CE0, 0x14),
     ("keypad", keypad::DIRECTION_BASE, 8),
-    ("pin-mux (0x20031C00)", 0x2003_1CFC, 0x80),
-    ("keypad", keypad::INPUT_BASE, 0x44),
+    ("pin-mux (0x20031C00)", 0x2003_1CFC, 0x44),
+    ("gpio-0", tearing::BASE, 0x40),
+    ("keypad", keypad::INPUT_BASE, 0x40),
     ("gpio-2", gpio::INPUT_BASE, 0x40),
     ("pin-mux (0x20031C00)", 0x2003_1E00, 0x400),
     ("i2c", i2c::BASE, 0x40),
@@ -597,16 +604,23 @@ struct Devices<'a> {
     mmc: &'a Arc<Mutex<MmcState>>,
     udc: &'a Arc<Mutex<UdcState>>,
     reset: &'a Arc<AtomicBool>,
+    tearing: &'a Arc<Mutex<TearingState>>,
+    camera: &'a Option<Arc<Mutex<CameraState>>>,
 }
 
 impl PhysBus {
     fn new(board: &Board, nor: Rc<[u8]>, layout: &Layout, devices: Devices) -> Self {
-        let Devices { log, timers, i2c, cbus, bt, dsp, lcd, keypad, mmc, udc, reset } = devices;
+        let Devices { log, timers, i2c, cbus, bt, dsp, lcd, keypad, mmc, udc, reset, tearing, camera } = devices;
         let intc = &bt.intc;
         let pins = Arc::new(Mutex::new(GpioState::default()));
         let mut regs = nemu_core::Bus::new();
         for (name, base, size) in PERIPHERALS {
             let comp: Box<dyn Component> = match name {
+                "camera" => match camera {
+                    Some(camera) => Box::new(Camera { state: camera.clone(), intc: intc.clone() }),
+                    None => Box::new(MmioLogger { name, base, log: log.clone() }),
+                },
+                "gpio-0" => Box::new(Tearing { state: tearing.clone(), timers: timers.clone(), intc: intc.clone(), log: log.clone() }),
                 "intc" => Box::new(RapIntc::new(intc.clone(), log)),
                 "timers" => Box::new(RapTimers {
                     start: base - TIMERS_BASE,
@@ -798,6 +812,21 @@ impl PhysBus {
         true
     }
 
+    /// Store bytes in RAM for a DMA channel. False, and nothing is stored, if they do not all lie in the same RAM.
+    fn store_ram_block(&mut self, addr: u32, bytes: &[u8]) -> bool {
+        let Some(w) = self.window(addr).map(|i| &mut self.windows[i]) else { return false };
+        let at = (addr - w.base) as usize;
+        let Backing::Ram(ram) = &mut w.backing else { return false };
+        let Some(to) = ram.get_mut(at..at + bytes.len()) else { return false };
+        to.copy_from_slice(bytes);
+        let end = addr + bytes.len() as u32;
+        match self.code_changes.last_mut() {
+            Some(r) if r.end == addr => r.end = end,
+            _ => self.code_changes.push(addr..end),
+        }
+        true
+    }
+
     /// Store a byte in RAM for a DMA channel; false for anything else.
     fn store_ram(&mut self, addr: u32, byte: u8) -> bool {
         let stored = self.classify(addr) == Region::Ram && self.store(addr, [byte]).is_ok();
@@ -926,6 +955,7 @@ pub struct RapMachine {
     pub lcd: Arc<Mutex<LcdState>>,
     keypad: Arc<Mutex<KeypadState>>,
     mmc: Arc<Mutex<MmcState>>,
+    camera: Option<Arc<Mutex<CameraState>>>,
     /// The computer at the other end of the USB cable.
     usb: Rc<RefCell<Option<Arc<Mutex<dyn UsbHost>>>>>,
     /// IRQ exception entries performed by [`RapMachine::run`].
@@ -1006,6 +1036,8 @@ impl RapMachine {
         let usb: Rc<RefCell<Option<Arc<Mutex<dyn UsbHost>>>>> = Default::default();
         let reset: Arc<AtomicBool> = Default::default();
         let faults: Rc<Cell<Faults>> = Default::default();
+        let tearing = Arc::new(Mutex::new(TearingState::new(board)));
+        let camera = board.camera.as_ref().map(|c| Arc::new(Mutex::new(CameraState::new(c.size, board.hz))));
         let devices = Devices {
             log: &mmio,
             timers: &timers,
@@ -1018,6 +1050,8 @@ impl RapMachine {
             mmc: &mmc,
             udc: &udc,
             reset: &reset,
+            tearing: &tearing,
+            camera: &camera,
         };
         let mut phys = PhysBus::new(board, nor, layout, devices);
         for &(base, size) in ram {
@@ -1032,6 +1066,7 @@ impl RapMachine {
         let (chip, coprocessor, display) = (bt, dsp.clone(), lcd.clone());
         let (i2c_bus, power, memory, card) = (i2c.clone(), cbus.clone(), bus.clone(), mmc.clone());
         let (controller, cable) = (udc, usb.clone());
+        let eye = camera.clone();
         // Devices act and interrupts are checked once per counter tick. Register accesses in
         // between get the time from `Bus::set_time`.
         let (speed, stops) = (pace.clone(), reset.clone());
@@ -1069,7 +1104,19 @@ impl RapMachine {
             }
             let alarm = avilma.chip_read(cbus::AVILMA, 5);
             drop(avilma);
-            i2c_bus.lock().unwrap().poll(now, &mut lines.lock().unwrap());
+            tearing.lock().unwrap().poll(now, &mut lines.lock().unwrap());
+            let mut i2c = i2c_bus.lock().unwrap();
+            i2c.poll(now, &mut lines.lock().unwrap());
+            if let (Some(eye), Some(sensor)) = (&eye, i2c.sensor()) {
+                eye.lock().unwrap().poll(
+                    now,
+                    sensor,
+                    &mut chip.dma.lock().unwrap(),
+                    &mut memory.borrow_mut(),
+                    &mut lines.lock().unwrap(),
+                );
+            }
+            drop(i2c);
             let mut dsp = coprocessor.lock().unwrap();
             dsp.requests.clock.register = alarm;
             dsp.poll(now, &mut memory.borrow_mut(), &mut lines.lock().unwrap());
@@ -1126,7 +1173,7 @@ impl RapMachine {
         .unwrap();
         cpu.set_pc((board.program_va + layout.entry).into()).unwrap();
         let applications = secure_rom::Applications { crypt: layout.pa_crypt, esn: layout.pa_esn };
-        RapMachine { board: board.clone(), applications, cpu, mmio, intc, timers, i2c, cbus, bluetooth, dsp, lcd, keypad, mmc, usb, irq_count: 0, secure_calls: Vec::new(), synthetic_drm_key: board.synthetic_drm_key, identity: Identity::default(), random: None, bus, pace, reset, faults, poll }
+        RapMachine { board: board.clone(), applications, cpu, mmio, intc, timers, i2c, cbus, bluetooth, dsp, lcd, keypad, mmc, camera, usb, irq_count: 0, secure_calls: Vec::new(), synthetic_drm_key: board.synthetic_drm_key, identity: Identity::default(), random: None, bus, pace, reset, faults, poll }
     }
 
     /// What it was made from.
@@ -1251,6 +1298,23 @@ impl RapMachine {
     pub fn remove_card(&mut self) -> Option<Box<dyn BlockDevice>> {
         self.keypad.lock().unwrap().set_card(false, &mut self.intc.lock().unwrap());
         self.mmc.lock().unwrap().remove()
+    }
+
+    /// Does the phone want pictures of the host's camera now? Never without a camera. It goes on
+    /// for a moment after the phone has switched the camera off, because it often does so only to change its settings.
+    pub fn wants_camera(&self) -> bool {
+        self.camera.as_ref().is_some_and(|c| c.lock().unwrap().wanted())
+    }
+
+    /// What the host's camera sees now, in the place of the last picture, which comes back in `frame` for its
+    /// memory. Ignored unless [`RapMachine::wants_camera`]. The phone takes 15 pictures in a second of its
+    /// time; it sees the same one again if there is no new one, and black before the first.
+    ///
+    /// The phone holds it upright and sees its middle in its own shape, 3 to 4. An input like a key press.
+    pub fn set_camera_frame(&mut self, frame: &mut CameraFrame) {
+        if let Some(camera) = &self.camera {
+            camera.lock().unwrap().set_frame(frame);
+        }
     }
 
     /// Connect the phone to a computer with the USB cable, before the start or while it runs.

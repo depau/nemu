@@ -76,6 +76,8 @@ model "RM-561" format=1 family="rap" name="Nokia 2700 classic" {
         panel-id 0x01 0x80 0x52 evidence="I"
         // 23 ms for a frame. The driver gives up after 80 ms.
         byte-time-ns 100 evidence="I"
+        // Before a picture of the camera the driver waits for a pulse here.
+        tearing-pin 0x19
     }
 
     // On pins 0x20 to 0x3F. Rows are driven low one at a time; a column is low where a key is
@@ -128,8 +130,10 @@ model "RM-561" format=1 family="rap" name="Nokia 2700 classic" {
         // Register 4 is the version. Linux knows 1 and 2; the firmware checks bits 4..7 only.
         reset-values 4 2 evidence="I"
     }
-    // Not here: the camera, probably at I2C address 0x10. The firmware tries it 26 times and
-    // goes on without an answer (lori47).
+    // 2 megapixels (service manual), a module of the maker 0x09 with the number 0x4B2F in a real phone.
+    // The sensor here is nemu's own, see docs/research/2026-12-27-rm561-camera.md. Without this
+    // component the phone says "Camera on standby", as it does with a broken one.
+    component "camera" address=0x10 width=1600 height=1200 evidence="H"
 
     // Bluetooth and FM radio. The patch the firmware loads into it says "BCM2048A1". If it
     // stays silent for 2.5 s, the firmware resets (docs/bringup/rm561-boot-log.md).

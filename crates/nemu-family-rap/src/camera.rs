@@ -1,0 +1,495 @@
+//! The camera: a sensor on I2C and, in the chipset, the interface that its pictures come through.
+//!
+//! **The sensor** is nemu's own and like no real one, with a maker's number that no known one has. It
+//! speaks SMIA, the standard that Nokia made with ST, and which the firmware can drive without knowing the
+//! module: everything that it needs to know stands in the sensor's registers. It only wants a tuning
+//! record in the phone's settings whose name is that of the module ([`record`]); the factory writes one for
+//! the real module. Real makers' numbers are to be avoided: for some, the firmware has code of their own.
+//!
+//! A picture is two lines that say with which settings it was taken, then the pixels behind their
+//! colour filters, green and red in the first row, blue and green in the second. Eight bits each,
+//! without gamma, 16 = black. The bytes of every word come in the other order. All of that is \[H\].
+//! The camera sits in the phone turned by 90 degrees, as is usual.
+//!
+//! **The interface**, from the driver in mcusw 09.98 and its use in runs \[H\]:
+//!
+//! | Offset | Meaning |
+//! |---|---|
+//! | `+0x14` | 0x78 is written \[I: format\] |
+//! | `+0x18` | bit 0 off and on before each picture |
+//! | `+0x1C` | data, for a one-shot DMA channel |
+//! | `+0x20` | status, cleared when read: bit 3 = end of a picture; bits 11 and 12 must always be set; 0x740 are errors |
+//! | `+0x24` | interrupt mask, 1 = off |
+//! | `+0x28` | bit 0 = on |
+//!
+//! The DMA channel wants more bytes than a picture has. At its end the firmware takes the count that is left,
+//! and starts the channel anew while it works on the picture. What comes in between is lost, as with a real
+//! camera. Without pictures for 2 s it starts the camera again.
+
+use std::sync::{Arc, Mutex};
+
+use nemu_core::{CameraFrame, Component, Width};
+
+use crate::{dma::DmaState, intc::IntcState, Hz, PhysBus};
+
+pub(crate) const BASE: u32 = 0x2002_0700;
+pub(crate) const SIZE: u32 = 0x40;
+pub(crate) const DATA: u32 = BASE + 0x1C;
+const STATUS: u32 = 0x20;
+const MASK: u32 = 0x24;
+/// Interrupt line \[H\].
+const IRQ: u32 = 115;
+const END: u32 = 1 << 3;
+/// The firmware counts a status without these as an error.
+const GOOD: u32 = 3 << 11;
+const INTERRUPTS: u32 = 0x3FF;
+
+/// Pictures in a second \[I\]. What the firmware sets for it is not worked out: more would only cost
+/// the host more, and the firmware is content with this.
+const RATE: u64 = 15;
+/// The camera is still wanted so long after its last picture, in milliseconds of the phone's
+/// time: the firmware stops it for a moment between the viewfinder and a photo.
+const LINGER: u64 = 1000;
+/// Lines of exposure times gain that leave a picture as bright as the host gave it. The host's camera has set
+/// its brightness itself; the firmware finds its way here within some pictures.
+const NOMINAL: u64 = 6000;
+/// How dark black is.
+const BLACK: u8 = 16;
+
+const MAKER: u8 = 0x0F;
+const MODEL: u16 = 0x1234;
+const REVISION: u8 = 1;
+
+// registers of the sensor
+const STREAM: usize = 0x0100;
+const RESET: usize = 0x0103;
+const EXPOSURE: usize = 0x0202;
+const GAIN: usize = 0x0204;
+const LEFT: usize = 0x0344;
+const TOP: usize = 0x0346;
+const WIDTH: usize = 0x034C;
+const HEIGHT: usize = 0x034E;
+const SCALING: usize = 0x0400;
+const SCALE: usize = 0x0404;
+const REGISTERS: usize = 0x2000;
+
+/// The registers after a reset that say what the sensor can do, besides those with its size.
+#[rustfmt::skip]
+const VALUES: [(usize, u16); 55] = [
+    (0x0000, MODEL), (0x0002, u16::from_be_bytes([REVISION, MAKER])),
+    (0x0004, 0x0A00), // SMIA version 1.0
+    (0x0006, 0x0000), // green and red first
+    (0x0008, 4 * BLACK as u16),
+    // the two lines before a picture, and what is in the rows
+    (0x0040, 0x0112), (0x0044, 0x1002),
+    // gain in 1/16, 1 to 16
+    (0x0080, 1), (0x0084, 0x10), (0x0086, 0x100), (0x0088, 1), (0x008C, 1), (0x0092, 0x10),
+    // two formats: 10 bits and 8 bits; the firmware takes the second
+    (0x00C0, 0x0102), (0x00C2, 0x0A0A), (0x00C4, 0x0808),
+    // the four digital gains are 1
+    (0x020E, 0x100), (0x0210, 0x100), (0x0212, 0x100), (0x0214, 0x100),
+    // no pixels are left out
+    (0x0380, 1), (0x0382, 1), (0x0384, 1), (0x0386, 1),
+    (0x0404, 0x10),
+    // shortest exposure, and how much shorter than a picture the longest is
+    (0x1000, 1), (0x1004, 1), (0x1006, 1), (0x1008, 1), (0x100A, 1),
+    // dividers and multipliers of the clocks
+    (0x1108, 1), (0x110A, 4), (0x1114, 8), (0x1116, 0x60), (0x1120, 1), (0x1122, 2), (0x1134, 8), (0x1136, 10),
+    // the longest picture and line, and the shortest pauses
+    (0x1142, 0xFFFF), (0x1146, 0xFFFF), (0x1148, 200), (0x114A, 16),
+    (0x1180, 0), (0x1182, 0),
+    // it can make pictures smaller, in both directions by the same 16/16 to 16/128
+    (0x1200, 2), (0x1204, 0x10), (0x1206, 0x80), (0x1208, 1),
+    // its colours are those of the picture already
+    (0x1400, 0x100), (0x1408, 0x100), (0x1410, 0x100),
+    // nothing of these yet
+    (STREAM, 0), (EXPOSURE, 0), (GAIN, 0), (SCALING, 0),
+];
+/// Limits of the clocks in MHz. The firmware refuses a sensor that it finds no setting for.
+const CLOCKS: [(usize, f32); 10] = [
+    (0x1100, 6.0), (0x1104, 27.0), (0x110C, 6.0), (0x1110, 12.0), (0x1118, 80.0), (0x111C, 700.0), (0x1124, 80.0),
+    (0x1128, 700.0), (0x112C, 8.0), (0x1130, 70.0),
+];
+/// The registers that the lines before a picture repeat.
+const REPEATED: [(usize, usize); 12] = [
+    (0x0000, 0x10), (0x0040, 8), (0x0080, 0x14), (0x0200, 0x10), (0x0300, 0x0C), (0x0340, 0x10), (0x0380, 8), (0x0400, 6),
+    (0x1000, 0x0C), (0x1140, 4), (0x1200, 8), (0x1400, 0x12),
+];
+
+/// The tuning record for the sensor, for group 0x163 of the permanent settings, item 1. Its only block sets a
+/// register of the sensor to what it has: with none, the firmware refuses the record \[H\].
+pub(crate) fn record() -> Vec<u8> {
+    let mut r = vec![0; 0x40];
+    r[..4].copy_from_slice(&30u32.to_be_bytes()); // version
+    r[4..8].copy_from_slice(&0x40u32.to_be_bytes());
+    let name = format!("NIMMIIIIRRFF{MAKER:02X}{MODEL:04X}{REVISION:02X}");
+    r[8..][..name.len()].copy_from_slice(name.as_bytes());
+    r[0x28..][..6].copy_from_slice(b"Nemu 1");
+    r[0x34] = 1; // blocks
+    r[0x3B] = 3; // block 0 has 3 bytes: register 0, value 0
+    r
+}
+
+/// The sensor. Its registers have numbers of two bytes.
+pub(crate) struct Sensor {
+    size: [u16; 2],
+    regs: Vec<u8>,
+    pointer: u16,
+}
+
+impl Sensor {
+    pub fn new(size: [u16; 2]) -> Self {
+        let mut s = Sensor { size, regs: vec![0; REGISTERS], pointer: 0 };
+        s.reset();
+        s
+    }
+
+    fn reset(&mut self) {
+        let [w, h] = self.size;
+        let sizes = [
+            (WIDTH, w), (HEIGHT, h), (0x0042, 0x5000 | w), (0x0046, 0x5000 | h), (0x1140, h + 16), (0x1144, w + 200),
+            (0x1184, w - 1), (0x1186, h - 1),
+        ];
+        self.regs.fill(0);
+        for (at, value) in VALUES.into_iter().chain(sizes) {
+            self.regs[at..at + 2].copy_from_slice(&value.to_be_bytes());
+        }
+        for (at, value) in CLOCKS {
+            self.regs[at..at + 4].copy_from_slice(&value.to_be_bytes());
+        }
+    }
+
+    pub fn read(&mut self) -> u8 {
+        let value = self.regs.get(usize::from(self.pointer)).copied().unwrap_or(0);
+        self.pointer = self.pointer.wrapping_add(1);
+        value
+    }
+
+    /// Byte `n` of a transfer: the first two are the number of a register.
+    pub fn write(&mut self, n: usize, byte: u8) {
+        if n < 2 {
+            self.pointer = self.pointer << 8 | u16::from(byte);
+            return;
+        }
+        if let Some(r) = self.regs.get_mut(usize::from(self.pointer)) {
+            *r = byte;
+        }
+        if usize::from(self.pointer) == RESET && byte & 1 != 0 {
+            self.reset();
+        }
+        self.pointer = self.pointer.wrapping_add(1);
+    }
+
+    fn get(&self, at: usize) -> usize {
+        usize::from(u16::from_be_bytes([self.regs[at], self.regs[at + 1]]))
+    }
+
+    fn streams(&self) -> bool {
+        self.regs[STREAM] & 1 != 0
+    }
+
+    /// The lines before a picture: a tag before each byte, 0xAA and 0xA5 for the two halves of
+    /// a register's number, 0x5A for the value of the next one, 7 = nothing more.
+    fn settings(&self, size: [usize; 2], mut put: impl FnMut(u8)) {
+        put(0x0A);
+        for (from, count) in REPEATED {
+            let [high, low] = (from as u16).to_be_bytes();
+            [0xAA, high, 0xA5, low].into_iter().for_each(&mut put);
+            for at in from..from + count {
+                let of = |n: usize| (0x5000 | n as u16).to_be_bytes()[at & 1];
+                // the size of this picture, not of the largest one
+                let value = match at {
+                    0x42 | 0x43 => of(size[0]),
+                    0x46 | 0x47 => of(size[1]),
+                    _ => self.regs[at],
+                };
+                put(0x5A);
+                put(value);
+            }
+        }
+    }
+}
+
+/// The interface, and what the host's camera sees.
+pub(crate) struct CameraState {
+    size: [usize; 2],
+    period: u64,
+    linger: u64,
+    regs: [u32; SIZE as usize / 4],
+    status: u32,
+    /// When the next picture is there; 0 = the sensor stands still.
+    next: u64,
+    /// Nobody needs the host's camera from then on.
+    wanted_until: u64,
+    frame: CameraFrame,
+    // Kept for their memory: a picture as the sensor sends it, and where each column and row is
+    // in the host's planes.
+    raw: Vec<u8>,
+    columns: Vec<[usize; 2]>,
+    rows: Vec<[usize; 2]>,
+}
+
+impl CameraState {
+    pub fn new(size: [u16; 2], hz: Hz) -> Self {
+        CameraState {
+            size: size.map(usize::from),
+            period: hz.0 / RATE,
+            linger: hz.millis(LINGER),
+            regs: Default::default(),
+            status: 0,
+            next: 0,
+            wanted_until: 0,
+            frame: CameraFrame::default(),
+            raw: Vec::new(),
+            columns: Vec::new(),
+            rows: Vec::new(),
+        }
+    }
+
+    pub fn wanted(&self) -> bool {
+        self.wanted_until != 0
+    }
+
+    /// See [`crate::RapMachine::set_camera_frame`].
+    pub fn set_frame(&mut self, frame: &mut CameraFrame) {
+        if self.wanted() {
+            std::mem::swap(&mut self.frame, frame);
+        }
+    }
+
+    fn update_irq(&self, intc: &mut IntcState) {
+        intc.set_line(IRQ, self.status & !self.regs[MASK as usize / 4] & INTERRUPTS != 0);
+    }
+
+    pub fn poll(&mut self, now: u64, sensor: &Sensor, dma: &mut DmaState, bus: &mut PhysBus, intc: &mut IntcState) {
+        if !sensor.streams() {
+            self.next = 0;
+            if self.wanted() && now >= self.wanted_until {
+                self.wanted_until = 0;
+                self.frame.clear(); // the next time must not begin with an old picture
+            }
+            return;
+        }
+        if self.next == 0 {
+            self.next = now + self.period;
+        }
+        self.wanted_until = now + self.linger;
+        if now < self.next {
+            return;
+        }
+        self.next = now + self.period;
+        if dma.listens(DATA) {
+            self.expose(sensor);
+            dma.run_from(DATA, &self.raw, bus, intc);
+        }
+        self.status |= END;
+        self.update_irq(intc);
+    }
+
+    /// Take a picture into `raw`.
+    fn expose(&mut self, sensor: &Sensor) {
+        // the firmware asks for a few pixels more than there are
+        let [width, height] = [(WIDTH, 0), (HEIGHT, 1)].map(|(at, i)| sensor.get(at).min(self.size[i] + 64) & !3);
+        self.raw.clear();
+        self.raw.resize(width * (height + 2), BLACK);
+        let settings = &mut self.raw[..2 * width];
+        settings.fill(7);
+        let mut at = 0;
+        sensor.settings([width, height], |byte| {
+            if let Some(b) = settings.get_mut(at ^ 3) {
+                *b = byte;
+            }
+            at += 1;
+        });
+        let scale = if sensor.get(SCALING) != 0 { sensor.get(SCALE) } else { 16 };
+        let [left, top] = [LEFT, TOP].map(|at| sensor.get(at));
+        if self.frame.size[0] == 0 {
+            return;
+        }
+
+        // The part of the host's picture that has the sensor's shape, from its middle, as it lies in the sensor.
+        // Upright needs `rotation`, and the sensor is a quarter turn behind that.
+        let turn = (self.frame.rotation + 270) % 360;
+        let [w, h] = self.frame.size;
+        let lying = if turn % 180 == 0 { [w, h] } else { [h, w] };
+        let [sw, sh] = self.size;
+        let part = if lying[0] * sh > lying[1] * sw { [lying[1] * sw / sh, lying[1]] } else { [lying[0], lying[0] * sh / sw] };
+        let half = w.div_ceil(2);
+        // Where pixel `n` in this direction is, in the brightness and in the colours. The sum of a column's
+        // and a row's place is that of a pixel.
+        let place = |n: usize, first: usize, axis: usize| {
+            let on_sensor = (first + n * scale / 16).min(self.size[axis] - 1);
+            let at = (lying[axis] - part[axis]) / 2 + on_sensor * part[axis] / self.size[axis];
+            // along the host's rows or its columns, and from which end
+            let along_x = (axis == 0) == (turn % 180 == 0);
+            let back = match turn {
+                0 => false,
+                90 => axis == 0,
+                180 => true,
+                _ => axis == 1,
+            };
+            let at = if back { lying[axis] - 1 - at } else { at };
+            if along_x { [at, at / 2 * 2] } else { [at * w, at / 2 * half * 2] }
+        };
+        self.columns.clear();
+        self.columns.extend((0..width).map(|x| place(x, left, 0)));
+        self.rows.clear();
+        self.rows.extend((0..height).map(|y| place(y, top, 1)));
+
+        // brightness of the screen to that of the scene: x to the power of 2.2, in whole numbers so that it is the
+        // same everywhere, times the exposure
+        let light = (sensor.get(EXPOSURE) * sensor.get(GAIN)) as u64;
+        let levels: [u8; 256] = std::array::from_fn(|i| {
+            let i = i as u64;
+            let linear = i * i * (4 * 255 + i) * (255 - u64::from(BLACK)) * light / (5 * 255 * 255 * 255 * NOMINAL);
+            (linear + u64::from(BLACK)).min(255) as u8
+        });
+        let (luma, chroma) = (&self.frame.luma[..], &self.frame.chroma[..]);
+        for (y, (row, out)) in self.rows.iter().zip(self.raw[2 * width..].chunks_exact_mut(width.max(1))).enumerate() {
+            let pixel = |column: &[usize; 2]| {
+                let at = column[1] + row[1];
+                (i32::from(luma[column[0] + row[0]]), i32::from(chroma[at]) - 128, i32::from(chroma[at + 1]) - 128)
+            };
+            let level = |v: i32| levels[v.clamp(0, 255) as usize];
+            let green = |(y, u, v): (i32, i32, i32)| level(y - ((88 * u + 183 * v) >> 8));
+            let red = |(y, _, v): (i32, i32, i32)| level(y + ((359 * v) >> 8));
+            let blue = |(y, u, _): (i32, i32, i32)| level(y + ((454 * u) >> 8));
+            for (columns, word) in self.columns.chunks_exact(4).zip(out.chunks_exact_mut(4)) {
+                let [a, b, c, d] = std::array::from_fn(|i| pixel(&columns[i]));
+                // the last pixel first
+                word.copy_from_slice(&if y % 2 == 0 {
+                    [red(d), green(c), red(b), green(a)]
+                } else {
+                    [green(d), blue(c), green(b), blue(a)]
+                });
+            }
+        }
+    }
+}
+
+/// Registers of the interface.
+pub(crate) struct Camera {
+    pub state: Arc<Mutex<CameraState>>,
+    pub intc: Arc<Mutex<IntcState>>,
+}
+
+impl Component for Camera {
+    fn read(&mut self, offset: u32, _: Width) -> u32 {
+        let mut s = self.state.lock().unwrap();
+        if offset != STATUS {
+            return s.regs[offset as usize / 4];
+        }
+        let status = std::mem::take(&mut s.status);
+        s.update_irq(&mut self.intc.lock().unwrap());
+        status | GOOD
+    }
+
+    fn write(&mut self, offset: u32, value: u32, _: Width) {
+        let mut s = self.state.lock().unwrap();
+        s.regs[offset as usize / 4] = value;
+        s.update_irq(&mut self.intc.lock().unwrap());
+    }
+
+    fn name(&self) -> &str {
+        "camera"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SIZE: [u16; 2] = [16, 8];
+
+    fn set(sensor: &mut Sensor, at: usize, value: u16) {
+        for (n, byte) in (at as u16).to_be_bytes().into_iter().chain(value.to_be_bytes()).enumerate() {
+            sensor.write(n, byte);
+        }
+    }
+
+    /// The pixels as red, green and blue of each two by two, with the words put right.
+    fn pixels(raw: &[u8], width: usize) -> Vec<[u8; 3]> {
+        let at = |x: usize, y: usize| raw[((y + 2) * width + x) ^ 3];
+        let height = raw.len() / width - 2;
+        let twos = (0..height / 2).flat_map(|y| (0..width / 2).map(move |x| (2 * x, 2 * y)));
+        twos.map(|(x, y)| [at(x + 1, y), at(x, y), at(x, y + 1)]).collect()
+    }
+
+    /// An upright picture, red at the top left, white elsewhere, comes to lie with that corner at the bottom left,
+    /// however the host's camera is turned.
+    #[test]
+    fn a_picture_is_turned_for_the_sensor() {
+        let mut sensor = Sensor::new(SIZE);
+        set(&mut sensor, EXPOSURE, 6000 / 16);
+        set(&mut sensor, GAIN, 16);
+        // the corner of the upright picture, 8 x 16, in one that has to be turned by so much
+        for (rotation, size, corner) in [(0, [8, 16], (0, 0)), (90, [16, 8], (0, 4)), (180, [8, 16], (4, 12)), (270, [16, 8], (12, 0))] {
+            let mut camera = CameraState::new(SIZE, Hz(235_000_000));
+            let [w, h] = size;
+            let red = |x: usize, y: usize| (corner.0..corner.0 + 4).contains(&x) && (corner.1..corner.1 + 4).contains(&y);
+            let luma = (0..w * h).map(|i| if red(i % w, i / w) { 76 } else { 255 }).collect();
+            let chroma = (0..w * h / 4).flat_map(|i| if red(i % (w / 2) * 2, i / (w / 2) * 2) { [85, 255] } else { [128, 128] }).collect();
+            camera.frame = CameraFrame { size, rotation, luma, chroma };
+            camera.expose(&sensor);
+            for (i, [r, g, b]) in pixels(&camera.raw, 16).into_iter().enumerate() {
+                let corner = i % 8 < 2 && i / 8 >= 2;
+                assert!(r > 250 && (g < 20) == corner && (b < 20) == corner, "{rotation}, {i}: {r} {g} {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn exposure_makes_it_brighter_and_no_picture_is_black() {
+        let mut sensor = Sensor::new(SIZE);
+        let mut camera = CameraState::new(SIZE, Hz(235_000_000));
+        set(&mut sensor, GAIN, 16);
+        set(&mut sensor, EXPOSURE, 100);
+        camera.expose(&sensor);
+        assert!(pixels(&camera.raw, 16).iter().all(|p| *p == [BLACK; 3]));
+        camera.frame = CameraFrame { size: [16, 8], rotation: 90, luma: vec![128; 128], chroma: vec![128; 64] };
+        let mut levels = [100, 200, 0xFFFF].map(|lines| {
+            set(&mut sensor, EXPOSURE, lines);
+            camera.expose(&sensor);
+            let p = pixels(&camera.raw, 16);
+            assert!(p.iter().all(|other| *other == [p[0][0]; 3]), "grey");
+            p[0][0]
+        });
+        assert_eq!(levels[2], 255);
+        levels[..2].iter_mut().for_each(|l| *l -= BLACK);
+        assert!(levels[1].abs_diff(2 * levels[0]) <= 1 && levels[0] > 10, "{levels:?}");
+    }
+
+    /// The firmware reads the sensor's own values again from the lines before the pixels, and takes the picture for broken if
+    /// they do not fit.
+    #[test]
+    fn a_picture_says_how_it_was_taken() {
+        let mut sensor = Sensor::new([1600, 1200]);
+        set(&mut sensor, EXPOSURE, 0x1234);
+        set(&mut sensor, WIDTH, 648);
+        set(&mut sensor, HEIGHT, 488);
+        let mut camera = CameraState::new([1600, 1200], Hz(235_000_000));
+        camera.expose(&sensor);
+        assert_eq!(camera.raw.len(), 648 * 490);
+        let line: Vec<u8> = (0..648).map(|i| camera.raw[i ^ 3]).collect();
+        let mut values = std::collections::BTreeMap::new();
+        let mut at = 0u16;
+        assert_eq!(line[0], 0x0A);
+        for pair in line[1..].chunks_exact(2).take_while(|p| p[0] != 7) {
+            match pair[0] {
+                0xAA => at = u16::from(pair[1]) << 8,
+                0xA5 => at |= u16::from(pair[1]),
+                0x5A => {
+                    values.insert(at, pair[1]);
+                    at += 1;
+                }
+                tag => panic!("{tag:X}"),
+            }
+        }
+        let get = |at: u16| [values[&at], values[&(at + 1)]];
+        assert_eq!([get(0), get(0x42), get(0x46), get(0x202)], [[0x12, 0x34], [0x52, 0x88], [0x51, 0xE8], [0x12, 0x34]]);
+
+        // register 0x0103 puts everything back
+        [1, 3, 1].into_iter().enumerate().for_each(|(n, b)| sensor.write(n, b));
+        assert_eq!([sensor.get(WIDTH), sensor.get(EXPOSURE)], [1600, 0]);
+    }
+}

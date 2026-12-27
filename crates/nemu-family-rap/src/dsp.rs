@@ -296,7 +296,7 @@ pub struct DspState {
 
 impl DspState {
     pub(crate) fn new(board: &Board) -> Self {
-        DspState { hz: board.hz, requests: Requests::new(board.hz, &board.hardware_version), ..Default::default() }
+        DspState { hz: board.hz, requests: Requests::new(board.hz, &board.hardware_version, board.camera()), ..Default::default() }
     }
 
     fn emit(&mut self, at: u64, output: Output) {

@@ -20,9 +20,9 @@ const PAGE: u32 = 0x1000;
 pub const FIRMWARE_PARTS: [(&str, &str); 3] = [("Program", ".mcusw"), ("Languages", ".ppm_…"), ("Content", ".image_…")];
 
 /// The components that a profile of this family can have.
-const COMPONENTS: [&str; 14] = [
+const COMPONENTS: [&str; 15] = [
     "firmware", "cpu", "nor-flash", "sdram", "lcd", "keypad", "avilma", "betty", "battery", "i2c-chip", "bcm2048", "vibra",
-    "usb", "card-slot",
+    "usb", "card-slot", "camera",
 ];
 
 /// The clock of the CPU, at one instruction for each cycle \[I\]. Guest time is counted in its
@@ -89,6 +89,8 @@ pub(crate) struct Panel {
     pub id: [u8; 3],
     /// How long a byte takes on its way there, in cycles.
     pub byte_cycles: u64,
+    /// Its tearing signal, on GPIO bank 0.
+    pub tearing_pin: Option<u32>,
 }
 
 /// The matrix, as bits of GPIO bank 1, and the switch of the card slot.
@@ -121,6 +123,14 @@ pub(crate) struct BluetoothChip {
     pub host_wake: u32,
     pub cts: u32,
     pub cts_irq: u32,
+}
+
+/// The camera's sensor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CameraChip {
+    pub address: u16,
+    /// Width and height as it is mounted, lying.
+    pub size: [u16; 2],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -161,6 +171,7 @@ pub struct Board {
     pub(crate) power: PowerChips,
     pub(crate) i2c: Vec<I2cChip>,
     pub(crate) bluetooth: Option<BluetoothChip>,
+    pub(crate) camera: Option<CameraChip>,
 }
 
 fn error<T>(line: u32, reason: impl Into<String>) -> Result<T, ProfileError> {
@@ -237,8 +248,9 @@ impl Board {
         c.choice("controller", &["mipi-dcs"])?;
         let id = bytes(c.numbers("panel-id", 3..=3, 0..=0xFF)?).try_into().expect("3 values");
         let byte_time = u64::from(c.number("byte-time-ns", 1..=10_000)?);
+        let tearing_pin = c.has("tearing-pin").then(|| c.number("tearing-pin", 0..=0x1F)).transpose()?;
         c.finish()?;
-        let panel = Panel { size, id, byte_cycles: (hz.0 * byte_time / 1_000_000_000).max(1) };
+        let panel = Panel { size, id, byte_cycles: (hz.0 * byte_time / 1_000_000_000).max(1), tearing_pin };
 
         let mut c = p.take("keypad")?;
         let bank_1 = |pins: Vec<u32>| pins.into_iter().map(|pin| 1 << (pin - 0x20)).collect::<Vec<u32>>();
@@ -321,6 +333,22 @@ impl Board {
             }
             None => None,
         };
+        let camera = match p.find("camera") {
+            Some(mut c) => {
+                let address = c.number("address", 0..=0x3FF)? as u16;
+                // what the firmware's own sizes need, and what the lines before a picture can say
+                let size = [c.number("width", 640..=4000)?, c.number("height", 480..=4000)?].map(|n| n as u16);
+                if i2c.iter().any(|other| other.address == address) {
+                    return error(c.line, format!("there are two I2C chips at the address 0x{address:X}"));
+                }
+                if size.iter().any(|n| n % 4 != 0) {
+                    return error(c.line, "`width` and `height` of the camera must be multiples of 4");
+                }
+                c.finish()?;
+                Some(CameraChip { address, size })
+            }
+            None => None,
+        };
         let mut plain = |kind| p.find(kind).map(|c| c.finish()).transpose().map(|found| found.is_some());
         let (usb, vibra) = (plain("usb")?, plain("vibra")?);
 
@@ -345,6 +373,7 @@ impl Board {
             power: PowerChips { ids: chip_ids, irqs, battery, battery_levels },
             i2c,
             bluetooth,
+            camera,
         };
         p.finish()?;
         Ok(board)
@@ -371,6 +400,10 @@ impl Board {
 
     pub fn bluetooth(&self) -> bool {
         self.bluetooth.is_some()
+    }
+
+    pub fn camera(&self) -> bool {
+        self.camera.is_some()
     }
 }
 

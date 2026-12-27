@@ -36,10 +36,7 @@ const CLEAR: u32 = OUTPUT_BASE + 4;
 pub(crate) const DIRECTION_BASE: u32 = 0x2003_1CF4;
 const MAKE_INPUT: u32 = DIRECTION_BASE;
 const MAKE_OUTPUT: u32 = DIRECTION_BASE + 4;
-/// The last word of bank 0's interrupt registers, then those of this bank. The
-/// handler of line 200 asks bank 0 first.
-pub(crate) const INPUT_BASE: u32 = 0x2003_1D7C;
-const BANK_0_PENDING: u32 = INPUT_BASE;
+pub(crate) const INPUT_BASE: u32 = 0x2003_1D80;
 const LEVEL: u32 = 0x2003_1D88;
 const MASK: u32 = 0x2003_1D8C;
 const IRQ_ENABLE: u32 = 0x2003_1D90;
@@ -131,7 +128,6 @@ impl Component for Keypad {
             SET => s.outputs,
             LEVEL => s.levels(),
             MASK => s.mask,
-            BANK_0_PENDING => u32::MAX,
             PENDING => match s.pending() {
                 0 => u32::MAX,
                 pins => pins.trailing_zeros(),

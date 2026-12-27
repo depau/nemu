@@ -57,10 +57,15 @@ const IRQ_DISABLE: u32 = INPUT_BASE + 0x14;
 const IRQ_ON_HIGH: u32 = INPUT_BASE + 0x34;
 const IRQ_ON_LOW: u32 = INPUT_BASE + 0x38;
 
-/// The interrupt line of a pin in bank 1 or 2, from the table at 0xF0EC35B8 \[M\]. Most pins share
+/// The interrupt line of a pin, from the table at 0xF0EC35B8 \[M\]. Most pins share
 /// the line of their bank.
 pub(crate) const fn line(pin: u32) -> u32 {
     match pin {
+        0x00..=0x0F => 210,
+        0x17 => 198,
+        0x1F => 199,
+        0x10..=0x16 => 211,
+        0x18..=0x1E => 212,
         0x2E => 204,
         0x2F => 205,
         0x32 => 203,

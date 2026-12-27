@@ -38,7 +38,7 @@ use std::sync::{Arc, Mutex};
 
 use nemu_core::{Component, Width};
 
-use crate::{bluetooth, intc::IntcState, lcd, mmc, note, udc, MmioLog, PhysBus};
+use crate::{bluetooth, camera, intc::IntcState, lcd, mmc, note, udc, MmioLog, PhysBus};
 
 pub(crate) const BASE: u32 = 0x2004_0780;
 pub(crate) const SIZE: u32 = 0x2080;
@@ -155,6 +155,11 @@ impl DmaState {
         Some(bytes)
     }
 
+    /// Is a one-shot channel open that takes data from `device`?
+    pub(crate) fn listens(&self, device: u32) -> bool {
+        (0..self.one_shot.len()).any(|n| self.started[n] && self.one_shot[n][SOURCE] == device)
+    }
+
     /// Give the one-shot channel that waits for `device` what fits of `bytes`, and return how
     /// many it took. If the device has no more, the channel stays open; its count then says how
     /// much is missing (0xF03D3098).
@@ -167,10 +172,8 @@ impl DmaState {
         let unit = (r[SOURCE_BITS] as usize / 8).max(1);
         let units = bytes.len().div_ceil(unit).min(r[COUNT] as usize + 1);
         let len = bytes.len().min(units * unit);
-        for (&b, addr) in bytes[..len].iter().zip(r[DEST]..) {
-            if !bus.store_ram(addr, b) {
-                return 0; // like a target nothing answers at: it never completes
-            }
+        if !bus.store_ram_block(r[DEST], &bytes[..len]) {
+            return 0; // like a target nothing answers at: it never completes
         }
         r[DEST] += len as u32;
         if units > r[COUNT] as usize {
@@ -258,7 +261,7 @@ impl Component for Dma {
                 intc.set_line(n as u32, false);
                 let (source, dest) = (s.one_shot[n][SOURCE], s.one_shot[n][DEST]);
                 let known = [bluetooth::TX_DATA, lcd::DATA, mmc::DATA, udc::DATA].contains(&dest)
-                    || [mmc::DATA, udc::DATA].contains(&source);
+                    || [mmc::DATA, udc::DATA, camera::DATA].contains(&source);
                 if value != 0 && !known {
                     let register = BASE + offset + 4 * (DEST - START) as u32;
                     note(&self.log, register, true, dest, "dma, never completes");

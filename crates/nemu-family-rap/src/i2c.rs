@@ -27,13 +27,14 @@
 //!
 //! A target is a file of byte registers. The first byte of a write selects a
 //! register, and the pointer moves on with every byte after it, in both
-//! directions. Other addresses do not acknowledge.
+//! directions. Other addresses do not acknowledge. The sensor of the camera has numbers of two bytes
+//! for its registers, see [`crate::camera`].
 
 use std::sync::{Arc, Mutex};
 
 use nemu_core::{Component, Width};
 
-use crate::{intc::IntcState, note, Board, MmioLog, TimersState};
+use crate::{camera::Sensor, intc::IntcState, note, Board, MmioLog, TimersState};
 
 pub(crate) const BASE: u32 = 0x2003_2200;
 /// Interrupt line \[M, registered at 0xF0480FC4\].
@@ -119,19 +120,38 @@ impl std::fmt::Display for Transfer {
     }
 }
 
+enum Chip {
+    Small { pointer: u8, regs: [u8; 256] },
+    Sensor(Sensor),
+}
+
 struct Target {
     name: Arc<str>,
     address: u16,
-    pointer: u8,
-    regs: [u8; 256],
+    chip: Chip,
 }
 
 impl Target {
-    /// The register at the pointer, which moves on.
-    fn next(&mut self) -> &mut u8 {
-        let r = &mut self.regs[self.pointer as usize];
-        self.pointer = self.pointer.wrapping_add(1);
-        r
+    fn read(&mut self) -> u8 {
+        match &mut self.chip {
+            Chip::Small { pointer, regs } => {
+                *pointer = pointer.wrapping_add(1);
+                regs[usize::from(pointer.wrapping_sub(1))]
+            }
+            Chip::Sensor(s) => s.read(),
+        }
+    }
+
+    /// Byte `n` of a transfer.
+    fn write(&mut self, n: usize, byte: u8) {
+        match &mut self.chip {
+            Chip::Small { pointer, .. } if n == 0 => *pointer = byte,
+            Chip::Small { pointer, regs } => {
+                regs[usize::from(*pointer)] = byte;
+                *pointer = pointer.wrapping_add(1);
+            }
+            Chip::Sensor(s) => s.write(n, byte),
+        }
     }
 }
 
@@ -158,9 +178,14 @@ impl I2cState {
             for &(register, value) in &chip.registers {
                 regs[usize::from(register)] = value;
             }
-            Target { name: chip.name[..].into(), address: chip.address, pointer: 0, regs }
+            Target { name: chip.name[..].into(), address: chip.address, chip: Chip::Small { pointer: 0, regs } }
         });
-        Self { targets: targets.collect(), nack_time: board.hz.micros(NACK_TIME), ..Self::default() }
+        let sensor = board.camera.iter().map(|c| Target { name: "camera".into(), address: c.address, chip: Chip::Sensor(Sensor::new(c.size)) });
+        Self { targets: targets.chain(sensor).collect(), nack_time: board.hz.micros(NACK_TIME), ..Self::default() }
+    }
+
+    pub(crate) fn sensor(&self) -> Option<&Sensor> {
+        self.targets.iter().find_map(|t| if let Chip::Sensor(s) = &t.chip { Some(s) } else { None })
     }
 
     fn irq(&self) -> bool {
@@ -213,11 +238,9 @@ impl I2cState {
         let Some(chip) = self.targets.iter_mut().find(|c| c.address == t.target) else { return value };
         for b in &mut bytes[..n as usize] {
             if t.read {
-                *b = *chip.next();
-            } else if t.bytes.is_empty() {
-                chip.pointer = *b;
+                *b = chip.read();
             } else {
-                *chip.next() = *b;
+                chip.write(t.bytes.len(), *b);
             }
             t.bytes.push(*b);
         }
@@ -427,7 +450,7 @@ mod tests {
         let (mut c, intc) = controller();
         init(&mut c);
         let wait = |c: &RapI2c, now| c.state.lock().unwrap().poll(now, &mut intc.lock().unwrap());
-        begin(&mut c, 0x10, 2, 0x601);
+        begin(&mut c, 0x11, 2, 0x601);
         assert!(!intc.lock().unwrap().irq_level(), "the address takes time");
         wait(&c, NACK_INSNS);
         assert_eq!(service(&mut c, &intc, &mut vec![]), NACK);

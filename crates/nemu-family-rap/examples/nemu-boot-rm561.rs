@@ -2,7 +2,7 @@
 //! discovery). Runs from reset until something stops the firmware and reports
 //! the state there; the next model change comes from that report.
 //!
-//! `cargo run --release --example nemu-boot-rm561 [path/to/rm561__09.98.mcusw [icount limit [java|end|off|sim|network|bluetooth|card|usb]]]`
+//! `cargo run --release --example nemu-boot-rm561 [path/to/rm561__09.98.mcusw [icount limit [java|end|off|sim|network|bluetooth|card|camera|usb]]]`
 //!
 //! The other files of the package ([`OTHER_FILES`]) must lie beside it. `NEMU_CONTENT=<file>` takes
 //! another content file than the usual one.
@@ -25,6 +25,8 @@
 //! ([`CARD_KEYS`]) starts it with a memory card, the image `target/`[`CARD_FILE`]; without
 //! one, an empty card of 4 GB is made.
 //!
+//! `camera` ([`CAMERA_KEYS`]) takes a photo of a test picture.
+//!
 //! `usb` starts it like `card` and connects the USB cable at the home screen. Another computer
 //! can then take the phone, over USB/IP or usbredir, on this computer's own address only. The
 //! phone runs at its normal speed; a limit of 300000000000 gives 20 minutes.
@@ -39,7 +41,7 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use nemu_core::{fat::format_fat32, Event, Output, SAMPLE_RATE};
+use nemu_core::{fat::format_fat32, CameraFrame, Event, Output, SAMPLE_RATE};
 use nemu_cpu_arm926::{uc_error, Reg, RegisterARM};
 use nemu_family_rap::{
     bootinfo::IRAM,
@@ -259,6 +261,20 @@ const CARD_KEYS: [(u64, &str, &str); 9] = [
     (7_900_000_000, "centre", ""),
 ];
 
+/// The keys for `camera`. They open Media > Camera, close the dialog about where the pictures go, and take one.
+/// They need a limit of 9800000000.
+const CAMERA_KEYS: [(u64, &str, &str); 9] = [
+    (1_500_000_000, "centre", "no-sim"),
+    (4_800_000_000, "centre", FIRST_DATE_TIME),
+    (5_600_000_000, "centre", "home"),
+    (6_000_000_000, "right", "menu"),
+    (6_200_000_000, "down", "menu-gallery"),
+    (6_400_000_000, "centre", "menu-media"),
+    (6_900_000_000, "centre", "media"),
+    (7_700_000_000, "centre", "storage"),
+    (8_500_000_000, "centre", "viewfinder"),
+];
+
 /// The end key. It is not in the matrix, so these two are names for [`run`] only.
 const END: &str = "end";
 /// The same, held for [`LONG_HOLD`].
@@ -367,7 +383,13 @@ fn run(m: &mut RapMachine, limit: u64, keys: &[(u64, &str, &str)], prefix: &str,
         let hold = if key == END_LONG { LONG_HOLD } else { KEY_HOLD };
         [(at, key, Some(screen)), (at + hold, key, None)]
     }).peekable();
+    let mut sees = false;
     while m.cpu.icount < limit {
+        if m.wants_camera() != sees {
+            sees = !sees;
+            println!("  icount {:>10}  camera {}", m.cpu.icount, if sees { "on" } else { "off" });
+            m.set_camera_frame(&mut CameraFrame::test_picture());
+        }
         let before = m.cpu.icount;
         while let Some((_, key, screen)) = keys.next_if(|k| k.0 <= before) {
             if screen == Some(FIRST_DATE_TIME) && !clock_unset(m) {
@@ -663,9 +685,10 @@ fn main() -> ExitCode {
         Some("network") => (&NETWORK_KEYS[..], "network-", "-network"),
         Some("bluetooth") => (&BLUETOOTH_KEYS[..], "bluetooth-", "-bluetooth"),
         Some("card") => (&CARD_KEYS[..], "card-", "-card"),
+        Some("camera") => (&CAMERA_KEYS[..], "camera-", "-camera"),
         Some("usb") => (&USB_KEYS[..], "usb-", "-usb"),
         Some(other) => {
-            eprintln!("error: the third argument can only be \"java\", \"end\", \"off\", \"sim\", \"network\", \"bluetooth\", \"card\" or \"usb\", not {other:?}");
+            eprintln!("error: the third argument can only be \"java\", \"end\", \"off\", \"sim\", \"network\", \"bluetooth\", \"card\", \"camera\" or \"usb\", not {other:?}");
             return ExitCode::FAILURE;
         }
     };

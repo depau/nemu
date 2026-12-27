@@ -7,10 +7,12 @@
 
 pub mod block;
 pub mod bus;
+pub mod camera;
 pub mod event;
 pub mod fat;
 pub mod usb;
 
 pub use block::BlockDevice;
 pub use bus::{Bus, Component, Width};
+pub use camera::{CameraFrame, Plane};
 pub use event::{Event, Output, SAMPLE_RATE};

@@ -9,6 +9,15 @@ the path of the `.mcusw` if it is not in `firmware/`). It goes on from the state
 last run left in `target/`; the first line it prints says where. Delete that directory for a
 first boot, which is what the entries before "settings survive" describe.
 
+## 2026-12-27 (night): the camera takes photos
+
+**Result:** the phone's own camera application shows what the camera of the device sees, and saves photos \[H\]. How:
+[rm561-camera.md](../research/2026-12-27-rm561-camera.md). Before, it said "Camera on standby".
+
+- A phone that exists gets the tuning record at its next start, and has its camera from then on.
+- **The reference is new:** the `java` run from a first boot ends with state hash 81b3bbee65d74be8 instead of
+  233b4e1bf1e40ddb, because the firmware finds the sensor at its start and the record is in its flash.
+
 ## 2026-12-27 (night): PC Suite synchronises
 
 **Result:** Nokia PC Suite 7.1.180 on Windows XP stays connected, runs its automatic
