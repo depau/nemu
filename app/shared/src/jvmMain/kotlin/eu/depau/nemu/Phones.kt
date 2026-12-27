@@ -73,7 +73,7 @@ class Phones(private val scope: CoroutineScope) {
     /** The phone that the app shows first. Makes one if there is none, until there is a page to add one. */
     suspend fun last(): Entry {
         if (all.isEmpty()) {
-            withContext(Dispatchers.IO) { models[0].let { Native.add(it.id, it.name, BUILT_IN_SKIN) } }
+            withContext(Dispatchers.IO) { models[0].let { Native.add(it.id, null, it.name, BUILT_IN_SKIN) } }
             read()
         }
         return all.first()

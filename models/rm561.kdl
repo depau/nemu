@@ -5,6 +5,12 @@
 // section 2.2. What every phone with this chipset has, such as registers and interrupt lines,
 // is in crates/nemu-family-rap.
 model "RM-561" format=1 family="rap" name="Nokia 2700 classic" {
+    firmware-links {
+        // Looked at on 2026-12-27: the page is there, and only people with an account can open its files.
+        // The one for this phone is "non-Symbian/2700c RM-561.zip".
+        link "https://archive.org/details/Nokia_BB5_firmwares" "Internet Archive: \"2700c RM-561.zip\", 2.8 GB, free account"
+    }
+
     // Any firmware for this model will do. Nemu reads its version, and where its parts are, from the
     // flash. What stands here was seen in 9.98, the only version that nemu could be tested with.
     component "firmware" {

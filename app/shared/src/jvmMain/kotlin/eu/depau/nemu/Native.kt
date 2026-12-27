@@ -486,7 +486,8 @@ internal object Native {
      *   "can": ["card", "cable", "bluetooth", "fakeSim", "fakeNetwork"],
      *   "identifiers": ["imei", "bluetooth", "serial", "longSerial"],
      *   "firmwares": [{"id": "5f0c13aa", "version": "9.98", "date": "2010-09-06", "languages": "MH",
-     *                  "content": "mh_black", "products": ["0579811"], "bundled": true, "phones": ["…"]}, …]}]
+     *                  "content": "mh_black", "products": ["0579811"], "bundled": true, "phones": ["…"]}, …],
+     *   "firmwareLinks": [{"address": "https://…", "host": "archive.org", "label": "Internet Archive, …"}, …]}]
      * ```
      * - `keys`: the keys that it has, by the names that skins use, with the numbers for [key]. A name
      *   has the same number in all models.
@@ -494,6 +495,8 @@ internal object Native {
      * - `firmwareParts`: the files that a firmware for this model needs, `[{"name": "Program", "ending": ".mcusw"}, …]`.
      *   `ending` is how the name usually ends, with "…" for what is different in each package. Only a hint
      *   for the user: Nemu looks at the content.
+     * - `firmwareLinks`: pages where the user can get firmware, from the model's file, which can be a stranger's. Show
+     *   `host` beside `label`, and only open `address` in the browser, never download it. Always `https://`.
      * - `firmwares`: those that phones can be made from, the newest version first. Any firmware for the model will do;
      *   Nemu was tested with 9.98. What tells two of the same version apart is `languages` and `content`:
      *   - `languages`: the letters of the language pack. Which languages these are cannot be read.

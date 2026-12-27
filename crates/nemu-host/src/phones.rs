@@ -776,6 +776,9 @@ impl Phones {
                 "model": model.model, "name": model.name, "width": width, "height": height, "keys": keys,
                 "can": model::can(model), "identifiers": model::IDENTIFIERS, "firmwareParts": FIRMWARE_PARTS.map(|(name, ending)| json!({"name": name, "ending": ending})),
                 "firmwares": self.firmwares(model),
+                "firmwareLinks": model.firmware_links.iter().map(|l| {
+                    json!({"address": l.address, "host": l.host(), "label": l.label})
+                }).collect::<Vec<_>>(),
             })
         };
         models().iter().map(|m| show(m)).collect()

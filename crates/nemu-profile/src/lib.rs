@@ -32,6 +32,9 @@ const FORMAT: u32 = 1;
 /// The longest file, ten times as long as ours.
 const MAX_SOURCE: usize = 256 << 10;
 const MAX_COMPONENTS: usize = 64;
+const MAX_LINKS: usize = 16;
+/// Letters of an address.
+const MAX_ADDRESS: usize = 500;
 
 /// What is wrong with a profile. The text is for users.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -62,6 +65,42 @@ pub struct Component {
     facts: Vec<Fact>,
 }
 
+/// A page in the web where a user can get firmware. Nemu only shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Link {
+    /// `https://`, a host name without anything before or behind it, and the rest.
+    pub address: String,
+    /// What is there.
+    pub label: String,
+}
+
+impl Link {
+    fn new(node: Node) -> Result<Self, ProfileError> {
+        let line = node.line;
+        if node.name != "link" || !node.properties.is_empty() || !node.children.is_empty() {
+            return error(line, "`firmware-links` has only lines such as `link \"https://example.org/\" \"what is there\"`");
+        }
+        let Ok([Value::Text(address), Value::Text(label)]) = <[Value; 2]>::try_from(node.values) else {
+            return error(line, "`link` needs an address and what is there, both in quotes");
+        };
+        let link = Link { address, label };
+        if link.address.len() > MAX_ADDRESS || !link.address.bytes().all(|b| b.is_ascii_graphic()) || !is_host(link.host()) {
+            return error(line, format!("the address of a `link` must start with `https://` and a host name, and have up to {MAX_ADDRESS} letters"));
+        }
+        if !is_text(&link.label) {
+            return error(line, "the text of a `link` can have up to 100 letters");
+        }
+        Ok(link)
+    }
+
+    /// The name of the computer that it leads to, so that a label cannot claim another one.
+    pub fn host(&self) -> &str {
+        let rest = self.address.strip_prefix("https://").unwrap_or_default();
+        // `\` is `/` for browsers
+        rest.split(['/', '\\', '?', '#']).next().unwrap_or_default()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Profile {
     /// The maker's code, such as RM-561. Several files can describe the same model. Letters,
@@ -71,6 +110,7 @@ pub struct Profile {
     pub name: String,
     pub family: String,
     pub line: u32,
+    pub firmware_links: Vec<Link>,
     components: Vec<Component>,
 }
 
@@ -207,8 +247,16 @@ fn evidence(line: u32, value: &Value) -> Result<(), ProfileError> {
     }
 }
 
+/// Nothing in it is invisible or turns the direction of what follows.
 fn is_text(text: &str) -> bool {
-    (1..=100).contains(&text.chars().count()) && !text.contains(char::is_control)
+    let hidden = |c| matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}');
+    (1..=100).contains(&text.chars().count()) && !text.contains(|c: char| c.is_control() || hidden(c))
+}
+
+/// A name with a dot, without a user or port.
+fn is_host(text: &str) -> bool {
+    let part = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    text.contains('.') && text.split('.').all(part)
 }
 
 /// Can this be the name of a file or folder everywhere?
@@ -251,10 +299,21 @@ impl Profile {
         };
 
         let mut components = Vec::<Component>::new();
+        let mut firmware_links = Vec::new();
         for node in model.children {
             let line = node.line;
+            if node.name == "firmware-links" {
+                if !firmware_links.is_empty() || !node.values.is_empty() || !node.properties.is_empty() {
+                    return error(line, "a model can have one `firmware-links`, with only a block");
+                }
+                if !(1..=MAX_LINKS).contains(&node.children.len()) {
+                    return error(line, format!("`firmware-links` needs 1 to {MAX_LINKS} links"));
+                }
+                firmware_links = node.children.into_iter().map(Link::new).collect::<Result<_, _>>()?;
+                continue;
+            }
             if node.name != "component" {
-                return error(line, format!("a model has only `component`, not `{}`", short(&node.name)));
+                return error(line, format!("a model has only `component` and `firmware-links`, not `{}`", short(&node.name)));
             }
             let c = Component::new(node)?;
             if components.iter().any(|other| other.id == c.id) {
@@ -265,7 +324,7 @@ impl Profile {
             }
             components.push(c);
         }
-        Ok(Profile { model: code, name, family, line, components })
+        Ok(Profile { model: code, name, family, line, firmware_links, components })
     }
 
     /// Take a component out, if there is one.
@@ -339,7 +398,7 @@ mod tests {
             ("component \"a\" evidence=\"X\"", "line 3: `evidence` must be \"H\", \"M\" or \"I\""),
             ("component \"a\" b=", "line 3: `b=` has no value"),
             ("component", "line 3: `component` needs one text"),
-            ("compnent \"a\"", "line 3: a model has only `component`, not `compnent`"),
+            ("compnent \"a\"", "line 3: a model has only `component` and `firmware-links`, not `compnent`"),
             ("component \"a", "line 3: this text has no `\"` at its end"),
             ("/* a\n/* b */", "line 3: this comment has no end"),
             ("(u8)a 1", "line 3: profiles do not use `(`"),
@@ -355,6 +414,33 @@ mod tests {
         ] {
             assert_eq!(Profile::load(source).expect_err(source).to_string(), message);
         }
+    }
+
+    #[test]
+    fn links_lead_where_they_say() {
+        let p = profile("firmware-links {\n link \"https://example.org/a?b#c\" \"Example, 1 GB\"\n link \"https://x-1.example.org\" \"é\"\n}").unwrap();
+        assert_eq!(p.firmware_links.iter().map(|l| (l.host(), &l.label[..])).collect::<Vec<_>>(), [("example.org", "Example, 1 GB"), ("x-1.example.org", "é")]);
+        for address in [
+            "http://example.org/", "HTTPS://example.org/", "javascript:alert(1)", "https://", "https:///a", "https://localhost/",
+            "https://archive.org@example.org/", "https://example.org:80/", "https://exa mple.org/", "https://.org/", "https://exämple.org/",
+        ] {
+            let message = refused(&format!("firmware-links {{ link \"{address}\" \"a\"; }}"));
+            assert_eq!(message, "line 3: the address of a `link` must start with `https://` and a host name, and have up to 500 letters");
+        }
+        let link = "link \"https://example.org/\" \"a\"\n";
+        for body in [
+            "firmware-links { }".into(),
+            format!("firmware-links {{ {} }}", link.repeat(17)),
+            format!("firmware-links {{ {link} }}\nfirmware-links {{ {link} }}"),
+            format!("firmware-links {{ link \"https://example.org/{}\" \"a\"; }}", "a".repeat(500)),
+            format!("firmware-links {{ link \"https://example.org/\" \"{}\"; }}", "a".repeat(101)),
+            "firmware-links { link \"https://example.org/\" \"gro.a\u{202E}\"; }".into(),
+            "firmware-links { link \"https://example.org/\"; }".into(),
+            "firmware-links { other \"https://example.org/\" \"a\"; }".into(),
+        ] {
+            refused(&body);
+        }
+        profile(&format!("firmware-links {{ {} }}", link.repeat(16))).unwrap();
     }
 
     /// Files that make a parser slow, or that make one that calls itself overflow the stack.

@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use nemu_profile::{Profile, ProfileError, KEYS};
+use nemu_profile::{Link, Profile, ProfileError, KEYS};
 
 use crate::{bootinfo, dsp::SAMPLE_RATE, gpio, NOR_BASE, PERIPHERALS};
 
@@ -134,6 +134,8 @@ pub struct Board {
     /// The maker's code, such as RM-561.
     pub model: String,
     pub name: String,
+    /// Pages where a user can get its firmware.
+    pub firmware_links: Vec<Link>,
     /// The firmware has a SIM card of its own, for [`crate::RapMachine::insert_fake_sim`].
     pub fake_sim: bool,
     /// The first screen is there by then, in cycles of the phone's time.
@@ -309,6 +311,7 @@ impl Board {
         let board = Board {
             model: p.model.clone(),
             name: p.name.clone(),
+            firmware_links: std::mem::take(&mut p.firmware_links),
             fake_sim,
             started_after,
             synthetic_drm_key,
