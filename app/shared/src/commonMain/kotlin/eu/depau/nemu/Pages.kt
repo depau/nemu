@@ -86,6 +86,9 @@ class Pages(first: Page, private val scope: CoroutineScope) {
     /** Title and reason. */
     internal var failure by mutableStateOf<Pair<String, String>?>(null)
 
+    /** The model that is chosen where the list of them stands beside it. */
+    internal var model by mutableStateOf<String?>(null)
+
     /** The phone that is being added. */
     internal var draft by mutableStateOf<Draft?>(null)
         private set

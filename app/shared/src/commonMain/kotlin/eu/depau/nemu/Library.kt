@@ -54,10 +54,18 @@ fun Library(pages: Pages, store: Store, ways: Ways) {
     val pick = {
         pages.work(null, "The skin was not added") {
             val file = ways.pick(false).firstOrNull() ?: return@work
-            // The reason that counts is the one of the model it is for.
-            val checked = store.models.map { store.skins(it) to store.skins(it).check(file) }
-            val (skins, new) = checked.find { it.second.skin != null } ?: checked.first()
-            if (new.skin == null) refused = new else if (new.replaces != null) replace = skins to new else install(skins, new)
+            // It stops at the model it is for: the next check would throw away what this one has unpacked.
+            var first: SkinCandidate? = null
+            for (skins in store.models.map(store::skins)) {
+                val new = skins.check(file)
+                if (new.skin == null) {
+                    first = first ?: new
+                    continue
+                }
+                if (new.replaces != null) replace = skins to new else install(skins, new)
+                return@work
+            }
+            refused = first
         }
     }
 
@@ -112,8 +120,11 @@ fun Library(pages: Pages, store: Store, ways: Ways) {
             else if (used.size == 1) "${used[0].name} gets its own skin back." else "${names(used)} get their own skins back."
         Ask("Remove ${skin.name}?", text, "Remove", { remove = null }, warn = true) {
             pages.work(null, "The skin was not removed") {
-                val own = skins.all().firstOrNull { it.builtIn }?.id ?: LARGE_KEYS
-                for (phone in used) store.change(phone.copy(skin = own))
+                for (phone in used) {
+                    // It may be for several models.
+                    val own = store.skins(phone.model).all().firstOrNull { it.builtIn }?.id ?: LARGE_KEYS
+                    store.change(phone.copy(skin = own))
+                }
                 skins.remove(skin)
             }
         }

@@ -22,10 +22,12 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.decodeToImageBitmap
 
+/** One for all models, because a skin can be for several. */
+private var changed by mutableIntStateOf(0)
+
 /** The built-in skins, from the app, and those that the user has added, from a folder each in `added`. */
 class FileSkins(private val added: File, private val model: Model) : Skins {
-    override var changes by mutableIntStateOf(0)
-        private set
+    override val changes get() = changed
     override suspend fun all(): List<Skin> = withContext(Dispatchers.IO) {
         val own = added.listFiles().orEmpty().filter { it.isDirectory }.map { it.name }.sorted()
         (listOfNotNull(BUILT_IN_SKINS[model.id]) + own).mapNotNull { id ->
@@ -117,12 +119,12 @@ class FileSkins(private val added: File, private val model: Model) : Skins {
             added.mkdirs()
             if (!File(added.path + ".new").renameTo(to)) throw Refused("$to cannot be written")
         }
-        changes++
+        changed++
     }
 
     override suspend fun remove(skin: Skin) {
         withContext(Dispatchers.IO) { File(added, skin.id).deleteRecursively() }
-        changes++
+        changed++
     }
 }
 

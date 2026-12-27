@@ -58,7 +58,7 @@ fun Settings(pages: Pages, store: Store, ways: Ways) = SettingsPage("Settings", 
     Leads("Skins") { pages.go(Page.Skins) }
     // A list with a single model would have nothing to decide.
     Leads("Models and firmware") { pages.go(store.models.singleOrNull()?.let { Page.OneModel(it.id) } ?: Page.Models) }
-    if (showKeys) KeyboardDialog { showKeys = false }
+    if (showKeys) KeyboardDialog(store.models) { showKeys = false }
 }
 
 /** A row that leads to another page. */

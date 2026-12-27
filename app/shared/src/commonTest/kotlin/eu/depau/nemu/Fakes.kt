@@ -78,7 +78,8 @@ class FakeStore(vararg entries: Entry) : Store {
     }
 
     override fun running(id: String) = on[id]
-    override fun skins(model: Model) = NoSkins
+    var skinsOf: (Model) -> Skins = { NoSkins }
+    override fun skins(model: Model) = skinsOf(model)
     override suspend fun add(model: Model, firmware: Firmware?, name: String, skin: String) {
         work("add ${model.id} ${firmware?.id} $name $skin")
         all = listOf(Entry("new", name, model, skin)) + all

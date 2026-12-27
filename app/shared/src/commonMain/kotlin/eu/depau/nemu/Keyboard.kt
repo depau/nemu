@@ -91,8 +91,9 @@ private fun phoneKey(event: KeyEvent): Key? = when (event.key) {
     }
 }
 
+/** What the keys do on phones of these models. */
 @Composable
-fun KeyboardDialog(close: () -> Unit) {
+fun KeyboardDialog(models: List<Model>, close: () -> Unit) {
     val command = LocalShortcuts.current ?: "Ctrl"
     AlertDialog(
         close,
@@ -100,13 +101,22 @@ fun KeyboardDialog(close: () -> Unit) {
         title = { Text("Keyboard") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(12.dp)) {
-                Section("Phone")
-                Keys("0 to 9, * and #", "0 _to 9 * #", "Also on the number pad. / works as # too.")
-                Keys("Scroll key, centre", "← ↑ ↓ → Enter")
-                Keys("Left and right selection key", "Q _, E _or Backspace")
-                Keys("Call", "C")
-                Keys("End; held, the phone switches off", "Esc")
-                HorizontalDivider()
+                for (model in models) {
+                    Section(if (models.size == 1) "Phone" else model.name)
+                    Keys("0 to 9, * and #", "0 _to 9 * #", "Also on the number pad. / works as # too.")
+                    if (Key.CENTRE in model.keys) {
+                        Keys("Scroll key, centre", "← ↑ ↓ → Enter")
+                        Keys("Left and right selection key", "Q _, E _or Backspace")
+                        Keys("Call", "C")
+                        Keys("End; held, the phone switches off", "Esc")
+                    } else {
+                        Keys("Up and down", "↑ ↓")
+                        Keys("Menu key", "Enter _or Q")
+                        Keys("C", "Backspace _or E")
+                        Keys("Power key; held, the phone switches off", "Esc")
+                    }
+                    HorizontalDivider()
+                }
                 Section("Nemu")
                 Keys("Pause or resume", "$command _+ P")
                 Keys("Restart", "$command _+ R")
@@ -128,7 +138,7 @@ private fun Keys(what: String, keys: String, note: String? = null) = Row(
         Text(what, color = scheme.onSurface, style = MaterialTheme.typography.bodyMedium)
         if (note != null) Text(note, style = MaterialTheme.typography.bodySmall)
     }
-    val spoken = keys.replace("← ↑ ↓ →", "arrow keys,").replace("_", "")
+    val spoken = keys.replace("← ↑ ↓ →", "arrow keys,").replace("↑ ↓", "arrow keys").replace("_", "")
     FlowRow(
         Modifier.widthIn(max = 200.dp).clearAndSetSemantics { contentDescription = spoken },
         Arrangement.spacedBy(4.dp, Alignment.End), Arrangement.spacedBy(4.dp), itemVerticalAlignment = Alignment.CenterVertically,

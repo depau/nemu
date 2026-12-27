@@ -207,6 +207,13 @@ class PagesTest {
         onNodeWithText("9.98 · mh_black").assertIsDisplayed()
     }
 
+    @Test fun theKeyboardListKnowsWhichKeysAPhoneHas() = runComposeUiTest {
+        val old = Model("NHM-5", "Nokia 3310", 84, 48, RM561.keys - Key.CENTRE + (Key.MENU to 21))
+        setContent { NemuTheme { KeyboardDialog(listOf(old)) {} } }
+        onNodeWithText("Menu key").assertIsDisplayed()
+        onNodeWithText("Call").assertDoesNotExist()
+    }
+
     private fun fileOf(same: List<Entry>, problem: String? = null) =
         PhoneFile("/a.bin", "a.nemu", "Snake phone", "Nokia 2700 classic", "27 Dec 2026", false, same, problem)
 

@@ -241,7 +241,7 @@ private fun NemuWindow(window: NemuWindow, desk: Desk) {
     }) {
         Nemu(window) {
             PagesScreen(window.pages, desk.phones, remember { desk.ways(window.pages) }, null) {}
-            if (showKeys) KeyboardDialog { showKeys = false }
+            if (showKeys) KeyboardDialog(desk.phones.models) { showKeys = false }
         }
     }
 }
@@ -345,7 +345,7 @@ private fun PhoneWindow(window: PhoneWindow, desk: Desk) {
                     if (answer == SnackbarResult.ActionPerformed) window.showKeys = true
                 }
             }
-            if (window.showKeys) KeyboardDialog { window.showKeys = false }
+            if (window.showKeys) KeyboardDialog(listOf(phone.model)) { window.showKeys = false }
 
             window.error?.let { error ->
                 val cancel = {

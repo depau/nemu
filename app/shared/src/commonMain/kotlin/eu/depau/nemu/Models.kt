@@ -53,13 +53,12 @@ fun Models(pages: Pages, store: Store) = BoxWithConstraints(Modifier.fillMaxSize
     if (maxWidth < 840.dp) return@BoxWithConstraints SettingsPage("Models and firmware", pages) {
         ModelList(models, store, null) { pages.go(Page.OneModel(it.id)) }
     }
-    var chosen by remember { mutableStateOf(models.first().id) }
+    val model = models.find { it.id == pages.model } ?: models.first()
     Column {
         PageBar("Models and firmware", { pages.back() }) {}
         Row {
-            Column(Modifier.width(360.dp).verticalScroll(rememberScrollState())) { ModelList(models, store, chosen) { chosen = it.id } }
+            Column(Modifier.width(360.dp).verticalScroll(rememberScrollState())) { ModelList(models, store, model.id) { pages.model = it.id } }
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
-                val model = models.find { it.id == chosen } ?: models.first()
                 Text(model.name, Modifier.padding(horizontal = 16.dp).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
                 ModelDetails(model, pages, store)
             }

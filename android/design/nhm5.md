@@ -7,11 +7,15 @@ says where it differs and how to read it.
 ```sh
 rsvg-convert -z 2 nhm5.svg -o idle.png                                        # idle sheet
 sed '/id="lit"/!s/ opacity="0"//g' nhm5.svg | rsvg-convert -z 2 -o pressed.png   # every key pressed
-sed 's/id="lit" opacity="0"/id="lit"/' nhm5.svg |
-  resvg -z 2 --export-id lit --export-area-page - lit.png                     # light of the keys, alone
+sed 's/id="lit" opacity="0"/id="lit"/' nhm5.svg | resvg -z 2 --export-id lit - lit.png   # light of the keys, alone
 resvg -z 2 --export-id screen_frame nhm5.svg frame.png                        # edge of the glass, alone
 resvg --query-all nhm5.svg                                                    # id,x,y,w,h of every id below
 ```
+
+`lit.png` and `frame.png` are as large as what is in their group, and belong at the place that
+`--query-all` gives for its id. Do not use `--export-area-page` with `--export-id`: `resvg` 0.51
+then draws the group at the wrong place on the page. The app does all this in
+`app/shared/render-skin.sh`.
 
 `resvg` 0.51 and `rsvg-convert` 2.63 draw the file alike: at 2 pixels per unit
 about 150 of 2.2 million pixels differ by more than 6 %, in all three states.
@@ -194,7 +198,7 @@ build time; do not depend on fonts on the device.
 | `models` | `["NHM-5"]` |
 | `size` | `[480, 1144]` |
 | `screen` | `[72, 314, 336, 234]` |
-| `layers` | `idle`; `overlay`: `screen_frame`, area `[70, 312, 340, 238]`; `pressed`; `lit`, the whole front |
+| `layers` | `idle`; `overlay`: `screen_frame`, area `[70, 312, 340, 238]`; `pressed`; `lit`, area as `--query-all` says |
 | `keys` | `menu`, `clear`, `up`, `down`, `end`, `0` to `9`, `star`, `hash`, with the areas above |
 
 ## Sources
