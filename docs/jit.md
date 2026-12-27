@@ -193,8 +193,8 @@ consequences:
   lifter cuts the function at every branch target instead. Deadline checks then
   belong to the taken branch and not to the block, because a branch that falls
   through is no poll point.
-- **One shared exit.** All cold exits jump to one block that writes the registers
-  back. The review tried it: 35 to 47% less code, but compile time changes little.
+- **One shared exit** was expected to save a third of the code. In the real lifter it
+  saved nothing, see "Results".
 - **Fewer deadline checks**, see "Exactness": forward branches need none.
 - **What the compiler reads** is copied by the emulation thread when it asks for a
   function: the guest bytes and the facts about windows. The compiler never walks
@@ -833,8 +833,8 @@ Tested with the spike on 2026-12-27:
 5. The layout of the CPU state, cache and lifter with Cranelift on the desktop, with
    host calls, entries at loops, growing functions and the forced-trouble tests. **Done,
    and the gate is passed**, see "Results".
-6. What step 5 left out and costs time: compiling on another thread (**done**), shared
-   checks, one shared exit.
+6. What step 5 left out and costs time: compiling on another thread and shared
+   checks. **Done.** One shared exit gave nothing.
 7. The same on the Pixel, behind the switch in the app.
 8. wasm backend, in a browser page.
 9. Saved profiles, then saved host code of the hottest
@@ -865,7 +865,7 @@ Where the code differs from this document for now:
 - Stores through the TLB call the helper on every page with code. Only the RAM window has
   the bitmap test in generated code, and that is where such pages are on this phone.
 - A change of any mapping that code relies on drops all code, not only what it concerns.
-- Not built: bans, shared checks, the shared exit, the cold cache and parking, windows that
+- Not built: bans, the cold cache and parking, windows that
   give up, a second arena, and tables of cells for other address spaces.
 - "Unwind" is a return value that is no address, and not a bit.
 - Compiled loops can hide an idle loop from the idle skip. So a poll that finds the same
@@ -891,6 +891,17 @@ version until the new one is there. Tests can turn the thread off.
 About half of the gain comes from compiling earlier, which is right when it does not stop
 the phone: 32 ns count as saved for each instruction instead of 8. Generating code takes
 6 s of the other thread for the whole script. The interpreter alone has pauses of 11 ms.
+
+### With shared checks
+
+One window check now covers what the same value reaches later, also through moves, pointers
+that advance, and loops. If it fails, the interpreter does that one access and compiled code
+ends behind it, so nothing is ever moved. Measured on top of the other thread, three pairs
+of runs: 30% less host code (14.9 instead of 21.4 MB for the script), 20% less time to
+generate it, gameplay 1.4 to 1.5 s instead of 1.5 to 1.8 s.
+
+One exit shared by all cold paths was tried and gave nothing: the paths have too little in
+common. Constant addresses without a check would concern 2% of the accesses.
 
 **Panics** in devices and hooks are caught where compiled code calls Rust, and go on when
 all compiled code has returned. So they end one phone and not the process.
