@@ -54,3 +54,165 @@ fn every_command_gets_an_answer() {
         assert_eq!(answered, [lo, hi]);
     }
 }
+
+/// Two phones in range of each other. `run` carries everything between them.
+struct Pair([Controller; 2], Time);
+
+const A: Address = [1, 0, 0, 0, 0, 2];
+const B: Address = [2, 0, 0, 0, 0, 2];
+const GENERAL: [u8; 3] = [0x33, 0x8B, 0x9E];
+const LIMITED: [u8; 3] = [0x00, 0x8B, 0x9E];
+
+impl Pair {
+    fn new() -> Self {
+        let mut pair = Pair(Default::default(), 0);
+        pair.0[0].set_address(A);
+        pair.0[1].set_address(B);
+        pair
+    }
+
+    /// Give `command` to a phone's controller.
+    fn send(&mut self, phone: usize, opcode: u16, parameters: &[u8]) {
+        let [lo, hi] = opcode.to_le_bytes();
+        self.0[phone].from_phone(self.1, &[&[1, lo, hi, parameters.len() as u8], parameters].concat());
+    }
+
+    /// Let this time pass. What both phones got, but the answers to commands.
+    fn run(&mut self, time: Time) -> [Vec<Vec<u8>>; 2] {
+        let mut got = [vec![], vec![]];
+        for _ in 0..time / 500 {
+            self.1 += 500;
+            let states = [0, 1].map(|i| self.0[i].state());
+            for (i, state) in states.into_iter().rev().enumerate() {
+                self.0[i].in_range(state);
+                while let Some((to, message)) = self.0[i].to_air() {
+                    assert_eq!(to, [B, A][i]);
+                    self.0[1 - i].from_air(self.1, [A, B][i], message);
+                }
+                while let Some(p) = self.0[i].to_phone(self.1) {
+                    if !matches!(p[..], [4, COMMAND_COMPLETE | COMMAND_STATUS, ..]) {
+                        got[i].push(p);
+                    }
+                }
+            }
+        }
+        got
+    }
+
+    /// Phone 0 calls phone 1, which accepts. Both have handle 1.
+    fn connect(&mut self) {
+        self.send(1, 0x0C1A, &[2]);
+        self.run(5000);
+        self.send(0, 0x0405, &[&B[..], &[0x18, 0xCC, 1, 0, 0, 0, 1]].concat());
+        assert_eq!(self.run(5000), [vec![], vec![vec![4, 4, 10, 1, 0, 0, 0, 0, 2, 0, 0, 0, 1]]]);
+        self.send(1, 0x0409, &[&A[..], &[1]].concat());
+        let complete = |of: Address| [&[4, 3, 11, 0, 1, 0], &of[..], &[1, 0]].concat();
+        assert_eq!(self.run(5000), [vec![complete(B)], vec![complete(A)]]);
+    }
+}
+
+#[test]
+fn a_search_finds_a_phone_that_listens_for_its_code() {
+    let mut pair = Pair::new();
+    pair.send(1, 0x0C24, &[4, 2, 0x5A]);
+    pair.send(1, 0x0C13, b"phone B");
+    pair.send(0, 0x0C45, &[1]);
+    let search = |pair: &mut Pair, code: [u8; 3]| {
+        pair.send(0, 0x0401, &[code[0], code[1], code[2], 8, 0]);
+        pair.run(11_000_000)[0].iter().filter(|p| p[1] == INQUIRY_RESULT_WITH_RSSI).cloned().collect::<Vec<_>>()
+    };
+    assert_eq!(search(&mut pair, GENERAL), [[0; 0]; 0], "not visible yet");
+    pair.send(1, 0x0C1A, &[3]);
+    let found = [&[4, 0x22, 15, 1], &B[..], &[1, 0, 4, 2, 0x5A, 0, 0, 0xCE]].concat();
+    assert_eq!(search(&mut pair, GENERAL), std::slice::from_ref(&found));
+    assert_eq!(search(&mut pair, LIMITED), [[0; 0]; 0]);
+    // as Rally 3D does on the host's phone
+    pair.send(1, 0x0C3A, &[&[2], &LIMITED[..], &GENERAL].concat());
+    assert_eq!(search(&mut pair, LIMITED), [found]);
+
+    pair.send(0, 0x0419, &[&B[..], &[1, 0, 0, 0]].concat());
+    let name = &pair.run(10_000)[0][0];
+    assert_eq!((&name[..10], &name[10..18]), (&[&[4, 7, 255, 0], &B[..]].concat()[..], &b"phone B\0"[..]));
+}
+
+#[test]
+fn data_waits_until_the_phone_has_room() {
+    let mut pair = Pair::new();
+    // phone 1 takes two packets at a time
+    pair.send(1, 0x0C33, &[0xFD, 3, 64, 2, 0, 1, 0]);
+    pair.send(1, 0x0C31, &[1]);
+    pair.connect();
+    for n in 0..3 {
+        // with a byte of padding
+        pair.0[0].from_phone(pair.1, &[2, 1, 0x20, 1, 0, n, 0]);
+    }
+    let taken = vec![4, 0x13, 5, 1, 1, 0, 1, 0];
+    assert_eq!(pair.run(5000), [vec![taken.clone(); 2], vec![vec![2, 1, 0x20, 1, 0, 0], vec![2, 1, 0x20, 1, 0, 1]]]);
+    pair.send(1, 0x0C35, &[1, 1, 0, 1, 0]);
+    assert_eq!(pair.run(5000), [vec![taken], vec![vec![2, 1, 0x20, 1, 0, 2]]]);
+}
+
+#[test]
+fn a_connection_ends_on_both_sides() {
+    let ended = |reason| vec![vec![4, 5, 4, 0, 1, 0, reason]];
+    let mut pair = Pair::new();
+    pair.connect();
+    pair.send(0, 0x0406, &[1, 0, 0x13]);
+    assert_eq!(pair.run(5000), [ended(ENDED_HERE), ended(0x13)]);
+    assert!(!pair.0[0].needs_real_time() && !pair.0[1].needs_real_time());
+
+    // the firmware switches Bluetooth off
+    pair.connect();
+    pair.0[0].power_off();
+    assert_eq!(pair.run(5000), [vec![], ended(PEER_POWER_OFF)]);
+
+    // the network is gone, with data that the phone did not take
+    pair.connect();
+    pair.0[1].from_air(pair.1, A, Air::Data { flags: BEGINS, bytes: vec![1] });
+    pair.0[1].out_of_range(pair.1, A);
+    assert_eq!(pair.0[1].to_phone(pair.1), Some(ended(LINK_LOST).remove(0)));
+    assert_eq!(pair.0[1].to_phone(pair.1), None);
+}
+
+#[test]
+fn a_call_without_an_answer_ends_in_time() {
+    let mut pair = Pair::new();
+    let call = [&B[..], &[0x18, 0xCC, 1, 0, 0, 0, 1]].concat();
+    let failed = |status, of: Address| [&[4, 3, 11, status, 1, 0], &of[..], &[1, 0]].concat();
+    pair.send(0, 0x0C18, &[0x80, 0x10]); // 2.64 s
+    pair.send(0, 0x0405, &call);
+    assert_eq!(pair.run(2_600_000), [const { Vec::<Vec<u8>>::new() }; 2], "phone 1 does not take calls");
+    assert_eq!(pair.run(100_000), [vec![failed(PAGE_TIMEOUT, B)], vec![]]);
+
+    // its firmware does not decide: this phone gives up first, then the other one
+    pair.send(1, 0x0C1A, &[2]);
+    pair.run(5000);
+    pair.send(0, 0x0405, &call);
+    let [a, b] = pair.run(6_000_000);
+    assert_eq!((a, &b[1..]), (vec![failed(PAGE_TIMEOUT, B)], &[failed(ACCEPT_TIMEOUT, A)][..]));
+
+    // it does, but too late
+    pair.send(0, 0x0405, &call);
+    pair.run(3_000_000);
+    pair.send(1, 0x0409, &[&A[..], &[1]].concat());
+    assert_eq!(pair.run(5000)[1], [failed(0, A), vec![4, 5, 4, 0, 1, 0, LINK_LOST]]);
+    assert!(!pair.0[0].needs_real_time() && !pair.0[1].needs_real_time());
+}
+
+#[test]
+fn two_phones_that_call_each_other_get_one_connection() {
+    let mut pair = Pair::new();
+    for i in 0..2 {
+        pair.send(i, 0x0C1A, &[2]);
+    }
+    pair.run(5000);
+    for (i, to) in [B, A].iter().enumerate() {
+        pair.send(i, 0x0405, &[&to[..], &[0x18, 0xCC, 1, 0, 0, 0, 1]].concat());
+    }
+    let [a, b] = pair.run(5000);
+    assert_eq!(a, [[0; 0]; 0], "the lower address goes on calling");
+    assert_eq!([b[0][1], b[0][3], b[1][1]], [CONNECTION_COMPLETE, PAGE_TIMEOUT, CONNECTION_REQUEST]);
+    pair.send(1, 0x0409, &[&A[..], &[1]].concat());
+    let [a, b] = pair.run(5000);
+    assert_eq!([&a[0][..4], &b[0][..4]], [[4, 3, 11, 0]; 2]);
+}

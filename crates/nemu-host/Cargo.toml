@@ -12,4 +12,4 @@ nemu-cpu-arm926 = { path = "../nemu-cpu-arm926" }
 nemu-family-rap = { path = "../nemu-family-rap" }
 nemu-firmware = { path = "../nemu-firmware" }
 nemu-usb = { path = "../nemu-usb" }
-getrandom = "0.4"
+getrandom = { workspace = true }

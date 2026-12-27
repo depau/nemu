@@ -9,6 +9,7 @@ members = [
     "crates/nemu-firmware",
     "crates/nemu-family-rap",
     "crates/nemu-usb",
+    "crates/nemu-group",
     "crates/nemu-host",
     "crates/nemu-desktop",
 ]
@@ -21,5 +22,7 @@ repository = "https://github.com/depau/nemu"
 
 [workspace.dependencies]
 chacha20 = { version = "0.10", default-features = false, features = ["rng"] }
+getrandom = "0.4"
 kdl = "6"
+snow = { version = "0.10", default-features = false, features = ["default-resolver", "use-blake2", "use-chacha20poly1305", "use-curve25519", "use-getrandom", "std"] }
 thiserror = "2"

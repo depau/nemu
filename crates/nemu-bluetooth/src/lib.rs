@@ -2,6 +2,10 @@
 //! which brings everything above that. What a chip has besides, such as its transport and its
 //! maker's commands, belongs to the model of that chip.
 //!
+//! Other phones are reached through [`Air`]: whoever owns two controllers carries the messages
+//! between them, in one program or over a network. Being in range means that messages get
+//! through; whether a phone can be found or called is decided by its firmware.
+//!
 //! No sockets, no threads and no clock: every call gets the guest's time in microseconds, so
 //! the same calls give the same packets.
 //!
@@ -9,7 +13,7 @@
 //! Interface". The commands are those that the Nokia 2700 classic uses
 //! (docs/research/2026-12-27-rm561-bluetooth.md, 4.1).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 /// A device address, last byte first, as HCI writes it.
 pub type Address = [u8; 6];
@@ -31,14 +35,66 @@ const ACL_SIZE: u16 = 1021;
 const UNKNOWN_COMMAND: u8 = 0x01;
 const NO_CONNECTION: u8 = 0x02;
 const PAGE_TIMEOUT: u8 = 0x04;
+const KEY_MISSING: u8 = 0x06;
+const LINK_LOST: u8 = 0x08;
+const TOO_MANY_LINKS: u8 = 0x09;
+const LINK_EXISTS: u8 = 0x0B;
 const DISALLOWED: u8 = 0x0C;
+const ACCEPT_TIMEOUT: u8 = 0x10;
+const PEER_POWER_OFF: u8 = 0x15;
+const ENDED_HERE: u8 = 0x16;
 
 // events
 const INQUIRY_COMPLETE: u8 = 0x01;
+const INQUIRY_RESULT: u8 = 0x02;
 const CONNECTION_COMPLETE: u8 = 0x03;
+const CONNECTION_REQUEST: u8 = 0x04;
+const DISCONNECTION_COMPLETE: u8 = 0x05;
+const AUTHENTICATION_COMPLETE: u8 = 0x06;
 const NAME_COMPLETE: u8 = 0x07;
+const REMOTE_FEATURES: u8 = 0x0B;
+const REMOTE_VERSION: u8 = 0x0C;
 const COMMAND_COMPLETE: u8 = 0x0E;
 const COMMAND_STATUS: u8 = 0x0F;
+const COMPLETED_PACKETS: u8 = 0x13;
+const PACKET_TYPE_CHANGED: u8 = 0x1D;
+const INQUIRY_RESULT_WITH_RSSI: u8 = 0x22;
+
+/// Links that one controller can have, as in a piconet.
+const LINKS: usize = 7;
+/// An ACL packet that begins a message. The other value for that is only used by the phone.
+const BEGINS: u8 = 0b10;
+
+/// What others in range know about a phone. Its controller has it ready at all times, so that
+/// a search or a question for the name needs no time on the way.
+///
+/// The default has no address: there is no phone.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct State {
+    pub address: Address,
+    pub class: [u8; 3],
+    /// UTF-8. Empty if the phone cannot be called: a real one would not tell it then.
+    pub name: Vec<u8>,
+    pub connectable: bool,
+    /// Under which access codes it can be found; none if it cannot.
+    pub access_codes: Vec<[u8; 3]>,
+}
+
+/// What goes from one controller to another. The order must be kept, and nothing lost while
+/// both are in range.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Air {
+    /// "I want a connection."
+    Page,
+    /// To a page: 0 for yes, or the reason for no.
+    Answer { status: u8 },
+    /// The connection ends, for this reason.
+    Hangup { reason: u8 },
+    /// An ACL packet; `flags` are the four bits above the handle.
+    Data { flags: u8, bytes: Vec<u8> },
+    /// The phone has taken this many packets.
+    Delivered { count: u16 },
+}
 
 /// What the firmware has set. The defaults are those of the specification after a reset.
 #[derive(Debug, Clone)]
@@ -50,6 +106,13 @@ struct Settings {
     /// The access codes under which it can be found.
     access_codes: Vec<[u8; 3]>,
     page_timeout: Time,
+    accept_timeout: Time,
+    /// Search results come with the signal strength.
+    rssi: bool,
+    /// How many ACL packets the phone can still take, if it wants to be asked.
+    room: Option<u16>,
+    /// The same when it has taken all of them.
+    host_packets: u16,
 }
 
 impl Default for Settings {
@@ -60,8 +123,39 @@ impl Default for Settings {
             scan_enable: 0,
             access_codes: vec![[0x33, 0x8B, 0x9E]],
             page_timeout: 0x2000 * SLOT,
+            accept_timeout: 0x1F40 * SLOT,
+            rssi: false,
+            room: None,
+            host_packets: u16::MAX,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    /// This phone calls, until then.
+    Calling(Time),
+    /// The other one calls; the firmware has until then to decide.
+    Called(Time),
+    /// The firmware knows it since then.
+    Open(Time),
+}
+
+#[derive(Debug)]
+struct Link {
+    peer: Address,
+    handle: u16,
+    stage: Stage,
+}
+
+#[derive(Debug)]
+struct Inquiry {
+    begin: Time,
+    end: Time,
+    access_code: [u8; 3],
+    /// How many devices are wanted, 0 = all.
+    limit: u8,
+    found: Vec<Address>,
 }
 
 /// See the module's description. A new one is a chip that has just got power.
@@ -72,8 +166,11 @@ pub struct Controller {
     /// Packets for the phone: when each is due, and a number that keeps their order.
     queue: BTreeMap<(Time, u64), Vec<u8>>,
     queued: u64,
-    /// When the search ends.
-    inquiry: Option<Time>,
+    inquiry: Option<Inquiry>,
+    links: Vec<Link>,
+    /// The phones in range.
+    peers: BTreeMap<Address, State>,
+    air: VecDeque<(Address, Air)>,
 }
 
 impl Controller {
@@ -84,32 +181,233 @@ impl Controller {
 
     /// The chip lost its power or was reset: everything but the address is gone.
     pub fn power_off(&mut self) {
-        *self = Controller { address: self.address, ..Default::default() };
+        let mut air = std::mem::take(&mut self.air);
+        air.extend(self.links.iter().map(|l| (l.peer, Air::Hangup { reason: PEER_POWER_OFF })));
+        let peers = std::mem::take(&mut self.peers);
+        *self = Controller { address: self.address, peers, air, ..Default::default() };
     }
 
-    /// A command from the phone: type 1, opcode, length and parameters. Bytes behind that are
-    /// ignored, and so are other packets.
+    /// A packet from the phone: a command (type 1, opcode, length, parameters) or ACL data (type
+    /// 2, handle and flags, length, data). Bytes behind that are ignored, and so are others.
     pub fn from_phone(&mut self, now: Time, packet: &[u8]) {
-        if let [1, lo, hi, len, ref parameters @ ..] = *packet {
-            let parameters = &parameters[..parameters.len().min(len.into())];
-            self.command(now, u16::from_le_bytes([lo, hi]), parameters);
+        match *packet {
+            [1, lo, hi, len, ref parameters @ ..] => {
+                let parameters = &parameters[..parameters.len().min(len.into())];
+                self.command(now, u16::from_le_bytes([lo, hi]), parameters);
+            }
+            [2, handle, high, lo, hi, ref data @ ..] => {
+                let Some(link) = self.open_link(&[handle, high]) else { return };
+                let flags = match high >> 4 {
+                    f if f & 3 == 0 => f | BEGINS,
+                    f => f,
+                };
+                let bytes = data[..data.len().min(u16::from_le_bytes([lo, hi]).into())].to_vec();
+                self.air.push_back((link.peer, Air::Data { flags, bytes }));
+            }
+            _ => {}
         }
+    }
+
+    fn open_link(&self, handle: &[u8]) -> Option<&Link> {
+        let handle = u16::from_le_bytes([handle[0], handle[1] & 0x0F]);
+        self.links.iter().find(|l| l.handle == handle && matches!(l.stage, Stage::Open(_)))
+    }
+
+    /// What the others may know now. Send it to them when it changes.
+    pub fn state(&self) -> State {
+        let s = &self.settings;
+        let connectable = s.scan_enable & 2 != 0;
+        let name = s.name.split(|&b| b == 0).next().unwrap_or_default();
+        State {
+            address: self.address,
+            class: s.class,
+            name: if connectable { name.to_vec() } else { Vec::new() },
+            connectable,
+            access_codes: if s.scan_enable & 1 != 0 { s.access_codes.clone() } else { Vec::new() },
+        }
+    }
+
+    /// Is Bluetooth switched on? A phone that is switched off can no longer be called; the 2700
+    /// says so with 0x0C1A.
+    pub fn is_on(&self) -> bool {
+        self.settings.scan_enable != 0 || self.inquiry.is_some() || !self.links.is_empty()
+    }
+
+    /// Does the phone talk to another one, or try to? Then it must not run faster than real
+    /// time: its timeouts would pass before an answer can arrive.
+    pub fn needs_real_time(&self) -> bool {
+        !self.links.is_empty()
+    }
+
+    /// Another phone came into range or changed.
+    pub fn in_range(&mut self, peer: State) {
+        self.peers.insert(peer.address, peer);
+    }
+
+    /// Another phone is no longer in range.
+    pub fn out_of_range(&mut self, now: Time, peer: Address) {
+        self.peers.remove(&peer);
+        self.air.retain(|(to, _)| *to != peer);
+        // one that is being called does not answer, as if it had never been there
+        if self.links.iter().any(|l| l.peer == peer && !matches!(l.stage, Stage::Calling(_))) {
+            self.hung_up(now, peer, LINK_LOST);
+        }
+    }
+
+    /// The next message for another phone.
+    pub fn to_air(&mut self) -> Option<(Address, Air)> {
+        self.air.pop_front()
+    }
+
+    /// A message from another phone.
+    pub fn from_air(&mut self, now: Time, peer: Address, message: Air) {
+        let link = self.links.iter().position(|l| l.peer == peer);
+        let stage = link.map(|i| self.links[i].stage);
+        match (message, stage) {
+            (Air::Page, stage) => {
+                // Both call: the lower address wins, and the other one has to take the call.
+                if matches!(stage, Some(Stage::Calling(_))) && self.address < peer {
+                    return;
+                }
+                // To an old connection: the other side has forgotten it.
+                match stage {
+                    Some(Stage::Calling(_)) => self.connected(now, link.unwrap(), PAGE_TIMEOUT),
+                    Some(_) => self.hung_up(now, peer, LINK_LOST),
+                    None => {}
+                }
+                if self.settings.scan_enable & 2 == 0 {
+                    return; // it gets no answer, like from a real phone
+                }
+                let until = now + self.settings.accept_timeout;
+                if self.add_link(peer, Stage::Called(until)) {
+                    let class = self.peers.get(&peer).map_or([0; 3], |p| p.class);
+                    self.event(now, CONNECTION_REQUEST, &[&peer[..], &class, &[1]].concat());
+                } else {
+                    self.air.push_back((peer, Air::Answer { status: TOO_MANY_LINKS }));
+                }
+            }
+            (Air::Answer { status }, Some(Stage::Calling(_))) => self.connected(now, link.unwrap(), status),
+            // too late: this phone has given up
+            (Air::Answer { status: 0 }, None) => {
+                self.air.push_back((peer, Air::Hangup { reason: LINK_LOST }));
+            }
+            (Air::Hangup { reason }, Some(_)) => self.hung_up(now, peer, reason),
+            (Air::Data { flags, bytes }, Some(Stage::Open(since))) => {
+                let [lo, hi] = self.links[link.unwrap()].handle.to_le_bytes();
+                let [len_lo, len_hi] = (bytes.len() as u16).to_le_bytes();
+                let packet = [&[2, lo, hi | flags << 4, len_lo, len_hi][..], &bytes].concat();
+                self.enqueue(now.max(since), packet);
+            }
+            (Air::Delivered { count }, Some(Stage::Open(_))) => {
+                let [a, b] = self.links[link.unwrap()].handle.to_le_bytes();
+                let [c, d] = count.to_le_bytes();
+                self.event(now, COMPLETED_PACKETS, &[1, a, b, c, d]);
+            }
+            _ => {}
+        }
+    }
+
+    /// Room for a link to `peer`? Then begin one.
+    fn add_link(&mut self, peer: Address, stage: Stage) -> bool {
+        let handle = (1..=LINKS as u16).find(|h| self.links.iter().all(|l| l.handle != *h));
+        self.links.extend(handle.map(|handle| Link { peer, handle, stage }));
+        handle.is_some()
+    }
+
+    /// A call was answered, by whichever side.
+    fn connected(&mut self, at: Time, link: usize, status: u8) {
+        let l = &mut self.links[link];
+        l.stage = Stage::Open(at);
+        let [lo, hi] = l.handle.to_le_bytes();
+        let peer = l.peer;
+        if status != 0 {
+            self.links.remove(link);
+        }
+        self.event(at, CONNECTION_COMPLETE, &[&[status, lo, hi][..], &peer, &[1, 0]].concat());
+    }
+
+    /// The link to `peer` is over, and the firmware must hear of it.
+    fn hung_up(&mut self, at: Time, peer: Address, reason: u8) {
+        let Some(i) = self.links.iter().position(|l| l.peer == peer) else { return };
+        if !matches!(self.links[i].stage, Stage::Open(_)) {
+            return self.connected(at, i, reason);
+        }
+        let [lo, hi] = self.links.remove(i).handle.to_le_bytes();
+        // what the phone has not taken from this link no longer has a place to go
+        self.queue.retain(|_, p| !(p[0] == 2 && [p[1], p[2] & 0x0F] == [lo, hi]));
+        self.event(at, DISCONNECTION_COMPLETE, &[0, lo, hi, reason]);
     }
 
     /// The next packet for the phone, if one is due.
     pub fn to_phone(&mut self, now: Time) -> Option<Vec<u8>> {
-        if let Some(end) = self.inquiry.filter(|&end| end <= now) {
+        self.search(now);
+        self.give_up(now);
+        let first = self.queue.first_entry()?;
+        if first.key().0 > now {
+            return None;
+        }
+        if let [2, lo, hi, ..] = first.get()[..] {
+            if let Some(room) = &mut self.settings.room {
+                *room = room.checked_sub(1)?;
+            }
+            let packet = first.remove();
+            let peer = self.open_link(&[lo, hi]).expect("its data ends with a link").peer;
+            self.air.push_back((peer, Air::Delivered { count: 1 }));
+            return Some(packet);
+        }
+        Some(first.remove())
+    }
+
+    /// Report what a search finds, and its end.
+    fn search(&mut self, now: Time) {
+        let Some(inquiry) = &mut self.inquiry else { return };
+        let mut results = Vec::new();
+        for (address, peer) in &self.peers {
+            let there = peer.access_codes.contains(&inquiry.access_code);
+            if there && !inquiry.found.contains(address) && inquiry.begin + answer_delay(&self.address, address) <= now {
+                inquiry.found.push(*address);
+                results.push((*address, peer.class));
+            }
+        }
+        let full = inquiry.limit != 0 && inquiry.found.len() >= inquiry.limit.into();
+        let end = if full { Some(now) } else { Some(inquiry.end).filter(|&end| end <= now) };
+        for (address, class) in results {
+            // the page scan mode, one or two reserved bytes, and the clock's offset are 0
+            if self.settings.rssi {
+                let near = -50i8 as u8;
+                self.event(now, INQUIRY_RESULT_WITH_RSSI, &[&[1], &address[..], &[1, 0], &class, &[0, 0, near]].concat());
+            } else {
+                self.event(now, INQUIRY_RESULT, &[&[1], &address[..], &[1, 0, 0], &class, &[0, 0]].concat());
+            }
+        }
+        if let Some(end) = end {
             self.inquiry = None;
             self.event(end, INQUIRY_COMPLETE, &[0]);
         }
-        let first = self.queue.first_entry()?;
-        (first.key().0 <= now).then(|| first.remove())
+    }
+
+    /// End the calls that took too long.
+    fn give_up(&mut self, now: Time) {
+        let late = |l: &Link| match l.stage {
+            Stage::Calling(until) if until <= now => Some((until, PAGE_TIMEOUT)),
+            Stage::Called(until) if until <= now => Some((until, ACCEPT_TIMEOUT)),
+            _ => None,
+        };
+        while let Some((i, (at, status))) = self.links.iter().enumerate().find_map(|(i, l)| Some((i, late(l)?))) {
+            if status == ACCEPT_TIMEOUT {
+                self.air.push_back((self.links[i].peer, Air::Answer { status }));
+            }
+            self.connected(at, i, status);
+        }
+    }
+
+    fn enqueue(&mut self, at: Time, packet: Vec<u8>) {
+        self.queued += 1;
+        self.queue.insert((at, self.queued), packet);
     }
 
     fn event(&mut self, at: Time, code: u8, parameters: &[u8]) {
-        self.queued += 1;
-        let packet = [&[4, code, parameters.len() as u8], parameters].concat();
-        self.queue.insert((at, self.queued), packet);
+        self.enqueue(at, [&[4, code, parameters.len() as u8], parameters].concat());
     }
 
     fn command(&mut self, now: Time, opcode: u16, parameters: &[u8]) {
@@ -120,32 +418,83 @@ impl Controller {
         let settings = &mut self.settings;
         let answer: Vec<u8> = match (opcode, parameters) {
             // inquiry: access code, length, number of answers wanted
-            (0x0401, &[_, _, _, length, _]) => {
+            (0x0401, &[a, b, c, length, limit]) => {
                 let status = if self.inquiry.is_some() { DISALLOWED } else { 0 };
                 started(self, status);
                 if status == 0 {
-                    self.inquiry = Some(at + Time::from(length) * INQUIRY_UNIT);
+                    let end = at + Time::from(length) * INQUIRY_UNIT;
+                    self.inquiry = Some(Inquiry { begin: at, end, access_code: [a, b, c], limit, found: Vec::new() });
                 }
                 return;
             }
             (0x0402, _) => vec![if self.inquiry.take().is_some() { 0 } else { DISALLOWED }],
             // create connection
             (0x0405, &[a, b, c, d, e, f, ..]) => {
-                let end = at + settings.page_timeout;
-                started(self, 0);
-                self.event(end, CONNECTION_COMPLETE, &[PAGE_TIMEOUT, 0, 0, a, b, c, d, e, f, 1, 0]);
-                return;
+                let peer = [a, b, c, d, e, f];
+                let until = at + settings.page_timeout;
+                let status = if self.links.iter().any(|l| l.peer == peer) {
+                    LINK_EXISTS
+                } else if self.links.iter().any(|l| matches!(l.stage, Stage::Calling(_))) {
+                    DISALLOWED
+                } else if !self.add_link(peer, Stage::Calling(until)) {
+                    TOO_MANY_LINKS
+                } else {
+                    self.air.push_back((peer, Air::Page));
+                    0
+                };
+                return started(self, status);
             }
-            // accept, reject, packet types, authentication, encryption, features, version
-            (0x0406 | 0x0409 | 0x040A | 0x040F | 0x0411 | 0x0413 | 0x041B | 0x041D, _) => {
-                return started(self, NO_CONNECTION);
+            // disconnect: handle, reason
+            (0x0406, &[lo, hi, reason]) => {
+                let Some(peer) = self.open_link(&[lo, hi]).map(|l| l.peer) else {
+                    return started(self, NO_CONNECTION);
+                };
+                started(self, 0);
+                self.air.push_back((peer, Air::Hangup { reason }));
+                return self.hung_up(at, peer, ENDED_HERE);
+            }
+            // Accept a call, or reject it for a reason.
+            // ponytail: the role is not switched when the phone asks for it here.
+            (0x0409 | 0x040A, &[a, b, c, d, e, f, reason]) => {
+                let peer = [a, b, c, d, e, f];
+                let called = |l: &Link| l.peer == peer && matches!(l.stage, Stage::Called(_));
+                let Some(i) = self.links.iter().position(called) else {
+                    return started(self, NO_CONNECTION);
+                };
+                let status = if opcode == 0x0409 { 0 } else { reason };
+                started(self, 0);
+                self.air.push_back((peer, Air::Answer { status }));
+                return self.connected(at, i, status);
+            }
+            // about a connection: packet types, authentication, remote features and version
+            (0x040F | 0x0411 | 0x041B | 0x041D, &[lo, hi, ref rest @ ..]) => {
+                if self.open_link(&[lo, hi]).is_none() {
+                    return started(self, NO_CONNECTION);
+                }
+                started(self, 0);
+                let (event, status, answer): (_, _, &[u8]) = match opcode {
+                    0x040F => (PACKET_TYPE_CHANGED, 0, rest),
+                    // ponytail: no pairing between emulated phones yet
+                    0x0411 => (AUTHENTICATION_COMPLETE, KEY_MISSING, &[]),
+                    0x041B => (REMOTE_FEATURES, 0, &FEATURES),
+                    _ => (REMOTE_VERSION, 0, &VERSION),
+                };
+                return self.event(at, event, &[&[status, lo, hi], answer].concat());
             }
             // name of another device
             (0x0419, &[a, b, c, d, e, f, ..]) => {
-                let end = at + settings.page_timeout;
+                let peer = [a, b, c, d, e, f];
+                let mut name = [0; 248];
+                let known = self.peers.get(&peer).filter(|p| p.connectable);
+                let (end, status) = match known {
+                    Some(p) => {
+                        name[..p.name.len()].copy_from_slice(&p.name);
+                        (at, 0)
+                    }
+                    None => (at + settings.page_timeout, PAGE_TIMEOUT),
+                };
                 started(self, 0);
-                self.event(end, NAME_COMPLETE, &[&[PAGE_TIMEOUT, a, b, c, d, e, f][..], &[0; 248]].concat());
-                return;
+                return self.event(end, NAME_COMPLETE, &[&[status], &peer[..], &name].concat());
             }
             // Reset. The phone does it when it switches Bluetooth on.
             (0x0C03, _) => {
@@ -181,22 +530,41 @@ impl Controller {
                 settings.access_codes = codes.as_chunks().0.to_vec();
                 vec![0]
             }
-            // The phone took packets: no answer, by the specification.
-            (0x0C35, _) => return,
+            // How many ACL packets the phone can take, and whether it wants to be asked.
+            (0x0C33, &[_, _, _, lo, hi, ..]) => {
+                settings.host_packets = u16::from_le_bytes([lo, hi]);
+                vec![0]
+            }
+            (0x0C31, &[on]) => {
+                settings.room = (on & 1 != 0).then_some(settings.host_packets);
+                vec![0]
+            }
+            // The phone took packets, by connection. No answer, by the specification.
+            (0x0C35, &[_, ref taken @ ..]) => {
+                let taken: u16 = taken.as_chunks().0.iter().map(|&[_, _, lo, hi]| u16::from_le_bytes([lo, hi])).sum();
+                settings.room = settings.room.map(|r| r.saturating_add(taken).min(settings.host_packets));
+                return;
+            }
+            (0x0C16, &[lo, hi]) => {
+                settings.accept_timeout = Time::from(u16::from_le_bytes([lo, hi])) * SLOT;
+                vec![0]
+            }
+            (0x0C45, &[mode]) => {
+                settings.rssi = mode != 0;
+                vec![0]
+            }
             // no link keys are kept here
             (0x0C12, _) => vec![0, 0, 0],
             // About one connection: link policy, flush and supervision timeout.
-            (0x080D | 0x0C28 | 0x0C37, &[lo, hi, ..]) => vec![NO_CONNECTION, lo, hi],
+            (0x080D | 0x0C28 | 0x0C37, &[lo, hi, ..]) => {
+                vec![if self.open_link(&[lo, hi]).is_some() { 0 } else { NO_CONNECTION }, lo, hi]
+            }
             // Accepted, and without a meaning where there is no radio: event mask and filter,
-            // stored link keys, timeouts, scan timing, authentication and encryption for
-            // everyone, the phone's buffers, scan types, form of the search results, channels.
-            (
-                0x0C01 | 0x0C05 | 0x0C16 | 0x0C1C | 0x0C1E | 0x0C20 | 0x0C22 | 0x0C26 | 0x0C31 | 0x0C33 | 0x0C3F
-                | 0x0C43 | 0x0C45 | 0x0C47 | 0x0C49,
-                _,
-            ) => vec![0],
-            // Version 2.0 + EDR, the last before Secure Simple Pairing, by Broadcom.
-            (0x1001, _) => vec![0, 3, 0, 0, 3, 15, 0, 0, 0],
+            // scan timing, authentication and encryption for everyone, scan types, channels.
+            (0x0C01 | 0x0C05 | 0x0C1C | 0x0C1E | 0x0C20 | 0x0C22 | 0x0C26 | 0x0C3F | 0x0C43 | 0x0C47 | 0x0C49, _) => {
+                vec![0]
+            }
+            (0x1001, _) => [&[0, VERSION[0], 0, 0], &VERSION[..]].concat(),
             (0x1003, _) => [&[0], &FEATURES[..]].concat(),
             (0x1005, _) => {
                 let [a, b] = ACL_SIZE.to_le_bytes();
@@ -212,6 +580,15 @@ impl Controller {
     }
 }
 
+/// When a phone answers a search: a real one waits a random time, so that not all speak at once.
+/// Here it is always the same for the same two phones.
+fn answer_delay(searching: &Address, found: &Address) -> Time {
+    let mix = searching.iter().chain(found).fold(0, |n: u64, &b| n.wrapping_mul(31).wrapping_add(b.into()));
+    100_000 + mix % 2_000_000
+}
+
+/// Version 2.0 + EDR, the last before Secure Simple Pairing; maker Broadcom; no subversion.
+const VERSION: [u8; 5] = [3, 15, 0, 0, 0];
 /// Long packets, encryption, slot offset, timing accuracy, role switch, signal strength, power
 /// control, and signal strength in search results. No sound and no power saving.
 const FEATURES: [u8; 8] = [0x3F, 0x02, 0x04, 0x40, 0, 0, 0, 0];

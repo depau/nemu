@@ -1,0 +1,294 @@
+//! Two RM-561 phones play a game over Bluetooth.
+//!
+//! `cargo run --release --example nemu-two-rm561 snake|rally [path/to/rm561__09.98.mcusw [icount limit [host|guest]]]`
+//!
+//! Each phone has a thread. They wait for each other after every slice of guest time to
+//! exchange the messages of their controllers, so every run is the same.
+//!
+//! With `host` or `guest` this process runs only that phone, at the speed of a real one from
+//! [`Game::meet`] on, and finds the other one through the group whose key is `target/group.key`.
+//! Run the other one at the same time.
+//!
+//! The phones are new ones, and they are not saved. The game asks for Bluetooth itself.
+//!
+//! Frames go to `target/rm561-<phone>-<name>.ppm`, one for each named key.
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::time::{Duration, Instant};
+
+use nemu_bluetooth::{Air, State};
+use nemu_group::{Key as GroupKey, Participant};
+use nemu_family_rap::{bootinfo::RM561_RAM, identity::Identity, keypad::Key, lcd, nor_from_fpsx, RapMachine, CPU_HZ};
+use nemu_firmware::load_fpsx;
+
+const FIRMWARE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../firmware/rm561/files/Nokia 2700 (RM-561) 9.98/RM-561/rm561__09.98.mcusw"
+);
+const TARGET: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target");
+/// Instructions between two looks at the messages, 0.4 ms.
+const SLICE: usize = 100_000;
+/// A press of 100 ms.
+const KEY_HOLD: u64 = 23_500_000;
+
+type Keys = [(u64, Key, &'static str)];
+
+/// From the first start of a phone to its list of games.
+const GAMES: &Keys = &[
+    (1_500_000_000, Key::CENTRE, "no-sim"),
+    (4_800_000_000, Key::CENTRE, "first-date-time"),
+    (6_000_000_000, Key::CENTRE, "home"),
+    (6_200_000_000, Key::DOWN, "menu"),
+    (6_400_000_000, Key::DOWN, ""),
+    (6_600_000_000, Key::CENTRE, "apps"),
+    (7_000_000_000, Key::CENTRE, "applications"),
+    (7_500_000_000, Key::DOWN, "games"),
+];
+/// A digit only switches the display's light on. The host starts a game, and accepts the guest when the phone asks.
+const SNAKE_HOST: &Keys = &[
+    (7_700_000_000, Key::DOWN, ""),
+    (7_900_000_000, Key::CENTRE, "snake"),
+    (8_600_000_000, Key::CENTRE, "splash"),
+    (9_100_000_000, Key::CENTRE, "snake-menu"),
+    (9_500_000_000, Key::CENTRE, "new-game"),
+    (9_900_000_000, Key::DOWN, "type"),
+    (10_200_000_000, Key::CENTRE, "players"),
+    (10_800_000_000, Key::CENTRE, "switch-on"),
+    (11_800_000_000, Key::CENTRE, "name"),
+    (12_600_000_000, Key::CENTRE, "visible"),
+    (16_000_000_000, Key::digit(1), "waiting"),
+    (20_800_000_000, Key::CENTRE, "connect-with"),
+    (22_500_000_000, Key::digit(1), "joined"),
+    (24_000_000_000, Key::UP, "play"),
+    (25_000_000_000, Key::LEFT, "up"),
+];
+const SNAKE_GUEST: &Keys = &[
+    (7_700_000_000, Key::DOWN, ""),
+    (7_900_000_000, Key::CENTRE, "snake"),
+    (8_600_000_000, Key::CENTRE, "splash"),
+    (9_100_000_000, Key::CENTRE, "snake-menu"),
+    (9_500_000_000, Key::UP, "new-game"),
+    (9_900_000_000, Key::CENTRE, "join"),
+    (10_800_000_000, Key::CENTRE, "switch-on"),
+    (11_800_000_000, Key::CENTRE, "visible"),
+    (15_000_000_000, Key::digit(1), "searching"),
+    (18_000_000_000, Key::CENTRE, "found"),
+    (18_500_000_000, Key::CENTRE, "open-games"),
+    (19_500_000_000, Key::CENTRE, "name"),
+    (24_000_000_000, Key::DOWN, "play"),
+    (25_000_000_000, Key::RIGHT, "down"),
+];
+const SNAKE: Game = Game { host: SNAKE_HOST, guest: SNAKE_GUEST, meet: 12_400_000_000, end: 26_500_000_000 };
+const RALLY_HOST: &Keys = &[
+    (7_700_000_000, Key::CENTRE, "rally"),
+    (9_800_000_000, Key::CENTRE, "rally-menu"),
+    (10_700_000_000, Key::DOWN, ""),
+    (11_000_000_000, Key::DOWN, ""),
+    (11_300_000_000, Key::CENTRE, "multiplayer"),
+    (12_300_000_000, Key::CENTRE, "start-game"),
+    (13_300_000_000, Key::CENTRE, "switch-on"),
+    (14_300_000_000, Key::CENTRE, "visible"),
+    (20_500_000_000, Key::CENTRE, "connect-with"),
+    (22_500_000_000, Key::CENTRE, "car"),
+    (24_000_000_000, Key::CENTRE, "track"),
+    (31_000_000_000, Key::digit(1), "race"),
+    (33_000_000_000, Key::digit(1), "race-later"),
+];
+const RALLY_GUEST: &Keys = &[
+    (7_700_000_000, Key::CENTRE, "rally"),
+    (9_800_000_000, Key::CENTRE, "rally-menu"),
+    (10_700_000_000, Key::DOWN, ""),
+    (11_000_000_000, Key::DOWN, ""),
+    (11_300_000_000, Key::CENTRE, "multiplayer"),
+    (12_300_000_000, Key::DOWN, "join-game"),
+    (12_800_000_000, Key::CENTRE, ""),
+    (13_800_000_000, Key::CENTRE, "switch-on"),
+    (14_800_000_000, Key::CENTRE, "visible"),
+    (18_500_000_000, Key::CENTRE, "select-device"),
+    (25_500_000_000, Key::CENTRE, "car"),
+    (31_000_000_000, Key::digit(1), "race"),
+    (33_000_000_000, Key::SOFT_RIGHT, "race-later"),
+];
+const RALLY: Game = Game { host: RALLY_HOST, guest: RALLY_GUEST, meet: 15_400_000_000, end: 36_000_000_000 };
+
+/// What one phone tells the other after each slice.
+type Messages = (State, Vec<Air>);
+
+struct Game {
+    host: &'static Keys,
+    guest: &'static Keys,
+    /// By then both phones have switched Bluetooth on. The guest has just begun to search.
+    meet: u64,
+    end: u64,
+}
+
+struct Phone {
+    name: String,
+    machine: RapMachine,
+    /// Last one first.
+    keys: Vec<(u64, Key, Option<&'static str>)>,
+}
+
+/// A new phone. The other files of the firmware lie beside the first one.
+fn start(firmware: &Path) -> Result<RapMachine, String> {
+    let load = |extension: &str| {
+        let path = firmware.with_extension(extension);
+        let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        load_fpsx(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+    };
+    let files = [load("mcusw")?, load("ppm_mh")?, load("image_mh_blac")?];
+    let mut machine = RapMachine::rm561(nor_from_fpsx(&files).map_err(|e| e.to_string())?);
+    // The boot needs a DRM key; this is nemu's own (docs/architecture.md, decision 5).
+    machine.synthetic_drm_key = true;
+    machine.cpu.idle_skip = true;
+    Ok(machine)
+}
+
+fn save_frame(m: &RapMachine, name: &str) {
+    let header = format!("P6\n# synthetic DRM key\n{} {}\n255\n", lcd::WIDTH, lcd::HEIGHT);
+    let path = format!("{TARGET}/rm561-{name}.ppm");
+    if let Err(e) = std::fs::write(&path, [header.as_bytes(), &m.lcd.lock().unwrap().frame].concat()) {
+        eprintln!("warning: cannot write {path}: {e}");
+    }
+}
+
+/// Display, flash, memory and time in one number.
+fn state_hash(m: &mut RapMachine) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    (m.pc(), m.cpu.icount, m.irq_count).hash(&mut h);
+    m.lcd.lock().unwrap().frame.hash(&mut h);
+    m.flash().hash(&mut h);
+    for (base, size) in RM561_RAM {
+        let mut bytes = vec![0; size as usize];
+        m.cpu.bus_mut().read_block(base, &mut bytes).expect("RAM is mapped");
+        bytes.hash(&mut h);
+    }
+    h.finish()
+}
+
+impl Phone {
+    fn new(name: &str, firmware: &Path, keys: &Keys) -> Result<Self, String> {
+        let identity = format!("nemu {name:>5} phones").into_bytes().try_into().expect("17 bytes");
+        let mut machine = start(firmware)?;
+        machine.set_identity(Identity::from_random(identity));
+        machine.set_random_seed(*b"two nemu phones, never random!!!");
+        let press = |&(at, key, screen): &_| [(at, key, Some(screen)), (at + KEY_HOLD, key, None)];
+        let mut keys: Vec<_> = GAMES.iter().chain(keys).flat_map(press).collect();
+        keys.reverse();
+        Ok(Phone { name: name.into(), machine, keys })
+    }
+
+    /// Run until `end`, and call `exchange` after each slice.
+    fn run(&mut self, end: u64, mut exchange: impl FnMut(&RapMachine) -> Result<(), String>) -> Result<(), String> {
+        for until in (0..=end).step_by(SLICE) {
+            while let Some((_, key, screen)) = self.keys.pop_if(|k| k.0 <= self.machine.cpu.icount) {
+                if let Some(screen) = screen.filter(|s| !s.is_empty()) {
+                    save_frame(&self.machine, &format!("{}-{screen}", self.name));
+                }
+                self.machine.set_key(key, screen.is_some());
+            }
+            // a slice ends a bit late, at a different point for each phone
+            let left = until.saturating_sub(self.machine.cpu.icount);
+            self.machine.run(left as usize).map_err(|e| format!("{}: {e:?}", self.name))?;
+            exchange(&self.machine)?;
+        }
+        save_frame(&self.machine, &format!("{}-frame", self.name));
+        println!("{}: state hash {:016x}", self.name, state_hash(&mut self.machine));
+        Ok(())
+    }
+}
+
+/// Exchange messages with the phone at the other ends of the channels.
+fn exchange(machine: &RapMachine, to: &Sender<Messages>, from: &Receiver<Messages>) -> Option<()> {
+    machine.with_bluetooth(|c, now| {
+        let messages = std::iter::from_fn(|| c.to_air()).map(|(_, m)| m).collect();
+        // an error means that the other phone has stopped with one
+        to.send((c.state(), messages)).ok()?;
+        let (state, messages) = from.recv().ok()?;
+        let peer = state.address;
+        // the chip has no address until the firmware has started it
+        if peer != [0; 6] {
+            c.in_range(state);
+        }
+        messages.into_iter().for_each(|m| c.from_air(now, peer, m));
+        Some(())
+    })
+}
+
+/// Run both phones in this process.
+fn both(firmware: &Path, game: &Game, end: u64) -> Result<(), String> {
+    let keys = [("host", game.host), ("guest", game.guest)];
+    let (to_guest, from_host) = channel();
+    let (to_host, from_guest) = channel();
+    let ends = [(to_guest, from_guest), (to_host, from_host)];
+    std::thread::scope(|scope| {
+        let threads: Vec<_> = keys
+            .into_iter()
+            .zip(ends)
+            .map(|((name, keys), (to, from))| {
+                scope.spawn(move || {
+                    let stopped = || format!("{name}: the other phone has stopped");
+                    Phone::new(name, firmware, keys)?.run(end, |m| exchange(m, &to, &from).ok_or_else(stopped))
+                })
+            })
+            .collect();
+        threads.into_iter().try_for_each(|t| t.join().expect("no panic"))
+    })
+}
+
+/// Run one phone, with the other one in another process.
+fn one(firmware: &Path, game: &Game, end: u64, name: &str) -> Result<(), String> {
+    let path = Path::new(TARGET).join("group.key");
+    let key = GroupKey::load_or_create(&path);
+    let mut group = Participant::new(key.map_err(|e| format!("{}: {e}", path.display()))?, name);
+    let keys = if name == "host" { game.host } else { game.guest };
+    let mut met = None;
+    Phone::new(name, firmware, keys)?.run(end, |m| {
+        let mut step = || m.with_bluetooth(|c, now| group.step(c, now));
+        step();
+        if m.cpu.icount < game.meet {
+            return Ok(());
+        }
+        if met.is_none() {
+            println!("{name}: waiting for the other phone");
+            while group.members().next().is_none() {
+                std::thread::sleep(Duration::from_millis(10));
+                m.with_bluetooth(|c, now| group.step(c, now));
+            }
+            println!("{name}: found {:?}", group.members().collect::<Vec<_>>());
+        }
+        let &mut (begin, time) = met.get_or_insert_with(|| (Instant::now(), m.guest_time()));
+        let due = Duration::from_secs_f64((m.guest_time() - time) as f64 / CPU_HZ as f64);
+        std::thread::sleep(due.saturating_sub(begin.elapsed()));
+        Ok(())
+    })
+}
+
+fn main() -> ExitCode {
+    let mut args = std::env::args().skip(1);
+    let game = args.next().unwrap_or("snake".into());
+    let firmware = PathBuf::from(args.next().unwrap_or_else(|| FIRMWARE.into()));
+    let limit = args.next().map(|n| n.parse().expect("the limit is a number"));
+    let game = match &game[..] {
+        "snake" => SNAKE,
+        "rally" => RALLY,
+        _ => {
+            eprintln!("error: the game can be \"snake\" or \"rally\", not {game:?}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let end = limit.unwrap_or(game.end);
+    let result = match args.next().as_deref() {
+        None => both(&firmware, &game, end),
+        Some(name @ ("host" | "guest")) => one(&firmware, &game, end, name),
+        Some(other) => Err(format!("a process can be \"host\" or \"guest\", not {other:?}")),
+    };
+    if let Err(e) = result {
+        eprintln!("error: {e}");
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}

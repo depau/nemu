@@ -187,7 +187,8 @@ fn answer(packet: &[u8]) -> Option<Vec<u8>> {
 
 #[derive(Default)]
 pub struct BtState {
-    pub controller: Controller,
+    /// See [`crate::RapMachine::with_bluetooth`].
+    pub(crate) controller: Controller,
     /// Out of reset, so it holds the host awake. It never lets go: the firmware
     /// would only use that to switch the receiver off.
     running: bool,
@@ -231,7 +232,8 @@ impl BtState {
     }
 }
 
-fn micros(time: u64) -> nemu_bluetooth::Time {
+/// The controller counts microseconds.
+pub(crate) fn micros(time: u64) -> nemu_bluetooth::Time {
     (u128::from(time) * 1_000_000 / CPU_HZ) as u64
 }
 

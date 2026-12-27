@@ -1045,6 +1045,12 @@ impl RapMachine {
         }
     }
 
+    /// Use the Bluetooth controller, which is told the phone's time. Between two calls of
+    /// [`RapMachine::run`], to exchange messages with other phones.
+    pub fn with_bluetooth<T>(&self, f: impl FnOnce(&mut nemu_bluetooth::Controller, nemu_bluetooth::Time) -> T) -> T {
+        f(&mut self.bluetooth.lock().unwrap().controller, bluetooth::micros(self.guest_time()))
+    }
+
     /// Press or release a key.
     pub fn set_key(&mut self, key: Key, down: bool) {
         self.keypad.lock().unwrap().set(key, down, &mut self.intc.lock().unwrap());
