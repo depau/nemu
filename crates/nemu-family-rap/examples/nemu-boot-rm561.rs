@@ -38,7 +38,7 @@ use std::time::{Duration, Instant};
 use nemu_core::fat::format_fat32;
 use nemu_cpu_arm926::{uc_error, Reg, RegisterARM};
 use nemu_family_rap::{
-    bootinfo::{rm561_boot_info, RM561_IMAGE_TABLE, RM561_TAGS},
+    bootinfo::{RM561_IMAGE_TABLE, RM561_RAM, RM561_TAGS},
     dsp::{Event, Output, SAMPLE_RATE},
     identity::Identity,
     keypad::Key,
@@ -260,10 +260,6 @@ const CLOCK_STATE: u32 = 0xD803_C140;
 const KEY_HOLD: u64 = 23_500_000;
 /// A press of 3.5 s. The firmware takes the end key as the power key after 2.8 s.
 const LONG_HOLD: u64 = 822_500_000;
-
-/// RAM named by the boot tags: IRAM (tag 5; the window is larger than the
-/// tag's 16 KB) and SDRAM (tag 4), which also holds the boot info.
-const RAM: [(u32, u32); 2] = [(0x0800_0000, 0x10_0000), (0x1800_0000, 0x0200_0000)];
 
 /// Why a run ended.
 enum Stop {
@@ -541,7 +537,7 @@ fn state_hash(m: &mut RapMachine) -> u64 {
     (m.pc(), m.cpu.icount, m.irq_count).hash(&mut h);
     m.lcd.lock().unwrap().frame.hash(&mut h);
     m.flash().hash(&mut h);
-    for (base, size) in RAM {
+    for (base, size) in RM561_RAM {
         let mut bytes = vec![0; size as usize];
         m.cpu.bus_mut().read_block(base, &mut bytes).expect("RAM is mapped");
         bytes.hash(&mut h);
@@ -664,7 +660,7 @@ fn main() -> ExitCode {
     println!("{}: {}", if state.is_some() { "going on from" } else { "first boot, no state in" }, dir.display());
     let (nor, rtc) = state.map_or((nor, None), |(nor, rtc)| (nor.into(), Some(rtc)));
 
-    let mut m = RapMachine::new(nor, &RAM);
+    let mut m = RapMachine::rm561(nor);
     m.keep_logs();
     m.set_outputs(true);
     if let Some(rtc) = rtc {
@@ -694,10 +690,6 @@ fn main() -> ExitCode {
         }
     }
     m.cpu.idle_skip = std::env::var_os("NEMU_NO_IDLE_SKIP").is_none();
-    for (addr, data) in rm561_boot_info() {
-        m.write_ram(addr, &data);
-    }
-    m.reg_write(68, RM561_TAGS).unwrap(); // r2
     println!("reset, entry 0x{ENTRY:08X}, tags at 0x{RM561_TAGS:08X}, image table at 0x{RM561_IMAGE_TABLE:08X}");
 
     let mut played = Played::default();

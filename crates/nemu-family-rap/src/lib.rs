@@ -943,6 +943,17 @@ impl RapMachine {
         RapMachine { cpu, mmio, intc, timers, i2c, cbus, bluetooth, dsp, lcd, keypad, mmc, usb, irq_count: 0, secure_calls: Vec::new(), synthetic_drm_key: false, identity: Identity::default(), random: None, bus, pace, poll }
     }
 
+    /// The Nokia 2700 classic at reset, as its boot loader would leave it: with its RAM, the
+    /// boot info, and r2 pointing to that.
+    pub fn rm561(nor: Rc<[u8]>) -> Self {
+        let mut machine = Self::new(nor, &bootinfo::RM561_RAM);
+        for (addr, data) in bootinfo::rm561_boot_info() {
+            machine.write_ram(addr, &data);
+        }
+        machine.cpu.reg_write(RegisterARM::R2, bootinfo::RM561_TAGS.into()).unwrap();
+        machine
+    }
+
     fn pc_of(cpu: &Cpu) -> u32 {
         cpu.reg_read(RegisterARM::PC).unwrap() as u32
     }

@@ -214,6 +214,9 @@ pub fn build_image_table(entries: &[ImageEntry]) -> Vec<u8> {
 /// (assert at 0xF010368C) \[M, the firmware's code and runs with both layouts\].
 pub const RM561_TAGS: u32 = 0x1802_0000;
 pub const RM561_IMAGE_TABLE: u32 = 0x1801_0800;
+/// RAM named by the boot tags, as (base, size): IRAM (tag 5; the window is larger than the
+/// tag's 16 KB) and SDRAM (tag 4), which also holds the boot info.
+pub const RM561_RAM: [(u32, u32); 2] = [(0x0800_0000, 0x10_0000), (0x1800_0000, 0x0200_0000)];
 
 /// The boot info a stand-in boot loader hands the RM-561 firmware, as
 /// (address, bytes) blocks to place in SDRAM: tag list and image table.
