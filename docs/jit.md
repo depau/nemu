@@ -1,8 +1,8 @@
 # JIT architecture
 
 Status: approved by the user on 2026-12-27, after an outside review whose findings are
-worked in. The interpreter work of step 1 is done. The JIT is not built, except for a
-throwaway spike. Decisions marked **[decision]** are the user's.
+worked in. Steps 1 to 5 of the order of work are built: the JIT runs on x86-64 Linux and
+is off unless a caller attaches it. Decisions marked **[decision]** are the user's.
 
 Evidence tags: **measured** means on RM-561 v09.98 firmware, in the scripted
 Snake III run (10.7 G instructions), unless a line says otherwise. **[I]** means
@@ -178,7 +178,8 @@ consequences:
 - **When to compile.** With basic blocks of about 5 instructions and the measured
   share of checks, an instruction costs about 18 us [I, from the formula]. The hot
   functions have 188,000 instructions in boot, 94,000 in menus and 87,000 in
-  gameplay. Compiling all of them would take about 3.7, 1.9 and 1.7 s [I]. Compiled
+  gameplay. Compiling all of them would take about 3.7, 1.9 and 1.7 s [I]. (The real lifter needs 1.2
+  to 2 times what the formula says.) Compiled
   code saves 3 to 4 ns each time an instruction runs, so it pays after about 5,000
   runs, and not after 64. The threshold compares the runs of a function with its
   estimated cost.
@@ -829,19 +830,46 @@ Tested with the spike on 2026-12-27:
 4. Function tracking and profiles in the interpreter. **Done:** it names hot functions
    that cover 99.4 to 99.8% of the execution. It slows the interpreter by 10 to 20% in
    menus and gameplay and by a third early in boot, while the JIT is on.
-5. The layout of the CPU state, cache and lifter with Cranelift on the desktop, **with host calls and entries at
-   loops**. It uses `cranelift-codegen` and an arena of our own: `cranelift-jit` can
-   neither free single functions nor load saved code. **Go on only if gameplay is
-   clearly faster than the interpreter.** An earlier plan put this gate before host
-   calls. Only 23 to 28% of gameplay would have run compiled then, and the JIT would
-   have looked like a failure.
-6. Growing functions, the forced-trouble tests.
+5. The layout of the CPU state, cache and lifter with Cranelift on the desktop, with
+   host calls, entries at loops, growing functions and the forced-trouble tests. **Done,
+   and the gate is passed**, see "Results".
+6. What step 5 left out and costs time: compiling on another thread, shared checks, one
+   shared exit.
 7. The same on the Pixel, behind the switch in the app.
 8. wasm backend, in a browser page.
-9. Compiling on another thread. Saved profiles, then saved host code of the hottest
+9. Saved profiles, then saved host code of the hottest
    functions. This may move up, see "Compile time".
 10. As measurements ask: inlining, lookups in generated code, register sets of
     callees.
+
+## Results
+
+Measured on a desktop on 2026-12-27, four pairs of runs of the script with other work on
+the machine. State hashes are equal in all of them, and also when all compiled code is
+dropped every 3 M instructions.
+
+| Phase | Interpreter | JIT |
+|---|---|---|
+| boot, first part | 4.1 to 5.7 s | 1.6 to 2.4 s |
+| boot to home | 12.9 to 19.3 s | 7.4 to 9.7 s |
+| menus | 2.2 to 2.8 s | 0.9 to 1.3 s |
+| starting the game | 2.6 to 3.3 s | 1.4 to 1.9 s |
+| **gameplay** | **5.9 to 7.6 s** | **2.5 to 3.2 s** |
+
+- About 90% of the instructions run compiled.
+- Compiling takes 3 to 4 s in all, a third of the time of gameplay. It is the largest
+  cost left, then the interpreted rest and following functions there.
+
+Where the code differs from this document for now:
+
+- Stores through the TLB call the helper on every page with code. Only the RAM window has
+  the bitmap test in generated code, and that is where such pages are on this phone.
+- A change of any mapping that code relies on drops all code, not only what it concerns.
+- Not built: bans, shared checks, the shared exit, the cold cache and parking, windows that
+  give up, a second arena, and tables of cells for other address spaces.
+- "Unwind" is a return value that is no address, and not a bit.
+- Compiled loops can hide an idle loop from the idle skip. So a poll that finds the same
+  state twice lets the interpreter run for one tick, which then sees the idle loop.
 
 ## Looked at and not used
 
