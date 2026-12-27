@@ -344,7 +344,7 @@ fn tlb_follows_partial_invalidations() {
                 let new = if random(seed) & 1 == 0 { section } else { table | domain | 0x11 };
                 w32(&mut c, descriptor, new);
                 let pages = if was_section { 1 } else { 256 };
-                (0..pages).for_each(|p| cp15(&mut c, 8, 7, 1, (va & !0xF_FFFF) | ((va >> 12 & 0xFF) + p & 0xFF) << 12));
+                (0..pages).for_each(|p| cp15(&mut c, 8, 7, 1, (va & !0xF_FFFF) | (((va >> 12 & 0xFF) + p) & 0xFF) << 12));
             }
             1..=3 => {
                 // one small page or 16 entries of a large one
@@ -383,13 +383,13 @@ fn remapped_code_runs_the_new_code() {
     }
     let mut c = Cpu::new(Box::new(bus));
     let descriptor = RAM + 4 * 0x401;
-    w32(&mut c, descriptor, RAM + 0x10_0000 | 1 << 10 | 0x12);
+    w32(&mut c, descriptor, (RAM + 0x10_0000) | (1 << 10) | 0x12);
     for (crn, v) in [(2, RAM), (3, 1), (1, 1)] {
         c.cp15_write_reg(0, crn, 0, 0, v).unwrap();
     }
     c.add_block_hook(1, 0, move |c, _, _| {
         if c.icount == 20 {
-            w32(c, descriptor, RAM + 0x20_0000 | 1 << 10 | 0x12);
+            w32(c, descriptor, (RAM + 0x20_0000) | (1 << 10) | 0x12);
             c.cp15_write_reg(0, 8, 5, 1, 0x4010_0000).unwrap();
         } else if c.icount == 40 {
             c.cp15_write_reg(0, 3, 0, 0, 0).unwrap();
