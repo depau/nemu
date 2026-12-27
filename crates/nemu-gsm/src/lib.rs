@@ -29,6 +29,7 @@ mod link;
 mod messages;
 mod operator;
 mod packet;
+pub mod smart;
 pub mod text;
 
 use gprs::Gprs;
@@ -64,10 +65,16 @@ const WAITING: usize = 32;
 const ASSIGNMENTS: usize = 8;
 /// The phone comes to the packet channel within this many frames, or not at all: 2 s.
 const COMES: u64 = 434;
-/// A phone listens once in 9 groups of 51 frames. If it does not answer, it is called again
-/// after 10 s.
-const CALL: u64 = 9 * 51;
-const CALL_AGAIN: u64 = 2170;
+/// A phone listens once in 9 groups of 51 frames, but not for some seconds after a conversation:
+/// it is called for 30 s, and again after a minute.
+const CALL: u64 = 6500;
+const CALL_AGAIN: u64 = 13_000;
+/// After a message the network waits so many frames for the next one, before it ends the conversation.
+const MORE: u64 = 51;
+/// A phone that does not say whether it takes a message is let go after so many frames: 30 s.
+const PATIENCE: u64 = 6500;
+/// A phone that has just registered is still starting: it would listen, but never answer. 10 s.
+const STARTS: u64 = 2170;
 /// The frames after the three CCCH blocks in 51 frames.
 const COMMON_ENDS: [u32; 3] = [10, 16, 20];
 
@@ -152,8 +159,12 @@ pub struct Cell {
     texts: VecDeque<Vec<u8>>,
     /// What became of the last one from [`Cell::deliver`].
     delivered: Option<Result<(), u8>>,
+    /// While the phone gets messages: when the conversation ends if nothing comes, in frames.
+    ends: Option<u64>,
+    /// It is not called before this frame.
+    ready: u64,
     /// When the phone was first called for that, in frames.
-    called: u64,
+    called: Option<u64>,
     /// The number of the phone (IMSI) with its length, from its registration.
     identity: Vec<u8>,
     packets: Packets,
@@ -182,7 +193,9 @@ impl Cell {
             settings: 0,
             texts: VecDeque::new(),
             delivered: None,
-            called: 0,
+            ends: None,
+            ready: 0,
+            called: None,
             identity: vec![],
             packets: Packets::default(),
             gprs: Gprs::default(),
@@ -225,6 +238,7 @@ impl Cell {
         self.assignments.clear();
         self.link = Link::default();
         self.mail = None;
+        self.ends = None;
         self.sent = None;
         if tuned != Tuned::Packet {
             self.packets.leave();
@@ -328,6 +342,7 @@ impl Cell {
             Heard::Sent(sent) => return self.sent = Some(sent),
             Heard::Done => {}
             Heard::Taken(result) => {
+                self.called = None; // the next one need not wait
                 self.texts.pop_front();
                 if self.settings == 0 {
                     self.delivered = Some(result);
@@ -337,9 +352,7 @@ impl Cell {
                 } else {
                     self.settings -= 1;
                 }
-                if let (Some(next), Some(mail)) = (self.texts.front(), &mut self.mail) {
-                    return mail.bring(next);
-                }
+                return self.ends = Some(self.frame + MORE);
             }
         }
         self.link.send(messages::RELEASE.to_vec());
@@ -387,7 +400,7 @@ impl Cell {
     /// Is the phone called in this frame? In all blocks in which it may listen, and again after
     /// a while if it does not come.
     fn calls(&mut self) -> bool {
-        if !self.registered || !self.assignments.is_empty() {
+        if !self.registered || self.frame < self.ready || !self.assignments.is_empty() {
             return false;
         }
         if let Some(page) = self.page.take() {
@@ -399,10 +412,9 @@ impl Cell {
         if self.texts.is_empty() {
             return false;
         }
-        if self.frame > self.called + CALL_AGAIN {
-            self.called = self.frame;
-        }
-        self.frame < self.called + CALL
+        let since = self.called.filter(|since| self.frame <= since + CALL_AGAIN).unwrap_or(self.frame);
+        self.called = Some(since);
+        self.frame < since + CALL
     }
 
     /// The channels' places in the frames. A block is sent in the frame after its last burst.
@@ -452,6 +464,15 @@ impl Cell {
                 _ => return,
             },
             (Tuned::Dedicated, 26) => {
+                if let Some(ends) = self.ends {
+                    if let (Some(next), Some(mail)) = (self.texts.front(), self.mail.as_mut().filter(|mail| !mail.brings())) {
+                        mail.bring(next);
+                        self.ends = Some(self.frame + PATIENCE);
+                    } else if ends <= self.frame {
+                        self.link.send(messages::RELEASE.to_vec());
+                        self.ends = None;
+                    }
+                }
                 let link = match &mut self.mail {
                     Some(mail) if !self.link.replies() && !mail.link.quiet() => &mut mail.link,
                     _ => &mut self.link,
@@ -475,6 +496,7 @@ impl Cell {
             // location updating request
             (messages::MM, 0x08, _) => {
                 self.registered = true;
+                self.ready = self.frame + STARTS;
                 self.identity = body.iter().skip(7).take(9).copied().collect();
                 let time = self.clock.map(|(at, utc, zone)| (utc + now.saturating_sub(at) / 1_000_000, zone));
                 self.link.send(self.network.registered());
@@ -483,6 +505,7 @@ impl Cell {
             // paging response
             (messages::RR, 0x27, _) if !self.texts.is_empty() => {
                 self.mail = Some(Mail::bringing(&self.texts[0]));
+                self.ends = Some(self.frame + PATIENCE);
                 return;
             }
             // CM service request for text messages, or for the next one

@@ -12,6 +12,8 @@ use crate::messages::date;
 pub(crate) const SMS: u8 = 9;
 /// Octets that fit in a message.
 pub const LONGEST: usize = 140;
+/// Parts of one that Nemu writes.
+const PARTS: u8 = 10;
 /// Digits of the longest number.
 const DIGITS: usize = 20;
 
@@ -105,6 +107,145 @@ pub fn pack(letters: &[u8]) -> Vec<u8> {
     octets
 }
 
+/// The letters of 7 bits, by their number (TS 23.038). 27 begins one of [`MORE`].
+const LETTERS: &str = "@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞ\u{1b}ÆæßÉ !\"#¤%&'()*+,-./0123456789:;<=>?¡ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÑÜ§¿abcdefghijklmnopqrstuvwxyzäöñüà";
+const MORE: [(u8, char); 10] =
+    [(10, '\u{c}'), (20, '^'), (40, '{'), (41, '}'), (47, '\\'), (60, '['), (61, '~'), (62, ']'), (64, '|'), (101, '€')];
+const ESCAPE: u8 = 27;
+
+/// A text as letters of 7 bits, if it has no others.
+pub fn letters(text: &str) -> Option<Vec<u8>> {
+    let mut found = vec![];
+    for c in text.chars() {
+        match (LETTERS.chars().position(|l| l == c), MORE.iter().find(|m| m.1 == c)) {
+            (Some(i), _) => found.push(i as u8),
+            (None, Some(more)) => found.extend([ESCAPE, more.0]),
+            _ => return None,
+        }
+    }
+    Some(found)
+}
+
+/// Where the data of a message begins in its octets, and what its header says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Header {
+    /// Octets of the header, with its length.
+    pub size: usize,
+    /// The program on the phone that it is for.
+    pub port: Option<u16>,
+    /// Part of a longer message: its number, how many parts there are, and which one this is.
+    pub part: Option<(u16, u8, u8)>,
+}
+
+impl Text {
+    pub fn read_header(&self) -> Header {
+        let mut header = Header::default();
+        if !self.header {
+            return header;
+        }
+        let Some((&size, rest)) = self.data.split_first() else { return header };
+        let mut rest = &rest[..rest.len().min(size.into())];
+        header.size = rest.len() + 1;
+        while let [kind, length, more @ ..] = rest {
+            let Some((value, after)) = more.split_at_checked((*length).into()) else { break };
+            rest = after;
+            match (kind, value) {
+                (0, [number, count, part]) => header.part = Some((u16::from(*number), *count, *part)),
+                (8, [high, low, count, part]) => header.part = Some((u16::from_be_bytes([*high, *low]), *count, *part)),
+                (4, [port, _]) => header.port = Some(u16::from(*port)),
+                (5, [high, low, ..]) => header.port = Some(u16::from_be_bytes([*high, *low])),
+                _ => {}
+            }
+        }
+        header.part = header.part.filter(|&(_, count, part)| 0 < part && part <= count);
+        header
+    }
+
+    /// The octets behind the header.
+    pub fn content(&self) -> &[u8] {
+        &self.data[self.read_header().size.min(self.data.len())..]
+    }
+
+    /// What it says, if it is a text.
+    pub fn read(&self) -> Option<String> {
+        if has_letters(self.coding) {
+            let skipped = (self.read_header().size * 8).div_ceil(7);
+            let letter = |i: usize| {
+                let (at, bit) = (i * 7 / 8, i * 7 % 8);
+                let bits = u16::from(self.data[at]) | u16::from(*self.data.get(at + 1).unwrap_or(&0)) << 8;
+                (bits >> bit & 0x7F) as u8
+            };
+            let mut numbers = (skipped..self.length.into()).map(letter);
+            let table: Vec<char> = LETTERS.chars().collect();
+            let mut text = String::new();
+            while let Some(number) = numbers.next() {
+                text.push(match number {
+                    ESCAPE => numbers.next().and_then(|n| MORE.iter().find(|m| m.0 == n)).map_or(' ', |m| m.1),
+                    n => table[usize::from(n)],
+                });
+            }
+            return Some(text);
+        }
+        let wide = self.coding & 0xCC == 8 || self.coding >> 4 == 0xE;
+        wide.then(|| {
+            let units = self.content().chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]]));
+            char::decode_utf16(units).map(|c| c.unwrap_or('?')).collect()
+        })
+    }
+
+    /// A text in as many messages as it takes. `number` tells the phone which parts belong
+    /// together. `None` if it is empty or too long.
+    pub fn write(text: &str, number: u8) -> Option<Vec<Text>> {
+        // signs that stay together, the coding, and how many fit in one message and in a part
+        let (signs, coding, single, part): (Vec<Vec<u8>>, _, _, _) = match letters(text) {
+            Some(_) => (text.chars().map(|c| letters(c.encode_utf8(&mut [0; 4])).expect("all are")).collect(), 0, 160, 153),
+            None => {
+                let wide = |c: char| c.encode_utf16(&mut [0; 2]).iter().flat_map(|u| u.to_be_bytes()).collect();
+                (text.chars().map(wide).collect(), 8, 140, 134)
+            }
+        };
+        let room = if signs.iter().map(Vec::len).sum::<usize>() <= single { single } else { part };
+        let mut parts: Vec<Vec<u8>> = vec![];
+        for sign in signs {
+            match parts.last_mut().filter(|part| part.len() + sign.len() <= room) {
+                Some(part) => part.extend(sign),
+                None => parts.push(sign),
+            }
+        }
+        let count = u8::try_from(parts.len()).ok().filter(|count| (1..=PARTS).contains(count))?;
+        let text = |(part, i): (Vec<u8>, u8)| {
+            let header: &[u8] = if count == 1 { &[] } else { &[5, 0, 3, number, count, i] };
+            let (length, data) = if coding == 0 {
+                // the header takes the place of whole letters
+                let part = [vec![0; (header.len() * 8).div_ceil(7)], part].concat();
+                let mut data = pack(&part);
+                data[..header.len()].copy_from_slice(header);
+                (part.len(), data)
+            } else {
+                let data = [header, &part].concat();
+                (data.len(), data)
+            };
+            Text { protocol: 0, coding, header: count > 1, length: length as u8, data }
+        };
+        Some(parts.into_iter().zip(1..).map(text).collect())
+    }
+
+    /// Data for a program of the phone, in as many messages as it takes.
+    pub fn to_port(port: u16, data: &[u8], number: u8) -> Option<Vec<Text>> {
+        let [high, low] = port.to_be_bytes();
+        let address = [5, 4, high, low, high, low];
+        let parts: Vec<_> = if data.len() <= LONGEST - 7 { vec![data] } else { data.chunks(LONGEST - 12).collect() };
+        let count = u8::try_from(parts.len()).ok().filter(|&count| count <= PARTS)?;
+        let text = |(part, i): (&[u8], u8)| {
+            let more: &[u8] = if count == 1 { &[] } else { &[0, 3, number, count, i] };
+            let data = [&[6 + more.len() as u8][..], &address, more, part].concat();
+            // 0xF5: for the phone, not for the card
+            Text { protocol: 0, coding: 0xF5, header: true, length: data.len() as u8, data }
+        };
+        Some(parts.into_iter().zip(1..).map(text).collect())
+    }
+}
+
 /// SMS-SUBMIT: a message as the phone writes it.
 fn submitted(message: &[u8]) -> Option<Sent> {
     let [first, number, digits, kind, ref rest @ ..] = *message else { return None };
@@ -132,6 +273,8 @@ fn submitted(message: &[u8]) -> Option<Sent> {
 #[derive(Debug, Default)]
 pub(crate) struct Mail {
     pub link: Link,
+    /// So many messages were brought. Each has a dialogue and a number of its own.
+    brought: u8,
     /// The network brings a message, and the phone has not taken it yet.
     brings: bool,
     /// The phone's dialogue, and the number of its message, which wait for an answer.
@@ -160,6 +303,11 @@ impl Mail {
         Mail { link: Link::to_messages(false), ..Default::default() }
     }
 
+    /// Has the phone not said yet whether it takes the message?
+    pub fn brings(&self) -> bool {
+        self.brings
+    }
+
     /// Bring the phone a message.
     pub fn bringing(message: &[u8]) -> Self {
         let mut mail = Mail { link: Link::to_messages(true), ..Default::default() };
@@ -170,8 +318,10 @@ impl Mail {
     pub fn bring(&mut self, message: &[u8]) {
         self.brings = true;
         // from a message centre with Nemu's number, to the phone
-        let relay = [&[1, 0, 3, 0x81, 0x36, 0x86, 0, message.len() as u8], message].concat();
-        self.link.send([&[SMS, 0x01, relay.len() as u8], &relay[..]].concat());
+        let (dialogue, number) = (self.brought % 7, self.brought);
+        self.brought = self.brought.wrapping_add(1);
+        let relay = [&[1, number, 3, 0x81, 0x36, 0x86, 0, message.len() as u8], message].concat();
+        self.link.send([&[dialogue << 4 | SMS, 0x01, relay.len() as u8], &relay[..]].concat());
     }
 
     /// Tell the phone that its message is accepted, or refused for this cause.
@@ -247,6 +397,42 @@ mod tests {
         assert_eq!(address("6368"), [4, 0x81, 0x36, 0x86]);
         assert_eq!(address("+49123"), [5, 0x91, 0x94, 0x21, 0xF3]);
         assert_eq!(address("Nemu"), [8, 0xD0, 0xCE, 0x72, 0xBB, 0x0E]);
+    }
+
+    #[test]
+    fn texts_there_and_back() {
+        let long = "Grüße {aus} 日本 ".repeat(9);
+        for text in ["He", "Grüße für 5 € [x]", "日本", &"[a]".repeat(100), &long, &"x".repeat(160), &"x".repeat(161)] {
+            let parts = Text::write(text, 7).unwrap();
+            assert!(parts.iter().all(Text::fits));
+            assert_eq!(parts.iter().map(|p| p.read().unwrap()).collect::<String>(), *text);
+            for (part, i) in parts.iter().zip(1..) {
+                let expected = (parts.len() > 1).then_some((7, parts.len() as u8, i));
+                assert_eq!(part.read_header().part, expected);
+            }
+        }
+        assert_eq!((Text::write(&"x".repeat(160), 7).unwrap().len(), Text::write(&"x".repeat(161), 7).unwrap().len()), (1, 2));
+        assert!(Text::write("", 7).is_none() && Text::write(&"x".repeat(1531), 7).is_none());
+        // from a Nokia 2700
+        let he = Text { length: 2, data: vec![200, 50], ..Text::default() };
+        assert_eq!(he.read().unwrap(), "He");
+
+        let data: Vec<u8> = (0..200).collect();
+        let parts = Text::to_port(0x1581, &data, 9).unwrap();
+        assert!(parts.iter().all(|p| p.fits() && p.read_header().port == Some(0x1581)));
+        assert_eq!(parts.iter().flat_map(|p| p.content()).copied().collect::<Vec<_>>(), data);
+        assert_eq!(Text::to_port(0x1581, &data[..133], 9).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_header_can_say_anything() {
+        for data in [&[][..], &[200], &[3, 0, 3, 1], &[1, 5], &[5, 0, 3, 1, 0, 1], &[4, 5, 1, 9], &[0]] {
+            for (coding, length) in [(4, data.len()), (0, data.len() * 8 / 7), (8, data.len())] {
+                let text = Text { coding, header: true, length: length as u8, data: data.into(), ..Text::default() };
+                assert_eq!(text.read_header().part, None);
+                let _ = (text.content(), text.read());
+            }
+        }
     }
 
     #[test]

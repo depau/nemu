@@ -1,0 +1,53 @@
+# Text messages between the phones
+
+Built 2026-12-28, for the 2700 (firmware 09.98) and the 3310. Tags as in the [internet report](2026-12-27-rm561-internet.md): \[H\] seen by running the unmodified firmware, \[M\] read in it, \[I\] inference.
+
+## 1. What there is
+
+- Each phone has a **number of 6 digits**, the first one 2 to 8. It comes from a hash of the phone's id, and the next hash if another phone here has the same. It is kept in `phone.json`, so it stays when the rule changes. An imported phone keeps its number unless another phone here has it; a copy gets a new one.
+- **6368** ("NEMU" on the keys) is Nemu itself. What is sent there is stored; the app lists, shows, forwards and deletes it.
+- Every other number is refused. **Nothing leaves the device.** In `mail.rs`, `Mail::accept` is the place for another way out.
+- The content is passed on unchanged: tunes, logos, pictures, contacts and calendar entries need nothing from Nemu.
+
+The 2700 cannot show its own number: its SIM card is a table in the firmware and has no file for it \[M\]. The app shows it.
+
+## 2. Seen to work
+
+| | Result |
+|---|---|
+| 2700 to 2700, the second one off | it gets the message at its next start |
+| a text of 300 letters, 2700 to 6368 and back | one message, complete |
+| a tune that a 3310 composed, into the 2700 | "Tone received", saved as `A.nrt`, it plays |
+| a tune made by Nemu from RTTTL, a text, a picture message | arrive, about 3 s each |
+
+A part of a picture whose other parts had come before a restart was refused with cause 111 and dropped.
+
+## 3. The 2700
+
+- **It does not send without a number for the message centre**, and a new phone has none. Nemu saves one through the phone's own server (resource 0x02, messages 0x12 and 0x14, layout from Gammu). It has to happen as soon as the server has read the SIM card, or the phone notices it only at the next start \[H\].
+- A phone that has just registered is still starting. If a message comes then, it confirms the first step and never says more \[H\]. So the cell waits 10 s, and it ends a conversation in which nothing comes for 30 s.
+- After a conversation it does not hear its calls for some seconds. So the cell calls for 30 s and then again after a minute, and it brings further messages before it ends the conversation.
+
+## 4. How messages wait
+
+One small JSON file for each, written whole and renamed, in the folder `mail` of the phone that it is for, or in `messages` for 6368. So it does not matter which process has the phone.
+
+| Limit | |
+|---|---|
+| Waiting for one phone | 200, of them 40 from one number |
+| Stored for 6368 | 1000, of them 250 from one number |
+| Sent by one phone | 60 in 10 minutes |
+
+A long text counts as several. The sender gets a refusal when a limit is reached. A phone that says that it is full is asked again after a minute. A phone that rests or is paused gets its messages when it goes on.
+
+An export does not contain what waits: it could come twice. Deleting or erasing a phone deletes it.
+
+## 5. Open
+
+- Whether the messages to 6368 belong into a complete backup.
+- Two linked devices can have phones with the same number. The hash gives both sides the same order of numbers to try.
+- A program on a phone can send any port, for example settings for the internet. The other phone then asks its user, as for a real message. Nemu does not filter that.
+
+## 6. Picture messages with MMS, later
+
+The [packet path](2026-12-27-rm561-internet.md) can carry MMS with Nemu as the centre: the phone sends the message as an `m-send-req` over `http` to an address that Nemu answers itself, like its own page, also with the internet off. Nemu keeps it and tells the other phone with a WAP push in a text message (`m-notification-ind`, port 2948); that phone fetches it from Nemu over `http`. It needs a coder for the MMS format, a second account in the settings message (`w4`, with a page for the centre), and larger limits. The 3310 has no MMS and would get a text instead. \[I\]

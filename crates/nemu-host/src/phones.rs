@@ -37,10 +37,12 @@ use crate::storage::{self, complete, new_identity, reason, saved_dir, Settings, 
 mod export;
 mod hardware;
 mod packages;
+mod mail;
 
 pub use export::{Progress, Stopped};
 pub(crate) use export::stop;
 pub use packages::list_installers;
+pub(crate) use mail::Mail;
 
 const FILE: &str = "phone.json";
 const DELETED: &str = "deleted";
@@ -423,6 +425,7 @@ impl Owner for Keeper {
     fn boots(&self) -> Result<Settings, String> {
         self.folder.prepare(&self.folder.dir(&self.id)?)?;
         let d = self.folder.edit(&self.id, |d| {
+            self.folder.set_number(&self.id, d);
             d.insert("started".into(), now().into());
             d.insert("used".into(), now().into());
             if flag(d, "fake_sim") {
@@ -450,6 +453,14 @@ impl Owner for Keeper {
         let phone = d.get("name").and_then(Value::as_str).unwrap_or_default().into();
         let names = Names { phone, model: self.folder.model(&d).ok()?.name.clone(), device: range::HERE.into() };
         Some((range::key(&self.folder.data.join(range::FILE))?, names))
+    }
+
+    fn names(&self) -> Vec<(String, String)> {
+        self.folder.names(&self.id)
+    }
+
+    fn mail(&self) -> Option<Mail> {
+        Mail::new(self.folder.clone(), &self.id)
     }
 
     fn quick_start(&self) -> bool {
@@ -661,6 +672,7 @@ impl Phones {
                 shown[name] = d.get(key).cloned().unwrap_or(Value::Null);
             }
             shown["fakeNetwork"] = network(&d).into();
+            shown["number"] = text(&d, "number").into();
             shown["internet"] = flag(&d, "internet").into();
             let (inside, file) = card(&dir, &d);
             shown["card"] = inside.into();
@@ -771,6 +783,7 @@ impl Phones {
                     fs::remove_file(dir.join(name)).map_err(failed)?;
                 }
             }
+            delete_all(&dir.join(mail::BOX)).map_err(failed)?;
             self.folder.edit(id, |d| {
                 for key in ["packed", "sim_used", "failed", "moving"] {
                     d.insert(key.into(), false.into());
@@ -936,7 +949,9 @@ impl Folder {
         let id = random_id()?;
         let dir = self.root().join(&id);
         fs::create_dir_all(&dir).map_err(failed)?;
-        write(&dir, d).inspect_err(|_| drop(fs::remove_dir_all(&dir)))?;
+        let mut d = d.clone();
+        self.set_number(&id, &mut d);
+        write(&dir, &d).inspect_err(|_| drop(fs::remove_dir_all(&dir)))?;
         Ok(id)
     }
 
@@ -955,6 +970,8 @@ impl Folder {
             return Err("its contents could not be moved yet".into());
         }
         let id = random_id()?;
+        d.remove("number");
+        self.set_number(&id, &mut d);
         let dir = self.root().join(&id);
         let copy = dir.join(COPY);
         let made = (|| {

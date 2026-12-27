@@ -12,6 +12,7 @@ use nemu_family_dct3::Dct3Machine;
 use nemu_family_rap::clock::{ClockAdvance, NextAlarm};
 use nemu_family_rap::{nor_from_fpsx, Network, RapMachine, Restart};
 use nemu_firmware::{join_service, load_fpsx};
+use nemu_gsm::Cell;
 
 use crate::code;
 use crate::internet::Internet;
@@ -66,6 +67,22 @@ impl AnyMachine {
 
     pub fn rap_mut(&mut self) -> Option<&mut RapMachine> {
         if let Rap(m) = self { Some(m) } else { None }
+    }
+
+    /// Bring the phone book of its SIM card up to date, before the first run.
+    pub fn update_names(&mut self, names: &[(String, String)]) {
+        match self {
+            Dct3(m) if !names.is_empty() => m.update_names(names),
+            _ => {} // the card of the other family is in the firmware
+        }
+    }
+
+    /// Its network, for text messages, if it has one.
+    pub fn with_cell<T>(&mut self, f: impl FnOnce(&mut Cell) -> T) -> Option<T> {
+        match self {
+            Rap(m) => m.with_cell(f),
+            Dct3(m) => m.with_cell(f),
+        }
     }
 
     /// Execute for this long. The error is for the user.
@@ -275,6 +292,7 @@ impl Machine {
                     machine.insert_fake_sim(sim.as_deref());
                     if settings.fake_network {
                         machine.start_network(Network::default());
+                        machine.take_texts();
                         let (time, zone) = network_time();
                         machine.set_network_clock(time, zone);
                     }
@@ -322,6 +340,7 @@ impl Machine {
             machine.insert_fake_sim();
             if settings.fake_network {
                 machine.start_network(Network::default());
+                machine.take_texts();
                 // The phone takes the time only if its user wants that.
                 let (time, zone) = network_time();
                 machine.set_network_clock(time, zone);

@@ -24,6 +24,7 @@ use crate::device;
 use crate::files::{result, Job, Jobs, Part};
 use crate::firmware::newest_in;
 use crate::machine::Machine;
+use crate::phones::Mail;
 use crate::model::{self, Model};
 use crate::phones::described;
 use crate::range::{self, InRange, RangeProblem, Range, View, Waiting};
@@ -195,6 +196,14 @@ pub(crate) trait Owner: Send + Sync {
     }
     /// Did the start get to a phone that can be used?
     fn started(&self, _well: bool) {}
+    /// The names and numbers of the other phones, for the phone book of a SIM card that is Nemu's.
+    fn names(&self) -> Vec<(String, String)> {
+        vec![]
+    }
+    /// Its text messages. `None`: it cannot send any.
+    fn mail(&self) -> Option<Mail> {
+        None
+    }
     /// Whose Bluetooth range is it in, and as what? `None`: nobody's.
     fn range(&self) -> Option<(nemu_group::Key, Names)> {
         None
@@ -890,6 +899,7 @@ impl Runner {
         }
         drop(frame);
         let mut phone = Machine::new(&model, saved, || self.shared.owner.firmware(), &settings, self.shared.owner.jit(), self.storage.learned(), self.shared.owner.code().as_ref())?;
+        phone.machine.update_names(&self.shared.owner.names());
         // Switching it off and on again sends the settings again.
         if !settings.internet {
             self.storage.set_offered(false);
@@ -1078,6 +1088,7 @@ impl Runner {
         // The phone's time at `wall` was `base`. Its clock runs like ours from there.
         let (mut wall, mut base, mut paced) = (Instant::now(), 0, false);
         let mut heard = false;
+        let mut mail = self.shared.owner.mail();
         let mut looks = false;
         let mut offering = phone.machine.rap().is_some_and(|m| m.is_sending_settings());
         // The start of the second over which the speeds are measured.
@@ -1331,6 +1342,11 @@ impl Runner {
                 continue;
             }
             phone.exchange_packets();
+            phone.machine.with_cell(|cell| match &mut mail {
+                Some(mail) => mail.step(cell),
+                None if cell.take_sent().is_some() => cell.answer_sent(false),
+                None => {}
+            });
             let machine = &mut phone.machine;
             if offering && !machine.rap().is_some_and(|m| m.is_sending_settings()) {
                 offering = false;

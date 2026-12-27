@@ -274,8 +274,8 @@ fn short(json: &Description, key: &str) -> String {
 }
 
 /// The settings in `phone.json`, by the names in [`Phones::list`].
-const KEPT: [&str; 9] =
-    ["skin", "fakeSim", "fakeNetwork", "imei", "bluetooth", "serial", "longSerial", "firmware", "languages"];
+const KEPT: [&str; 10] =
+    ["skin", "fakeSim", "fakeNetwork", "imei", "bluetooth", "serial", "longSerial", "firmware", "languages", "number"];
 
 impl Phones {
     /// Write a phone to a file, with its memory card if there is one and `with_card`. The file is
@@ -449,7 +449,8 @@ impl Phones {
             }
             self.delete(id)?;
         }
-        self.folder.look();
+        // It keeps its number if no other phone here has it.
+        self.folder.edit(&id, |d| self.folder.set_number(&id, d))?;
         Ok(id)
     }
 
@@ -618,6 +619,7 @@ mod tests {
             }
             assert_eq!((&new["name"], &new["hasStorage"]), (&json!("Again"), &json!(true)));
             assert_eq!(old["imei"] != new["imei"], new_ones);
+            assert_ne!(old["number"], new["number"], "both are here");
             let files = |id: &str, name: &str| fs::read(dir(&temp, id).join(name)).unwrap();
             for name in ["state/nor.bin", "state/rtc.bin", "card.img", LEARNED] {
                 assert!(files(&id, name) == files(&copy, name), "{name}");
@@ -642,8 +644,10 @@ mod tests {
         fs::write(&broken, &fs::read(&to).unwrap()[..2000]).unwrap();
         failed_with(phones.import(&broken, "x", false, Some(&id), false, &Progress::default()), "not a phone");
         assert!(dir(&temp, &id).exists());
+        let number = phones.list()[0]["number"].clone();
         let new = phones.import(&to, "Snake phone", false, Some(&id), false, &Progress::default()).unwrap();
         let list = phones.list();
+        assert_eq!(list[0]["number"], number);
         assert_eq!((list.as_array().unwrap().len(), &list[0]["id"], &list[0]["ownCard"], &list[0]["card"]), (1, &json!(new), &json!(true), &json!(true)));
         let mut card = File::open(own_card(&dir(&temp, &new))).unwrap();
         let mut photo = [0; 7];

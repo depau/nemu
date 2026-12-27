@@ -432,6 +432,26 @@ fn nonsense_on_the_packet_channel_does_no_harm() {
     }
 }
 
+#[test]
+fn a_phone_that_does_not_answer_is_let_go() {
+    let mut p = Phone::new(0);
+    p.call(&REGISTER);
+    p.hear();
+    p.cell.deliver(vec![1; 30]);
+    assert_eq!(p.listen(STARTS as u32 - 600), [], "it is still starting");
+    p.call(&[&[6, 0x27, 7, 3, 0x33, 0x19, 0xA2][..], &REGISTER[9..18]].concat());
+    let released = |p: &Phone| p.log.iter().filter(|(up, _, _, block)| !up && block[3..6] == messages::RELEASE).count();
+    let before = released(&p);
+    // it starts the link and is silent then
+    p.say(link::frame(0x01, 0x03, &[], false));
+    p.say(link::frame(0x0F, 0x73, &[], false));
+    p.listen(PATIENCE as u32 - 1000);
+    assert_eq!(released(&p), before);
+    p.listen(1100);
+    assert!(released(&p) > before);
+    assert!(p.cell.take_delivered().is_none() && !p.cell.can_deliver(), "it is kept for later");
+}
+
 /// The phone's side of the link for text messages.
 #[test]
 fn the_settings_come_as_a_text_message() {
@@ -444,7 +464,10 @@ fn the_settings_come_as_a_text_message() {
     // a page with the number from the registration
     assert_eq!(data[..4], [12 << 2 | 1, 6, 0x21, 0]);
     assert_eq!(data[4..13], [&[8], &REGISTER[10..18]].concat());
-    assert!(events.len() <= 2 * 27, "called for a moment, and once more after a while: {}", events.len());
+    // for 30 s, and then not for a while
+    let calls = events.len();
+    assert!(calls >= 27, "{calls}");
+    assert!((380..385).contains(&(calls + p.listen(9000).len())));
 
     p.call(&[&[6, 0x27, 7, 3, 0x33, 0x19, 0xA2][..], &REGISTER[9..18]].concat());
     let mut document: Vec<u8> = vec![];

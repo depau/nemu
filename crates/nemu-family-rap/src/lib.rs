@@ -79,7 +79,7 @@ use nemu_core::{
 };
 use nemu_cpu_arm926::{uc_error, Cpu, RegisterARM};
 use nemu_firmware::FpsxImage;
-pub use nemu_gsm::{text, Network, HOST, LONGEST, PHONE};
+pub use nemu_gsm::{Network, HOST, LONGEST, PHONE};
 pub use nemu_profile::ProfileError;
 
 use bluetooth::{Bluetooth, BtState};

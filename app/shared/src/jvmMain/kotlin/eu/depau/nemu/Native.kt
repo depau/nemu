@@ -428,7 +428,7 @@ internal object Native {
      *  "hardware": "", "hardwareMissing": false,
      *  "open": true, "handle": 3, "used": 1798…, "started": 1798…, "savedAt": 1798…, "failed": false,
      *  "hasStorage": true, "canStart": true, "fakeSim": true, "simUsed": true,
-     *  "fakeNetwork": true, "internet": false,
+     *  "fakeNetwork": true, "internet": false, "number": "482913",
      *  "imei": "…", "bluetooth": "…", "serial": "…", "longSerial": "…",
      *  "card": true, "cardFile": "", "ownCard": true, "cardSize": 125829120}
      * ```
@@ -448,6 +448,9 @@ internal object Native {
      *   from a file. At the first start with it, the phone gets a message with the settings, and its user has to
      *   save them ("Show", "Save"); to get it again, start the phone once without it. Programs on the phone reach
      *   public addresses only, not the user's own network.
+     * - `number`: the phone's number for text messages from the other phones here, 6 digits. It stays the same, also
+     *   for a phone that comes from a file, unless another one here has it. The phone cannot show it. Nemu has 6368.
+     *   Nothing else can be reached, and nothing leaves this device.
      * - `card`: the memory card is in the phone. If that did not work, [CARD] is not set and there is a
      *   `cardError`.
      * - `cardFile`: the image that the user has chosen as the card, or "" for the phone's own.
@@ -497,6 +500,53 @@ internal object Native {
      */
     @Throws(IOException::class)
     external fun change(id: String, fields: String)
+
+    /**
+     * What the phones here have sent to Nemu's number, **6368**, as JSON, the newest first:
+     * ```
+     * [{"id": "…", "from": "482913", "phone": "…", "name": "Snake phone", "at": 1798…,
+     *   "kind": "text", "complete": true, "text": "Hello"}, …]
+     * ```
+     * - `phone`, `name`: the id and the name of the phone that sent it, "" if it does not exist any more.
+     * - `kind`: `text`; `tune`, with its name in `text`; `picture`, with the text below it; or `other`: something
+     *   that Nemu cannot show, but can send on.
+     * - `complete`: false while parts of a long message are missing.
+     *
+     * There are at most 1000 parts of messages, and 250 from one phone; then the phone cannot send any more until
+     * some are deleted. They come from any program on a phone: show them as plain text. Slow.
+     */
+    @Throws(IOException::class)
+    external fun messages(): String
+
+    /**
+     * One of [messages], with what is needed to show it. A tune has `"notes": [[523.25, 281], [0, 19], …]`, the
+     * frequency in Hz, 0 for a pause, and milliseconds. A picture has `width`, `height` and `dots`, hexadecimal
+     * digits with one bit for each dark dot, the highest bit first; each row begins with a new octet. Slow.
+     */
+    @Throws(IOException::class)
+    external fun message(id: String): String
+
+    @Throws(IOException::class)
+    external fun deleteMessage(id: String)
+
+    /** Send one of [messages] on to a phone, as it is. The phone sees 6368 as the sender. Slow. */
+    @Throws(IOException::class)
+    external fun forwardMessage(id: String, phone: String)
+
+    /**
+     * Send a text to a phone from 6368, up to 1530 letters, or 670 with others than GSM has. A phone that is off, or
+     * has no network, gets it later. Fails if 40 parts wait for it already. The same for [sendTune] and [sendPicture].
+     */
+    @Throws(IOException::class)
+    external fun sendText(phone: String, text: String)
+
+    /** Send a ringing tone in the text form RTTTL, `name:d=4,o=5,b=63:8a,c#6.,p`. Only one voice, about 250 notes. */
+    @Throws(IOException::class)
+    external fun sendTune(phone: String, tune: String)
+
+    /** Send a picture message, at most 128 x 128; phones with a small display take 72 x 28. [dots] as in [message]. */
+    @Throws(IOException::class)
+    external fun sendPicture(phone: String, width: Int, height: Int, dots: String, text: String)
 
     /**
      * Copy a phone, with identifiers of its own, without its memory card. One that is on is saved first, and

@@ -724,6 +724,42 @@ fn setHardware(env, id: JString<'l>, name: JString<'l>) -> () {
     Ok(list()?.set_hardware(&id, name.as_deref())?)
 }
 
+fn messages(env) -> JString<'l> {
+    Ok(env.new_string(list()?.messages().to_string())?)
+}
+
+fn message(env, id: JString<'l>) -> JString<'l> {
+    let id = text(env, &id)?;
+    Ok(env.new_string(list()?.message(&id)?.to_string())?)
+}
+
+fn deleteMessage(env, id: JString<'l>) -> () {
+    let id = text(env, &id)?;
+    Ok(list()?.delete_message(&id)?)
+}
+
+fn forwardMessage(env, id: JString<'l>, phone: JString<'l>) -> () {
+    let (id, phone) = (text(env, &id)?, text(env, &phone)?);
+    Ok(list()?.forward_message(&id, &phone)?)
+}
+
+fn sendText(env, phone: JString<'l>, content: JString<'l>) -> () {
+    let (phone, content) = (text(env, &phone)?, text(env, &content)?);
+    Ok(list()?.send_text(&phone, &content)?)
+}
+
+fn sendTune(env, phone: JString<'l>, tune: JString<'l>) -> () {
+    let (phone, tune) = (text(env, &phone)?, text(env, &tune)?);
+    Ok(list()?.send_tune(&phone, &tune)?)
+}
+
+fn sendPicture(env, phone: JString<'l>, width: jint, height: jint, dots: JString<'l>, content: JString<'l>) -> () {
+    let (phone, dots, content) = (text(env, &phone)?, text(env, &dots)?, text(env, &content)?);
+    // 0 is refused
+    let size = [width, height].map(|side| u8::try_from(side).unwrap_or(0));
+    Ok(list()?.send_picture(&phone, size, &dots, &content)?)
+}
+
 fn setFirmware(env, id: JString<'l>, firmware: JString<'l>) -> () {
     let (id, firmware) = (text(env, &id)?, text(env, &firmware)?);
     Ok(list()?.set_firmware(&id, &firmware)?)

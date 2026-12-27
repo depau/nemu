@@ -13,12 +13,14 @@ nemu-family-rap = { path = "../nemu-family-rap" }
 nemu-family-dct3 = { path = "../nemu-family-dct3" }
 nemu-firmware = { path = "../nemu-firmware" }
 nemu-group = { path = "../nemu-group" }
+nemu-gsm = { path = "../nemu-gsm" }
 nemu-profile = { path = "../nemu-profile" }
 nemu-usb = { path = "../nemu-usb" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 getrandom = { workspace = true }
 if-addrs = "0.16"
 serde_json = "1"
+sha2 = "0.11"
 smoltcp = { version = "0.14", default-features = false, features = ["std", "medium-ip", "proto-ipv4", "socket-tcp", "alloc"] }
 # Exported phones. Only what they need: one way to compress.
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
