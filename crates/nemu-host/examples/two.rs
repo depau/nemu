@@ -53,7 +53,9 @@ fn play(phone: Arc<Phone>, name: &str, keys: &Keys, data: &Path) {
         }
         std::thread::sleep(Duration::from_millis(5));
     };
-    let seconds = |at: u32| f64::from(at - FIRST) / 235.0;
+    // Allow slow starts and menu transitions on a busy computer, but do not double Bluetooth's
+    // waits: the applications give up if the other player does not answer in time.
+    let seconds = |at: u32| f64::from(at.min(12_600) - FIRST) / 117.5 + f64::from(at.saturating_sub(12_600)) / 235.0;
     // so much later than planned
     let mut late = 0.0;
     for &(at, key, what) in keys {
@@ -80,7 +82,7 @@ fn play(phone: Arc<Phone>, name: &str, keys: &Keys, data: &Path) {
             "resume" => phone.pause(false),
             _ => {
                 phone.key(key, true);
-                until(at + 0.1);
+                until(at + 0.5);
                 phone.key(key, false);
             }
         }
@@ -102,7 +104,6 @@ const GAMES: &Keys = &[
     (7500, Key::Down, ""),
     (7700, Key::Down, ""),
     (7900, C, ""),
-    (8600, C, ""),
     (9100, C, ""),
 ];
 /// Classic, 2 players, and yes to Bluetooth; later it accepts the guest.

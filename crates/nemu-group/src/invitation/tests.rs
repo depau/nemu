@@ -214,7 +214,7 @@ fn everything_unexpected_ends_joining() {
 #[test]
 fn a_stranger_in_the_middle_cannot_make_the_numbers_equal() {
     /// Few, so that the search ends before the guest loses its patience. It showed a million.
-    const NUMBERS: u32 = 8;
+    const NUMBERS: u32 = 4;
     let old = |hash: &[u8]| u32::from_be_bytes(*hash.first_chunk().unwrap()) % NUMBERS;
     let mut invitation = Invitation::new(&[], Some(Key::random()), "host").unwrap();
     let mut to_host = dial(&mut invitation);
