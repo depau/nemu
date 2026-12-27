@@ -71,6 +71,21 @@ pub(crate) fn local(address: Ipv4Addr) -> bool {
     address.is_private() || address.is_link_local() || address.is_loopback() || a == 100 && b & 0xC0 == 64
 }
 
+/// This device's address on the way to another one. The system chooses the way; nothing is sent.
+pub(crate) fn way(to: Ipv4Addr) -> Option<Ipv4Addr> {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    socket.connect((to, 9)).ok()?;
+    Some(*v4(socket.local_addr().ok()?)?.ip())
+}
+
+/// Is `to` in one of these networks, and does the way there go through it? A VPN or a mobile network
+/// may have the same addresses.
+pub(crate) fn leads(networks: impl IntoIterator<Item = Network>, to: Ipv4Addr) -> bool {
+    let mut near = networks.into_iter().filter(|n| n.contains(to)).peekable();
+    let way = near.peek().and_then(|_| way(to));
+    near.any(|n| to.is_loopback() || way == Some(n.address))
+}
+
 pub(crate) fn v4(address: SocketAddr) -> Option<SocketAddrV4> {
     match address {
         SocketAddr::V4(a) => Some(a),

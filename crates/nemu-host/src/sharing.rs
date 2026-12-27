@@ -209,7 +209,7 @@ impl Sharing {
             met: addresses("met"),
             networks: list("networks").filter_map(known).collect(),
         };
-        cache.read = Some((self.times(), settings.clone(), key.clone()));
+        cache.read = Some((times, settings.clone(), key.clone()));
         Ok((settings, key))
     }
 
@@ -282,11 +282,15 @@ impl Sharing {
     /// is remembered, by its id.
     pub fn allow(&self, network: &str, yes: bool) -> Result<(), String> {
         let now = self.networks.lock().unwrap().now.clone();
-        let Some(net) = now.into_iter().find(|n| n.network.address.to_string() == network) else {
-            return self.edit(None, |s| {
+        match now.into_iter().find(|n| n.network.address.to_string() == network) {
+            Some(net) => self.remember(net, yes),
+            None => self.edit(None, |s| {
                 s.networks.iter_mut().filter(|k| k.id == network).for_each(|k| k.allowed = yes);
-            });
-        };
+            }),
+        }
+    }
+
+    fn remember(&self, net: Net, yes: bool) -> Result<(), String> {
         if net.id.is_empty() {
             self.networks.lock().unwrap().answers.insert((net.kind, net.network.address), yes);
             return Ok(());
@@ -326,9 +330,12 @@ impl Sharing {
         let Ok((settings, _)) = self.read() else { return };
         let vpns: Vec<_> = self.networks.lock().unwrap().now.iter().filter(|n| n.kind == "vpn").map(|n| n.network).collect();
         let new = |a: &&Ipv4Addr| vpns.iter().any(|n| within(n, **a) && n.address != **a) && !settings.met.contains(a);
-        let new: Vec<_> = addresses.iter().filter(new).copied().collect();
+        let mut new: Vec<_> = addresses.iter().filter(new).copied().collect();
+        // More than there is room for would push each other out for ever.
+        new.truncate(MET.saturating_sub(addresses.iter().filter(|a| settings.met.contains(a)).count()));
         if settings.shared && !new.is_empty() {
             let done = self.edit(None, |s| {
+                s.met.sort_by_key(|a| addresses.contains(a)); // who is there goes last
                 s.met.extend(&new);
                 let more = s.met.len().saturating_sub(MET);
                 s.met.drain(..more);
@@ -365,6 +372,9 @@ impl Sharing {
 
     /// Use the network, or stay out of it without leaving the range.
     pub fn set_on(&self, on: bool) -> Result<(), String> {
+        if !on {
+            self.end_exchange();
+        }
         self.edit(None, |s| s.on = on)
     }
 
@@ -386,6 +396,7 @@ impl Sharing {
     /// again. The phones here lose their connections, and find each other again at once. The
     /// answers about networks stay.
     pub fn leave(&self) -> Result<(), String> {
+        self.end_exchange(); // it would give away the old key, or bring it back
         self.edit(Some(&Key::random()), |s| {
             (s.shared, s.entered, s.met) = (false, Vec::new(), Vec::new());
         })
@@ -406,7 +417,8 @@ impl Sharing {
     /// Use the code or link that another device shows. False if it is none.
     pub fn use_code(self: &Arc<Self>, link: &str) -> Result<bool, String> {
         let (group, device, networks) = self.begin()?;
-        let Ok(joining) = Joining::new(link, group, &device) else { return Ok(false) };
+        let open: Vec<_> = networks.iter().map(|n| n.network).collect();
+        let Ok(joining) = Joining::new(link, &open, group, &device) else { return Ok(false) };
         self.run(Side::Uses(joining), networks)?;
         Ok(true)
     }
@@ -453,7 +465,10 @@ impl Sharing {
         };
         e.end = match progress {
             // The address in the code is gone.
-            Progress::Waiting if matches!(e.side, Side::Shows(_)) && !e.networks.iter().all(|n| networks.contains(n)) => {
+            Progress::Waiting if !e.networks.iter().all(|n| networks.contains(n)) => {
+                if let Side::Shows(invitation) = &mut e.side {
+                    invitation.close();
+                }
                 Some("networkChanged")
             }
             Progress::Waiting => None,
@@ -475,8 +490,12 @@ impl Sharing {
                     e.other = Some(key);
                     None
                 }
-                _ => Some(self.join(&key, &e.side)),
+                _ => Some(self.join(&key, &e.side, &e.networks)),
             },
+            Progress::NotAllowed(own) => {
+                e.through = networks.iter().find(|n| n.network.address == own).map(|n| n.name.clone());
+                Some("notAllowed")
+            }
             Progress::Refused => Some("refused"),
             Progress::Contested => Some("contested"),
             Progress::Lost => Some("lost"),
@@ -486,12 +505,15 @@ impl Sharing {
         e.end.is_none()
     }
 
-    fn join(&self, key: &Key, side: &Side) -> &'static str {
+    fn join(&self, key: &Key, side: &Side, networks: &[Net]) -> &'static str {
         let ends = side.ends();
         let done = self.edit(Some(key), |s| (s.shared, s.on) = (true, true));
         // The user has just used this network for it.
         let done = done.and_then(|()| ends.map_or(Ok(()), |(own, other)| {
-            self.allow(&own.to_string(), true)?;
+            // the one that the code was for, even if this device has just moved to another one
+            if let Some(net) = networks.iter().find(|n| n.network.address == own) {
+                self.remember(net.clone(), true)?;
+            }
             self.met(&[other]);
             Ok(())
         }));
@@ -504,7 +526,7 @@ impl Sharing {
         let mut exchange = self.exchange();
         let Some(e) = exchange.as_mut().filter(|e| e.end.is_none()) else { return };
         if let Some(key) = e.other.take() {
-            e.end = Some(if yes { self.join(&key, &e.side) } else { "kept" });
+            e.end = Some(if yes { self.join(&key, &e.side, &e.networks) } else { "kept" });
         } else if e.device.is_some() && e.answer.is_none() {
             e.answer = Some(yes);
             e.side.answer(yes);
@@ -795,9 +817,66 @@ mod tests {
             a.0.show_code().unwrap();
             assert!(b.0.use_code(a.until("waiting")["link"].as_str().unwrap()).unwrap());
             assert_eq!(b.until("notAllowed")["network"], through.name);
-            a.until("refused");
+            assert_eq!(a.state(), "waiting", "nobody was there");
             assert_eq!(b.0.list().unwrap()["networks"][0]["allowed"], json!(answer));
             assert!(!b.open());
         }
+    }
+
+    fn port_is_open(link: &Value) -> bool {
+        let at: std::net::SocketAddr = link.as_str().unwrap().rsplit('/').next().unwrap().parse().unwrap();
+        std::net::TcpStream::connect(at).is_ok()
+    }
+
+    #[test]
+    fn a_code_ends_with_its_network_the_switch_and_the_range() {
+        let nets = Arc::new(Mutex::new(vec![net("home", "wifi", [127, 0, 9, 1], 8)]));
+        let a = Device(open_in("code-a", nets.clone()));
+        let _ = fs::remove_dir_all(&a.0.folder);
+        a.0.show_code().unwrap();
+        let link = a.until("waiting")["link"].take();
+        assert!(port_is_open(&link));
+        *nets.lock().unwrap() = vec![net("cafe", "wifi", [127, 0, 9, 1], 8)];
+        a.0.look_now();
+        a.until("networkChanged");
+        assert!(!port_is_open(&link));
+        for end in [|a: &Device| a.0.set_on(false).unwrap(), |a: &Device| a.0.leave().unwrap()] {
+            a.0.show_code().unwrap();
+            let link = a.until("waiting")["link"].take();
+            end(&a);
+            assert!(a.0.exchange_state().is_none() && !port_is_open(&link));
+        }
+    }
+
+    #[test]
+    fn too_many_addresses_are_not_written_again_and_again() {
+        let a = Device(open_in("met-a", Arc::new(Mutex::new(vec![net("vpn:wg0", "vpn", [100, 64, 0, 1], 10)]))));
+        let _ = fs::remove_dir_all(&a.0.folder);
+        a.0.edit(None, |s| (s.shared, s.on) = (true, true)).unwrap();
+        a.0.look_now();
+        let all: Vec<_> = (10..19).map(|n| [100, 64, 0, n].into()).collect();
+        a.0.met(&[[100, 64, 0, 99].into()]);
+        a.0.met(&all);
+        a.0.met(&all);
+        let before = a.0.read().unwrap().0.met;
+        a.0.met(&all);
+        assert_eq!((a.0.read().unwrap().0.met, before.len()), (before.clone(), MET));
+        assert!(before.iter().all(|a| all.contains(a)));
+    }
+
+    #[test]
+    fn a_network_that_comes_in_between_is_not_allowed() {
+        let nets = Arc::new(Mutex::new(vec![net("home", "wifi", [127, 0, 0, 1], 8)]));
+        let (a, b) = (Device(open_in("between-a", nets.clone())), device("between-b"));
+        let _ = fs::remove_dir_all(&a.0.folder);
+        meet(&a, &b);
+        *nets.lock().unwrap() = vec![net("cafe", "wifi", [127, 0, 0, 1], 8)];
+        a.0.look_now();
+        a.0.answer(true);
+        b.0.answer(true);
+        a.until("added");
+        let known = a.0.list().unwrap()["known"].take();
+        assert_eq!((known.as_array().unwrap().len(), &known[0]["id"]), (1, &json!("home")));
+        assert!(!a.open());
     }
 }

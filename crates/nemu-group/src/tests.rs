@@ -279,7 +279,7 @@ fn a_silent_phone_stops_the_other_one() {
 /// Join, with this answer to the question. Both results.
 fn join(host: Option<&Key>, guest: Option<&Key>, agree: bool) -> [Progress; 2] {
     let mut invitation = Invitation::new(&[], host.cloned(), "host").unwrap();
-    let mut joining = Joining::new(&invitation.link(), guest.cloned(), "guest\n").unwrap();
+    let mut joining = Joining::new(&invitation.link(), &[], guest.cloned(), "guest\n").unwrap();
     let begin = Instant::now();
     let mut met = false;
     loop {
@@ -314,13 +314,13 @@ fn an_invitation_works_in_both_directions() {
 fn an_invitation_is_for_one_device() {
     let mut invitation = Invitation::new(&[], None, "host").unwrap();
     let link = invitation.link();
-    let mut first = Joining::new(&link, None, "first").unwrap();
+    let mut first = Joining::new(&link, &[], None, "first").unwrap();
     while !matches!(first.poll(), Progress::Met { .. }) {
         invitation.poll();
     }
     assert!(matches!(invitation.poll(), Progress::Met { name, .. } if name == "first"));
     // somebody else has read the link, and nobody can tell who is the right one
-    let mut second = Joining::new(&link, None, "second").unwrap();
+    let mut second = Joining::new(&link, &[], None, "second").unwrap();
     let begin = Instant::now();
     while invitation.poll() != Progress::Contested {
         assert!(begin.elapsed() < Duration::from_secs(10));
@@ -336,8 +336,8 @@ fn an_invitation_is_for_one_device() {
     let parts: Vec<&str> = link.split('/').collect();
     assert_eq!(parts[..4], ["nemu:", "", "join", "1"]);
     assert!(parts[5].parse::<SocketAddrV4>().is_ok());
-    for bad in ["", "https://example.com", &link[..60], &format!("{link}/x"), &link.replace("127", "é"), &format!("nemu://join/1/{}/8.8.8.8:1", parts[4])] {
-        assert!(Joining::new(bad, None, "x").is_err(), "{bad}");
+    for bad in ["", &format!("nemu://join/1/{}/192.168.1.2:9100", parts[4]), "https://example.com", &link[..60], &format!("{link}/x"), &link.replace("127", "é"), &format!("nemu://join/1/{}/8.8.8.8:28480", parts[4])] {
+        assert!(Joining::new(bad, &[], None, "x").is_err(), "{bad}");
     }
 }
 

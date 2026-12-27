@@ -1167,6 +1167,10 @@ impl Runner {
                         order => order.map_err(|_| TryRecvError::Disconnected),
                     }
                 } else if paused {
+                    // It is out of range, and does not hear when the user closes the network.
+                    if let (Some((range, _)), Some(machine)) = (&mut range, phone.machine.rap()) {
+                        range.leave(machine);
+                    }
                     self.inbox.recv().map_err(|_| TryRecvError::Disconnected)
                 } else {
                     self.inbox.try_recv()

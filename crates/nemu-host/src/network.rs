@@ -205,7 +205,8 @@ fn describe(interface: &str, kind: &str, network: Network, router: Option<&str>)
     let id = match (kind, &wifi, router) {
         ("wifi", Some(name), _) => format!("wifi:{name}"),
         ("wifi" | "ethernet", _, Some(router)) => format!("router:{router}"),
-        ("vpn", ..) => format!("vpn:{interface}"),
+        // the next VPN may have the same interface
+        ("vpn", ..) => format!("vpn:{interface}:{}", network.address),
         ("sharing", ..) => "sharing".into(),
         _ => String::new(),
     };

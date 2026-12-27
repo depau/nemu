@@ -34,7 +34,7 @@ use std::net::{Ipv4Addr, SocketAddrV4, TcpStream};
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 
-use crate::network::{local, make_room, Door, Network};
+use crate::network::{leads, local, make_room, way, Door, Network};
 use crate::wire::{hash, Broken, Budget, Purpose, Seen, Wire};
 use crate::{random, tidy, Key};
 
@@ -50,6 +50,9 @@ const DIAL: Duration = Duration::from_secs(3);
 const RETRY: Duration = Duration::from_secs(2);
 /// Addresses in a link. A device is in one or two networks.
 const ADDRESSES: usize = 8;
+/// The code is shown on the first of these ports that is free, and a link leads to no other one: it
+/// may come from a stranger, and printers print whatever is sent to them.
+const PORTS: std::ops::RangeInclusive<u16> = 28480..=28487;
 const SCHEME: &str = "nemu://join/1/";
 
 /// How an invitation goes, on either side.
@@ -71,6 +74,9 @@ pub enum Progress {
     Expired,
     /// The other device has another version of nemu.
     OtherVersion,
+    /// The way to the other device does not go through the given networks, but through the one in
+    /// which this device has this address. Nothing was sent.
+    NotAllowed(Ipv4Addr),
 }
 
 /// What the QR code and the link contain.
@@ -103,7 +109,7 @@ impl FromStr for Link {
             let secret = hex.0.iter().map(digits).collect::<Option<Vec<_>>>()?.try_into().ok()?;
             let addresses = parts.next()?.split(',').map(|a| a.parse().ok()).collect::<Option<Vec<SocketAddrV4>>>()?;
             // a link from somebody who means harm must not make this device knock anywhere else
-            if addresses.len() > ADDRESSES || addresses.iter().any(|a| !local(*a.ip())) {
+            if addresses.len() > ADDRESSES || addresses.iter().any(|a| !local(*a.ip()) || !PORTS.contains(&a.port())) {
                 return None;
             }
             (hex.1.is_empty() && parts.next().is_none()).then_some(Link { secret, addresses })
@@ -217,15 +223,20 @@ impl Invitation {
     /// `group` is the key of this device's group, if it has one, and `name` what the other
     /// device shows.
     pub fn new(networks: &[Network], group: Option<Key>, name: &str) -> std::io::Result<Self> {
-        let networks: Vec<_> = networks.iter().copied().filter(Network::is_local).take(ADDRESSES).collect();
-        let networks = if networks.is_empty() { vec![Network::here()] } else { networks };
-        let doors = networks.into_iter().map(|n| Door::open(n, [0])).collect::<Result<Vec<_>, _>>()?;
+        let doors = usable(networks).into_iter().map(|n| Door::open(n, PORTS)).collect::<Result<Vec<_>, _>>()?;
         let link = Link {
             secret: random(),
             addresses: doors.iter().map(|d| SocketAddrV4::new(d.network.address, d.port)).collect(),
         };
         let until = Instant::now() + VALID;
         Ok(Invitation { name: name.into(), group, link, until, doors, unproved: vec![], seen: Seen::default(), guest: None, end: None })
+    }
+
+    /// Nobody can come any more.
+    pub fn close(&mut self) {
+        (self.end, self.guest) = (Some(Progress::Expired), None);
+        self.doors.clear();
+        self.unproved.clear();
     }
 
     /// For the QR code and to send.
@@ -359,8 +370,14 @@ impl Guest {
     }
 }
 
+fn usable(networks: &[Network]) -> Vec<Network> {
+    let networks: Vec<_> = networks.iter().copied().filter(Network::is_local).take(ADDRESSES).collect();
+    if networks.is_empty() { vec![Network::here()] } else { networks }
+}
+
 /// The side that has scanned the code or got the link.
 pub struct Joining {
+    networks: Vec<Network>,
     name: String,
     group: Option<Key>,
     link: Link,
@@ -369,6 +386,8 @@ pub struct Joining {
     dialling: Option<std::thread::JoinHandle<Option<TcpStream>>>,
     dial_at: Instant,
     next: usize,
+    /// Every address was tried once more.
+    round: bool,
     wire: Option<Wire>,
     /// This device's random value, a new one for each connection.
     random: [u8; 32],
@@ -389,12 +408,13 @@ struct Host {
 
 impl Joining {
     /// Ask the user first, unless the code was just scanned: if the other device has no group,
-    /// it gets this one's. `group` and `name` as in [`Invitation::new`].
-    pub fn new(link: &str, group: Option<Key>, name: &str) -> Result<Self, LinkError> {
+    /// it gets this one's. The rest as in [`Invitation::new`]; it connects only through `networks`.
+    pub fn new(link: &str, networks: &[Network], group: Option<Key>, name: &str) -> Result<Self, LinkError> {
         let link: Link = link.parse()?;
         // Whether it has expired is up to the other device; the clock of this one may be wrong.
         let dial_at = Instant::now();
         Ok(Joining {
+            networks: usable(networks),
             name: name.into(),
             group,
             link,
@@ -402,6 +422,7 @@ impl Joining {
             dialling: None,
             dial_at,
             next: 0,
+            round: false,
             wire: None,
             random: [0; 32],
             host: None,
@@ -443,8 +464,7 @@ impl Joining {
             _ => {}
         }
         let Some(wire) = &mut self.wire else {
-            self.dial();
-            return None;
+            return self.dial();
         };
         let was_open = wire.is_open();
         let messages = match wire.poll(&mut Budget::new()) {
@@ -488,18 +508,25 @@ impl Joining {
         None
     }
 
-    fn dial(&mut self) {
+    fn dial(&mut self) -> Option<Progress> {
         if let Some(thread) = self.dialling.take_if(|t| t.is_finished()) {
             let stream = thread.join().ok().flatten();
             self.wire = stream.and_then(|s| Wire::new(s, true, Purpose::Invitation, &self.link.secret).ok());
             // every address once, then a pause
-            let round = self.next.is_multiple_of(self.link.addresses.len());
-            self.dial_at = Instant::now() + if round { RETRY } else { Duration::ZERO };
+            self.dial_at = Instant::now() + if self.round { RETRY } else { Duration::ZERO };
         } else if self.dialling.is_none() && Instant::now() >= self.dial_at {
-            let to = self.link.addresses[self.next % self.link.addresses.len()];
+            let near = |a: &&SocketAddrV4| leads(self.networks.iter().copied(), *a.ip());
+            let near: Vec<_> = self.link.addresses.iter().filter(near).copied().collect();
+            if near.is_empty() {
+                self.dial_at = Instant::now() + RETRY; // perhaps there is no network at the moment
+                return self.link.addresses.iter().find_map(|a| way(*a.ip())).map(Progress::NotAllowed);
+            }
+            let to = near[self.next % near.len()];
             self.next += 1;
+            self.round = self.next.is_multiple_of(near.len());
             self.dialling = Some(std::thread::spawn(move || TcpStream::connect_timeout(&to.into(), DIAL).ok()));
         }
+        None
     }
 }
 

@@ -360,7 +360,9 @@ internal object Native {
      *   nothing is open there. With `shared` and `on`, ask now, see [allowNetwork]. For a VPN say that others
      *   in it can see that Nemu runs.
      * - `known`: all that the user has answered about, for a list to remove from. A network without an `id` cannot be
-     *   recognised later: it is not here, and is asked about again after each change.
+     *   recognised later: it is not here, and is asked about again when this device's address there changes. That
+     *   is so for Wi-Fi and Ethernet on Windows and macOS. If another network gives this device the same address
+     *   within some seconds, Nemu does not notice there, and the answer goes on for it.
      * - `entered`: see [enterAddress].
      *
      * Who is in range is in the [texts] of the phones that run.
@@ -373,7 +375,8 @@ internal object Native {
      * this call Nemu uses none there but its own hotspot. Again after each change, all of them each time; an empty
      * list when the permission is gone. JSON: `[{"id": "wifi:Home", "name": "Home", "kind": "wifi", "address": "192.168.1.20"}]`,
      * with the IPv4 address of this device. `id` has to be the same for the same network at another time, and another
-     * one for every other: for Wi-Fi made from the SSID. Leave out one that has none, and mobile data.
+     * one for every other: for Wi-Fi made from the SSID, for a VPN from the interface and this device's address in it,
+     * because the next VPN may have the same interface. Leave out one that has none, and mobile data.
      */
     external fun giveNetworks(networks: String)
 
@@ -395,7 +398,7 @@ internal object Native {
 
     /**
      * Turn the network off or on. Off, nothing outside this device can reach the phones, and connections with
-     * phones there end; the devices stay added. Counts within a second. Adding a device turns it on.
+     * phones there end; the devices stay added. A code that is shown or used ends. Counts within a second. Adding a device turns it on.
      */
     @Throws(IOException::class)
     external fun setRangeOn(on: Boolean)
@@ -451,9 +454,11 @@ internal object Native {
      * - `lost`: the connection broke.
      * - `expired`: the code, or the time to compare the numbers.
      * - `otherVersion`: the two versions of Nemu do not fit together.
-     * - `networkChanged`: the code is of no use any more; show a new one.
-     * - `notAllowed`: the way to the other device leads through a VPN that the user has not allowed, or a network
-     *   that he has refused: `network`, its name, if Nemu knows it.
+     * - `networkChanged`: this device has left the network that the code was for, on either side. Show a new one, or
+     *   use it again.
+     * - `notAllowed`, only for the side that uses a code: the way to the other device leads through a VPN that the
+     *   user has not allowed, a network that he has refused, or one of no use. `network` is its name, if Nemu knows
+     *   it. The other device was not contacted and goes on `waiting`, so the same code works once the network is allowed.
      * - `notSaved`: both have said yes, but the storage of this device is full or broken.
      */
     external fun exchange(): String

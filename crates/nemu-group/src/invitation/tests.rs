@@ -47,10 +47,10 @@ fn dial(invitation: &mut Invitation) -> Wire {
 
 /// A device that joins through a stranger: with its link changed to the stranger's address.
 fn intercept(invitation: &Invitation, group: Option<Key>) -> (Joining, TcpListener) {
-    let listener = TcpListener::bind((random_here(), 0)).unwrap();
+    let listener = TcpListener::bind((random_here(), 28480)).unwrap();
     let std::net::SocketAddr::V4(address) = listener.local_addr().unwrap() else { unreachable!() };
     let link = Link { addresses: vec![address], ..invitation.link.clone() };
-    (Joining::new(&link.to_string(), group, "guest").unwrap(), listener)
+    (Joining::new(&link.to_string(), &[], group, "guest").unwrap(), listener)
 }
 
 fn accept(joining: &mut Joining, listener: &TcpListener) -> Wire {
@@ -286,7 +286,7 @@ fn an_invitation_does_not_stay_open() {
 
     // the user has two minutes, even if the invitation expires meanwhile
     let mut invitation = Invitation::new(&[], None, "host").unwrap();
-    let mut joining = Joining::new(&invitation.link(), Some(Key::random()), "guest").unwrap();
+    let mut joining = Joining::new(&invitation.link(), &[], Some(Key::random()), "guest").unwrap();
     until(|| {
         joining.poll();
         met(&invitation.poll())
@@ -301,7 +301,7 @@ fn an_invitation_does_not_stay_open() {
 
     // a guest that keeps its key, and a host that never answers
     let mut invitation = Invitation::new(&[], None, "host").unwrap();
-    let mut joining = Joining::new(&invitation.link(), Some(Key::random()), "guest").unwrap();
+    let mut joining = Joining::new(&invitation.link(), &[], Some(Key::random()), "guest").unwrap();
     until(|| {
         invitation.poll();
         met(&joining.poll())
@@ -412,7 +412,7 @@ fn nobody_joins_without_the_yes_of_its_own_user() {
 #[test]
 fn the_guest_can_refuse() {
     let mut invitation = Invitation::new(&[], None, "host").unwrap();
-    let mut joining = Joining::new(&invitation.link(), Some(Key::random()), "guest").unwrap();
+    let mut joining = Joining::new(&invitation.link(), &[], Some(Key::random()), "guest").unwrap();
     until(|| {
         joining.poll();
         met(&invitation.poll())
@@ -425,4 +425,53 @@ fn the_guest_can_refuse() {
     });
     joining.answer(false);
     assert_eq!(until(|| end(invitation.poll())), Progress::Refused);
+}
+
+/// All answers and messages in every order: the key goes out only after both have said yes, and one
+/// that comes counts only then.
+#[test]
+fn no_order_of_answers_and_messages_gives_the_key_away() {
+    let mut invitation = Invitation::new(&[], None, "host").unwrap();
+    let mut other = dial(&mut invitation);
+    say(&mut other, &[&[NAME, 0], &[0; 32], b"x"]);
+    until(|| {
+        invitation.poll();
+        invitation.guest.as_ref().map(drop)
+    });
+    let wire = &mut invitation.guest.as_mut().unwrap().wire;
+    let key = [&[KEY], &[7; 32][..]].concat();
+    let messages: [&[u8]; 7] = [&[AGREED], &[REFUSED], &[EXPIRED], &key, &[REVEAL], &[], &[AGREED, 1]];
+    let steps = messages.len() + 2;
+    for own in [None, Some(Key([9; 32]))] {
+        for mut order in 0..steps.pow(4) {
+            let mut consent = Consent::new(own.clone());
+            let (mut yes, mut agreed) = (false, false);
+            for _ in 0..4 {
+                let step = order % steps;
+                order /= steps;
+                let end = match step.checked_sub(2) {
+                    None => {
+                        yes = step == 1;
+                        consent.answer(yes, wire)
+                    }
+                    Some(i) => {
+                        agreed |= i == 0;
+                        consent.take(messages[i], wire)
+                    }
+                };
+                if let Some(end) = end {
+                    let expected = Progress::Joined(own.clone().unwrap_or(Key([7; 32])));
+                    assert!(!matches!(end, Progress::Joined(_)) || yes && agreed && end == expected);
+                    break;
+                }
+            }
+            // keys that went out are only from the ends above
+            while let Ok(heard) = other.poll(&mut Budget::new()) {
+                if heard.is_empty() {
+                    break;
+                }
+                assert!(heard.iter().all(|m| m[0] != KEY) || own.is_some() && yes && agreed);
+            }
+        }
+    }
 }

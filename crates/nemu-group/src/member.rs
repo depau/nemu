@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use nemu_bluetooth::{Address, Air, Controller, State, Time};
 
-use crate::network::{local, make_room, Door, Network, Voice};
+use crate::network::{leads, local, make_room, Door, Network, Voice};
 use crate::wire::{seal, Budget, unseal, Purpose, Seen, Wire, PATIENCE};
 use crate::{random, tidy, Key};
 
@@ -37,7 +37,7 @@ const RETRY: Duration = Duration::from_secs(5);
 /// Threads that dial, addresses to try, and phones in range, at most. More than enough for the
 /// eight phones that are promised.
 const DIALLING: usize = 8;
-const PLACES: usize = 64;
+const PLACES: usize = 128;
 const PHONES: usize = 32;
 /// With those that are still new, on either side.
 const CONNECTIONS: usize = 256;
@@ -331,7 +331,7 @@ impl Participant {
             let call = matches!(message, Air::Page { .. });
             match peer {
                 Some(peer) if !call || peer.since.elapsed() >= SETTLED => peer.say(&Message::Air(message)),
-                _ if call => self.calls.push((to, message)),
+                _ if call && self.calls.iter().all(|c| c.0 != to) => self.calls.push((to, message)),
                 _ => {}
             }
         }
@@ -474,11 +474,17 @@ impl Participant {
         }
         let now = Instant::now();
         self.places.retain(|_, p| p.until > now);
-        for (&at, place) in self.places.iter_mut().filter(|p| p.1.next <= now) {
+        // Who waits longest is first, or addresses where nobody is would take all the threads.
+        let mut due: Vec<_> = self.places.iter_mut().filter(|p| p.1.next <= now).collect();
+        due.sort_by_key(|p| p.1.next);
+        for (&at, place) in due {
             let there = |p: &Peer| p.wire.remote().ip() == at.ip() && p.port() == Some(at.port());
             let busy = self.dialling.iter().any(|d| d.0 == at) || self.peers.iter().any(there);
             if !busy && self.dialling.len() < DIALLING {
                 place.next = now + RETRY;
+                if !leads(self.doors.iter().map(|d| d.0.network).filter(|n| *n != Network::here()), *at.ip()) {
+                    continue;
+                }
                 let thread = std::thread::Builder::new().name("nemu-dial".into());
                 let dial = move || TcpStream::connect_timeout(&at.into(), DIAL).ok();
                 self.dialling.extend(thread.spawn(dial).ok().map(|thread| (at, thread)));
@@ -948,6 +954,92 @@ mod tests {
             for len in 0..written.len().min(20) {
                 Message::read(&written[..len]); // does not panic
             }
+        }
+    }
+
+    /// Changed messages of every kind, and what the controller makes of them.
+    #[test]
+    fn nothing_that_a_member_sends_ends_the_phone() {
+        let state = State { address: B, name: b"b".to_vec(), connectable: true, access_codes: vec![[1; 3]; 2], ..State::default() };
+        let valid = [
+            Message::Hello { id: [7; 8], port: 28471, age: u64::MAX, names: Names::default() },
+            Message::State(state.clone()),
+            Message::Status(Status { paused: true, links: vec![B; 2] }),
+            Message::Others(vec![([3; 8], "192.168.1.20:28470".parse().unwrap()); 2]),
+            Message::Addresses(vec![[100, 64, 0, 7].into(); 2]),
+            Message::Air(Air::Page { secure: true }),
+            Message::Air(Air::Answer { status: 0, secure: false }),
+            Message::Air(Air::Data { flags: 2, bytes: vec![0; 20] }),
+            Message::Air(Air::Delivered { count: 300 }),
+            Message::Air(Air::Pin(b"1234".to_vec())),
+            Message::Air(Air::Paired([5; 16])),
+        ].map(|m| m.write());
+        let mut seed = 1u64;
+        let mut random = |below: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % below
+        };
+        let mut bluetooth = phone([1, 0, 0, 0, 0, 2]);
+        bluetooth.in_range(state);
+        for now in 0..200_000 {
+            let mut message = valid[random(valid.len())].clone();
+            for _ in 0..random(4) {
+                let at = random(message.len().max(1));
+                match random(4) {
+                    0 => message.truncate(at),
+                    1 => message.extend(vec![at as u8; random(600)]),
+                    _ => message.iter_mut().skip(at).take(1).for_each(|b| *b = random(256) as u8),
+                }
+            }
+            match Message::read(&message) {
+                Some(Message::Air(air)) => bluetooth.from_air(now * 1000, B, air),
+                Some(Message::State(state)) => {
+                    bluetooth.from_phone(now * 1000, &[&[1, 0x19, 0x04, 10], &state.address[..], &[0; 4]].concat());
+                    bluetooth.in_range(state);
+                }
+                _ => {}
+            }
+            if random(8) == 0 {
+                bluetooth.from_phone(now * 1000, &[&[1, 0x09, 0x04, 7], &B[..], &[0]].concat());
+            }
+            while bluetooth.to_phone(now * 1000).is_some() {}
+            while bluetooth.to_air().is_some() {}
+        }
+    }
+
+    /// Addresses where nobody is do not keep others from being tried.
+    #[test]
+    fn every_place_gets_its_turn() {
+        let network = Network { address: [127, 0, 0, 1].into(), prefix: 24 };
+        let mut a = Participant::new(Key::random(), Names::default());
+        a.doors.push((Door::open(network, [0]).unwrap(), None));
+        let places: Vec<_> = (10..18).flat_map(|n| PORTS.map(move |p| SocketAddrV4::new([127, 0, 0, n].into(), p))).collect();
+        places.iter().for_each(|&at| a.try_place(at));
+        let mut tried = HashSet::new();
+        for _ in 0..8 {
+            a.dial();
+            tried.extend(a.dialling.iter().map(|d| d.0));
+            // as if that had taken until all are due again
+            while a.dialling.iter().any(|d| !d.1.is_finished()) {}
+            a.dialling.clear();
+            a.places.values_mut().for_each(|p| p.next -= RETRY);
+        }
+        assert_eq!(tried.len(), places.len());
+        a.heard_of([1; 8], "127.0.0.99:28470".parse().unwrap());
+        assert_eq!(a.places.len(), places.len() + 1, "there is room for one that calls");
+    }
+
+    /// An address that the user has entered is for the networks that he has allowed.
+    #[test]
+    fn nothing_is_dialled_outside_the_networks() {
+        for (networks, dials) in [(vec![], false), (vec![Network { address: [127, 0, 0, 1].into(), prefix: 8 }], true)] {
+            let mut a = Participant::new(Key::random(), Names::default());
+            for network in networks {
+                a.doors.push((Door::open(network, [0]).unwrap(), None));
+            }
+            a.try_place("127.0.0.9:28470".parse().unwrap());
+            a.dial();
+            assert_eq!(!a.dialling.is_empty(), dials);
         }
     }
 }

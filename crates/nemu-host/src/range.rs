@@ -165,6 +165,11 @@ impl Range {
         &self.elsewhere
     }
 
+    /// Close everything until the next [`Range::step`].
+    pub fn leave(&mut self, machine: &RapMachine) {
+        machine.with_bluetooth(|bluetooth, now| self.group.leave(bluetooth, now));
+    }
+
     /// Do others have to hear from this phone even while it stands still?
     pub fn must_answer(&self) -> bool {
         self.view.bluetooth && !self.view.in_range.is_empty()
