@@ -6,6 +6,265 @@ first. Evidence tags as in [phones-as-data.md](../phones-as-data.md).
 Reproduce with `cargo run --example nemu-boot-rm561` (needs your own
 `rm561__09.98.mcusw`; pass its path if it is not in `firmware/`).
 
+## 2026-12-27 (morning): Bluetooth chip answers; stops when the DSP stays silent
+
+**Result:** the Bluetooth init completes at icount 403.8 M, 0.19 s after it started.
+The firmware then idles, starts to draw a frame and resets itself at 1353.9 M,
+5 s after it began to wait for device 0x7C, the DSP. The reset reason is 0x18.
+
+### Was the Bluetooth timeout fatal?
+
+Yes. The code has no way around it \[M\]:
+
+1. The timeout reports error 0xE0 to the Bluetooth server, which shuts down and
+   unregisters itself from the shutdown list.
+2. 0xF0449EC2 looks the entry up, finds none, and calls the assert at 0xF04CEF3E.
+3. 0xF029A214 writes 2 to the reset register (0x20032D14) and spins at 0xF029A26A.
+
+There is no retry and no longer timeout. An answer is the only way on.
+
+### Iterations
+
+| Item | 1 | 2 | 3 | 4 | 5 |
+|---|---|---|---|---|---|
+| Change | reset pin, CTS, DMA, answers to negotiation, alive and vendor commands | CTS goes away and returns after the negotiation | sending takes time | answers to the two standard commands | none: ran to the next stop |
+| Stop | waits for CTS | no more packets after "launch RAM"; idle at 1100 M | assert at 948.7 M | Bluetooth done at 403.8 M | reset, pc 0xF029A26A (Thumb), icount 1353.9 M |
+| Cause | the driver waits for the chip to change speed | the end of a transmission came before the driver waited for it | 0x0C43 not answered | | no DSP |
+
+**Iteration 2 is a race worth remembering.** 0xF01BF720 starts the transmission and
+only then marks itself as waiting (0xF01BF73E). The callback at 0xF01BF6C2 ignores
+an end that comes before the mark, so a transfer that completes at once hangs the
+Bluetooth task for good. nemu charges 10 bits at 921600 baud per byte.
+
+### UART
+
+Driver: 0xF01C083E to 0xF01C0E9E. All of it is \[M\], from the driver's code.
+
+| PA | Meaning |
+|---|---|
+| 0x20020004, 0x20020104 | receive and transmit enable; 0 during setup |
+| 0x20020008, 0x2002000C, 0x20020060 | receive baud divider and its fraction |
+| 0x20020108, 0x2002010C, 0x20020138 | the same for transmit |
+| 0x20020014 to 0x1C, 0x20020110 to 0x118 | frame format; the values are 7, 0, 0 |
+| 0x20020030 | receive data (DMA table at 0xF0EC3258) |
+| 0x20020038 | receiver setup: 0x0A, then 0x3D; meaning unknown |
+| 0x20020124 | transmit data (DMA table, and 0xF01C0D72) |
+| 0x20020134 | low byte nonzero = clear to send, with hardware flow control (0xF01C0C7A); not read in this boot |
+| 0x20020044, 0x20020130, 0x20020208, 0x20020308 | written 0; meaning unknown |
+
+The three lines are not receive, transmit and modem status of one UART:
+
+| Line | Role | In this boot |
+|---|---|---|
+| 88 | transmit FIFO wants data; the handler 0xF01C0918 writes up to 31 bytes | never enabled |
+| 207 | GPIO pin 0x45, the CTS signal (0xF01C08F8) | twice: after the reset and after the change of speed |
+| 215 | GPIO bank 2, here pin 0x43, with which the chip holds the host awake (0xF01C0980) | enabled, never raised |
+
+**Data moves by DMA**, in both directions. A one-shot channel (lines 0 to 5) sends
+one packet per transfer. A ring channel (line 6) receives into 1 KB and raises its
+line when enough bytes are there: first 4, then the rest of the packet. The
+register map is in `dma.rs`.
+
+The dividers come out as 0, because the clock registers at 0x20032D20 are not
+modelled and the driver computes a UART clock of 0 Hz (0xF01C07FE). The speeds it
+asks for are 120000 baud at the start, 921600 after the negotiation and 4000000
+after the download.
+
+### Packets
+
+The protocol is Nokia's H4+, known from Linux's `hci_nokia.c`: H4 plus the types 6
+(negotiation) and 7 (alive), padded to an even length \[H\].
+
+| Packets to the chip | Answer |
+|---|---|
+| negotiation: 921600 baud, protocol 0x4C, clock 38400 kHz | accepted (0x20), same values, manufacturer 0x04, version 0x12 \[I\] |
+| alive 0x55, before and after the download | 0xCC |
+| 40 times 0xFC4C, write RAM: 9705 bytes to 0x085970 and up | Command Complete, status 0 |
+| 0xFC4E, launch RAM | same |
+| 0x0C43 and 0x0C47, inquiry and page scan type, both 0 (standard) | same |
+| 0xFC1C and 0xFC1E, PCM settings, all 0 | same |
+| 0xFC22, 0xFC61, 0xFC0B, purpose unknown | same |
+| 0xFC18, 4000000 baud | same |
+| 0xFC01, BD_ADDR 00:02:5B:00:A5:A5 | same |
+
+- **The chip is a BCM2048A1** \[H\]: the patch in the second write names it.
+- **The firmware picks the Broadcom path from the answer.** A manufacturer below 0x10
+  selects it (0xF01C0162), and Linux knows the BCM2048 as 0x04. Versions 0x12 and
+  0x0B set a chip variant (0xF01C0196). Which one the RM-561 has is unknown.
+- It checks only that a Command Complete event arrives, not opcode or status
+  (0xF01C1C26). nemu fills in both, as the HCI specification asks.
+- **The address is the firmware's own default**, not made up by nemu. 0xF03F47AA
+  asks the secure ROM for the phone's address and uses the bytes at 0xF0ECBE28
+  when it gets none.
+- Synthetic values \[I\]: the version, 10 ms from reset to CTS, 1 ms from a packet to
+  its answer, 921600 baud for the sending time.
+- No other HCI packet is sent. An unknown one would show as "NOT ANSWERED" in the
+  log.
+
+### Why it stops
+
+1. At icount 177.59 M the mode server (MTC) finds that device 0x7C has not
+   registered. That is the only entry in its list at 0xF0ED236A. It starts a timer
+   of 1000 OS units, 5 s (0xF044A2BC).
+2. Bluetooth starts and completes. The CPU idles at 0xF044B72A most of the time.
+3. At 1124.21 M the display driver starts a DMA of 57600 words, a full frame, to the
+   LCD data register. nemu does not run it. The driver's own timeout of 80 ms
+   (0xF0222110) handles that; it is not the cause of the reset.
+4. At 1353.93 M the MTC timer expires (0xF044B6A4). The device is still missing, so
+   the firmware calls the reset with reason 0x18 (0xF0D882F8). This is deliberate,
+   like the assert before it, and the end of the run.
+
+That 0x7C is the DSP comes from lori47's report, which finds it as the receiver of
+the messages in the DSP ring \[M\]. lori47 sees the same reset 0x18 when it skips
+the Bluetooth assert.
+
+### Next fix
+
+The DSP mailbox. lori47's report describes the handshake on line 23, the two rings
+in IRAM and the doorbell at 0x20040280. The model must get far enough for device
+0x7C to register. After that, the LCD DMA (request 0x12, channel start at
+0x20040C08) is worth completing: `dma.rs` has the channels, but no LCD behind them.
+
+### How this maps onto the proposed bus schema
+
+The chip is `component "bcm2048" bus="uart-bt"`, a child of the UART as the LED driver
+is a child of the I2C controller. Two things go beyond that sketch. The chip also
+needs pins, so it refers to the GPIO bank for reset, wake and CTS, and the bank must
+offer inputs that a component drives and outputs it can watch. And the UART needs a
+DMA request number, which ties it to the DMA controller the way `irq` ties it to the
+interrupt controller. The answers stay in Rust: they are behaviour, not wiring.
+
+### Transcript
+
+Packets of the download, CBUS and register lists shortened.
+
+```text
+reset, entry 0xF01003D0, tags at 0x18020000, image table at 0x18010800
+  icount     100000  pc 0xF01034C0
+  ...
+  icount 1354056720  pc 0xF029A26A
+  icount 1354156720  pc 0xF029A26A
+  stop: stall: a full chunk in a tight loop
+  pc 0xF029A26A (Thumb, Flash), icount 1354172065
+  r0-r12: FFD32D00 2 FFD50000 F029A22B 18 D80AAAC0 F0ED236A 1 0 0 0 0 0
+  sp D8D048C8 lr F029A23D cpsr 200001FF sctlr 0009317F
+  IRQs delivered 195, INTC pending None, timer-44 load 0x173
+  secure-ROM calls (HLE): 11
+    service 0x18 r0=30ECDF5C r1=1F r2=18013F2C r3=FFFF0809 [r2]=F01E8A8B -> 1 to F04015F3, icount 38936414
+    service 0x18 r0=30ECDF5C r1=1F r2=18013EFC r3=FFFF0809 [r2]=00000006 -> 1 to F04015F3, icount 38940341
+    service 0x0A r0=30ECDF2C r1=1F r2=18E199F8 r3=4 [r2]=00000003 -> 1 to F0401A8F, icount 121793885
+    service 0x1D r0=30ECDF6C r1=1F r2=18E199A4 r3=FFFF0809 [r2]=00000001 -> 1 to F0401625, icount 121824251
+    service 0x1D r0=30ECDF6C r1=1F r2=18E1990C r3=FFFF0809 [r2]=00000000 -> 1 to F0401625, icount 121932690
+    service 0x14 r0=30ECDF7C r1=1F r2=01380000 r3=0 [r2]=809795A3 -> 1 to F04015A5, icount 123049345
+    service 0x18 r0=30ECDF5C r1=1F r2=18E0923C r3=FFFF0809 [r2]=00000014 -> 1 to F04015F3, icount 123049912
+    service 0x13 r0=30ECDF1C r1=1F r2=F03EE1E3 r3=19E66D40 -> 1 to F0401565, icount 129325076
+    service 0x1A r0=30ECDFCC r1=1F r2=1800FB00 r3=FFFF0809 [r2]=50415055 -> 1 to F0401517, icount 129325642
+    service 0x17 r0=30ECDFBC r1=1F r2=18C1E288 r3=FFFF0809 [r2]=55555555 -> 1 to F0401653, icount 129326009
+    service 0x1D r0=30ECDF6C r1=1F r2=18E047CC r3=FFFF0809 [r2]=00000000 -> 1 to F0401625, icount 129328195
+  I2C transfers: 9
+    0x32 write 00 00 00 00 00 00 AF AF AF 00 00 00 00 (LP5521 from register 0x00, enable), icount 123708124
+    0x32 write 0D 00 00 (LP5521 from register 0x0D, reset), icount 123765708
+    0x32 write 00 80 (LP5521 from register 0x00, enable), icount 123837460
+    0x32 write 05 FA (LP5521 from register 0x05, LED current), icount 123902011
+    0x32 write 06 4B (LP5521 from register 0x06, LED current), icount 123966572
+    0x32 write 07 5A (LP5521 from register 0x07, LED current), icount 124031136
+    0x32 write 08 38 (LP5521 from register 0x08, config), icount 124095705
+    0x32 write 00 C0 (LP5521 from register 0x00, enable), icount 124160262
+    0x32 write 01 3F (LP5521 from register 0x01, operation mode), icount 124419051
+  Bluetooth packets: 106
+    to chip  : negotiation: 06 0A 00 A1 01 00 00 4C 00 96 00 00, icount 362128294
+    from chip: negotiation: 06 0C 20 A1 01 00 00 4C 00 96 00 00 04 12, icount 362400867
+    to chip  : alive: 07 02 55 00, icount 364760785
+    from chip: alive: 07 02 CC 00, icount 365011841
+    to chip  : command 0xFC4C (write RAM): 01 4C FC 8B 70 59 08 00 ... 144 bytes, icount 365019019
+    from chip: command complete 0xFC4C (write RAM): 04 0E 04 01 4C FC 00 00, icount 365621551
+    to chip  : command 0xFC4C (write RAM): 01 4C FC FF F7 59 08 00 ... 260 bytes, icount 365635898
+    from chip: command complete 0xFC4C (write RAM): 04 0E 04 01 4C FC 00 00, icount 366539696
+    ... 37 more writes and their answers
+    to chip  : command 0xFC4C (write RAM): 01 4C FC 24 39 7F 08 00 ... 40 bytes, icount 400525505
+    from chip: command complete 0xFC4C (write RAM): 04 0E 04 01 4C FC 00 00, icount 400862636
+    to chip  : command 0xFC4E (launch RAM): 01 4E FC 04 FF FF FF FF, icount 400869811
+    from chip: command complete 0xFC4E (launch RAM): 04 0E 04 01 4E FC 00 00, icount 401128040
+    to chip  : command 0x0C43 (write inquiry scan type): 01 43 0C 01 00 00, icount 401135212
+    from chip: command complete 0x0C43 (write inquiry scan type): 04 0E 04 01 43 0C 00 00, icount 401386268
+    to chip  : command 0x0C47 (write page scan type): 01 47 0C 01 00 00, icount 401393440
+    from chip: command complete 0x0C47 (write page scan type): 04 0E 04 01 47 0C 00 00, icount 401644499
+    to chip  : command 0xFC1C (write SCO/PCM interface): 01 1C FC 05 00 00 00 00 00 00, icount 401651671
+    from chip: command complete 0xFC1C (write SCO/PCM interface): 04 0E 04 01 1C FC 00 00, icount 401917073
+    to chip  : command 0xFC1E (write PCM data format): 01 1E FC 05 00 00 00 00 00 00, icount 401924247
+    from chip: command complete 0xFC1E (write PCM data format): 04 0E 04 01 1E FC 00 00, icount 402189653
+    to chip  : command 0xFC22 (unknown): 01 22 FC 01 00 00, icount 402196826
+    from chip: command complete 0xFC22 (unknown): 04 0E 04 01 22 FC 00 00, icount 402447880
+    to chip  : command 0xFC61 (unknown): 01 61 FC 05 01 19 1C 19 19 00, icount 402455052
+    from chip: command complete 0xFC61 (unknown): 04 0E 04 01 61 FC 00 00, icount 402720457
+    to chip  : command 0xFC0B (unknown): 01 0B FC 08 BF EE 0F CE 98 39 00 00, icount 402727631
+    from chip: command complete 0xFC0B (unknown): 04 0E 04 01 0B FC 00 00, icount 403000210
+    to chip  : command 0xFC18 (set baud rate): 01 18 FC 06 00 00 00 09 3D 00, icount 403007385
+    from chip: command complete 0xFC18 (set baud rate): 04 0E 04 01 18 FC 00 00, icount 403272786
+    to chip  : command 0xFC01 (write BD_ADDR): 01 01 FC 06 A5 A5 00 5B 02 00, icount 403301501
+    from chip: command complete 0xFC01 (write BD_ADDR): 04 0E 04 01 01 FC 00 00, icount 403566903
+    to chip  : alive: 07 02 55 00, icount 403581252
+    from chip: alive: 07 02 CC 00, icount 403832307
+  CBUS registers used: 48
+    device 1 register 0x00 read  x2, last 0x280
+    device 1 register 0x16 read  x6, last 0x100
+    device 2 register 0x00 read  x2, last 0xB00
+  recent blocks: F029A26A
+  Flash 0xF0100000+0x1152000: 6718 loads, 0 stores
+  Flash 0x00000000+0x4000000: 1027206 loads, 12510 stores
+  Flash 0x30100000+0x1152000: 130818109 loads, 0 stores
+  Ram 0x08000000+0x100000: 26494 loads, 9084 stores
+  Ram 0x18000000+0x2000000: 731705047 loads, 200451553 stores
+  registers touched: 233
+    0x20020004 write x8, last 0x1
+    0x20020008 write x3, last 0x0
+    0x2002000C write x3, last 0x0
+    0x20020014 write x2, last 0x7
+    0x20020018 write x2, last 0x0
+    0x2002001C write x2, last 0x0
+    0x20020038 write x4, last 0x3D
+    0x20020044 write x2, last 0x0
+    0x20020060 write x3, last 0x0
+    0x20020104 write x58, last 0x0
+    0x20020108 write x3, last 0x0
+    0x2002010C write x3, last 0x0
+    0x20020110 write x2, last 0x7
+    0x20020114 write x2, last 0x0
+    0x20020118 write x2, last 0x0
+    0x20020130 write x2, last 0x0
+    0x20020138 write x3, last 0x0
+    0x20020208 write x2, last 0x0
+    0x20020308 write x2, last 0x0
+    0x20022204 write x38435, last 0x55783FF
+    0x20022208 read  x38450, last 0x8
+    0x20022208 write x38476, last 0x9
+    0x2002220C write x19201, last 0x67
+    0x20022210 read  x6, last 0x0
+    0x20022210 write x57631, last 0x2C
+    0x20022214 write x96000, last 0x398A4188
+    0x20031DC4 write x4, last 0x1
+    0x20031DCC write x1, last 0x0
+    0x20031DE0 write x11, last 0x8
+    0x20031DE8 write x4, last 0x8
+    0x20031DEC write x2, last 0x400
+    0x20036704 read  x1, last 0x4
+    0x20036704 write x2, last 0x3E000
+    0x20040780 write x1, last 0x100
+    0x20040784 write x54, last 0x200
+    0x20040804 write x1, last 0x0
+    0x20040808 write x54, last 0x9
+    0x20040820 write x2, last 0x0
+    0x20040C20 write x1, last 0x20022210
+    0x20042404 write x1, last 0x1
+    0x20042408 write x1, last 0xFFFFFFFF
+    0x2004240C write x1, last 0x1
+    0x20042418 read  x162, last 0x0
+    0x20042418 write x162, last 0x4
+    0x2004241C write x162, last 0x19E6E1A5
+    0x20042420 write x162, last 0x1
+    0x20042428 write x1, last 0x0
+```
+
 ## 2026-12-27 (late night): I2C, power chips and timer 36; first interrupts; stops when Bluetooth stays silent
 
 **Result:** the boot passes the I2C init and the battery check, delivers its first

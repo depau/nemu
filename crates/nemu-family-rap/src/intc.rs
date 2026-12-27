@@ -21,8 +21,8 @@
 //! before each handler go to the trace port, so lines are level-triggered and
 //! drop when the handler services the device \[I\].
 //!
-//! Line types and the FIQ bank are not modelled: the only device raising a
-//! line is timer 44, an IRQ.
+//! Line types and the FIQ bank are not modelled: every device that raises a line
+//! here uses an IRQ.
 
 use std::sync::{Arc, Mutex};
 

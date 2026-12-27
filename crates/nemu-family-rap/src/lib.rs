@@ -37,8 +37,10 @@
 //!   stand-in: before it unmasks IRQs the firmware maps RAM at VA 0xFFFF0000
 //!   and writes its own table there \[M, 0xF01009C8\].
 
+pub mod bluetooth;
 pub mod bootinfo;
 pub mod cbus;
+pub mod dma;
 pub mod i2c;
 pub mod intc;
 pub mod nor;
@@ -54,7 +56,9 @@ use nemu_core::Component;
 use nemu_cpu_arm926::{uc_error, Cpu, RegisterARM};
 use nemu_firmware::FpsxImage;
 
+use bluetooth::{Bluetooth, BtState, Gpio};
 use cbus::{Cbus, CbusState};
+use dma::{Dma, DmaState};
 use i2c::{I2cState, RapI2c};
 use intc::{IntcState, RapIntc};
 use nor::Nor;
@@ -108,20 +112,26 @@ const CPU_HZ: u128 = 235_000_000;
 
 /// Peripheral windows (name, physical base, size), from the static MMU table
 /// at MCUSW+0x5500 \[M\]. Names say what is known to live inside. The table's
-/// 0x20030000 window is split around the CBUS and I2C controllers, the
-/// 0x20040000 window around the semaphore block.
-pub const PERIPHERALS: [(&str, u32, u32); 14] = [
+/// 0x20030000 window is split around the CBUS and I2C controllers and GPIO bank
+/// 2, the 0x20040000 window around the semaphore block and the DMA controller.
+pub const PERIPHERALS: [(&str, u32, u32); 20] = [
     ("block-14000000", 0x1400_0000, 0x1000),
     ("block-20010000", 0x2001_0000, 0x1000),
     ("lcd (0x20022200)", 0x2002_0000, 0x3000),
     ("block-20030000", 0x2003_0000, 0x700),
     ("cbus", cbus::BASE, 0x40),
-    ("pin-mux (0x20031C00)", 0x2003_0740, 0x1AC0),
+    ("pin-mux (0x20031C00)", 0x2003_0740, 0x1590),
+    ("gpio-2", bluetooth::OUTPUT_BASE, 0x10),
+    ("pin-mux (0x20031C00)", 0x2003_1CE0, 0xE0),
+    ("gpio-2", bluetooth::INPUT_BASE, 0x40),
+    ("pin-mux (0x20031C00)", 0x2003_1E00, 0x400),
     ("i2c", i2c::BASE, 0x40),
     ("clock/dsp-mailbox (0x20036704)", 0x2003_2240, 0x4DC0),
     ("timers", TIMERS_BASE, 0x200),
     ("rap-semaphores", 0x2004_0200, 0x20),
-    ("timers", 0x2004_0220, 0x3DE0),
+    ("timers", 0x2004_0220, 0x560),
+    ("dma", dma::BASE, dma::SIZE),
+    ("timers", 0x2004_2800, 0x1800),
     ("block-20050000", 0x2005_0000, 0x3000),
     ("trace-port", 0x2010_0000, 0x10_0000),
     ("intc", 0x4000_0000, 0x1000),
@@ -417,6 +427,7 @@ impl PhysBus {
         timers: &Arc<Mutex<TimersState>>,
         i2c: &Arc<Mutex<I2cState>>,
         cbus: &Arc<Mutex<CbusState>>,
+        bt: &Bluetooth,
     ) -> Self {
         let mut regs = nemu_core::Bus::new();
         for (name, base, size) in PERIPHERALS {
@@ -449,6 +460,8 @@ impl PhysBus {
                     name,
                     ready: &[(0x2208, 0x8)],
                 }),
+                "gpio-2" => Box::new(Gpio { base, chip: bt.clone(), timers: timers.clone(), log: log.clone() }),
+                "dma" => Box::new(Dma { state: bt.dma.clone(), intc: intc.clone(), log: log.clone() }),
                 "cbus" => Box::new(Cbus { state: cbus.clone(), log: log.clone() }),
                 "i2c" => Box::new(RapI2c {
                     state: i2c.clone(),
@@ -568,6 +581,17 @@ impl PhysBus {
         Err(uc_error::WRITE_UNMAPPED)
     }
 
+    /// A byte of memory for a DMA channel; `None` for registers.
+    fn load_memory(&mut self, addr: u32) -> Option<u8> {
+        self.window(addr)?;
+        self.load(addr).ok().map(u8::from_le_bytes)
+    }
+
+    /// Store a byte in RAM for a DMA channel; false for anything else.
+    fn store_ram(&mut self, addr: u32, byte: u8) -> bool {
+        self.classify(addr) == Region::Ram && self.store(addr, [byte]).is_ok()
+    }
+
     /// Note a changed range of flash offsets at every address it appears at.
     fn flash_changed(&mut self, range: Range<u32>) {
         for w in &self.windows {
@@ -627,6 +651,8 @@ pub struct RapMachine {
     pub i2c: Arc<Mutex<I2cState>>,
     /// Registers of the power chips, with their transaction log.
     pub cbus: Arc<Mutex<CbusState>>,
+    /// Bluetooth chip, with its packet log.
+    pub bluetooth: Arc<Mutex<BtState>>,
     /// IRQ exception entries performed by [`RapMachine::run`].
     pub irq_count: u64,
     /// Every secure-ROM call so far, in order.
@@ -643,7 +669,10 @@ impl RapMachine {
         let timers = Arc::new(Mutex::new(TimersState::default()));
         let i2c = Arc::new(Mutex::new(I2cState::new(vec![i2c::LP5521])));
         let cbus = Arc::new(Mutex::new(CbusState::default()));
-        let mut phys = PhysBus::new(nor, &mmio, &intc, &timers, &i2c, &cbus);
+        let bluetooth = Arc::new(Mutex::new(BtState::default()));
+        let dma = Arc::new(Mutex::new(DmaState::default()));
+        let bt = Bluetooth { state: bluetooth.clone(), dma, intc: intc.clone() };
+        let mut phys = PhysBus::new(nor, &mmio, &intc, &timers, &i2c, &cbus, &bt);
         for &(base, size) in ram {
             let backing = Backing::Ram(vec![0; size as usize]);
             phys.windows.push(Window { base, size, loads: 0, stores: 0, backing });
@@ -653,6 +682,7 @@ impl RapMachine {
 
         let trail = Rc::new(RefCell::new(VecDeque::with_capacity(TRAIL)));
         let (t, clock, lines) = (trail.clone(), timers.clone(), intc.clone());
+        let (chip, memory) = (bt, bus.clone());
         let mut poll_at = 0;
         cpu.add_block_hook(1, 0, move |cpu, pc, _| {
             // Counter reads need the time inside a run; interrupts are only
@@ -660,6 +690,7 @@ impl RapMachine {
             clock.lock().unwrap().now = cpu.icount;
             if cpu.icount >= poll_at {
                 poll_at = cpu.icount + COUNTER_TICK_INSNS;
+                chip.poll(cpu.icount, &mut memory.borrow_mut());
                 cpu.irq_request(irq_level(&clock, &lines, cpu.icount));
             }
             let mut t = t.borrow_mut();
@@ -690,7 +721,7 @@ impl RapMachine {
         })
         .unwrap();
         cpu.set_pc(ENTRY.into()).unwrap();
-        RapMachine { cpu, mmio, intc, timers, i2c, cbus, irq_count: 0, secure_calls: Vec::new(), bus, trail }
+        RapMachine { cpu, mmio, intc, timers, i2c, cbus, bluetooth, irq_count: 0, secure_calls: Vec::new(), bus, trail }
     }
 
     fn pc_of(cpu: &Cpu) -> u32 {

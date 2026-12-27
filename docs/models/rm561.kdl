@@ -179,6 +179,30 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
         control-offset 0x24 evidence="M"
         target-offset 0x2C evidence="M"
     }
+    // UART to the Bluetooth chip: receive half at +0x000, transmit half at +0x100
+    // (0xF01C083E, 0xF01C0D8C). Both have +0x04 enable, +0x08/+0x0C divider and
+    // frame format 7, 0, 0 (+0x14..+0x1C receive, +0x10..+0x18 transmit). Baud
+    // rates asked for: 120000, 921600, 4000000.
+    // IRQ 88 = transmit FIFO wants up to 31 bytes; this boot never enables it,
+    // because both directions use DMA request 0xB.
+    component "uart" id="uart-bt" evidence="M" base=0x20020000 va=0xFFD20000 irq=88 {
+        rx-data-offset 0x30 evidence="M"   // DMA table at 0xF0EC3258
+        tx-data-offset 0x124 evidence="M"
+        // Low byte nonzero = clear to send, with hardware flow control (0xF01C0C7A).
+        cts-offset 0x134 evidence="M"
+        dma-request 0xB evidence="M"
+    }
+    // Pins 0x40 to 0x4D. Output set/clear at PA 0x20031CD4/0x20031CD8. At the base:
+    // +0x08 level, +0x10/+0x14 interrupt enable/disable, +0x20 clear, +0x34/+0x38
+    // interrupt on high/low (0xF03D38F0..0xF03D39CE). Line 215 serves the whole
+    // bank, 207 only pin 0x45 (table at 0xF0EC35B8).
+    component "gpio" id="gpio-2" evidence="M" base=0x20031DC0 va=0xFFD31DC0 irq=215 {
+        pin-45-irq 207 evidence="M"
+    }
+    // Six one-shot channels at +0x480 + 0x400 * n, lines 0 to 5 (0xF03D2DEE), and
+    // four ring-buffer channels at +0x1C80, lines 6 to 9 (0xF03D30B4). nemu runs
+    // only the transfers of the Bluetooth UART.
+    component "dma" evidence="M" base=0x20040780 va=0xFFD40780
     component "pin-mux" evidence="M" base=0x20031C00 va=0xFFD31C00
     component "clock-control" evidence="M" base=0x20032D80 va=0xFFD32D80  // bit 0 = ready
     // The static MMU table also maps an unnamed 12K block at PA 0x20050000
@@ -229,9 +253,26 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
     // LED driver. Address and registers from the boot's writes: 0xAF to registers
     // 5..7 (their reset value on this chip), then reset, enable, currents, config.
     component "lp5521" evidence="M" bus="i2c0" addr=0x32
-    // Bluetooth/FM; must answer HCI init. The driver (0xF01C0A58) uses PA
-    // 0x20020000 and 0x20020100 and IRQs 88, 207 and 215. After 2.5 s of silence
-    // the firmware resets.
-    component "bcm2048" evidence="M" bus="uart"
+    // Bluetooth/FM. The patch the firmware loads into it says "BCM2048A1". If it
+    // stays silent for 2.5 s, the firmware resets (docs/bringup/rm561-boot-log.md).
+    // Pins in GPIO bank 2: 0x40 = reset (low), 0x43 = holds the host awake, 0x45 =
+    // CTS (low = clear to send).
+    component "bcm2048" evidence="H" bus="uart-bt" {
+        // Nokia's H4+ (Linux hci_nokia.c): H4 plus types 6 = negotiation and 7 =
+        // alive, whole packets padded to an even length.
+        protocol "h4p" evidence="H"
+        // Byte 12 of the negotiation answer. Below 0x10 selects the Broadcom
+        // sequence (0xF01C0162); 4 is Linux's NOKIA_ID_BCM2048.
+        manufacturer-id 0x04 evidence="M"
+        version-id 0x12 evidence="I"     // 0x0B is the other one 0xF01C0196 knows
+        // Sent by the firmware, which falls back to this address (0xF0ECBE28)
+        // when the secure ROM returns none.
+        bd-addr "00:02:5B:00:A5:A5" evidence="H"
+        // The commands of this boot, each answered with Command Complete, status 0.
+        hci-init "respond" evidence="M"
+        reset-pin 0x40 evidence="M"
+        host-wake-pin 0x43 evidence="M"
+        cts-pin 0x45 evidence="M"
+    }
     component "keypad" evidence="M" matrix="5x4"  // key positions unknown
 }

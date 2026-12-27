@@ -1,0 +1,267 @@
+//! Bluetooth chip (BCM2048) as the boot sees it: three pins and the packets the
+//! firmware sends. Not a model of the chip.
+//!
+//! The link is the one Linux's `hci_nokia` driver calls H4+: H4 packets, padded
+//! to an even length, plus Nokia's own types 6 (negotiation) and 7 (alive).
+//! The firmware moves whole packets by DMA ([`crate::dma`]), so one transfer is
+//! one packet and the UART registers need no model:
+//!
+//! | PA | Meaning (mcusw 09.98 \[M\]) |
+//! |---|---|
+//! | `0x20020000` | receive half, `0x20020100` transmit half |
+//! | `+0x04` of each | enable; 0 while the half is set up (0xF01C0D8C) |
+//! | `+0x08`, `+0x0C` | baud rate divider (0xF01C083E); fraction at `0x20020060` and `0x20020138` |
+//! | `0x20020014..1C`, `0x20020110..18` | frame format: 7, 0, 0 |
+//! | `0x20020030` | receive data |
+//! | `0x20020124` | transmit data |
+//! | `0x20020134` | low byte: nonzero = clear to send, under hardware flow control |
+//!
+//! Pins, all in GPIO bank 2:
+//!
+//! | Pin | Meaning |
+//! |---|---|
+//! | 0x40 | out: chip reset, low = reset |
+//! | 0x43 | in: the chip keeps the host awake (line 215, 0xF01C0980) |
+//! | 0x45 | in: CTS, low = clear to send (line 207, 0xF01C08F8) |
+//!
+//! Every answer below is to a packet seen in the boot of 09.98. Other packets
+//! are logged and get none.
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+
+use nemu_core::Component;
+
+use crate::{dma::DmaState, intc::IntcState, note, MmioLog, PhysBus, TimersState, CPU_HZ};
+
+/// Output registers of GPIO bank 2: `+0x04` sets pins, `+0x08` clears them.
+pub(crate) const OUTPUT_BASE: u32 = 0x2003_1CD0;
+const SET: u32 = OUTPUT_BASE + 0x04;
+const CLEAR: u32 = OUTPUT_BASE + 0x08;
+/// Input and interrupt registers of GPIO bank 2 (0xF03D38F0..0xF03D39CE \[M\]).
+pub(crate) const INPUT_BASE: u32 = 0x2003_1DC0;
+const LEVEL: u32 = INPUT_BASE + 0x08;
+const IRQ_ENABLE: u32 = INPUT_BASE + 0x10;
+const IRQ_DISABLE: u32 = INPUT_BASE + 0x14;
+const IRQ_ON_HIGH: u32 = INPUT_BASE + 0x34;
+const IRQ_ON_LOW: u32 = INPUT_BASE + 0x38;
+
+const RESET: u32 = 1 << 0;
+const HOST_WAKE: u32 = 1 << 3;
+const CTS: u32 = 1 << 5;
+
+/// Receive and transmit data registers, the DMA's peripheral addresses for
+/// request 0xB (table at 0xF0EC3258 \[M\]).
+pub const RX_DATA: u32 = 0x2002_0030;
+pub const TX_DATA: u32 = 0x2002_0124;
+/// Interrupt line of the CTS pin \[M, registered at 0xF01C0E48\].
+pub const CTS_IRQ: u32 = 207;
+
+/// From the end of a reset, or a change of speed, to CTS \[I\]. Linux allows the
+/// chip 200 ms.
+const START_INSNS: u64 = CPU_HZ as u64 / 100;
+/// From the last byte of a packet to the answer \[I\].
+const ANSWER_INSNS: u64 = CPU_HZ as u64 / 1000;
+/// Ten bits at 921600 baud, the speed asked for in the negotiation \[M\]. It must
+/// not be 0: the driver only starts to wait for the end of a transmission after
+/// it has started it, and misses an earlier end (0xF01BF720, 0xF01BF6C2).
+// ponytail: used at 120000 and 4000000 baud too. The dividers come out as 0
+// until the clock registers at 0x20032D20 are modelled.
+const BYTE_INSNS: u64 = CPU_HZ as u64 * 10 / 921_600;
+
+/// One packet, with its padding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Packet {
+    pub icount: u64,
+    pub to_chip: bool,
+    pub bytes: Vec<u8>,
+}
+
+/// The commands the boot sends. `None` = purpose unknown.
+fn command_name(opcode: u16) -> Option<&'static str> {
+    Some(match opcode {
+        0x0C43 => "write inquiry scan type",
+        0x0C47 => "write page scan type",
+        0xFC01 => "write BD_ADDR",
+        0xFC18 => "set baud rate",
+        0xFC1C => "write SCO/PCM interface",
+        0xFC1E => "write PCM data format",
+        0xFC4C => "write RAM",
+        0xFC4E => "launch RAM",
+        _ => return None,
+    })
+}
+
+impl std::fmt::Display for Packet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: ", if self.to_chip { "to chip  " } else { "from chip" })?;
+        let opcode = match self.bytes[..] {
+            [1, lo, hi, ..] | [4, 0x0E, _, _, lo, hi, ..] => Some(u16::from_le_bytes([lo, hi])),
+            _ => None,
+        };
+        let kind = match self.bytes[..] {
+            [1, ..] => "command",
+            [4, 0x0E, ..] => "command complete",
+            [6, ..] => "negotiation",
+            [7, ..] => "alive",
+            _ => "unknown packet",
+        };
+        write!(f, "{kind}")?;
+        if let Some(op) = opcode {
+            write!(f, " 0x{op:04X} ({})", command_name(op).unwrap_or("unknown"))?;
+        }
+        // Longer ones carry the chip's patch; its first 8 bytes are the header
+        // and the load address.
+        let shown = if self.bytes.len() > 16 { 8 } else { self.bytes.len() };
+        write!(f, ":")?;
+        for b in &self.bytes[..shown] {
+            write!(f, " {b:02X}")?;
+        }
+        if shown < self.bytes.len() {
+            write!(f, " ... {} bytes", self.bytes.len())?;
+        }
+        if self.to_chip && answer(&self.bytes).is_none() {
+            write!(f, ", NOT ANSWERED")?;
+        }
+        write!(f, ", icount {}", self.icount)
+    }
+}
+
+/// What the chip sends back.
+fn answer(packet: &[u8]) -> Option<Vec<u8>> {
+    match *packet {
+        // Negotiation request, answered with 0x20 = accepted, the same speed and
+        // clock, manufacturer and version (layout: Linux's hci_nokia.c). The
+        // firmware runs its Broadcom sequence for a manufacturer below 0x10
+        // (0xF01C0162); 4 is Linux's NOKIA_ID_BCM2048. Version 0x12 is one of the
+        // two it knows for this maker, the other is 0x0B [M]; which one the
+        // RM-561 has is unknown [I].
+        [6, 10, 0, ref echo @ ..] if echo.len() == 9 => Some([&[6, 12, 0x20], echo, &[4, 0x12]].concat()),
+        // Alive request 0x55, response 0xCC (0xF01C01F0) [M].
+        [7, 2, 0x55, _] => Some(vec![7, 2, 0xCC, 0]),
+        // Command Complete (Core specification, HCI events): one more command
+        // may follow, opcode, status 0. None of these returns more than the
+        // status, and the firmware checks only the event code (0xF01C1C26) [M].
+        [1, lo, hi, ..] => match u16::from_le_bytes([lo, hi]) {
+            0x0C43 | 0x0C47 | 0xFC01 | 0xFC0B | 0xFC18 | 0xFC1C | 0xFC1E | 0xFC22 | 0xFC4C | 0xFC4E | 0xFC61 => {
+                Some(vec![4, 0x0E, 4, 1, lo, hi, 0, 0])
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+#[derive(Default)]
+pub struct BtState {
+    /// Out of reset, so it holds the host awake. It never lets go: the firmware
+    /// would only use that to switch the receiver off.
+    running: bool,
+    clear_to_send: bool,
+    /// When it will be clear to send.
+    clear_at: Option<u64>,
+    answers: VecDeque<(u64, Vec<u8>)>,
+    /// Pin interrupts: enabled, and wanted level.
+    irq_enabled: u32,
+    irq_on_high: u32,
+    /// Every packet so far, in order.
+    pub packets: Vec<Packet>,
+}
+
+impl BtState {
+    fn pins(&self) -> u32 {
+        (if self.running { HOST_WAKE } else { 0 }) | if self.clear_to_send { 0 } else { CTS }
+    }
+
+    /// The driver always arms the level the pin does not have, so level and
+    /// edge triggers give the same interrupts.
+    fn update_irq(&self, intc: &mut IntcState) {
+        let wanted = !(self.pins() ^ self.irq_on_high);
+        intc.set_line(CTS_IRQ, self.irq_enabled & wanted & CTS != 0);
+    }
+}
+
+/// The chip and what it is wired to.
+#[derive(Clone)]
+pub(crate) struct Bluetooth {
+    pub state: Arc<Mutex<BtState>>,
+    pub dma: Arc<Mutex<DmaState>>,
+    pub intc: Arc<Mutex<IntcState>>,
+}
+
+impl Bluetooth {
+    /// Bring the chip up to `now`: take what the host sent, deliver what is due.
+    pub fn poll(&self, now: u64, bus: &mut PhysBus) {
+        let mut s = self.state.lock().unwrap();
+        let mut dma = self.dma.lock().unwrap();
+        let mut intc = self.intc.lock().unwrap();
+        if s.clear_at.is_some_and(|t| t <= now) {
+            s.clear_at = None;
+            s.clear_to_send = true;
+            s.update_irq(&mut intc);
+        }
+        for (sent_at, bytes) in dma.run_to(TX_DATA, BYTE_INSNS, now, bus, &mut intc) {
+            if let Some(a) = answer(&bytes) {
+                s.answers.push_back((sent_at + ANSWER_INSNS, a));
+            }
+            s.packets.push(Packet { icount: now, to_chip: true, bytes });
+        }
+        while s.answers.front().is_some_and(|a| a.0 <= now && dma.receive(RX_DATA, &a.1, bus, &mut intc)) {
+            let bytes = s.answers.pop_front().unwrap().1;
+            if bytes[0] == 6 {
+                // It changes speed now. The driver waits for CTS to go away and
+                // come back (0xF01C0074) [M].
+                s.clear_to_send = false;
+                s.clear_at = Some(now + START_INSNS);
+                s.update_irq(&mut intc);
+            }
+            s.packets.push(Packet { icount: now, to_chip: false, bytes });
+        }
+    }
+}
+
+/// Registers of GPIO bank 2, in two windows.
+pub(crate) struct Gpio {
+    pub base: u32,
+    pub chip: Bluetooth,
+    pub timers: Arc<Mutex<TimersState>>,
+    pub log: MmioLog,
+}
+
+impl Component for Gpio {
+    fn read(&mut self, offset: u32) -> u32 {
+        let addr = self.base + offset;
+        if addr == LEVEL {
+            return self.chip.state.lock().unwrap().pins();
+        }
+        note(&self.log, addr, false, 0, "gpio-2");
+        0
+    }
+
+    fn write(&mut self, offset: u32, value: u32) {
+        let addr = self.base + offset;
+        let mut s = self.chip.state.lock().unwrap();
+        match addr {
+            CLEAR if value == RESET => {
+                s.running = false;
+                s.clear_to_send = false;
+                s.clear_at = None;
+                s.answers.clear();
+            }
+            SET if value == RESET => {
+                s.running = true;
+                s.clear_at = Some(self.timers.lock().unwrap().now + START_INSNS);
+            }
+            IRQ_ENABLE => s.irq_enabled |= value,
+            IRQ_DISABLE => s.irq_enabled &= !value,
+            IRQ_ON_HIGH => s.irq_on_high |= value,
+            IRQ_ON_LOW => s.irq_on_high &= !value,
+            _ => note(&self.log, addr, true, value, "gpio-2"),
+        }
+        s.update_irq(&mut self.chip.intc.lock().unwrap());
+    }
+
+    fn name(&self) -> &str {
+        "gpio-2"
+    }
+}

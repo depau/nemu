@@ -138,6 +138,11 @@ fn report(m: &RapMachine, stop: &Stop) {
     for t in &i2c.transfers {
         println!("    {t}");
     }
+    let bluetooth = m.bluetooth.lock().unwrap();
+    println!("  Bluetooth packets: {}", bluetooth.packets.len());
+    for p in &bluetooth.packets {
+        println!("    {p}");
+    }
     let cbus = m.cbus.lock().unwrap();
     println!("  CBUS registers used: {}", cbus.log.len());
     for ((device, register, write), (count, last)) in &cbus.log {

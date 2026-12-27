@@ -371,3 +371,109 @@ fn flash_writes_drop_decoded_code_in_every_window() {
     let (end, _, pc) = run(function & !0x1_FFFF, 0x20, 0xD0);
     assert_eq!((end, pc), (Err(uc_error::INSN_INVALID), MCUSW_BASE + function - MCUSW_FLASH));
 }
+
+/// Reset the Bluetooth chip and set up DMA for it as the firmware does.
+fn bluetooth_machine() -> RapMachine {
+    let mut m = machine(vec![record(ENTRY_FLASH, &[0xEAFF_FFFE])], &[(0x1800_0000, 0x2000)]);
+    let bus = m.cpu.bus_mut();
+    for line in [0, 6, bluetooth::CTS_IRQ] {
+        bus.write32(0x4000_000C, line).unwrap();
+    }
+    // chip in reset; interrupt when CTS goes low; out of reset
+    for (reg, v) in [(0x2003_1CD8, 1), (0x2003_1DF8, 0x20), (0x2003_1DD0, 0x20), (0x2003_1CD4, 1)] {
+        bus.write32(reg, v).unwrap();
+    }
+    // ring channel 0: device, 1024 bytes at 0x18001000, 4 before the end, all free
+    for (reg, v) in [
+        (0x2004_25C0, bluetooth::RX_DATA),
+        (0x2004_2600, 0x1800_1000),
+        (0x2004_2680, 1024),
+        (0x2004_26C0, 1020),
+        (0x2004_2480, 1024),
+        (0x2004_2700, 1024 - 4 + 1), // interrupt from 4 bytes on
+        (0x2004_2440, 2),
+    ] {
+        bus.write32(reg, v).unwrap();
+    }
+    m
+}
+
+/// Send a packet from an odd address through one-shot channel 0.
+fn bluetooth_send(m: &mut RapMachine, packet: &[u8]) {
+    m.write_ram(0x1800_0101, packet);
+    let bus = m.cpu.bus_mut();
+    let head = bus.read32(0x1800_0100).unwrap();
+    let channel = 0x2004_0C00;
+    for (offset, v) in [
+        (0x0C, head),
+        (0x10, 24),
+        (0x14, 0x1800_0104),
+        (0x20, bluetooth::TX_DATA),
+        (0x28, 8),
+        (0x2C, packet.len() as u32 - 1),
+        (0x08, 2),
+    ] {
+        bus.write32(channel + offset, v).unwrap();
+    }
+}
+
+fn pending(m: &mut RapMachine) -> u32 {
+    m.cpu.bus_mut().read32(0x4000_0008).unwrap()
+}
+
+const MS: usize = 235_000;
+
+#[test]
+fn bluetooth_negotiation_goes_through_dma_and_cts() {
+    let mut m = bluetooth_machine();
+    assert_eq!(m.cpu.bus_mut().read32(0x2003_1DC8).unwrap() & 0x20, 0x20, "not clear to send while it starts");
+    assert_eq!(pending(&mut m), u32::MAX);
+    m.run(20 * MS).unwrap();
+    assert_eq!(pending(&mut m), bluetooth::CTS_IRQ);
+    m.cpu.bus_mut().write32(0x2003_1DD4, 0x20).unwrap();
+    assert_eq!(pending(&mut m), u32::MAX);
+
+    bluetooth_send(&mut m, &[6, 10, 0, 0xA1, 1, 0, 0, 0x4C, 0, 0x96, 0, 0]);
+    m.run(MS / 20).unwrap();
+    assert_eq!(pending(&mut m), u32::MAX, "12 bytes need 0.13 ms; the driver misses an earlier end");
+    m.run(MS / 5).unwrap();
+    assert_eq!(pending(&mut m), 0, "sent");
+    m.cpu.bus_mut().write32(0x2004_0C08, 0).unwrap();
+    assert_eq!(pending(&mut m), u32::MAX);
+
+    m.run(2 * MS).unwrap();
+    assert_eq!(pending(&mut m), 6, "answer received");
+    let bus = m.cpu.bus_mut();
+    assert_eq!(bus.read32(0x1800_13FC), Ok(0xA120_0C06), "accepted");
+    assert_eq!(bus.read32(0x1800_1000), Ok(0x4C00_0001), "wraps around");
+    assert_eq!(bus.read32(0x2004_26C0), Ok(10));
+    assert_eq!(bus.read32(0x2003_1DC8).unwrap() & 0x20, 0x20, "CTS goes away for the change of speed");
+    bus.write32(0x2004_24C0, 14).unwrap(); // all taken out
+    assert_eq!(pending(&mut m), u32::MAX);
+    m.run(20 * MS).unwrap();
+    assert_eq!(m.cpu.bus_mut().read32(0x2003_1DC8).unwrap() & 0x20, 0);
+}
+
+#[test]
+fn bluetooth_answers_only_packets_seen_in_the_boot() {
+    let mut m = bluetooth_machine();
+    m.run(20 * MS).unwrap();
+    m.cpu.bus_mut().write32(0x2003_1DD4, 0x20).unwrap();
+    // HCI reset is not among them; write BD_ADDR is
+    for packet in [&[1, 3, 0x0C, 0][..], &[1, 1, 0xFC, 6, 0xA5, 0xA5, 0, 0x5B, 2, 0]] {
+        bluetooth_send(&mut m, packet);
+        m.run(3 * MS).unwrap();
+        m.cpu.bus_mut().write32(0x2004_0C08, 0).unwrap();
+    }
+    let bt = m.bluetooth.lock().unwrap();
+    let packets: Vec<_> = bt.packets.iter().map(|p| (p.to_chip, &p.bytes[..])).collect();
+    assert_eq!(
+        packets,
+        [
+            (true, &[1, 3, 0x0C, 0][..]),
+            (true, &[1, 1, 0xFC, 6, 0xA5, 0xA5, 0, 0x5B, 2, 0]),
+            (false, &[4, 0x0E, 4, 1, 1, 0xFC, 0, 0]),
+        ]
+    );
+    assert!(bt.packets[0].to_string().contains("NOT ANSWERED"));
+}
