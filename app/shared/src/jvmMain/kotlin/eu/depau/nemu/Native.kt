@@ -36,6 +36,13 @@ internal object Native {
     @Throws(IOException::class)
     external fun setUp(data: String, bundled: String?, legacy: String?)
 
+    /**
+     * Translate the phones' code into the computer's own, which makes them faster. It counts from the next
+     * start of each phone. On at first; where the computer cannot do it, this changes nothing. For a
+     * switch in the settings, in case a phone misbehaves.
+     */
+    external fun setJit(on: Boolean)
+
     // ---- An open phone. `phone` is its handle. ----
 
     /**
@@ -122,12 +129,9 @@ internal object Native {
 
     external fun dismissNotice(phone: Long)
 
-    const val WIDTH = 240
-    const val HEIGHT = 320
-
     /**
-     * Copy the display into [out], a direct buffer of at least [WIDTH] * [HEIGHT] * 4 bytes: rows of red,
-     * green, blue and 255. Returns the count of the picture. If that is [seen], nothing is copied. It
+     * Copy the display into [out], a direct buffer of at least width * height * 4 bytes, see [models]: rows
+     * of red, green, blue and 255. Returns the count of the picture. If that is [seen], nothing is copied. It
      * counts only pictures that differ from the one before. 0 = there was none since [openPhone]; then
      * the picture is black.
      */
@@ -176,24 +180,10 @@ internal object Native {
     const val NO_LIMIT = 1000
 
     /**
-     * Press or release a key. Several can be down at once. The phone sees each press for at least 100 ms.
+     * Press or release a key, by its number in [models]. Several can be down at once. The phone sees each press for at least 100 ms.
      * Presses are ignored unless the phone is [RUNNING] or [SLEEPING]; releases never.
      */
     external fun key(phone: Long, key: Int, down: Boolean)
-
-    // Keys. 0 to 9 are the digits.
-    const val KEY_STAR = 10
-    const val KEY_HASH = 11
-    const val KEY_UP = 12
-    const val KEY_DOWN = 13
-    const val KEY_LEFT = 14
-    const val KEY_RIGHT = 15
-    const val KEY_CENTRE = 16
-    const val KEY_SOFT_LEFT = 17
-    const val KEY_SOFT_RIGHT = 18
-    const val KEY_CALL = 19
-    /** Also the power key. */
-    const val KEY_END = 20
 
     // ---- The list of phones ----
 
@@ -223,9 +213,9 @@ internal object Native {
     @Throws(IOException::class)
     external fun phones(): String
 
-    /** Add a phone, with the fake SIM and identifiers of its own. Returns its id. Slow. */
+    /** Add a phone of this model, with the fake SIM and identifiers of its own. Returns its id. Slow. */
     @Throws(IOException::class)
-    external fun add(name: String, skin: String): String
+    external fun add(model: String, name: String, skin: String): String
 
     /**
      * Change what [fields] names, a JSON object with some of `name`, `skin`, `fakeSim`, `imei`, `bluetooth`,
@@ -259,9 +249,12 @@ internal object Native {
     @Throws(IOException::class)
     external fun freeName(wanted: String): String
 
-    /** Identifiers for a phone: IMEI, Bluetooth address, short and long serial number. Changes nothing. */
+    /**
+     * Identifiers for a phone: IMEI, Bluetooth address, short and long serial number, "" for one that the
+     * model does not have. Changes nothing.
+     */
     @Throws(IOException::class)
-    external fun newIdentity(): Array<String>
+    external fun newIdentity(model: String): Array<String>
 
     /** What is unusual about identifiers, as bits. The phone starts with them all the same. */
     external fun oddities(imei: String, bluetooth: String, serial: String, longSerial: String): Int
@@ -278,23 +271,31 @@ internal object Native {
     const val SERIAL_UNFIT = 64
     const val LONG_SERIAL_UNFIT = 128
 
-    // ---- The firmware ----
+    // ---- Models and their firmware ----
 
     /**
-     * The firmware of the one model that there is, as JSON:
+     * The models that Nemu knows, as JSON. Nothing about a model is fixed in this interface. Slow.
      * ```
-     * {"model": "RM-561", "name": "Nokia 2700 classic", "version": "9.98", "added": false,
-     *  "files": [{"name": "rm561__09.98.mcusw", "there": true}, …]}
+     * [{"model": "RM-561", "name": "Nokia 2700 classic", "width": 240, "height": 320,
+     *   "keys": {"0": 0, …, "9": 9, "star": 10, "hash": 11, "up": 12, "down": 13, "left": 14, "right": 15,
+     *            "centre": 16, "soft_left": 17, "soft_right": 18, "call": 19, "end": 20},
+     *   "can": ["card", "cable", "bluetooth", "fakeSim"],
+     *   "identifiers": ["imei", "bluetooth", "serial", "longSerial"],
+     *   "firmware": {"version": "9.98", "added": false,
+     *                "files": [{"name": "rm561__09.98.mcusw", "there": true}, …]}}]
      * ```
-     * `added`: the user has added files; else they came with the app. Slow.
+     * - `keys`: the keys that it has, by the names that skins use, with the numbers for [key]. A name
+     *   has the same number in all models.
+     * - `can`: what else it has, so that the app shows only that.
+     * - `added`: the user has added firmware files; else they came with the app.
      */
-    external fun firmware(): String
+    external fun models(): String
 
     /**
-     * Check these files and install the good ones; with [replace] all or none. Phones that were on before
-     * keep the firmware in their storage. The files are only read, and must have the names that the user
-     * knows. Returns what was wrong, one sentence in each line, or "". Slow.
+     * Check these files and install the good ones for this model; with [replace] all or none. Phones that
+     * were on before keep the firmware in their storage. The files are only read, and must have the names
+     * that the user knows. Returns what was wrong, one sentence in each line, or "". Slow.
      */
     @Throws(IOException::class)
-    external fun installFirmware(paths: Array<String>, replace: Boolean): String
+    external fun installFirmware(model: String, paths: Array<String>, replace: Boolean): String
 }

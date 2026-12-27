@@ -13,7 +13,7 @@ use std::time::Duration;
 use jni::objects::{JByteBuffer, JIntArray, JObject, JObjectArray, JShortArray, JString};
 use jni::sys::{jboolean, jint, jlong, jsize};
 use jni::JNIEnv;
-use nemu_host::{new_identity, Identity, Key, Legacy, Oddity, Phone, Phones, State, SCREEN};
+use nemu_host::{new_identity, Identity, Key, Legacy, Oddity, Phone, Phones, State};
 use serde_json::{Map, Value};
 
 /// Why a call failed.
@@ -96,20 +96,6 @@ fn milliseconds(time: jint) -> Duration {
     Duration::from_millis(time.max(0) as u64)
 }
 
-const KEYS: [Key; 11] = [
-    Key::Star,
-    Key::Hash,
-    Key::Up,
-    Key::Down,
-    Key::Left,
-    Key::Right,
-    Key::Centre,
-    Key::SoftLeft,
-    Key::SoftRight,
-    Key::Call,
-    Key::End,
-];
-
 /// Bits in the flags of the status.
 const SOUNDS: jint = 1;
 const MUSIC: jint = 2;
@@ -150,6 +136,11 @@ fn setUp(env, data: JString<'l>, bundled: JString<'l>, legacy: JString<'l>) -> (
     let legacy = Legacy { skin, started: is("started"), failed: is("failed") };
     let phones = Phones::new(Path::new(&data), bundled.as_deref().map(Path::new), legacy)?;
     let _ = PHONES.set(phones);
+    Ok(())
+}
+
+fn setJit(env, on: jboolean) -> () {
+    list()?.set_jit(on != 0);
     Ok(())
 }
 
@@ -217,14 +208,15 @@ fn dismissNotice(env, phone: jlong) -> () {
 fn picture(env, phone: jlong, out: JByteBuffer<'l>, seen: jint) -> jint {
     let phone = open(phone)?;
     let (at, size) = (env.get_direct_buffer_address(&out)?, env.get_direct_buffer_capacity(&out)?);
-    if size < SCREEN[0] * SCREEN[1] * 4 {
+    let frame = phone.frame();
+    let needed = frame.size[0] * frame.size[1] * 4;
+    if size < needed {
         return Err(Fault::Caller("the buffer is too small"));
     }
-    let frame = phone.frame();
     let serial = frame.serial as jint;
     if serial != seen {
         // SAFETY: the buffer has this size, and Java keeps it until the call returns.
-        let out = unsafe { std::slice::from_raw_parts_mut(at, SCREEN[0] * SCREEN[1] * 4) };
+        let out = unsafe { std::slice::from_raw_parts_mut(at, needed) };
         for (to, from) in out.chunks_exact_mut(4).zip(frame.pixels.chunks_exact(3)) {
             to.copy_from_slice(&[from[0], from[1], from[2], 0xFF]);
         }
@@ -282,11 +274,8 @@ fn setTarget(env, phone: jlong, percent: jint) -> () {
 }
 
 fn key(env, phone: jlong, key: jint, down: jboolean) -> () {
-    let key = match key {
-        0..=9 => Key::Digit(key as u8),
-        _ => *usize::try_from(key - 10).ok().and_then(|i| KEYS.get(i)).ok_or(Fault::Caller("there is no such key"))?,
-    };
-    open(phone)?.key(key, down != 0);
+    let key = usize::try_from(key).ok().and_then(|i| Key::ALL.get(i)).ok_or(Fault::Caller("there is no such key"))?;
+    open(phone)?.key(*key, down != 0);
     Ok(())
 }
 
@@ -298,9 +287,9 @@ fn phones(env) -> JString<'l> {
     Ok(env.new_string(list()?.list().to_string())?)
 }
 
-fn add(env, name: JString<'l>, skin: JString<'l>) -> JString<'l> {
-    let (name, skin) = (text(env, &name)?, text(env, &skin)?);
-    Ok(env.new_string(list()?.add(&name, &skin)?)?)
+fn add(env, model: JString<'l>, name: JString<'l>, skin: JString<'l>) -> JString<'l> {
+    let (model, name, skin) = (text(env, &model)?, text(env, &name)?, text(env, &skin)?);
+    Ok(env.new_string(list()?.add(&model, &name, &skin)?)?)
 }
 
 fn change(env, id: JString<'l>, fields: JString<'l>) -> () {
@@ -328,7 +317,7 @@ fn freeName(env, wanted: JString<'l>) -> JString<'l> {
     Ok(env.new_string(list()?.free_name(&wanted))?)
 }
 
-fn newIdentity(env) -> JObjectArray<'l> {
+fn newIdentity(env, _model: JString<'l>) -> JObjectArray<'l> {
     let Identity { imei, bluetooth, serial, long_serial } = new_identity()?;
     let texts = [
         imei.map(|v| v.to_string()),
@@ -368,18 +357,18 @@ fn oddities(env, imei: JString<'l>, bluetooth: JString<'l>, serial: JString<'l>,
     }))
 }
 
-fn firmware(env) -> JString<'l> {
-    Ok(env.new_string(list()?.firmware().to_string())?)
+fn models(env) -> JString<'l> {
+    Ok(env.new_string(list()?.models().to_string())?)
 }
 
-fn installFirmware(env, paths: JObjectArray<'l>, replace: jboolean) -> JString<'l> {
-    let mut files = Vec::new();
+fn installFirmware(env, model: JString<'l>, paths: JObjectArray<'l>, replace: jboolean) -> JString<'l> {
+    let (model, mut files) = (text(env, &model)?, Vec::new());
     for i in 0..env.get_array_length(&paths)? {
         let path = env.get_object_array_element(&paths, i)?.into();
         files.push(PathBuf::from(text(env, &path)?));
         env.delete_local_ref(path)?;
     }
-    Ok(env.new_string(list()?.install_firmware(&files, replace != 0)?)?)
+    Ok(env.new_string(list()?.install_firmware(&model, &files, replace != 0)?)?)
 }
 
 }
