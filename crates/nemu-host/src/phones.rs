@@ -146,6 +146,14 @@ fn own_card(dir: &Path) -> PathBuf {
     dir.join("card.img")
 }
 
+/// The bytes that a file really takes, without its holes where the system tells.
+fn used(file: &fs::Metadata) -> u64 {
+    #[cfg(unix)]
+    return file.len().min(512 * std::os::unix::fs::MetadataExt::blocks(file));
+    #[cfg(not(unix))]
+    return file.len();
+}
+
 /// Is a card in the phone, and the file that the user has chosen for it, if it is not its own.
 fn card(dir: &Path, d: &Description) -> (bool, Option<PathBuf>) {
     let file = Some(text(d, "card_file")).filter(|f| !f.is_empty()).map(PathBuf::from);
@@ -620,8 +628,9 @@ impl Phones {
             shown["fakeNetwork"] = network(&d).into();
             let (inside, file) = card(&dir, &d);
             shown["card"] = inside.into();
-            shown["cardFile"] = file.unwrap_or_default().to_string_lossy().into();
+            shown["cardFile"] = file.as_deref().unwrap_or(Path::new("")).to_string_lossy().into();
             shown["ownCard"] = own_card(&dir).exists().into();
+            shown["cardSize"] = fs::metadata(file.unwrap_or_else(|| own_card(&dir))).map_or(0, |m| used(&m)).into();
             shown
         };
         phones.into_iter().map(show).collect()
@@ -1061,6 +1070,10 @@ mod tests {
         assert_eq!((all(&phones, "card"), all(&phones, "ownCard")), (vec![json!(true)], vec![json!(true)]));
         let (size, free) = phones.card_space(&id).unwrap().unwrap();
         assert!(size > 1_000_000_000 && free == Some(size - 4096), "{size} {free:?}");
+        let used = phones.list()[0]["cardSize"].as_u64().unwrap();
+        assert!(used > 0 && used <= 1 << 30);
+        #[cfg(target_os = "linux")]
+        assert!(used < 32 << 20, "an empty card takes {used} bytes");
 
         let handle = phones.open(&id).unwrap();
         let phone = phones.phone(handle).unwrap();

@@ -17,7 +17,7 @@ use jni::sys::{jboolean, jint, jlong, jsize};
 use jni::JNIEnv;
 use nemu_host::{
     contact_request, contacts, new_identity, Added, Cable, End, FIRMWARE_PARTS, Firmware, Identity, Key, Legacy,
-    Oddity, Offer, Phone, Phones, Place, Progress, Request, State, Stopped, Store,
+    Oddity, Offer, Phone, Phones, Place, Progress, RangeProblem, Request, State, Stopped, Store,
 };
 use serde_json::{json, Map, Value};
 
@@ -283,6 +283,16 @@ fn texts(env, phone: jlong) -> JString<'l> {
         }
         if let Some(w) = &s.waiting {
             texts.insert("waitsFor".into(), json!({"phone": w.phone, "device": w.device, "paused": w.paused}));
+        }
+        if let Some(problem) = &s.range_problem {
+            let shown = match problem {
+                RangeProblem::Full => json!({"kind": "full"}),
+                RangeProblem::SameAddress { phone } => json!({"kind": "sameAddress", "phone": phone}),
+                RangeProblem::SameAddressElsewhere { phone, device } => {
+                    json!({"kind": "sameAddressElsewhere", "phone": phone, "device": device})
+                }
+            };
+            texts.insert("rangeProblem".into(), shown);
         }
         if !s.in_range.is_empty() {
             let phones = s.in_range.iter().map(|p| {

@@ -158,6 +158,11 @@ internal object Native {
      * - `inRange`: the other phones in Bluetooth range, `[{"phone": "Snake phone", "model": "Nokia 2700 classic",
      *   "device": "This device", "paused": false, "connected": true}, …]`: those that are on in the same data
      *   folder. `connected`: their Bluetooth has a connection with this phone's.
+     * - `rangeProblem`: why the phone does not see others over Bluetooth that should be there. `{"kind": "full"}`:
+     *   eight others run on this device already. `{"kind": "sameAddress", "phone": "Snake phone"}`: that phone
+     *   on this device has the same Bluetooth address and was first. In both cases this one is out of range.
+     *   `{"kind": "sameAddressElsewhere", "phone": …, "device": …}`: the same on another device; only these two
+     *   cannot see each other.
      * - `waitsFor`: with [WAITS], `{"phone": "Snake phone", "device": "This device", "paused": true}`. If it
      *   is not `paused`, nothing is heard from the other phone any more.
      * - `crash`: why the phone crashed, for a log.
@@ -378,7 +383,7 @@ internal object Native {
      *  "hasStorage": true, "canStart": true, "fakeSim": true, "simUsed": true,
      *  "fakeNetwork": true,
      *  "imei": "…", "bluetooth": "…", "serial": "…", "longSerial": "…",
-     *  "card": true, "cardFile": "", "ownCard": true}
+     *  "card": true, "cardFile": "", "ownCard": true, "cardSize": 125829120}
      * ```
      * - `handle`: 0 if it is not open in this process. With `open` it is in another one then.
      * - Times are milliseconds since 1970, 0 = never.
@@ -393,6 +398,8 @@ internal object Native {
      * - `card`: the memory card is in the phone. If that did not work, [CARD] is not set and there is a
      *   `cardError`.
      * - `cardFile`: the image that the user has chosen as the card, or "" for the phone's own.
+     * - `cardSize`: the bytes that the card, that file or its own, really takes on this disk, 0 without one: about
+     *   what it adds to [exportPhone]. On Windows the size of the whole card.
      * - `ownCard`: there is a card that is kept with the phone, and deleted with it. Name it in the question
      *   before [delete].
      *
