@@ -89,7 +89,7 @@ class NativePhone internal constructor(
         val flags = numbers[Native.FLAGS]
         val state = PhoneState.entries[numbers[Native.STATE]]
         device.status(numbers[Native.VIBRA], flags and Native.SOUNDS != 0, !state.awake)
-        if (numbers[Native.PICTURE] != shown) {
+        if (seen && numbers[Native.PICTURE] != shown) {
             shown = Native.picture(handle, pixels, shown)
             lcd.set(pixels)
             serial++
@@ -104,11 +104,13 @@ class NativePhone internal constructor(
         var error = status.saveError
         var startError = status.startError
         var (lent, cableError) = status.lent to status.cableError
+        var rings = status.rings
         if (numbers[Native.TEXTS] != texts) {
             texts = numbers[Native.TEXTS]
             val new = Json.parseToJsonElement(Native.texts(handle)).jsonObject
             error = new.textOrNull("saveError")
             savedAt = new.long("savedAt")
+            rings = new.long("rings").takeIf { it > 0 }
             startError = new.textOrNull("startError")?.also { notices.trySend("The phone could not start: $it.") }
             lent = (new["cable"] as? JsonObject)?.let { Lent(it.text("address"), it.long("usbip").toInt(), it.long("usbredir").toInt(), it.textOrNull("computer")) }
             cableError = new.textOrNull("cableError")
@@ -116,7 +118,7 @@ class NativePhone internal constructor(
             if (why != crash && why != null) Faults.crashed(model.id, why)
             crash = why
             new.textOrNull("notice")?.let {
-                notices.trySend(it)
+                if (!device.notice(it)) notices.trySend(it)
                 Native.dismissNotice(handle)
             }
         }
@@ -124,7 +126,9 @@ class NativePhone internal constructor(
         status = PhoneStatus(
             state, numbers[Native.SPEED], numbers[Native.CLOCK], numbers[Native.TARGET], numbers[Native.MEGAHERTZ],
             pictures, flags and Native.LIT != 0, flags and Native.LIGHT != 0,
+            if (state == PhoneState.PAUSED) status.unlit else state == PhoneState.SLEEPING && flags and Native.LIT == 0,
             flags and Native.WANTS_CAMERA != 0,
+            flags and Native.SOUNDS != 0, flags and Native.RESTS != 0, flags and Native.PAUSED_BY_USER != 0, rings,
             flags and Native.REFUSES_IMEI != 0, flags and Native.NEEDS_RESTART != 0,
             startError, error, numbers[Native.NOT_SAVED], Cable.entries[numbers[Native.CABLE]], lent, cableError, flags and Native.CARD != 0,
         )
@@ -186,15 +190,29 @@ class NativePhone internal constructor(
         .map { Address(it.text("kind"), it.text("interface"), it.text("address")) }
     override fun plug(end: End, address: String?) = Native.plugCable(handle, end.ordinal, address)
 
-    /** Show this once. */
-    fun tell(text: String) {
-        notices.trySend(text)
-    }
-
     /** See [Native.cameraFrame]. */
     fun cameraFrame(
         y: ByteBuffer, u: ByteBuffer, v: ByteBuffer, width: Int, height: Int, yStride: Int, uvStride: Int, uvPixelStride: Int, rotation: Int,
     ) = Native.cameraFrame(handle, y, u, v, width, height, yStride, uvStride, uvPixelStride, rotation)
+
+    /** Whether it is on the screen. If not, its pictures are not drawn. */
+    var seen = true
+        set(value) {
+            field = value
+            if (value) try {
+                read()
+            } catch (_: IllegalStateException) {
+                // It was closed just now.
+            }
+        }
+
+    /** Let it stand still while nobody needs it, or let it go on. See [Native.rest]. */
+    fun rest(on: Boolean) = Native.rest(handle, on)
+
+    /** Show this once. */
+    fun tell(text: String) {
+        notices.trySend(text)
+    }
 
     /** Before the app may be ended. A failure shows in [status]. */
     fun save() {

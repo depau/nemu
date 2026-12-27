@@ -34,18 +34,28 @@ class PagesTest {
     private var chosen = listOf<Chosen>(FakeChosen("a.bin"))
     private lateinit var pages: Pages
 
-    private fun show(first: Page, test: suspend ComposeUiTest.() -> Unit) = runComposeUiTest {
+    private val leaving = object : Leaving(preferences) {
+        override val hasWindow = true
+        fun may(window: Boolean, notify: Boolean) {
+            mayShowWindow = window
+            mayNotify = notify
+        }
+        override fun allowWindow() { log += "allow window" }
+        override fun allowNotifications() { log += "allow notifications" }
+    }
+
+    private fun show(first: Page, phone: Phone? = null, test: suspend ComposeUiTest.() -> Unit) = runComposeUiTest {
         pages = Pages(first, CoroutineScope(Dispatchers.Unconfined))
         val ways = Ways({ log += "start ${it.id}" }, { log += "open ${it.id}" }, { pages.go(Page.Home) }, { log += "restart ${it.id}" },
             { listOf("/a.bin") }, { chosen }, { log += "forget" },
-            { name, write -> write("/$name"); true }, { name, _ -> log += "view $name" }, preferences, Haptics.None, { log += "quick $it" })
-        setContent { NemuTheme { PagesScreen(pages, store, ways, null) {} } }
+            { name, write -> write("/$name"); true }, { name, _ -> log += "view $name" }, preferences, Haptics.None, { log += "quick $it" }, leaving)
+        setContent { NemuTheme { PagesScreen(pages, store, ways, phone) {} } }
         waitForIdle()
         test()
     }
 
     private fun ComposeUiTest.answer(verb: String) = onNode(hasText(verb) and hasAnyAncestor(isDialog())).performClick()
-    private fun settings(test: suspend ComposeUiTest.() -> Unit) = show(Page.PhoneSettings("snake"), test)
+    private fun settings(test: suspend ComposeUiTest.() -> Unit) = show(Page.PhoneSettings("snake"), test = test)
 
     @Test fun aPhoneThatIsOnIsOpenedAndNotStarted() {
         store.on["work"] = FakePhone()
@@ -316,6 +326,33 @@ class PagesTest {
         setContent { NemuTheme { KeyboardDialog(listOf(old)) {} } }
         onNodeWithText("Menu key").assertIsDisplayed()
         onNodeWithText("Call").assertDoesNotExist()
+    }
+
+    @Test fun whatAndroidForbidsIsSaidAndLeadsToItsPage() = show(Page.Settings) {
+        onNodeWithText("Picture-in-picture").performClick()
+        assertEquals(false, leaving.floats)
+        onNodeWithText("Picture-in-picture").performClick()
+        runOnIdle { leaving.may(window = false, notify = false) }
+        waitForIdle()
+        onNodeWithText("Android does not allow notifications for Nemu.").assertIsDisplayed()
+        onNodeWithText("Picture-in-picture").assertIsOff().performClick()
+        assertEquals(listOf("allow window"), log)
+        assertEquals(true, leaving.window) // it counts again once it is allowed
+        onNodeWithText("Keep running in the background").performScrollTo().performClick()
+        onNodeWithText("Keep running with the screen off").assertIsNotEnabled()
+        onNodeWithText("Android does not allow notifications for Nemu.").assertDoesNotExist()
+    }
+
+    @Test fun thePhoneFloatsOverOtherPagesOrIsInTheBar() = show(Page.Home, FakePhone()) {
+        onNodeWithContentDescription("Nokia 2700 classic").performClick()
+        assertEquals(Page.Running, pages.page)
+        runOnIdle { pages.go(Page.Settings) }
+        waitForIdle()
+        onNodeWithText("Open").assertDoesNotExist()
+        runOnIdle { leaving.window(false) }
+        waitForIdle()
+        onNodeWithText("Open").performClick()
+        assertEquals(Page.Running, pages.page)
     }
 
     private fun fileOf(same: List<Entry>, problem: String? = null) =

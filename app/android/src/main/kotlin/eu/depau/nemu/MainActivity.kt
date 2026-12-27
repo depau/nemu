@@ -2,16 +2,25 @@ package eu.depau.nemu
 
 import android.Manifest
 import android.content.ActivityNotFoundException
+import android.app.PendingIntent
+import android.app.PictureInPictureParams
+import android.app.RemoteAction
+import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.media.AudioManager
+import android.graphics.Rect
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.DocumentsContract
 import android.provider.Settings
+import android.util.Log
+import android.util.Rational
 import android.view.WindowManager
 import android.webkit.MimeTypeMap
+import android.graphics.drawable.Icon as AndroidIcon
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -20,11 +29,13 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -33,25 +44,40 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.core.content.FileProvider
+import androidx.compose.ui.unit.Constraints
 import androidx.core.content.edit
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import java.io.File
 import java.io.IOException
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** The only window. What lives longer is in [NemuApp]. */
 class MainActivity : ComponentActivity() {
+    companion object {
+        /** What notifications ask for: show the phone, and also let it go on, or ask whether to turn it off. */
+        const val OPEN = "eu.depau.nemu.OPEN"
+        const val RESUME = "eu.depau.nemu.RESUME_AND_OPEN"
+        const val TURN_OFF = "eu.depau.nemu.TURN_OFF"
+
+        fun intent(c: Context, action: String): PendingIntent =
+            PendingIntent.getActivity(c, 0, Intent(c, MainActivity::class.java).setAction(action), PendingIntent.FLAG_IMMUTABLE)
+    }
+
     private val app get() = application as NemuApp
     private var screen: PhoneScreenState? = null
 
@@ -60,12 +86,25 @@ class MainActivity : ComponentActivity() {
     private val one = registerForActivityResult(ActivityResultContracts.OpenDocument()) { picked.complete(listOfNotNull(it)) }
     private val several = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { picked.complete(it) }
 
+    /** The user chooses files. He comes back, so no small window takes the place of Nemu. */
+    private var choosing by mutableStateOf(false)
+
+    private suspend fun <T> choose(open: () -> Unit, answer: suspend () -> T): T {
+        choosing = true
+        arrangeWindow()
+        try {
+            open()
+            return answer()
+        } finally {
+            choosing = false
+        }
+    }
+
     /** Files that the user chooses. */
     private suspend fun look(many: Boolean): List<Chosen> {
         picked.cancel()
         picked = CompletableDeferred()
-        if (many) several.launch(arrayOf("*/*")) else one.launch(arrayOf("*/*"))
-        val chosen = picked.await()
+        val chosen = choose({ if (many) several.launch(arrayOf("*/*")) else one.launch(arrayOf("*/*")) }) { picked.await() }
         return withContext(Dispatchers.IO) { chosen.map { UriChosen(applicationContext, it) } }
     }
 
@@ -83,8 +122,7 @@ class MainActivity : ComponentActivity() {
     private suspend fun save(name: String, write: suspend (String) -> Unit): Boolean {
         place.cancel()
         place = CompletableDeferred()
-        create.launch(name)
-        val to = place.await() ?: return false
+        val to = choose({ create.launch(name) }) { place.await() } ?: return false
         val file = File(cacheDir, "saved")
         var complete = false
         try {
@@ -126,6 +164,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { app.away.look() }
     private var allowed = CompletableDeferred<Boolean>()
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowed.complete(it) }
 
@@ -155,8 +194,85 @@ class MainActivity : ComponentActivity() {
         phone.tell("The camera of this device cannot be used now.")
     }
 
+    /** Android shows only the display of the phone, in a small window. */
+    private var small by mutableStateOf(false)
+
+    /** Where that display is on the screen now, so that the window grows out of it. */
+    private var displayAt by mutableStateOf(androidx.compose.ui.geometry.Rect.Zero)
+
+    /** What Android knows about the small window. */
+    private var known: Any? = null
+
+    /** Tell Android whether leaving Nemu now leads to the small window, and what it needs for that. */
+    private fun arrangeWindow() {
+        val phone = app.current?.phone
+        val state = phone?.status?.state
+        if (!app.away.hasWindow) return
+        val wanted = app.away.floats && !choosing && (state?.awake == true || state == PhoneState.STARTING)
+        val paused = phone?.status?.pausedByUser == true
+        val from = displayAt.run { Rect(left.roundToInt(), top.roundToInt(), right.roundToInt(), bottom.roundToInt()) }
+        val now = listOf(wanted, paused, from, phone?.model?.id)
+        if (now == known) return
+        known = now
+        try {
+            setPictureInPictureParams(params(wanted, paused, from, phone?.model?.shape ?: 1f))
+        } catch (e: IllegalStateException) { // a device that has none after all
+            Log.w("nemu", "no small window", e)
+        }
+    }
+
+    private fun params(wanted: Boolean, paused: Boolean, from: Rect, shape: Float): PictureInPictureParams {
+        val label = if (paused) "Resume" else "Pause"
+        val icon = AndroidIcon.createWithResource(this, if (paused) R.drawable.ic_play else R.drawable.ic_pause)
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(Rational((shape * 1000).roundToInt(), 1000))
+            .setSourceRectHint(from.takeUnless { it.isEmpty })
+            .setActions(listOf(RemoteAction(icon, label, label, Actions.intent(this, !paused))))
+        if (Build.VERSION.SDK_INT >= 31) builder.setAutoEnterEnabled(wanted).setSeamlessResizeEnabled(false)
+        leavesToWindow = wanted
+        return builder.build()
+    }
+
+    private var leavesToWindow = false
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        // From Android 12 on it does this itself.
+        if (Build.VERSION.SDK_INT >= 31 || !leavesToWindow) return
+        val phone = app.current?.phone ?: return
+        try {
+            enterPictureInPictureMode(params(true, false, displayAt.run { Rect(left.toInt(), top.toInt(), right.toInt(), bottom.toInt()) }, phone.model.shape))
+        } catch (e: IllegalStateException) {
+            Log.w("nemu", "no small window", e)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        obey(intent)
+    }
+
+    /** What a notification asks for. */
+    private fun obey(intent: Intent) {
+        val phone = app.current?.phone?.takeIf { it.status.state.on } ?: return
+        if (intent.action !in setOf(OPEN, RESUME, TURN_OFF)) return
+        app.pages.go(Page.Running)
+        if (intent.action == RESUME) phone.pause(false)
+        if (intent.action == TURN_OFF) turnOff = true
+    }
+
+    /** The question is still to be asked. */
+    private var turnOff by mutableStateOf(false)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        app.away.activity = this
+        app.away.showOverLock(this)
+        addOnPictureInPictureModeChangedListener {
+            small = it.isInPictureInPictureMode
+            screen?.keypad?.releaseAll()
+        }
+        if (savedInstanceState == null) obey(intent)
         lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) { film() } }
         val clear = SystemBarStyle.dark(Color.Transparent.toArgb())
         enableEdgeToEdge(clear, clear)
@@ -169,7 +285,16 @@ class MainActivity : ComponentActivity() {
                 val screen = remember(current) {
                     current?.let { PhoneScreenState(it.phone, app.preferences, app.haptics) }.also { screen = it }
                 }
-                WithApp(app.about, app.preferences) { Content(screen) }
+                WithApp(app.about, app.preferences) {
+                    CompositionLocalProvider(LocalDisplayAt provides { displayAt = it }) {
+                        if (app.away.overLock && screen != null)
+                            RingingPhone(screen, app.phones.skins(screen.phone.model), app.away::unlock, Modifier.background(Color.Black).safeDrawingPadding())
+                        else {
+                            Box(Modifier.asBefore(small)) { Content(screen) }
+                            if (small && screen != null) SmallDisplay(screen.phone)
+                        }
+                    }
+                }
             }
         }
     }
@@ -203,16 +328,37 @@ class MainActivity : ComponentActivity() {
             preferences = app.preferences,
             haptics = app.haptics,
             quickStart = app.phones::quickStart,
+            leaving = app.away,
         )
         val runs = pages.page == Page.Running
-        BackHandler(pages.page != Page.Home) {
-            if (runs && screen?.covered == true) scope.launch { screen.openPanel(false) } else pages.back()
+        // Before Android 12, leaving from Home would end the activity.
+        BackHandler(pages.page != Page.Home || Build.VERSION.SDK_INT < 31) {
+            if (runs && screen?.covered == true) scope.launch { screen.openPanel(false) } else if (!pages.back()) moveTaskToBack(true)
+        }
+        LaunchedEffect(turnOff, screen) {
+            if (turnOff && screen != null) screen.question = Question.TURN_OFF
+            turnOff = false
+        }
+        val state = status.state
+        // Off or crashed, there is nothing to look at; the notice waits in the app.
+        LaunchedEffect(small, state.on) { if (small && !state.on) finish() }
+        LaunchedEffect(state, status.pausedByUser, app.away.floats, choosing, displayAt) {
+            delay(100) // until it stands still
+            arrangeWindow()
+        }
+        // Once, when a phone is on. Refused, it goes on in the background all the same.
+        LaunchedEffect(state.on, app.away.background) {
+            if (Build.VERSION.SDK_INT < 33 || !state.on || !app.away.background || app.preferences.boolean(ASKED, false)) return@LaunchedEffect
+            app.preferences.set(ASKED, true)
+            notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         // What went wrong stands on its card.
         LaunchedEffect(status.startError) { if (status.startError != null && runs) pages.go(Page.Home) }
 
         // A tablet has room for the panel beside the phone.
-        val docks = LocalConfiguration.current.smallestScreenWidthDp >= 600
+        val width = LocalConfiguration.current.smallestScreenWidthDp
+        var docks by remember { mutableStateOf(width >= 600) }
+        if (!small) docks = width >= 600
         val ground = if (runs) Color.Black else MaterialTheme.colorScheme.surface
         PagesScreen(pages, app.phones, ways, screen?.phone, Modifier.background(ground).safeDrawingPadding()) {
             if (screen == null) return@PagesScreen
@@ -233,27 +379,57 @@ class MainActivity : ComponentActivity() {
         // Android slows an app down behind a dark screen. Paused, there is nothing to slow, and a sleeping phone
         // would keep the screen on for hours.
         val on = status.state.on && status.state != PhoneState.PAUSED && status.state != PhoneState.SLEEPING
-        LaunchedEffect(on) {
+        LaunchedEffect(on, small) {
             val flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
-            window.setFlags(if (on) flag else 0, flag)
+            window.setFlags(if (on && !small) flag else 0, flag)
         }
+        LaunchedEffect(app.away.overLock) {
+            volumeControlStream = if (app.away.overLock) AudioManager.STREAM_ALARM else AudioManager.STREAM_MUSIC
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        app.away.visible = true
+    }
+
+    override fun onResume() {
+        super.onResume()
+        app.away.look()
     }
 
     override fun onStop() {
         super.onStop()
+        if (!isChangingConfigurations) app.away.visible = false
         screen?.keypad?.releaseAll()
         if (!isChangingConfigurations && !isFinishing) app.current?.phone?.save()
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        if (isFinishing) app.scope.launch {
+        if (app.away.activity === this) app.away.activity = null
+        // Swiped away. In the background the phone goes on.
+        if (isFinishing && !app.away.background) app.scope.launch {
             try {
                 app.close()
             } catch (e: Refused) {
                 println("not saved: ${e.reason}") // it stays on, and says so when the user comes back
             }
         }
+    }
+}
+
+/** Android's question about notifications was asked. */
+private const val ASKED = "notifications_asked"
+
+/** While [small], everything keeps the size that it had before, and is not drawn: then it need not be laid out for
+ *  the small window, and again for the large one. */
+private fun Modifier.asBefore(small: Boolean) = composed {
+    val size = remember { arrayOfNulls<Constraints>(1) }
+    layout { content, constraints ->
+        if (!small) size[0] = constraints
+        val placed = content.measure(size[0] ?: constraints)
+        if (small) layout(0, 0) {} else layout(placed.width, placed.height) { placed.place(0, 0) }
     }
 }
 

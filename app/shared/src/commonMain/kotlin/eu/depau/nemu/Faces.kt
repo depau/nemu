@@ -156,7 +156,7 @@ fun SkinFace(loaded: LoadedSkin, phone: Phone, keypad: Keypad, onDown: () -> Uni
         content = {
             // Each layer is a node of its own, so that a new picture on the display draws only that.
             Spacer(Modifier.drawBehind { picture(loaded.idle) })
-            Spacer(Modifier.drawBehind { lcd(phone) })
+            Spacer(Modifier.isDisplay().drawBehind { lcd(phone) })
             Spacer(Modifier.drawBehind { loaded.overlay?.takeIf { !phone.status.dark }?.let { picture(it) } })
             Spacer(Modifier.drawBehind { pressed(loaded, keypad.held) })
             Spacer(Modifier.drawBehind { loaded.lit?.takeIf { phone.status.light }?.let { picture(it) } })
@@ -231,7 +231,7 @@ fun LargeKeys(phone: Phone, keypad: Keypad, onDown: () -> Unit, modifier: Modifi
         }
         Box(Modifier.weight(1f).fillMaxWidth(), if (menu) Alignment.Center else Alignment.TopCenter) {
             Box(
-                Modifier.aspectRatio(phone.model.shape, matchHeightConstraintsFirst = phone.model.shape < 1)
+                Modifier.aspectRatio(phone.model.shape, matchHeightConstraintsFirst = phone.model.shape < 1).isDisplay()
                     .drawBehind {
                         drawRect(Unlit)
                         lcd(phone)

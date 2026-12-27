@@ -53,7 +53,7 @@ fun Home(pages: Pages, store: Store, ways: Ways) {
             val gap = Arrangement.spacedBy(if (wide) 16.dp else 12.dp)
             LazyVerticalGrid(
                 columns, horizontalArrangement = gap, verticalArrangement = gap,
-                contentPadding = PaddingValues(side, 8.dp, side, 88.dp), // clear of the button
+                contentPadding = PaddingValues(side, 8.dp, side, 88.dp + LocalBelow.current), // clear of the button
             ) {
                 items(phones, { it.id }) { PhoneCard(it, pages, store, ways, Modifier.animateItem()) }
             }

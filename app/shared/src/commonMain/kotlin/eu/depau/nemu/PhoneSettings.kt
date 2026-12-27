@@ -58,7 +58,7 @@ fun PhoneSettings(entry: Entry, pages: Pages, store: Store, ways: Ways) {
     Box(Modifier.fillMaxSize(), Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 600.dp).fillMaxSize()) {
             PageBar(entry.name, { pages.back() }) { Sign(Icons.Edit, "Rename") { over = Over.RENAME } }
-            Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp + LocalBelow.current)) {
                 val status = phone?.status
                 if (status != null && status.state.on && status.needsRestart) RestartLine(status.state != PhoneState.SAVING) { ways.restart(entry) }
                 Dim("Model ${entry.model.id}", Modifier.padding(horizontal = 16.dp))

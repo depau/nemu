@@ -33,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -102,6 +103,13 @@ class Pages(first: Page, private val scope: CoroutineScope) {
     internal var files by mutableStateOf(FirmwareFiles())
         private set
 
+    /** Where the small window with the phone is: at which side, and how far down from 0 to 1. */
+    internal var windowRight by mutableStateOf(true)
+    internal var windowHeight by mutableStateOf(1f)
+
+    /** The user has moved it out of the way. The bar takes its place until the phone is opened again. */
+    internal var windowGone by mutableStateOf(false)
+
     /** The model that is chosen where the list of them stands beside it. */
     internal var model by mutableStateOf<String?>(null)
 
@@ -141,6 +149,7 @@ class Pages(first: Page, private val scope: CoroutineScope) {
     fun go(to: Page) {
         if (to == page) return
         leave()
+        if (to == Page.Running) windowGone = false
         if (to == Page.Running || to == Page.Home) before.clear() else before += page
         page = to
         closeFiles()
@@ -241,10 +250,12 @@ data class Ways(
     val preferences: Preferences,
     val haptics: Haptics,
     val quickStart: (Boolean) -> Unit,
+    /** Null on a computer. */
+    val leaving: Leaving? = null,
 )
 
-/** The page of a window. [running] draws the phone; [phone] is the one to which a bar leads back from all
- *  other pages, while it is on. */
+/** The page of a window. [running] draws the phone; [phone] is the one to which a small window or a bar leads
+ *  back from all other pages, while it is on. */
 @Composable
 fun PagesScreen(pages: Pages, store: Store, ways: Ways, phone: Phone?, modifier: Modifier = Modifier, running: @Composable () -> Unit) {
     val reports = LocalApp.current.reports
@@ -254,12 +265,17 @@ fun PagesScreen(pages: Pages, store: Store, ways: Ways, phone: Phone?, modifier:
         fadeIn(tween(210, 90, Motion.Standard)) togetherWith fadeOut(tween(90, easing = Motion.Standard))
     }) { page ->
         if (page == Page.Running) return@AnimatedContent running()
+        val shown = phone?.takeIf { it.status.state.on }
+        val floats = shown != null && ways.leaving?.floats == true && !pages.windowGone
+        // The room for a button in the corner.
+        val above = if (page == Page.Home || page == Page.Skins || page == Page.Add) 72.dp else 0.dp
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
             Column {
                 BoxWithConstraints(Modifier.weight(1f)) {
                     val wide = maxWidth >= 600.dp
+                    val below = if (floats) smallWindow(shown.model, maxWidth).second + 16.dp else 0.dp
                     fun model(id: String) = store.models.find { it.id == id }
-                    when (page) {
+                    CompositionLocalProvider(LocalBelow provides below) { when (page) {
                         Page.Home -> Home(pages, store, ways)
                         is Page.PhoneSettings -> store.all.find { it.id == page.id }?.let { PhoneSettings(it, pages, store, ways) }
                         Page.Add -> if (wide) {
@@ -284,12 +300,11 @@ fun PagesScreen(pages: Pages, store: Store, ways: Ways, phone: Phone?, modifier:
                         Page.Licences -> LicencesPage(pages)
                         is Page.OneLicence -> OneLicence(page.name, pages)
                         Page.Running -> Unit
-                    }
-                    // Above the button in the corner.
-                    val up = if (page == Page.Home || page == Page.Skins) 72.dp else 0.dp
-                    SnackbarHost(pages.snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = up).widthIn(max = 600.dp))
+                    } }
+                    if (floats) FloatingDisplay(shown, pages, above) { pages.go(Page.Running) }
+                    SnackbarHost(pages.snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = above).widthIn(max = 600.dp))
                 }
-                if (phone != null && phone.status.state.on) PhoneBar(phone, store) { pages.go(Page.Running) }
+                if (shown != null && !floats) PhoneBar(shown, store) { pages.go(Page.Running) }
             }
         }
     }

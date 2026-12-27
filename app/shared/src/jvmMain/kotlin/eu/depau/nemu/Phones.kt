@@ -350,6 +350,9 @@ class Phones(private val scope: CoroutineScope) : Store {
 /** Where a phone's sound and vibration go. */
 interface PhoneDevice {
     fun status(vibra: Int, sounds: Boolean, paused: Boolean)
+
+    /** Something the user should know. False if the phone's screen should say it. */
+    fun notice(text: String) = false
 }
 
 /** The counts that a native wait returns, from a thread of its own, until it returns -1. A slow

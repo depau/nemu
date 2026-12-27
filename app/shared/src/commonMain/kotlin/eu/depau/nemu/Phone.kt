@@ -99,8 +99,17 @@ data class PhoneStatus(
     val lit: Boolean = false,
     /** The light of the display and the keys is on. */
     val light: Boolean = false,
+    /** Its display is off because it sleeps, or slept when it was paused. */
+    val unlit: Boolean = false,
     /** Its camera is on. */
     val wantsCamera: Boolean = false,
+    /** It makes a sound. */
+    val sounds: Boolean = false,
+    /** It stands still and is saved, because nobody needs it now. */
+    val rests: Boolean = false,
+    val pausedByUser: Boolean = false,
+    /** When its alarm clock rings next, in milliseconds since 1970. */
+    val rings: Long? = null,
     /** It went off because it does not accept its IMEI. */
     val refusesImei: Boolean = false,
     /** Something was changed that it only reads at its start. */
@@ -126,7 +135,7 @@ data class PhoneStatus(
     val said get() = if (state == PhoneState.SLEEPING && lit) PhoneState.RUNNING else state
 
     /** Nothing is on the display, not even the last picture. */
-    val dark get() = !shows && state != PhoneState.PAUSED && state != PhoneState.CRASHED
+    val dark get() = !shows && (unlit || state != PhoneState.PAUSED && state != PhoneState.CRASHED)
 }
 
 /** The phone that the screens show. All properties can be observed by Compose. */

@@ -42,7 +42,7 @@ private val TESTED = mapOf("RM-561" to "9.98")
 fun SettingsPage(title: String, pages: Pages, content: @Composable () -> Unit) = Box(Modifier.fillMaxSize(), Alignment.TopCenter) {
     Column(Modifier.widthIn(max = 600.dp).fillMaxSize()) {
         PageBar(title, { pages.back() }) {}
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) { content() }
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp + LocalBelow.current)) { content() }
     }
 }
 
@@ -58,7 +58,7 @@ fun Models(pages: Pages, store: Store) = BoxWithConstraints(Modifier.fillMaxSize
         PageBar("Models and firmware", { pages.back() }) {}
         Row {
             Column(Modifier.width(360.dp).verticalScroll(rememberScrollState())) { ModelList(models, store, model.id) { pages.model = it.id } }
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(8.dp, 0.dp, 8.dp, LocalBelow.current)) {
                 Text(model.name, Modifier.padding(horizontal = 16.dp).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
                 ModelDetails(model, pages, store)
             }

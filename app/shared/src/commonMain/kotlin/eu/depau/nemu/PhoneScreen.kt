@@ -260,7 +260,7 @@ fun PhoneScreen(
 
 /** The skin of the phone, or the large keys. A new one fades in when its pictures are read. */
 @Composable
-private fun Face(screen: PhoneScreenState, skins: Skins) {
+internal fun Face(screen: PhoneScreenState, skins: Skins) {
     val phone = screen.phone
     // Null until the first one is read. It stays while the next one is read.
     var face by remember { mutableStateOf<Pair<String, LoadedSkin?>?>(null) }

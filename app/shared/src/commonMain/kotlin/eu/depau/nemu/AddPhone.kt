@@ -152,7 +152,9 @@ fun AddPhone(pages: Pages, store: Store, ways: Ways, dialog: Boolean) {
         }
         val scroll = rememberScrollState()
         Column(
-            Modifier.weight(1f, fill = !dialog).verticalScroll(scroll).padding(horizontal = side), Arrangement.spacedBy(12.dp),
+            Modifier.weight(1f, fill = !dialog).verticalScroll(scroll)
+                .padding(side, 0.dp, side, if (dialog) 0.dp else LocalBelow.current),
+            Arrangement.spacedBy(12.dp),
         ) {
             if (steps.size > 1) Text(step.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
             when (step) {

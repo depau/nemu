@@ -1,7 +1,6 @@
 package eu.depau.nemu
 
 import android.content.Context
-import android.media.AudioAttributes
 import android.os.Build
 import android.os.VibrationAttributes
 import android.os.VibrationEffect
@@ -12,9 +11,14 @@ import android.os.Vibrator
 private const val LASTS_MS = 5000L
 
 /** The sound and the vibration of a phone on this device: channel B in docs/android-haptics.md. */
-class AndroidDevice(context: Context, phone: Long) : PhoneDevice {
+class AndroidDevice(
+    context: Context, phone: Long,
+    /** A sound that begins now is the alarm clock, which has a volume of its own. */
+    private val alarm: () -> Boolean,
+    private val tell: (String) -> Boolean,
+) : PhoneDevice {
     private val vibrator = context.getSystemService(Vibrator::class.java).takeIf { it.hasVibrator() }
-    private val sound = Sound(context, phone) { Native.pause(phone, true) }
+    private val sound = Sound(context, phone, alarm) { Native.pause(phone, true) }
     private var level = 0
     private var renew = 0L
 
@@ -25,6 +29,8 @@ class AndroidDevice(context: Context, phone: Long) : PhoneDevice {
         if (sounds) sound.on() else if (paused) sound.off()
         drive(vibra)
     }
+
+    override fun notice(text: String) = tell(text)
 
     /** From 1 to 0x7FFF. 0 is off, and so is braking below that. */
     @Suppress("DEPRECATION") // the other way to say what it is for is only there from Android 13
@@ -40,9 +46,9 @@ class AndroidDevice(context: Context, phone: Long) : PhoneDevice {
             LASTS_MS, if (vibrator.hasAmplitudeControl()) 1 + next * 254 / 0x7FFF else VibrationEffect.DEFAULT_AMPLITUDE,
         )
         if (Build.VERSION.SDK_INT >= 33)
-            vibrator.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_MEDIA))
+            vibrator.vibrate(effect, VibrationAttributes.createForUsage(if (alarm()) VibrationAttributes.USAGE_ALARM else VibrationAttributes.USAGE_MEDIA))
         else
-            vibrator.vibrate(effect, AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build())
+            vibrator.vibrate(effect, soundOf(alarm()))
     }
 }
 

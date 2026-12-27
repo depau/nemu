@@ -42,6 +42,9 @@ class NemuApp : Application() {
     val adapters by lazy { UsbAdapters(this, scope) }
     val haptics by lazy { KeyHaptics(this, preferences) { current?.device?.vibrates == true } }
 
+    /** What happens while the user is elsewhere. */
+    lateinit var away: Away
+        private set
     private var opened by mutableStateOf<OpenPhone?>(null)
 
     /** The only phone that can be on. None after it was deleted. */
@@ -56,6 +59,7 @@ class NemuApp : Application() {
         super.onCreate()
         about = describeApp(this, preferences)
         System.loadLibrary("nemu_jni")
+        away = Away(this, preferences)
     }
 
     /** Show the phone that ran last, if nothing speaks against starting it, or else Home. Once in each
@@ -75,7 +79,8 @@ class NemuApp : Application() {
         val foreign = applicationInfo.nativeLibraryDir.endsWith("arm64") && Build.SUPPORTED_ABIS[0] != "arm64-v8a"
         phones.translate(jit && !foreign)
         phones.quickStart(preferences.boolean(QUICK_START, false))
-        phones.last?.let { start(it) }
+        away.begin()
+        phones.last?.let { start(it, away.ended) }
     }
 
     /** The phones show the battery and the signal of this device. */
@@ -101,14 +106,16 @@ class NemuApp : Application() {
     }
 
     /** Start a phone and show it. Another one that is on is saved and turned off before; if that fails, it
-     *  stays on, and this throws. */
-    suspend fun start(entry: Entry) {
+     *  stays on, and this throws. [ended]: Android has ended Nemu while it was on. */
+    suspend fun start(entry: Entry, ended: Boolean = false) {
         if (current?.phone?.id != entry.id) {
             close()
             lateinit var device: AndroidDevice
-            val phone = phones.open(entry) { handle -> AndroidDevice(this, handle).also { device = it } }
+            val phone = phones.open(entry) { handle -> AndroidDevice(this, handle, { away.expectsAlarm }) { away.notice(entry.name, it) }.also { device = it } }
             opened = OpenPhone(phone, device)
         }
+        // Before it is saved again.
+        if (ended) current!!.phone.run { tell("Nemu was stopped while the phone was on. ${lost()}") }
         current!!.phone.start()
         pages.go(Page.Running)
     }

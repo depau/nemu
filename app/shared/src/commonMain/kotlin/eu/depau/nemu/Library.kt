@@ -79,7 +79,7 @@ fun Library(pages: Pages, store: Store, ways: Ways) {
             }
             LazyVerticalGrid(
                 GridCells.Adaptive(320.dp), horizontalArrangement = gap, verticalArrangement = gap,
-                contentPadding = PaddingValues(16.dp, 0.dp, 16.dp, 96.dp), // clear of the button
+                contentPadding = PaddingValues(16.dp, 0.dp, 16.dp, 96.dp + LocalBelow.current), // clear of the button
             ) {
                 for ((model, skins, all) in shelves) {
                     val (own, added) = all

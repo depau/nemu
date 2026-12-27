@@ -19,29 +19,42 @@ private const val RATE = 48_000
 private const val BLOCK = 240
 private const val SECOND = RATE / BLOCK
 
-private val ATTRIBUTES = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build()
+/** With the volume of alarms, or of music. */
+internal fun soundOf(alarm: Boolean): AudioAttributes =
+    AudioAttributes.Builder().setUsage(if (alarm) AudioAttributes.USAGE_ALARM else AudioAttributes.USAGE_MEDIA).build()
 
-/** Plays the sound of one phone. It has a thread only while the phone is not quiet. [unplugged] is
- *  called when headphones are pulled out in the middle of music. */
-internal class Sound(private val context: Context, private val phone: Long, private val unplugged: () -> Unit) {
+/** Plays the sound of one phone. It has a thread only while the phone is not quiet. [alarm]: what begins now
+ *  is the alarm clock. [unplugged] is called when headphones are pulled out in the middle of music. */
+internal class Sound(
+    private val context: Context, private val phone: Long, private val alarm: () -> Boolean, private val unplugged: () -> Unit,
+) {
     private val manager = context.getSystemService(AudioManager::class.java)
     private var player: Thread? = null
 
     @Volatile private var on = false
+
+    /** What plays now is the alarm clock. */
+    private var rings = false
 
     /** Another app has the sound now: a call, or music that the user started. */
     @Volatile private var silenced = false
 
     /** The phone makes a sound. */
     fun on() {
-        if (player?.isAlive == true && on) return
-        on = true
         val before = player
+        if (before?.isAlive == true && on) {
+            if (rings == alarm()) return
+            on = false // it begins again, with the other volume
+            before.join()
+        }
+        rings = alarm()
+        val attributes = soundOf(rings)
+        on = true
         player = thread(name = "nemu-sound") {
             before?.join()
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
             try {
-                play()
+                play(attributes)
             } catch (e: RuntimeException) { // no output, or it broke
                 Log.w("nemu", "no sound", e)
                 Thread.sleep(1000)
@@ -54,10 +67,10 @@ internal class Sound(private val context: Context, private val phone: Long, priv
         on = false
     }
 
-    private fun play() {
+    private fun play(attributes: AudioAttributes) {
         // Music asks the others to be quieter. A key tone does not, it is over too soon.
         val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-            .setAudioAttributes(ATTRIBUTES)
+            .setAudioAttributes(attributes)
             .setOnAudioFocusChangeListener { silenced = it < 0 && it != AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK }
             .build()
         // Steps since the last music and since the last sound.
@@ -65,11 +78,11 @@ internal class Sound(private val context: Context, private val phone: Long, priv
         var quiet = 0
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(c: Context, i: Intent) {
-                if (music < SECOND) unplugged()
+                if (music < SECOND && attributes.usage != AudioAttributes.USAGE_ALARM) unplugged()
             }
         }
         val track = AudioTrack.Builder()
-            .setAudioAttributes(ATTRIBUTES)
+            .setAudioAttributes(attributes)
             .setAudioFormat(
                 AudioFormat.Builder().setSampleRate(RATE).setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                     .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build(),

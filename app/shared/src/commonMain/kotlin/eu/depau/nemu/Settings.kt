@@ -2,6 +2,8 @@ package eu.depau.nemu
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -12,6 +14,7 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,8 +40,10 @@ fun Settings(pages: Pages, store: Store, ways: Ways) = SettingsPage("Settings", 
         preferences.set(VIBRATION, it)
         haptics.configure()
     }
-    if (haptics.hasStrength) Row(Modifier.padding(16.dp, 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("Strength", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+    if (haptics.hasStrength) FlowRow( // the buttons get a line of their own where there is no room
+        Modifier.fillMaxWidth().padding(16.dp, 4.dp), Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("Strength", style = MaterialTheme.typography.bodyLarge)
         SingleChoiceSegmentedButtonRow {
             val names = listOf("Light", "Medium", "Strong")
             names.forEachIndexed { i, name ->
@@ -60,12 +65,40 @@ fun Settings(pages: Pages, store: Store, ways: Ways) = SettingsPage("Settings", 
         preferences.set(QUICK_START, it)
         ways.quickStart(it)
     }
+    ways.leaving?.let { LeavingSettings(it) }
     if (LocalShortcuts.current != null) Leads("Keyboard") { showKeys = true }
     Leads("Skins") { pages.go(Page.Skins) }
     // A list with a single model would have nothing to decide.
     Leads("Models and firmware") { pages.go(store.models.singleOrNull()?.let { Page.OneModel(it.id) } ?: Page.Models) }
     Leads("About Nemu") { pages.go(Page.About) }
     if (showKeys) KeyboardDialog(store.models) { showKeys = false }
+}
+
+@Composable
+private fun LeavingSettings(leaving: Leaving) {
+    Line()
+    Section("When you leave Nemu", Modifier.padding(16.dp, 16.dp, 16.dp, 4.dp))
+    if (leaving.hasWindow) {
+        val may = leaving.mayShowWindow
+        Toggle("Picture-in-picture", "Shows the phone's display when you leave it.", leaving.window && may) {
+            if (may) leaving.window(it) else leaving.allowWindow()
+        }
+        if (!may) NotAllowed("Android does not allow picture-in-picture for Nemu.", leaving::allowWindow)
+    }
+    Toggle("Keep running in the background", "The phone stays on while you use other apps.", leaving.background, set = leaving::background)
+    if (leaving.background && !leaving.mayNotify) NotAllowed("Android does not allow notifications for Nemu.", leaving::allowNotifications)
+    Toggle("Keep running with the screen off", "Uses more battery.", leaving.screenOff, leaving.background, leaving::screenOff)
+    Dim("The phone's alarms still ring.", Modifier.padding(16.dp, 8.dp))
+    Line()
+}
+
+/** What Android forbids, with the way to its page. */
+@Composable
+private fun NotAllowed(text: String, allow: () -> Unit) = Row(
+    Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically,
+) {
+    Dim(text, Modifier.weight(1f))
+    TextButton(allow) { Text("Allow") }
 }
 
 /** A row that leads to another page. */
