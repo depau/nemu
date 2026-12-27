@@ -97,6 +97,51 @@ fn a_phone_finds_the_network() {
     }
 }
 
+/// Compose it, send it, and get it back.
+#[test]
+fn a_tune_goes_through_the_network() {
+    for firmware in [V5_79, V6_39] {
+        let Some(mut phone) = phone_with(firmware, true) else { return };
+        phone.insert_fake_sim(None);
+        phone.start_network(nemu_family_dct3::Network::default());
+        phone.take_texts();
+        phone.run(14_000 * MS).unwrap();
+        // Tones, Composer, the first place: c c g g a a g
+        let tap = |phone: &mut Dct3Machine, key: &str, ms: u64| {
+            for (down, ms) in [(true, 200), (false, ms)] {
+                assert!(phone.set_key(key, down));
+                phone.run(ms * MS).unwrap();
+            }
+        };
+        for key in ["menu", "5", "4", "menu", "1", "1", "5", "5", "6", "6", "5", "menu", "down", "down", "down", "menu"] {
+            tap(&mut phone, key, 1500);
+        }
+        // Send, with the name "A", to 12
+        for key in ["2", "menu", "1", "2", "menu"] {
+            tap(&mut phone, key, 1500);
+        }
+        let mut sent = None;
+        for _ in 0..100 {
+            phone.run(100 * MS).unwrap();
+            sent = phone.with_cell(|cell| cell.take_sent()).unwrap();
+            if sent.is_some() {
+                break;
+            }
+        }
+        let sent = sent.expect(firmware);
+        // the port for ringing tones, and the notes
+        assert!(sent.to == "12" && sent.text.header && sent.text.fits(), "{sent:?}");
+        assert_eq!(sent.text.data[..5], [6, 5, 4, 0x15, 0x81]);
+        assert_eq!(sent.text.data[7..17], [0x02, 0x4A, 0x3A, 0x45, 0x04, 0x04, 0x00, 0x23, 0x1A, 0xCA]);
+        phone.with_cell(|cell| {
+            cell.answer_sent(true);
+            cell.deliver(sent.text.deliver("6368", (1_800_000_000, 4)));
+        });
+        phone.run(15_000 * MS).unwrap();
+        assert_eq!(phone.with_cell(|cell| cell.take_delivered()), Some(Some(Ok(()))), "{firmware}");
+    }
+}
+
 #[test]
 fn a_used_phone_asks_for_the_time() {
     let Some(mut phone) = phone(false) else { return };

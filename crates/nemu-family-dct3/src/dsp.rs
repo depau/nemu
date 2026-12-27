@@ -21,7 +21,7 @@
 
 use std::collections::VecDeque;
 
-use crate::{mad2::CLOCK, radio::Radio};
+use crate::{mad2::CLOCK, radio::{Radio, WAITING}};
 
 const TO_DSP: u32 = 0x0A4;
 const TO_DSP_READ: u32 = 0x0A6;
@@ -155,6 +155,7 @@ impl Dsp {
             let words = packet[1..].chunks(2).map(|two| u16::from_be_bytes([two[0], two.get(1).copied().unwrap_or(0)]));
             self.waiting.push_back([u16::from_be_bytes(start)].into_iter().chain(words).collect());
         }
+        self.waiting.truncate(WAITING); // the firmware may have stopped reading
         lines.packet = self.send();
         if !self.waiting.is_empty() {
             self.due = now + DELAY;
@@ -249,6 +250,24 @@ mod tests {
         assert!(dsp.poll(5 * CLOCK).packet);
         let word = |i| dsp.word((0x80 + (start - 0x80 + i) % 100) * 2);
         assert_eq!([0, 1, 5, 6].map(word), [0x088A, 0x024A, 0x088A, 0x0010]);
+    }
+
+    #[test]
+    fn nothing_piles_up_for_a_firmware_that_does_not_read() {
+        let mut dsp = Dsp::new();
+        dsp.radio = Some(Radio::new(Default::default()));
+        // "are you there?", 20 times, and all channels
+        for i in 0..40 {
+            dsp.set(i * 2, if i % 2 == 0 { 0x0270 } else { 0x0D00 });
+        }
+        for round in 1..200 {
+            let now = round * CLOCK;
+            dsp.set(TO_DSP_READ, 0);
+            dsp.set(TO_DSP, 40);
+            dsp.written(TO_DSP, now);
+            dsp.poll(now + DELAY);
+        }
+        assert_eq!(dsp.waiting.len(), WAITING);
     }
 
     #[test]

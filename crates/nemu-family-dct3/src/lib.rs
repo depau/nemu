@@ -48,7 +48,7 @@ pub use board::Board;
 use card::Card;
 use dsp::Dsp;
 use radio::Radio;
-pub use nemu_gsm::Network;
+pub use nemu_gsm::{text, Network};
 use flash::Flash;
 use lcd::Lcd;
 use mad2::Mad2;
@@ -354,6 +354,25 @@ impl Dct3Machine {
         if let Some(radio) = &mut hardware.dsp.radio {
             radio.set_clock(now, utc, zone);
         }
+    }
+
+    /// Let the phone send text messages to the network, see [`nemu_gsm::Cell::take_texts`], and give
+    /// its SIM card a number for the message centre if it has none: without one it does not send.
+    /// Before the first [`Dct3Machine::run`]. Ignored without a network.
+    pub fn take_texts(&mut self) {
+        let hardware = &mut *self.hardware.borrow_mut();
+        if let Some(radio) = &mut hardware.dsp.radio {
+            radio.cell.take_texts();
+            if let Some(card) = &mut hardware.mad2.simi.card {
+                card.set_message_centre();
+            }
+        }
+    }
+
+    /// The network, for text messages. `None` without one. Messages for the phone are an input
+    /// like a key press.
+    pub fn with_cell<T>(&mut self, f: impl FnOnce(&mut nemu_gsm::Cell) -> T) -> Option<T> {
+        self.hardware.borrow_mut().dsp.radio.as_mut().map(|radio| f(&mut radio.cell))
     }
 
     /// Has the phone registered with the network?

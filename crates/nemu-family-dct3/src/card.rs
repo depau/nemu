@@ -108,6 +108,19 @@ impl Card {
         Card { files, directory: MF, file: None, record: 0, received: Vec::new(), response: Vec::new(), changes: 0 }
     }
 
+    /// 6368, which is NEMU on the keys, unless the user has entered another one.
+    pub(crate) fn set_message_centre(&mut self) {
+        let file = self.files.iter_mut().find(|f| f.id == 0x6F42).expect("it is there");
+        if file.data.iter().all(|b| *b == 0xFF) {
+            // 12 letters for a name, then: it has a centre, a protocol, a coding and a duration
+            file.data[12] = 0xE1;
+            // the number after the 12 octets for a recipient, with its length
+            file.data[25..29].copy_from_slice(&[3, 0x81, 0x36, 0x86]);
+            // text to a phone, letters of 7 bits, 3 days
+            file.data[37..].copy_from_slice(&[0, 0, 0xA9]);
+        }
+    }
+
     /// Bring the names that Nemu wrote, `before`, up to date: each with its number. One that the
     /// user has changed or deleted since stays so, and so do all others.
     pub(crate) fn update_names(&mut self, before: &[(String, String)], now: &[(String, String)]) {
@@ -318,6 +331,18 @@ mod tests {
 
     fn send(card: &mut Card, bytes: &[u8]) -> Vec<u8> {
         bytes.iter().flat_map(|&b| card.byte(b)).collect()
+    }
+
+    #[test]
+    fn a_number_of_the_user_for_the_message_centre_stays() {
+        let mut card = Card::new();
+        card.set_message_centre();
+        let centre = |card: &Card| card.files.iter().find(|f| f.id == 0x6F42).unwrap().data[25..30].to_vec();
+        assert_eq!(centre(&card), [3, 0x81, 0x36, 0x86, 0xFF]);
+        let file = card.files.iter_mut().find(|f| f.id == 0x6F42).unwrap();
+        file.data[25..30].copy_from_slice(&[4, 0x91, 0x21, 0x43, 0x65]);
+        card.set_message_centre();
+        assert_eq!(centre(&card), [4, 0x91, 0x21, 0x43, 0x65]);
     }
 
     #[test]

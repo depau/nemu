@@ -492,6 +492,10 @@ burst), 0x1B (block). They register about 7 s after the start and show four bars
 table in its language pack, where the test network has none (244 07 is "NOKIA" there), and not from the network, nor from the
 SIM card (6F46, 6F14 and 6F16 tried). Not done: neighbours (0x0F, 0x11), speech, calls.
 
+**Messages** \[H, 5.79 and 6.39\]. A 3310 sends and gets them, with a number for the message centre on its SIM card (6F42).
+A tune from its composer goes out to port 0x1581, an operator's logo comes in on port 0x1582; the 2700 classic plays the
+tune. The sender's name is from the card's phone book (6F3A).
+
 The host runs it, saves it (flash, clock, SIM card) and imports its firmware. Not there yet: an IMEI, speech, the charger, the serial port, and the settings of the user's own phone.
 
 What Nokia's firmware 5.79 says about the hardware \[M\]: it switches off at the start if the ADC reads the battery's

@@ -40,9 +40,12 @@ const CYCLES: u64 = CLOCK / 1_000_000;
 /// The time for listening to all channels, and for tuning to one. Not measured.
 const SEARCH: u64 = CLOCK / 2;
 const TUNE: u64 = CLOCK / 100;
+/// So many packets wait for the phone at most, against a firmware that asks and does not listen.
+/// One question can have 127 answers.
+pub(crate) const WAITING: usize = 256;
 
 pub(crate) struct Radio {
-    cell: Cell,
+    pub(crate) cell: Cell,
     /// Packets for the phone, type first, and when they are due.
     waiting: VecDeque<(u64, Vec<u8>)>,
     /// What to tune to, and when.
@@ -70,7 +73,9 @@ impl Radio {
     }
 
     fn send(&mut self, at: u64, packet: Vec<u8>) {
-        self.waiting.push_back((at, packet));
+        if self.waiting.len() < WAITING {
+            self.waiting.push_back((at, packet));
+        }
     }
 
     fn tune(&mut self, now: u64, tuned: Tuned) {
@@ -239,6 +244,7 @@ mod tests {
                 radio.hear(now, kind, body);
             }
         }
+        assert!(radio.waiting.len() <= WAITING);
         until(&mut radio, &mut now, SECOND);
     }
 }
