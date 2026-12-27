@@ -6,5 +6,13 @@ version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+# Generate host code with Cranelift. x86-64 Linux so far.
+cranelift = ["dep:cranelift-codegen", "dep:cranelift-frontend", "dep:cranelift-native", "dep:libc"]
+
 [dependencies]
 nemu-cpu-arm926 = { path = "../nemu-cpu-arm926" }
+cranelift-codegen = { version = "0.139", optional = true, default-features = false, features = ["std", "host-arch"] }
+cranelift-frontend = { version = "0.139", optional = true }
+cranelift-native = { version = "0.139", optional = true }
+libc = { version = "0.2", optional = true }

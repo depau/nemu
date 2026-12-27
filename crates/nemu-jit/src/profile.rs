@@ -1,7 +1,7 @@
 //! Follows the guest's calls and returns by their effect, whatever instruction makes them,
 //! and notes for each function which code ran and where its jumps went.
 
-use nemu_cpu_arm926::{fxhash::FxHashMap, Exit, Jit, Ran};
+use nemu_cpu_arm926::{fxhash::FxHashMap, jit::Frame, Exit, Jit, Ran};
 
 /// Calls remembered per task, and tasks remembered. The oldest are forgotten: returns to
 /// them then look like the start of a new function.
@@ -26,18 +26,30 @@ pub struct Seen {
     pub instructions: u64,
     /// Times it was reached by a jump backwards in the same function.
     pub rounds: u64,
+    /// Times it was reached by a jump through a register in the same function.
+    pub jumped_to: u64,
 }
 
-/// A jump through a register that stays in its function.
+/// A jump through a register that stays in its function. Also the way back from a callee
+/// that returned to another place than the one behind the call.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Jump {
-    /// The block it ends.
-    pub from: Block,
+    /// The instruction, or where the callee should have returned to.
+    pub at: u32,
     pub to: u32,
 }
 
+/// What is known of a function.
+#[derive(Default)]
+pub struct Function {
+    nodes: Vec<u32>,
+    pub jumps: FxHashMap<Jump, u64>,
+    /// Instructions the interpreter ran in it since [`Profile::rest`].
+    pub work: u64,
+}
+
 #[derive(Clone, Copy, Debug)]
-struct Frame {
+struct Call {
     /// Where it goes on after the call.
     returns_to: u32,
     function: u32,
@@ -55,33 +67,33 @@ struct Node {
 pub struct Profile {
     nodes: Vec<Node>,
     index: FxHashMap<Block, u32>,
-    pub jumps: FxHashMap<Jump, u64>,
+    functions: FxHashMap<u32, Function>,
     /// The node that ran last.
     current: u32,
+    /// Instructions that ran in `worked` and are not yet noted there.
+    work: u64,
+    worked: u32,
+    /// Times that a stack was set aside or taken up.
+    switches: u64,
     /// The function that runs, and its callers.
     function: u32,
-    stack: Vec<Frame>,
+    stack: Vec<Call>,
     /// Stacks of tasks that do not run now, and of code that was interrupted.
-    parked: Vec<Vec<Frame>>,
+    parked: Vec<Vec<Call>>,
     /// Where the CPU should go on. None before the first instruction.
     next: Option<u32>,
 }
 
 impl Jit for Profile {
     fn ran(&mut self, ran: Ran) {
-        match self.next {
-            Some(next) if next == ran.start => {}
-            Some(next) => {
-                // an interrupt or exception: its return looks like that of a call
-                self.push(next);
-                self.park();
-                self.function = ran.start;
-            }
-            None => self.function = ran.start,
-        }
+        self.runs(ran.start);
         self.next = Some(ran.next);
 
         let from = Block { function: self.function, start: ran.start };
+        if self.function != self.worked {
+            self.note_work();
+        }
+        self.work += u64::from(ran.len);
         let node = match self.nodes.get(self.current as usize).map(|n| n.follower) {
             Some(n) if self.nodes[n as usize].block == from => n,
             _ => self.node(from),
@@ -112,9 +124,115 @@ impl Profile {
         self.nodes.iter().map(|n| (n.block, n.seen))
     }
 
+    pub fn jumps(&self) -> impl Iterator<Item = Jump> + '_ {
+        self.functions.values().flat_map(|f| f.jumps.keys().copied())
+    }
+
+    /// The function that runs now.
+    pub fn function(&self) -> u32 {
+        self.function
+    }
+
+    pub fn seen(&self, block: Block) -> Option<Seen> {
+        self.index.get(&block).map(|&n| self.nodes[n as usize].seen)
+    }
+
+    pub fn known(&self, function: u32) -> Option<&Function> {
+        self.functions.get(&function)
+    }
+
+    /// The blocks of a function, by address.
+    pub fn blocks_of(&self, function: u32) -> impl Iterator<Item = (u32, Seen)> + '_ {
+        let nodes = self.functions.get(&function).map_or(&[][..], |f| &f.nodes);
+        nodes.iter().map(|&n| &self.nodes[n as usize]).map(|n| (n.block.start, n.seen))
+    }
+
+    fn note_work(&mut self) {
+        let work = std::mem::take(&mut self.work);
+        if work > 0 {
+            self.functions.entry(self.worked).or_default().work += work;
+        }
+        self.worked = self.function;
+    }
+
+    /// Instructions the interpreter ran in the current function since the last
+    /// [`Profile::rest`].
+    pub fn work(&mut self) -> u64 {
+        self.note_work();
+        self.functions.get(&self.function).map_or(0, |f| f.work)
+    }
+
+    /// Count the work in `function` from 0 again.
+    pub fn rest(&mut self, function: u32) {
+        self.note_work();
+        if let Some(f) = self.functions.get_mut(&function) {
+            f.work = 0;
+        }
+    }
+
+    // ----- what compiled code did ---------------------------------------------------
+
+    /// The CPU is at `pc`. If that is not where it should go on, the machine moved it.
+    pub fn runs(&mut self, pc: u32) {
+        match self.next {
+            Some(next) if next == pc => return,
+            Some(next) => {
+                // an interrupt or exception: its return looks like that of a call
+                self.push(next);
+                self.park();
+            }
+            None => {}
+        }
+        self.function = pc;
+        self.next = Some(pc);
+    }
+
+    /// The CPU goes on at `pc` in `function`, after calls that nobody reported.
+    pub fn go_on(&mut self, calls: &[Frame], function: u32, pc: u32) {
+        for call in calls {
+            self.function = call.function;
+            self.push(call.returns_to);
+        }
+        self.function = function;
+        self.next = Some(pc);
+    }
+
+    /// Compiled code that began at the current function jumped to `next`, which looks like a
+    /// return.
+    pub fn arrive(&mut self, next: u32) {
+        self.next = Some(next);
+        if let Some(i) = position(&self.stack, next) {
+            self.function = self.stack[i].function;
+            self.stack.truncate(i);
+        } else {
+            self.resume(next);
+        }
+    }
+
+    /// Note that code in `function` jumped.
+    pub fn jumped(&mut self, function: u32, jump: Jump) {
+        *self.functions.entry(function).or_default().jumps.entry(jump).or_default() += 1;
+        let to = self.node(Block { function, start: jump.to });
+        self.nodes[to as usize].seen.jumped_to += 1;
+    }
+
+    /// How many calls are open, and a number that changes with the task.
+    pub fn level(&self) -> (usize, u64) {
+        (self.stack.len(), self.switches)
+    }
+
+    /// Forget the calls above a level.
+    pub fn back_to(&mut self, level: usize) {
+        self.stack.truncate(level);
+    }
+
+    // ----- following the interpreter ------------------------------------------------
+
     fn node(&mut self, block: Block) -> u32 {
+        let functions = &mut self.functions;
         *self.index.entry(block).or_insert_with(|| {
             let n = self.nodes.len() as u32;
+            functions.entry(block.function).or_default().nodes.push(n);
             self.nodes.push(Node { block, seen: Seen::default(), follower: n });
             n
         })
@@ -133,22 +251,29 @@ impl Profile {
         } else if let Some(task) = self.parked.iter().rposition(|s| s.last().is_some_and(|f| f.returns_to == ran.next)) {
             self.switch(task, ran.next);
         } else if is_return(ran.last, thumb != 0) {
-            match self.parked.iter().rposition(|s| position(s, ran.next).is_some()) {
-                Some(task) => self.switch(task, ran.next),
-                None => {
-                    // a new task, or a caller that was forgotten
-                    self.park();
-                    self.function = ran.next;
-                }
-            }
+            self.resume(ran.next);
         } else if self.stack.last().is_some_and(|f| (1..SWITCH_TABLE).contains(&ran.next.wrapping_sub(f.returns_to)))
             && !self.index.contains_key(&Block { function: self.stack[self.stack.len() - 1].function, start: from.start })
         {
             // a switch helper goes on in its caller, behind the table that follows the call
-            let caller = self.stack.pop().expect("just looked at").function;
-            self.function = caller;
+            let call = self.stack.pop().expect("just looked at");
+            self.function = call.function;
+            self.jumped(call.function, Jump { at: call.returns_to, to: ran.next });
         } else {
-            *self.jumps.entry(Jump { from, to: ran.next }).or_default() += 1;
+            let at = ran.start + (ran.len - 1) * if thumb != 0 { 2 } else { 4 };
+            self.jumped(self.function, Jump { at, to: ran.next });
+        }
+    }
+
+    /// Go on in another task, at `next`.
+    fn resume(&mut self, next: u32) {
+        match self.parked.iter().rposition(|s| position(s, next).is_some()) {
+            Some(task) => self.switch(task, next),
+            None => {
+                // a new task, or a caller that was forgotten
+                self.park();
+                self.function = next;
+            }
         }
     }
 
@@ -156,10 +281,11 @@ impl Profile {
         if self.stack.len() == DEPTH {
             self.stack.remove(0);
         }
-        self.stack.push(Frame { returns_to, function: self.function });
+        self.stack.push(Call { returns_to, function: self.function });
     }
 
     fn park(&mut self) {
+        self.switches += 1;
         let stack = std::mem::take(&mut self.stack);
         if !stack.is_empty() {
             if self.parked.len() == DEPTH {
@@ -180,7 +306,7 @@ impl Profile {
     }
 }
 
-fn position(stack: &[Frame], returns_to: u32) -> Option<usize> {
+fn position(stack: &[Call], returns_to: u32) -> Option<usize> {
     stack.iter().rposition(|f| f.returns_to == returns_to)
 }
 
@@ -254,7 +380,7 @@ mod tests {
         let profile = profile.borrow();
         let functions: std::collections::BTreeSet<_> = profile.blocks().map(|(b, _)| b.function).collect();
         assert_eq!(functions, [0x1000, 0x2000, 0x3000].into());
-        assert_eq!(profile.jumps.len(), 0);
+        assert_eq!(profile.jumps().count(), 0);
         assert!(blocks(&profile, 0x1000).iter().all(|b| b.0 < 0x1010));
         let head = Block { function: 0x1000, start: 0x1000 };
         let rounds = profile.blocks().find(|(b, _)| *b == head).unwrap().1.rounds;
@@ -273,7 +399,7 @@ mod tests {
         cpu.run(BASE.into(), 0, 0, 100).unwrap();
         let profile = profile.borrow();
         assert_eq!(blocks(&profile, 0x1000).iter().map(|b| b.0).collect::<Vec<_>>(), [0x1000, 0x1010]);
-        assert_eq!(profile.jumps.len(), 0);
+        assert_eq!(profile.jumps().collect::<Vec<_>>(), [Jump { at: 0x1004, to: 0x1010 }]);
     }
 
     #[test]
@@ -312,8 +438,8 @@ mod tests {
         ]);
         cpu.run(BASE.into(), 0, 0, 100).unwrap();
         let profile = profile.borrow();
-        let from = Block { function: 0x1000, start: 0x1000 };
-        let counts = [0x1010, 0x1020].map(|to| profile.jumps[&Jump { from, to }]);
+        let jumps = &profile.known(0x1000).unwrap().jumps;
+        let counts = [0x1010, 0x1020].map(|to| jumps[&Jump { at: 0x100C, to }]);
         assert!(counts.iter().all(|&n| n >= 9), "{counts:?}");
     }
 }
