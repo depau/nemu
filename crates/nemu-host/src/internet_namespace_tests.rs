@@ -20,7 +20,10 @@ fn namespace_routes() {
     }
     ip(&["route", "add", "default", "via", "10.0.0.1", "dev", "wifi"]);
     let target: Ipv4Addr = "8.8.8.8".parse().unwrap();
-    assert!(is_public(target), "ordinary Wi-Fi");
+    let began = Wall::now();
+    let public = is_public(target);
+    println!("one is_public check (debug build, isolated Wi-Fi route): {} microseconds", began.elapsed().as_micros());
+    assert!(public, "ordinary Wi-Fi");
     for address in ["1.1.1.1", "9.9.9.9", "100.63.0.1", "100.128.0.1", "172.15.0.1", "172.32.0.1", "192.167.0.1", "223.255.255.1"] {
         assert!(is_public(address.parse().unwrap()), "{address}");
     }
@@ -47,6 +50,11 @@ fn namespace_routes() {
     ip(&["route", "add", "8.8.0.0/16", "dev", "vpn", "table", "100"]);
     ip(&["rule", "add", "priority", "100", "to", "8.8.0.0/16", "lookup", "100"]);
     assert!(!is_public(target), "policy route to another source");
+    ip(&["rule", "del", "priority", "100"]);
+    ip(&["rule", "add", "priority", "100", "to", "8.8.8.8/32", "ipproto", "udp", "dport", "123", "lookup", "100"]);
+    assert!(is_public(target), "the address-only probe cannot see this port-specific route");
+    phone.send(at(target.octets(), 123), b"blocked");
+    assert!(phone.internet.talks.is_empty(), "the actual UDP source must match too");
     ip(&["rule", "del", "priority", "100"]);
     ip(&["route", "add", "0.0.0.0/1", "dev", "vpn"]);
     ip(&["route", "add", "128.0.0.0/1", "dev", "vpn"]);

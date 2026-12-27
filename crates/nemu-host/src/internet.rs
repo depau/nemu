@@ -17,7 +17,7 @@ use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant as WallInstant};
 
 use nemu_family_rap::{HOST, LONGEST, PHONE};
 use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
@@ -188,6 +188,7 @@ struct Talk {
     to: SocketAddrV4,
     socket: UdpSocket,
     used: Instant,
+    checked: WallInstant,
 }
 
 pub(crate) struct Internet {
@@ -285,9 +286,13 @@ impl Internet {
         }
         let wire = &mut self.wire;
         let allowed = self.allowed;
+        let real_now = WallInstant::now();
         self.talks.retain_mut(|talk| {
-            if !allowed(*talk.to.ip()) {
-                return false;
+            if real_now.duration_since(talk.checked) >= Duration::from_secs(1) {
+                talk.checked = real_now;
+                if !allowed(*talk.to.ip()) {
+                    return false;
+                }
             }
             let mut data = [0; LONGEST];
             while wire.to_phone.len() < PACKETS {
@@ -374,6 +379,10 @@ impl Internet {
                 let open = || {
                     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
                     socket.connect(to)?;
+                    // A port-specific policy route may differ from the address-only probe.
+                    if !source_address(*to.ip()).is_some_and(|source| socket.local_addr().is_ok_and(|local| local.ip() == IpAddr::V4(source))) {
+                        return Err(ErrorKind::PermissionDenied.into());
+                    }
                     socket.set_nonblocking(true)?;
                     std::io::Result::Ok(socket)
                 };
@@ -382,7 +391,7 @@ impl Internet {
                     let oldest = (0..TALKS).min_by_key(|&i| self.talks[i].used).unwrap();
                     self.talks.swap_remove(oldest);
                 }
-                self.talks.push(Talk { port, to, socket, used: now });
+                self.talks.push(Talk { port, to, socket, used: now, checked: WallInstant::now() });
                 self.talks.len() - 1
             }
         };
@@ -776,8 +785,12 @@ mod tests {
         phone.internet.allowed = |_| false;
         phone.send(to, b"after");
         assert!(peer.recv(&mut data).is_err(), "no packet after the route becomes forbidden");
+        phone.now += Duration::from_secs(10);
         phone.step();
-        assert!(phone.internet.talks.is_empty(), "the old socket is dropped too");
+        assert_eq!(phone.internet.talks.len(), 1, "polling uses a real-time recheck interval");
+        phone.internet.talks[0].checked -= Duration::from_secs(1);
+        phone.step();
+        assert!(phone.internet.talks.is_empty(), "the old socket is dropped at the next recheck");
     }
 
     #[test]
