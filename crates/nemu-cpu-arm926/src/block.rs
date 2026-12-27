@@ -17,7 +17,7 @@
 
 use std::cell::Cell;
 
-use super::{uc_error, Cpu, Ex, Exit, Ran, R, BRANCH, JUMPED, LEAVE, POLL, PAGE_BITS, TLB_N, MemType};
+use super::{uc_error, Cpu, Ex, Exit, Ran, R, BRANCH, JUMPED, LEAVE, POLL, PAGE_BITS, TLB_N, MemType, UNWIND};
 
 /// An operation: the handler for one instruction and its encoding.
 pub(super) type OpFn = for<'a, 'c> fn(&'c mut Cpu<'a>, u32) -> R<()>;
@@ -95,6 +95,7 @@ impl<'a> Cpu<'a> {
                 self.drop_code(page);
             }
         }
+        self.memory_changed(pa..pa.saturating_add(size as u32));
         self.bus_changes();
     }
 
@@ -103,8 +104,10 @@ impl<'a> Cpu<'a> {
     fn bus_changes(&mut self) {
         if self.bus.take_remap() {
             self.flush_tlb();
+            self.memory_moved();
         }
         for r in self.bus.take_code_changes() {
+            self.memory_changed(r.clone());
             for page in r.start >> PAGE_BITS..=(r.end - 1) >> PAGE_BITS {
                 if self.code_words.contains_key(&page) {
                     self.drop_code(page);
@@ -117,6 +120,7 @@ impl<'a> Cpu<'a> {
     fn drop_code(&mut self, page: u32) {
         self.page_gen[page as usize] = self.page_gen[page as usize].wrapping_add(1);
         self.code_words.remove(&page);
+        self.decoded_changed(page);
         self.flow |= LEAVE; // leave the (possibly stale) current block
         self.world += 1;
         self.stat_smc += 1;
@@ -142,6 +146,7 @@ impl<'a> Cpu<'a> {
 
     /// Forget every decoded block (hooks changed).
     pub(super) fn flush_blocks(&mut self) {
+        self.everything_changed();
         self.epoch = self.epoch.wrapping_add(1);
         self.world += 1;
     }
@@ -271,6 +276,7 @@ impl<'a> Cpu<'a> {
             });
             words[(word >> 5 & 31) as usize] |= 1 << (word & 31);
         }
+        self.decoded_changed(pa >> PAGE_BITS);
         Block {
             va,
             pa,
@@ -302,16 +308,32 @@ impl<'a> Cpu<'a> {
         self.bus_changes();
         self.probe.restart();
         let _ = timeout; // nemu: wall-clock timeouts are the driver's job
-        let limit = if count > 0 { self.insn_limit.min(self.icount + count as u64) } else { self.insn_limit };
-        let mut first = true;
-        let until = until as u32 & !1;
+        self.limit = if count > 0 { self.insn_limit.min(self.icount + count as u64) } else { self.insn_limit };
+        self.until = until as u32 & !1;
         self.polled = false;
+        self.run_loop(None);
+        match self.err.take() {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+
+    /// The loop of [`Cpu::run`]. Inside compiled code, `callee` is where the function that
+    /// starts at pc returns to: the loop also ends there. It returns what a compiled function
+    /// would, see jit.rs.
+    pub(super) fn run_loop(&mut self, callee: Option<u32>) -> u32 {
+        let mut first = callee.is_none();
+        let mut starts = callee.is_some();
         let trace_all = !self.all_code_hooks.is_empty();
         let mut prev: *const Block = std::ptr::null();
         'run: loop {
-            if self.stop || self.pc == until || self.icount >= limit && (self.at_poll_point || self.single) {
+            if self.stop || self.pc == self.until || self.icount >= self.limit && (self.at_poll_point || self.single) {
                 break;
             }
+            if let Some(end) = callee.filter(|_| !starts).and_then(|ret| self.callee_ended(ret)) {
+                return end;
+            }
+            starts = false;
             let blk = match self.block(&mut prev) {
                 // SAFETY: the arena is only dropped by self.block(), not while a block runs
                 Ok(b) => {
@@ -320,6 +342,7 @@ impl<'a> Cpu<'a> {
                 }
                 Err(e) => {
                     if self.exception(e) {
+                        self.stop = true;
                         break;
                     }
                     first = false;
@@ -332,20 +355,11 @@ impl<'a> Cpu<'a> {
             self.recent[self.recent_at % RECENT] = pc0;
             self.recent_at += 1;
             if self.at_poll_point && !self.polled && self.icount >= self.poll_at && !self.block_hooks.is_empty() {
-                let hs = self.block_hooks.clone();
                 let world = self.world;
-                self.flow = 0;
-                self.polled = true;
-                let size = blk.ops.len() as u32 * w;
-                for h in hs {
-                    (h.borrow_mut())(self, pc0 as u64, size);
-                }
-                self.bus_changes();
-                self.probe.restart();
+                self.run_block_hooks(blk.ops.len() as u32 * w);
                 if self.stop {
                     break;
                 }
-                self.polled &= self.pc == pc0;
                 if self.pc != pc0 || self.flow != 0 {
                     self.flow = 0;
                     first = false;
@@ -355,9 +369,25 @@ impl<'a> Cpu<'a> {
                     continue; // the block may be stale
                 }
             }
-            if self.idle_skip && self.at_poll_point && self.skip_idle(limit) {
+            if self.idle_skip && self.at_poll_point && self.skip_idle() {
                 first = false;
+                if let Some(jit) = &mut self.jit {
+                    jit.idle(pc0 | self.thumb as u32);
+                }
                 continue;
+            }
+            if self.jit.is_some() && self.at_poll_point && !self.single {
+                if let Some(code) = self.compiled() {
+                    first = false;
+                    prev = std::ptr::null();
+                    if !self.enter(code) {
+                        if callee.is_some() {
+                            break;
+                        }
+                        self.unwound();
+                    }
+                    continue;
+                }
             }
             if !first && (blk.hooked || trace_all) && self.code_hooks(pc0, w) {
                 if self.stop {
@@ -385,11 +415,8 @@ impl<'a> Cpu<'a> {
                 if let Err(e) = r {
                     self.flow = 0;
                     self.at_poll_point = true;
-                    let ends = self.exception(e);
+                    self.stop |= self.exception(e);
                     self.report(blk, pc0, n + 1, 0);
-                    if ends {
-                        break 'run;
-                    }
                     continue 'run;
                 }
                 if self.flow != 0 {
@@ -405,16 +432,28 @@ impl<'a> Cpu<'a> {
             self.at_poll_point = false;
             self.report(blk, pc0, ops.len(), 0);
         }
-        match self.err.take() {
-            Some(e) => Err(e),
-            None => Ok(()),
+        UNWIND
+    }
+
+    /// Make the poll that is due at pc.
+    pub(super) fn run_block_hooks(&mut self, size: u32) {
+        let hs = self.block_hooks.clone();
+        let pc = self.pc;
+        self.flow = 0;
+        self.polled = true;
+        for h in hs {
+            (h.borrow_mut())(self, pc as u64, size);
         }
+        self.bus_changes();
+        self.probe.restart();
+        self.polled &= self.pc == pc;
     }
 
     /// Tell the JIT that the first `len` instructions of `blk` ran.
     #[inline(always)]
     fn report(&mut self, blk: &Block, pc: u32, len: usize, flow: u8) {
         if let Some(jit) = &mut self.jit {
+            self.code.interpreted += len as u64;
             jit.ran(Ran {
                 start: pc | blk.thumb as u32,
                 len: len as u32,
@@ -436,14 +475,14 @@ impl<'a> Cpu<'a> {
     /// Device registers can only be read through the slow path, and devices only act at
     /// polls, so the rounds left out would all have been the same.
     #[inline(always)]
-    fn skip_idle(&mut self, limit: u64) -> bool {
+    fn skip_idle(&mut self) -> bool {
         let p = &mut self.probe;
         if self.pc == p.pc && !p.changed && self.regs == p.regs && self.cpsr == p.cpsr && self.thumb == p.thumb
             && self.world == p.world && self.stat_slow == p.slow && self.icount > p.icount
         {
             let round = self.icount - p.icount;
             // a poll is due at the first poll point at or after poll_at
-            let rounds = self.poll_at.min(limit).saturating_sub(self.icount) / round;
+            let rounds = self.poll_at.min(self.limit).saturating_sub(self.icount) / round;
             p.changed = true; // no second time before the next poll
             p.left = u32::MAX;
             self.icount += rounds * round;
@@ -471,7 +510,7 @@ impl<'a> Cpu<'a> {
 
     /// An instruction did not complete normally (pc = that instruction). Returns true
     /// if the run must end.
-    fn exception(&mut self, e: Ex) -> bool {
+    pub(super) fn exception(&mut self, e: Ex) -> bool {
         self.probe.changed = true;
         match e {
             Ex::Wfi => {

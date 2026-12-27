@@ -45,7 +45,7 @@ use std::rc::Rc;
 mod arm;
 mod block;
 pub mod fxhash;
-mod jit;
+pub mod jit;
 mod thumb;
 
 #[cfg(test)]
@@ -53,7 +53,7 @@ mod tests;
 
 pub mod bus;
 pub use bus::{Bus, RamBus};
-pub use jit::{Exit, Jit, Ran};
+pub use jit::{Exit, Jit, Ran, UNWIND};
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -188,6 +188,7 @@ pub(crate) const P_UR: u8 = 4;
 pub(crate) const P_UW: u8 = 8;
 
 #[derive(Clone, Copy)]
+#[repr(C)]
 struct Tlb {
     /// Virtual page number of the entry, or-ed with the flush generation tag.
     vpn: u32,
@@ -281,6 +282,8 @@ const COND: [u16; 16] = {
     t
 };
 
+/// Compiled code uses `regs`, `code` and `tlb_tag_base` by their offsets.
+#[repr(C)]
 pub struct Cpu<'a> {
     /// r0-r14 of the current mode (index 15 unused: see `pc`).
     pub(crate) regs: [u32; 16],
@@ -374,6 +377,8 @@ pub struct Cpu<'a> {
     /// Set by every store to memory; for the caller to clear.
     pub stored: bool,
     pub jit: Option<Box<dyn Jit + 'a>>,
+    pub code: jit::CodeState,
+    marks: jit::Marks,
     /// Go straight to `poll_at` when the guest loops without changing anything (block.rs).
     /// Guest state and icount are the same with and without it.
     pub idle_skip: bool,
@@ -387,6 +392,10 @@ pub struct Cpu<'a> {
     pub wfi: bool,
     /// A run returns at the first poll point at or after this icount.
     pub insn_limit: u64,
+    /// The same for the current run, with its count.
+    limit: u64,
+    /// The current run ends at this address.
+    until: u32,
     /// An interrupt is pending: stop as soon as the CPU unmasks IRQs.
     irq_line: bool,
     // run control
@@ -407,6 +416,7 @@ fn mode_index(mode: u32) -> usize {
 
 impl<'a> Cpu<'a> {
     pub fn new(bus: Box<dyn Bus>) -> Self {
+        let tlb = vec![TLB_INVALID; TLB_N];
         Cpu {
             regs: [0; 16],
             pc: 0,
@@ -430,7 +440,9 @@ impl<'a> Cpu<'a> {
             c9: [0; 2],
             c10: 0,
             bus,
-            tlb: vec![TLB_INVALID; TLB_N],
+            code: jit::CodeState::new(tlb.as_ptr()),
+            marks: jit::Marks::default(),
+            tlb,
             tlb_tag_base: 0,
             tlb_gen: 0,
             cached: Cached::default(),
@@ -470,6 +482,8 @@ impl<'a> Cpu<'a> {
             recent: [0; block::RECENT],
             recent_at: 0,
             insn_limit: u64::MAX,
+            limit: u64::MAX,
+            until: 0,
             wfi: false,
             irq_line: false,
             stop: false,
@@ -502,6 +516,7 @@ impl<'a> Cpu<'a> {
             self.rd_perm = if user { P_UR } else { P_PR };
             self.wr_perm = if user { P_UW } else { P_PW };
             self.flush_tlb(); // the permissions are per privilege
+            self.privilege_changed();
         }
         if self.irq_line && v & 0x80 == 0 {
             self.stop = true; // IRQs unmasked with one pending: take it now
@@ -706,17 +721,27 @@ impl<'a> Cpu<'a> {
         }
         match (crn, crm, opc2) {
             (1, 0, 0) => {
+                // MMU, alignment checks and protection
+                let changed = (self.sctlr ^ v) & 0x303 != 0;
                 self.sctlr = v;
                 self.flush_tlb();
+                if changed {
+                    self.everything_changed();
+                }
             }
             (2, 0, 0) => {
+                let changed = self.ttbr != v;
                 self.ttbr = v;
                 self.flush_tlb();
+                if changed {
+                    self.everything_changed();
+                }
             }
             (3, 0, 0) => {
                 let changed = self.dacr ^ v;
                 self.dacr = v;
                 self.domains_changed(changed);
+                self.rights_changed(changed);
             }
             (5, 0, 0) => self.dfsr = v,
             (5, 0, 1) => self.ifsr = v,
@@ -728,8 +753,12 @@ impl<'a> Cpu<'a> {
             (9, 0, n @ 0..=1) => self.c9[n as usize] = v,
             (10, 0, 0) => self.c10 = v,
             (13, 0, 0) => {
+                let changed = self.fcse != v & 0xFE00_0000;
                 self.fcse = v & 0xFE00_0000;
                 self.flush_tlb();
+                if changed {
+                    self.everything_changed();
+                }
             }
             (13, 0, 1) => self.ctxid = v,
             _ => return Err(()),
@@ -884,7 +913,8 @@ impl<'a> Cpu<'a> {
                     let (mut read, mut write) = (std::ptr::null(), std::ptr::null_mut());
                     if self.rw_hooks.is_empty() {
                         read = self.bus.host_page(pa, false).cast_const();
-                        if !self.code_words.contains_key(&(pa >> PAGE_BITS)) {
+                        let page = pa >> PAGE_BITS;
+                        if !self.code_words.contains_key(&page) && !self.is_marked_page(page) {
                             write = self.bus.host_page(pa, true);
                         }
                     }
@@ -1216,6 +1246,7 @@ impl<'a> Cpu<'a> {
 
     pub fn ctl_flush_tlb(&mut self) -> Result<(), uc_error> {
         self.flush_tlb();
+        self.everything_changed();
         Ok(())
     }
 
@@ -1324,6 +1355,7 @@ impl<'a> Cpu<'a> {
         for h in hooks {
             if (h.borrow_mut())(self, t, addr, size, v) {
                 self.flush_tlb();
+                self.memory_moved();
                 return self.bus.mapped(addr as u32);
             }
         }
