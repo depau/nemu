@@ -132,9 +132,41 @@ const BLOCKS: u32 = 16;
 /// The firmware takes any place in there (0xF0453FB8, 0xF0453A94) \[M\].
 const BUFFER_AT: [u32; 4] = [0, 0x8000, 0xC000, 0xE000];
 const LONG_AT: u32 = 0x1_0000;
-const LONG_SIZE: u32 = 0x40;
+/// Buffers start at multiples of this.
+const LONG_STEP: u32 = 0x40;
+/// Enough for the longest message.
+const LONG_AREA: u32 = 0x2_0000;
 
 type Cell = [u8; 16];
+
+/// The buffers for long messages that the CPU has not given back: where each begins and ends in
+/// the area, in that order.
+#[derive(Default)]
+struct Lent(Vec<(u32, u32)>);
+
+impl Lent {
+    /// Lend the first free place of this size.
+    fn lend(&mut self, size: u32) -> Option<u32> {
+        let size = size.next_multiple_of(LONG_STEP);
+        let mut at = 0;
+        let i = self.0.iter().position(|&(start, end)| {
+            let fits = at + size <= start;
+            if !fits {
+                at = end;
+            }
+            fits
+        });
+        if at + size > LONG_AREA {
+            return None;
+        }
+        self.0.insert(i.unwrap_or(self.0.len()), (at, at + size));
+        Some(at)
+    }
+
+    fn give_back(&mut self, at: u32) {
+        self.0.retain(|lent| lent.0 != at);
+    }
+}
 
 /// One ISI message.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -252,8 +284,7 @@ pub struct DspState {
     outbox: VecDeque<(u64, Out)>,
     /// The shared memory, by its DSP address.
     shared: u32,
-    /// Buffers for long messages that the CPU has not given back.
-    lent: u32,
+    lent: Lent,
     streams: [Stream; 4],
     /// What the phone played, if the host wants it.
     pub(crate) outputs: Option<VecDeque<Event>>,
@@ -387,8 +418,7 @@ impl DspState {
                 for (bit, at) in [(1, 0), (2, 4), (4, 12)] {
                     let address = u32::from_le_bytes(cell[at..at + 4].try_into().unwrap());
                     if cell[8] & bit != 0 {
-                        let slot = address.wrapping_sub(self.shared + LONG_AT) / LONG_SIZE;
-                        self.lent &= !1u32.checked_shl(slot).unwrap_or(0);
+                        self.lent.give_back(address.wrapping_sub(self.shared + LONG_AT));
                     }
                 }
                 return Some(());
@@ -477,18 +507,20 @@ impl DspState {
             let sent = match &self.outbox[0].1 {
                 Out::Cell(cell) => put_cell(bus, cell),
                 Out::Long(bytes) => {
-                    let slot = self.lent.trailing_ones();
-                    let address = self.shared + LONG_AT + slot * LONG_SIZE;
+                    // the address comes first
+                    let Some(place) = self.lent.lend(bytes.len() as u32 + 4) else { break };
+                    let address = self.shared + LONG_AT + place;
                     let memory = address.wrapping_add(DSP_OFFSET);
                     let mut cell = [0; 16];
                     cell[..4].copy_from_slice(&address.to_le_bytes());
                     cell[4..6].copy_from_slice(&bytes[4..6]);
                     cell[11] = 0x16;
                     cell[12..].copy_from_slice(&address.to_le_bytes());
-                    let sent = slot < 32
-                        && (memory..).zip(address.to_be_bytes().iter().chain(bytes)).all(|(at, &b)| bus.store_ram(at, b))
+                    let sent = (memory..).zip(address.to_be_bytes().iter().chain(bytes)).all(|(at, &b)| bus.store_ram(at, b))
                         && put_cell(bus, &cell);
-                    self.lent |= u32::from(sent).checked_shl(slot).unwrap_or(0);
+                    if !sent {
+                        self.lent.give_back(place);
+                    }
                     sent
                 }
             };
@@ -619,6 +651,15 @@ mod tests {
         };
         assert_eq!(block(0x24, 0x0E, -0x7FFF), Some(Output::Vibra { level: -0x7FFF }));
         assert_eq!(block(0x1D, 0x0C, 3), None);
+    }
+
+    #[test]
+    fn a_buffer_is_as_long_as_its_message() {
+        let mut lent = Lent::default();
+        assert_eq!([60, 65, 0x400, 1].map(|size| lent.lend(size)), [0, 0x40, 0xC0, 0x4C0].map(Some));
+        lent.give_back(0x40);
+        assert_eq!([129, 128, 1].map(|size| lent.lend(size)), [0x500, 0x40, 0x5C0].map(Some));
+        assert_eq!([LONG_AREA, 0x40].map(|size| lent.lend(size)), [None, Some(0x600)]);
     }
 
     /// Splitting the time must not lose samples, and 19 days fit in no `u64` product.
