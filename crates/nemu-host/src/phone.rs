@@ -15,13 +15,14 @@ use nemu_usb::files::{Error, Place, Request};
 use serde_json::Value;
 
 use nemu_family_rap::{clock::ClockAdvance, identity::Oddity};
+use nemu_group::Names;
 
 use crate::cable::{Cable, End, Plugged};
 use crate::files::{result, Job, Jobs, Part};
 use crate::machine::Machine;
 use crate::model::{self, Model};
 use crate::phones::described;
-use crate::range::{InRange, Range, View, Waiting};
+use crate::range::{self, InRange, Range, View, Waiting};
 use crate::saver::Saver;
 use crate::speed::{Governor, STARTING};
 use crate::storage::{open_card, reason, Settings, Storage};
@@ -154,7 +155,7 @@ pub(crate) trait Owner: Send + Sync {
     /// Did the start get to a phone that can be used?
     fn started(&self, _well: bool) {}
     /// Whose Bluetooth range is it in, and as what? `None`: nobody's.
-    fn range(&self) -> Option<(nemu_group::Key, nemu_group::Names)> {
+    fn range(&self) -> Option<(nemu_group::Key, Names)> {
         None
     }
 }
@@ -164,6 +165,8 @@ struct Alone<F> {
     settings: Settings,
     jit: bool,
     quick_start: bool,
+    /// The key file of its Bluetooth range, and what others see there.
+    range: Option<(PathBuf, Names)>,
     changed: F,
 }
 
@@ -182,6 +185,11 @@ impl<F: Fn() + Send + Sync> Owner for Alone<F> {
 
     fn quick_start(&self) -> bool {
         self.quick_start
+    }
+
+    fn range(&self) -> Option<(nemu_group::Key, Names)> {
+        let (file, names) = self.range.as_ref()?;
+        Some((range::key(file)?, names.clone()))
     }
 }
 
@@ -282,6 +290,9 @@ pub struct Files {
     pub no_jit: bool,
     /// Start as fast as possible, in silence.
     pub quick_start: bool,
+    /// The file with the key of its Bluetooth range, made if it does not exist. All phones with
+    /// the same key are in range of each other. Without it, the phone is alone.
+    pub range: Option<PathBuf>,
 }
 
 /// A saved phone, on or off. Dropping it ends the phone without saving it.
@@ -310,7 +321,10 @@ impl Phone {
         let model = model::first();
         let (settings, jit) = (described(folder).map_or_else(|| storage.settings(), Ok)?, !files.no_jit);
         let quick_start = files.quick_start;
-        Self::of(model, storage, files, Box::new(Alone { settings, jit, quick_start, changed }))
+        let name = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let names = Names { phone: name, model: model.name.clone(), device: range::HERE.into() };
+        let range = files.range.clone().map(|file| (file, names));
+        Self::of(model, storage, files, Box::new(Alone { settings, jit, quick_start, range, changed }))
     }
 
     pub(crate) fn of(model: Arc<Model>, storage: Storage, files: Files, owner: Box<dyn Owner>) -> Result<Self, String> {

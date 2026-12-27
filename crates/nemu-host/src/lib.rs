@@ -26,7 +26,7 @@ pub use nemu_usb::{contacts, Offer};
 pub use network::addresses;
 pub use phone::{Files, Frame, Phone, State, Status};
 pub use phones::{taken_over, Legacy, Phones};
-pub use range::{InRange, Waiting};
+pub use range::{InRange, Waiting, FILE as RANGE_FILE};
 pub use model::{find_firmware, first as first_model, models, Model};
 pub use sound::Mixer;
 pub use storage::{new_identity, reason};

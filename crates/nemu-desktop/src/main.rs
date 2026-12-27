@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui;
-use nemu_host::{find_firmware, first_model, taken_over, Files, Phone};
+use nemu_host::{find_firmware, first_model, taken_over, Files, Phone, RANGE_FILE};
 
 const HELP: &str = "\
 Usage: nemu [FIRMWARE] [--phone FOLDER] [--card FILE] [--no-jit] [--quick-start]
@@ -109,10 +109,12 @@ fn run() -> Result<(), String> {
         None => search_firmware(data.as_deref()),
     };
 
+    // Two windows of this user are in Bluetooth range of each other, whatever phones they show.
+    let range = data.as_ref().map(|data| data.join(RANGE_FILE));
     let context = egui::Context::default();
     context.set_embed_viewports(false); // eframe does this only for a context of its own
     let repaint = context.clone();
-    let phone = Arc::new(Phone::open(moved.as_ref().unwrap_or(&folder), Files { firmware, card: arguments.card, no_jit: arguments.no_jit, quick_start: arguments.quick_start }, move || repaint.request_repaint())?);
+    let phone = Arc::new(Phone::open(moved.as_ref().unwrap_or(&folder), Files { firmware, card: arguments.card, no_jit: arguments.no_jit, quick_start: arguments.quick_start, range }, move || repaint.request_repaint())?);
     phone.start();
     let _save = SaveAtEnd(phone.clone());
     window::show(context, phone, &folder).map_err(|e| e.to_string())

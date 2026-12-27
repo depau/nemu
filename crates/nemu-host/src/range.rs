@@ -2,6 +2,7 @@
 //! process or another one. All that share a key are in range of each other; what they see of
 //! each other is up to their own Bluetooth.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -12,6 +13,21 @@ use nemu_group::{Key, Names, Participant};
 const NOTICEABLE: Duration = Duration::from_millis(200);
 /// Between two looks at who is there, for the user.
 const LOOK: Duration = Duration::from_millis(100);
+
+/// In the data folder, for all phones of this user.
+pub const FILE: &str = "range.key";
+
+/// The name of this device in it.
+// ponytail: one name for all, until other devices can be in range
+pub const HERE: &str = "This device";
+
+/// The key in this file, made if it does not exist. `None` if the file cannot be used: the phone
+/// also runs without the others.
+pub(crate) fn key(file: &Path) -> Option<Key> {
+    let made = file.parent().map_or(Ok(()), std::fs::create_dir_all);
+    let key = made.and_then(|()| Key::load_or_create(file));
+    key.inspect_err(|e| eprintln!("{}: {e}", file.display())).ok()
+}
 
 /// Another phone in range.
 #[derive(Debug, Clone, PartialEq, Eq)]

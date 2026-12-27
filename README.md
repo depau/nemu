@@ -27,6 +27,7 @@ On Linux, building needs the ALSA headers (`alsa-lib` on Arch, `libasound2-dev` 
 - **Where it is saved:** in `RM-561` in Nemu's data folder, on Linux `~/.local/share/nemu`. `--phone <folder>` opens another phone, or makes a new one there. Each window needs its own.
 - **Memory card:** *Phone > Memory card* puts one in, 1 GB, kept as `card.img` with the phone. `--card <file>` uses another image.
 - **USB cable:** *Phone > USB cable…* connects the phone to a virtual machine or to this computer, for example for Nokia PC Suite in a Windows guest. The window shows the text to copy for QEMU, libvirt and Linux. Only programs on this computer can connect.
+- **Two phones with Bluetooth:** open a second window with `--phone <another folder>`. All windows of one user are in Bluetooth range of each other, so the phones can send files and play games for two, such as Snake III. Nothing outside this computer can reach them. Phones that are connected stop together: if one is paused, the other one waits and offers to continue alone.
 - **From the Android app:** give `--phone` a copy of the app's folder with `nor.bin` and `rtc.bin`. Nemu reads those two and saves to `state` beside them. To go back, copy the two files out of `state`.
 
 On x86-64 Linux, Nemu translates the phone's code while it runs, which makes games about twice as fast. If a phone misbehaves, try `--no-jit`.

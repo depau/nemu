@@ -102,6 +102,11 @@ pub fn show(context: egui::Context, phone: Arc<Phone>, folder: &Path) -> eframe:
     eframe::run_native_ext("nemu", options, Some(context), Box::new(|_| Ok(Box::new(window))))
 }
 
+/// By the user, not because it waits for another phone.
+fn paused(status: &Status) -> bool {
+    status.state == State::Paused && status.waiting.is_none()
+}
+
 impl Window {
     fn quit(&mut self) {
         if self.quitting.is_none() {
@@ -111,8 +116,8 @@ impl Window {
         }
     }
 
-    fn toggle_pause(&self, state: State) {
-        self.phone.pause(state != State::Paused);
+    fn toggle_pause(&self, status: &Status) {
+        self.phone.pause(!paused(status));
     }
 
     fn keep_sound(&mut self, state: State) {
@@ -125,7 +130,8 @@ impl Window {
         }
     }
 
-    fn shortcuts(&mut self, ui: &Ui, state: State) {
+    fn shortcuts(&mut self, ui: &Ui, status: &Status) {
+        let state = status.state;
         let pressed = |shortcut| ui.input_mut(|i| i.consume_shortcut(&shortcut));
         if pressed(HELP) {
             self.help = !self.help;
@@ -139,7 +145,7 @@ impl Window {
             }
         }
         if pressed(PAUSE) && (state.awake() || state == State::Paused) {
-            self.toggle_pause(state);
+            self.toggle_pause(status);
         }
         for (shortcut, ask) in [(RESTART, Ask::Restart), (TURN_OFF, Ask::TurnOff)] {
             if pressed(shortcut) && state.on() && state != State::Saving && self.quitting.is_none() {
@@ -153,10 +159,10 @@ impl Window {
         let text = |ui: &Ui, shortcut| ui.ctx().format_shortcut(&shortcut);
         ui.menu_button("Phone", |ui| {
             if state.on() {
-                let word = if state == State::Paused { "Resume" } else { "Pause" };
+                let word = if paused(status) { "Resume" } else { "Pause" };
                 let button = Button::new(word).shortcut_text(text(ui, PAUSE));
                 if ui.add_enabled(state.awake() || state == State::Paused, button).clicked() {
-                    self.toggle_pause(state);
+                    self.toggle_pause(status);
                 }
                 for (word, shortcut, ask) in [("Restart…", RESTART, Ask::Restart), ("Turn off…", TURN_OFF, Ask::TurnOff)] {
                     let button = Button::new(word).shortcut_text(text(ui, shortcut));
@@ -205,6 +211,7 @@ impl Window {
             State::Starting => "Starting…",
             State::Running => "Running",
             State::Sleeping => "Sleeping",
+            State::Paused if status.waiting.is_some() => "Waiting",
             State::Paused => "Paused",
             State::Saving => "Saving…",
             State::Crashed => "Crashed",
@@ -223,6 +230,19 @@ impl Window {
             Cable::Waiting(_) => drop(ui.label("USB: waiting for a computer")),
             Cable::NoNetwork(_) => drop(ui.label("USB: no network")),
             Cable::Connected(..) | Cable::Nemu(_) => drop(ui.label("USB: connected")),
+        }
+        if status.bluetooth {
+            let names = |connected: bool| {
+                let names = status.in_range.iter().filter(|p| p.connected || !connected).map(|p| p.phone.as_str());
+                names.collect::<Vec<_>>().join(", ")
+            };
+            let (connected, all) = (names(true), names(false));
+            let text = match (&*connected, &*all) {
+                (_, "") => "Bluetooth: nobody in range".into(),
+                ("", all) => format!("In Bluetooth range: {all}"),
+                (connected, _) => format!("Connected with {connected}"),
+            };
+            ui.add(Label::new(&text).truncate()).on_hover_text(&text);
         }
         if let Err(e) = &self.sound {
             ui.label("No sound").on_hover_text(e);
@@ -270,6 +290,11 @@ impl Window {
             painter.image(texture, rect, whole, Color32::WHITE);
         }
         let (word, button) = match status.state {
+            State::Paused if let Some(waiting) = &status.waiting => {
+                let why = if waiting.paused { "It is paused." } else { "There is no connection." };
+                let text = "“Continue alone” ends the Bluetooth connection.";
+                (&*format!("Waiting for {}\n{why}\n\n{text}", waiting.phone), Some("Continue alone"))
+            }
             State::Running => return,
             State::Starting => ("Starting…", None),
             State::Sleeping => ("Sleeping", None),
@@ -281,11 +306,13 @@ impl Window {
         painter.rect_filled(rect, CornerRadius::ZERO, if lit { Color32::from_black_alpha(0xB0) } else { UNLIT });
         let galley = painter.layout(word.into(), FontId::proportional(16.0), DIM, rect.width() * 0.8);
         let place = Align2::CENTER_CENTER.anchor_size(rect.center() - egui::vec2(0.0, 20.0), galley.size());
+        let galley_height = galley.size().y;
         painter.galley(place.min, galley, DIM);
         if let Some(word) = button {
-            let place = Rect::from_center_size(rect.center() + egui::vec2(0.0, 30.0), egui::vec2(96.0, 32.0));
+            let place = Rect::from_center_size(rect.center() + egui::vec2(0.0, 10.0 + 20.0f32.max(galley_height / 2.0)), egui::vec2(112.0, 32.0));
             if ui.put(place, Button::new(word)).clicked() {
                 match status.state {
+                    State::Paused if status.waiting.is_some() => self.phone.continue_alone(),
                     State::Paused => self.phone.pause(false),
                     _ => self.phone.start(),
                 }
@@ -390,7 +417,7 @@ impl eframe::App for Window {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         let status = self.phone.status();
         if self.ask.is_none() && !self.help {
-            self.shortcuts(ui, status.state);
+            self.shortcuts(ui, &status);
         }
         Panel::top("menus").show(ui, |ui| MenuBar::new().ui(ui, |ui| self.menus(ui, &status)));
         Panel::bottom("state").show(ui, |ui| {
