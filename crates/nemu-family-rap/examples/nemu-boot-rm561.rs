@@ -2,13 +2,16 @@
 //! discovery). Runs from reset until something stops the firmware and reports
 //! the state there; the next model change comes from that report.
 //!
-//! `cargo run --release --example nemu-boot-rm561 [path/to/rm561__09.98.mcusw [icount limit]]`
+//! `cargo run --release --example nemu-boot-rm561 [path/to/rm561__09.98.mcusw [icount limit [java]]]`
 //!
 //! The other flash files of the package ([`OTHER_FILES`]) must lie beside it.
 //!
 //! The phone's flash and clock are saved at the end, in a directory under `target/`
 //! ([`state_dir`]), and the next run goes on from them. Delete the directory for a first
 //! boot.
+//!
+//! With `java` the keys start the game "Snake III" instead ([`JAVA_KEYS`]). That run has its
+//! own state directory and frames, `rm561-java-<name>.ppm`.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -111,6 +114,29 @@ const KEYS: [(u64, Key, &str); 44] = [
     (13_650_000_000, Key::DOWN, ""),
     (13_800_000_000, Key::RIGHT, "ringing-volume"),
 ];
+
+/// The keys for `java`. They open "Apps." (10 in the main menu), then "Games", and start
+/// "Snake III" there, the third entry. The next key ends its splash screen, which also goes
+/// away by itself. The rest starts a new game, "Classic" and "1 player", and turns the snake
+/// up and then right. With a limit of 13000000000 it is in the wall at the end.
+const JAVA_KEYS: [(u64, Key, &str); 16] = [
+    (1_500_000_000, Key::CENTRE, "no-sim"),
+    (4_800_000_000, Key::CENTRE, FIRST_DATE_TIME),
+    (5_600_000_000, Key::CENTRE, "home"),
+    (6_000_000_000, Key::DOWN, "menu"),
+    (6_200_000_000, Key::DOWN, "menu-life-tools"),
+    (6_400_000_000, Key::CENTRE, "menu-apps"),
+    (6_800_000_000, Key::CENTRE, "applications"),
+    (7_300_000_000, Key::DOWN, "games"),
+    (7_500_000_000, Key::DOWN, "games-rally-3d"),
+    (7_700_000_000, Key::CENTRE, "games-snake"),
+    (8_300_000_000, Key::CENTRE, "snake-splash"),
+    (8_800_000_000, Key::CENTRE, "snake-menu"),
+    (9_100_000_000, Key::CENTRE, "snake-new-game"),
+    (9_400_000_000, Key::CENTRE, "snake-player"),
+    (10_300_000_000, Key::UP, "snake-play"),
+    (10_600_000_000, Key::RIGHT, "snake-up"),
+];
 const FIRST_DATE_TIME: &str = "first-date-time";
 /// The state of the clock in the firmware's time server, a virtual address: 2 = not set,
 /// from 0xF016E59A \[M\].
@@ -158,9 +184,10 @@ fn clock_unset(m: &mut RapMachine) -> bool {
     m.cpu.physical(CLOCK_STATE).is_some_and(|pa| m.cpu.bus_mut().read8(pa) == Ok(2))
 }
 
-fn run(m: &mut RapMachine, limit: u64) -> Stop {
+/// Press `keys` until `limit`. The names of the frames start with `prefix`.
+fn run(m: &mut RapMachine, limit: u64, keys: &[(u64, Key, &str)], prefix: &str) -> Stop {
     let stores = |m: &RapMachine| m.bus().windows.iter().map(|w| w.stores).sum::<u64>();
-    let mut keys = KEYS.iter().flat_map(|&(at, key, screen)| [(at, key, Some(screen)), (at + KEY_HOLD, key, None)]).peekable();
+    let mut keys = keys.iter().flat_map(|&(at, key, screen)| [(at, key, Some(screen)), (at + KEY_HOLD, key, None)]).peekable();
     while m.cpu.icount < limit {
         let before = m.cpu.icount;
         while let Some((_, key, screen)) = keys.next_if(|k| k.0 <= before) {
@@ -170,7 +197,7 @@ fn run(m: &mut RapMachine, limit: u64) -> Stop {
             }
             println!("  icount {before:>10}  {key:?} {}", if screen.is_some() { "down" } else { "up" });
             if let Some(screen) = screen.filter(|s| !s.is_empty()) {
-                save_frame(m, screen);
+                save_frame(m, &format!("{prefix}{screen}"));
             }
             m.set_key(key, screen.is_some());
         }
@@ -304,10 +331,11 @@ fn report(m: &RapMachine, stop: &Stop) {
 /// Where the state of this firmware's phone lives. What the firmware stored under the
 /// synthetic DRM key is of no use without it, so the name says so (docs/architecture.md,
 /// decision 5).
-fn state_dir(firmware: &Path, synthetic_drm_key: bool) -> PathBuf {
+fn state_dir(firmware: &Path, synthetic_drm_key: bool, java: bool) -> PathBuf {
     let name = firmware.file_stem().expect("the firmware was read from it").to_string_lossy();
     let key = if synthetic_drm_key { "-synthetic-drm-key" } else { "" };
-    Path::new(FRAMES).join(format!("{name}-state{key}"))
+    let java = if java { "-java" } else { "" };
+    Path::new(FRAMES).join(format!("{name}-state{key}{java}"))
 }
 
 /// The saved flash and clock.
@@ -362,6 +390,15 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let java = match std::env::args().nth(3).as_deref() {
+        None => false,
+        Some("java") => true,
+        Some(other) => {
+            eprintln!("error: the third argument can only be \"java\", not {other:?}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let (keys, prefix) = if java { (&JAVA_KEYS[..], "java-") } else { (&KEYS[..], "") };
     let paths = [path.clone()].into_iter().chain(OTHER_FILES.map(|ext| path.with_extension(ext)));
     let files: Result<Vec<_>, _> = paths.map(|p| load(&p)).collect();
     let nor = match files.and_then(|f| nor_from_fpsx(&f).map_err(|e| e.to_string())) {
@@ -376,7 +413,7 @@ fn main() -> ExitCode {
     // profile leaves off; everything after that point ran with a synthetic DRM key.
     let profile = Profile { synthetic_drm_key: true, ..nemu_profile::load(PROFILE).expect("the profile is valid") };
 
-    let dir = state_dir(&path, profile.synthetic_drm_key);
+    let dir = state_dir(&path, profile.synthetic_drm_key, java);
     let state = match load_state(&dir) {
         Ok(state) => state,
         Err(e) => {
@@ -398,9 +435,9 @@ fn main() -> ExitCode {
     m.reg_write(68, RM561_TAGS).unwrap(); // r2
     println!("reset, entry 0x{ENTRY:08X}, tags at 0x{RM561_TAGS:08X}, image table at 0x{RM561_IMAGE_TABLE:08X}");
 
-    let stop = run(&mut m, limit);
+    let stop = run(&mut m, limit, keys, prefix);
     report(&m, &stop);
-    save_frame(&m, "frame");
+    save_frame(&m, &format!("{prefix}frame"));
     if let Err(e) = save_state(&m, &dir) {
         eprintln!("error: cannot save {}: {e}", dir.display());
         return ExitCode::FAILURE;

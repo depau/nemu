@@ -149,6 +149,9 @@ Other documents refer to these numbers.
    (`#false`); the boot example turns it on and marks its frame.
 
 6. **Java games, 2026-12-27.** The first one is the last open line of M2.
+   **Result:** reachable. Snake III from the content image starts and can be
+   played, with no model change; it makes no sound.
+   See the boot log.
 
 ## Validation plan
 

@@ -9,6 +9,140 @@ the path of the `.mcusw` if it is not in `firmware/`). It goes on from the state
 last run left in `target/`; the first line it prints says where. Delete that directory for a
 first boot, which is what the entries before "settings survive" describe.
 
+## 2026-12-27 (noon): the first Java game runs
+
+**Result: yes, a Java game is reachable.** Snake III, one of the games in the phone's own
+content image, starts from Menu > Apps. > Games, shows its splash screen and its menu, and can
+be played: the arrow keys turn the snake, and it dies at the wall. No model changed for this.
+That was the last unchecked emulator line of M2. As before, all runs have the
+synthetic DRM key, and the frames say so.
+
+> **To know (user), nothing blocks:**
+>
+> - The game is silent. It gave the DSP no order at all, not even for a tone.
+> - "nemu fake DRMkey" is needed for the boot, as before. The game asked for no DRM key.
+
+### The way there
+
+```sh
+cargo run --release --example nemu-boot-rm561 -- <mcusw> 13000000000 java
+```
+
+With `java` the example presses other keys (`JAVA_KEYS`) and keeps its state in a directory of
+its own, `target/rm561__09.98-state-synthetic-drm-key-java/`. The run without `java` is as it
+was. The frames are `target/rm561-java-<screen>.ppm`:
+
+| Key at | Screen, saved before the key | Key |
+|---|---|---|
+| 6000 M | `menu`, on Messaging (5) | down |
+| 6200 M | `menu-life-tools` (8) | down |
+| 6400 M | `menu-apps`, "Apps." (10), in a fourth row | centre |
+| 6800 M | `applications`: Games, 589 kB; Collection, 1.4 MB | centre |
+| 7300 M | `games`: Nokia.mobi, Rally 3D, Snake III, Sudoku | down |
+| 7500 M | `games-rally-3d` | down |
+| 7700 M | `games-snake` | centre, "Open" |
+| 8300 M | `snake-splash`; before it, "Opening Snake III" with a progress bar | centre |
+| 8800 M | `snake-menu`: New game, High scores, Settings, Instructions | centre |
+| 9100 M | `snake-new-game`: Classic, Custom, Adventure, Join game | centre |
+| 9400 M | `snake-player`: 1 player, 2 players | centre |
+| 10300 M | `snake-play`, the snake goes right | up |
+| 10600 M | `snake-up`, it goes up | right |
+| end | `frame`, the snake has hit the wall | |
+
+The keys before 6000 M are those of the entries below. Without a key the splash screen goes away
+by itself. The snake ignores a key during the countdown, and one for the direction it already
+has or for the opposite one; the first tries did only that.
+
+The game draws about 19 frames in a second of the phone's time.
+
+### That it is Java
+
+Three things seen in the runs \[M\]:
+
+1. **The bytecode interpreter runs.** Its handlers are at 0xF0DA883C to 0xF0DAE018, and each
+   ends with `BXJ`, for example 0xF0DAB510: load a local variable, push it, `bxj r5` to the
+   next. They ran at least 212,000 times while the game started, and not once in 200 M
+   instructions in the Games list. The VM is not the game's alone: its entry, 0xF0DAB344, also
+   runs during the boot and at some keys in the main menu. What for was not read.
+2. **The firmware reads the game's JAR**, `snake3d_X1.jar`: all 556 sectors of it, at 0x2718A18
+   to 0x275F1B7 in the flash. Its manifest says MIDP-2.0, CLDC-1.1 and names the class
+   `GameMIDlet`. The Games list itself reads both JARs in full, too.
+3. **The game saves records.** After the first run there are seven new files
+   `snake3d_X1_*.rms` beside the JAR, for the settings and high scores, among others.
+
+`BXJ` is a plain `BX` in nemu, as on a CPU without Jazelle. The firmware also sets Jazelle up,
+through CP14 (0xF0DAB128, 0xF0DAB134). nemu skips these accesses with a warning, and the
+handlers in software do the work.
+
+### No new hardware
+
+| | During the game |
+|---|---|
+| registers | one more than in the menus: writes to the trace port, 0x20178000, from the Games list on |
+| secure ROM | only service 0x12 with PA_CRYPT, for item 0x65, variant 0x25 |
+| DSP | an alive poll in longer runs; the last tone is that of the key "Open" |
+
+The PA_CRYPT calls come from 0xF03F29EE and are the ones known from the boot: nemu gives them
+nothing, and the caller works with an empty digest. From "Open" on there are 33 in the first run
+and 16 in the second. A traced session had 39 from the Games list to the game's menu, all for
+this item; none asked for the DRM key, item 0xF. The JAR is not encrypted; it unpacks without
+errors.
+
+### The content area
+
+Reading the files back needed the format of the content area. It settles the question in the
+[report on firmware formats](../research/2026-12-26-firmware-formats.md), section 6.3: the
+area is a sector store \[M, all files read\]. But its blocks are 128 KB, with 252 slots, not
+64 KB with 126.
+
+| Folder | Content |
+|---|---|
+| `/predefjava/predefgames` | `rally3d_X1`, `snake3d_X1` (.jad, .jar), `sudoku.nfl`, a bookmark |
+| `/predefjava/predefcollections` | `ovish_MR2`, `wocl_APW`, `search_MR1`, `conv_APW`, `mynokia_MR2`, `ovistore_ovistore15` |
+
+Sudoku is not Java but a Flash Lite file.
+
+### Runs
+
+- A first boot with `java`, and a second run from its state. Both end in the wall, with no fault
+  and no reset. A first boot takes about four minutes.
+- The run without `java`, before and after this change: a first boot to 11500 M, and one from a
+  saved state to 8800 M. All frames, both state files and the whole log are the same, byte for
+  byte.
+- The reads, the bytecode counts and the PA_CRYPT items come from a throwaway tracer, which is
+  not in the repository.
+
+### Open
+
+- Sound in games. Whether Snake III has any, or has it off, was not looked into.
+- Rally 3D, Sudoku and the programs in "Collection" were not started.
+- Eating, points, Bluetooth games and leaving the game from the menu were not tried.
+- The signature in the JAD: whether the firmware checks it, or takes nemu's "success" for an
+  answer, was not read.
+
+### Transcript
+
+From the first boot with `java`. Program counters, frame paths, releases and logs are left out.
+
+```text
+first boot, no state in: target/rm561__09.98-state-synthetic-drm-key-java
+  ...
+  icount 6800063878  Key(11) down
+  icount 7300063878  Key(16) down
+  icount 7500063878  Key(16) down
+  icount 7700063878  Key(11) down
+  ...
+  stop: clean run, icount limit reached
+  pc 0xF044B72A (Thumb, Flash), icount 13000062400
+  IRQs delivered 2182, INTC pending None, timer-44 load 0x56
+  secure-ROM calls (HLE): 394
+  I2C transfers: 81
+  DSP messages: 72
+  tones and vibration: 11
+  LCD: 88761600 bytes of pixels
+  registers touched: 246
+```
+
 ## 2026-12-27 (before noon): key tones and vibration are logged
 
 **Result:** every key press in the menus makes the firmware order a tone, and turning up the

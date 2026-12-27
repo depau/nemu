@@ -562,6 +562,9 @@ The volume has 512-byte sectors and 60,736 sectors. The report treats it as line
 
 **How to settle it:** under reading B, offset `0x210` of the content data holds the next slot header, `F0 FF FF FF` plus a sector number.
 
+**Settled 2026-12-27:** reading B, but with 128 KiB blocks of 252 slots. With that the FAT volume and
+the JAR files in it read back without errors ([boot log](../bringup/rm561-boot-log.md)).
+
 **Practical effect**
 - Copying the image to flash is the same in both cases, because the firmware does its own translation.
 - Any host-side reading or editing of the FAT volume needs the sector map.
