@@ -44,6 +44,32 @@ pub(crate) struct Card {
     pub(crate) changes: u64,
 }
 
+/// Bytes of a name with its number in the phone book.
+const NAME: usize = 32;
+
+/// As the phone book has it: 18 bytes for the name, then the number.
+fn name((name, number): &(String, String)) -> [u8; NAME] {
+    let mut record = [0xFF; NAME];
+    // the letters that the phones' alphabet has in the same place as ASCII
+    let plain = |c: char| c.is_ascii_alphanumeric() || " !\"#%&'()*+,-./:;<=>?".contains(c);
+    let letters: Vec<u8> = if name.chars().all(plain) {
+        name.bytes().collect()
+    } else {
+        std::iter::once(0x80).chain(name.encode_utf16().take(8).flat_map(u16::to_be_bytes)).collect()
+    };
+    for (to, from) in record[..18].iter_mut().zip(letters) {
+        *to = from;
+    }
+    let (kind, number) = number.strip_prefix('+').map_or((0x81, &number[..]), |number| (0x91, number));
+    let signs: Vec<u8> = number.bytes().filter_map(|c| b"0123456789*#".iter().position(|s| *s == c)).map(|s| s as u8).take(20).collect();
+    record[18] = 1 + signs.len().div_ceil(2) as u8;
+    record[19] = kind;
+    for (to, pair) in record[20..30].iter_mut().zip(signs.chunks(2)) {
+        *to = pair.get(1).unwrap_or(&0xF) << 4 | pair[0];
+    }
+    record
+}
+
 /// Two digits in a byte, the first one in the low half.
 fn digits(text: &str) -> Vec<u8> {
     let digit = |c: u8| if c == b'F' { 0xF } else { c - b'0' };
@@ -74,12 +100,32 @@ impl Card {
         add(GSM, 0x6FAD, 0, false, vec![0, 0, 0]); // for normal use
         add(GSM, 0x6FAE, 0, false, vec![2]); // phase 2
         add(GSM, 0x6FB7, 0, false, digits("112FFF")); // emergency number
-        add(TELECOM, 0x6F3A, 32, true, vec![0xFF; 32 * 100]); // names
+        add(TELECOM, 0x6F3A, NAME, true, vec![0xFF; NAME * 100]); // names
         let message = [vec![0], vec![0xFF; 175]].concat();
         add(TELECOM, 0x6F3C, 176, true, message.repeat(15));
         add(TELECOM, 0x6F42, 40, true, vec![0xFF; 40]); // message centre
         add(TELECOM, 0x6F43, 0, true, vec![0xFF; 2]); // number of the last message
         Card { files, directory: MF, file: None, record: 0, received: Vec::new(), response: Vec::new(), changes: 0 }
+    }
+
+    /// Bring the names that Nemu wrote, `before`, up to date: each with its number. One that the
+    /// user has changed or deleted since stays so, and so do all others.
+    pub(crate) fn update_names(&mut self, before: &[(String, String)], now: &[(String, String)]) {
+        let file = self.files.iter_mut().find(|f| f.id == 0x6F3A).expect("it is there");
+        let mut write = |old: &[u8], new: &[u8]| {
+            let place = file.data.chunks_exact_mut(NAME).find(|place| *place == old);
+            if let Some(place) = place.filter(|_| old != new) {
+                place.copy_from_slice(new);
+                self.changes += 1;
+            }
+        };
+        let of = |all: &[(String, String)], number: &str| all.iter().find(|n| n.1 == number).map(name);
+        for old in before {
+            write(&name(old), &of(now, &old.1).unwrap_or([0xFF; NAME]));
+        }
+        for new in now.iter().filter(|new| of(before, &new.1).is_none()) {
+            write(&[0xFF; NAME], &name(new));
+        }
     }
 
     /// Everything that a phone can write: for each file its directory, name and length, 2 bytes
@@ -272,6 +318,34 @@ mod tests {
 
     fn send(card: &mut Card, bytes: &[u8]) -> Vec<u8> {
         bytes.iter().flat_map(|&b| card.byte(b)).collect()
+    }
+
+    #[test]
+    fn only_names_of_nemu_change() {
+        let entry = |name: &str, number: &str| (String::from(name), String::from(number));
+        let record = |card: &Card, i: usize| -> [u8; NAME] { *card.files.iter().find(|f| f.id == 0x6F3A).unwrap().data[i * NAME..].first_chunk().unwrap() };
+        let mut card = Card::new();
+        let first = [entry("Nemu", "6368"), entry("Nokia 2700 classic with a long name", "+1234567"), entry("Café", "12")];
+        card.update_names(&[], &first);
+        assert_eq!((&record(&card, 0)[..5], &record(&card, 0)[18..23]), (&b"Nemu\xFF"[..], &[3, 0x81, 0x36, 0x86, 0xFF][..]));
+        assert_eq!((&record(&card, 1)[..18], &record(&card, 1)[18..25]), (&b"Nokia 2700 classic"[..], &[5, 0x91, 0x21, 0x43, 0x65, 0xF7, 0xFF][..]));
+        assert_eq!(record(&card, 2)[..10], [0x80, 0, b'C', 0, b'a', 0, b'f', 0, 0xE9, 0xFF]);
+        assert_eq!(card.changes, 3);
+        card.update_names(&first, &first);
+        assert_eq!(card.changes, 3, "nothing to do");
+
+        // the user renames one and deletes another; Nemu renames both and drops one of its own
+        let of_user = name(&entry("Friend", "6368"));
+        let file = card.files.iter_mut().find(|f| f.id == 0x6F3A).unwrap();
+        file.data[..NAME].copy_from_slice(&of_user);
+        file.data[NAME..2 * NAME].fill(0xFF);
+        card.update_names(&first, &[entry("Nemu 2", "6368"), entry("Other", "+1234567")]);
+        assert_eq!([0, 1, 2].map(|i| record(&card, i)), [of_user, [0xFF; NAME], [0xFF; NAME]]);
+
+        // a full card
+        let many: Vec<_> = (0..200).map(|i| entry("x", &format!("9{i}"))).collect();
+        card.update_names(&[], &many);
+        assert_eq!((record(&card, 0), record(&card, 99)), (of_user, name(&many[98])));
     }
 
     #[test]
