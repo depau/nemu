@@ -8,8 +8,6 @@
 use crate::FlashChunk;
 use std::path::Path;
 
-const FLASH_BASE: u32 = 0x200_000;
-
 #[derive(Debug, thiserror::Error)]
 pub enum Dct3Error {
     #[error("I/O: {0}")]
@@ -20,15 +18,21 @@ pub enum Dct3Error {
 
 /// Load a raw `.fls` as flash contents.
 ///
-/// MCU+PPM combined images and full 2 MB dumps map file offset → address
-/// minus 0x200000. A trailing epsilon region (EEPROM emulation image files)
-/// is not handled here — those load as separate chunks.
+/// The file is the chip from its first byte: MCU+PPM images of 0x1D0000 bytes and full 2 MB
+/// dumps. The CPU sees the chip at 0x200000. An image of the EEPROM area alone needs
+/// [`load_fls_at`].
 pub fn load_fls(path: &Path) -> Result<FlashChunk, Dct3Error> {
+    load_fls_at(path, 0)
+}
+
+/// Load a raw `.fls` placed at a given chip offset (e.g. an EEPROM-only
+/// image at 0x1D0000).
+pub fn load_fls_at(path: &Path, chip_offset: u32) -> Result<FlashChunk, Dct3Error> {
     let data = std::fs::read(path)?;
     if data.len() as u64 > 2 * 1024 * 1024 {
         return Err(Dct3Error::TooBig(data.len() as u64));
     }
-    Ok(FlashChunk { offset: FLASH_BASE, data })
+    Ok(FlashChunk { offset: chip_offset, data })
 }
 
 #[cfg(test)]
@@ -36,13 +40,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn maps_offset_to_flash_base() {
+    fn chip_offset_zero_and_custom() {
         let dir = std::env::temp_dir().join("nemu-firmware-test");
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("t.fls");
         std::fs::write(&f, [0x20u8, 0x40, 0x00, 0x00]).unwrap();
         let chunk = load_fls(&f).unwrap();
-        assert_eq!(chunk.offset, 0x200000);
+        assert_eq!(chunk.offset, 0);
         assert_eq!(chunk.data, vec![0x20, 0x40, 0, 0]);
+        let eep = load_fls_at(&f, 0x1D0000).unwrap();
+        assert_eq!(eep.offset, 0x1D0000);
     }
 }
