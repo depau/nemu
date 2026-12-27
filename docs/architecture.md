@@ -392,6 +392,19 @@ Wishes of the user that nobody works on yet, in no order.
 - **Website** with a catalog of the phones, made from the profiles (decision
   14). Needs a place first.
 - **Optional proxy for https** (decision 10), after the internet connection.
+- **Text messages between phones** (2026-12-27): "3310s have the amazing
+  composer, and composer music as well as pictures for the home can be sent to
+  other phones via sms. should we extend the bluetooth over wifi functionality
+  to also allow sending SMS, MMS and other stuff between paired phones? this
+  should apply to the 2700 too as it can play 3310 composer tunes it receives.
+  maybe we could have a special number that is always received by nemu so that
+  it can store the messages, maybe even display them, and forward them to any
+  installed phones. and finally, what about allowing SMSs to get through?"
+  In this order: phones on one device and Nemu's own number; a network for the
+  3310; added devices; MMS (only the 2700, over its data connection). Messages
+  are passed on as they are, so tunes and pictures need nothing of their own.
+  How far real messages of the device's own SIM come in or go out is open: they
+  cost money, and Java programs on the phone can send them.
 - **"Copy apps from my phone"**, with their saved games: facts in
   `android/design/panel-discovery.md`.
 
