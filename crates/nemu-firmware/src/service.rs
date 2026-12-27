@@ -31,7 +31,7 @@ fn head(bytes: &[u8]) -> Option<(usize, usize)> {
     let &[0x0B, a0, a1, a2, _, l0, l1, l2, check] = bytes.first_chunk::<HEAD>()? else { return None };
     let [address, length] = [[0, a0, a1, a2], [0, l0, l1, l2]].map(|n| u32::from_be_bytes(n) as usize);
     let fits = address >= FLASH.start && address + length <= FLASH.end && length > 0;
-    (fits && !sum(&bytes[1..HEAD - 1]) == check).then_some((address - FLASH.start, length))
+    (fits && !sum(&bytes[1..HEAD - 1]) == check).then(|| (address - FLASH.start, length))
 }
 
 /// Can a file with this start be one of these?
