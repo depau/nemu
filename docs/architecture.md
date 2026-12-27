@@ -403,8 +403,16 @@ Wishes of the user that nobody works on yet, in no order.
   In this order: phones on one device and Nemu's own number; a network for the
   3310; added devices; MMS (only the 2700, over its data connection). Messages
   are passed on as they are, so tunes and pictures need nothing of their own.
-  How far real messages of the device's own SIM come in or go out is open: they
-  cost money, and Java programs on the phone can send them.
+  Nemu's number is 6368. Each phone's number may come from its key or the like,
+  so that phones of different devices do not clash. With this it is no longer
+  called "Bluetooth range".
+  **Real messages of the device's SIM, decided 2026-12-27, for later:** they come
+  in and go out by themselves, "with toggles for allowing it in the settings,
+  maybe an optional confirmation message before actually allowing anything
+  through. android does ask for confirmation for expensive SMSs anyway". Known
+  to him: they cost money, Java programs on the phone can send them, and Nemu
+  then sees all of the user's messages, codes of banks too. So it is off by
+  default, and incoming and outgoing are two switches.
 - **"Copy apps from my phone"**, with their saved games: facts in
   `android/design/panel-discovery.md`.
 
