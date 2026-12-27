@@ -39,11 +39,10 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use nemu_core::fat::format_fat32;
+use nemu_core::{fat::format_fat32, Event, Output, SAMPLE_RATE};
 use nemu_cpu_arm926::{uc_error, Reg, RegisterARM};
 use nemu_family_rap::{
     bootinfo::IRAM,
-    dsp::{Event, Output, SAMPLE_RATE},
     identity::Identity,
     mmc::CardError,
     nor_from_fpsx, Board, Network, RapMachine, Region,

@@ -2,9 +2,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use nemu_core::usb::{Answer, UsbDevice, UsbHost};
-use nemu_core::{block::BLOCK, fat::format_fat32, BlockDevice};
+use nemu_core::{block::BLOCK, fat::format_fat32, BlockDevice, Output};
 use nemu_cpu_arm926::{uc_error, RegisterARM};
-use nemu_family_rap::{clock::ClockAdvance, dsp::Output, identity::Identity, *};
+use nemu_family_rap::{clock::ClockAdvance, identity::Identity, *};
 use nemu_firmware::{load_fpsx, FpsxImage, FpsxRecord};
 
 fn record(flash_addr: u32, words: &[u32]) -> FpsxRecord {

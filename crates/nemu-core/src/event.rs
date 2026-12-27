@@ -1,23 +1,25 @@
-//! Outbound event stream: how the machine tells the world what happened.
-//!
-//! Events are timestamped in cycles and consumed by frontends (display,
-//! audio, haptics). Deterministic given the same input schedule.
+//! What a phone does to the outside, for the host to play.
 
-/// A machine output at a point in guest time.
-#[derive(Debug, Clone)]
-pub struct Event {
-    pub cycle: u64,
-    pub kind: EventKind,
+/// The clock of [`Event::at`] and the rate of music.
+pub const SAMPLE_RATE: u64 = 48_000;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Output {
+    /// Sound from the buffers: music has 48000 samples per second, left and right in turn;
+    /// voice has 8000, one channel.
+    Samples { voice: bool, samples: Vec<i16> },
+    /// The stream was closed: samples due from now on are not played.
+    Cut { voice: bool },
+    /// The phone makes a tone, until the next one. Up to four frequencies in 1/4 Hz, 0 =
+    /// unused; all 0 = silence. The unit of the level is unknown.
+    Tone { level: u16, quarter_hz: [u16; 4] },
+    /// Drive of the vibra motor until the next one, 0x7FFF = 100 %. Below 0 it brakes, 0 = off.
+    Vibra { level: i16 },
 }
 
-#[derive(Debug, Clone)]
-pub enum EventKind {
-    /// Framebuffer/panel update for display frontends.
-    Frame,
-    /// Vibra drive changed; raw is the controlling register(s).
-    Vibra { on: bool, raw: u32 },
-    /// Audio chunk ready (sample data lives with the frontend).
-    Audio,
-    /// Machine signal: powered off, watchdog expired, firmware panic.
-    MachineSignal(&'static str),
+/// An [`Output`] and when it starts, in 1/48000 s of the phone's time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Event {
+    pub at: u64,
+    pub output: Output,
 }

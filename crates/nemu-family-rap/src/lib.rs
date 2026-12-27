@@ -17,9 +17,6 @@
 //! docs/architecture.md § JIT strategy: a JIT replaces it with a host pointer
 //! plus MMU check for memory windows and keeps calling it for the rest.
 //!
-//! `nemu_core::Machine` is not used: it has no CPU, and [`RapMachine`] needs
-//! one attached to the bus.
-//!
 //! # Address map
 //!
 //! Evidence tags as in docs/phones-as-data.md; details in
@@ -74,7 +71,7 @@ use std::time::Duration;
 use chacha20::{rand_core::SeedableRng, ChaCha20Rng};
 use nemu_core::{
     usb::{Unplugged, UsbHost},
-    BlockDevice, Component, Width,
+    BlockDevice, Component, Event, Width,
 };
 use nemu_cpu_arm926::{uc_error, Cpu, RegisterARM};
 use nemu_firmware::FpsxImage;
@@ -89,7 +86,7 @@ use bootinfo::{Layout, IRAM};
 use cbus::{Cbus, CbusState};
 use clock::{ClockAdvance, NextAlarm};
 use dma::{Dma, DmaState};
-use dsp::{Dsp, DspState, Event};
+use dsp::{Dsp, DspState};
 use gpio::{Gpio, GpioState};
 use i2c::{I2cState, RapI2c};
 use identity::Identity;

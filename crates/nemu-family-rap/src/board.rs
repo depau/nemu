@@ -6,9 +6,10 @@
 
 use std::time::Duration;
 
+use nemu_core::SAMPLE_RATE;
 use nemu_profile::{Link, Profile, ProfileError, KEYS};
 
-use crate::{bootinfo, dsp::SAMPLE_RATE, gpio, NOR_BASE, PERIPHERALS};
+use crate::{bootinfo, gpio, NOR_BASE, PERIPHERALS};
 
 const MB: u32 = 1 << 20;
 const PAGE: u32 = 0x1000;

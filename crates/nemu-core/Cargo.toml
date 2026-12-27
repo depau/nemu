@@ -1,6 +1,6 @@
 [package]
 name = "nemu-core"
-description = "Machine assembly: bus, scheduler, event stream — family-agnostic"
+description = "What the machines of all families share: bus, storage, cables, outputs"
 edition.workspace = true
 version.workspace = true
 license.workspace = true

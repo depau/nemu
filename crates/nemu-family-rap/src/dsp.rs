@@ -74,7 +74,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use nemu_core::{Component, Width};
+use nemu_core::{Component, Event, Output, Width, SAMPLE_RATE};
 
 use crate::{intc::IntcState, note, radio::Radio, requests::Requests, Board, Hz, MmioLog, PhysBus, TimersState};
 
@@ -120,9 +120,6 @@ const AUDIO: u8 = 0xF3;
 /// \[I\]. It must not be 0: the handlers clear their line at the end.
 pub(crate) const DELAY: u64 = 1;
 
-/// Rate of the music, and of the clock for everything the DSP plays.
-pub const SAMPLE_RATE: u64 = 48_000;
-
 /// Bytes in a block of each sample buffer, and how long it lasts on the sample clock, from
 /// 0xF012154E \[M\]. That the voice buffers run at 8 kHz is \[H, Taurus\].
 const BLOCK: [(u32, u64); 4] = [(0x780, 240), (0x3C0, 240), (0x140, 960), (0x140, 960)];
@@ -165,28 +162,6 @@ impl std::fmt::Display for Message {
         }
         write!(f, ", time {}", self.time)
     }
-}
-
-/// What the phone does to the outside.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Output {
-    /// Sound from the buffers: music has 48000 samples per second, left and right in turn;
-    /// voice has 8000, one channel.
-    Samples { voice: bool, samples: Vec<i16> },
-    /// The stream was closed: samples due from now on are not played.
-    Cut { voice: bool },
-    /// The DSP makes a tone, until the next one. Up to four frequencies in 1/4 Hz, 0 =
-    /// unused; all 0 = silence. The unit of the level is unknown.
-    Tone { level: u16, quarter_hz: [u16; 4] },
-    /// Drive of the vibra motor until the next one, 0x7FFF = 100 %. Below 0 it brakes, 0 = off.
-    Vibra { level: i16 },
-}
-
-/// An [`Output`] and when it starts, on the clock of [`Hz::samples`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Event {
-    pub at: u64,
-    pub output: Output,
 }
 
 /// Events kept for a host that does not take them: 5 s of music. The oldest go first, so
