@@ -1,4 +1,4 @@
-//! Makes the list of what is in the installers of an archive, for `models/`:
+//! Prints what is in the installers of an archive, for the `files` of a source in `models/downloads.json`:
 //!
 //! `cargo run --release -p nemu-host --example installers -- ARCHIVE.zip RM-561`
 

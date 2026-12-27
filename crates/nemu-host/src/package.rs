@@ -21,7 +21,7 @@ use sevenz_rust2::{Archive, BlockDecoder, Password};
 use zip::ZipArchive;
 
 use crate::firmware::{crc32, may_be, MAX_FILE, START};
-use crate::installers::order;
+use crate::downloads::order;
 use crate::phones::{stop, Stopped};
 
 /// In a cabinet or an archive. The largest of Nokia's has some 1100.

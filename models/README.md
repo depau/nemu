@@ -4,7 +4,7 @@ One KDL file for each model of phone. Nemu builds the phone from it. What belong
 
 - [rm561.kdl](rm561.kdl): Nokia 2700 classic
 - [nhm5.kdl](nhm5.kdl): Nokia 3310
-- `*-installers.txt`: what is in the files that they link to
+- [downloads.json](downloads.json): where firmware for them can be downloaded, see below
 
 ## Format
 
@@ -23,8 +23,7 @@ model "RM-561" format=1 family="rap" name="Nokia 2700 classic" {
 ```
 
 - `model`: the maker's code, with letters, digits, `.`, `_` and `-`. `format` is always 1. `family` says which chipset it is, `name` is for the user.
-- `firmware-links`: up to 16 pages where a user can get firmware for this model; can be left out. Each `link` has the address and what is there, up to 100 letters. Only `https://`, up to 500 letters. Nemu shows the text with the name of the host, and only opens the page in the browser: it never downloads firmware.
-  - `file` instead of `link` leads to single files: `file "https://example.org/{file}" "free account" "0581007 9.97"`. The name of the file goes to the place of `{file}`. Behind the text come the firmwares to suggest, by product code and version. They must be in one of the lists `*-installers.txt` in this folder, and the program must know the list.
+- `firmware-links`: up to 16 pages where a user can get firmware for this model. Only for your own files: those that come with Nemu have their links in `downloads.json`. Can be left out. Each `link` has the address and what is there, up to 100 letters. Only `https://`, up to 500 letters. Nemu shows the text with the name of the host, and only opens the page in the browser: it never downloads firmware.
 - `component`: a part of the phone. If there are several of a kind, each needs an `id`.
 - A fact is a name with one or more values: whole numbers up to 0xFFFFFFFF, texts in quotes, `#true` or `#false`. A fact with one value can also stand behind the component, as `width=240`.
 - `//` starts a comment, `\` at the end of a line continues it. Other things that KDL has, such as `/-` or types in brackets, are not used here.
@@ -64,3 +63,35 @@ Pins 0 to 0x1F are GPIO bank 0, 0x20 to 0x3F bank 1, 0x40 to 0x4F bank 2. "Must"
 | `usb`, `vibra` | none |
 
 Names of keys: `0` to `9`, `star`, `hash`, `up`, `down`, `left`, `right`, `centre`, `soft_left`, `soft_right`, `call`, `end`, `menu`, `clear`.
+
+## Where firmware can be downloaded: `downloads.json`
+
+One file for all models. It is part of the program now, and is to come from the website one day, so that a dead link can be mended without a new version. It holds links and facts, no firmware.
+
+```json
+{
+  "format": 1,
+  "models": {
+    "RM-561": {
+      "suggested": ["0581007 9.97"],
+      "pages": [{"address": "https://example.org/", "label": "Example, 1 GB, free account"}],
+      "sources": [{
+        "address": "https://example.org/files/{file}", "label": "free account needed",
+        "files": [{"name": "a.exe", "size": 129214454, "crc": "4defd40b", "variants": [
+          {"product": "0581007", "version": "9.97", "languages": ["en", "fr"], "games": ["Snake III"], "description": "EURO AE GRAY LATIN AUSTRI"}
+        ]}]
+      }]
+    }
+  }
+}
+```
+
+- `suggested`: what "Add firmware" shows first, in this order: product code, a space and version, or only the version if there is no code. Each must be in one of the files.
+- `pages`: for looking around. `sources`: where single files are. The name of the file goes to the place of `{file}` in the address, encoded; twice if there is a `?` before it. Only `https://`.
+- `label`: what the user reads beside the name of the host, up to 100 letters. Say whether an account is needed.
+- `size` in bytes and `crc` (CRC-32, hexadecimal) are those of the file as it is downloaded. Nemu recognises it by them.
+- `variants`: what is in the file. Empty if there is no firmware in it or if it is damaged. For a language pack of the 3310, `product` is its letter. `product`, `languages`, `games` and `description` can be left out.
+- `changed` in a file: `{"by": "…", "from": "5.57", "crc": "…"}` if somebody has changed the maker's firmware. `crc` is that of the firmware itself, as Nemu stores it.
+- `note` can stand anywhere, for whoever reads the file.
+
+Nemu ignores fields that it does not know, and leaves out an entry that is not right; the others count. `format` changes only if an older Nemu would misunderstand the file. It then does not use it at all.

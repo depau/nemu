@@ -25,7 +25,7 @@ use nemu_firmware::colour;
 use nemu_group::Names;
 use serde_json::{json, Map, Value};
 
-use crate::installers;
+use crate::downloads;
 use crate::range;
 use crate::code;
 use crate::phone::{milliseconds, Files, Owner, Phone};
@@ -860,7 +860,7 @@ impl Phones {
             let made = phones.iter().filter(|(_, d)| code(d) == set.model && text(d, "set") == set.id);
             json!({
                 "id": set.id, "version": set.version, "date": set.date, "languages": set.languages, "speaks": set.speaks, "games": set.games,
-                "changed": installers::changed(&set.id),
+                "changed": downloads::changed(&set.id),
                 "content": set.content,
                 "products": set.products.iter().map(|p| &p.0).collect::<Vec<_>>(),
                 "descriptions": set.products.iter().map(|p| &p.1).collect::<Vec<_>>(),
@@ -919,7 +919,7 @@ fn hardware(model: Option<&Model>) -> Value {
         "width": width, "height": height, "pixelShape": model.pixel_shape(), "keys": keys,
         "can": model::can(model), "identifiers": model::identifiers(model),
         "firmwareParts": model.firmware_parts().iter().map(|(name, ending)| json!({"name": name, "ending": ending})).collect::<Vec<_>>(),
-        "firmwareLinks": model.firmware_links.iter().filter(|l| l.suggested.is_empty()).map(|l| {
+        "firmwareLinks": downloads::pages(&model.model).iter().chain(&model.firmware_links).map(|l| {
             json!({"address": l.address, "host": l.host(), "label": l.label})
         }).collect::<Vec<_>>(),
     })

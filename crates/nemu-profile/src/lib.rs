@@ -67,15 +67,9 @@ pub struct Component {
     facts: Vec<Fact>,
 }
 
-/// Stands for the name of a file in the address of a link.
-const FILE: &str = "{file}";
-
 /// A page in the web where a user can get firmware. Nemu only shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Link {
-    /// The address leads to one file, once its name stands in the place of `{file}`, see [`Link::of`].
-    /// These are the ones to suggest, by product code and version, the first one first.
-    pub suggested: Vec<String>,
     /// `https://`, a host name without anything before or behind it, and the rest.
     pub address: String,
     /// What is there.
@@ -83,45 +77,26 @@ pub struct Link {
 }
 
 impl Link {
-    fn new(node: Node) -> Result<Self, ProfileError> {
-        let line = node.line;
-        let per_file = node.name == "file";
-        if !per_file && node.name != "link" || !node.properties.is_empty() || !node.children.is_empty() {
-            return error(line, "`firmware-links` has only lines such as `link \"https://example.org/\" \"what is there\"` and `file \"https://example.org/{file}\" \"what is needed\" \"what is suggested\"`");
-        }
-        let texts: Option<Vec<_>> = node.values.into_iter().map(|v| if let Value::Text(text) = v { Some(text) } else { None }).collect();
-        let mut texts = texts.unwrap_or_default().into_iter();
-        let (Some(address), Some(label), suggested) = (texts.next(), texts.next(), texts.collect::<Vec<_>>()) else {
-            return error(line, "`link` and `file` need an address and what is there, in quotes");
-        };
-        let link = Link { address, label, suggested };
-        if per_file == link.suggested.is_empty() {
-            return error(line, "`file`, and only that, needs what is suggested behind the text");
-        }
-        if per_file != (link.address.matches(FILE).count() == 1) || link.host().contains(FILE) {
-            return error(line, format!("the address of a `file`, and only that, has one {FILE} where the name of the file belongs"));
-        }
+    pub fn new(address: String, label: String) -> Result<Self, String> {
+        let link = Link { address, label };
         if link.address.len() > MAX_ADDRESS || !link.address.bytes().all(|b| b.is_ascii_graphic()) || !is_host(link.host()) {
-            return error(line, format!("the address of a `link` must start with `https://` and a host name, and have up to {MAX_ADDRESS} letters"));
+            return Err(format!("the address of a `link` must start with `https://` and a host name, and have up to {MAX_ADDRESS} letters"));
         }
         if !is_text(&link.label) {
-            return error(line, "the text of a `link` can have up to 100 letters");
+            return Err("the text of a `link` can have up to 100 letters".into());
         }
         Ok(link)
     }
 
-    /// The address of this file.
-    pub fn of(&self, file: &str) -> String {
-        let encode = |text: &str| -> String {
-            let plain = |b: u8| b.is_ascii_alphanumeric() || b"-_.~".contains(&b);
-            text.bytes().map(|b| if plain(b) { char::from(b).to_string() } else { format!("%{b:02X}") }).collect()
-        };
-        let mut name = encode(file);
-        if self.address.split(FILE).next().is_some_and(|before| before.contains('?')) {
-            // an address in an address
-            name = encode(&name);
+    fn read(node: Node) -> Result<Self, ProfileError> {
+        let line = node.line;
+        if node.name != "link" || !node.properties.is_empty() || !node.children.is_empty() {
+            return error(line, "`firmware-links` has only lines such as `link \"https://example.org/\" \"what is there\"`");
         }
-        self.address.replace(FILE, &name)
+        let Ok([Value::Text(address), Value::Text(label)]) = <[Value; 2]>::try_from(node.values) else {
+            return error(line, "`link` needs an address and what is there, both in quotes");
+        };
+        Link::new(address, label).or_else(|why| error(line, why))
     }
 
     /// The name of the computer that it leads to, so that a label cannot claim another one.
@@ -279,7 +254,7 @@ fn evidence(line: u32, value: &Value) -> Result<(), ProfileError> {
 }
 
 /// Nothing in it is invisible or turns the direction of what follows.
-fn is_text(text: &str) -> bool {
+pub fn is_text(text: &str) -> bool {
     let hidden = |c| matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}');
     (1..=100).contains(&text.chars().count()) && !text.contains(|c: char| c.is_control() || hidden(c))
 }
@@ -340,7 +315,7 @@ impl Profile {
                 if !(1..=MAX_LINKS).contains(&node.children.len()) {
                     return error(line, format!("`firmware-links` needs 1 to {MAX_LINKS} links"));
                 }
-                firmware_links = node.children.into_iter().map(Link::new).collect::<Result<_, _>>()?;
+                firmware_links = node.children.into_iter().map(Link::read).collect::<Result<_, _>>()?;
                 continue;
             }
             if node.name != "component" {
@@ -495,13 +470,6 @@ mod tests {
             refused(&body);
         }
         profile(&format!("firmware-links {{ {} }}", link.repeat(16))).unwrap();
-
-        let of = |address: &str| Some(profile(&format!("firmware-links {{ file \"{address}\" \"a\" \"1 2\"; }}")).ok()?.firmware_links[0].of("a[1] b.exe"));
-        assert_eq!(of("https://example.org/{file}").unwrap(), "https://example.org/a%5B1%5D%20b.exe");
-        assert_eq!(of("https://example.org/login?to=%2F{file}").unwrap(), "https://example.org/login?to=%2Fa%255B1%255D%2520b.exe");
-        assert!(["https://example.org/", "https://{file}/", "https://example.org/{file}{file}"].iter().all(|a| of(a).is_none()));
-        refused("firmware-links { file \"https://example.org/{file}\" \"a\"; }");
-        refused("firmware-links { link \"https://example.org/{file}\" \"a\"; }");
     }
 
     #[test]

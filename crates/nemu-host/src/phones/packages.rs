@@ -13,7 +13,7 @@ use nemu_firmware::{about_file, load_fpsx, Part, Variant};
 use super::export::{room, stop};
 use super::*;
 use crate::firmware::id_of;
-use crate::installers::{self, id, Installer};
+use crate::downloads::{self, id, Installer};
 use crate::package::{self, is_installer, is_list, Contents, Opened, Window, LONGEST};
 
 /// The one variant of a package without lists.
@@ -143,7 +143,7 @@ impl Phones {
         let mut inside = package.inside.lock().unwrap();
         let is_zip = matches!(inside.contents, Contents::Zip(_));
         let installers = inside.contents.entries().into_iter().filter(|f| is_zip && is_installer(&f.0));
-        let (known, unknown): (Vec<_>, Vec<_>) = installers.map(|f| (installers::find(f.1, f.2), f)).partition(|(known, _)| known.is_some());
+        let (known, unknown): (Vec<_>, Vec<_>) = installers.map(|f| (downloads::find(f.1, f.2), f)).partition(|(known, _)| known.is_some());
         let mut shown = match &unknown[..] {
             [] if known.is_empty() => self.variants(&package, &mut inside, name, progress)?,
             [(_, (one, ..))] if known.is_empty() => self.choose(&package, &mut inside, one, progress)?,
@@ -153,7 +153,7 @@ impl Phones {
         if !known.is_empty() {
             let name_of = |i: &Installer| known.iter().find(|(_, f)| (f.1, f.2) == (i.size, i.crc)).map(|(_, f)| f.0.clone());
             let models = self.folder.models();
-            let all = installers::variants(known.iter().filter_map(|k| k.0)).into_iter().filter(|(v, _)| models.iter().any(|m| m.model == v.model));
+            let all = downloads::variants(known.iter().filter_map(|k| k.0)).into_iter().filter(|(v, _)| models.iter().any(|m| m.model == v.model));
             let all: Vec<_> = all.collect();
             shown["variants"] = self.show_known(&all);
             inside.known = all.into_iter().filter_map(|(v, i)| Some((v.clone(), name_of(i)?))).collect();
@@ -261,7 +261,7 @@ impl Phones {
             let crcs: Vec<_> = Part::ALL.into_iter().filter_map(|part| Some(find(part)?.2)).collect();
             json!({
                 "id": id(v), "product": v.product, "model": v.model, "version": v.version,
-                "description": v.description, "colour": v.colour(), "languages": Some(&v.languages).filter(|l| !l.is_empty()).or(installers::known(v).map(|v| &v.languages)), "games": installers::known(v).map(|v| &v.games), "missing": missing,
+                "description": v.description, "colour": v.colour(), "languages": Some(&v.languages).filter(|l| !l.is_empty()).or(downloads::known(v).map(|v| &v.languages)), "games": downloads::known(v).map(|v| &v.games), "missing": missing,
                 "firmwareId": there.iter().find(|id| **id == id_of(&crcs)).cloned().unwrap_or_default(),
                 "size": v.files.iter().filter_map(|f| sizes.get(&f.1[..])).sum::<u64>(),
             })
@@ -336,7 +336,8 @@ impl Phones {
     }
 }
 
-/// The list for [`crate::installers`] of an archive, without what is in damaged ones.
+/// The files of a source in `models/downloads.json`, from an archive with installers, without what is in
+/// damaged ones. In lines that people can read and correct.
 pub fn list_installers(archive: &Path, model: &str) -> Result<String, Stopped> {
     let Opened::Contents(mut zip) = package::open(Window::new(File::open(archive)?)?)? else { return Err(nothing_in("the archive")) };
     let folder = Temporary::new(&std::env::temp_dir().join("nemu-installers"))?;
@@ -348,11 +349,11 @@ pub fn list_installers(archive: &Path, model: &str) -> Result<String, Stopped> {
         numbers.into_iter().flat_map(|w| w.split('.')).map(|n| n.parse().unwrap_or(0)).collect::<Vec<u32>>()
     };
     entries.sort_by_cached_key(|f| version(&f.0));
-    let mut list = format!("# What is in the installers of an archive, see crates/nemu-host/src/installers.rs.\nmodel {model}\n");
-    let (mut read, mut games) = (HashMap::new(), Vec::new());
+    let (mut read, mut list) = (HashMap::new(), Vec::new());
     for (name, size, crc) in entries {
         zip.read(&|n| n == name, &|_| Ok(()), &mut |_, _, from| unpack(&folder.path, "installer", from))?;
-        list += &format!("installer {size} {crc:08x} {name}\n");
+        let head = format!("{{\"name\": {}, \"size\": {size}, \"crc\": \"{crc:08x}\", \"variants\": [", json!(name));
+        list.push(format!("{head}]}}"));
         let Opened::Contents(mut inside) = package::open(Window::new(File::open(folder.path.join("installer"))?)?)? else { continue };
         let variants: Vec<_> = inside.variants(&|_| Ok(()))?.into_iter().filter(|v| v.model == model).collect();
         // all of them, even if another installer had them already: some installers are damaged
@@ -370,18 +371,19 @@ pub fn list_installers(archive: &Path, model: &str) -> Result<String, Stopped> {
             eprintln!("{name} is left out: {why}");
             continue;
         }
+        let mut lines = Vec::new();
         for v in &variants {
             let about = |part| v.files.iter().find(|f| f.0 == part).and_then(|f| read.get(&f.2)).ok_or_else(|| stop("A file is missing."));
-            let (texts, content) = (about(Part::Texts)?, about(Part::Content)?);
-            let number = games.iter().position(|g| *g == content.games).unwrap_or_else(|| {
-                list += &format!("games {}\n", content.games.join("; "));
-                games.push(content.games.clone());
-                games.len() - 1
-            });
-            list += &format!("{} {} {} {number} {}\n", v.product, v.version, texts.languages.join(","), v.description);
+            lines.push(format!(
+                "  {{\"product\": {}, \"version\": {}, \"languages\": {}, \"games\": {}, \"description\": {}}}",
+                json!(v.product), json!(v.version), json!(about(Part::Texts)?.languages), json!(about(Part::Content)?.games), json!(v.description),
+            ));
+        }
+        if !lines.is_empty() {
+            *list.last_mut().expect("it was just added") = format!("{head}\n{}\n]}}", lines.join(",\n"));
         }
     }
-    Ok(list)
+    Ok(list.join(",\n") + "\n")
 }
 
 #[cfg(test)]
@@ -606,7 +608,7 @@ mod tests {
         let Ok(file) = File::open(path) else { return eprintln!("skipped: no firmware") };
         let test = Test::new("package-real-3310");
         let package = test.phones.open_package(file, "x", &Progress::default()).unwrap();
-        let listed = installers::known_firmware("NHM-5");
+        let listed = downloads::known_firmware("NHM-5");
         let packs = |all: &Value| all.as_array().unwrap().iter().filter(|v| v["product"] != "").map(|v| (v["id"].to_string(), v["languages"].to_string())).collect::<Vec<_>>();
         assert_eq!((packs(&package["variants"]).len(), packs(&package["variants"])), (22, packs(&listed)));
         assert_eq!(test.add(&package, &["C 6.39", "N 6.39"]).unwrap().added.len(), 2);

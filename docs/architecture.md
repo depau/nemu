@@ -296,6 +296,12 @@ Other documents refer to these numbers.
     - The profiles that come with Nemu carry links to places that have
       firmware, and so may a user's own file. "Add firmware" shows them, and a
       link to the phone's page on the website.
+    - **2026-12-27, later, user:** "i'd separate the downloads out of the kdl
+      into a common index, which we can keep shipped in the app for now, to
+      revisit later". So the links of all models are in `models/downloads.json`
+      with what is in the files, and no longer in the profiles that come with
+      Nemu. Later the index can come from the website. A user's own file may
+      still have links.
     - The website has a catalog of the phones and their hardware, made from
       the profiles.
     - Nemu itself still contains no firmware (firmware-sourcing.md). A build

@@ -642,7 +642,8 @@ internal object Native {
      * - `firmwareParts`: the files that a firmware for this model needs, `[{"name": "Program", "ending": ".mcusw"}, …]`.
      *   `ending` is how the name usually ends, with "…" for what is different in each package. Only a hint
      *   for the user: Nemu looks at the content.
-     * - `firmwareLinks`: pages where the user can get firmware, from the model's file, which can be a stranger's. See also [knownFirmware]. Show
+     * - `firmwareLinks`: pages where the user can get firmware, from Nemu's index of downloads and from the user's
+     *   model file, which can be a stranger's. See also [knownFirmware]. Show
      *   `host` beside `label`, and only open `address` in the browser, never download it. Always `https://`.
      * - `firmwares`: those that phones can be made from, the newest version first. Any firmware for the model will do;
      *   Nemu was tested with 9.95, 9.97 and 9.98. What tells two of the same version apart is `languages` and `content`:
@@ -791,7 +792,7 @@ internal object Native {
      * - `suggested`: 0, or 1 and up for a few that Nemu suggests, in this order.
      * - `size`: of the download.
      *
-     * Show `host` and `label`, and only open `address` in the browser, as with `firmwareLinks` in [models]. This one is always from Nemu itself.
+     * Show `host` and `label`, and only open `address` in the browser, as with `firmwareLinks` in [models]. This one is never from a user's file.
      */
     external fun knownFirmware(model: String): String
 

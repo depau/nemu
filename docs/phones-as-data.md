@@ -82,14 +82,14 @@ A firmware of the family `rap` is a set of three files. Nemu knows them by what 
 
 Nokia's firmware is on the internet in installers for its service program. Nemu takes them as they are: the installer (`.exe`), its archive (`.dpc`, a 7z), and a `.zip` with installers or with the plain files. It shows what is in them, and unpacks only what the user has chosen. For one variant from an installer of 129 MB that takes about 3 seconds and 140 MB of memory, on an Android emulator with 2 GB. A phone is slower.
 
-`models/*-installers.txt` list what is in the files that the profiles link to: product codes, versions, languages, games. They hold no firmware. With them
+`models/downloads.json` says for all models where firmware can be downloaded, and what is in those files: product codes, versions, languages, games. It holds no firmware. Its format is in [models/README.md](../models/README.md#where-firmware-can-be-downloaded-downloadsjson). With it
 
-- Nemu can tell which file to download for a language or a game, and which ones it suggests. The links are the `file` lines in `firmware-links`;
+- Nemu can tell which file to download for a language or a game, and which ones it suggests;
 - a known `.zip` with many installers needs no unpacking before the user has chosen.
 
-A new list is made by `cargo run --release -p nemu-host --example installers -- ARCHIVE.zip RM-561 > models/rm561-installers.txt`. It reads every file, and leaves out damaged installers. In the archive for the 2700 that is one of 55, `rm561_CareDP_9.1_OperatorDP.exe`: its content does not have the check sum that the installer names, and 7-Zip cannot read it either.
+The entries for an archive with installers are printed by `cargo run --release -p nemu-host --example installers -- ARCHIVE.zip RM-561`. It reads every file, and leaves out damaged installers. In the archive for the 2700 that is one of 55, `rm561_CareDP_9.1_OperatorDP.exe`: its content does not have the check sum that the installer names, and 7-Zip cannot read it either.
 
-In the code: `crates/nemu-host/src/package.rs` reads the installers, `phones/packages.rs` beside it unpacks and adds, `installers.rs` has the lists.
+In the code: `crates/nemu-host/src/package.rs` reads the installers, `phones/packages.rs` beside it unpacks and adds, `downloads.rs` reads the index.
 
 ### Contents that behave differently
 
