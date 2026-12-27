@@ -15,5 +15,6 @@ license = "GPL-3.0-or-later"
 repository = "https://github.com/depau/nemu"
 
 [workspace.dependencies]
+chacha20 = { version = "0.10", default-features = false, features = ["rng"] }
 kdl = "6"
 thiserror = "2"

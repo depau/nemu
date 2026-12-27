@@ -2,7 +2,7 @@
 //! discovery). Runs from reset until something stops the firmware and reports
 //! the state there; the next model change comes from that report.
 //!
-//! `cargo run --release --example nemu-boot-rm561 [path/to/rm561__09.98.mcusw [icount limit [java|end|off]]]`
+//! `cargo run --release --example nemu-boot-rm561 [path/to/rm561__09.98.mcusw [icount limit [java|end|off|sim]]]`
 //!
 //! The other flash files of the package ([`OTHER_FILES`]) must lie beside it.
 //!
@@ -15,7 +15,11 @@
 //!
 //! With `java` the keys start the game "Snake III" instead ([`JAVA_KEYS`]). That run has its
 //! own state directory and frames, `rm561-java-<name>.ppm`. With `end` ([`END_KEYS`])
-//! and `off` ([`OFF_KEYS`]) they press the end/power key, in the same way.
+//! and `off` ([`OFF_KEYS`]) they press the end/power key, in the same way. `sim`
+//! ([`SIM_KEYS`]) starts the phone with the fake SIM; the others have no SIM.
+//!
+//! The IMEI, the Bluetooth address and the serial numbers are always the same ([`IDENTITY`]),
+//! and so are the phone's random numbers ([`RANDOM_SEED`]).
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -24,6 +28,7 @@ use nemu_cpu_arm926::{uc_error, Reg, RegisterARM};
 use nemu_family_rap::{
     bootinfo::{rm561_boot_info, RM561_IMAGE_TABLE, RM561_TAGS},
     dsp::{Event, Output, SAMPLE_RATE},
+    identity::Identity,
     keypad::Key,
     lcd, nor_from_fpsx, RapMachine, COUNTER_TICK_INSNS, ENTRY, NOR_SIZE,
 };
@@ -45,6 +50,10 @@ const NOR_FILE: &str = "nor.bin";
 /// The registers of the clock ([`nemu_family_rap::cbus::CbusState::rtc`]), 16 bits each,
 /// little endian. nemu's own format \[I\].
 const RTC_FILE: &str = "rtc.bin";
+/// Stands for the random bytes of a real host, so that every run is the same.
+const IDENTITY: [u8; nemu_family_rap::identity::RANDOM] = *b"nemu boot example";
+/// The same for the random numbers. The report shows it, because it is an input of the run.
+const RANDOM_SEED: [u8; 32] = *b"nemu boot example, never random!";
 const CHUNK: usize = 100_000;
 /// Default limit, 37 s of the phone's time. By then Settings > Date and time is open; the
 /// home screen is up at 5500 M.
@@ -156,6 +165,20 @@ const OFF_KEYS: [(u64, Key, &str); 3] = [
     (1_500_000_000, Key::CENTRE, "no-sim"),
     (4_800_000_000, Key::CENTRE, FIRST_DATE_TIME),
     (5_600_000_000, END_LONG, "home"),
+];
+/// The keys for `sim`: the home screen, then `*#06#`, which shows the IMEI. They need a limit of
+/// 10500000000. Until the user dismisses it once, "My Nokia" opens by itself at the start; the
+/// first two keys close it. Without it they go to the main menu, and the third one back.
+const SIM_KEYS: [(u64, Key, &str); 9] = [
+    (4_800_000_000, Key::CENTRE, FIRST_DATE_TIME),
+    (7_500_000_000, END, "start"),
+    (7_900_000_000, Key::CENTRE, ""),
+    (8_500_000_000, END, ""),
+    (9_000_000_000, Key::STAR, "home"),
+    (9_150_000_000, Key::HASH, ""),
+    (9_300_000_000, Key::digit(0), ""),
+    (9_450_000_000, Key::digit(6), ""),
+    (9_600_000_000, Key::HASH, ""),
 ];
 /// The end key. It is not in the matrix, so these two are names for [`run`] only.
 const END: Key = Key(100);
@@ -482,8 +505,9 @@ fn main() -> ExitCode {
         Some("java") => (&JAVA_KEYS[..], "java-", "-java"),
         Some("end") => (&END_KEYS[..], "end-", "-end"),
         Some("off") => (&OFF_KEYS[..], "off-", "-off"),
+        Some("sim") => (&SIM_KEYS[..], "sim-", "-sim"),
         Some(other) => {
-            eprintln!("error: the third argument can only be \"java\", \"end\" or \"off\", not {other:?}");
+            eprintln!("error: the third argument can only be \"java\", \"end\", \"off\" or \"sim\", not {other:?}");
             return ExitCode::FAILURE;
         }
     };
@@ -519,6 +543,21 @@ fn main() -> ExitCode {
         m.cbus.lock().unwrap().set_rtc(rtc);
     }
     m.synthetic_drm_key = profile.synthetic_drm_key;
+    let identity = Identity::from_random(IDENTITY);
+    let show = |v: Option<String>| v.unwrap_or("none".into());
+    println!(
+        "identity: IMEI {}, Bluetooth {}, serial {} and {}",
+        show(identity.imei.map(|v| v.to_string())),
+        show(identity.bluetooth.map(|v| v.to_string())),
+        show(identity.serial.map(|v| v.to_string())),
+        show(identity.long_serial.map(|v| v.to_string())),
+    );
+    m.set_identity(identity);
+    println!("random seed: {:?}", String::from_utf8_lossy(&RANDOM_SEED));
+    m.set_random_seed(RANDOM_SEED);
+    if script == "-sim" {
+        m.insert_fake_sim();
+    }
     m.cpu.idle_skip = std::env::var_os("NEMU_NO_IDLE_SKIP").is_none();
     for (addr, data) in rm561_boot_info() {
         m.write_ram(addr, &data);

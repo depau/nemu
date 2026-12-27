@@ -45,10 +45,12 @@ pub mod dma;
 pub mod dsp;
 pub mod gpio;
 pub mod i2c;
+pub mod identity;
 pub mod intc;
 pub mod keypad;
 pub mod lcd;
 pub mod nor;
+mod requests;
 pub mod secure_rom;
 
 use std::cell::{Ref, RefCell};
@@ -57,6 +59,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
+use chacha20::{rand_core::SeedableRng, ChaCha20Rng};
 use nemu_core::Component;
 use nemu_cpu_arm926::{uc_error, Cpu, RegisterARM};
 use nemu_firmware::FpsxImage;
@@ -67,6 +70,7 @@ use dma::{Dma, DmaState};
 use dsp::{Dsp, DspState, Event};
 use gpio::{Gpio, GpioState};
 use i2c::{I2cState, RapI2c};
+use identity::Identity;
 use intc::{IntcState, RapIntc};
 use keypad::{Key, Keypad, KeypadState};
 use lcd::{Lcd, LcdState};
@@ -763,6 +767,8 @@ pub struct RapMachine {
     pub secure_calls: Vec<SecureCall>,
     /// Give the DRM database [`secure_rom::SYNTHETIC_DRM_KEY`]. Off by default.
     pub synthetic_drm_key: bool,
+    identity: Identity,
+    random: Option<ChaCha20Rng>,
     bus: Rc<RefCell<PhysBus>>,
 }
 
@@ -842,7 +848,7 @@ impl RapMachine {
         })
         .unwrap();
         cpu.set_pc(ENTRY.into()).unwrap();
-        RapMachine { cpu, mmio, intc, timers, i2c, cbus, bluetooth, dsp, lcd, keypad, irq_count: 0, secure_calls: Vec::new(), synthetic_drm_key: false, bus }
+        RapMachine { cpu, mmio, intc, timers, i2c, cbus, bluetooth, dsp, lcd, keypad, irq_count: 0, secure_calls: Vec::new(), synthetic_drm_key: false, identity: Identity::default(), random: None, bus }
     }
 
     fn pc_of(cpu: &Cpu) -> u32 {
@@ -865,6 +871,36 @@ impl RapMachine {
     pub fn reg_write(&mut self, reg: u32, value: u32) -> Result<(), uc_error> {
         use nemu_cpu_arm926::Reg;
         self.cpu.reg_write(Reg(reg as i32), value.into())
+    }
+
+    /// Give the phone its IMEI, Bluetooth address and serial numbers. Before the first
+    /// [`RapMachine::run`], and at every start: only the serial numbers are saved in the
+    /// flash, and corrected there if they differ. Another identity costs the phone its
+    /// Bluetooth pairings, because the other side knows the old address.
+    pub fn set_identity(&mut self, identity: Identity) {
+        self.dsp.lock().unwrap().requests.set_serials(&identity);
+        self.identity = identity;
+    }
+
+    /// Where the phone's random numbers come from: 32 bytes from the host's secure generator,
+    /// new ones at every start and unrelated to the [`Identity`]. Before the first
+    /// [`RapMachine::run`].
+    ///
+    /// They are an input of the run like a key press: a recording must contain them, and the
+    /// same ones give the same run. Keep them secret otherwise. Without them the firmware's
+    /// requests fail, with a warning.
+    pub fn set_random_seed(&mut self, seed: [u8; 32]) {
+        self.random = Some(ChaCha20Rng::from_seed(seed));
+    }
+
+    /// Start the phone with the fake SIM that the firmware contains (0xF0420904): no question
+    /// about the missing card, and no flight mode. Before the first [`RapMachine::run`], at
+    /// every start.
+    ///
+    /// **The first start with it deletes the phone's call log.** So leave it out for a phone
+    /// that was used without one, until its owner asks for it.
+    pub fn insert_fake_sim(&mut self) {
+        self.dsp.lock().unwrap().requests.insert_fake_sim();
     }
 
     /// Press or release a key.

@@ -1,5 +1,5 @@
 use nemu_cpu_arm926::{uc_error, RegisterARM};
-use nemu_family_rap::{dsp::Output, *};
+use nemu_family_rap::{dsp::Output, identity::Identity, *};
 use nemu_firmware::{load_fpsx, FpsxImage, FpsxRecord};
 
 fn record(flash_addr: u32, words: &[u32]) -> FpsxRecord {
@@ -330,6 +330,73 @@ fn the_drm_key_is_opt_in_and_answers_nothing_else() {
     assert_eq!(ask_for_drm_key(15, false), (0, 0, [0; 16]));
     assert_eq!(ask_for_drm_key(15, true), (1, 16, secure_rom::SYNTHETIC_DRM_KEY));
     assert_eq!(ask_for_drm_key(0x65, true), (0, 0, [0; 16]));
+}
+
+#[test]
+fn the_secure_rom_gives_out_the_identity() {
+    let read = |m: &mut RapMachine, at: u32, n: u32| (at..at + n).map(|a| m.cpu.bus_mut().read8(a).unwrap()).collect::<Vec<_>>();
+    // the IMEI, as 0xF0401E1E asks for it
+    let imei = |identity: Option<Identity>| {
+        let mut m = gateway_caller(true);
+        m.write_ram(0x1800_010E, &0x1Bu16.to_le_bytes());
+        // Thumb: blx r12, since r3 is an argument
+        m.cpu.bus_mut().write16(0x1800_0600, 0x47E0).unwrap();
+        m.cpu.set_pc(0x1800_0601).unwrap();
+        for (reg, value) in [(68, 1), (69, 0x1800_0200), (78, secure_rom::GATEWAY)] {
+            m.reg_write(reg, value).unwrap();
+        }
+        identity.into_iter().for_each(|i| m.set_identity(i));
+        m.run(2).unwrap();
+        (m.secure_calls[0].ret, read(&mut m, 0x1800_0200, 8))
+    };
+    let identity = Identity::from_random(*b"nemu test phone 1");
+    let digits: Vec<u8> = identity.imei.unwrap().to_string().bytes().map(|b| b - b'0').collect();
+    let (ret, bytes) = imei(Some(identity.clone()));
+    assert_eq!(ret, 1);
+    // what `*#06#` makes of it (0xF0471CEC)
+    let shown = (0..7).flat_map(|i| [bytes[i] >> 4, bytes[i + 1] & 0xF]).chain([bytes[7] >> 4]);
+    assert_eq!(shown.collect::<Vec<_>>(), digits);
+    assert_eq!(imei(None), (0, vec![0x78, 0x56, 0x34, 0x12, 0, 0, 0, 0]), "an error, for the firmware's default");
+
+    // the Bluetooth address, as 0xF040177C does
+    let bluetooth = |name: &[u8; 8]| {
+        let mut m = gateway_caller(true);
+        m.set_identity(identity.clone());
+        m.write_ram(0x1800_010E, &0x12u16.to_le_bytes());
+        let (command, result) = (0x1800_0300u32, 0x1800_0340u32);
+        m.write_ram(command, &[&[0xAA, 0xAA, 0x21, 0xAA], &name[..]].concat());
+        m.write_ram(0x1800_0800, &[command.to_le_bytes(), result.to_le_bytes()].concat());
+        m.reg_write(68, 0x0004_9460).unwrap();
+        m.reg_write(12, 0x1800_0800).unwrap(); // sp
+        m.run(10).unwrap();
+        read(&mut m, result, 10)
+    };
+    let [a, b, c, d, e, f] = identity.bluetooth.unwrap().0;
+    assert_eq!(bluetooth(b"BT_ID\0\0\0"), [1, 0, 0, 0, f, e, d, c, b, a]);
+    assert_eq!(bluetooth(b"GSM\0\0\0\0\0"), [0; 10]);
+}
+
+#[test]
+fn random_numbers_come_from_the_seed_alone() {
+    let ask = |seed: Option<[u8; 32]>, count: u32| {
+        let mut m = gateway_caller(true);
+        seed.into_iter().for_each(|s| m.set_random_seed(s));
+        m.write_ram(0x1800_010E, &0x0Au16.to_le_bytes());
+        m.cpu.bus_mut().write16(0x1800_0600, 0x47E0).unwrap(); // blx r12
+        m.reg_write(69, count).unwrap();
+        m.reg_write(78, secure_rom::GATEWAY).unwrap();
+        let mut answers = Vec::new();
+        for _ in 0..2 {
+            m.cpu.set_pc(0x1800_0601).unwrap();
+            m.run(2).unwrap();
+            m.reg_write(66, 0x1800_0100).unwrap();
+            answers.extend((0..5).map(|i| m.cpu.bus_mut().read8(0x1800_0200 + i).unwrap()));
+        }
+        (m.secure_calls.iter().map(|c| c.ret).collect::<Vec<_>>(), answers)
+    };
+    // the ChaCha20 key stream for a key and a nonce of zeros (RFC 8439, A.1, vector 1)
+    assert_eq!(ask(Some([0; 32]), 4), (vec![1, 1], vec![0x76, 0xB8, 0xE0, 0xAD, 0, 0xA0, 0xF1, 0x3D, 0x90, 0]));
+    assert_eq!(ask(None, 4), (vec![0, 0], vec![0x78, 0x56, 0x34, 0x12, 0, 0x78, 0x56, 0x34, 0x12, 0]), "no made-up success");
 }
 
 #[test]
@@ -769,6 +836,48 @@ fn dsp_records_silence_at_the_rate_of_the_microphone() {
     assert_eq!(m.cpu.bus_mut().read32(FROM_DSP).unwrap() & 0x1F, sent);
     m.run(5 * MS).unwrap();
     assert_eq!(audio_answer(&mut m), (sent + 1, vec![0, 0x37, 0, 3, 0, 0, 0x0A, 0]));
+}
+
+/// The messages the phone got from the DSP since the last call, without header.
+fn dsp_received(m: &mut RapMachine) -> Vec<(u8, Vec<u8>)> {
+    let messages = std::mem::take(&mut m.dsp.lock().unwrap().messages);
+    messages.into_iter().filter(|d| !d.to_dsp).map(|d| (d.bytes[3], d.bytes[9..].to_vec())).collect()
+}
+
+/// Send a short message as resource `resource` and let the DSP answer.
+fn dsp_say(m: &mut RapMachine, n: u32, resource: u8, body: &[u8]) {
+    let mut bytes = vec![0x12, 0x7C, 0, resource, 0, body.len() as u8 + 3, 0, 0x43, 1];
+    bytes.extend(body);
+    bytes.resize(14, 0);
+    let mut cell = [0; 16];
+    cell[..10].copy_from_slice(&bytes[..10]);
+    cell[11] = 4;
+    cell[12..].copy_from_slice(&bytes[10..]);
+    let taken = m.cpu.bus_mut().read32(FROM_DSP).unwrap() & 0x1F;
+    dsp_send(m, n, taken, &cell);
+    m.run(3 * MS).unwrap();
+}
+
+#[test]
+fn the_fake_sim_is_asked_for_until_the_phone_agrees() {
+    let mut m = dsp_machine();
+    m.insert_fake_sim();
+    dsp_send(&mut m, 0, 0, &DSP_HELLO);
+    m.run(3 * MS).unwrap();
+    dsp_received(&mut m);
+    let ask = (0x48, vec![0xBE, 0x25, 0, 2, 0]);
+    dsp_say(&mut m, 1, 0xE6, &[0xF0, 0x15, 1]);
+    assert_eq!(dsp_received(&mut m), [(0xE6, vec![0xF0, 0x16, 0]), ask.clone()]);
+    m.run(100 * MS).unwrap();
+    assert_eq!(dsp_received(&mut m), [], "no answer yet");
+    dsp_say(&mut m, 2, 0x48, &[0xF0, 0x14, 0xBE, 0, 0]);
+    assert_eq!(dsp_received(&mut m), []);
+    m.run(20 * MS).unwrap();
+    assert_eq!(dsp_received(&mut m), [ask]);
+    dsp_say(&mut m, 3, 0x48, &[0xBF, 0x25, 0x3D]);
+    dsp_say(&mut m, 4, 0xE6, &[0xF0, 0x15, 0]);
+    m.run(100 * MS).unwrap();
+    assert_eq!(dsp_received(&mut m), [(0xE6, vec![0xF0, 0x16, 0])], "asked for once");
 }
 
 #[test]

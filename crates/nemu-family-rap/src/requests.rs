@@ -1,0 +1,147 @@
+//! Messages from nemu to servers of the phone.
+//!
+//! The link to the DSP ([`crate::dsp`]) reaches every server of the firmware, so nemu uses it
+//! for two settings that a phone gets in the factory \[H\]. A request goes out at every start,
+//! once the phone asks for the transmitter. A server that does not run yet answers `F0 14`,
+//! and is asked again.
+//!
+//! | Resource | Message | Answer |
+//! |---|---|---|
+//! | 0x48, cards | `BE 25 00 02 00`: use the firmware's own fake SIM (0xF04237AA) | `BF 25 3D` |
+//! | 0x1B, information | `0B 00 01`: read the serial numbers (0xF04732F8) | `0C`, status, number of blocks, blocks |
+//! | 0x1B, information | `0D 00`, number of blocks, blocks: save them (0xF04738D8) | `0E 00` |
+//!
+//! A block is 0x4D (9 characters) or 0x59 (15), its length, 0, the length of the text with
+//! its final 0, then the text.
+
+use crate::dsp::{DELAY_INSNS, DEVICE, MEDIUM, MODE};
+use crate::identity::Identity;
+
+/// Resource and object of the server for cards (0xF0ED3AC4) \[M\].
+const CARDS: (u8, u8) = (0x48, 0x43);
+/// The same for the server that knows the phone's numbers.
+const INFORMATION: (u8, u8) = (0x1B, 0x39);
+/// Time before a server that does not run yet is asked again \[I\].
+const RETRY_INSNS: u64 = 20 * DELAY_INSNS;
+
+/// A message that has not been answered.
+struct Request {
+    message: Vec<u8>,
+    state: State,
+}
+
+#[derive(PartialEq)]
+enum State {
+    /// The phone is not up yet.
+    Waiting,
+    /// Send it at this time.
+    At(u64),
+    Sent,
+}
+
+impl Request {
+    fn new((resource, object): (u8, u8), body: &[u8], state: State) -> Self {
+        let len = (body.len() as u16 + 3).to_be_bytes();
+        let header = [MEDIUM, 0, DEVICE, resource, len[0], len[1], object, 0, 1];
+        Request { message: [&header, body].concat(), state }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Requests {
+    open: Vec<Request>,
+    /// The serial numbers the phone should have, as blocks.
+    serials: Vec<Vec<u8>>,
+}
+
+impl Requests {
+    /// See [`crate::RapMachine::insert_fake_sim`].
+    pub fn insert_fake_sim(&mut self) {
+        self.open.push(Request::new(CARDS, &[0xBE, 0x25, 0, 2, 0], State::Waiting));
+    }
+
+    /// Have the phone save these serial numbers if it has others.
+    pub fn set_serials(&mut self, identity: &Identity) {
+        let serials = [identity.serial.map(|s| block(0x4D, s.bytes())), identity.long_serial.map(|s| block(0x59, s.bytes()))];
+        self.serials = serials.into_iter().flatten().collect();
+        if !self.serials.is_empty() {
+            self.open.push(Request::new(INFORMATION, &[0x0B, 0, 1], State::Waiting));
+        }
+    }
+
+    /// Look at a message from the phone.
+    pub fn hear(&mut self, now: u64, message: &[u8]) {
+        let [_, _, _, resource, _, _, _, _, _, body @ ..] = message else { return };
+        if *resource == MODE && body.starts_with(&[0xF0, 0x15]) {
+            for r in self.open.iter_mut().filter(|r| r.state == State::Waiting) {
+                r.state = State::At(now + DELAY_INSNS);
+            }
+        }
+        let asked = |r: &Request| r.state == State::Sent && r.message[3] == *resource;
+        let Some(i) = self.open.iter().position(asked) else { return };
+        if body.starts_with(&[0xF0, 0x14]) {
+            self.open[i].state = State::At(now + RETRY_INSNS);
+            return;
+        }
+        self.open.remove(i);
+        // up to the end of the text, the rest is padding
+        let has = |b: &Vec<u8>| body.windows(usize::from(b[3]) + 4).any(|w| *w == b[..w.len()]);
+        if *resource == INFORMATION.0 && body.starts_with(&[0x0C]) && !self.serials.iter().all(has) {
+            let save = [&[0x0D, 0, self.serials.len() as u8], &self.serials.concat()[..]].concat();
+            self.open.push(Request::new(INFORMATION, &save, State::At(now + DELAY_INSNS)));
+        }
+    }
+
+    /// The next message to send by now.
+    pub fn due(&mut self, now: u64) -> Option<Vec<u8>> {
+        let r = self.open.iter_mut().find(|r| matches!(r.state, State::At(t) if t <= now))?;
+        r.state = State::Sent;
+        Some(r.message.clone())
+    }
+}
+
+/// A serial number as the information server takes it.
+fn block(kind: u8, text: &[u8]) -> Vec<u8> {
+    let size = (text.len() + 1).next_multiple_of(4) + 4;
+    let mut block = vec![kind, size as u8, 0, text.len() as u8 + 1];
+    block.extend(text);
+    block.resize(size, 0);
+    block
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A message from resource `resource` of the phone.
+    fn from_phone(resource: u8, body: &[u8]) -> Vec<u8> {
+        [&[MEDIUM, DEVICE, 0, resource, 0, body.len() as u8 + 3, 0, 0, 1], body].concat()
+    }
+
+    #[test]
+    fn serial_numbers_are_saved_only_when_they_differ() {
+        let identity = Identity::from_random(*b"nemu test phone 1");
+        let mut requests = Requests::default();
+        requests.set_serials(&identity);
+        requests.hear(0, &from_phone(MODE, &[0xF0, 0x15, 1]));
+        let read = requests.due(DELAY_INSNS).unwrap();
+        assert_eq!(read, [0x12, 0, 0x7C, 0x1B, 0, 6, 0x39, 0, 1, 0x0B, 0, 1]);
+        // a new phone has one empty number
+        requests.hear(0, &from_phone(0x1B, &[0x0C, 0, 1, 0x4D, 8, 0, 2, b'0', 0, 0, 0]));
+        let save = requests.due(DELAY_INSNS).unwrap();
+        assert_eq!(usize::from(save[5]), save.len() - 6);
+        assert_eq!(save[9..26], *b"\x0D\0\x02\x4D\x10\0\x0ANEM067121\0");
+        assert_eq!(save[28..], *b"\x59\x14\0\x10NEMU34408067121\0");
+        requests.hear(0, &from_phone(0x1B, &[0x0E, 0]));
+        assert_eq!(requests.due(u64::MAX), None);
+
+        // the next start: the same numbers, with other padding
+        requests.set_serials(&identity);
+        requests.hear(0, &from_phone(MODE, &[0xF0, 0x15, 1]));
+        requests.due(DELAY_INSNS).unwrap();
+        let mut blocks = save[12..].to_vec();
+        blocks[14..16].fill(0xFF);
+        requests.hear(0, &from_phone(0x1B, &[&[0x0C, 0, 2], &blocks[..]].concat()));
+        assert_eq!(requests.due(u64::MAX), None);
+    }
+}

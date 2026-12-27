@@ -72,7 +72,7 @@ use std::sync::{Arc, Mutex};
 
 use nemu_core::Component;
 
-use crate::{intc::IntcState, note, MmioLog, PhysBus, TimersState, CPU_HZ};
+use crate::{intc::IntcState, note, requests::Requests, MmioLog, PhysBus, TimersState, CPU_HZ};
 
 pub(crate) const START: u32 = 0x2003_2D18;
 /// Base of the doorbell block.
@@ -103,18 +103,18 @@ const POSITION: [u32; 4] = [2, 6, 3, 7];
 const DSP_OFFSET: u32 = 0x1000_0000;
 
 /// The device number of the DSP on medium 0x12, the MDI link (0xF04535CA) \[M\].
-const DEVICE: u8 = 0x7C;
-const MEDIUM: u8 = 0x12;
+pub(crate) const DEVICE: u8 = 0x7C;
+pub(crate) const MEDIUM: u8 = 0x12;
 /// Resource of the alive poll (0xF0456070) \[M\].
 const ALIVE: u8 = 0xDA;
 /// Resource of the DSP's side of the MTC, the phone's mode server (0xF044A9B0) \[M\].
-const MODE: u8 = 0xE6;
+pub(crate) const MODE: u8 = 0xE6;
 /// Resource of the DSP's audio side (0xF02AFAC8, 0xF0119E20) \[M\].
 const AUDIO: u8 = 0xF3;
 
 /// Time the DSP takes to start, for each step of the link setup, and to answer
 /// \[I\]. It must not be 0: the handlers clear their line at the end.
-const DELAY_INSNS: u64 = CPU_HZ as u64 / 1000;
+pub(crate) const DELAY_INSNS: u64 = CPU_HZ as u64 / 1000;
 
 /// Rate of the music, and of the clock for everything the DSP plays.
 pub const SAMPLE_RATE: u64 = 48_000;
@@ -263,6 +263,8 @@ impl Stream {
 
 #[derive(Default)]
 pub struct DspState {
+    /// What nemu asks of the phone.
+    pub(crate) requests: Requests,
     /// When line 23 goes up next.
     link_at: Option<u64>,
     /// The CPU rang for a message.
@@ -425,6 +427,7 @@ impl DspState {
             }
             _ => return None,
         };
+        self.requests.hear(now, &bytes);
         if let Some(a) = answer(&bytes) {
             self.send(now + DELAY_INSNS, &a);
         }
@@ -447,6 +450,9 @@ impl DspState {
 
     /// Bring the DSP up to `now`: take what the CPU sent, deliver what is due.
     pub(crate) fn poll(&mut self, now: u64, bus: &mut PhysBus, intc: &mut IntcState) {
+        while let Some(message) = self.requests.due(now) {
+            self.send(now, &message);
+        }
         if self.link_at.is_some_and(|t| t <= now) {
             self.link_at = None;
             self.raised |= LINK;

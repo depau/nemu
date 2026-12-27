@@ -9,6 +9,46 @@ the path of the `.mcusw` if it is not in `firmware/`). It goes on from the state
 last run left in `target/`; the first line it prints says where. Delete that directory for a
 first boot, which is what the entries before "settings survive" describe.
 
+## 2026-12-27 (afternoon): an identity of its own, and a SIM
+
+**Result:** the phone gets its IMEI, Bluetooth address and serial numbers from the host, and can
+start with the fake SIM that the firmware contains. How both were found is in the
+[internet report](../research/2026-12-27-rm561-internet.md), sections 12 and 13. All runs have the
+synthetic DRM key.
+
+> **To know (user), nothing blocks:**
+>
+> - The first start with the SIM deletes the phone's call log. The machine starts without a SIM
+>   unless the host asks for it.
+> - "My Nokia" opens by itself at the start with a SIM, until the user dismisses it once.
+
+```sh
+cargo run --release --example nemu-boot-rm561 -- <mcusw> 10500000000 sim
+```
+
+`sim` has a state directory and frames of its own. The other scripts start without a SIM, as
+before, so their keys still fit. The example's identity never changes. Seen with it \[H\]:
+
+| Phone | Start | Home screen | `*#06#` |
+|---|---|---|---|
+| new | no question about the SIM; date and time, then "My Nokia" | yes | 004400001409174 |
+| the same, second start | no question, no "My Nokia" | yes | the same |
+| used without a SIM and without an IMEI before this | no question; "My Nokia" once | yes, not restricted | the same |
+| that one with another identity | no question | yes | the new IMEI |
+
+- **Bluetooth:** the firmware writes the address to the chip with 0xFC01, instead of
+  00:02:5B:00:A5:A5.
+- **Serial numbers:** nemu reads them at every start (resource 0x1B) and has the firmware save them
+  if they differ. On the second start it found them and wrote nothing.
+- **SIM:** the server for cards accepts the 6th try on a used phone, at 284 M, and the 12th on a
+  new one, at 427 M.
+- **Without an identity** the request for the IMEI fails and the firmware takes its own default.
+  A new and a used phone start normally, with and without the SIM; none is restricted.
+- **Random numbers:** secure-ROM service 0x0A, asked once at the start for the seed of `rand`, now
+  gives numbers from 32 bytes of the host. The example's are fixed.
+- **`java`:** the screens are the same as without an identity, byte for byte, except those of
+  the running game. There only the food and the plants lie elsewhere. The state hash is new.
+
 ## 2026-12-27 (noon): the first Java game runs
 
 **Result: yes, a Java game is reachable.** Snake III, one of the games in the phone's own

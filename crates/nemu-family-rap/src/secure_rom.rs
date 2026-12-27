@@ -23,8 +23,29 @@
 //! PA_CRYPT for a key and resets the phone if it gets fewer than 16 bytes; every
 //! error ends there (0xF0750830) \[M\]. With [`RapMachine::synthetic_drm_key`] set
 //! nemu answers this one request with [`SYNTHETIC_DRM_KEY`]. It is off by default.
+//!
+//! # The phone's identity
+//!
+//! With a [`RapMachine::set_identity`] two more requests are answered:
+//!
+//! | Number | Request |
+//! |---|---|
+//! | IMEI | service 0x1B, item 1 in `r2`: 8 bytes to `r3` (0xF0401E1E) \[M\] |
+//! | Bluetooth address | service 0x12, PA_ESN, operation 0x21, name "BT_ID": status 1, then 6 bytes, last one first (0xF040177C, 0xF03F47AA) \[M\] |
+//!
+//! Without one the firmware uses its defaults. For the IMEI it needs an error for that
+//! (0xF03F4740) \[M\]; success would leave it with whatever its buffer held, and most values
+//! lock the phone, see [`crate::identity`].
+//!
+//! # Random numbers
+//!
+//! Service 0x0A fills `r3` bytes at `r2` (0xF0401A5A) \[M\]; that they should be random follows
+//! from the callers \[I\]. nemu takes them from a ChaCha20 stream, see
+//! [`RapMachine::set_random_seed`]. Without a seed the call fails and the buffer stays as it
+//! is. The first caller, which seeds `rand`, does not look at the result (0xF04CEED8) \[M\].
 
 use crate::{RapMachine, Region};
+use chacha20::rand_core::Rng;
 use nemu_cpu_arm926::RegisterARM;
 
 /// The Thumb entry, as the firmware stores it (bit 0 = Thumb).
@@ -42,6 +63,10 @@ const PA_CRYPT: u32 = 0x0005_01D0;
 /// The command for the DRM key: operation 12 (byte 2), item 15 (`+4`), variant 1
 /// (`+8`) and 16 bytes of input (`+0x10`) (0xF0750824, 0xF0401BEC) \[M\].
 const DRM_KEY_COMMAND: [u32; 4] = [12, 15, 1, 16];
+/// PA_ESN in the flash: PASUBTOC at 0x492C0, offset 0x1A0 \[H\].
+const PA_ESN: u32 = 0x0004_9460;
+/// The command for the Bluetooth address: operation 0x21 (byte 2), then the name at `+4`.
+const BT_ID_COMMAND: [u32; 3] = [0x21, u32::from_le_bytes(*b"BT_I"), b'D' as u32];
 
 /// One call through the gateway.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,31 +117,81 @@ impl RapMachine {
         if self.synthetic_drm_key && service == Some(0x12) && args[2] == PA_CRYPT {
             self.answer_drm_key();
         }
+        if service == Some(0x12) && args[2] == PA_ESN {
+            self.answer_bluetooth_address();
+        }
+        let done = match service {
+            Some(0x0A) => self.answer_random(args[2], args[3]),
+            Some(0x1B) if args[2] == 1 => self.answer_imei(args[3]),
+            _ => true,
+        };
 
-        // ponytail: success for every service; replace per service once the
+        // ponytail: success for every other service; replace per service once the
         // call log shows a caller that needs real output.
-        let call = SecureCall { icount: self.cpu.icount, service, args, at_r2, ret: 1, caller };
+        let call = SecureCall { icount: self.cpu.icount, service, args, at_r2, ret: done.into(), caller };
         self.secure_calls.push(call);
         self.cpu.reg_write(RegisterARM::R0, call.ret.into()).unwrap();
         self.cpu.set_pc(caller.into()).unwrap();
     }
 
-    /// Give out [`SYNTHETIC_DRM_KEY`] if PA_CRYPT is asked for the DRM key.
-    fn answer_drm_key(&mut self) -> Option<()> {
-        let sp = self.cpu.reg_read(RegisterARM::SP).unwrap() as u32;
-        let stack = self.cpu.physical(sp)?;
+    /// A word of RAM.
+    fn ram_word(&self, addr: u32) -> Option<u32> {
         let mut bus = self.bus.borrow_mut();
-        let mut word = |addr: u32| match bus.classify(addr) {
+        match bus.classify(addr) {
             Region::Ram => bus.load(addr).ok().map(u32::from_le_bytes),
             _ => None,
+        }
+    }
+
+    /// Where the command and the result of a call to service 0x12 are.
+    fn application_call(&mut self) -> Option<(u32, u32)> {
+        let sp = self.cpu.reg_read(RegisterARM::SP).unwrap() as u32;
+        let stack = self.cpu.physical(sp)?;
+        Some((self.ram_word(stack)?, self.ram_word(stack + 4)?))
+    }
+
+    /// Write this many random bytes there. False if there is no seed.
+    fn answer_random(&mut self, at: u32, count: u32) -> bool {
+        let Some(random) = &mut self.random else {
+            eprintln!("warning: the firmware asked for {count} random bytes, but the host gave no seed");
+            return false;
         };
-        let (command, result) = (word(stack)?, word(stack + 4)?);
+        let mut bytes = vec![0; count as usize];
+        random.fill_bytes(&mut bytes);
+        self.write_ram(at, &bytes);
+        true
+    }
+
+    /// Write the IMEI there. False if there is none.
+    fn answer_imei(&mut self, at: u32) -> bool {
+        let Some(imei) = self.identity.imei.map(|i| i.packed()) else { return false };
+        self.write_ram(at, &imei);
+        true
+    }
+
+    /// Give out the Bluetooth address if PA_ESN is asked for it.
+    fn answer_bluetooth_address(&mut self) -> Option<()> {
+        let mut address = self.identity.bluetooth?.0;
+        let (command, result) = self.application_call()?;
+        let asked = [self.ram_word(command)? >> 16 & 0xFF, self.ram_word(command + 4)?, self.ram_word(command + 8)?];
+        if asked != BT_ID_COMMAND {
+            return None;
+        }
+        address.reverse();
+        self.write_ram(result + 4, &address);
+        self.write_ram(result, &1u32.to_le_bytes());
+        Some(())
+    }
+
+    /// Give out [`SYNTHETIC_DRM_KEY`] if PA_CRYPT is asked for the DRM key.
+    fn answer_drm_key(&mut self) -> Option<()> {
+        let (command, result) = self.application_call()?;
+        let word = |addr| self.ram_word(addr);
         let asked = [word(command)? >> 16 & 0xFF, word(command + 4)?, word(command + 8)?, word(command + 16)?];
         if asked != DRM_KEY_COMMAND {
             return None;
         }
         let buffer = word(result + 4)?;
-        drop(bus);
         self.write_ram(buffer, &SYNTHETIC_DRM_KEY);
         self.write_ram(result, &1u32.to_le_bytes());
         self.write_ram(result + 8, &(SYNTHETIC_DRM_KEY.len() as u32).to_le_bytes());

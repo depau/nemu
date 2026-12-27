@@ -112,7 +112,7 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
     // arguments; result in r0. Taurus describes the same descriptor on the X3-00.
     // The firmware maps RAM over the first 1K of the page only (vectors).
     component "secure-rom" evidence="H" gateway-va=0xFFFF0808 {
-        // Not the real ROM: every service returns 1 and fills no buffer.
+        // Not the real ROM: every service returns 1 and fills no buffer, except those below.
         // The callers compare with 1; lori47 returns 1, Taurus does for 0x14.
         hle "return-1" evidence="M"
         service-offset 0x0E evidence="H"
@@ -121,6 +121,15 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
         // item 15, variant 1 is the key of the DRM database (0xF07507FC). See
         // synthetic-drm-key. Items such as 0x65 are asked for too and not answered.
         pa-crypt-flash 0x501D0 evidence="H"
+        // The phone's identity comes from the host, see docs/research/2026-12-27-rm561-internet.md
+        // section 13. Service 0x1B with r2 = 1 writes the IMEI, 8 bytes, to r3 (0xF0401E1E).
+        // Operation 0x21 of PA_ESN with the name "BT_ID" gives the Bluetooth address
+        // (0xF040177C). nemu refuses the first if it has no IMEI; the firmware then uses
+        // its default (0xF03F4740).
+        imei-service 0x1B evidence="M"
+        // Fills r3 bytes at r2 (0xF0401A5A). From a seed of the host; fails without one.
+        random-service 0x0A evidence="I"
+        pa-esn-flash 0x49460 evidence="H"
     }
 
     // ---- RAP peripherals ----
