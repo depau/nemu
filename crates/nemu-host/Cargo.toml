@@ -23,6 +23,8 @@ smoltcp = { version = "0.14", default-features = false, features = ["std", "medi
 # Exported phones. Only what they need: one way to compress.
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
 flate2 = "1"
+# The archives in Nokia's installers. Only to read them, and only what they need.
+sevenz-rust2 = { version = "0.30", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs", "process"] }
@@ -30,3 +32,6 @@ rustix = { version = "1", features = ["fs", "process"] }
 # Elsewhere the phones run in the interpreter.
 [target.'cfg(all(any(target_os = "linux", target_os = "android"), any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
 nemu-jit = { path = "../nemu-jit", features = ["cranelift"] }
+
+[dev-dependencies]
+sevenz-rust2 = { version = "0.30", default-features = false, features = ["compress"] }

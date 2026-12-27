@@ -54,7 +54,7 @@ fn piece_name(n: u32) -> String {
 }
 
 /// How far an export or import is, for another thread, which can also stop it.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Progress {
     pub done: AtomicU64,
     pub total: AtomicU64,
@@ -62,7 +62,7 @@ pub struct Progress {
 }
 
 impl Progress {
-    fn more(&self, bytes: usize) -> Result<(), Stopped> {
+    pub(super) fn more(&self, bytes: usize) -> Result<(), Stopped> {
         self.done.fetch_add(bytes as u64, Ordering::Relaxed);
         if self.cancelled.load(Ordering::Relaxed) { Err(Stopped::Cancelled) } else { Ok(()) }
     }
@@ -97,7 +97,7 @@ impl From<String> for Stopped {
     }
 }
 
-fn stop(sentence: impl Into<String>) -> Stopped {
+pub(crate) fn stop(sentence: impl Into<String>) -> Stopped {
     Stopped::Failed(sentence.into())
 }
 
@@ -136,7 +136,7 @@ fn pieces(file: &mut File, size: u64) -> io::Result<Vec<u32>> {
 }
 
 /// How much more fits there. `None` if this system does not say it.
-fn room(folder: &Path) -> Option<u64> {
+pub(super) fn room(folder: &Path) -> Option<u64> {
     #[cfg(unix)]
     return rustix::fs::statvfs(folder).ok().map(|s| s.f_bavail * s.f_frsize);
     #[cfg(not(unix))]

@@ -6,10 +6,16 @@
 mod about;
 mod dct3;
 mod fpsx;
+mod games;
+mod languages;
 mod service;
+mod vpl;
 
 pub use about::{about_file, about_flash, About, Part};
 pub use dct3::{about_fls, is_fls, load_fls, Dct3Error};
+pub use games::games;
+pub use languages::languages;
+pub use vpl::{colour, Variant};
 pub use fpsx::{load_fpsx, Certificate, FpsxError, FpsxImage, FpsxRecord};
 pub use service::{about_service, is_service, join_service};
 

@@ -63,20 +63,35 @@ A file without mistakes can still describe a phone that does not work. Then the 
 
 ## Firmware
 
-A profile fits every firmware for its model. Nemu was tested with 9.98 for the 2700.
+A profile fits every firmware for its model. For the 2700, Nemu was tested with 9.95, 9.97 and 9.98. 7.15, 7.80, 7.81, 9.80 and 9.96 start and reach the home screen; more was not tried with them.
 
 A firmware of the family `rap` is a set of three files. Nemu knows them by what is in them. Their names do not matter.
 
 | Part | Usual ending | What Nemu reads in it |
 |---|---|---|
 | Program | `.mcusw` | model, version, date |
-| Languages: the texts and fonts | `.ppm_…` | the same, and the letters of the language pack, such as "MH" |
-| Content: pictures, sounds, games | `.image_…` | the same, and its name, such as "mh_black" |
+| Languages: the texts and fonts | `.ppm_…` | the same, the letters of the language pack, such as "MH", and its languages |
+| Content: pictures, sounds, games | `.image_…` | the same, its name, such as "mh_black", and its games |
 
 - The three must be for the same model and version. Several contents for one version make several firmwares, which share the other files on the disk.
 - The product code is in none of the files. It is in the list of the package (`.vpl`), and Nemu shows it if that file is added with the others. If there are several language packs, the list also says which one belongs to which content.
-- Which languages a pack has is not known, because its texts are compressed.
+- If a network has its own content, the name of the network can stand in the place of the version. The version is then that of the preinstalled part in the same file.
 - A phone gets its firmware at its first start. After that it is in its flash, and the phone keeps it until it is erased.
+
+### From an installer
+
+Nokia's firmware is on the internet in installers for its service program. Nemu takes them as they are: the installer (`.exe`), its archive (`.dpc`, a 7z), and a `.zip` with installers or with the plain files. It shows what is in them, and unpacks only what the user has chosen. For one variant from an installer of 129 MB that takes about 3 seconds and 140 MB of memory, on an Android emulator with 2 GB. A phone is slower.
+
+`models/*-installers.txt` list what is in the files that the profiles link to: product codes, versions, languages, games. They hold no firmware. With them
+
+- Nemu can tell which file to download for a language or a game, and which ones it suggests. The links are the `file` lines in `firmware-links`;
+- a known `.zip` with many installers needs no unpacking before the user has chosen.
+
+A new list is made by `cargo run --release -p nemu-host --example installers -- ARCHIVE.zip RM-561 > models/rm561-installers.txt`. It reads every file, and leaves out damaged installers. In the archive for the 2700 that is one of 55, `rm561_CareDP_9.1_OperatorDP.exe`: its content does not have the check sum that the installer names, and 7-Zip cannot read it either.
+
+In the code: `crates/nemu-host/src/package.rs` reads the installers, `phones/packages.rs` beside it unpacks and adds, `installers.rs` has the lists.
+
+### Contents that behave differently
 
 Tried on 2026-12-27 with the three contents of the 9.98 package:
 

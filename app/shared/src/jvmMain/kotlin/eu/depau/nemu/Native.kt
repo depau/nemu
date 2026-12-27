@@ -625,14 +625,17 @@ internal object Native {
      * - `firmwareParts`: the files that a firmware for this model needs, `[{"name": "Program", "ending": ".mcusw"}, …]`.
      *   `ending` is how the name usually ends, with "…" for what is different in each package. Only a hint
      *   for the user: Nemu looks at the content.
-     * - `firmwareLinks`: pages where the user can get firmware, from the model's file, which can be a stranger's. Show
+     * - `firmwareLinks`: pages where the user can get firmware, from the model's file, which can be a stranger's. See also [knownFirmware]. Show
      *   `host` beside `label`, and only open `address` in the browser, never download it. Always `https://`.
      * - `firmwares`: those that phones can be made from, the newest version first. Any firmware for the model will do;
-     *   Nemu was tested with 9.98. What tells two of the same version apart is `languages` and `content`:
-     *   - `languages`: the letters of the language pack. Which languages these are cannot be read.
+     *   Nemu was tested with 9.95, 9.97 and 9.98. What tells two of the same version apart is `languages` and `content`:
+     *   - `languages`: the letters of the language pack. `speaks`: the languages in it, as in BCP 47, such as
+     *     ["en", "fr", "de", "it"], or []. `games`: the names of the games in it, or [] if Nemu cannot see them.
      *   - `content`: the name that the maker gave to the pictures, sounds and games. Not for translation.
      *   - `products`: the product codes that it was made for, if the list of the package (.vpl) was added with
-     *     it, else empty.
+     *     it, else empty. `descriptions`: what Nokia wrote to each of them, or "".
+     *   - `changed`: who changed it, as in [knownFirmware], or null if Nemu knows of nobody.
+     *   - `colour`: from these descriptions, as in [openPackage], or "".
      *   - `bundled`: it came with the app.
      *   - `phones`: the ids of the phones that were made with it, and are to start with it once they are erased.
      */
@@ -697,6 +700,81 @@ internal object Native {
      */
     @Throws(IOException::class)
     external fun addFirmware(paths: Array<String>): String
+
+    /**
+     * Begin to look into a file as it can be downloaded: an installer of Nokia (.exe), or an archive (.zip, .7z,
+     * .dpc). Nothing of it is unpacked that the user has not chosen. Returns the number of a [job].
+     *
+     * @param path of the file, or "fd:87" for a file descriptor that the app has open; it can be closed after
+     *   this call. The file itself has to stay until [closePackage].
+     * @param name for the messages.
+     *
+     * The result of the job:
+     * ```
+     * {"package": 7, "variants": [{"id": "0581007 9.97", "product": "0581007", "model": "RM-561", "version": "9.97",
+     *   "description": "EURO AE GRAY LATIN AUSTRI", "colour": "grey", "languages": ["en", "fr", "de", "it"],
+     *   "games": ["Diamond Rush", "Rally 3D", "Snake III"], "size": 34737585,
+     *   "firmwareId": "", "missing": []}, …],
+     *  "installers": [{"name": "rm561_CareDP_12.00_NDT_09.97.exe", "size": 129214454}, …]}
+     * ```
+     * - `package`: for the calls below. 0: this is no package, use [addFirmware]. Nothing else is there then, but
+     *   perhaps `"copy": true`: this descriptor cannot be read at any place, so copy it to a file first. Both are
+     *   known at once.
+     * - `variants`: what can be added, the newest version first. A .zip can have several installers. Nemu knows
+     *   by itself what is in those of the archive that it names as a source, see [knownFirmware], so they need
+     *   not be opened first.
+     *   - `id`: the same in every package and in every version of Nemu. If it is "*", there is nothing to choose:
+     *     add all, as from a folder. Then the others are empty.
+     *   - `product`: the code under the battery of the phone.
+     *   - `description`: as Nokia wrote it, which is cut off. Not for translation.
+     *   - `languages`: as in BCP 47, such as "en" or "zh-TW", if Nemu knows this variant, else empty.
+     *   - `games`: the names of those that a new phone has with it, also only if Nemu knows this variant.
+     *   - `colour`: "black", "grey", "red", "blue", "white", "pink", "silver", or "" if the description names none.
+     *   - `size`: how many bytes will be read for it at most, about.
+     *   - `firmwareId`: its id in [models] if it is there already, else "".
+     *   - `missing`: names of the `firmwareParts` that are neither in the package nor here. It cannot be added then.
+     * - `installers`: those in a .zip that Nemu does not know, for [openInstaller]. This or `variants` can be missing.
+     *
+     * It fails with a sentence for the user if there is no firmware in it, or if it is damaged.
+     */
+    @Throws(IOException::class)
+    external fun openPackage(path: String, name: String): Long
+
+    /**
+     * Begin to look into one of the `installers` of a package. Returns the number of a [job], whose result is
+     * like that of [openPackage], with `variants`. They take the place of those of the installer before.
+     */
+    external fun openInstaller(`package`: Long, name: String): Long
+
+    /**
+     * Begin to add these variants, by `id`. Returns the number of a [job]; its result is that of [addFirmware].
+     * If it is cancelled, those that are complete stay. It needs space for a moment, up to 200 MB for a .zip.
+     */
+    external fun addFromPackage(`package`: Long, ids: Array<String>): Long
+
+    /** The user is done with this package. What still runs with it ends as if it was cancelled. */
+    external fun closePackage(`package`: Long)
+
+    /**
+     * The firmware for a model that is known to be on the internet, and in which installer, so that the user can
+     * download only that one. The newest version first; [] if nothing is known.
+     * ```
+     * [{"id": "0581007 9.97", "product": "0581007", "version": "9.97", "description": "EURO AE GRAY LATIN AUSTRI",
+     *   "colour": "grey", "languages": ["en", "fr", "de", "it"], "games": ["Diamond Rush", …], "suggested": 2,
+     *   "installer": "rm561_CareDP_12.00_NDT_09.97.exe", "size": 129214454, "address": "https://archive.org/…",
+     *   "unpack": false, "changed": null, "host": "archive.org", "label": "Internet Archive, free account needed"}, …]
+     * ```
+     * - `id`: the same as in [openPackage], so what the user chose here can be added there without a question. The
+     *   3310's file is no package: give it to [addFirmware]. Its `product` is empty.
+     * - `changed`: null, or `{"by": "RetroHack", "from": "5.57"}` if somebody has changed the firmware of the maker.
+     *   Then `description` says what is different, in English.
+     * - `unpack`: Nemu cannot unpack this file, a .rar. The user has to do it.
+     * - `suggested`: 0, or 1 and up for a few that Nemu suggests, in this order.
+     * - `size`: of the download.
+     *
+     * Show `host` and `label`, and only open `address` in the browser, as with `firmwareLinks` in [models]. This one is always from Nemu itself.
+     */
+    external fun knownFirmware(model: String): String
 
     /**
      * Remove a firmware. Phones that have contents go on without it; the others, and those that are erased

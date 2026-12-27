@@ -20,6 +20,8 @@ Not legal advice. Working position shared by every surveyed project; nothing her
 ### Nokia 2700 classic (RM-561)
 
 - archive.org `Nokia_BB5_firmwares` → `non-Symbian/2700c RM-561.zip` (2.8 GB, free IA account required; seen 2026-12-27). Final firmware 09.98 (2010-06-09). Files: `rm561__09.98.mcusw`, `.ppm_mh`, `.image_mh_blac`; unencrypted.
+- Without an account: archive.org `n_2700-rm-561-9.98.zip`, 9.98 for India (36 MB; seen 2026-12-27).
+- What is in each of the 55 installers of the 2.8 GB: `models/rm561-installers.txt`. One is damaged.
 - Official Nokia download backend shut down ~April 2013 (NaviFirm/Care Suite era); no official channel exists.
 - A dump from the user's own dead unit (once revived) would also carry the per-unit RPL certificates (IMEI, product code).
 

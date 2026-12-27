@@ -4,6 +4,7 @@ One KDL file for each model of phone. Nemu builds the phone from it. What belong
 
 - [rm561.kdl](rm561.kdl): Nokia 2700 classic
 - [nhm5.kdl](nhm5.kdl): Nokia 3310
+- `*-installers.txt`: what is in the files that they link to
 
 ## Format
 
@@ -23,6 +24,7 @@ model "RM-561" format=1 family="rap" name="Nokia 2700 classic" {
 
 - `model`: the maker's code, with letters, digits, `.`, `_` and `-`. `format` is always 1. `family` says which chipset it is, `name` is for the user.
 - `firmware-links`: up to 16 pages where a user can get firmware for this model; can be left out. Each `link` has the address and what is there, up to 100 letters. Only `https://`, up to 500 letters. Nemu shows the text with the name of the host, and only opens the page in the browser: it never downloads firmware.
+  - `file` instead of `link` leads to single files: `file "https://example.org/{file}" "free account" "0581007 9.97"`. The name of the file goes to the place of `{file}`. Behind the text come the firmwares to suggest, by product code and version. They must be in one of the lists `*-installers.txt` in this folder, and the program must know the list.
 - `component`: a part of the phone. If there are several of a kind, each needs an `id`.
 - A fact is a name with one or more values: whole numbers up to 0xFFFFFFFF, texts in quotes, `#true` or `#false`. A fact with one value can also stand behind the component, as `width=240`.
 - `//` starts a comment, `\` at the end of a line continues it. Other things that KDL has, such as `/-` or types in brackets, are not used here.

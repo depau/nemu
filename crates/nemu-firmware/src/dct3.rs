@@ -5,7 +5,7 @@
 //! − 0x200000. Boot sector images are the 2 MB full-flash form; MCU-only
 //! and PPM-only files exist and are placed by their own offsets.
 
-use crate::{About, FlashChunk, Part};
+use crate::{languages, About, FlashChunk, Part};
 use std::path::Path;
 
 #[derive(Debug, thiserror::Error)]
@@ -71,7 +71,7 @@ pub fn about_fls(image: &[u8]) -> Option<About> {
     if !end.starts_with("(c) ") || model.is_empty() || version.is_empty() {
         return None;
     }
-    let pack = image.chunks(0x1_0000).find(|block| block.starts_with(b"PPM\0"));
+    let pack = (0..image.len()).step_by(0x1_0000).map(|at| &image[at..]).find(|block| block.starts_with(b"PPM\0"));
     Some(About {
         part: Part::Program,
         model: model.into(),
@@ -79,6 +79,8 @@ pub fn about_fls(image: &[u8]) -> Option<About> {
         version: version.strip_prefix("V ").map_or(version, |v| v.trim_start_matches('0')).into(),
         date: format!("20{y0}{y1}-{m0}{m1}-{d0}{d1}"),
         name: pack.and_then(|pack| text(&pack[0x28..])).unwrap_or_default().into(),
+        languages: pack.map(languages).unwrap_or_default(),
+        games: Vec::new(),
     })
 }
 
@@ -117,7 +119,7 @@ mod tests {
         put(0x14_0028, b"N\0");
         let [model, version, date, name] = ["NHM-5", "5.79", "2002-11-11", "N"].map(String::from);
         assert!(is_fls(&image[..0x40], image.len() as u64));
-        assert_eq!(about_fls(&image), Some(About { part: Part::Program, model, version, date, name }));
+        assert_eq!(about_fls(&image), Some(About { part: Part::Program, model, version, date, name, languages: Vec::new(), games: Vec::new() }));
 
         // whatever is in it, nothing happens
         for bad in [&[0, 0x3C, 0xFF, 0xFF][..], &[0xFF; 4], &[0; 4], &[0, 0x20, 0, 0x3C]] {

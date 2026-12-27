@@ -1,0 +1,13 @@
+# The files that can be downloaded alone, see crates/nemu-host/src/installers.rs.
+model NHM-5
+installer 1900544 930777c1 3310 v6.39 Converted MCU+PPM B.fls
+- 6.39 en,de,fr,it,nl,tr -
+installer 1110964 52616bfe 3310_retrohack_1.00.zip
+changed ff2c5a85 5.57 RetroHack
+- 1.00 en,pl - 27 more games, 64 more ringing tones, Net Monitor
+installer 941237 f23c9bbe 3310_v6.07FULLmod.rar
+changed 6082d2ff 6.07 ShadoW
+- 6.07 ru,en - Mod 4: 67 tunes, a clock as screen saver, a light that blinks with the tune
+installer 939256 3ee1ab44 3310_v6.33FULLmod.rar
+changed d9721127 6.33 ShadoW
+- 6.33 ru,en - Mod 3: 65 tunes, a light that blinks with the tune

@@ -1,0 +1,5 @@
+# A package that somebody has unpacked and put on the internet alone, see crates/nemu-host/src/installers.rs.
+model RM-561
+games Rally 3D; Snake III; Sudoku
+installer 36306175 799bc37b N_2700 (RM-561) 9.98.zip
+0579811 9.98 en,hi,gu,mr 0 INDIA MH BLAC HINDI OVERALL

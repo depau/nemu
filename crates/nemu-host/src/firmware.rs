@@ -19,14 +19,14 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use nemu_firmware::{about_file, about_fls, is_fls, load_fpsx, About, Part};
+use nemu_firmware::{about_file, about_fls, is_fls, load_fpsx, About, Part, Variant};
 use serde_json::{json, Value};
 
 use crate::model::Model;
 use crate::storage::{self, reason};
 
 /// No file of a firmware is longer: twice the largest flash.
-const MAX_FILE: u64 = 256 << 20;
+pub(crate) const MAX_FILE: u64 = 256 << 20;
 /// Folders in folders.
 const DEPTH: usize = 8;
 
@@ -40,12 +40,17 @@ pub struct Firmware {
     pub version: String,
     /// Year, month and day.
     pub date: String,
-    /// The letters of the language pack. Which languages that are is not known.
+    /// The letters of the language pack.
     pub languages: String,
+    /// The languages in it, as in BCP 47.
+    pub speaks: Vec<String>,
+    /// The names of the games in the content.
+    pub games: Vec<String>,
     /// The name of the content, such as "mh_black".
     pub content: String,
-    /// The product codes that the package names for it, if it had its list with it.
-    pub products: Vec<String>,
+    /// The product codes that the package names for it, each with Nokia's description, if it had
+    /// its list with it. The description can be empty.
+    pub products: Vec<(String, String)>,
     /// It came with the app.
     pub bundled: bool,
     /// CRC-32 of each part, in the order of [`Part::ALL`].
@@ -54,15 +59,17 @@ pub struct Firmware {
 
 impl Firmware {
     /// The files in the order of [`Part::ALL`]. If there is only one, everything is in it.
-    fn new(files: &[&Found], products: Vec<String>) -> Self {
-        let program = &files[0].about;
+    fn new(files: &[&Found], products: Vec<(String, String)>) -> Self {
+        let (program, texts) = (&files[0].about, &files.get(1).unwrap_or(&files[0]).about);
         let parts: Vec<_> = files.iter().map(|f| f.crc).collect();
         Firmware {
-            id: format!("{:08x}", crc32(&parts.iter().flat_map(|crc| crc.to_be_bytes()).collect::<Vec<_>>())),
+            id: id_of(&parts),
             model: program.model.clone(),
             version: program.version.clone(),
             date: program.date.clone(),
-            languages: files.get(1).unwrap_or(&files[0]).about.name.clone(),
+            languages: texts.name.clone(),
+            speaks: texts.languages.clone(),
+            games: files.get(2).map(|f| f.about.games.clone()).unwrap_or_default(),
             content: files.get(2).map(|f| f.about.name.clone()).unwrap_or_default(),
             products,
             bundled: false,
@@ -72,6 +79,7 @@ impl Firmware {
 
     fn from_json(id: &str, model: &str, v: &Value) -> Option<Self> {
         let text = |key: &str| Some(v[key].as_str()?.to_owned());
+        let texts = |key: &str| v[key].as_array().into_iter().flatten().filter_map(|t| Some(t.as_str()?.to_owned())).collect();
         let parts = v["parts"].as_array()?.iter().map(|p| u32::from_str_radix(p.as_str()?, 16).ok());
         Some(Firmware {
             id: id.into(),
@@ -79,26 +87,51 @@ impl Firmware {
             version: text("version")?,
             date: text("date")?,
             languages: text("languages")?,
+            speaks: texts("speaks"),
+            games: texts("games"),
             content: text("content")?,
-            products: v["products"].as_array()?.iter().filter_map(|p| Some(p.as_str()?.to_owned())).collect(),
+            products: {
+                let product = |(i, p): (usize, &Value)| Some((p.as_str()?.to_owned(), v["descriptions"][i].as_str().unwrap_or_default().to_owned()));
+                v["products"].as_array()?.iter().enumerate().filter_map(product).collect()
+            },
             bundled: v["bundled"] == true,
             parts: parts.collect::<Option<Vec<_>>>().filter(|parts| !parts.is_empty())?,
         })
     }
 
+    /// Its files as in the list of a package, without a product code.
+    fn as_list(&self) -> Variant {
+        let files = Part::ALL.into_iter().zip(&self.parts).map(|(part, &crc)| (part, String::new(), crc)).collect();
+        Variant {
+            product: String::new(),
+            model: self.model.clone(),
+            version: self.version.clone(),
+            description: String::new(),
+            languages: Vec::new(),
+            games: Vec::new(),
+            files,
+        }
+    }
+
     pub(crate) fn to_json(&self) -> Value {
         json!({
-            "version": self.version, "date": self.date, "languages": self.languages, "content": self.content,
-            "products": self.products, "bundled": self.bundled, "parts": self.parts.iter().map(|&crc| name(crc)).collect::<Vec<_>>(),
+            "version": self.version, "date": self.date, "languages": self.languages, "speaks": self.speaks, "games": self.games, "content": self.content,
+            "products": self.products.iter().map(|p| &p.0).collect::<Vec<_>>(),
+            "descriptions": self.products.iter().map(|p| &p.1).collect::<Vec<_>>(), "bundled": self.bundled, "parts": self.parts.iter().map(|&crc| name(crc)).collect::<Vec<_>>(),
         })
     }
 
     /// The newest version first; 9.100 is newer than 9.98. Of one version, the lowest product code
     /// first: the plain model came before those for a country or a network.
-    fn order(&self) -> (std::cmp::Reverse<Vec<u32>>, &[String], &str, &str) {
+    fn order(&self) -> (std::cmp::Reverse<Vec<u32>>, &[(String, String)], &str, &str) {
         let numbers = self.version.split('.').map(|n| n.parse().unwrap_or(0)).collect();
         (std::cmp::Reverse(numbers), &self.products, &self.languages, &self.content)
     }
+}
+
+/// The id of a set with these parts.
+pub(crate) fn id_of(parts: &[u32]) -> String {
+    name(crc32(&parts.iter().flat_map(|crc| crc.to_be_bytes()).collect::<Vec<_>>()))
 }
 
 /// The name of a part in the store.
@@ -127,8 +160,8 @@ struct Look<'a> {
     /// Those that there are, one for each code.
     models: &'a [Arc<Model>],
     files: Vec<Found>,
-    /// The lists of packages (.vpl): product code, and the CRC-32 of all files.
-    lists: Vec<(String, Vec<u32>)>,
+    /// The lists of packages (.vpl).
+    lists: Vec<Variant>,
     /// One sentence for each file that cannot be used.
     problems: Vec<String>,
 }
@@ -169,7 +202,7 @@ impl<'a> Look<'a> {
             Err(e) => return problem(&format!("it cannot be read ({}).", reason(&e))),
         };
         if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("vpl")) {
-            self.lists.extend(fs::read_to_string(path).ok().and_then(|text| list(&text)));
+            self.lists.extend(fs::read_to_string(path).ok().and_then(|text| Variant::parse(&text)));
             return;
         }
         let Some(kind) = kind else {
@@ -224,19 +257,27 @@ impl<'a> Look<'a> {
             for texts in of(Part::Texts).filter(fits) {
                 for content in of(Part::Content).filter(fits) {
                     let files = [program, texts, content];
-                    let mut listed = self.lists.iter().filter(|l| l.1.contains(&content.crc)).peekable();
+                    let names = |list: &Variant, file: &Found| list.files.iter().any(|f| f.2 == file.crc || self.is_named(f, file));
+                    let mut listed = self.lists.iter().filter(|l| names(l, content)).peekable();
                     let any = listed.peek().is_some();
-                    let whole = listed.filter(|l| files.iter().all(|f| l.1.contains(&f.crc)));
-                    let mut products: Vec<_> = whole.map(|l| l.0.clone()).collect();
+                    let whole = listed.filter(|l| files.iter().all(|f| names(l, f)));
+                    let mut products: Vec<_> = whole.map(|l| (l.product.clone(), l.description.clone())).collect();
+                    let listed = !products.is_empty();
+                    products.retain(|p| !p.0.is_empty());
                     products.sort();
                     products.dedup();
-                    if !any || !products.is_empty() {
+                    if !any || listed {
                         sets.push((Firmware::new(&files, products), files.into()));
                     }
                 }
             }
         }
         sets
+    }
+
+    /// Some lists of Nokia have the check sum of another build, so the name has to do.
+    fn is_named(&self, (_, name, crc): &(Part, String, u32), file: &Found) -> bool {
+        file.path.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name)) && self.files.iter().all(|f| f.crc != *crc)
     }
 
     /// The versions with files that are in no set.
@@ -287,27 +328,28 @@ fn kind(path: &Path) -> io::Result<Option<Kind>> {
     let mut file = File::open(path)?;
     let size = file.metadata()?.len();
     let mut start = Vec::new();
-    file.by_ref().take(0x40).read_to_end(&mut start)?;
-    Ok(match start.first() {
-        Some(0xB2) if size <= MAX_FILE => Some(Kind::Fpsx),
-        _ if is_fls(&start, size) => Some(Kind::Fls),
-        _ => None,
-    })
+    file.by_ref().take(START as u64).read_to_end(&mut start)?;
+    Ok(kind_of(&start, size))
 }
 
-/// Product code and check sums in the list of a package.
-fn list(text: &str) -> Option<(String, Vec<u32>)> {
-    let all = |tag: &str| {
-        let (open, close) = (format!("<{tag}>"), format!("</{tag}>"));
-        let values = text.split(&open).skip(1).filter_map(|rest| Some(rest.split_once(&close)?.0.trim().to_owned()));
-        values.collect::<Vec<_>>()
-    };
-    let product = all("ProductCode").into_iter().next().filter(|p| p.len() <= 20 && p.bytes().all(|b| b.is_ascii_alphanumeric()))?;
-    Some((product, all("Crc").iter().filter_map(|crc| u32::from_str_radix(crc, 16).ok()).collect()))
+/// The same from the first [`START`] bytes.
+fn kind_of(start: &[u8], size: u64) -> Option<Kind> {
+    match start.first() {
+        Some(0xB2) if size <= MAX_FILE => Some(Kind::Fpsx),
+        _ if is_fls(start, size) => Some(Kind::Fls),
+        _ => None,
+    }
+}
+
+pub(crate) const START: usize = 0x40;
+
+/// Can a file with this start and size be a file of a firmware?
+pub(crate) fn may_be(start: &[u8], size: u64) -> bool {
+    kind_of(start, size).is_some()
 }
 
 /// As the lists have it: that of zip and Ethernet.
-fn crc32(bytes: &[u8]) -> u32 {
+pub(crate) fn crc32(bytes: &[u8]) -> u32 {
     const TABLE: [u32; 256] = {
         let mut table = [0; 256];
         let mut i = 0;
@@ -361,13 +403,28 @@ pub struct Added {
     pub problems: Vec<String>,
 }
 
+impl Added {
+    /// By the names of `Native.kt`.
+    pub fn to_json(&self) -> Value {
+        let ids = |sets: &[Firmware]| sets.iter().map(|f| json!({"model": f.model, "id": f.id})).collect::<Vec<_>>();
+        let incomplete = self.incomplete.iter().map(|i| {
+            let file = |f: &Option<PathBuf>| f.as_ref().map(|f| f.file_name().unwrap_or_default().to_string_lossy().into_owned());
+            let parts = i.files.iter().map(|(name, ending, f)| json!({"name": name, "ending": ending, "file": file(f)}));
+            json!({"model": i.model, "version": i.version, "parts": parts.collect::<Vec<_>>()})
+        });
+        json!({
+            "added": ids(&self.added), "known": ids(&self.known), "incomplete": incomplete.collect::<Vec<_>>(), "problems": self.problems,
+        })
+    }
+}
+
 /// Where files come from.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum From {
     User,
     App,
-    /// The folder of an earlier Nemu: move them instead of copying them.
-    Before,
+    /// A folder of Nemu's own: move them instead of copying them.
+    Own,
 }
 
 /// All firmwares. Whoever changes something has the lock of the list of phones.
@@ -382,7 +439,7 @@ impl Store {
         self.folder.join(model)
     }
 
-    fn part(&self, model: &str, crc: u32) -> PathBuf {
+    pub fn part(&self, model: &str, crc: u32) -> PathBuf {
         self.folder(model).join("parts").join(name(crc))
     }
 
@@ -406,12 +463,20 @@ impl Store {
 
     /// Add the sets in these files and folders, together with the files that are here already.
     pub fn add(&self, paths: &[PathBuf], from: From) -> Result<Added, String> {
+        self.add_listed(paths, from, Vec::new())
+    }
+
+    /// The same with lists that are in no file.
+    pub fn add_listed(&self, paths: &[PathBuf], from: From, lists: Vec<Variant>) -> Result<Added, String> {
         let mut look = Look::at(&self.models, paths);
+        look.lists.extend(lists);
         let new: Vec<u32> = look.files.iter().map(|f| f.crc).collect();
         let mut models: Vec<_> = look.files.iter().map(|f| f.about.model.clone()).collect();
         models.sort();
         models.dedup();
         let known: Vec<_> = models.iter().flat_map(|m| self.list(m)).collect();
+        // a content that is here already belongs to the texts that it has
+        look.lists.extend(known.iter().map(Firmware::as_list));
         look.files.extend(models.iter().flat_map(|m| self.parts(m, &known)).filter(|f| !new.contains(&f.crc)));
 
         let mut done = Added { problems: std::mem::take(&mut look.problems), ..Default::default() };
@@ -421,7 +486,13 @@ impl Store {
         for (mut set, files) in sets {
             set.bundled = from == From::App && files.iter().all(|f| new.contains(&f.crc));
             if let Some(before) = known.iter().find(|k| k.id == set.id) {
-                set.products.extend(before.products.iter().filter(|p| !set.products.contains(p)).cloned().collect::<Vec<_>>());
+                for product in &before.products {
+                    match set.products.iter_mut().find(|p| p.0 == product.0) {
+                        Some(p) if p.1.is_empty() => p.1.clone_from(&product.1),
+                        Some(_) => {}
+                        None => set.products.push(product.clone()),
+                    }
+                }
                 set.products.sort();
                 set.bundled |= before.bundled;
                 if set == *before {
@@ -430,14 +501,14 @@ impl Store {
                 }
             }
             for file in files {
-                self.store(file, from == From::Before).map_err(|e| reason(&e))?;
+                self.store(file, from == From::Own).map_err(|e| reason(&e))?;
             }
             let text = serde_json::to_vec_pretty(&set.to_json()).expect("it has only texts as keys");
             let path = self.folder(&set.model).join(format!("{}.json", set.id));
             storage::replace(&path, &text).map_err(|e| reason(&e))?;
             if known.iter().any(|k| k.id == set.id) { &mut done.known } else { &mut done.added }.push(set);
         }
-        if from == From::Before {
+        if from == From::Own {
             // what was in a set that is there already
             for file in look.files.iter().filter(|f| new.contains(&f.crc) && self.part(&f.about.model, f.crc).is_file()) {
                 let _ = fs::remove_file(&file.path);
@@ -477,8 +548,10 @@ impl Store {
                     Part::Content => &set.content,
                 };
                 let [model, version, date, name] = [model, &set.version, &set.date, name].map(String::from);
+                let languages = if part == Part::Texts || set.parts.len() == 1 { set.speaks.clone() } else { Vec::new() };
+                let games = if part == Part::Content { set.games.clone() } else { Vec::new() };
                 if found.iter().all(|f| f.crc != crc) {
-                    found.push(Found { path: self.part(&model, crc), crc, size: usize::MAX, about: About { part, model, version, date, name } });
+                    found.push(Found { path: self.part(&model, crc), crc, size: usize::MAX, about: About { part, model, version, date, name, languages, games } });
                 }
             }
         }
@@ -512,7 +585,23 @@ impl Store {
         let entries = fs::read_dir(self.folder(model)).into_iter().flatten().flatten();
         let old = |path: &PathBuf| path.is_file() && !path.extension().is_some_and(|e| e == "json" || e == "part");
         let files: Vec<_> = entries.map(|e| e.path()).filter(old).collect();
-        if files.is_empty() { Ok(()) } else { self.add(&files, From::Before).map(drop) }
+        if files.is_empty() { Ok(()) } else { self.add(&files, From::Own).map(drop) }
+    }
+
+    /// Before Nemu could read them, the sets did not say their languages and games.
+    pub fn read_again(&self, model: &str) -> Result<(), String> {
+        for mut set in self.list(model) {
+            let path = self.folder(model).join(format!("{}.json", set.id));
+            if fs::read_to_string(&path).is_ok_and(|text| text.contains("\"games\"")) {
+                continue;
+            }
+            let look = Look::at(&self.models, &self.files(&set));
+            set.speaks = look.files.iter().map(|f| &f.about.languages).find(|l| !l.is_empty()).cloned().unwrap_or_default();
+            set.games = look.files.iter().map(|f| &f.about.games).find(|g| !g.is_empty()).cloned().unwrap_or_default();
+            let text = serde_json::to_vec_pretty(&set.to_json()).expect("it has only texts as keys");
+            storage::replace(&path, &text).map_err(|e| reason(&e))?;
+        }
+        Ok(())
     }
 
     /// Add what came with the app, once: the user can remove it.
@@ -702,17 +791,30 @@ mod tests {
         let (chosen, store) = (temp.0.join("chosen"), store(&temp));
         let [program, texts, black] = set(&chosen, "9.98", "black");
         let other = part(&chosen, "ppm_e", Part::Texts, MODEL, "9.98", "E");
-        let crc = |path: &Path| format!("<File><Crc>{:08X}</Crc></File>", crc32(&fs::read(path).unwrap()));
+        let file = |(kind, path): (&str, &Path)| {
+            format!("<File><Name>x</Name><FileSubType>{kind}</FileSubType><Crc>{:08X}</Crc></File>", crc32(&fs::read(path).unwrap()))
+        };
         let list = |product: &str, texts: &Path| {
-            let files = [&program, texts, &black].map(crc).concat();
-            fs::write(chosen.join(format!("{product}.vpl")), format!("<ProductCode>{product}</ProductCode>{files}")).unwrap();
+            let files = [("Mcu", &*program), ("Ppm", texts), ("Content", &black)].map(file).concat();
+            fs::write(chosen.join(format!("{product}.vpl")), format!("<Description>RM_x</Description><ProductCode>{product}</ProductCode>{files}")).unwrap();
         };
         list("0579811", &other);
         list("0579812", &other);
         store.add(&[chosen.clone()], From::User).unwrap();
         let sets = store.list(MODEL);
         assert_eq!(sets.len(), 1, "not with {texts:?}");
-        assert_eq!((&sets[0].languages[..], &sets[0].products[..]), ("E", &["0579811".to_owned(), "0579812".to_owned()][..]));
+        assert_eq!((&sets[0].languages[..], &sets[0].products[..]), ("E", &["0579811", "0579812"].map(|p| (p.to_owned(), "RM x".to_owned()))[..]));
+    }
+
+    #[test]
+    fn a_list_with_a_wrong_check_sum_names_the_file() {
+        let temp = Temp::new("firmware-wrong-list");
+        let (chosen, store) = (temp.0.join("chosen"), store(&temp));
+        let names = set(&chosen, "9.98", "black").map(|f| f.file_name().unwrap().to_str().unwrap().to_owned());
+        let files: String = names.iter().zip(["Mcu", "Ppm", "Content"]).map(|(name, kind)| format!("<File><Name>{name}</Name><FileSubType>{kind}</FileSubType><Crc>1</Crc></File>")).collect();
+        fs::write(chosen.join("a.vpl"), format!("<ProductCode>0579811</ProductCode>{files}")).unwrap();
+        store.add(&[chosen], From::User).unwrap();
+        assert_eq!(store.list(MODEL)[0].products[0].0, "0579811");
     }
 
     #[test]

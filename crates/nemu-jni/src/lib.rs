@@ -6,6 +6,7 @@
 mod player;
 
 use std::collections::BTreeMap;
+use std::fs::File;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
@@ -16,8 +17,8 @@ use jni::objects::{JByteBuffer, JIntArray, JLongArray, JObject, JObjectArray, JS
 use jni::sys::{jboolean, jint, jlong, jsize};
 use jni::JNIEnv;
 use nemu_host::{
-    contact_request, contacts, new_identity, Added, Cable, End, Firmware, Identity, Key, Legacy,
-    Oddity, Offer, Phone, Phones, Place, Progress, Plane, RangeProblem, Request, State, Stopped, Store,
+    contact_request, contacts, known_firmware, new_identity, reason, Cable, End, Identity, Key, Legacy,
+    Oddity, Offer, Phone, Phones, Place, Plane, Progress, RangeProblem, Request, State, Stopped, Store,
 };
 use serde_json::{json, Map, Value};
 
@@ -93,6 +94,28 @@ fn text_or_null(env: &mut JNIEnv, string: &JString) -> Result<Option<String>, Fa
     text(env, string).map(Some)
 }
 
+fn text_list(env: &mut JNIEnv, strings: &JObjectArray) -> Result<Vec<String>, Fault> {
+    let mut texts = Vec::new();
+    for i in 0..env.get_array_length(strings)? {
+        let string = env.get_object_array_element(strings, i)?.into();
+        texts.push(text(env, &string)?);
+        env.delete_local_ref(string)?;
+    }
+    Ok(texts)
+}
+
+/// A file by its path, or "fd:87": one that the app has open. The app still closes its own.
+fn open_file(path: &str) -> Result<File, Fault> {
+    #[cfg(unix)]
+    if let Some(number) = path.strip_prefix("fd:") {
+        let number = number.parse().ok().filter(|&n| n >= 0).ok_or(Fault::Caller("this is no file descriptor"))?;
+        // SAFETY: the app keeps it open during this call.
+        let file = unsafe { std::os::fd::BorrowedFd::borrow_raw(number) };
+        return Ok(File::from(file.try_clone_to_owned().map_err(|e| reason(&e))?));
+    }
+    Ok(File::open(path).map_err(|e| reason(&e))?)
+}
+
 fn place(env: &mut JNIEnv, card: jboolean, path: &JString) -> Result<Place, Fault> {
     let store = if card != 0 { Store::Card } else { Store::Memory };
     Ok(Place::new(store, text(env, path)?))
@@ -122,6 +145,12 @@ fn begin(work: impl FnOnce(&Progress) -> Result<String, Stopped> + Send + 'stati
     let run = move || {
         let result = catch_unwind(AssertUnwindSafe(|| work(&its.progress)));
         let result = result.unwrap_or_else(|_| Err(Stopped::Failed("A fault in Nemu itself.".into())));
+        if result.is_ok() {
+            // some jobs know only about how much there is to do
+            let done = its.progress.done.load(Relaxed).max(its.progress.total.load(Relaxed));
+            its.progress.total.store(done, Relaxed);
+            its.progress.done.store(done, Relaxed);
+        }
         *its.result.lock().unwrap() = Some(result);
     };
     std::thread::Builder::new().name("nemu-job".into()).spawn(run).map_err(|e| e.to_string())?;
@@ -628,23 +657,34 @@ fn models(env) -> JString<'l> {
 }
 
 fn addFirmware(env, paths: JObjectArray<'l>) -> JString<'l> {
-    let mut files = Vec::new();
-    for i in 0..env.get_array_length(&paths)? {
-        let path = env.get_object_array_element(&paths, i)?.into();
-        files.push(PathBuf::from(text(env, &path)?));
-        env.delete_local_ref(path)?;
-    }
-    let Added { added, known, incomplete, problems } = list()?.add_firmware(&files)?;
-    let ids = |sets: Vec<Firmware>| sets.into_iter().map(|f| json!({"model": f.model, "id": f.id})).collect::<Vec<_>>();
-    let incomplete = incomplete.into_iter().map(|i| {
-        let file = |f: Option<PathBuf>| f.map(|f| f.file_name().unwrap_or_default().to_string_lossy().into_owned());
-        let parts = i.files.into_iter().map(|(name, ending, f)| json!({"name": name, "ending": ending, "file": file(f)}));
-        json!({"model": i.model, "version": i.version, "parts": parts.collect::<Vec<_>>()})
-    });
-    let done = json!({
-        "added": ids(added), "known": ids(known), "incomplete": incomplete.collect::<Vec<_>>(), "problems": problems,
-    });
-    Ok(env.new_string(done.to_string())?)
+    let files: Vec<_> = text_list(env, &paths)?.into_iter().map(PathBuf::from).collect();
+    Ok(env.new_string(list()?.add_firmware(&files)?.to_json().to_string())?)
+}
+
+fn openPackage(env, path: JString<'l>, name: JString<'l>) -> jlong {
+    let (phones, path, name) = (list()?, text(env, &path)?, text(env, &name)?);
+    let file = open_file(&path)?;
+    begin(move |progress| Ok(phones.open_package(file, &name, progress)?.to_string()))
+}
+
+fn openInstaller(env, package: jlong, name: JString<'l>) -> jlong {
+    let (phones, name) = (list()?, text(env, &name)?);
+    begin(move |progress| Ok(phones.open_installer(package, &name, progress)?.to_string()))
+}
+
+fn addFromPackage(env, package: jlong, ids: JObjectArray<'l>) -> jlong {
+    let (phones, ids) = (list()?, text_list(env, &ids)?);
+    begin(move |progress| Ok(phones.add_from_package(package, &ids, progress)?.to_json().to_string()))
+}
+
+fn closePackage(_env, package: jlong) -> () {
+    list()?.close_package(package);
+    Ok(())
+}
+
+fn knownFirmware(env, model: JString<'l>) -> JString<'l> {
+    let model = text(env, &model)?;
+    Ok(env.new_string(known_firmware(&model).to_string())?)
 }
 
 fn removeFirmware(env, model: JString<'l>, id: JString<'l>) -> () {
@@ -693,4 +733,23 @@ fn log_panics() {
         // SAFETY: both texts end with 0 and live until the call returns.
         unsafe { __android_log_write(ERROR, c"nemu".as_ptr(), text.as_ptr()) };
     }));
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+
+    use super::*;
+
+    #[test]
+    fn a_file_that_the_app_has_open_stays_open() {
+        let own = File::open(file!().rsplit('/').next().map(|name| Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(name)).unwrap()).unwrap();
+        let mut start = [0; 3];
+        let Ok(mut file) = open_file(&format!("fd:{}", own.as_raw_fd())) else { panic!("it is open") };
+        file.read_exact(&mut start).unwrap();
+        drop(file);
+        assert_eq!((&start, own.metadata().is_ok()), (b"//!", true));
+        assert!(["fd:-1", "fd:x", "/nothing/here"].iter().all(|path| open_file(path).is_err()));
+    }
 }

@@ -4,6 +4,8 @@ import java.io.File
 import java.io.IOException
 import java.net.Socket
 import java.nio.ByteBuffer
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -82,6 +84,7 @@ class NativeTest {
             val model = Json.parseToJsonElement(Native.models()).jsonArray.first { it.text("model") == "RM-561" }
             val keys = model.jsonObject.getValue("keys").jsonObject.mapValues { it.value.jsonPrimitive.int }
             assertEquals(21, keys.size)
+            aPackage(File(data, "files").apply { mkdirs() })
 
             val id = Native.add(model.text("model"), null, null, "Snake phone", "skin")
             assertEquals("Snake phone 2", Native.freeName("Snake phone"))
@@ -104,6 +107,32 @@ class NativeTest {
         } finally {
             data.deleteRecursively()
         }
+    }
+
+    /** The firmware again, now from a .zip. */
+    private fun aPackage(folder: File) {
+        val zip = File(folder, "firmware.zip")
+        ZipOutputStream(zip.outputStream()).use { out ->
+            for (file in File(firmware!!).walk().filter { it.isFile && Regex("mcusw|ppm_.*|image_.*").matches(it.extension) }) {
+                out.putNextEntry(ZipEntry(file.name))
+                file.inputStream().use { it.copyTo(out) }
+            }
+        }
+        fun result(job: Long): JsonObject {
+            assertEquals(Native.JOB_DONE, jobIsOver(job))
+            return Json.parseToJsonElement(Native.jobResult(job)).jsonObject
+        }
+        val opened = result(Native.openPackage(zip.path, "firmware.zip"))
+        assertEquals("*", opened.getValue("variants").jsonArray.single().text("id"))
+        val number = opened.getValue("package").jsonPrimitive.int.toLong()
+        assertTrue(result(Native.addFromPackage(number, arrayOf("*"))).getValue("known").jsonArray.isNotEmpty())
+        Native.closePackage(number)
+        assertEquals(Native.JOB_FAILED, jobIsOver(Native.addFromPackage(number, arrayOf("*"))))
+        assertFailsWith<IOException> { Native.openPackage(File(folder, "nothing").path, "nothing") }
+
+        val known = Json.parseToJsonElement(Native.knownFirmware("RM-561")).jsonArray
+        assertTrue(known.any { it.text("suggested") == "1" && it.text("host") == "archive.org" })
+        zip.delete()
     }
 
     private fun a3310(firmware: String, folder: File) {

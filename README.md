@@ -13,7 +13,7 @@ Core idea: **one emulator, phones as data** (memory maps, LCD geometry, keypad m
 
 ## Running the Nokia 2700 classic on a computer
 
-Put a firmware package of the RM-561 anywhere under `firmware/` in this folder. Nemu was tested with version 9.98 and takes others too. It needs three files of the same version: the program (`.mcusw`), the languages (`.ppm_…`) and the content (`.image_…`). Then:
+Put a firmware package of the RM-561 anywhere under `firmware/` in this folder. Nemu was tested with 9.95, 9.97 and 9.98, and takes others too. It needs three files of the same version: the program (`.mcusw`), the languages (`.ppm_…`) and the content (`.image_…`). Then:
 
 ```sh
 cargo run --release -p nemu-desktop

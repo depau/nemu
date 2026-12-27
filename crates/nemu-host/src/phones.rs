@@ -21,9 +21,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
+use nemu_firmware::colour;
 use nemu_group::Names;
 use serde_json::{json, Map, Value};
 
+use crate::installers;
 use crate::range;
 use crate::code;
 use crate::phone::{milliseconds, Files, Owner, Phone};
@@ -34,8 +36,11 @@ use crate::storage::{self, complete, new_identity, reason, saved_dir, Settings, 
 
 mod export;
 mod hardware;
+mod packages;
 
 pub use export::{Progress, Stopped};
+pub(crate) use export::stop;
+pub use packages::list_installers;
 
 const FILE: &str = "phone.json";
 const DELETED: &str = "deleted";
@@ -470,6 +475,7 @@ impl Owner for Keeper {
 pub struct Phones {
     folder: Arc<Folder>,
     open: Mutex<Open>,
+    packages: Mutex<packages::Packages>,
 }
 
 #[derive(Default)]
@@ -501,10 +507,11 @@ impl Phones {
         }
         // Without its firmware an app is still of use, and its phones with contents run.
         for model in models() {
-            if let Err(e) = folder.store().take_files_from_before(&model.model) {
+            if let Err(e) = folder.store().take_files_from_before(&model.model).and_then(|()| folder.store().read_again(&model.model)) {
                 eprintln!("firmware: {e}");
             }
         }
+        packages::tidy(data);
         let first = !folder.root().exists();
         folder.take_desktop_phones()?;
         for (id, dir) in folder.dirs() {
@@ -532,7 +539,7 @@ impl Phones {
         folder.recognise_all();
         drop(lock);
         folder.look();
-        Ok(Self { folder: Arc::new(folder), open: Mutex::default() })
+        Ok(Self { folder: Arc::new(folder), open: Mutex::default(), packages: Mutex::default() })
     }
 
     /// Translate hot code of the phones, where the computer can. It counts from the next start of
@@ -852,8 +859,13 @@ impl Phones {
         let show = |set: Firmware| {
             let made = phones.iter().filter(|(_, d)| code(d) == set.model && text(d, "set") == set.id);
             json!({
-                "id": set.id, "version": set.version, "date": set.date, "languages": set.languages,
-                "content": set.content, "products": set.products, "bundled": set.bundled, "phones": made.map(|p| &p.0).collect::<Vec<_>>(),
+                "id": set.id, "version": set.version, "date": set.date, "languages": set.languages, "speaks": set.speaks, "games": set.games,
+                "changed": installers::changed(&set.id),
+                "content": set.content,
+                "products": set.products.iter().map(|p| &p.0).collect::<Vec<_>>(),
+                "descriptions": set.products.iter().map(|p| &p.1).collect::<Vec<_>>(),
+                "colour": set.products.iter().map(|p| colour(&p.1)).find(|c| !c.is_empty()).unwrap_or_default(),
+                "bundled": set.bundled, "phones": made.map(|p| &p.0).collect::<Vec<_>>(),
             })
         };
         self.folder.store().list(model).into_iter().map(show).collect()
@@ -907,7 +919,7 @@ fn hardware(model: Option<&Model>) -> Value {
         "width": width, "height": height, "pixelShape": model.pixel_shape(), "keys": keys,
         "can": model::can(model), "identifiers": model::identifiers(model),
         "firmwareParts": model.firmware_parts().iter().map(|(name, ending)| json!({"name": name, "ending": ending})).collect::<Vec<_>>(),
-        "firmwareLinks": model.firmware_links.iter().map(|l| {
+        "firmwareLinks": model.firmware_links.iter().filter(|l| l.suggested.is_empty()).map(|l| {
             json!({"address": l.address, "host": l.host(), "label": l.label})
         }).collect::<Vec<_>>(),
     })

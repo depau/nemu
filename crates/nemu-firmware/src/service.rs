@@ -16,7 +16,7 @@
 //! Numbers are big-endian. Both files in one image, with 0xFF between them, are what others offer
 //! as `.fls`.
 
-use crate::{about_fls, About, Part};
+use crate::{about_fls, languages, About, Part};
 
 /// Where the CPU sees the flash, and the most that a phone has.
 const FLASH: std::ops::Range<usize> = 0x20_0000..0x60_0000;
@@ -67,7 +67,7 @@ pub fn about_service(file: &[u8]) -> Option<About> {
         return Some(program);
     }
     // `PPM`, 0, and then the same lines as in the program, and the pack's letter at 0x28
-    let pack = image.chunks(0x1_0000).find(|block| block.starts_with(b"PPM\0"))?;
+    let pack = (0..image.len()).step_by(0x1_0000).map(|at| &image[at..]).find(|block| block.starts_with(b"PPM\0"))?;
     let text = |from: usize| {
         let text = pack.get(from..)?.split(|&b| b == 0).next()?;
         std::str::from_utf8(text).ok().filter(|t| (1..=48).contains(&t.len()))
@@ -82,6 +82,8 @@ pub fn about_service(file: &[u8]) -> Option<About> {
         version: version.trim_start_matches("V ").trim_start_matches('0').into(),
         date: format!("20{y0}{y1}-{m0}{m1}-{d0}{d1}"),
         name: text(0x28)?.into(),
+        languages: languages(pack),
+        games: Vec::new(),
     })
 }
 
@@ -111,7 +113,7 @@ mod tests {
         let pack = record(0x34_0000, b"PPM\0V 06.39\n23-12-04\nNHM-5\n(c) NMP.\0\xFF\xFF\xFF\0B\0");
         let about = |part, name: &str| {
             let [model, version, date] = ["NHM-5", "6.39", "2004-12-23"].map(String::from);
-            Some(About { part, model, version, date, name: name.into() })
+            Some(About { part, model, version, date, name: name.into(), languages: Vec::new(), games: Vec::new() })
         };
         assert_eq!(about_service(&program), about(Part::Program, ""));
         assert_eq!(about_service(&pack), about(Part::Texts, "B"));
