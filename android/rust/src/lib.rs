@@ -45,12 +45,14 @@ struct Thread {
 static THREAD: Mutex<Option<Thread>> = Mutex::new(None);
 
 /// The keypad in the order the activity numbers its buttons: soft-left, call,
-/// the digits with up/down/left/right among them, soft-right, centre.
-const KEYS: [Key; 17] = [
+/// the digits with up/down/left/right among them, soft-right, centre, then
+/// *, 2 and #. That is the whole matrix; the end key is not in it.
+const KEYS: [Key; 20] = [
     Key::SOFT_LEFT, Key::SEND, Key::digit(1), Key::UP, Key::digit(3),
     Key::LEFT, Key::digit(4), Key::digit(5), Key::digit(6), Key::RIGHT,
     Key::SOFT_RIGHT, Key::CENTRE, Key::digit(0), Key::digit(7), Key::digit(8),
     Key::DOWN, Key::digit(9),
+    Key(17), Key::digit(2), Key(19),
 ];
 
 /// The shortest press, 100 ms of the phone's time as in the host example. A tap

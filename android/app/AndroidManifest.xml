@@ -10,6 +10,7 @@
     <application
         android:label="nemu"
         android:hasCode="true"
+        android:theme="@android:style/Theme.Material.NoActionBar"
         android:extractNativeLibs="false">
         <!-- A restart of the activity would boot the phone again. -->
         <activity android:name=".MainActivity" android:exported="true"
