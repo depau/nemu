@@ -152,6 +152,8 @@ pub(crate) struct Internet {
     talks: Vec<Talk>,
     /// Answers about names, as packets for the phone.
     answers: (Sender<Vec<u8>>, Receiver<Vec<u8>>),
+    /// One may still come.
+    asked: bool,
     /// Each of the [`THREADS`] has a copy.
     threads: Arc<()>,
     /// [`is_public`], but for tests.
@@ -175,6 +177,7 @@ impl Internet {
             calls: vec![],
             talks: vec![],
             answers: channel(),
+            asked: false,
             threads: Arc::default(),
             allowed: is_public,
         }
@@ -182,9 +185,14 @@ impl Internet {
 
     /// The phone's connection has ended: hang up everywhere.
     pub fn reset(&mut self) {
-        if !self.calls.is_empty() || !self.talks.is_empty() || !self.wire.to_phone.is_empty() {
+        if self.asked || !self.calls.is_empty() || !self.talks.is_empty() || !self.wire.to_phone.is_empty() {
             *self = Internet { threads: self.threads.clone(), allowed: self.allowed, ..Internet::new(self.on) };
         }
+    }
+
+    /// The phone's user does not want the internet any more: hang up, and leave only the page.
+    pub fn switch_off(&mut self) {
+        *self = Internet { threads: self.threads.clone(), allowed: self.allowed, ..Internet::new(false) };
     }
 
     /// A packet from the phone. `now` is the phone's time since its start.
@@ -339,17 +347,19 @@ impl Internet {
         let look_up = move || {
             let _thread = thread;
             let found = (&question.name[..], 0).to_socket_addrs().ok();
-            // An address that may not be called is not told either.
+            // An address that may not be called is not told either, nor that there is one: names in
+            // the user's network are not the phone's business.
             let addresses = found.map(|found| {
                 let v4 = found.filter_map(|a| match a.ip() {
                     IpAddr::V4(a) => Some(a),
                     IpAddr::V6(a) => a.to_ipv4_mapped(),
                 });
-                v4.filter(|a| allowed(*a)).take(8).collect()
+                v4.filter(|a| allowed(*a)).take(8).collect::<Vec<_>>()
             });
+            let addresses = addresses.filter(|a| !a.is_empty());
             let _ = sender.send(datagram(from, port, &question.answer(addresses)));
         };
-        let _ = thread::Builder::new().name("nemu-name".into()).spawn(look_up);
+        self.asked = thread::Builder::new().name("nemu-name".into()).spawn(look_up).is_ok() || self.asked;
     }
 }
 
@@ -678,7 +688,8 @@ mod tests {
         }
         assert!(server.accept().is_err() && phone.internet.talks.is_empty());
         // a name for such an address: nothing is told
-        assert_eq!(phone.ask("localhost", 1)[7], 0);
+        let answer = phone.ask("localhost", 1);
+        assert_eq!((answer[3] & 0xF, answer[7]), (3, 0), "as for a name that does not exist");
     }
 
     /// With a server on this computer, which only a test may reach.
@@ -721,6 +732,43 @@ mod tests {
         phone.now += TALK_ENDS;
         phone.step();
         assert!(phone.internet.talks.is_empty());
+    }
+
+    #[test]
+    fn switched_off_it_hangs_up_at_once() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let to = at([127, 0, 0, 1], server.local_addr().unwrap().port());
+        let mut phone = Phone::new(true);
+        phone.internet.allowed = |_| true;
+        let handle = phone.call(to);
+        while !matches!(phone.internet.calls[..], [Call { peer: Peer::Open(_), .. }]) {
+            phone.step();
+        }
+        let (mut stream, _) = server.accept().unwrap();
+        phone.send(to, b"x");
+        assert_eq!(phone.internet.talks.len(), 1);
+        phone.internet.switch_off();
+        assert_eq!(stream.read(&mut [0]).unwrap(), 0, "the server is told");
+        assert!(phone.internet.calls.is_empty() && phone.internet.talks.is_empty());
+        let socket = phone.sockets.get_mut::<Socket>(handle);
+        socket.send_slice(b"x").unwrap();
+        (0..10).for_each(|_| phone.step());
+        assert!(!phone.sockets.get::<Socket>(handle).is_open(), "and so is the phone");
+        assert_eq!(phone.talk(to, b"x"), b"", "refused");
+        let page = phone.talk(at(HOST, HTTP), b"GET / HTTP/1.1\r\n\r\n");
+        assert!(String::from_utf8(page).unwrap().contains("switched off"));
+    }
+
+    #[test]
+    fn an_answer_does_not_come_into_the_next_connection() {
+        let mut phone = Phone::new(true);
+        phone.send(at(HOST, DNS), b"\x07\x08\x01\0\0\x01\0\0\0\0\0\0\x09localhost\0\0\x01\0\x01");
+        phone.internet.reset();
+        while Arc::strong_count(&phone.internet.threads) > 1 {
+            thread::sleep(Duration::from_millis(1));
+        }
+        phone.step();
+        assert!(phone.heard.is_empty());
     }
 
     #[test]

@@ -244,7 +244,7 @@ struct Shared {
     card: Mutex<(bool, Option<PathBuf>)>,
     /// The results of requests that nobody has taken yet.
     results: Mutex<Vec<Value>>,
-    /// What the phone was booted with last.
+    /// What the phone was booted with last, but without the internet once that is switched off.
     booted: Mutex<Option<(Settings, Arc<Model>)>>,
     owner: Box<dyn Owner>,
     /// Counts the changes of status and frame. `None` = closed.
@@ -306,6 +306,8 @@ enum Order {
     Request(Job),
     Cancel(u64),
     Key(Key, bool),
+    /// The user has switched the internet off.
+    Offline,
     Pause(bool),
     ContinueAlone,
     Restart,
@@ -549,9 +551,17 @@ impl Phone {
         read()
     }
 
-    /// Does it run with these settings and this hardware?
+    /// Does it run with these settings and this hardware? Only the internet can be switched off at
+    /// once. On again, it waits for the next start like everything else.
     pub(crate) fn compare(&self, settings: &Settings, model: Option<&Model>) {
-        let booted = self.shared.booted.lock().unwrap().clone();
+        let booted = {
+            let mut booted = self.shared.booted.lock().unwrap();
+            if let Some((has, _)) = booted.as_mut().filter(|b| b.0.internet && !settings.internet) {
+                has.internet = false;
+                self.order(Order::Offline);
+            }
+            booted.clone()
+        };
         let other = booted.is_some_and(|b| b.0 != *settings || Some(&*b.1) != model);
         self.shared.update(|s| s.needs_restart = other && s.state.on());
     }
@@ -1040,6 +1050,7 @@ impl Runner {
                             keys.push_back((key, false));
                         }
                     }
+                    Ok(Order::Offline) => phone.switch_off_internet(),
                     Ok(Order::Pause(true)) => paused = phone.state().awake(),
                     Ok(Order::Pause(false)) => {
                         if paused {

@@ -19,6 +19,8 @@ mod network;
 mod catalog;
 mod firmware;
 mod internet;
+#[cfg(test)]
+mod fuzz;
 mod machine;
 mod model;
 mod phone;

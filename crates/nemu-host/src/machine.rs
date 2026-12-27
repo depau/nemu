@@ -315,6 +315,11 @@ impl Machine {
         Ok(Self { machine: Rap(Box::new(machine)), internet: Internet::new(settings.internet), started: false, received: 0 })
     }
 
+    /// Until the next start, the phone's data connection leads only to Nemu's page.
+    pub fn switch_off_internet(&mut self) {
+        self.internet.switch_off();
+    }
+
     /// Pass on what the phone sends and gets over its data connection. After every run.
     pub fn exchange_packets(&mut self) {
         let Rap(machine) = &mut self.machine else { return };
