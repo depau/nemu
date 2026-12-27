@@ -354,7 +354,7 @@ fn tlb_follows_partial_invalidations() {
                 let was_large = r32(&mut c, table + 4 * page) & 3 == 1;
                 let (from, count) = if large || was_large { (page & !15, 16) } else { (page, 1) };
                 for p in from..from + count {
-                    let v = if large { pa | 0x551 } else { pa + (p << 12 & 0xF000) | 0x552 };
+                    let v = if large { pa | 0x551 } else { (pa + ((p << 12) & 0xF000)) | 0x552 };
                     w32(&mut c, table + 4 * p, v);
                 }
                 (from..from + count).for_each(|p| cp15(&mut c, 8, 6, 1, mb << 20 | p << 12));
