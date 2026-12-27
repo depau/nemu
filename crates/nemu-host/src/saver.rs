@@ -52,7 +52,7 @@ impl Saver {
     }
 
     /// Between two runs of the machine. Returns the result of a save that has just ended.
-    pub fn step(&mut self, machine: &RapMachine) -> Option<Result<(), String>> {
+    pub fn step(&mut self, machine: &mut RapMachine) -> Option<Result<(), String>> {
         let now = Instant::now();
         if let Some(thread) = self.thread.take_if(|t| t.is_finished()) {
             let result = thread.join().unwrap_or_else(|_| Err("a fault in Nemu itself".into()));
@@ -81,7 +81,8 @@ impl Saver {
             // In one piece, 64 MB in about 25 ms. With `settling` it is an earlier state.
             let (flash, rtc) = machine.saved();
             self.copy = Vec::new();
-            self.write(flash.to_vec(), rtc, (!machine.settling()).then_some(changes));
+            let (flash, settled) = (flash.to_vec(), !machine.settling());
+            self.write(flash, rtc, settled.then_some(changes), machine.cpu.learned());
             return None;
         }
         if self.saved == Some(changes) || now < self.wait || machine.settling() {
@@ -91,17 +92,20 @@ impl Saver {
         let done = self.copy.len();
         self.copy.reserve_exact(flash.len() - done);
         self.copy.extend_from_slice(&flash[done..flash.len().min(done + PIECE)]);
-        if self.copy.len() == flash.len() {
+        let complete = self.copy.len() == flash.len();
+        drop(flash);
+        if complete {
             let copy = std::mem::take(&mut self.copy);
-            self.write(copy, machine.saved().1, Some(changes));
+            let rtc = machine.saved().1;
+            self.write(copy, rtc, Some(changes), machine.cpu.learned());
         }
         None
     }
 
-    fn write(&mut self, copy: Vec<u8>, rtc: [u16; 4], changes: Option<u64>) {
+    fn write(&mut self, copy: Vec<u8>, rtc: [u16; 4], changes: Option<u64>, learned: Vec<u8>) {
         let (storage, at) = (self.storage.clone(), SystemTime::now());
         self.saved = changes;
-        self.thread = Some(thread::spawn(move || storage.save(&copy, rtc, at)));
+        self.thread = Some(thread::spawn(move || storage.save(&copy, rtc, at, &learned)));
     }
 
     /// Wait until nothing is being written any more.

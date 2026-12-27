@@ -6,6 +6,7 @@
 //! | `phone.json` | format, model, name, settings; which firmware is in the flash |
 //! | `flash.bin` | the flash |
 //! | `clock.bin` | the four registers of the clock, at the time `saved` in `phone.json` |
+//! | `learned.bin` | what the JIT learned about the program, if there is any. Only hints |
 //! | `card/00000` … | the memory card in pieces of 1 MB, without those that are all zeros |
 //!
 //! An import believes nothing in it: it knows how large each entry can be, and takes only those
@@ -38,6 +39,7 @@ const LONGEST: usize = 200;
 const JSON: &str = "phone.json";
 const FLASH: &str = "flash.bin";
 const CLOCK: &str = "clock.bin";
+const LEARNED: &str = "learned.bin";
 
 fn piece_name(n: u32) -> String {
     format!("card/{n:05}")
@@ -318,6 +320,10 @@ impl Phones {
         zip.write_all(&serde_json::to_vec_pretty(&json).expect("it has only texts as keys"))?;
         zip.start_file(CLOCK, packed)?;
         zip.write_all(&clock)?;
+        if let Some(learned) = storage::learned(dir) {
+            zip.start_file(LEARNED, packed)?;
+            zip.write_all(&learned)?;
+        }
         let mut buffer = vec![0; PIECE];
         if let Some((pieces, size, file)) = &mut card {
             for &n in &*pieces {
@@ -429,7 +435,9 @@ impl Phones {
         // Not in the future, whatever the file says.
         let saved = SystemTime::UNIX_EPOCH + Duration::from_millis(number(&contents.json, "saved").min(now()));
         let flash = contents.read(FLASH, contents.model.flash_size(), progress)?;
-        storage.save(&flash, clock, saved)?;
+        let learned = contents.zip.by_name(LEARNED).map(|e| e.size()).ok().filter(|&size| size <= storage::LARGEST_LEARNED);
+        let learned = learned.map(|size| contents.read(LEARNED, size as usize, &Progress::default())).transpose()?;
+        storage.save(&flash, clock, saved, &learned.unwrap_or_default())?;
         drop(flash);
         if let Some((size, pieces)) = contents.card.take() {
             let mut card = File::create_new(own_card(dir))?;
@@ -530,6 +538,7 @@ mod tests {
         let temp = Temp::new("export");
         let phones = phones(&temp);
         let id = phone(&phones, &temp);
+        fs::write(dir(&temp, &id).join(LEARNED), "a hint").unwrap();
         let then = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
         File::options().write(true).open(dir(&temp, &id).join("state/rtc.bin")).unwrap().set_modified(then).unwrap();
         let (to, progress) = (temp.0.join("Snake phone.nemu"), Progress::default());
@@ -557,7 +566,7 @@ mod tests {
             assert_eq!((&new["name"], &new["hasStorage"]), (&json!("Again"), &json!(true)));
             assert_eq!(old["imei"] != new["imei"], new_ones);
             let files = |id: &str, name: &str| fs::read(dir(&temp, id).join(name)).unwrap();
-            for name in ["state/nor.bin", "state/rtc.bin", "card.img"] {
+            for name in ["state/nor.bin", "state/rtc.bin", "card.img", LEARNED] {
                 assert!(files(&id, name) == files(&copy, name), "{name}");
             }
             assert_eq!(fs::metadata(dir(&temp, &copy).join("state/rtc.bin")).unwrap().modified().unwrap(), then);
@@ -647,6 +656,12 @@ mod tests {
         let long = vec![1; PIECE + 1];
         write_zip(&file, &[(JSON, with("cardSize", json!(4 << 20)).as_bytes()), (CLOCK, &clock), (FLASH, &flash), ("card/00001", &long)]);
         failed_with(phones.import(&file, "x", false, None, &Progress::default()), "damaged");
+        // Too much of what helps the JIT is left out.
+        let much = vec![1; (256 << 10) + 1];
+        write_zip(&file, &[(JSON, good.to_string().as_bytes()), (CLOCK, &clock), (FLASH, &flash), (LEARNED, &much)]);
+        let id = phones.import(&file, "x", false, None, &Progress::default()).unwrap();
+        assert!(!dir(&temp, &id).join(LEARNED).exists());
+        phones.delete(&id).unwrap();
         // One wrong bit.
         write_zip(&file, &[(JSON, good.to_string().as_bytes()), (CLOCK, &clock), (FLASH, &flash)]);
         let mut bytes = fs::read(&file).unwrap();

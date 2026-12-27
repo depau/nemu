@@ -766,7 +766,7 @@ impl Runner {
         self.shared.set(State::Starting);
         let settings = self.shared.owner.boots()?;
         *self.shared.booted.lock().unwrap() = Some(settings.clone());
-        let phone = Machine::new(&self.model, self.storage.load()?, || self.shared.owner.firmware(), &settings, self.shared.owner.jit())?;
+        let phone = Machine::new(&self.model, self.storage.load()?, || self.shared.owner.firmware(), &settings, self.shared.owner.jit(), self.storage.learned())?;
         Ok(self.drive(phone))
     }
 
@@ -813,11 +813,12 @@ impl Runner {
     }
 
     /// Save the phone. If that fails, say so.
-    fn save(&self, phone: &Machine, saver: &mut Saver) -> bool {
+    fn save(&self, phone: &mut Machine, saver: &mut Saver) -> bool {
         self.shared.set(State::Saving);
         saver.finish();
+        let learned = phone.machine.cpu.learned();
         let (flash, rtc) = phone.machine.saved();
-        let result = self.storage.save(&flash, rtc, SystemTime::now());
+        let result = self.storage.save(&flash, rtc, SystemTime::now(), &learned);
         let saved = result.is_ok();
         self.shared.update(|s| s.failed_saves += u32::from(!saved));
         self.saved(result);
@@ -836,8 +837,8 @@ impl Runner {
     }
 
     /// Go on with a save that does not hold up the phone.
-    fn background_save(&self, saver: &mut Saver, phone: &Machine) {
-        if let Some(result) = saver.step(&phone.machine) {
+    fn background_save(&self, saver: &mut Saver, phone: &mut Machine) {
+        if let Some(result) = saver.step(&mut phone.machine) {
             self.saved(result);
         }
     }
@@ -913,7 +914,7 @@ impl Runner {
             loop {
                 let listens = waits || paused && range.as_ref().is_some_and(Range::must_answer);
                 let order = if listens {
-                    self.background_save(&mut saver, &phone);
+                    self.background_save(&mut saver, &mut phone);
                     match self.inbox.recv_timeout(LISTEN) {
                         Err(RecvTimeoutError::Timeout) => {
                             let waited = waits;
@@ -933,7 +934,7 @@ impl Runner {
                         order => order.map_err(|_| TryRecvError::Disconnected),
                     }
                 } else if paused && saver.busy(&phone.machine) {
-                    self.background_save(&mut saver, &phone);
+                    self.background_save(&mut saver, &mut phone);
                     let wait = Duration::from_millis(20);
                     match self.inbox.recv_timeout(wait) {
                         Err(RecvTimeoutError::Timeout) => continue,
@@ -974,7 +975,7 @@ impl Runner {
                         behind += passed(&mut seen);
                         // What the phone cannot do any more is in the save.
                         phone.machine.advance_clock(std::mem::take(&mut behind));
-                        if self.save(&phone, &mut saver) {
+                        if self.save(&mut phone, &mut saver) {
                             return if matches!(order, Order::Restart) { Ended::Restart } else { Ended::Off };
                         }
                         paced = false;
@@ -1018,7 +1019,7 @@ impl Runner {
                     }
                     Ok(Order::Hold(ready, release)) => {
                         behind += passed(&mut seen);
-                        if self.save(&phone, &mut saver) {
+                        if self.save(&mut phone, &mut saver) {
                             let _ = ready.send(Ok(()));
                             let _ = release.recv(); // there is only silence at the end
                         } else {
@@ -1089,7 +1090,7 @@ impl Runner {
                 }
             }
             if machine.powered_off() {
-                if self.save(&phone, &mut saver) {
+                if self.save(&mut phone, &mut saver) {
                     return Ended::OffByItself;
                 }
                 paused = true; // going on tries again
@@ -1110,7 +1111,7 @@ impl Runner {
                 }
                 behind += passed(&mut seen);
                 phone.machine.advance_clock(std::mem::take(&mut behind));
-                if self.save(&phone, &mut saver) {
+                if self.save(&mut phone, &mut saver) {
                     self.shared.update(|s| s.notice = Some("The phone restarted itself.".into()));
                     self.restarted.set(true);
                     return Ended::Restart;
@@ -1166,7 +1167,7 @@ impl Runner {
                 self.tell(progress);
             }
             if saver.asked() || behind == 0 && phone.state().awake() {
-                self.background_save(&mut saver, &phone);
+                self.background_save(&mut saver, &mut phone);
             }
 
             waits = self.range(&mut range, &mut phone, false);

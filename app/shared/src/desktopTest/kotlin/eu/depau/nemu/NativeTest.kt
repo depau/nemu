@@ -293,6 +293,9 @@ class NativeTest {
         assertEquals(Native.JOB_DONE, jobIsOver(import))
         println("exported and imported after ${(System.nanoTime() - began) / 1_000_000} ms")
         val copy = Native.jobResult(import)
+        // What the JIT learned comes along, and nobody minds if it is damaged.
+        val learned = File(folder.parentFile, "phones/$copy/learned.bin")
+        if (learned.exists()) learned.writeBytes(learned.readBytes().also { it[it.size / 2]++ })
         val other = Running(Native.openPhone(copy))
         Native.start(other.phone)
         other.until("a start from the file", 60) { other.state() == Native.RUNNING }

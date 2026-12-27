@@ -13,7 +13,7 @@
 
 use std::fs::{self, File, TryLockError};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
@@ -170,10 +170,16 @@ impl Storage {
         Ok(Some(Saved { flash, at, rtc: std::array::from_fn(|i| u16::from_le_bytes([rtc[2 * i], rtc[2 * i + 1]])) }))
     }
 
-    /// `at` is when `rtc` was read.
-    pub fn save(&self, flash: &[u8], rtc: [u16; 4], at: SystemTime) -> Result<(), String> {
+    /// `at` is when `rtc` was read, and `learned` what the JIT says, or nothing.
+    pub fn save(&self, flash: &[u8], rtc: [u16; 4], at: SystemTime, learned: &[u8]) -> Result<(), String> {
         let _held = self.hold();
-        save(flash, rtc, at, &self.folder.join("state")).map_err(|e| reason(&e))
+        save(flash, rtc, at, &self.folder.join("state")).map_err(|e| reason(&e))?;
+        keep_learned(&self.folder, learned);
+        Ok(())
+    }
+
+    pub fn learned(&self) -> Option<Vec<u8>> {
+        learned(&self.folder)
     }
 
     /// Made at the first start. A new phone gets the fake SIM; one that was used without it
@@ -186,6 +192,28 @@ impl Storage {
         let path = self.folder.join(SETTINGS);
         replace(&path, settings.to_text().as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
         Ok(settings)
+    }
+}
+
+/// What the JIT learned about the phone's code, beside `state`. It only makes the next start faster,
+/// so nobody hears of it when it is missing, damaged or cannot be written.
+const LEARNED: &str = "learned.bin";
+pub(crate) const LARGEST_LEARNED: u64 = 256 << 10;
+
+/// From the folder of a phone. The file may be from anybody; the JIT looks whether it is any use.
+pub(crate) fn learned(folder: &Path) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let file = File::open(folder.join(LEARNED)).ok()?;
+    file.take(LARGEST_LEARNED + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= LARGEST_LEARNED).then_some(bytes)
+}
+
+/// Without anything new, keep what there is.
+pub(crate) fn keep_learned(folder: &Path, bytes: &[u8]) {
+    if !bytes.is_empty() {
+        if let Err(e) = replace(&folder.join(LEARNED), bytes) {
+            eprintln!("{}: {e}", folder.join(LEARNED).display());
+        }
     }
 }
 
@@ -454,7 +482,7 @@ mod tests {
         let flash = vec![1; FLASH];
         for time in [at(1_000_000_000), at(1_100_000_000)] {
             // the second one writes only the clock
-            storage.save(&flash, [0; 4], time).unwrap();
+            storage.save(&flash, [0; 4], time, &[]).unwrap();
             assert_eq!(storage.load().unwrap().unwrap().at, time);
         }
     }
@@ -483,6 +511,23 @@ mod tests {
     }
 
     #[test]
+    fn what_the_jit_learned_stays_until_it_says_more() {
+        let temp = Temp::new("learned");
+        let storage = Storage::open(&temp.0).unwrap();
+        assert_eq!(storage.learned(), None);
+        let flash = vec![1; 1 << 20];
+        for (learned, kept) in [(&b"one"[..], b"one"), (b"", b"one"), (b"two", b"two")] {
+            storage.save(&flash, [0; 4], SystemTime::now(), learned).unwrap();
+            assert_eq!(storage.learned().unwrap(), kept);
+        }
+        let file = File::options().write(true).open(temp.0.join(LEARNED)).unwrap();
+        file.set_len(LARGEST_LEARNED).unwrap();
+        assert_eq!(storage.learned().unwrap().len() as u64, LARGEST_LEARNED);
+        file.set_len(LARGEST_LEARNED + 1).unwrap();
+        assert_eq!(storage.learned(), None, "nobody reads a huge file");
+    }
+
+    #[test]
     fn settings_are_made_once_and_kept() {
         let temp = Temp::new("settings");
         let storage = Storage::open(&temp.0).unwrap();
@@ -501,7 +546,7 @@ mod tests {
         let storage = Storage::open(&temp.0).unwrap();
         assert!(!storage.settings().unwrap().fake_sim, "it was used without one");
         assert_eq!(storage.load().unwrap().unwrap().flash[0], 7);
-        storage.save(&vec![8; FLASH], [0; 4], SystemTime::now()).unwrap();
+        storage.save(&vec![8; FLASH], [0; 4], SystemTime::now(), &[]).unwrap();
         assert_eq!(storage.load().unwrap().unwrap().flash[0], 8);
         let mut first = [0];
         io::Read::read_exact(&mut File::open(temp.0.join("nor.bin")).unwrap(), &mut first).unwrap();

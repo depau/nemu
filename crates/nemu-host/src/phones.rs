@@ -873,6 +873,7 @@ impl Folder {
             if let Some(saved) = saved_dir(from) {
                 copy_saved(&saved, &copy)?;
             }
+            storage::learned(from).inspect(|bytes| storage::keep_learned(&dir, bytes));
             storage::replace(&dir.join(FILE), &serde_json::to_vec_pretty(&d)?)?;
             fs::rename(&copy, dir.join("state"))?;
             storage::sync_folder(&dir)?;
@@ -1111,6 +1112,7 @@ mod tests {
         fake(&dir(&temp, &id).join("state"), 7);
         let then = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
         File::options().write(true).open(dir(&temp, &id).join("state/rtc.bin")).unwrap().set_modified(then).unwrap();
+        fs::write(dir(&temp, &id).join("learned.bin"), "a hint").unwrap();
         fs::write(dir(&temp, &id).join("card.img"), "photos").unwrap();
         // Also while it is open.
         for open in [false, true] {
@@ -1123,6 +1125,7 @@ mod tests {
             let time = fs::metadata(dir(&temp, &copy).join("state/rtc.bin")).unwrap().modified().unwrap();
             assert_eq!(time, then, "or its clock would be behind");
             assert!(!dir(&temp, &copy).join("card.img").exists());
+            assert_eq!(fs::read(dir(&temp, &copy).join("learned.bin")).unwrap(), b"a hint");
             let list = phones.list();
             let find = |id: &str| list.as_array().unwrap().iter().find(|p| p["id"] == id).unwrap().clone();
             assert_eq!(find(&copy)["name"], "Copy");

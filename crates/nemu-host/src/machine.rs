@@ -40,6 +40,7 @@ impl Machine {
         firmware: impl FnOnce() -> Result<[PathBuf; 3], String>,
         settings: &Settings,
         jit: bool,
+        learned: Option<Vec<u8>>,
     ) -> Result<Self, String> {
         let (flash, clock) = match saved {
             Some(saved) => (saved.flash.into(), Some((saved.rtc, saved.at))),
@@ -56,10 +57,14 @@ impl Machine {
         machine.cpu.idle_skip = true;
         #[cfg(all(any(target_os = "linux", target_os = "android"), any(target_arch = "x86_64", target_arch = "aarch64")))]
         if jit {
-            machine.cpu.jit = nemu_jit::Translator::new().map(|t| Box::new(t) as _);
+            machine.cpu.jit = nemu_jit::Translator::new().map(|mut translator| {
+                // If it is of no use, the phone learns again.
+                let _ = learned.is_some_and(|bytes| translator.learn(&bytes));
+                Box::new(translator) as _
+            });
         }
         #[cfg(not(all(any(target_os = "linux", target_os = "android"), any(target_arch = "x86_64", target_arch = "aarch64"))))]
-        let _ = jit;
+        let _ = (jit, learned);
         machine.set_outputs(true);
         machine.set_identity(settings.identity.clone());
         let mut seed = [0; 32];
