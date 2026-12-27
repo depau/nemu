@@ -521,7 +521,9 @@ impl Analysis<'_> {
                     }
                     let mut all: Vec<(i32, u32)> = vec![own];
                     if always {
-                        for &store in &later.stores[&op.pc] {
+                        // only words known to be in the window have a bit
+                        let inside = |s: &&(i32, u32)| now.lo <= s.0 && s.0 + s.1 as i32 <= now.hi;
+                        for &store in later.stores[&op.pc].iter().filter(inside) {
                             let (lo, hi) = all.iter().chain([&store]).fold((i32::MAX, i32::MIN), |(lo, hi), s| (lo.min(word(s.0)), hi.max(s.0 + s.1 as i32)));
                             if hi - lo <= 4 * 24 {
                                 all.push(store);

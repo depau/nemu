@@ -23,6 +23,12 @@ const DATA_SIZE: u32 = 0x2000;
 const AT_ONCE: u64 = 1 << 40;
 const SOON: u64 = 5_000;
 
+/// The device, and the pages before and behind the RAM and the flash: an access that a check
+/// takes for one inside would be missed there.
+fn is_device(pa: u32) -> bool {
+    [DEVICE, RAM - 1, RAM + RAM_SIZE, FLASH - 1, FLASH + FLASH_SIZE].iter().any(|&a| a >> 12 == pa >> 12)
+}
+
 struct Memory {
     ram: Vec<u8>,
     flash: Vec<u8>,
@@ -47,7 +53,7 @@ impl Port {
                 return Ok(memory[at..at + N].try_into().unwrap());
             }
         }
-        if pa >> 12 == DEVICE >> 12 {
+        if is_device(pa) {
             if m.time >= m.breaks_at {
                 panic!("the device broke");
             }
@@ -62,7 +68,7 @@ impl Port {
         let at = pa.wrapping_sub(RAM) as usize;
         if at < m.ram.len() {
             m.ram[at..at + v.len()].copy_from_slice(v);
-        } else if pa >> 12 == DEVICE >> 12 {
+        } else if is_device(pa) {
             m.device = m.device.wrapping_mul(31).wrapping_add(v[0].into()) ^ m.time as u32;
         } else {
             return Err(uc_error::WRITE_UNMAPPED);
@@ -520,7 +526,8 @@ const HANDLER: u32 = RAM + 0x60_0000;
 
 /// Runs a program for a while as a machine does: with a timer that polls, writes to memory
 /// and raises interrupts.
-fn run_program(side: &mut Side, seed: u32, base: u32, code: &[u8], regs: &[u32; 4], trouble: Option<u64>, end: u64) -> String {
+#[allow(clippy::too_many_arguments)]
+fn run_program(side: &mut Side, seed: u32, base: u32, code: &[u8], regs: &[u32; 4], pointers: Option<[u32; 3]>, trouble: Option<u64>, end: u64) -> String {
     side.put(base, code);
     // the handler counts and returns: push {r0-r3,lr} ; load, add, store ; pop ; subs pc,lr,#4
     let handler = [0xE92D_500Fu32, 0xE59F_0010, 0xE590_1000, 0xE281_1001, 0xE580_1000, 0xE8BD_500F, 0xE25E_F004, DATA + 0x100];
@@ -555,6 +562,9 @@ fn run_program(side: &mut Side, seed: u32, base: u32, code: &[u8], regs: &[u32; 
     for (i, &v) in regs.iter().chain(&[0, DATA, base, DEVICE]).enumerate() {
         c.reg_write(66 + i as i32, v.into()).unwrap();
     }
+    for (i, v) in pointers.into_iter().flatten().enumerate() {
+        c.reg_write(66 + 9 + i as i32, v.into()).unwrap();
+    }
     c.reg_write(R::SP, (DATA + 0x1000).into()).unwrap();
     c.set_pc(base.into()).unwrap();
     let mut result = Ok(());
@@ -578,6 +588,40 @@ fn run_program(side: &mut Side, seed: u32, base: u32, code: &[u8], regs: &[u32; 
     format!("{result:?} {:x?}", side.state())
 }
 
+/// Run a program on both sides and compare everything, with all polls. Returns the side with
+/// the JIT.
+#[allow(clippy::too_many_arguments)]
+fn same_program(
+    seed: u32,
+    base: u32,
+    code: &[u8],
+    regs: &[u32; 4],
+    pointers: Option<[u32; 3]>,
+    trouble: Option<u64>,
+    scattered: bool,
+    set: impl FnOnce(&mut Translator),
+) -> Side {
+    let mut plain = Side::new(false, scattered);
+    let mut jit = Side::new(true, scattered);
+    let mut translator = Translator::new().unwrap();
+    translator.aside = false;
+    set(&mut translator);
+    // long enough that the other thread finishes something
+    let end = if translator.aside { 2_000_000 } else { 40_000 };
+    jit.cpu.jit = Some(Box::new(translator));
+    let a = run_program(&mut plain, seed | 1, base, code, regs, pointers, None, end);
+    let b = run_program(&mut jit, seed | 1, base, code, regs, pointers, trouble, end);
+    let (p, q) = (plain.polls.borrow(), jit.polls.borrow());
+    if let Some(i) = (0..p.len().max(q.len())).find(|&i| p.get(i) != q.get(i)) {
+        panic!("seed {seed}: poll {i} differs: {:x?} {:x?}\n{a}\n{b}", p.get(i), q.get(i));
+    }
+    assert_eq!(a, b, "seed {seed}");
+    assert!(plain.memory.0.borrow().ram == jit.memory.0.borrow().ram, "seed {seed}: memory");
+    assert_eq!(plain.memory.0.borrow().device, jit.memory.0.borrow().device, "seed {seed}: device");
+    drop((p, q));
+    jit
+}
+
 fn programs(first: u32, n: u32, trouble: Option<u64>, scattered: bool, haste: u64, half: bool, aside: bool) {
     let seeds = first..first + n * effort();
     let (mut all, mut interpreted) = (0, 0);
@@ -586,28 +630,13 @@ fn programs(first: u32, n: u32, trouble: Option<u64>, scattered: bool, haste: u6
         let base = if random.one_in(3) { FLASH + 0x1_0000 } else { RAM + 0x1_0000 };
         let code = program(&mut random, base);
         let regs = std::array::from_fn(|_| random.value());
-        // long enough that the other thread finishes something
-        let end = if aside { 2_000_000 } else { 40_000 };
-        let mut plain = Side::new(false, scattered);
-        let mut jit = Side::new(true, scattered);
-        jit.cpu.jit = Some(Box::new({
-            let mut t = Translator::new().unwrap();
+        let jit = same_program(seed, base, &code, &regs, None, trouble, scattered, |t| {
             t.haste = haste;
             t.aside = aside;
             if half {
                 t.only = base + 2 * SPACING..base + 6 * SPACING;
             }
-            t
-        }));
-        let a = run_program(&mut plain, seed | 1, base, &code, &regs, None, end);
-        let b = run_program(&mut jit, seed | 1, base, &code, &regs, trouble, end);
-        let (p, q) = (plain.polls.borrow(), jit.polls.borrow());
-        if let Some(i) = (0..p.len().max(q.len())).find(|&i| p.get(i) != q.get(i)) {
-            panic!("seed {seed}: poll {i} differs: {:x?} {:x?}\n{a}\n{b}", p.get(i), q.get(i));
-        }
-        assert_eq!(a, b, "seed {seed}");
-        assert!(plain.data() == jit.data(), "seed {seed}: data");
-        assert_eq!(plain.memory.0.borrow().device, jit.memory.0.borrow().device, "seed {seed}: device");
+        });
         all += jit.cpu.icount;
         interpreted += jit.cpu.code.interpreted;
     }
@@ -728,4 +757,149 @@ fn a_caller_changes_while_its_callee_runs() {
         });
         assert_eq!(states[0], states[1], "changed at {time}");
     }
+}
+
+// ----- shared checks ----------------------------------------------------------------------
+
+/// An address where a check matters: around an end of the RAM or the flash, or well inside.
+fn edge(random: &mut Random) -> u32 {
+    let near = random.below(96);
+    let at = match random.below(8) {
+        0 => RAM + near,
+        1 | 2 => RAM + RAM_SIZE - near,
+        3 => FLASH + near,
+        4 => FLASH + FLASH_SIZE - near,
+        5 => DEVICE + 0x100 + near,
+        _ => DATA + 0x200 + near,
+    };
+    if random.one_in(4) { at } else { at & !3 }
+}
+
+/// Loads and stores at constants from r5 to r7, which move, are copied to each other, and are
+/// changed in branches and loops. Each round begins with what r9 to r11 hold, in turns: so a
+/// check that held for long fails at last.
+fn pointer_program(random: &mut Random) -> Vec<u8> {
+    let mut a = Asm { thumb: random.one_in(2), code: Vec::new() };
+    if a.thumb {
+        // add r0,pc,#1 ; bx r0
+        a.code.extend([0xE28F_0001u32, 0xE12F_FF10].iter().flat_map(|w| w.to_le_bytes()));
+    }
+    let start = a.here();
+    if a.thumb {
+        [0x46CC, 0x46D1, 0x46DA, 0x46E3, 0x464D, 0x4656, 0x465F].into_iter().for_each(|op| a.h(op));
+    } else {
+        // mov ip,r9 ; mov r9,sl ; mov sl,fp ; mov fp,ip ; mov r5,r9 ; mov r6,sl ; mov r7,fp
+        [0xE1A0_C009, 0xE1A0_900A, 0xE1A0_A00B, 0xE1A0_B00C, 0xE1A0_5009, 0xE1A0_600A, 0xE1A0_700B].into_iter().for_each(|op| a.w(op));
+    }
+    for _ in 0..random.below(3) + 1 {
+        accesses(&mut a, random);
+        let count = random.below(5) + 1;
+        if a.thumb { a.h(0x2400 | count) } else { a.w(0xE3A0_4000 | count) }
+        let head = a.here();
+        accesses(&mut a, random);
+        if random.one_in(2) {
+            // one way changes a pointer, or accesses more
+            let at = a.skip();
+            accesses(&mut a, random);
+            let to = a.here();
+            a.branch(at, to, random.below(14));
+            accesses(&mut a, random);
+        }
+        if a.thumb { a.h(0x3C01) } else { a.w(0xE254_4001) } // subs r4,#1
+        let at = a.skip();
+        a.branch(at, head, 1);
+        accesses(&mut a, random);
+    }
+    let at = a.skip();
+    a.branch(at, start, 14);
+    a.code
+}
+
+fn accesses(a: &mut Asm, random: &mut Random) {
+    let favourite = 5 + random.below(3);
+    // these say nothing about the alignment for words
+    let small = random.one_in(3);
+    for _ in 0..random.below(7) + 1 {
+        let (rd, load) = (random.below(4), random.below(2));
+        let p = if random.one_in(4) { 5 + random.below(3) } else { favourite };
+        let n = if random.one_in(6) { random.below(32) } else { random.below(8) };
+        if a.thumb {
+            match if small { 4 + random.below(3) } else { random.below(12) } {
+                0..=3 => a.h(0x6000 | load << 11 | n << 6 | p << 3 | rd),
+                4 | 5 => a.h(0x7000 | load << 11 | n << 6 | p << 3 | rd),
+                6 => a.h(0x8000 | load << 11 | n << 6 | p << 3 | rd),
+                7 => a.h(0xC000 | load << 11 | p << 8 | (random.below(15) + 1)), // ldmia p!,{..}
+                8 => a.h([0x3000, 0x3800][random.below(2) as usize] | p << 8 | (n * [1, 4][random.below(2) as usize])),
+                9 => a.h(0x4600 | p << 3 | (5 + random.below(3))), // mov
+                10 => a.h(0x9000 | load << 11 | rd << 8 | n), // [sp,#n]
+                _ => a.h(0x4048 | rd), // eors rd,r1
+            }
+            continue;
+        }
+        let cond = if random.one_in(5) { random.below(14) } else { 14 } << 28;
+        let up = if random.one_in(3) { 0 } else { 1 << 23 };
+        match if small { 4 + random.below(2) } else { random.below(12) } {
+            0..=3 => a.w(cond | 0x0500_0000 | up | load << 20 | p << 16 | rd << 12 | (4 * n)),
+            4 => a.w(cond | 0x0540_0000 | up | load << 20 | p << 16 | rd << 12 | n),
+            5 => a.w(cond | 0x0140_00B0 | up | load << 20 | p << 16 | rd << 12 | (2 * (n & 7))),
+            // with write back, before and after
+            6 => a.w(cond | 0x0400_0000 | (random.below(2) * 0x0120_0000) | up | load << 20 | p << 16 | rd << 12 | (4 * (n & 7))),
+            7 => a.w(cond | 0x0800_0000 | random.below(2) << 24 | random.below(2) << 21 | up | load << 20 | p << 16 | (random.below(15) + 1)),
+            8 => a.w(cond | [0x0280_0000, 0x0240_0000][random.below(2) as usize] | p << 16 | (5 + random.below(3)) << 12 | n),
+            9 => a.w(cond | 0x01A0_0000 | (5 + random.below(3)) << 12 | p),
+            10 => a.w(cond | 0x0140_00D0 | up | random.below(2) << 5 | p << 16 | (rd & 2) << 12 | (4 * (n & 3))), // ldrd, strd
+            _ => a.w(cond | 0x0021_0000 | rd << 12 | rd),
+        }
+    }
+}
+
+#[test]
+fn shared_checks() {
+    let (mut all, mut interpreted, mut unwound) = (0, 0, 0);
+    for seed in 3_000_000..3_000_000 + 150 * effort() {
+        let mut random = Random(seed.wrapping_mul(0x9E37_79B1) | 1);
+        // a check in the flash's window needs code there
+        let base = if random.one_in(2) { FLASH + 0x1_0000 } else { RAM + 0x1_0000 };
+        let code = pointer_program(&mut random);
+        let regs = std::array::from_fn(|_| random.next());
+        let mut pointers = std::array::from_fn(|_| edge(&mut random));
+        if base < FLASH && random.one_in(4) {
+            // stores around the start of its own code
+            pointers[0] = base - 0x20 + (random.below(0x60) & !3);
+        }
+        let trouble = random.one_in(4).then_some(1777);
+        let jit = same_program(seed, base, &code, &regs, Some(pointers), trouble, false, |t| t.haste = SOON);
+        all += jit.cpu.icount;
+        interpreted += jit.cpu.code.interpreted;
+        unwound += jit.cpu.code.unwound;
+    }
+    println!("{}% ran in compiled code, {} exits per 1000", 100 - 100 * interpreted / all, 1000 * unwound / all);
+    assert!(interpreted < all / 2 && unwound > 0);
+}
+
+/// Two stores beside each other share the test for code, and only the second one hits some: an
+/// instruction of the loop they are in, which adds more each time.
+#[test]
+fn the_second_store_hits_code() {
+    let base = RAM + 0x1_0000;
+    // loop: str r2,[r5] ; str r3,[r5,#4] ; b next ; 5 words of data ;
+    // next: add r0,r0,#1 ; add r3,r3,#1 ; b loop       with r5 at the last word of data
+    let code = [0xE585_2000u32, 0xE585_3004, 0xEA00_0004, 0, 0, 0, 0, 0, 0xE280_0001, 0xE283_3001, 0xEAFF_FFF4];
+    let code: Vec<u8> = code.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let states = [false, true].map(|jit| {
+        let mut side = Side::new(jit, false);
+        if jit {
+            let mut t = Translator::new().unwrap();
+            t.haste = SOON;
+            t.aside = false;
+            side.cpu.jit = Some(Box::new(t));
+        }
+        side.put(base, &code);
+        side.cpu.reg_write(R::R5, (base + 0x1C).into()).unwrap();
+        side.cpu.reg_write(R::R3, 0xE280_0001).unwrap();
+        side.cpu.run(base.into(), 0, 0, 1200).unwrap();
+        assert!(!jit || side.cpu.code.entered > 10);
+        side.state()
+    });
+    assert_eq!(states[0], states[1]);
 }

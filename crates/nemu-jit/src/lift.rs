@@ -694,6 +694,7 @@ impl<E: Emit, X: Context> Lifter<'_, E, X> {
     /// Make sure that the access is inside window `w` and writes no code. Goes on where it is, and
     /// returns the host address. Where it is not, `op` is left to the interpreter: on a side path
     /// that ends if `ends` or others rely on this, else in the block returned.
+    #[allow(clippy::too_many_arguments)]
     fn enter_window(&mut self, op: Op, w: usize, va: E::V, bytes: u32, size: u32, write: bool, ends: bool) -> (E::P, i32, Option<E::B>) {
         let base = self.windows[w].va;
         let known = self.plans.get(&op.pc).copied();
