@@ -9,9 +9,16 @@
 //! | `+0x10` | write n: disable line n (0xF02A9654); init writes 0xFFFFFFFF = all |
 //! | `+0x20`, `+0x24` | select a line, set its type: 2 = IRQ, 6 = FIQ |
 //! | `+0x40..` | the same bank for FIQ (`+0x48` = pending) |
-//! | `+0x88`, `+0x8C` | write 1: mask / unmask all IRQs |
-//! | `+0x90` | the global mask bit; the scheduler writes 0 to unmask |
-//! | `+0x94`, `+0x98`, `+0x9C` | the same three for FIQ (0xF03D353A, 0xF03D3532, 0xF03D3572) |
+//! | `+0x88`, `+0x8C` | write 1: mask all IRQs once more / once less |
+//! | `+0x90` | how often they are masked; the scheduler writes 0 to unmask |
+//! | `+0x94`, `+0x98`, `+0x9C` | the same three for FIQ (0xF03D353A, 0xF03D3532, 0xF03D3572); whether they count is unknown |
+//!
+//! **The masks count** \[M\], as Taurus found on the X3-00 too. The firmware nests them, up to 4
+//! deep, and has no counter of its own: malloc (0xF04F01E6) masks, and what it calls masks and
+//! unmasks again (0xF0451F94, 0xF0451FBA) before the list of free blocks is whole. With a single
+//! bit, an interrupt came in between, and the next task found a block of size 0 and restarted
+//! the phone with reason 0x16 \[H\]. `+0x8C` at 0 stays at 0: the firmware does that 52 times
+//! on the way to a game, and would hang if it wrapped \[I\]. How far it counts is unknown.
 //!
 //! `+0x08` ignores the global mask \[I\]. The firmware does not tell: its IRQ
 //! entry (0xF0DA01A0) returns at once if `+0x90` is set, so it only reads the
@@ -39,13 +46,13 @@ pub const LINES: usize = 226;
 pub struct IntcState {
     lines: [bool; LINES],
     enabled: [bool; LINES],
-    /// All IRQs are masked, whatever the lines say.
-    masked: bool,
+    /// How often all IRQs are masked, whatever the lines say.
+    masked: u32,
 }
 
 impl Default for IntcState {
     fn default() -> Self {
-        Self { lines: [false; LINES], enabled: [false; LINES], masked: false }
+        Self { lines: [false; LINES], enabled: [false; LINES], masked: 0 }
     }
 }
 
@@ -68,7 +75,7 @@ impl IntcState {
 
     /// The IRQ input of the CPU.
     pub fn irq_level(&self) -> bool {
-        !self.masked && self.pending().is_some()
+        self.masked == 0 && self.pending().is_some()
     }
 }
 
@@ -99,7 +106,7 @@ impl Component for RapIntc {
     fn read(&mut self, offset: u32, _: Width) -> u32 {
         let v = match offset {
             0x08 => self.state.lock().unwrap().pending().unwrap_or(u32::MAX),
-            0x90 => self.state.lock().unwrap().masked.into(),
+            0x90 => self.state.lock().unwrap().masked,
             _ => 0,
         };
         self.record(offset, false, v);
@@ -112,9 +119,9 @@ impl Component for RapIntc {
         match offset {
             0x0C | 0x10 if (value as usize) < LINES => s.enabled[value as usize] = offset == 0x0C,
             0x10 if value == u32::MAX => s.enabled = [false; LINES],
-            0x88 if value & 1 != 0 => s.masked = true,
-            0x8C if value & 1 != 0 => s.masked = false,
-            0x90 => s.masked = value != 0,
+            0x88 if value & 1 != 0 => s.masked += 1,
+            0x8C if value & 1 != 0 => s.masked = s.masked.saturating_sub(1),
+            0x90 => s.masked = value,
             _ => {}
         }
     }
@@ -178,6 +185,12 @@ mod tests {
         assert_eq!(c.read(0x90, Width::Word), 1);
         c.write(0x8C, 1, Width::Word);
         assert!(s.lock().unwrap().irq_level());
+
+        for _ in 0..2 {
+            c.write(0x88, 1, Width::Word);
+        }
+        c.write(0x8C, 1, Width::Word);
+        assert!(!s.lock().unwrap().irq_level(), "masked twice, unmasked once");
 
         c.write(0x88, 1, Width::Word);
         c.write(0x90, 0, Width::Word); // the scheduler's way out

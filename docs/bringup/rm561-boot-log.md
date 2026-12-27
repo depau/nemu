@@ -9,6 +9,19 @@ the path of the `.mcusw` if it is not in `firmware/`). It goes on from the state
 last run left in `target/`; the first line it prints says where. Delete that directory for a
 first boot, which is what the entries before "settings survive" describe.
 
+## 2026-12-27 (night): the interrupt mask counts
+
+**Result:** a phone no longer restarts itself, or stops answering, when an interrupt comes at a bad
+moment. Before, every critical section of the firmware that calls another one was open from there on.
+
+- **The register:** +0x88 masks once more, +0x8C once less, +0x90 is the count \[M\], see `intc.rs`. The
+  entry of 2026-12-26 below calls it one bit, which is wrong.
+- **How it showed:** a file copied over the cable got stuck while the processor speed changed. malloc
+  found a free block of size 0 (0xF045209C), and the firmware reset the phone with reason 0x16. Three
+  starts that always failed now copy to the end \[H\].
+- **The reference is new:** the `java` run ends with state hash daba839c75b81b64 instead of
+  688fcfad783b8399, because interrupts come at other moments. Snake III starts as before.
+
 ## 2026-12-27 (night): a GSM network
 
 **Result:** the phone registers in a network that lives inside Nemu. The home screen shows its name,
