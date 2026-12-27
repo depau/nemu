@@ -62,35 +62,33 @@ gives exactly these rectangles for the `key_*` groups:
 
 | key | x, y, width, height | key | x, y, width, height |
 |---|---|---|---|
-| `end` | 100, 0, 280, 64 | `menu` | 150, 559, 187, 95 |
-| `clear` | 0, 610, 150, 137 | `up` | 337, 559, 143, 188 |
-| `down` | 240, 654, 97, 93 | | |
-| `1` | 0, 747, 168, 72 | `2` | 168, 759, 144, 78 |
-| `3` | 312, 747, 168, 72 | `4` | 0, 819, 168, 80 |
-| `5` | 168, 837, 144, 81 | `6` | 312, 819, 168, 80 |
-| `7` | 0, 899, 168, 81 | `8` | 168, 918, 144, 81 |
-| `9` | 312, 899, 168, 81 | `star` | 0, 980, 168, 94 |
-| `0` | 168, 999, 144, 90 | `hash` | 312, 980, 168, 94 |
+| `end` | 132, 0, 216, 44 | `menu` | 158, 588, 174, 60 |
+| `clear` | 64, 624, 88, 92 | `up` | 341, 618, 74, 108 |
+| `down` | 262, 654, 71, 90 | | |
+| `1` | 48, 747, 104, 66 | `2` | 185, 765.5, 110, 63 |
+| `3` | 328, 747, 104, 66 | `4` | 53, 826, 104, 66 |
+| `5` | 185, 846.5, 110, 63 | `6` | 323, 826, 104, 66 |
+| `7` | 58, 906, 104, 66 | `8` | 185, 927.5, 110, 63 |
+| `9` | 318, 906, 104, 66 | `star` | 63, 988, 104, 66 |
+| `0` | 185, 1007.5, 110, 63 | `hash` | 313, 988, 104, 66 |
 
-- The twelve ovals tile the keypad in three columns. The middle column lies
-  lower than the outer ones, as the keys do.
-- When the whole front is 876 dp high, one unit is 0.766 dp and 48 dp are
-  63 units. No area is lower than 64 units or narrower than 97, so none is
-  smaller than 48 dp.
-- `key_end` reaches 50 units down into the shell, to have room for a finger.
-  Nothing else is there.
+The first areas filled the whole lower half of the phone. The user pressed keys
+by accident with them (2026-12-28), so now:
+
+- **Each area is its key with a margin** of 6 to 8 units, 0.6 to 0.8 mm on the
+  real phone. What lies between belongs to no key: where a finger lands between
+  two keys, nothing is better than the wrong one.
+- **The outer 48 units at each side are free,** because the hand that holds the
+  phone touches them. No area reaches beyond the shell, except that of the power
+  key, which stands out above it.
+- When the whole front is 876 dp high, one unit is 0.766 dp: the ovals have
+  about 80 × 50 dp, the menu key 133 × 46, the power key 165 × 34.
 - The three keys below the display are slanted, and the outline of each
   reaches into the rectangle of its neighbour. So their artwork is in `navi`
   and not in the key groups, which hold only the rectangle and the pressed
-  look. Three things follow:
-  - The tips of the menu key (6 units at the left) and the inner corner of
-    the `C` key (12 units) lie outside their own areas. A touch there goes
-    to the neighbour.
-  - The double key is divided by the vertical line x = 337, between its two
-    marks.
-  - The band between `C` and the double key belongs to no key.
-- A touch between two areas or just outside the outer ones should go to the
-  nearest area, as for the 2700.
+  look. The tips that lie between two keys belong to none: 12 units at the left
+  end of the menu key, 11 at the inner corner of `C`, and 8 units around x = 337
+  between the two marks of the double key.
 
 ## Display
 
@@ -138,8 +136,8 @@ as LEDs of 570 nm look in the dark.
 **Pressed.** These keys travel. An oval shows a darker and slightly smaller
 face in a darker rim. The slanted keys get a shadow on the side that goes
 down: the menu key in the middle, `C` at its outer edge, the double key at
-the end that is held. Each of these shadows fades out towards the neighbouring
-touch area, so the edge of the area never shows. The power key gets lower.
+the end that is held. Each of these shadows fades out towards the edge of its
+touch area, so that edge never shows. The power key gets lower.
 
 The elements of the pressed look are the groups with `opacity="0"` inside the
 `key_*` groups, after the artwork. None of them is in `lit`.

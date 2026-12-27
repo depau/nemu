@@ -74,12 +74,14 @@ The touch region of a key is **the first child `<rect>` of its group**
 (every `key_*` except `key_dpad`). The regions do not overlap. They are
 larger than the legends on purpose:
 
-- the 12 numeric keys tile the whole keypad panel, 3 × 4;
+- the 12 numeric keys tile the keypad panel, 3 × 4;
+- the outer 36 units at each side and the lowest 24 are free, because the hand
+  that holds the phone touches them;
 - the direction keys reach past the chrome ring, `key_up` as far as the
   lower edge of the LCD window.
 
-A touch that lands between two regions or just outside the outer ones
-should go to the nearest region.
+A touch that lands between two regions or outside them belongs to no key:
+nothing is better than the wrong key.
 
 ## LCD
 

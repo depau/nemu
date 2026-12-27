@@ -60,19 +60,19 @@
        (opacity 0 = idle). -->
   <g clip-path="url(#clip_face)" fill="none" stroke-linecap="round" stroke-linejoin="round">
     <g id="key_soft_left">
-      <rect x="16" y="652" width="114" height="82" rx="12" fill="#cfe4ff" fill-opacity=".22" opacity="0"/>
+      <rect x="36" y="652" width="94" height="82" rx="12" fill="#cfe4ff" fill-opacity=".22" opacity="0"/>
       <path d="M60 681H108" stroke="#dbe6f5" stroke-width="5"/>
     </g>
     <g id="key_soft_right">
-      <rect x="330" y="652" width="114" height="82" rx="12" fill="#cfe4ff" fill-opacity=".22" opacity="0"/>
+      <rect x="330" y="652" width="94" height="82" rx="12" fill="#cfe4ff" fill-opacity=".22" opacity="0"/>
       <path d="M352 681H400" stroke="#dbe6f5" stroke-width="5"/>
     </g>
     <g id="key_call">
-      <rect x="16" y="738" width="114" height="90" rx="12" fill="#cfe4ff" fill-opacity=".22" opacity="0"/>
+      <rect x="36" y="738" width="94" height="90" rx="12" fill="#cfe4ff" fill-opacity=".22" opacity="0"/>
       <path d="M61 781V773Q61 763 71 763H97Q107 763 107 773V781" stroke="#35d44f" stroke-width="6"/>
     </g>
     <g id="key_end">
-      <rect x="330" y="738" width="114" height="90" rx="12" fill="#cfe4ff" fill-opacity=".22" opacity="0"/>
+      <rect x="330" y="738" width="94" height="90" rx="12" fill="#cfe4ff" fill-opacity=".22" opacity="0"/>
       <path d="M353 781V773Q353 763 363 763H389Q399 763 399 773V781" stroke="#ff3b3b" stroke-width="6"/>
       <circle cx="376" cy="778" r="5.5" stroke="#ff3b3b" stroke-width="2.2"/>
       <path d="M376 775.5V780.5" stroke="#ff3b3b" stroke-width="2.2"/>
@@ -96,7 +96,7 @@
 
   <g clip-path="url(#clip_keypad)" fill="#dbe6f5" font-size="36" stroke-linecap="round" stroke-linejoin="round">
     <g id="key_1">
-      <rect x="16" y="842" width="140" height="60" rx="12" fill="#cfe4ff" fill-opacity=".22" opacity="0"/>
+      <rect x="36" y="842" width="120" height="60" rx="12" fill="#cfe4ff" fill-opacity=".22" opacity="0"/>
       <text x="70" y="889">1</text>
       <path d="M102 888H116M107 883A5 5 0 1 1 97 883A5 5 0 1 1 107 883M121 883A5 5 0 1 1 111 883A5 5 0 1 1 121 883" fill="none" stroke="#dbe6f5" stroke-width="2.4"/>
     </g>
@@ -105,11 +105,11 @@
       <text x="230" y="889" text-anchor="middle">2<tspan dx="3" font-size="19" font-weight="700">abc</tspan></text>
     </g>
     <g id="key_3">
-      <rect x="304" y="842" width="140" height="60" rx="12" fill="#cfe4ff" fill-opacity=".22" opacity="0"/>
+      <rect x="304" y="842" width="120" height="60" rx="12" fill="#cfe4ff" fill-opacity=".22" opacity="0"/>
       <text x="392" y="889" text-anchor="end"><tspan font-size="19" font-weight="700">def</tspan><tspan dx="3">3</tspan></text>
     </g>
     <g id="key_4">
-      <rect x="16" y="906" width="140" height="52" rx="12" fill="#cfe4ff" fill-opacity=".22" opacity="0"/>
+      <rect x="36" y="906" width="120" height="52" rx="12" fill="#cfe4ff" fill-opacity=".22" opacity="0"/>
       <text x="70" y="945">4<tspan dx="3" font-size="19" font-weight="700">ghi</tspan></text>
     </g>
     <g id="key_5">
@@ -117,11 +117,11 @@
       <text x="230" y="945" text-anchor="middle">5<tspan dx="3" font-size="19" font-weight="700">jkl</tspan></text>
     </g>
     <g id="key_6">
-      <rect x="304" y="906" width="140" height="52" rx="12" fill="#cfe4ff" fill-opacity=".22" opacity="0"/>
+      <rect x="304" y="906" width="120" height="52" rx="12" fill="#cfe4ff" fill-opacity=".22" opacity="0"/>
       <text x="392" y="945" text-anchor="end"><tspan font-size="19" font-weight="700">mno</tspan><tspan dx="3">6</tspan></text>
     </g>
     <g id="key_7">
-      <rect x="16" y="962" width="140" height="52" rx="12" fill="#cfe4ff" fill-opacity=".22" opacity="0"/>
+      <rect x="36" y="962" width="120" height="52" rx="12" fill="#cfe4ff" fill-opacity=".22" opacity="0"/>
       <text x="70" y="1001">7<tspan dx="3" font-size="19" font-weight="700">pqrs</tspan></text>
     </g>
     <g id="key_8">
@@ -129,21 +129,21 @@
       <text x="230" y="1001" text-anchor="middle">8<tspan dx="3" font-size="19" font-weight="700">tuv</tspan></text>
     </g>
     <g id="key_9">
-      <rect x="304" y="962" width="140" height="52" rx="12" fill="#cfe4ff" fill-opacity=".22" opacity="0"/>
+      <rect x="304" y="962" width="120" height="52" rx="12" fill="#cfe4ff" fill-opacity=".22" opacity="0"/>
       <text x="392" y="1001" text-anchor="end"><tspan font-size="19" font-weight="700">wxyz</tspan><tspan dx="3">9</tspan></text>
     </g>
     <g id="key_star">
-      <rect x="16" y="1018" width="140" height="60" rx="12" fill="#cfe4ff" fill-opacity=".22" opacity="0"/>
+      <rect x="36" y="1018" width="120" height="50" rx="12" fill="#cfe4ff" fill-opacity=".22" opacity="0"/>
       <path d="M92 1031V1051M83.3 1036L100.7 1046M83.3 1046L100.7 1036" fill="none" stroke="#dbe6f5" stroke-width="3"/>
       <path d="M118 1044H130M124 1038V1050" fill="none" stroke="#dbe6f5" stroke-width="2.4"/>
     </g>
     <g id="key_0">
-      <rect x="160" y="1018" width="140" height="60" rx="12" fill="#cfe4ff" fill-opacity=".22" opacity="0"/>
+      <rect x="160" y="1018" width="140" height="50" rx="12" fill="#cfe4ff" fill-opacity=".22" opacity="0"/>
       <text x="218" y="1054" text-anchor="middle">0</text>
       <path d="M236 1043V1051H254V1043" fill="none" stroke="#dbe6f5" stroke-width="2.4"/>
     </g>
     <g id="key_hash">
-      <rect x="304" y="1018" width="140" height="60" rx="12" fill="#cfe4ff" fill-opacity=".22" opacity="0"/>
+      <rect x="304" y="1018" width="120" height="50" rx="12" fill="#cfe4ff" fill-opacity=".22" opacity="0"/>
       <path d="M334 1033L342 1042H337.5V1051H330.5V1042H326Z" fill="none" stroke="#dbe6f5" stroke-width="2"/>
       <text x="374" y="1054" text-anchor="end">#</text>
     </g>
