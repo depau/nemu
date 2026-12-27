@@ -300,6 +300,28 @@ fn irq_enters_the_vector_and_resumes() {
     }
 }
 
+/// How the caller cuts a run into pieces does not change when interrupts come.
+#[test]
+fn slices_do_not_move_interrupts() {
+    let run = |slice: usize| {
+        let mut m = interrupted_loop(false);
+        // str r3,[r2] ; mov r5,r0 ; subs pc,lr,#4 : r5 says when it came
+        m.write_ram(0xFFFF_0018, &[0xE582_3000u32, 0xE1A0_5000, 0xE25E_F004].map(u32::to_le_bytes).concat());
+        // the timer runs out between two polls
+        m.run(1000).unwrap();
+        m.cpu.bus_mut().write32(0x2004_0128, 1).unwrap();
+        let end = 3 * TIMER44_TICK_INSNS;
+        while m.cpu.icount < end {
+            m.run(slice.min((end - m.cpu.icount) as usize)).unwrap();
+        }
+        assert_eq!(m.irq_count, 1);
+        let regs = [66, 67, 70, 71].map(|r| m.cpu.reg_read(nemu_cpu_arm926::Reg(r)).unwrap());
+        (regs, m.pc(), m.cpu.icount)
+    };
+    let whole = run(usize::MAX);
+    assert_eq!([1, 100, 1009, 7171, 20_011].map(run), [whole; 5]);
+}
+
 #[test]
 fn irq_waits_for_the_global_mask_and_the_cpu_mask() {
     let mut m = interrupted_loop(true);

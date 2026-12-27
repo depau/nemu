@@ -1279,16 +1279,17 @@ impl RapMachine {
             if self.powered_off() {
                 return Ok(());
             }
-            // The CPU also stops when it unmasks IRQs with the line high. The
-            // line may have dropped since, so look again. This also leaves the time for
-            // whoever reads the registers between runs.
-            let irq = irq_level(&self.timers, &self.intc, self.guest_time());
-            self.cpu.irq_request(irq);
             if self.cpu.icount >= end {
+                // for whoever reads the registers between runs
+                self.timers.lock().unwrap().now = self.guest_time();
                 return Ok(());
             }
+            // Interrupts are looked for at polls, when the guest unmasks them and when it
+            // waits for one, but not because a run begins: how a caller cuts its runs must
+            // not matter.
+            let line = || self.intc.lock().unwrap().irq_level();
             // an interrupt ends a WFI even if it is masked
-            if self.cpu.wfi && !irq {
+            if self.cpu.wfi && !line() {
                 let to = self.cpu.poll_at.clamp(self.cpu.icount, end);
                 self.cpu.skipped += to - self.cpu.icount;
                 self.cpu.icount = to;
@@ -1297,8 +1298,13 @@ impl RapMachine {
                 }
                 continue;
             }
-            if irq {
-                self.enter_irq();
+            if self.cpu.interrupt_pending() && !self.irqs_masked() {
+                // the line may have dropped since the last poll
+                if line() {
+                    self.enter_irq();
+                } else {
+                    self.cpu.irq_request(false);
+                }
             }
             // `run` takes the Thumb state from bit 0 of the address
             let begin = self.pc() | self.thumb() as u32;
@@ -1312,15 +1318,16 @@ impl RapMachine {
         }
     }
 
-    /// The architectural IRQ entry, unless masked. The CPU core leaves it to
+    fn irqs_masked(&self) -> bool {
+        self.cpu.reg_read(RegisterARM::CPSR).unwrap() & 0x80 != 0
+    }
+
+    /// The architectural IRQ entry. The CPU core leaves it to
     /// the machine: LR_irq = next instruction + 4 in both ARM and Thumb state
     /// (handlers return with `subs pc, lr, #4`), SPSR_irq = CPSR, IRQ mode in
     /// ARM state with I set, pc = the IRQ vector.
     fn enter_irq(&mut self) {
         let cpsr = self.cpu.reg_read(RegisterARM::CPSR).unwrap() as u32;
-        if cpsr & 0x80 != 0 {
-            return; // the CPU stops the run when it unmasks
-        }
         let lr = self.pc().wrapping_add(4);
         let irq_mode = (cpsr & !0x3F) | 0x80 | 0x12;
         self.cpu.reg_write(RegisterARM::CPSR, irq_mode.into()).unwrap();

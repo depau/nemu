@@ -309,9 +309,9 @@ fn loops(m: &mut RapMachine, limit: u64) -> bool {
     }
     // Twice, because a loop that ends (the check after a flash erase, 0xF01999FA) can be back at
     // the old count by chance when it runs again. An error here comes back in the next chunk.
-    let repeats = (0..2).all(|_| (0..STALL_PERIOD).any(|_| m.run(1).is_ok() && state(m) == start));
+    let repeats = (0..2).all(|_| (0..STALL_PERIOD).any(|_| m.cpu.icount < limit && m.run(1).is_ok() && state(m) == start));
     // stepping left one block in the trail
-    repeats && m.run(STALL_PERIOD).is_ok()
+    repeats && m.cpu.icount + (STALL_PERIOD as u64) < limit && m.run(STALL_PERIOD).is_ok()
 }
 
 /// Does the firmware ask for the date and time?
@@ -388,8 +388,11 @@ fn run(m: &mut RapMachine, limit: u64, keys: &[(u64, Key, &str)], prefix: &str, 
         if let Some(cable) = &mut cable {
             cable.poll(m);
         }
+        // Keys come at the same moment however the steps before were cut: the check for a stall
+        // makes some of its own, and other ones with a JIT.
+        let next = keys.peek().map_or(limit, |k| k.0.min(limit));
         m.cpu.stored = false;
-        if let Err(e) = m.run(CHUNK) {
+        if let Err(e) = m.run(CHUNK.min((next - before) as usize)) {
             return Stop::Fault(e);
         }
         played.add(m.take_outputs());
@@ -404,8 +407,7 @@ fn run(m: &mut RapMachine, limit: u64, keys: &[(u64, Key, &str)], prefix: &str, 
             && m.trail().len() <= STALL_BLOCKS
             && !m.cpu.stored
             && cable.is_none()
-            // a key that waits for this would go down late, or down and up at once
-            && loops(m, keys.peek().map_or(limit, |k| k.0.min(limit)))
+            && loops(m, next)
         {
             return Stop::Stall;
         }
