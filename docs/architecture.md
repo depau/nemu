@@ -204,17 +204,19 @@ Other documents refer to these numbers.
 
 ## JIT strategy (recorded 2026-12-26, the user's idea)
 
-Engine survey, measurements and proposed changes to this section: [JIT engine investigation](research/2026-12-26-jit-engine-investigation.md).
+**The design is in [jit.md](jit.md)** (2026-12-27, for review). Engine survey: [JIT engine investigation](research/2026-12-26-jit-engine-investigation.md).
 
-**[decision 2026-12-26]** No JIT before M2 evidence. Two paths kept open,
-neither built yet:
+**[decision 2026-12-27, user]** The JIT is modular, so that implementations can
+be compared, and at least one should work in browsers. The design follows the
+firmware profile that M2 made possible. It replaces the two paths recorded on
+2026-12-26:
 
-1. **Cranelift block JIT calling the existing handlers** (primary; one backend
-   for x86-64 and Android AArch64; hand-lift the hot few to CLIF only if
-   measurements demand it). Prior art: epilys/simulans.
-2. **AArch64-only fixed-chunk dynarec** (Rosetta-2 style: preset per-instruction
-   chunks, guest registers mapped to host registers, guest-VA→host-target
-   branch table). Prior art: lori47's memfd JIT, proven inside Android apps.
+1. Cranelift stays the first engine, for x86-64 and Android AArch64. Hot guest
+   functions become host functions and guest calls become host calls, which is
+   the user's idea. Common instructions are translated directly, instead of calling
+   the interpreter's handlers block by block.
+2. The AArch64-only dynarec (Rosetta-2 style, prior art: lori47's memfd JIT)
+   waits. It can be added as another implementation.
 
 LLVM ORC is **rejected** despite being the only engine that can inline
 rustc-compiled handlers: 1.0–3.6 ms/block measured, llvm-sys pins a system LLVM
@@ -226,12 +228,12 @@ Register budget: ARM926 needs ~17 live values (15 GPRs + PC + CPSR) vs ~13
 usable host GPRs on Android AArch64 → partial promotion, serialize at block
 boundaries.
 
-Self-modifying code: map executable RAM RX, catch the fault, invalidate,
-ban that page from JIT (sufficient
-here — v09.98 has one 7.9 KB RAM code region, NOR code is immutable while
-executing). A shadow bitmap (the user's idea, checked after every store)
-is explicitly rejected as overkill for this target; revisit only if a trace
-shows hot-path SMC.
+Self-modifying code, **corrected 2026-12-27 (user)**: ban the write target, at
+word level, never the page. The check is a shadow bitmap, the user's idea, with one bit
+per word, tested in the generated store. An earlier version of this section
+rejected it as overkill because a look at the image had found a single RAM code
+region. A trace shows otherwise: 30% of gameplay time runs from RAM, and the
+Java VM keeps variables on the same pages as code.
 
 The architectural invariants to keep while interpreter-only:
 
@@ -248,8 +250,9 @@ The architectural invariants to keep while interpreter-only:
   that do not come from the CPU (DMA, device stand-ins, flash programming). Known gap
   today; fix at the bus/machine layer.
 - Handlers are the reference: any lifted instruction is tested against them.
-- TLB flushes are precise: each CP15 TLB operation bumps `world` and breaks
-  every block link (Taurus saw a TLB op about every 4,000 instructions).
+- Translated code does not depend on the TLB epoch. The firmware flushes the TLB
+  about every 280 instructions on average, but only changes the mapping of data.
+  Page table words that map code are watched like code.
 
 The current c3emu lift satisfies the first and third; the `dyn Bus` dispatch
 inside `Cpu` is the known gap to close at the nemu-family-rap layer (wrap the
