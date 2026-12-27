@@ -33,6 +33,20 @@
 //!
 //! An ISI message is medium, receiving device, sending device, resource, length
 //! after byte 5 (big-endian), receiving object, sending object, then the payload.
+//!
+//! # Sound and vibration
+//!
+//! Both go to resource 0xF3 of the DSP \[M\]; [`Message::output`] reads them.
+//!
+//! | Payload, big-endian | Meaning |
+//! |---|---|
+//! | `01 00`, flags, level, 4 frequencies, 8 bytes | tone (0xF02AFAC8); flags 0 = silence. A frequency is in 1/4 Hz, at most 4000 Hz (0xF02AFA94) |
+//! | phase, `24 00 01 00 0E 00 08 00`, on, level | vibra motor (0xF0119E20); level is signed, 0x7FFF = 100 %, below 0 = brake |
+//!
+//! A tune (AAC, MIDI) takes another way: samples in the shared memory. The DSP
+//! names the places in a table at the start of the IRAM, which the firmware reads
+//! when a tune starts (0xF045404A) \[M\]. nemu's DSP offers none, so tunes are silent
+//! and not logged.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -59,6 +73,9 @@ const LINES: [(u32, u32); 2] = [(MESSAGE, 19), (LINK, 23)];
 const TO_DSP: u32 = 0x0800_3800;
 const FROM_DSP: u32 = 0x0800_3C00;
 const CELLS: u32 = 16;
+/// Table of the places in the shared memory: version, number of entries, then 8 bytes
+/// for each. The firmware takes "not found" (0xF04540A4) \[M\].
+const TABLE: u32 = 0x0800_0000;
 /// The DSP sees SDRAM this much lower than the CPU (0xF0453C76) \[M\].
 const DSP_OFFSET: u32 = 0x1000_0000;
 
@@ -69,6 +86,8 @@ const MEDIUM: u8 = 0x12;
 const ALIVE: u8 = 0xDA;
 /// Resource of the DSP's side of the MTC, the phone's mode server (0xF044A9B0) \[M\].
 const MODE: u8 = 0xE6;
+/// Resource of the DSP's audio side (0xF02AFAC8, 0xF0119E20) \[M\].
+const AUDIO: u8 = 0xF3;
 
 /// Time the DSP takes to start, for each step of the link setup, and to answer
 /// \[I\]. It must not be 0: the handlers clear their line at the end.
@@ -96,6 +115,65 @@ impl std::fmt::Display for Message {
         }
         if self.to_dsp && answer(&self.bytes).is_none() {
             write!(f, ", no answer")?;
+        }
+        write!(f, ", icount {}", self.icount)
+    }
+}
+
+/// What a message makes the phone do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Output {
+    /// Up to four frequencies in 1/4 Hz, 0 = unused; all 0 = silence. The unit of the
+    /// level is unknown.
+    Tone { level: u16, quarter_hz: [u16; 4] },
+    /// Drive of the vibra motor, 0x7FFF = 100 %. Below 0 it brakes.
+    Vibra { level: i16 },
+}
+
+impl Output {
+    fn is_off(&self) -> bool {
+        matches!(self, Output::Tone { quarter_hz: [0, 0, 0, 0], .. } | Output::Vibra { level: 0 })
+    }
+}
+
+impl Message {
+    pub fn output(&self) -> Option<Output> {
+        match *self.bytes {
+            [MEDIUM, DEVICE, _, AUDIO, 0, 0x18, _, _, 1, 0, _, _, l0, l1, a0, a1, b0, b1, c0, c1, d0, d1, ..] => {
+                Some(Output::Tone {
+                    level: u16::from_be_bytes([l0, l1]),
+                    quarter_hz: [[a0, a1], [b0, b1], [c0, c1], [d0, d1]].map(u16::from_be_bytes),
+                })
+            }
+            [MEDIUM, DEVICE, _, AUDIO, 0, 0x0E, _, _, _, 0x24, 0, 1, 0, 0x0E, 0, 8, 0, _, l0, l1] => {
+                Some(Output::Vibra { level: i16::from_be_bytes([l0, l1]) })
+            }
+            _ => None,
+        }
+    }
+}
+
+/// A tone or a drive of the motor, until the next one of its kind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Event {
+    pub icount: u64,
+    /// In instructions; `None` = still on.
+    pub duration: Option<u64>,
+    pub output: Output,
+}
+
+impl std::fmt::Display for Event {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.output {
+            Output::Tone { level, quarter_hz } => {
+                let hz: Vec<_> = quarter_hz.iter().filter(|&&q| q != 0).map(|&q| f32::from(q) / 4.0).collect();
+                write!(f, "tone: {hz:?} Hz, level 0x{level:04X}")?;
+            }
+            Output::Vibra { level } => write!(f, "vibra: {:+.0} %", f32::from(level) / 327.67)?,
+        }
+        match self.duration {
+            Some(d) => write!(f, ", {} ms", d * 1000 / CPU_HZ as u64)?,
+            None => write!(f, ", still on")?,
         }
         write!(f, ", icount {}", self.icount)
     }
@@ -133,6 +211,22 @@ pub struct DspState {
 }
 
 impl DspState {
+    /// The tones and vibrations in [`DspState::messages`], in order.
+    pub fn events(&self) -> Vec<Event> {
+        let mut events: Vec<Event> = Vec::new();
+        for m in &self.messages {
+            let Some(output) = m.output() else { continue };
+            let kind = std::mem::discriminant(&output);
+            if let Some(last) = events.iter_mut().rfind(|e| std::mem::discriminant(&e.output) == kind) {
+                last.duration.get_or_insert(m.icount - last.icount);
+            }
+            if !output.is_off() {
+                events.push(Event { icount: m.icount, duration: None, output });
+            }
+        }
+        events
+    }
+
     fn update_irq(&self, intc: &mut IntcState) {
         for (bit, line) in LINES {
             intc.set_line(line, self.raised & bit != 0);
@@ -189,6 +283,10 @@ impl DspState {
         if self.link_at.is_some_and(|t| t <= now) {
             self.link_at = None;
             self.raised |= LINK;
+            // version 0, no entries
+            for at in [TABLE, TABLE + 4] {
+                bus.store(at, [0; 4]).ok();
+            }
         }
         if std::mem::take(&mut self.rung) {
             while let Some(cell) = next_cell(bus) {
@@ -283,5 +381,50 @@ impl Component for Dsp {
 
     fn name(&self) -> &str {
         "dsp"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Messages of a run: a key tone, then one pulse of the vibra motor.
+    #[test]
+    fn tones_and_vibration_become_events() {
+        let tone = |flags, level: [u8; 2], hz: [u8; 2]| {
+            let mut bytes = vec![0x12, 0x7C, 0, 0xF3, 0, 0x18, 6, 0x49, 1, 0, 0, flags];
+            bytes.extend([level, hz, [0, 0], [0, 0], [0, 0], [0xFF, 0x0A], [0xFF, 0], [0, 0x0A]].concat());
+            bytes
+        };
+        let vibra = |phase, level: i16| {
+            let mut bytes = vec![0x12, 0x7C, 0, 0xF3, 0, 0x0E, 6, 0x35, phase, 0x24, 0, 1, 0, 0x0E, 0, 8, 0, 1];
+            bytes.extend(level.to_be_bytes());
+            bytes
+        };
+        let ms = CPU_HZ as u64 / 1000;
+        let sent = [
+            (0, tone(0xE1, [0x20, 0x13], [0x0E, 0x10])),
+            (40, vibra(1, 0x7FFF)),
+            (80, vibra(0, 0x3BEA)),
+            (100, tone(0, [0, 0], [0, 0])),
+            (290, vibra(0, -0x7FFF)),
+            (295, vibra(2, 0)),
+            (300, vibra(0, 0)), // off again: changes nothing
+            (400, vec![0x12, 0x7C, 0, 0xF3, 0, 0x0E, 6, 0x35, 1, 0x1D, 0, 1, 0, 0x0C, 0, 8, 0, 3, 0, 0]),
+            (500, vibra(1, 0x7FFF)),
+        ];
+        let messages = sent.map(|(at, bytes)| Message { icount: at * ms, to_dsp: true, bytes });
+        let state = DspState { messages: messages.into(), ..Default::default() };
+        let shown: Vec<String> = state.events().iter().map(|e| e.to_string()).collect();
+        assert_eq!(
+            shown,
+            [
+                "tone: [900.0] Hz, level 0x2013, 100 ms, icount 0",
+                "vibra: +100 %, 40 ms, icount 9400000",
+                "vibra: +47 %, 210 ms, icount 18800000",
+                "vibra: -100 %, 5 ms, icount 68150000",
+                "vibra: +100 %, still on, icount 117500000",
+            ]
+        );
     }
 }

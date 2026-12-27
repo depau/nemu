@@ -19,11 +19,11 @@
 //! | Register | Meaning |
 //! |---|---|
 //! | 0 of both | chip ID; bits 8 to 12 pick the type (table at 0xF0EC2A54) |
-//! | 1 of both | interrupt status, write 1 to clear; the only source is AVILMA's bit 3, a new minute |
+//! | 1 of both | interrupt status, write 1 to clear; the sources are AVILMA's bit 3, a new minute, and bit 5, the alarm |
 //! | AVILMA 2 | interrupt mask, 1 = off (0xF02A7A6A) |
 //! | AVILMA 3 | clock: seconds in bits 0 to 5, days in bits 8 to 15 (0xF016E950); a write sets the days |
 //! | AVILMA 4 | clock: minutes in bits 0 to 5, hours in bits 8 to 12 |
-//! | AVILMA 5 | with bit 15: sets the clock, minutes and hours as in 4 (0xF016E9C6); without: alarm, not modelled (0xF016EA2C) |
+//! | AVILMA 5 | with bit 15: sets the clock, minutes and hours as in 4 (0xF016E9C6); without: the alarm, minute 61 = none (0xF016EA2C) |
 //! | AVILMA 6 | calibration of the clock, as in Retu \[H\]; stored only (0xF016EA76) |
 //! | AVILMA 8 | ADC: channel in bits 10 to 13, result in bits 0 to 9 (0xF03D2118) |
 //! | AVILMA 0x0E, 0x18, 0x19, BETTY 7 | switches of the pin loops, see [`crate::gpio`] |
@@ -82,6 +82,8 @@ const IRQ: u32 = 216;
 /// A new minute (0xF016EB2C) \[M\], as in Retu \[H\]. The clock on the display moves
 /// with it.
 const MINUTE: u16 = 1 << 3;
+/// The clock has reached the time in register 5, as in Retu \[H\].
+const ALARM: u16 = 1 << 5;
 
 #[derive(Default)]
 pub struct CbusState {
@@ -162,6 +164,9 @@ impl CbusState {
         self.now = now;
         if self.seconds() / 60 != minute {
             self.interrupts |= MINUTE;
+            // hours, minutes and bit 15, which would make it a time to set
+            let alarm = self.regs.get(&(AVILMA, 5)).is_some_and(|v| v & 0x9F3F == self.chip_read(AVILMA, 4));
+            self.interrupts |= if alarm { ALARM } else { 0 };
         }
         intc.set_line(IRQ, self.interrupts & !self.chip_read(AVILMA, 2) != 0);
     }
@@ -302,15 +307,24 @@ mod tests {
         write(&mut c, AVILMA, 1, 8);
         assert!(!pending());
 
+        // 09:33, with bit 6 as the firmware writes it
+        write(&mut c, AVILMA, 5, 0x0961);
+        at(&mut c, 86400 + 3600 + 61 + 120);
+        assert_eq!(read(&mut c, AVILMA, 1), 0x08);
+        at(&mut c, 86400 + 3600 + 61 + 180);
+        assert_eq!(read(&mut c, AVILMA, 1), 0x28);
+        write(&mut c, AVILMA, 5, 0x093D);
+        write(&mut c, AVILMA, 1, 0x28);
+
         // the days go back to 0, the time goes on
         write(&mut c, AVILMA, 3, 0);
-        assert_eq!(at(&mut c, 86400 + 3600 + 61 + 121), (1, 0x920));
+        assert_eq!(at(&mut c, 86400 + 3600 + 61 + 241), (1, 0x922));
 
         // another machine goes on from there
         write(&mut c, AVILMA, 6, 0x12);
         let mut next = CbusState::default();
         next.set_rtc(c.state.lock().unwrap().rtc());
-        assert_eq!(next.rtc(), [1, 0x920, 0x093D, 0x12]);
+        assert_eq!(next.rtc(), [1, 0x922, 0x093D, 0x12]);
     }
 
     #[test]

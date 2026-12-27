@@ -57,12 +57,15 @@ const STALL_PERIOD: usize = 1000;
 /// the main menu, on "Messaging" (5). The arrows then go to 6, 9, 8, 5, 4 and 7, which is
 /// "Settings", and in there down to the sixth entry, "Date and time".
 ///
-/// The default limit ends there. With 11500000000, the rest sets the phone to 25-12-2010,
+/// The default limit ends there. With 11500000000, the next ones set the phone to 25-12-2010,
 /// 12:34, which the next run then shows. The firmware needs 2.3 s after "Save" to finish.
+///
+/// With 15000000000, the rest goes to Profiles > General > Personalise and turns up the
+/// ringing volume, for which the phone vibrates. Nothing there is saved.
 ///
 /// A phone that knows the time from an earlier run goes straight to the home screen; then the
 /// key for [`FIRST_DATE_TIME`] is left out.
-const KEYS: [(u64, Key, &str); 31] = [
+const KEYS: [(u64, Key, &str); 44] = [
     (1_500_000_000, Key::CENTRE, "no-sim"),
     (4_800_000_000, Key::CENTRE, FIRST_DATE_TIME),
     (5_600_000_000, Key::CENTRE, "home"),
@@ -94,6 +97,19 @@ const KEYS: [(u64, Key, &str); 31] = [
     (10_400_000_000, Key::digit(3), ""),
     (10_500_000_000, Key::digit(4), ""),
     (10_700_000_000, Key::CENTRE, "date-time-time"),
+    (11_700_000_000, Key::SOFT_RIGHT, ""),
+    (11_900_000_000, Key::UP, ""),
+    (12_050_000_000, Key::UP, ""),
+    (12_200_000_000, Key::UP, ""),
+    (12_350_000_000, Key::UP, ""),
+    (12_500_000_000, Key::UP, ""),
+    (12_650_000_000, Key::CENTRE, "submenu-profiles"),
+    (12_900_000_000, Key::CENTRE, "profiles"),
+    (13_150_000_000, Key::DOWN, "profile"),
+    (13_300_000_000, Key::CENTRE, ""),
+    (13_550_000_000, Key::DOWN, "personalise"),
+    (13_650_000_000, Key::DOWN, ""),
+    (13_800_000_000, Key::RIGHT, "ringing-volume"),
 ];
 const FIRST_DATE_TIME: &str = "first-date-time";
 /// The state of the clock in the firmware's time server, a virtual address: 2 = not set,
@@ -258,6 +274,11 @@ fn report(m: &RapMachine, stop: &Stop) {
     println!("  DSP messages: {}", dsp.messages.len());
     for d in &dsp.messages {
         println!("    {d}");
+    }
+    let events = dsp.events();
+    println!("  tones and vibration: {}", events.len());
+    for e in &events {
+        println!("    {e}");
     }
     let cbus = m.cbus.lock().unwrap();
     println!("  CBUS registers used: {}", cbus.log.len());

@@ -9,6 +9,113 @@ the path of the `.mcusw` if it is not in `firmware/`). It goes on from the state
 last run left in `target/`; the first line it prints says where. Delete that directory for a
 first boot, which is what the entries before "settings survive" describe.
 
+## 2026-12-27 (before noon): key tones and vibration are logged
+
+**Result:** every key press in the menus makes the firmware order a tone, and turning up the
+ringing volume makes it drive the vibra motor. The example lists both at the end, with level
+and duration. nemu makes no sound. Two gaps on the way are closed: a tune no longer crashes
+the firmware, and the alarm of the clock chip works. As before, all runs have the synthetic
+DRM key.
+
+> **To know (user), nothing blocks:** ringing tones and other tunes are still silent and not in
+> the list. They are not orders but samples, and nemu's DSP takes none. The alarm wakes the
+> phone and it beeps, but no alarm note appears on the display. See "Open".
+
+### The way to the hardware
+
+Both go over the message link to the DSP, to resource 0xF3 \[M, and seen in runs\]. The
+amplifier on the I2C bus has no part in it: nothing is written to it after 600 M. Nor do the
+power chips: the writes to BETTY 5 and 9 at each key are the display's light.
+
+| | Tone | Vibra motor |
+|---|---|---|
+| Built at | 0xF02AFAC8, sent at 0xF02B2800 | 0xF0119E20 |
+| Sender object | 0x49, the "ISA AUDIO SERVER" (0xF012AEAC) | 0x35 |
+| Message | 0x00 | 0x24, with one block 0x0E |
+| Content | flags, level, four frequencies, 8 bytes not read | on, signed level |
+| Off | all 0 | level 0 |
+
+- A frequency is in 1/4 Hz: 0xF02AFA94 and 0xF02B28B6 multiply by 4 and stop at 16000 \[M\].
+  That the value before is in Hz is \[I\], but 988 and 1397 Hz are the notes B5 and F6.
+- The level of a tone is 0x2013 in every run, from a table at 0xF0DF897A. Its unit is unknown.
+- The motor's level is 327.67 for each percent (0xF0119E04) \[M\]. One pulse is 100 % for 40 ms to
+  start it, 47 % to keep it going, and -100 % for 5 ms to stop it (0xF0119F5C, 0xF0119EB0).
+- Which chip drives the motor after the DSP is not visible from here. That it is AVILMA, as in
+  the service manual, still fits.
+
+### What the user interface reaches
+
+| Action | Order |
+|---|---|
+| any key in the menus | 900 Hz, 100 ms |
+| "Accept" at the SIM question | 900 Hz, then 988 Hz, 100 ms each |
+| "Save", or a profile that is activated | 1397 Hz, 250 ms |
+| activating the profile "Silent" | no 1397 Hz tone |
+| Profiles > General > Personalise > Ringing volume, right key | motor: pulses of 255 ms, three in a row every 500 ms, until the next key |
+| there, "Vibrating alert" off and on again | only the key tone |
+| there, another "Ringing tone" | only the key tone; the choices after "Nokia tune" are menus |
+| Organiser > Alarm clock, when the time comes | 1397 Hz, 250 ms |
+
+Keys pressed on the home screen before about 4590 M (19.5 s) give no tone; then one comes,
+once. The greeting of a real phone lasts about as long, so the start-up tune may hold the
+audio until then \[I\].
+
+### A tune crashed the firmware
+
+The ringing volume plays a sample of the ringing tone. In the first run that ended in a data
+abort at 0xF0454070, FAR 0xFF004000, the end of the IRAM.
+
+A tune is samples in memory shared with the DSP. To find the place, 0xF045404A looks for a
+number in a table at the start of the IRAM: a version, the number of entries, 8 bytes for each
+\[M\]. The DSP has to write it. nemu's did not, so the firmware took old exception vectors for
+it, with 0xF018 entries. The DSP now writes an empty table when it starts. "Not found" is an
+answer the firmware takes (0xF04540A4) \[M\]; it goes on, and the vibration starts.
+
+### The alarm
+
+The alarm clock writes hours and minutes to register 5 of AVILMA. When the clock gets there,
+the chip raises bit 5 of its interrupt status, as in Linux's driver for Retu \[H\]. nemu now
+does. In the test, with 12:36 set at 12:35, the firmware acknowledges it, sets the
+register back to "none", turns the display on and beeps.
+
+### Runs
+
+`KEYS` in the example has 13 more keys, from 11700 M on. They open Personalise and turn up the
+volume, without saving:
+
+```sh
+cargo run --release --example nemu-boot-rm561 -- <mcusw> 15000000000
+```
+
+No regression: a first boot to 11500 M and a second run to 8800 M give the same frames, byte
+for byte, as the commit before. Run 2 goes straight to the home screen, as it should.
+
+### Open
+
+- Tunes. The table's entries, and how the DSP asks for samples, have to be read first.
+- No alarm note. Whether it needs the tune to start was not looked into.
+- Other alerts (calendar, messages, calls) were not tried.
+
+### Transcript
+
+From the run to 15000 M, on a saved state. Most tones and pulses are left out.
+
+```text
+  tones and vibration: 61
+    tone: [900.0] Hz, level 0x2013, 100 ms, icount 1509819479
+    tone: [988.0] Hz, level 0x2013, 100 ms, icount 1551166904
+    tone: [900.0] Hz, level 0x2013, 100 ms, icount 5623962630
+    ...
+    tone: [1397.0] Hz, level 0x2013, 250 ms, icount 10722883267
+    ...
+    tone: [900.0] Hz, level 0x2013, 100 ms, icount 13658872527
+    vibra: +100 %, 40 ms, icount 14043493463
+    vibra: +47 %, 210 ms, icount 14052951479
+    vibra: -100 %, 5 ms, icount 14102308891
+    vibra: +100 %, 40 ms, icount 14161084465
+    ...
+```
+
 ## 2026-12-27 (later that morning): settings survive from one run to the next
 
 **Result:** the example saves the phone's flash and clock when it ends, and the next run goes

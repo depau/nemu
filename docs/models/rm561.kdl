@@ -189,6 +189,15 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
         device-id 0x7C evidence="M"
         medium 0x12 evidence="M"
         alive-resource 0xDA evidence="M"
+        // Tones and the vibra motor go here too, as messages to this resource. Tone
+        // (0xF02AFAC8): message 0, flags, level, up to four frequencies in 1/4 Hz.
+        // Motor (0xF0119E20): message 0x24, block 0x0E, on, signed level with
+        // 0x7FFF = 100 %, below 0 = brake. Which chip then drives it was not seen.
+        audio-resource 0xF3 evidence="M"
+        // Written by the DSP: version, number of entries, 8 bytes for each. It names
+        // the places for samples in the shared memory (0xF045404A). nemu's is empty, so
+        // tunes are silent; without it the firmware faults when one starts.
+        shared-table 0x08000000 evidence="M"
         // No DSP code runs. The first message (alive) and all delays are guesses.
         hle "link-and-alive" evidence="I"
     }
@@ -294,7 +303,8 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
     // ---- Off-chip parts: no CPU address ----
 
     // Power, audio, ADC, vibra; on CBUS, not I2C. The registers match Linux's
-    // Retu/Vilma driver as far as the boot uses them. Vibra encoding unknown.
+    // Retu/Vilma driver as far as the boot uses them. The CPU does not use it for the
+    // vibra motor; see the audio-resource of the DSP.
     component "avilma" evidence="M" bus="cbus" device=1 {
         // Register 0. 0xF0479B56 expects 0x2xx with bit 7 set, together with
         // BETTY's 0xBxx. The revision (low bits) is unknown.
@@ -305,11 +315,11 @@ model name="RM-561" family="rap" alias="2700c-2" firmware="09.98" {
         status 0x2100 evidence="I"
         // Interrupt at pin 0x4A of GPIO bank 2, line 216 (0xF02A7AE6). Register 1 =
         // status, 2 = mask, bits as in Retu: 2 second, 3 minute, 4 day, 5 alarm
-        // (0xF016EB2C). Bit 3 moves the clock on the display; nemu raises no other.
+        // (0xF016EB2C). Bit 3 moves the clock on the display; nemu raises bits 3 and 5.
         irq 216 evidence="M"
         // Clock (0xF016E950): register 3 = day << 8 | second, 4 = hour << 8 | minute.
         // Register 5 with bit 15 sets hours and minutes (0xF016E9C6), without it the
-        // alarm. Writing register 3 sets the day (0xF016EA9C). nemu starts at day 0, 00:00.
+        // alarm (minute 61 = none). Writing register 3 sets the day (0xF016EA9C). nemu starts at day 0, 00:00.
         clock-registers "3 4" evidence="H"
         clock-set-register 5 evidence="M"
         // These must outlive a power-off: if the alarm (5) or register 6 differs from

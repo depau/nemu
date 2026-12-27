@@ -7,7 +7,7 @@ Sources + confidence tags: docs/research/2026-12-26-android-haptics.md. All numb
 | Channel | What | Usage | Source of truth |
 |---|---|---|---|
 | **A — buttons** | Emulated keypad press feel | `USAGE_TOUCH` | Host event (finger down/up on rendered keypad) |
-| **B — vibra** | The emulated phone's vibration motor | `USAGE_MEDIA` (API 33+) | Core event: vibra register change, raw values included (3310: reg 0x20015 bit 4, 0x2001B mode/freq; S40: AVILMA, encoding TBD) |
+| **B — vibra** | The emulated phone's vibration motor | `USAGE_MEDIA` (API 33+) | Core event: vibra register change, raw values included (3310: reg 0x20015 bit 4, 0x2001B mode/freq; S40: message to the DSP with a signed level, 0x7FFF = 100 %, below 0 = brake) |
 
 While B is active, suppress A (motor rumble dominates fingertip clicks) or re-fire B after the click.
 
