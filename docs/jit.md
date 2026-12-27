@@ -840,7 +840,7 @@ Tested with the spike on 2026-12-27:
 7. The same on the Pixel. **The backend is done**, see "Results". Next, behind the switch
    in the app, with sound and the display.
 8. wasm backend, in a browser page.
-9. Saved profiles, then saved host code of the hottest
+9. Saved profiles: **done in the translator**, the host has to store them. Then saved host code of the hottest
    functions.
 10. As measurements ask: inlining, lookups in generated code, register sets of
     callees.
@@ -971,6 +971,37 @@ interpreter and to following functions there: handlers of the Java VM that were 
 after its function had been compiled for the last time, the idle loop, and a long tail. More
 recompilations (12 instead of 6) change nothing. The larger loss is at the start of
 something new, where only 85 to 92% runs compiled. Saved profiles are for that.
+
+### With what an earlier session learned
+
+`Cpu::learned` returns the profile and `Translator::learn` takes it. Measured on a desktop on
+2026-12-27, five interleaved runs each, medians, with much other work on the machine:
+
+| Phase | Nothing saved | Profile |
+|---|---|---|
+| boot, first part | 1.44 s | 1.40 s |
+| boot to home | 7.2 s | 4.7 s |
+| menus | 0.79 s | 0.61 s |
+| starting the game | 1.21 s | 0.72 s |
+| **gameplay** | **1.64 s** | **0.86 s** |
+| compiled, by phase | 92, 91, 94, 93, 94% | 94, 95, 95, 95, 98% |
+| longest pause of about 4 ms of the phone's time until the home screen | 11 to 16 ms | 10 to 13 ms |
+
+- **Size:** 70 KB, saved in 5 ms and loaded in 0.5 ms.
+- **Another session** gains nearly as much: Snake for longer, with the profile of the script,
+  took 9.3 instead of 14.2 s (three runs).
+- **When to compile:** at the first use, those first that the interpreter has spent most time
+  in since. When none waits, the functions that came next in the earlier session, up to 200
+  ahead. That gains nothing while booting, when the other thread is always busy, and 15 to 20%
+  in gameplay. The other thread has two functions at most, so an urgent one does not wait long.
+- **What accesses met** is saved as it was when the function was last compiled. Saving
+  everything made later sessions worse: one odd access was then enough to give up a window.
+- Code in RAM is not saved: the guest puts something else there the next time. That costs
+  nothing measurable.
+- The profile is ordered by first use, with what was not used behind it. If it gets larger than
+  256 KB, the end is forgotten.
+- **Wrong profiles** cost time only: bytes changed at random, and used without comparing the
+  code, gave the same states on random programs and on the firmware.
 
 **Panics** in devices and hooks are caught where compiled code calls Rust, and go on when
 all compiled code has returned. So they end one phone and not the process.

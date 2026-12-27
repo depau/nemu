@@ -4,10 +4,11 @@
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::cell::RefCell;
+use std::hash::Hasher;
 use std::ops::Range;
 use std::rc::Rc;
 
-use nemu_cpu_arm926::{uc_error, Bus, Cpu, RegisterARM as R};
+use nemu_cpu_arm926::{fxhash::FxHasher, uc_error, Bus, Cpu, RegisterARM as R};
 use nemu_jit::Translator;
 
 const RAM: u32 = 0x1000_0000;
@@ -688,6 +689,83 @@ fn random_programs_compiled_aside() {
     programs(6_000_000, 10, Some(200_003), false, SOON, false, true);
 }
 
+// ----- what an earlier session learned --------------------------------------------------
+
+/// Change what was learned at random, in some of the numbers it consists of. What is refused
+/// is changed in another way.
+fn wrong(random: &mut Random, learned: &[u8]) -> Vec<u8> {
+    loop {
+        let mut bytes = learned.to_vec();
+        for _ in 0..1 + random.below(bytes.len() as u32 / 16) {
+            let at = 16 + random.below(bytes.len() as u32 - 16) as usize;
+            // the highest bit says whether the number goes on
+            bytes[at] ^= if random.one_in(2) { 1 << random.below(7) } else { random.below(128) as u8 };
+        }
+        let mut sum = FxHasher::default();
+        sum.write_usize(bytes.len() - 16);
+        sum.write(&bytes[16..]);
+        bytes[8..16].copy_from_slice(&sum.finish().to_le_bytes());
+        if Translator::new().unwrap().learn(&bytes) {
+            return bytes;
+        }
+    }
+}
+
+/// Programs that ran before, with what was learned then, with what another program taught, and
+/// with nonsense.
+fn learned_programs(first: u32, n: u32, trouble: Option<u64>, scattered: bool, aside: bool) {
+    let (mut all, mut interpreted, mut interpreted_first) = (0, 0, 0);
+    let mut other = Vec::new();
+    for seed in first..first + n * effort() {
+        let mut random = Random(seed.wrapping_mul(0x9E37_79B1) | 1);
+        // what is in RAM is not saved, but meets what others learned
+        let base = if random.one_in(4) { RAM + 0x1_0000 } else { FLASH + 0x1_0000 };
+        let code = program(&mut random, base);
+        let regs = std::array::from_fn(|_| random.value());
+        let run = |learned: &[u8], trusting: bool, haste: u64| {
+            same_program(seed, base, &code, &regs, None, trouble, scattered, |t| {
+                (t.haste, t.aside, t.trusting) = (haste, aside, trusting);
+                assert!(learned.is_empty() || t.learn(learned));
+            })
+        };
+        let mut before = run(&[], false, SOON);
+        let learned = before.cpu.learned();
+        if !other.is_empty() {
+            run(&other, true, SOON);
+        }
+        if learned.len() <= 16 {
+            continue; // it ended early, or is in RAM
+        }
+        let after = run(&learned, false, 1);
+        all += after.cpu.icount;
+        interpreted += after.cpu.code.interpreted;
+        interpreted_first += before.cpu.code.interpreted;
+        for _ in 0..3 {
+            run(&wrong(&mut random, &learned), true, if random.one_in(2) { 1 } else { SOON });
+        }
+        other = learned;
+    }
+    println!("{}% ran in compiled code, {}% before", 100 - 100 * interpreted / all, 100 - 100 * interpreted_first / all);
+    assert!(aside || trouble.is_some() || interpreted < all / 4);
+}
+
+#[test]
+fn random_programs_that_ran_before() {
+    learned_programs(7_000_000, 15, None, false, false);
+    learned_programs(8_000_000, 5, None, true, false);
+}
+
+#[test]
+fn random_programs_that_ran_before_when_code_is_dropped() {
+    learned_programs(9_000_000, 10, Some(977), false, false);
+}
+
+#[test]
+fn random_programs_that_ran_before_compiled_aside() {
+    learned_programs(10_000_000, 2, None, false, true);
+    learned_programs(11_000_000, 2, Some(200_003), false, true);
+}
+
 /// A device that panics while compiled code runs ends that run like in the interpreter, and
 /// not the process.
 #[test]
@@ -995,7 +1073,15 @@ fn data_aborts() {
             _ => PAGES + (random.below(5) << 12) + (random.below(128) & !3) - 64,
         });
         let trouble = random.one_in(4).then_some(1777);
-        let jit = same_on(with_aborts(false), with_aborts(true), seed, base, &code, &regs, Some(pointers), trouble, |t| t.haste = SOON);
+        let run = |learned: &[u8]| {
+            same_on(with_aborts(false), with_aborts(true), seed, base, &code, &regs, Some(pointers), trouble, |t| {
+                t.haste = SOON;
+                assert!(learned.is_empty() || t.learn(learned));
+            })
+        };
+        let mut jit = run(&[]);
+        let learned = jit.cpu.learned();
+        run(&learned);
         all += jit.cpu.icount;
         interpreted += jit.cpu.code.interpreted;
         aborts += jit.polls.borrow().iter().filter(|p| p.0 >> 28 >= 4).count();

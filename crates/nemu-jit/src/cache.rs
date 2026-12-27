@@ -1,16 +1,18 @@
 //! The code cache: which functions are compiled, when, and what makes them stale.
 
+use std::hash::Hasher;
 use std::ops::Range;
 use std::time::Instant;
 
-use nemu_cpu_arm926::fxhash::FxHashMap;
-use nemu_cpu_arm926::jit::{target_slot, Change, Code, Frame, Place, Target, Window, FLASH, NO_TARGET, RAM, TARGETS};
+use nemu_cpu_arm926::fxhash::{FxHashMap, FxHasher};
+use nemu_cpu_arm926::jit::{target_slot, Change, Code, CodePage, Frame, Place, Target, Window, FLASH, NO_TARGET, RAM, TARGETS};
 use nemu_cpu_arm926::{Cpu, Jit, Ran};
 
 use crate::cranelift::{Compiler, Finished};
 use crate::function::{shape, Hints, Op, COST_FUNCTION};
 use crate::lift::{lift, Access, Context, Kind, Trust};
 use crate::profile::{Block, Jump, Profile};
+use crate::saved::{self, width, Saved};
 
 /// What the interpreter needs for an instruction more than compiled code, in ns, with
 /// following the functions and the short runs between compiled code. Chosen by measuring.
@@ -24,6 +26,12 @@ const COST_ONE: u64 = 30;
 const FEW: u64 = 8;
 /// A function is compiled again at most that many times for each entry.
 const REPEATS: u32 = 6;
+/// Functions that the other thread has at most while more are chosen for it. A new choice
+/// takes the most urgent one, so this is what an urgent one has to wait for.
+const AT_ONCE: u32 = 2;
+/// How far ahead of the last function that was used for the first time, in the order of the
+/// earlier session, functions are compiled before their first use.
+const AHEAD: usize = 200;
 
 /// A place in compiled code that calls back into Rust.
 #[derive(Clone, Copy)]
@@ -47,6 +55,9 @@ struct Unit {
     lost: u64,
     /// It is time for a better version. This one runs until that is there.
     outdated: bool,
+    /// The guest was here since it was compiled. Until then its cell leads to the
+    /// interpreter, so that the first use is noticed.
+    used: bool,
     next: Option<Next>,
 }
 
@@ -75,6 +86,71 @@ struct Missed {
     ram: bool,
     flash: bool,
     other: bool,
+    /// What of this the last compilation went by, as bits. What came later was too rare for
+    /// another one, so the next session should not go by it either.
+    settled: u8,
+}
+
+impl Missed {
+    fn bits(self) -> u8 {
+        self.ram as u8 | (self.flash as u8) << 1 | (self.other as u8) << 2
+    }
+}
+
+/// Reads the guest's code through its page table.
+struct Reader<'a, 'm> {
+    cpu: &'a mut Cpu<'m>,
+    /// By virtual page.
+    pages: FxHashMap<u32, Option<CodePage>>,
+}
+
+impl<'a, 'm> Reader<'a, 'm> {
+    fn new(cpu: &'a mut Cpu<'m>) -> Self {
+        Reader { cpu, pages: FxHashMap::default() }
+    }
+
+    fn page(&mut self, at: u32) -> Option<CodePage> {
+        *self.pages.entry(at >> 12).or_insert_with(|| self.cpu.code_page(at))
+    }
+
+    fn is_rom(&mut self, at: u32) -> bool {
+        self.page(at).is_some_and(|p| !p.writable)
+    }
+
+    /// None if it cannot be compiled.
+    fn read(&mut self, pc: u32) -> Option<u32> {
+        let at = pc & !1;
+        // address 0 ends a run
+        if at == 0 || pc & 3 == 2 || self.cpu.is_hooked(at) {
+            return None;
+        }
+        let host = self.page(at)?.host;
+        // SAFETY: a readable page of 4 KB, and aligned addresses in it
+        unsafe {
+            let p = host.add(at as usize & 0xFFF);
+            Some(if pc & 1 != 0 { u16::from_le_bytes(p.cast::<[u8; 2]>().read()).into() } else { u32::from_le_bytes(p.cast::<[u8; 4]>().read()) })
+        }
+    }
+
+    /// None if a part of it is not there.
+    fn hash(&mut self, ranges: &[(u32, u32)]) -> Option<u64> {
+        let mut hasher = FxHasher::default();
+        for &(start, len) in ranges {
+            for n in 0..len {
+                hasher.write_u32(self.read(start + n * width(start))?);
+            }
+        }
+        Some(hasher.finish())
+    }
+}
+
+/// What became of a function that an earlier session knew.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Recall {
+    NotYet,
+    /// Its code is the same.
+    Right,
+    Wrong,
 }
 
 #[derive(Clone, Copy, Default, Debug)]
@@ -129,6 +205,21 @@ pub struct Translator {
     idle: FxHashMap<u32, u64>,
     /// The place that called last.
     at: Option<(u32, u32)>,
+    /// What earlier sessions learned, and where each function is in it.
+    saved: Vec<(Saved, Recall)>,
+    saved_index: FxHashMap<u32, u32>,
+    /// Up to here in `saved`, functions were compiled or passed over, and may be.
+    ahead: Range<usize>,
+    /// Entries that are worth compiling without waiting, with their functions: an earlier
+    /// session did, and their code is the same.
+    worthy: FxHashMap<u32, u32>,
+    /// Those of them that the guest has come to while the other thread was busy.
+    wanted: FxHashMap<u32, u32>,
+    /// Functions that ran compiled, in the order of their first use, and where compiled code
+    /// for them began.
+    used: Vec<u32>,
+    used_index: FxHashMap<u32, ()>,
+    entries: FxHashMap<u32, Vec<(u32, bool)>>,
     /// Open calls when the interpreter took over in compiled code, innermost last.
     levels: Vec<(usize, u64)>,
     /// The arena is full: drop everything as soon as no code runs.
@@ -137,6 +228,8 @@ pub struct Translator {
     pub aside: bool,
     /// Compile as if it took that many times less, for tests. 1 is right.
     pub haste: u64,
+    /// Use what an earlier session learned even if the code is not the same, for tests.
+    pub trusting: bool,
     /// Only compile entries in this range, to find a wrong one.
     pub only: Range<u32>,
 }
@@ -164,10 +257,19 @@ impl Translator {
             vain: vec![(0, 0, 0); TARGETS].into(),
             idle: FxHashMap::default(),
             at: None,
+            saved: Vec::new(),
+            saved_index: FxHashMap::default(),
+            ahead: 0..0,
+            worthy: FxHashMap::default(),
+            wanted: FxHashMap::default(),
+            used: Vec::new(),
+            used_index: FxHashMap::default(),
+            entries: FxHashMap::default(),
             levels: Vec::new(),
             full: false,
             aside: true,
             haste: 1,
+            trusting: false,
             only: 0..u32::MAX,
         })
     }
@@ -195,7 +297,10 @@ impl Translator {
             .filter(|(_, u)| u.contains(from, written.end))
             .map(|(&entry, _)| entry).collect();
         self.stats.dropped += stale.len() as u64;
-        stale.into_iter().for_each(|entry| self.drop_unit(entry));
+        for entry in stale {
+            self.drop_unit(entry);
+            self.worthy.remove(&entry); // it is other code now
+        }
     }
 
     fn drop_all(&mut self) {
@@ -249,57 +354,49 @@ impl Translator {
 
     fn hints(&self, function: u32) -> Hints {
         let mut hints = Hints::default();
-        let few = if self.haste > 1 { 1 } else { FEW };
-        for (start, seen) in self.profile.blocks_of(function).filter(|(_, s)| s.runs >= few) {
-            let width = if start & 1 != 0 { 2 } else { 4 };
-            hints.ran.extend((0..seen.len).map(|n| (start + n * width, ())));
+        for (start, seen) in self.worthwhile(function) {
+            hints.ran.extend((0..seen).map(|n| (start + n * width(start), ())));
         }
-        if let Some(known) = self.profile.known(function) {
-            let mut jumps: Vec<_> = known.jumps.iter().map(|(j, n)| (*j, *n)).collect();
-            jumps.sort_unstable_by_key(|(j, n)| (std::cmp::Reverse(*n), j.to));
-            for (jump, _) in jumps {
-                hints.targets.entry(jump.at).or_default().push(jump.to);
-            }
+        for jump in self.jumps(function) {
+            hints.targets.entry(jump.at).or_default().push(jump.to);
         }
         hints
     }
 
-    /// Compile what is known of the function from `entry` on. True if that has begun.
-    fn compile(&mut self, cpu: &mut Cpu, entry: u32) -> bool {
+    /// The blocks of a function that ran often enough, with their instructions.
+    fn worthwhile(&self, function: u32) -> impl Iterator<Item = (u32, u32)> + '_ {
+        let few = if self.haste > 1 { 1 } else { FEW };
+        self.profile.blocks_of(function).filter(move |(_, s)| s.runs >= few).map(|(start, s)| (start, s.len))
+    }
+
+    /// The jumps through registers in a function, the most frequent first.
+    fn jumps(&self, function: u32) -> impl Iterator<Item = Jump> {
+        let mut jumps: Vec<_> = self.profile.known(function).into_iter().flat_map(|k| &k.jumps).map(|(j, n)| (*j, *n)).collect();
+        jumps.sort_unstable_by_key(|(j, n)| (std::cmp::Reverse(*n), j.at, j.to));
+        jumps.into_iter().map(|(j, _)| j)
+    }
+
+    /// Compile what is known of a function from `entry` on, if `at_once` or if that has paid
+    /// already. True if it has begun.
+    fn compile(&mut self, cpu: &mut Cpu, function: u32, entry: u32, at_once: bool) -> bool {
         let begin = Instant::now();
-        let function = self.profile.function();
         self.tables.extend(cpu.find_windows(entry & !1).into_iter().map(|w| (w, ())));
         self.windows = cpu.code.windows;
         let mut hints = self.hints(function);
         // the CPU is about to run it
         hints.ran.insert(entry, ());
         let windows = self.windows;
-        let mut pages: FxHashMap<u32, Option<(u32, *const u8)>> = FxHashMap::default();
+        let mut reader = Reader::new(cpu);
         let idle = &self.idle;
-        let shape = {
-            let mut fetch = |pc: u32| {
-                let at = pc & !1;
-                // address 0 ends a run
-                if at == 0 || cpu.is_hooked(at) || idle.contains_key(&pc) || pc & 3 == 2 {
-                    return None;
-                }
-                let page = *pages.entry(at >> 12).or_insert_with(|| cpu.code_page(at).map(|p| (p.pa, p.host)));
-                let (_, host) = page?;
-                // SAFETY: a readable page of 4 KB, and aligned addresses in it
-                unsafe {
-                    let p = host.add(at as usize & 0xFFF);
-                    Some(if pc & 1 != 0 { u16::from_le_bytes(p.cast::<[u8; 2]>().read()).into() } else { u32::from_le_bytes(p.cast::<[u8; 4]>().read()) })
-                }
-            };
-            shape(entry, &hints, &mut fetch)
-        };
+        let shape = shape(entry, &hints, &mut |pc| if idle.contains_key(&pc) { None } else { reader.read(pc) });
+        let pages = reader.pages;
         let Some(shape) = shape else {
             // not now: its page may come back
             self.wait.insert(entry, self.profile.work() * 2);
             return false;
         };
         let wait = shape.cost / self.saved();
-        if !self.repeats.contains_key(&entry) && self.profile.work() < wait {
+        if !at_once && self.profile.work() < wait {
             self.wait.insert(entry, wait);
             return false;
         }
@@ -314,8 +411,11 @@ impl Translator {
         let mut words: Vec<u32> = constants;
         for op in shape.blocks.iter().flat_map(|b| &b.ops) {
             let Op { pc, .. } = *op;
-            let (pa, _) = pages[&((pc & !1) >> 12)].expect("it was read");
+            let pa = pages[&((pc & !1) >> 12)].expect("it was read").pa;
             words.push((pa | pc & 0xFFC) & !3);
+            if let Some(missed) = self.accesses.get_mut(&pc) {
+                missed.settled = missed.bits();
+            }
         }
         words.sort_unstable();
         words.dedup();
@@ -329,6 +429,12 @@ impl Translator {
         self.started.insert(number, entry);
         self.profile.pay(function, wait);
         self.cell(cpu, entry);
+        let left = self.left.contains_key(&entry);
+        let entries = self.entries.entry(function).or_default();
+        match entries.iter_mut().find(|e| e.0 == entry) {
+            Some(known) => known.1 = left,
+            None => entries.push((entry, left)),
+        }
 
         self.stats.compiled += 1;
         self.stats.guest_instructions += shape.blocks.iter().map(|b| b.ops.len() as u64).sum::<u64>();
@@ -350,12 +456,152 @@ impl Translator {
             return;
         };
         (unit.code, unit.words, unit.cost, unit.lost) = (Some(code), next.words, next.cost, 0);
-        self.cells[self.cell_of[&entry] as usize] = code as usize;
+        if unit.used {
+            self.cells[self.cell_of[&entry] as usize] = code as usize;
+        }
         let target = &mut self.targets[target_slot(entry)];
         if target.pc == entry {
             target.code = code as usize;
         }
         self.stats.host_bytes += finished.code.len() as u64;
+    }
+
+    // ----- what earlier sessions learned ----------------------------------------------
+
+    /// Take what [`Cpu::learned`] returned in an earlier session. To be called before the
+    /// guest runs. False if the bytes are damaged or from another version: then they are of
+    /// no use. If they are wrong in any other way, that costs time and nothing else.
+    pub fn learn(&mut self, bytes: &[u8]) -> bool {
+        let Some(functions) = saved::read(bytes) else { return false };
+        self.saved_index = functions.iter().zip(0..).map(|(f, i)| (f.function, i)).collect();
+        self.saved = functions.into_iter().map(|f| (f, Recall::NotYet)).collect();
+        true
+    }
+
+    /// If the function at `i` in `saved` has the same code as then, use what is known of it.
+    fn recall(&mut self, cpu: &mut Cpu, i: usize) {
+        let (saved, recall) = &mut self.saved[i];
+        if *recall != Recall::NotYet {
+            return;
+        }
+        match Reader::new(cpu).hash(&saved.ranges) {
+            _ if self.trusting => *recall = Recall::Right,
+            Some(hash) if hash == saved.hash => *recall = Recall::Right,
+            Some(_) => {
+                *recall = Recall::Wrong;
+                return;
+            }
+            None => return,
+        }
+        self.profile.recall(saved, FEW);
+        self.worthy.extend(saved.entries.iter().map(|e| (e.0, saved.function)));
+        self.left.extend(saved.entries.iter().filter(|e| e.1).map(|e| (e.0, ())));
+        self.idle.extend(saved.idle.iter().map(|&(pc, round)| (pc, round.into())));
+        for &(pc, met) in &saved.accesses {
+            let missed = self.accesses.entry(pc).or_default();
+            missed.ram |= met & 1 != 0;
+            missed.flash |= met & 2 != 0;
+            missed.other |= met & 4 != 0;
+            missed.settled |= met;
+        }
+    }
+
+    /// Is `pc` in `function`, where the CPU is, worth compiling by what an earlier session
+    /// knew?
+    fn is_worthy(&mut self, cpu: &mut Cpu, function: u32, pc: u32) -> bool {
+        if let Some(&i) = self.saved_index.get(&function) {
+            self.recall(cpu, i as usize);
+        }
+        // a loop is only entered if the function's own code came too late
+        let loops = pc != function && self.worthy.contains_key(&function);
+        !loops && self.worthy.get(&pc) == Some(&function) && self.only.contains(&pc) && !self.idle.contains_key(&pc)
+    }
+
+    /// Give the other thread the next functions, the most urgent first.
+    fn choose(&mut self, cpu: &mut Cpu) {
+        if !self.wanted.is_empty() {
+            self.profile.note_work();
+        }
+        while !self.full && self.compiler.as_ref().is_some_and(|c| c.waiting < AT_ONCE) {
+            // those that the interpreter has to run now
+            let work = |w: &(&u32, &u32)| (self.profile.work_in(*w.1), *w.0);
+            if let Some((&entry, &function)) = self.wanted.iter().max_by_key(work) {
+                self.wanted.remove(&entry);
+                if !self.units.contains_key(&entry) {
+                    if self.compile(cpu, function, entry, true) {
+                        self.first_use(function, entry);
+                    } else {
+                        self.worthy.remove(&entry);
+                    }
+                }
+                continue;
+            }
+            // which needs to know where the windows are
+            if !self.aside || self.units.is_empty() {
+                return;
+            }
+            // then those that came next in the earlier session
+            let Some(i) = self.ahead.next() else { return };
+            self.recall(cpu, i);
+            let (saved, recall) = &self.saved[i];
+            let entry = saved.function;
+            if *recall == Recall::Right && self.worthy.contains_key(&entry) && !self.units.contains_key(&entry) && self.only.contains(&entry) {
+                self.compile(cpu, entry, entry, true);
+            }
+        }
+    }
+
+    /// The guest comes to compiled code for `entry` for the first time.
+    fn first_use(&mut self, function: u32, entry: u32) {
+        let unit = self.units.get_mut(&entry).expect("the caller has it");
+        unit.used = true;
+        if let Some(code) = unit.code {
+            self.cells[self.cell_of[&entry] as usize] = code as usize;
+        }
+        self.note_use(function);
+    }
+
+    fn note_use(&mut self, function: u32) {
+        if self.used_index.insert(function, ()).is_none() {
+            self.used.push(function);
+            if let Some(&i) = self.saved_index.get(&function) {
+                let from = i as usize + 1;
+                self.ahead = from..(from + AHEAD).min(self.saved.len());
+            }
+        }
+    }
+
+    /// What is worth saving of a function. Not what lies in RAM: the guest may have generated
+    /// it, and will put something else there the next time.
+    fn save(&self, reader: &mut Reader, function: u32) -> Option<Saved> {
+        let mut ranges: Vec<(u32, u32)> = Vec::new();
+        if !reader.is_rom(function) {
+            return None;
+        }
+        let mut blocks: Vec<_> = self.worthwhile(function).filter(|b| reader.is_rom(b.0)).collect();
+        // code in Thumb state apart from other
+        blocks.sort_unstable_by_key(|b| (b.0 & 1, b.0));
+        for (start, len) in blocks {
+            match ranges.last_mut() {
+                Some((from, n)) if (start ^ *from) & 1 == 0 && start <= *from + *n * width(start) => {
+                    *n = (*n).max((start - *from) / width(start) + len);
+                }
+                _ => ranges.push((start, len)),
+            }
+        }
+        if ranges.iter().map(|r| r.1).sum::<u32>() > saved::MOST_CODE {
+            return None;
+        }
+        let code = || ranges.iter().flat_map(|&(start, len)| (0..len).map(move |n| start + n * width(start)));
+        Some(Saved {
+            function,
+            hash: reader.hash(&ranges)?,
+            entries: self.entries.get(&function)?.iter().filter(|e| reader.is_rom(e.0)).copied().collect(),
+            jumps: self.jumps(function).collect(),
+            accesses: code().filter_map(|pc| Some((pc, self.accesses.get(&pc)?.settled))).filter(|a| a.1 != 0).collect(),
+            idle: code().filter_map(|pc| Some((pc, *self.idle.get(&pc)? as u32))).filter(|i| i.1 <= saved::LONGEST_ROUND).collect(),
+            ranges,
+        })
     }
 
     fn cell(&mut self, cpu: &mut Cpu, callee: u32) -> u32 {
@@ -428,6 +674,7 @@ impl Jit for Translator {
             let Some(finished) = self.compiler.as_mut().and_then(Compiler::finished) else { break };
             self.install(finished);
         }
+        self.choose(cpu);
         let (vain, function, until) = self.vain[target_slot(pc)];
         if vain == pc && function == self.profile.function() && self.profile.work() < until {
             return None;
@@ -448,8 +695,26 @@ impl Jit for Translator {
             cpu.forget_marks();
         }
         cpu.code.targets = self.targets.as_ptr();
-        let known = self.units.get(&pc).is_some_and(|u| !u.outdated);
-        let compiling = known || self.is_worth_it(pc) && self.compile(cpu, pc);
+        let function = self.profile.function();
+        let compiling = match self.units.get(&pc).map(|u| (u.outdated, u.used)) {
+            Some((false, used)) => {
+                if !used {
+                    self.first_use(function, pc);
+                }
+                true
+            }
+            None if self.is_worthy(cpu, function, pc) => {
+                self.note_use(function);
+                self.wanted.insert(pc, function);
+                self.choose(cpu);
+                true
+            }
+            _ if self.is_worth_it(pc) && self.compile(cpu, function, pc, self.repeats.contains_key(&pc)) => {
+                self.first_use(function, pc);
+                true
+            }
+            _ => false,
+        };
         let unit = self.units.get(&pc);
         let Some(code) = unit.and_then(|u| u.code) else {
             if compiling {
@@ -478,7 +743,8 @@ impl Jit for Translator {
                 match () {
                     _ if inside(ram) => missed.ram = true,
                     _ if inside(flash) => missed.flash = true,
-                    _ => missed.other = true,
+                    // before the guest has set up its memory, this says nothing
+                    _ => missed.other |= ram.size != 0,
                 }
                 if site.place.poll {
                     self.left.insert(site.unit, ());
@@ -568,6 +834,17 @@ impl Jit for Translator {
             let words: Vec<u32> = words.copied().filter(|w| w >> 12 == page).collect();
             cpu.mark_again(page, words);
         }
+    }
+
+    fn learned(&mut self, cpu: &mut Cpu) -> Vec<u8> {
+        let reader = &mut Reader::new(cpu);
+        let mut functions: Vec<Saved> = self.used.iter().filter_map(|&f| self.save(reader, f)).collect();
+        // what was not used, or is not there now, comes last, and is forgotten first if there
+        // is too much
+        let new: FxHashMap<u32, ()> = functions.iter().map(|f| (f.function, ())).collect();
+        let old = self.saved.iter().filter(|(f, recall)| *recall != Recall::Wrong && !new.contains_key(&f.function));
+        functions.extend(old.map(|(f, _)| f.clone()));
+        saved::write(&functions)
     }
 
     fn idle(&mut self, _cpu: &mut Cpu, pc: u32, pa: u32, round: u64) {

@@ -12,6 +12,8 @@ mod function;
 #[cfg(feature = "cranelift")]
 mod lift;
 mod profile;
+#[cfg(any(feature = "cranelift", test))]
+mod saved;
 
 #[cfg(feature = "cranelift")]
 pub use cache::{Stats, Translator};

@@ -124,6 +124,11 @@ pub trait Jit<V: Variant = Arm926> {
     /// The guest idles in a loop through `pc`, at the physical address `pa`, and the run loop
     /// can skip its rounds of that many instructions. Code that contains `pc` would run them.
     fn idle(&mut self, _cpu: &mut Cpu<'_, V>, _pc: u32, _pa: u32, _round: u64) {}
+
+    /// See [`Cpu::learned`].
+    fn learned(&mut self, _cpu: &mut Cpu<'_, V>) -> Vec<u8> {
+        Vec::new()
+    }
 }
 
 /// An entry of the table that finds code by address.
@@ -358,6 +363,12 @@ impl<'a, V: Variant> Cpu<'a, V> {
     fn go(&mut self, pc: u32) {
         self.thumb = pc & 1 != 0;
         self.pc = pc & !1;
+    }
+
+    /// What the JIT learned about the guest's code, for a later session. Only between two runs.
+    /// It holds nothing of that code. Empty without a JIT.
+    pub fn learned(&mut self) -> Vec<u8> {
+        self.with_jit(|jit, cpu| jit.learned(cpu)).unwrap_or_default()
     }
 
     // ----- the run loop's side ----------------------------------------------------

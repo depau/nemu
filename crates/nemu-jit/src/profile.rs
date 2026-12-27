@@ -3,12 +3,19 @@
 
 use nemu_cpu_arm926::{fxhash::FxHashMap, jit::Frame, Exit, Jit, Ran};
 
+#[cfg(any(feature = "cranelift", test))]
+use crate::saved::Saved;
+
 /// Calls remembered per task, and tasks remembered. The oldest are forgotten: returns to
 /// them then look like the start of a new function.
 const DEPTH: usize = 64;
 
 /// How far behind the return address a `switch` helper jumps at most.
 const SWITCH_TABLE: u32 = 0x400;
+
+/// How often a jump from an earlier session counts, so that it stays ahead of new ones.
+#[cfg(any(feature = "cranelift", test))]
+const RECALLED: u64 = 1 << 16;
 
 /// Straight code in a function. The same code can belong to several.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -156,8 +163,8 @@ impl Profile {
         })
     }
 
-    /// Turn to the current function.
-    fn note_work(&mut self) {
+    /// Bring the work of the current function up to date.
+    pub fn note_work(&mut self) {
         let work = std::mem::take(&mut self.work);
         if let Some(f) = self.functions.get_mut(self.worked_index as usize) {
             f.work += work;
@@ -172,6 +179,31 @@ impl Profile {
     pub fn work(&mut self) -> u64 {
         self.note_work();
         self.functions[self.worked_index as usize].work
+    }
+
+    /// The same, in any function, up to the last [`Profile::note_work`].
+    pub fn work_in(&self, function: u32) -> u64 {
+        self.known(function).map_or(0, |f| f.work)
+    }
+
+    /// Take in what an earlier session learned, as if each block had run `runs` times.
+    #[cfg(any(feature = "cranelift", test))]
+    pub fn recall(&mut self, saved: &Saved, runs: u64) {
+        let function = saved.function;
+        for &(start, len) in &saved.ranges {
+            let n = self.node(Block { function, start });
+            let seen = &mut self.nodes[n as usize].seen;
+            seen.len = seen.len.max(len);
+            seen.runs += runs;
+        }
+        for &(start, _) in saved.entries.iter().filter(|e| e.0 != function) {
+            let n = self.node(Block { function, start });
+            self.nodes[n as usize].seen.rounds += 1;
+        }
+        let i = self.function_entry(function) as usize;
+        for (&jump, n) in saved.jumps.iter().rev().zip(RECALLED..) {
+            *self.functions[i].jumps.entry(jump).or_default() += n;
+        }
     }
 
     /// Some of the work in `function` has paid for compiling a part of it.
