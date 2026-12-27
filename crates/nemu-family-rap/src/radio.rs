@@ -42,17 +42,29 @@ const CCCH: u8 = 0x60;
 const SACCH: u8 = 0x70;
 const SDCCH: u8 = 0x80;
 
+/// Levels in dBm that the 2700 shows as 1 to 4 bars \[H\]: it changes between -80 and -85, -90 and
+/// -95, -95 and -100. At -105 there is no bar.
+const BARS: [i8; 4] = [-100, -95, -87, LEVEL];
+/// So many reports after a change. The phone shows an average; 8 were enough and 4 were not \[H\].
+const REPORTS: u8 = 10;
+/// Between two of them, in microseconds, as often as a phone in use measures.
+const REPORT_EVERY: u64 = 480_000;
+
 /// The radio of a phone in the reach of one cell.
 pub(crate) struct Radio {
     cell: Cell,
     /// Cycles in a millisecond and in a microsecond.
     delay: u64,
     cycles: u64,
+    /// How strong the phone receives the cell, in dBm.
+    level: i8,
+    /// While the phone receives the cell: how many more reports it gets, and when the next.
+    reports: Option<(u8, u64)>,
 }
 
 impl Radio {
     pub fn new(network: Network, hz: Hz) -> Self {
-        Radio { cell: Cell::new(network), delay: hz.millis(DELAY), cycles: hz.micros(1) }
+        Radio { cell: Cell::new(network), delay: hz.millis(DELAY), cycles: hz.micros(1), level: LEVEL, reports: None }
     }
 
     fn micros(&self, now: u64) -> Time {
@@ -69,6 +81,21 @@ impl Radio {
         self.cell.advance_clock(seconds);
     }
 
+    /// See [`crate::RapMachine::set_signal`].
+    pub fn set_signal(&mut self, bars: u8) {
+        let level = BARS[usize::from(bars.clamp(1, 4)) - 1];
+        if level != self.level {
+            self.level = level;
+            if let Some((left, _)) = &mut self.reports {
+                *left = REPORTS;
+            }
+        }
+    }
+
+    fn report(&self) -> Vec<u8> {
+        to_phone(0x83, &[0, 0, self.level as u8, self.level as u8, 0, 0, 0, 0])
+    }
+
     /// A message from the phone. Returns the answer and when to send it.
     pub fn hear(&mut self, now: u64, message: &[u8]) -> Option<(u64, Vec<u8>)> {
         let [MEDIUM, DEVICE, _, RADIO, _, _, _, _, _, number, body @ ..] = message else { return None };
@@ -78,7 +105,7 @@ impl Radio {
                 self.cell.tune(time, Tuned::Nothing);
                 let [high, low] = ARFCN.to_be_bytes();
                 // the search takes a while on a real phone, but nothing waits for that
-                let cell = [high, low, 0, LEVEL as u8];
+                let cell = [high, low, 0, self.level as u8];
                 let found: &[u8] = if bands & 3 != 0 { &cell } else { &[] };
                 let end = [0, 0, 0, i8::MIN as u8];
                 Some((soon, to_phone(0x8B, &[&[0, bands << 4], found, &end].concat())))
@@ -107,10 +134,14 @@ impl Radio {
             }
             (0x03, _) => {
                 self.cell.tune(time, Tuned::Nothing);
+                self.reports = None;
                 None
             }
-            // One report is enough: the level never changes.
-            (0x0F, _) => Some((soon, to_phone(0x83, &[0, 0, LEVEL as u8, LEVEL as u8, 0, 0, 0, 0]))),
+            // One report is enough until the level changes.
+            (0x0F, _) => {
+                self.reports = Some((0, soon));
+                Some((soon, self.report()))
+            }
             (0x45, [_, _, groups, ..]) => {
                 self.cell.want_broadcast(*groups);
                 None
@@ -131,6 +162,12 @@ impl Radio {
 
     /// The next message for the phone, if one is due.
     pub fn due(&mut self, now: u64) -> Option<Vec<u8>> {
+        if let Some((left @ 1.., at)) = &mut self.reports {
+            if *at <= now {
+                (*left, *at) = (*left - 1, now + REPORT_EVERY * self.cycles);
+                return Some(self.report());
+            }
+        }
         Some(match self.cell.to_phone(self.micros(now))? {
             Event::Turn(channel) => to_phone(0x86, &[number(channel), 0]),
             Event::Block { channel: Channel::Sacch, frame, data } => received(SACCH, frame, &data),
@@ -178,6 +215,20 @@ mod tests {
         body[8] = kind;
         body[12] = toggle;
         from_phone(0x02, &body)
+    }
+
+    #[test]
+    fn a_new_signal_is_reported_until_the_phone_has_it() {
+        let mut radio = Radio::new(Network::default(), HZ);
+        let level = |message: &[u8]| (message[9] == 0x83).then(|| message[12] as i8);
+        radio.set_signal(3);
+        assert_eq!(radio.due(0), None, "nobody listens yet");
+        let (at, first) = radio.hear(0, &from_phone(0x0F, &[0, 0])).unwrap();
+        assert_eq!((level(&first), radio.due(at)), (Some(-87), None));
+        radio.set_signal(0);
+        let mut reports = |from: u64| (from..from + 10_000_000 * CYCLES).step_by(100_000).filter_map(|now| level(&radio.due(now)?)).collect::<Vec<_>>();
+        assert_eq!(reports(at), [-100; REPORTS as usize], "never without a bar");
+        assert_eq!(reports(at + 10_000_000 * CYCLES), []);
     }
 
     #[test]

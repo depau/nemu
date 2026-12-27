@@ -143,6 +143,13 @@ pub struct CbusState {
 }
 
 impl CbusState {
+    /// See [`crate::RapMachine::set_battery`].
+    pub(crate) fn set_battery(&mut self, percent: u8) {
+        let levels = &self.chips.battery_levels;
+        let level = (usize::from(percent.min(100)) * levels.len()).div_ceil(100).max(1) - 1;
+        self.chips.battery[2] = levels[level];
+    }
+
     pub(crate) fn new(board: &Board) -> Self {
         CbusState { hz: board.hz, chips: board.power.clone(), ..Default::default() }
     }
@@ -421,6 +428,19 @@ mod tests {
         let v = convert(&mut c, 2);
         let kelvin = 1.0 / ((2.127 * v / (1.3196 * 1023.0 - v)).ln() / 4000.0 + 1.0 / 298.0);
         assert!((297.0..299.0).contains(&kelvin), "{kelvin}");
+    }
+
+    #[test]
+    fn a_low_battery_never_gets_to_the_warning() {
+        let mut c = Cbus { state: state(), timers: Default::default(), intc: Default::default(), log: Default::default() };
+        let full = convert(&mut c, 8);
+        let mut last = 0.0;
+        for (percent, adc) in [(0, 440.0), (25, 440.0), (26, 451.0), (75, 471.0), (76, 506.0), (255, 506.0)] {
+            c.state.lock().unwrap().set_battery(percent);
+            last = convert(&mut c, 8);
+            assert!((last / 1.3196 - adc).abs() < 0.1, "{percent} %: {last}");
+        }
+        assert_eq!(last, full, "as in a new machine");
     }
 
     #[test]

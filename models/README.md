@@ -54,7 +54,7 @@ Pins 0x20 to 0x3F are GPIO bank 1, 0x40 to 0x4F bank 2. "Must" components are in
 | `keypad`, must | `row-pins`: driven by the scan. `column-pins`: read by it. `keys`: the names, for the first column all rows, then for the second and so on; `""` where there is no key |
 | `avilma`, must | `chip-id`, `irq-pin`, `power-key`: the key that hangs on this chip |
 | `betty`, must | `chip-id`, `irq-pin` |
-| `battery`, must | `voltage-adc`, `type-adc`, `temperature-adc`: what the ADC measures, 0 to 1023 |
+| `battery`, must | `voltage-adc`, `type-adc`, `temperature-adc`: what the ADC measures, 0 to 1023. `lower-voltage-adc`: the same for less than a full battery, from one bar up; `voltage-adc` is the full one. Without it the battery is always full |
 | `i2c-chip` | `address`, `reset-values`: pairs of a register and its value; the other registers are 0. Each needs an `id` |
 | `bcm2048` | `manufacturer-id`, `version-id`, `reset-pin`, `host-wake-pin`, `cts-pin`: Bluetooth |
 | `card-slot` | `detect-pin`: high = card in |

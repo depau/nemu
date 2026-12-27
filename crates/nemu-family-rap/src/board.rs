@@ -108,6 +108,8 @@ pub(crate) struct PowerChips {
     pub irqs: [u32; 2],
     /// ADC results: type, temperature, voltage.
     pub battery: [u16; 3],
+    /// The voltage from almost empty to full.
+    pub battery_levels: Vec<u16>,
 }
 
 /// Pins as bits of GPIO bank 2.
@@ -277,6 +279,11 @@ impl Board {
         let mut c = p.take("battery")?;
         let mut adc = |name| c.number(name, 0..=0x3FF).map(|n| n as u16);
         let battery = [adc("type-adc")?, adc("temperature-adc")?, adc("voltage-adc")?];
+        let mut battery_levels = Vec::new();
+        if c.has("lower-voltage-adc") {
+            battery_levels = c.numbers("lower-voltage-adc", 1..=9, 0..=0x3FF)?.into_iter().map(|n| n as u16).collect();
+        }
+        battery_levels.push(battery[2]);
         c.finish()?;
 
         let mut i2c = Vec::<I2cChip>::new();
@@ -326,7 +333,7 @@ impl Board {
             matrix: Matrix { rows, columns, card },
             keys,
             power_key,
-            power: PowerChips { ids: chip_ids, irqs, battery },
+            power: PowerChips { ids: chip_ids, irqs, battery, battery_levels },
             i2c,
             bluetooth,
         };

@@ -161,6 +161,11 @@ fn setQuickStart(env, on: jboolean) -> () {
     Ok(())
 }
 
+fn setDevice(env, battery: jint, signal: jint) -> () {
+    nemu_host::set_device(battery, signal);
+    Ok(())
+}
+
 fn openPhone(env, id: JString<'l>) -> jlong {
     let id = text(env, &id)?;
     Ok(list()?.open(&id)?)

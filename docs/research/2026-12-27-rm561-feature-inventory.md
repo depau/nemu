@@ -168,6 +168,7 @@ A JAR on the card shows its own name and icon in Gallery, and "Open" starts it. 
 | 490 and more | 3.86 V | 4 |
 
 - A change while the phone runs shows up slowly; it was visible after less than 3 minutes.
+- **Built 2026-12-27** as `RapMachine::set_battery`. Exact steps when the phone starts with that value \[H\]: 1 bar up to 442, 2 from 444, 3 from 462, 4 from 482. A change shows after 2 to 3 minutes, down as well as up. In 15 minutes at 441, and also at 370, the phone neither warned nor made a sound.
 - Below 3.3 V the phone switches off ([profile](../../models/rm561.kdl)). Keep the host's level inside 440 to 506.
 
 **Charger:** status bit 12 with interrupt bit 1 (0xF01649FA) makes the phone say **"Charger not supported"** \[H, probe\]. It measures something nemu does not model. Changing BETTY's register 0x0D, ADC channels 0 and 3, or the battery voltage made no difference. If the bit is set before the start, there is no message and no charging picture either.

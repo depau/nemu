@@ -18,6 +18,7 @@ use nemu_usb::files::{Error, Place, Request};
 use serde_json::Value;
 
 use crate::cable::{Cable, End, Plugged};
+use crate::device;
 use crate::files::{result, Job, Jobs, Part};
 use crate::firmware::newest_in;
 use crate::machine::Machine;
@@ -865,6 +866,8 @@ impl Runner {
         let mut held: Vec<Key> = Vec::new();
         let mut pressed: Vec<(Key, u64)> = Vec::new();
         let mut governor = Governor::new(phone.machine.board().hz);
+        // The battery and the signal that the phone has been told.
+        let mut shown = device::FULL;
         self.card(&mut phone);
         // The phone's time when a card goes in after another one.
         let mut card_at = None;
@@ -1024,6 +1027,12 @@ impl Runner {
             }
 
             let machine = &mut phone.machine;
+            let device = device::levels();
+            if device != shown {
+                shown = device;
+                machine.set_battery(device.0);
+                machine.set_signal(device.1);
+            }
             let (icount, skipped) = (machine.cpu.icount, machine.cpu.skipped);
             let count = self.model.hz.micros(SLICE) * u64::from(governor.percent) / 100;
             let began = Instant::now();

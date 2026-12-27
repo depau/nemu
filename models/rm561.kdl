@@ -106,6 +106,8 @@ model "RM-561" format=1 family="rap" name="Nokia 2700 classic" {
     // calibration at 0xF0E17084: input = 1.3196 mV per step, voltage = 2581 + 1.9767 * input.
     component "battery" evidence="M" {
         voltage-adc 506        // 3.9 V, chosen: a charged cell. The phone powers off below 3.3 V
+        // One, two and three bars. The phone changes at 443, 460 and 481 (within 2) \[H\], and does not warn.
+        lower-voltage-adc 440 451 471
         type-adc 786           // 85 kOhm against 120 kOhm, which 0xF0167FD0 turns into 1020 mAh
         temperature-adc 327    // 25 degrees, chosen: the calibration point
     }

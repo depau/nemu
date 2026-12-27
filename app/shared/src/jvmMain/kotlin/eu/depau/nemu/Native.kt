@@ -49,6 +49,16 @@ internal object Native {
      */
     external fun setQuickStart(on: Boolean)
 
+    /**
+     * Let all phones show how this device is: its battery in percent, and its signal from 0 to 4 bars, as
+     * `SignalStrength.getLevel` counts. -1 = not known, which shows full. Phones always get at least one bar of
+     * each, so that they do not warn, switch off or lose their network. They show a new signal after some
+     * seconds, a new battery within 3 minutes.
+     *
+     * Only for Android, whenever something changes. On a computer Nemu looks for a battery by itself.
+     */
+    external fun setDevice(battery: Int, signal: Int)
+
     // ---- An open phone. `phone` is its handle. ----
 
     /**

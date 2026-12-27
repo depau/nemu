@@ -7,6 +7,7 @@
 //! a model comes from its profile, see [`Model`].
 
 mod cable;
+mod device;
 mod files;
 mod network;
 mod firmware;
@@ -21,6 +22,7 @@ mod speed;
 mod storage;
 
 pub use cable::{Cable, End, Ports, BUS_ID};
+pub use device::set_device;
 pub use files::contact_request;
 pub use nemu_usb::files::{Place, Request, Store};
 pub use nemu_usb::{contacts, Offer};

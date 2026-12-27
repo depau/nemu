@@ -1122,6 +1122,21 @@ impl RapMachine {
         }
     }
 
+    /// How full the battery is, in percent; 100 in a new machine. The phone gets the voltage for
+    /// that part of its bars, and never so little that it warns or switches off. It shows a
+    /// change within 3 minutes. An input like a key press.
+    pub fn set_battery(&mut self, percent: u8) {
+        self.cbus.lock().unwrap().set_battery(percent);
+    }
+
+    /// How well the phone receives its network, 0 to 4 bars; 4 in a new machine. It gets at least
+    /// one, so that it stays in the network. Ignored without a network. An input like a key press.
+    pub fn set_signal(&mut self, bars: u8) {
+        if let Some(radio) = &mut self.dsp.lock().unwrap().radio {
+            radio.set_signal(bars);
+        }
+    }
+
     /// Put a memory card in, before the start or while the phone runs. Up to 32 GB. The phone
     /// writes to it at once, unless it is `read_only`.
     ///
