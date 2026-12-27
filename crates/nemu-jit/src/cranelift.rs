@@ -442,19 +442,24 @@ impl Emit for Clif<'_> {
 struct Arena {
     base: *mut u8,
     used: usize,
+    page: usize,
 }
 
 const ARENA: usize = 64 << 20;
 
 impl Arena {
     fn new() -> Option<Self> {
-        if !cfg!(all(target_arch = "x86_64", target_os = "linux")) {
-            return None; // others must flush the instruction cache, and this is not tried there
+        let known = cfg!(any(target_arch = "x86_64", target_arch = "aarch64"))
+            && cfg!(any(target_os = "linux", target_os = "android"));
+        if !known {
+            return None; // not tried there
         }
         let (rights, kind) = (libc::PROT_READ | libc::PROT_EXEC, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS);
         // SAFETY: a new mapping
         let base = unsafe { libc::mmap(std::ptr::null_mut(), ARENA, rights, kind, -1, 0) };
-        (base != libc::MAP_FAILED).then_some(Arena { base: base.cast(), used: 0 })
+        // SAFETY: no memory is involved. Android has pages of 4 or 16 KB.
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
+        (base != libc::MAP_FAILED).then_some(Arena { base: base.cast(), used: 0, page })
     }
 
     /// Copy a function here. Compiled code may be on the stack, but it does not run now.
@@ -464,20 +469,49 @@ impl Arena {
         if end > ARENA {
             return None;
         }
-        let first = at & !0xFFF;
+        let first = at & !(self.page - 1);
         let protect = |rights| {
             // SAFETY: pages of this arena
-            unsafe { libc::mprotect(self.base.add(first).cast(), (end - first).next_multiple_of(0x1000), rights) == 0 }
+            unsafe { libc::mprotect(self.base.add(first).cast(), (end - first).next_multiple_of(self.page), rights) == 0 }
         };
         if !protect(libc::PROT_READ | libc::PROT_WRITE) {
             return None;
         }
         // SAFETY: inside the mapping, which is writable now
         unsafe { self.base.add(at).copy_from_nonoverlapping(code.as_ptr(), code.len()) };
+        // SAFETY: the bytes just written
+        unsafe { flush_instructions(self.base.add(at), code.len()) };
         assert!(protect(libc::PROT_READ | libc::PROT_EXEC), "code must become executable again");
         self.used = end;
         // SAFETY: inside the mapping
         Some(unsafe { self.base.add(at) })
+    }
+}
+
+/// Make the instruction cache see new code. x86-64 does that by itself.
+///
+/// Only this thread runs the code. If the system moves it to another core, that core starts
+/// with a clean pipeline.
+///
+/// # Safety
+/// The memory must be mapped.
+unsafe fn flush_instructions(_start: *const u8, _size: usize) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::asm;
+        let (from, to) = (_start as usize, _start as usize + _size);
+        let types: usize;
+        asm!("mrs {}, ctr_el0", out(reg) types, options(nomem, nostack, preserves_flags));
+        // log2 of the words in the smallest line of each cache
+        let line = |shift: usize| 4usize << (types >> shift & 15);
+        for at in (from & !(line(16) - 1)..to).step_by(line(16)) {
+            asm!("dc cvau, {}", in(reg) at, options(nostack, preserves_flags));
+        }
+        asm!("dsb ish", options(nostack, preserves_flags));
+        for at in (from & !(line(0) - 1)..to).step_by(line(0)) {
+            asm!("ic ivau, {}", in(reg) at, options(nostack, preserves_flags));
+        }
+        asm!("dsb ish", "isb", options(nostack, preserves_flags));
     }
 }
 

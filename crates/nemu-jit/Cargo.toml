@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 
 [features]
-# Generate host code with Cranelift. x86-64 Linux so far.
+# Generate host code with Cranelift, on x86-64 and AArch64 with Linux or Android.
 cranelift = ["dep:cranelift-codegen", "dep:cranelift-frontend", "dep:cranelift-native", "dep:libc"]
 
 [dependencies]
