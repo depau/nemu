@@ -178,6 +178,8 @@ const WAITS: jint = 256;
 const LIT: jint = 512;
 const LIGHT: jint = 1024;
 const WANTS_CAMERA: jint = 2048;
+const RESTS: jint = 4096;
+const PAUSED_BY_USER: jint = 8192;
 
 /// Those bits of `bits` that are true.
 fn flags(bits: &[(bool, jint)]) -> jint {
@@ -270,6 +272,8 @@ fn status(env, phone: jlong, out: JIntArray<'l>) -> () {
             (s.lit, LIT),
             (s.light, LIGHT),
             (s.wants_camera, WANTS_CAMERA),
+            (s.rests, RESTS),
+            (s.paused_by_user, PAUSED_BY_USER),
         ]);
         let cable = match s.cable {
             Cable::Unplugged => 0,
@@ -303,6 +307,9 @@ fn texts(env, phone: jlong) -> JString<'l> {
         let mut texts: Map<String, Value> = said.collect();
         if s.saved_at != 0 {
             texts.insert("savedAt".into(), s.saved_at.into());
+        }
+        if let Some(rings) = s.alarm {
+            texts.insert("rings".into(), rings.into());
         }
         let ports = match s.cable {
             Cable::Unplugged | Cable::Nemu(_) => None,
@@ -410,6 +417,11 @@ fn start(env, phone: jlong) -> () {
 
 fn pause(env, phone: jlong, on: jboolean) -> () {
     open(phone)?.pause(on != 0);
+    Ok(())
+}
+
+fn rest(env, phone: jlong, on: jboolean) -> () {
+    open(phone)?.rest(on != 0);
     Ok(())
 }
 

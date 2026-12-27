@@ -50,6 +50,19 @@ const RINGING: Duration = Duration::from_secs(70);
 const AGAIN: Duration = Duration::from_secs(60);
 /// While the phone stands still, look so often whether others say something over Bluetooth.
 const LISTEN: Duration = Duration::from_millis(10);
+/// Ask the phone for its next alarm so often, in seconds of its time, for when the user pauses it.
+const ASK_ALARM: u64 = 60;
+/// Before it rests, the phone runs for so long, in milliseconds of its time: it answers when its next
+/// alarm is.
+const REST: u64 = 100;
+/// It waits so long at most for that answer, and for the clock and the alarm in flash to match, in seconds.
+const REST_AT_LAST: u64 = 4;
+/// The same while its clock is still to be set.
+const CLOCK_AT_LAST: u64 = 70;
+/// It does not rest if an alarm is due so soon, in seconds, but only so long after that. An alarm rings for
+/// 60 s, and then there may be a snoozed one.
+const SOON: u64 = 15 * 60;
+const RUNG: u64 = 100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
@@ -115,6 +128,12 @@ pub struct Status {
     /// It makes a sound, and that is music or voice.
     pub sounds: bool,
     pub music: bool,
+    /// It stands still because of [`Phone::rest`], and all that could be saved is.
+    pub rests: bool,
+    /// It is [`State::Paused`] because of [`Phone::pause`]; it may rest, too.
+    pub paused_by_user: bool,
+    /// When its alarm clock rings next, in milliseconds since 1970, as far as Nemu knows.
+    pub alarm: Option<u64>,
     /// Its firmware switched it off, and perhaps because it does not accept its IMEI.
     pub off_by_itself: bool,
     pub refuses_imei: bool,
@@ -151,7 +170,7 @@ impl Status {
         };
         let errors = (&self.start_error, &self.save_error, &self.crash, &self.card_error, &self.cable_error);
         let range = (self.bluetooth, &self.in_range, &self.waiting, &self.range_problem);
-        (&self.error, &self.notice, errors, self.saved_at, ports, range)
+        (&self.error, &self.notice, errors, self.saved_at, ports, range, self.alarm)
     }
 }
 
@@ -309,6 +328,8 @@ enum Order {
     /// The user has switched the internet off.
     Offline,
     Pause(bool),
+    /// See [`Phone::rest`].
+    Rest(bool),
     ContinueAlone,
     Restart,
     TurnOff,
@@ -396,6 +417,9 @@ impl Phone {
             vibra: 0,
             sounds: false,
             music: false,
+            rests: false,
+            paused_by_user: false,
+            alarm: None,
             off_by_itself: false,
             refuses_imei: false,
             needs_restart: false,
@@ -434,6 +458,7 @@ impl Phone {
             end: Cell::new(End::Nothing),
             jobs: RefCell::default(),
             restarted: Cell::new(false),
+            rest: Cell::new(false),
         };
         let thread = thread::Builder::new().name("nemu-phone".into()).spawn(move || runner.run());
         let thread = Some(thread.map_err(|e| e.to_string())?);
@@ -579,6 +604,13 @@ impl Phone {
     /// Freeze the phone, with its clock and its sound, or let it go on.
     pub fn pause(&self, paused: bool) {
         self.order(Order::Pause(paused));
+    }
+
+    /// Let the phone stand still while nobody needs it, or let it go on. Apart from [`Phone::pause`], which
+    /// is the user's: it stands still for either, also while it starts. It is saved before, see
+    /// [`Status::rests`]. As long as an alarm is due in the next 15 minutes, or rings, it goes on.
+    pub fn rest(&self, on: bool) {
+        self.order(Order::Rest(on));
     }
 
     /// Save the phone, and boot it again. If it cannot be saved, it stays on.
@@ -734,6 +766,17 @@ enum Ended {
     Dropped,
 }
 
+/// When a phone may rest, see [`Phone::rest`]. In the phone's time.
+#[derive(Default)]
+struct Resting {
+    /// Not before.
+    from: u64,
+    /// When to ask for the next alarm.
+    ask_at: u64,
+    /// The alarm that comes next, or that has just rung.
+    due: u64,
+}
+
 /// Everything that lives in the phone's thread. The machine is made there, and never leaves it.
 struct Runner {
     /// As at the last start.
@@ -747,6 +790,8 @@ struct Runner {
     jobs: RefCell<Jobs>,
     /// The phone started last because it restarted itself.
     restarted: Cell<bool>,
+    /// See [`Phone::rest`].
+    rest: Cell<bool>,
 }
 
 impl Runner {
@@ -757,6 +802,10 @@ impl Runner {
                 Order::Card => {
                     let inside = self.shared.card.lock().unwrap().0;
                     self.shared.update(|s| (s.card, s.card_error) = (inside, None));
+                    continue;
+                }
+                Order::Rest(on) => {
+                    self.rest.set(on);
                     continue;
                 }
                 Order::Request(Job { id, request, part }) => {
@@ -801,6 +850,7 @@ impl Runner {
                 (s.error, s.cable, s.progress, s.needs_restart) = (error, Cable::Unplugged, None, false);
                 (s.off_by_itself, s.refuses_imei) = (matches!(end, Ok(Ended::OffByItself)), refuses_imei);
                 (s.bluetooth, s.in_range, s.waiting, s.range_problem) = (false, Arc::new([]), None, None);
+                (s.rests, s.paused_by_user, s.alarm) = (false, false, None);
                 match &end {
                     Ok(Ended::Crashed(e)) => s.crash = Some(e.clone()),
                     Err(e) => s.start_error = Some(e.clone()),
@@ -818,6 +868,7 @@ impl Runner {
         self.shared.update(|s| {
             (s.error, s.start_error, s.save_error, s.crash) = (None, None, None, None);
             (s.off_by_itself, s.refuses_imei, s.needs_restart) = (false, false, false);
+            (s.rests, s.paused_by_user) = (false, false);
         });
         let mut mixer = Mixer::new(); // its clock starts again too
         mixer.quiet = self.shared.owner.quick_start();
@@ -967,6 +1018,32 @@ impl Runner {
         waits
     }
 
+    /// Whether a phone that is to rest can stand still now. Its clock is still `behind` by so many seconds.
+    fn may_rest(&self, phone: &mut Machine, times: &mut Resting, behind: u64) -> bool {
+        if !phone.state().awake() {
+            return true;
+        }
+        let (now, hz) = (phone.machine.guest_time(), self.model.borrow().hz);
+        if now < times.from + hz.millis(REST) {
+            return false;
+        }
+        // One that rings now, or may do so again soon.
+        if now >= times.due && now < times.due + hz.seconds(RUNG) {
+            (times.from, times.ask_at) = (times.due + hz.seconds(RUNG), times.due + hz.seconds(RUNG));
+            return false;
+        }
+        let alarm = phone.next_alarm();
+        if let Some(seconds) = alarm.flatten().filter(|&seconds| seconds < SOON) {
+            times.from = now + hz.seconds(seconds + RUNG);
+            times.ask_at = times.from;
+            return false;
+        }
+        // The clock is set at most once in 65 s. Until then nobody knows how far away the alarm is.
+        let late = behind > 0 || phone.machine.clock_advance() == ClockAdvance::Pending;
+        let at_last = if late { CLOCK_AT_LAST } else { REST_AT_LAST };
+        !phone.machine.settling() && !late && alarm.is_some() || now > times.from + hz.seconds(at_last)
+    }
+
     fn drive(&self, mut phone: Machine) -> Ended {
         let model = self.model.borrow().clone();
         // Presses and releases that the phone has not seen yet. A release waits until the key
@@ -989,7 +1066,12 @@ impl Runner {
         // that ended at `resumed`.
         let (mut seen, mut behind, mut resumed) = (SystemTime::now(), 0, Instant::now());
         let mut advance = phone.machine.clock_advance();
-        let (mut paused, mut started) = (false, false);
+        // It stands still because the user paused it, or because it rests, see [`Phone::rest`].
+        let (mut paused, mut user, mut resting) = (false, false, false);
+        let mut times = Resting { due: u64::MAX, ..Resting::default() };
+        // The save before it rests, and whether the answer about the next alarm is still to come.
+        let (mut rest_saved, mut alarm_asked) = (None::<Receiver<Result<(), String>>>, false);
+        let mut started = false;
         let mut range = self.shared.owner.range().filter(|_| model.bluetooth()).map(|(key, names)| Range::new(key, names));
         // A phone that this one is connected with stands still, so this one does, too.
         let mut waits = false;
@@ -1002,6 +1084,23 @@ impl Runner {
         let (mut second, mut time_then, mut work_then) = (wall, 0, 0);
         loop {
             loop {
+                let now = phone.machine.guest_time();
+                // Not only for a moment, see `range`.
+                let still = paused || self.shared.status.lock().unwrap().waiting.is_some();
+                if self.rest.get() && !resting && (still || self.may_rest(&mut phone, &mut times, behind)) {
+                    (paused, resting) = (true, true);
+                    behind += passed(&mut seen);
+                    phone.machine.advance_clock(std::mem::take(&mut behind));
+                    let (done, saved) = mpsc::channel();
+                    saver.ask(done);
+                    rest_saved = Some(saved);
+                    self.range(&mut range, &mut phone, true);
+                    self.shared.set(State::Paused);
+                }
+                // Also if that failed: it is told, and tried again.
+                if rest_saved.take_if(|r| r.try_recv() != Err(TryRecvError::Empty)).is_some() {
+                    self.shared.update(|s| s.rests = true);
+                }
                 let listens = waits || paused && range.as_ref().is_some_and(Range::must_answer);
                 let order = if listens {
                     self.background_save(&mut saver, &mut phone);
@@ -1025,7 +1124,8 @@ impl Runner {
                     }
                 } else if paused && saver.busy(&phone.machine) {
                     self.background_save(&mut saver, &mut phone);
-                    let wait = Duration::from_millis(20);
+                    // After a failed save it tries again once in a while.
+                    let wait = Duration::from_millis(if resting && rest_saved.is_none() { 1000 } else { 20 });
                     match self.inbox.recv_timeout(wait) {
                         Err(RecvTimeoutError::Timeout) => continue,
                         order => order.map_err(|_| TryRecvError::Disconnected),
@@ -1051,16 +1151,15 @@ impl Runner {
                         }
                     }
                     Ok(Order::Offline) => phone.switch_off_internet(),
-                    Ok(Order::Pause(true)) => paused = phone.state().awake(),
-                    Ok(Order::Pause(false)) => {
-                        if paused {
-                            behind += passed(&mut seen);
-                            resumed = Instant::now();
+                    Ok(Order::Pause(on)) => user = on && phone.state().awake(),
+                    Ok(Order::Rest(on)) => {
+                        if on && !self.rest.get() {
+                            (times.from, times.ask_at) = (now, now);
+                        } else if !on {
+                            (resting, rest_saved) = (false, None);
+                            self.shared.update(|s| s.rests = false);
                         }
-                        paused = false;
-                        paced = false;
-                        (second, time_then, work_then) =
-                            (Instant::now(), phone.machine.guest_time(), phone.machine.icount());
+                        self.rest.set(on);
                     }
                     Ok(order @ (Order::Restart | Order::TurnOff)) => {
                         behind += passed(&mut seen);
@@ -1136,8 +1235,15 @@ impl Runner {
                     }
                     Ok(Order::Start) => {}
                 }
+                if paused && !user && !resting {
+                    behind += passed(&mut seen);
+                    (resumed, paced) = (Instant::now(), false);
+                    (second, time_then, work_then) = (resumed, now, phone.machine.icount());
+                }
+                paused = user || resting;
                 self.collect(&cable); // some need nothing of the phone
                 self.range(&mut range, &mut phone, paused);
+                self.shared.update(|s| s.paused_by_user = user);
                 let waiting = self.shared.status.lock().unwrap().waiting.is_some();
                 self.shared.set(if paused || waiting { State::Paused } else { phone.state() });
             }
@@ -1160,6 +1266,13 @@ impl Runner {
                 keys.pop_front();
             }
 
+            if before >= times.ask_at && phone.state().awake() {
+                times.ask_at = before + model.hz.seconds(ASK_ALARM);
+                if let Some(machine) = phone.machine.rap_mut() {
+                    machine.ask_next_alarm();
+                    alarm_asked = true;
+                }
+            }
             let machine = &mut phone.machine;
             let device = device::levels();
             if device != shown {
@@ -1188,7 +1301,8 @@ impl Runner {
                 if self.save(&mut phone, &mut saver) {
                     return Ended::OffByItself;
                 }
-                paused = true; // going on tries again
+                (paused, user) = (true, true); // going on tries again
+                self.shared.update(|s| s.paused_by_user = true);
                 self.shared.set(State::Paused);
                 continue;
             }
@@ -1211,7 +1325,8 @@ impl Runner {
                     self.restarted.set(true);
                     return Ended::Restart;
                 }
-                paused = true; // going on tries again
+                (paused, user) = (true, true); // going on tries again
+                self.shared.update(|s| s.paused_by_user = true);
                 self.shared.set(State::Paused);
                 continue;
             }
@@ -1278,7 +1393,24 @@ impl Runner {
             let progress = phone.machine.clock_advance();
             if progress != advance {
                 advance = progress;
+                if matches!(advance, ClockAdvance::Done { .. }) {
+                    // It knows nothing about its alarms any more.
+                    (times.from, times.ask_at) = (times.from.max(guest), guest);
+                }
                 self.tell(progress);
+            }
+            if let Some(next) = phone.next_alarm().filter(|_| alarm_asked) {
+                alarm_asked = false;
+                // One that rings has been followed by the next one already. The seconds are rounded.
+                if guest + model.hz.seconds(1) < times.due || guest >= times.due.saturating_add(model.hz.seconds(RUNG)) {
+                    times.due = next.map_or(u64::MAX, |seconds| guest + model.hz.seconds(seconds));
+                }
+                let rings = next.map(|seconds| milliseconds(SystemTime::now()) + seconds * 1000);
+                // it is the same one if only the rounding differs
+                let same = |before: Option<u64>| before.zip(rings).map_or(before == rings, |(a, b)| a.abs_diff(b) < 2000);
+                if !same(self.shared.status.lock().unwrap().alarm) {
+                    self.shared.update(|s| s.alarm = rings);
+                }
             }
             if saver.asked() || behind == 0 && phone.state().awake() {
                 self.background_save(&mut saver, &mut phone);

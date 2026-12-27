@@ -9,7 +9,7 @@ use std::time::SystemTime;
 use chrono::Local;
 use nemu_core::Event;
 use nemu_family_dct3::Dct3Machine;
-use nemu_family_rap::clock::ClockAdvance;
+use nemu_family_rap::clock::{ClockAdvance, NextAlarm};
 use nemu_family_rap::{nor_from_fpsx, Network, RapMachine, Restart};
 use nemu_firmware::load_fpsx;
 
@@ -220,6 +220,19 @@ fn network_time() -> (u64, i8) {
 }
 
 impl Machine {
+    /// The seconds until its alarm clock rings, as of the last question; `None` = there is no answer yet, or its
+    /// clock is still to be set.
+    pub fn next_alarm(&self) -> Option<Option<u64>> {
+        if self.machine.clock_advance() == ClockAdvance::Pending {
+            return None;
+        }
+        match self.machine.rap().map(|m| m.next_alarm(false)) {
+            None | Some(NextAlarm::None) => Some(None),
+            Some(NextAlarm::Unknown) => None,
+            Some(NextAlarm::At { seconds, .. }) => Some(Some(seconds)),
+        }
+    }
+
     /// From the saved phone, or as a new one from the files that `firmware` returns. Nothing is written if the
     /// model does not fit what is saved.
     pub fn new(

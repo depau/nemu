@@ -139,7 +139,7 @@ class NativeTest {
         val added = Json.parseToJsonElement(Native.addFirmware(arrayOf(firmware))).jsonObject
         assertEquals("NHM-5", added.getValue("added").jsonArray.single().text("model"))
         val model = Json.parseToJsonElement(Native.models()).jsonArray.first { it.text("model") == "NHM-5" }.jsonObject
-        assertEquals(listOf("fakeSim"), model.getValue("can").jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(listOf("fakeSim", "fakeNetwork"), model.getValue("can").jsonArray.map { it.jsonPrimitive.content })
         val menu = model.getValue("keys").jsonObject.getValue("menu").jsonPrimitive.int
 
         val id = Native.add("NHM-5", null, null, "Old phone", "skin")
@@ -193,6 +193,18 @@ class NativeTest {
         until("a pause", 5) { state() == Native.PAUSED }
         Native.pause(this.phone, false)
         until("going on", 5) { state() == Native.RUNNING }
+        fun rests() = state() == Native.PAUSED && status[Native.FLAGS] and Native.RESTS != 0
+        Native.rest(this.phone, true)
+        until("the rest", 10, ::rests)
+        Native.pause(this.phone, true)
+        Native.rest(this.phone, false)
+        until("the end of the rest", 5) { !rests() }
+        assertEquals(Native.PAUSED, state(), "the user has paused it")
+        Native.rest(this.phone, true)
+        until("the rest of a paused phone", 10, ::rests)
+        Native.rest(this.phone, false)
+        Native.pause(this.phone, false)
+        until("going on", 5) { state() == Native.RUNNING }
         Native.save(this.phone)
         assertTrue("savedAt" in Native.texts(this.phone))
 
@@ -202,6 +214,10 @@ class NativeTest {
         Native.change(id, """{"imei": "004400001409174"}""")
         until("the hint to restart", 5) { state(); status[Native.FLAGS] and Native.NEEDS_RESTART != 0 }
         Native.restart(this.phone)
+        until("the start", 10) { state() == Native.STARTING }
+        Native.rest(this.phone, true)
+        until("the rest during the start", 5, ::rests)
+        Native.rest(this.phone, false)
         until("the end of the hint", 60) { state() == Native.RUNNING && status[Native.FLAGS] and Native.NEEDS_RESTART == 0 }
     }
 
@@ -485,6 +501,7 @@ class NativeTest {
                 { Native.playSound(wrong, true) },
                 { Native.start(wrong) },
                 { Native.pause(wrong, true) },
+                { Native.rest(wrong, true) },
                 { Native.restart(wrong) },
                 { Native.turnOff(wrong) },
                 { Native.save(wrong) },

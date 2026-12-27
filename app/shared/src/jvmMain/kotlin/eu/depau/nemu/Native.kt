@@ -159,6 +159,10 @@ internal object Native {
      * see [models].
      */
     const val WANTS_CAMERA = 2048
+    /** It is [PAUSED] because of [rest], and saved, so that this device may sleep now. */
+    const val RESTS = 4096
+    /** It is [PAUSED] by its user, see [pause]. It may rest, too. */
+    const val PAUSED_BY_USER = 8192
 
     /**
      * Rare things, as JSON. Only the keys that there is something to say about:
@@ -180,6 +184,8 @@ internal object Native {
      * - `crash`: why the phone crashed, for a log.
      * - `notice`: a whole sentence to show once, such as "The alarm at 07:00 was missed." It stays
      *   until [dismissNotice].
+     * - `rings`: when its alarm clock rings next, in milliseconds since 1970; not for all models. Up to a minute
+     *   old, but asked for anew before the phone rests.
      * - `savedAt`: when the phone was saved last, in milliseconds since 1970.
      */
     external fun texts(phone: Long): String
@@ -234,6 +240,17 @@ internal object Native {
      * Ignored while it starts.
      */
     external fun pause(phone: Long, on: Boolean)
+
+    /**
+     * Let the phone stand still while nobody needs it, or let it go on, apart from the user's [pause]: it stands
+     * still for either. This also works while it starts. It is saved before, and [RESTS] says when all is done; if it
+     * cannot be saved, there is a `saveError`, and it rests all the same.
+     *
+     * The phone does not rest as long as an alarm is due in the next 15 minutes, or rings. One that rests while it
+     * starts has never said when that is, so there is no `rings`. To let a later one ring, see
+     * `rings` in [texts], call this with false and then with true about 2 minutes before.
+     */
+    external fun rest(phone: Long, on: Boolean)
 
     /** Do not wait any more for the phone in `waitsFor`: end the Bluetooth connection with it. */
     external fun continueAlone(phone: Long)

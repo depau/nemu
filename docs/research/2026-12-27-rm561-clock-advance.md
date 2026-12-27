@@ -148,6 +148,7 @@ The frontend goes on **2 minutes before the alarm** and calls `advance_clock` wi
 | 0 s or after it | skipped, and named in `Done` |
 
 - Two minutes leave a minute for a late wake-up by the host. More does no harm. The time to load a phone that is not running, and its start, come on top.
+- **Two pauses shortly after each other** (2026-12-28, in the app on the Android emulator, with Android's clock set forward): alarm in 7.5 h, the phone rests; 2 h later it runs for 25 s and rests again; it is woken 2 minutes before the alarm. Its clock may be set again only 65 s after the last time, and until then its answer about the next alarm counts from the old time. `Phone::rest` in `nemu-host` therefore waits for the clock before it believes the answer. The alarm rang on time. No automatic test covers this; repeat it by hand after changes there.
 - **Snoozed alarms:** the server moves them along with the clock. With 9 minutes to go before the pause there are 9 minutes to go after it. So they ring late, unless the phone goes on running for those minutes. `next_alarm` says that it is a snoozed one: do not pause then.
 - After a call within the last 65 s, the next one waits. An alarm that is due sooner than about 3 minutes after the last call is not worth a pause.
 
