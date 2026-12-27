@@ -1,0 +1,134 @@
+//! The network's side of LAPDm, the link on the phone's own channel (3GPP TS 44.006). No block
+//! is ever lost here, so nothing is sent twice unless the phone asks.
+
+use std::collections::VecDeque;
+
+use crate::Block;
+
+/// Octets of a message in one block.
+const PART: usize = 20;
+/// The longest message there can be.
+const LONGEST: usize = 251;
+const FILL: u8 = 0x2B;
+
+// Address: extension bit, the bit that tells commands from responses, service access point.
+const COMMAND: u8 = 0x03;
+const RESPONSE: u8 = 0x01;
+/// The final bit of the control octet.
+const FINAL: u8 = 0x10;
+// The control octets without it.
+const SABM: u8 = 0x2F;
+const DISC: u8 = 0x43;
+const UA: u8 = 0x63;
+const DM: u8 = 0x0F;
+const UI: u8 = 0x03;
+const RR: u8 = 0x01;
+const REJ: u8 = 0x09;
+
+pub(crate) fn frame(address: u8, control: u8, part: &[u8], more: bool) -> Block {
+    let mut block = [FILL; 23];
+    block[0] = address;
+    block[1] = control;
+    block[2] = (part.len() as u8) << 2 | u8::from(more) << 1 | 1;
+    block[3..3 + part.len()].copy_from_slice(part);
+    block
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Link {
+    up: bool,
+    /// Parts of messages for the phone, and whether more of the same message follows. The
+    /// first stays until the phone has it.
+    queue: VecDeque<(Vec<u8>, bool)>,
+    /// The first is on its way.
+    sent: bool,
+    /// Numbers of the next part to send and to receive.
+    next_out: u8,
+    next_in: u8,
+    /// A frame that must go out before anything else.
+    reply: Option<Block>,
+    /// The phone waits for a confirmation; with the final bit if it asked for that.
+    confirm: Option<u8>,
+    /// The message that came with the start of the link.
+    first: Vec<u8>,
+    /// The parts of a longer message that have arrived.
+    partial: Vec<u8>,
+}
+
+impl Link {
+    pub fn send(&mut self, message: Vec<u8>) {
+        let parts = message.chunks(PART);
+        let last = parts.len() - 1;
+        self.queue.extend(parts.enumerate().map(|(i, part)| (part.to_vec(), i < last)));
+    }
+
+    /// The next block for the phone.
+    pub fn to_phone(&mut self) -> Block {
+        if let Some(reply) = self.reply.take() {
+            return reply;
+        }
+        let numbers = self.next_in << 5;
+        match self.queue.front() {
+            Some((part, more)) if self.up && !self.sent && self.confirm.is_none_or(|f| f == 0) => {
+                self.sent = true;
+                self.confirm = None;
+                frame(COMMAND, numbers | self.next_out << 1, part, *more)
+            }
+            _ => match self.confirm.take() {
+                Some(last) => frame(RESPONSE, numbers | RR | last, &[], false),
+                None => frame(COMMAND, UI, &[], false),
+            },
+        }
+    }
+
+    /// A block from the phone. Returns a message when it is complete.
+    pub fn from_phone(&mut self, block: &Block) -> Option<Vec<u8>> {
+        let [address, control, length, ref rest @ ..] = *block;
+        let part = &rest[..usize::from(length >> 2).min(PART)];
+        let last = control & FINAL;
+        if address & 0x1C != 0 {
+            // another service access point, for text messages: the network never opens it
+            return None;
+        }
+        match control & !FINAL {
+            SABM => {
+                self.reply = Some(frame(RESPONSE, UA | last, part, false));
+                if self.up && self.first == part {
+                    return None; // it did not wait for the answer
+                }
+                *self = Link { up: true, first: part.to_vec(), reply: self.reply, ..Default::default() };
+                return (!part.is_empty()).then(|| part.to_vec());
+            }
+            DISC => {
+                let kind = if self.up { UA } else { DM };
+                *self = Link { reply: Some(frame(RESPONSE, kind | last, &[], false)), ..Default::default() };
+                return None;
+            }
+            _ if !self.up || control & 3 == 3 => return None,
+            _ => {}
+        }
+        // the number of the part that the phone expects
+        if self.sent && control >> 5 == (self.next_out + 1) & 7 {
+            self.next_out = control >> 5;
+            self.queue.pop_front();
+            self.sent = false;
+        }
+        if control & 1 != 0 {
+            if control & 0xF == REJ {
+                self.sent = false;
+            }
+            if last != 0 && address & 2 == 0 {
+                self.confirm = Some(FINAL);
+            }
+            return None;
+        }
+        self.confirm = Some(last);
+        if control >> 1 & 7 != self.next_in {
+            return None; // it has been here before
+        }
+        self.next_in = (self.next_in + 1) & 7;
+        self.partial.extend(part);
+        self.partial.truncate(LONGEST);
+        (length & 2 == 0).then(|| std::mem::take(&mut self.partial))
+    }
+}

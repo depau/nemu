@@ -85,6 +85,7 @@ nemu/                    (workspace)
     nemu-cpu-arm7/       # ARM7TDMI BE32 (ngfxe-derived, MPL-2.0 file headers)
     nemu-bluetooth/      # Bluetooth controller without a radio, for the firmwares that speak HCI
     nemu-group/          # groups of emulators: who is in Bluetooth range, over the network
+    nemu-gsm/            # GSM network of one cell without a radio, connected to nothing
     nemu-family-rap/     # BB5/RAP bits: secure-ROM HLE, IRQ ctl, AVILMA/BETTY, DSP mailbox HLE, NOR
     nemu-family-dct3/    # MAD2, CCONT, COBBA-stub, PCD8544, DSP HLE, EEPROM-in-flash
     nemu-models/         # profiles: rm561.toml, nhm5.toml, … (+ evidence notes)
