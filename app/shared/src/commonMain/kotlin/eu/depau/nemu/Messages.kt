@@ -170,7 +170,7 @@ fun Messages(pages: Pages, store: Store, ways: Ways) {
             }
             LazyColumn(Modifier.fillMaxWidth().weight(1f), state = pages.messagesList, contentPadding = PaddingValues(16.dp, 0.dp, 16.dp, 88.dp + LocalBelow.current), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (store.messages.isEmpty()) item { EmptyHub(composer) }
-                else item { Dim("Phones send here by text to $NEMU, or by Bluetooth to “Nemu”.", Modifier.padding(16.dp, 0.dp, 16.dp, 8.dp)) }
+                else item { Dim("Send messages to $NEMU or files by Bluetooth to “Nemu”.", Modifier.padding(16.dp, 0.dp, 16.dp, 8.dp)) }
                 items(store.messages, key = { it.id }) { message ->
                     val shown = message.id in unread
                     MessageCard(message, store, ways, pages, playing, { playing = if (playing?.id == message.id) null else message },
@@ -328,7 +328,7 @@ private const val NEMU = "6368"
 private val TUNE_HELP = listOf(
     "On phones with a composer, such as the 3310: Menu > Tones (5) > Composer (4), then choose a place.",
     "1 to 7: c d e f g a b. 0: a pause.",
-    "After a note, 8 halves its length and 9 doubles it; the notes that follow keep it. # makes it sharp, * changes the octave.",
+    "After a note, 8 halves its length and 9 doubles it. The notes that follow keep it. # makes it sharp, * changes the octave.",
     "Hold a digit for a dotted note. C deletes.",
     "Options > Send asks for a name, then the number: $NEMU is Nemu.",
 )
@@ -342,15 +342,15 @@ private fun TuneHelp(close: () -> Unit) = AlertDialog(
 /** What the Hub is for, and how something gets there. */
 @Composable
 private fun EmptyHub(composer: Boolean) = Column {
-    Empty(Icons.Chat, "Send something from a phone", "Messages and files that your phones send to Nemu arrive here. You can keep them, share them, or pass them on to another phone.")
+    Empty(Icons.Chat, "Send something from a phone", "Messages and files sent to Nemu arrive here.")
     Surface(
         Modifier.fillMaxWidth().padding(top = 24.dp), RoundedCornerShape(16.dp), MaterialTheme.colorScheme.surfaceContainer, MaterialTheme.colorScheme.onSurface,
     ) {
         Column(Modifier.padding(vertical = 6.dp)) {
-            HowTo(Icons.Chat, "A message", "Write a text, picture message or tune on the phone and send it to $NEMU. That spells NEMU on its keys.")
-            if (composer) HowTo(Icons.Chat, "A tune, on phones with a composer", TUNE_HELP.joinToString(" "))
-            HowTo(Icons.Bluetooth, "A file, on phones with Bluetooth", "Switch Bluetooth on. In the Gallery choose a file, then Options, Send, Via Bluetooth, and the device “Nemu”.")
-            HowTo(Icons.Out, "The other way", if (onComputer) "The button Send brings a text, a picture or a file to a phone." else "The button Send, or Share in any other app, brings a text, a picture or a file to a phone.")
+            HowTo(Icons.Chat, "A message", "Send a text, picture message or tune to $NEMU.")
+            if (composer) HowTo(Icons.Chat, "A tune", "The menu says how to write one.")
+            HowTo(Icons.Bluetooth, "A file", "Switch Bluetooth on, then send a file from Gallery to “Nemu”.")
+            if (!onComputer) HowTo(Icons.Out, "From another app", "Use Share to send to a phone.")
         }
     }
 }

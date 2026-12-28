@@ -72,8 +72,7 @@ fun Stations(pages: Pages, store: Store, ways: Ways) {
                         }
                     }
                     Dim(
-                        "The FM radio of a phone plays these stations from the internet. Its internet has to be switched on, otherwise there is only noise. " +
-                            "A phone that runs takes a new list at its next start.",
+                        "The radio needs the phone's internet. A running phone takes the list at its next start.",
                         Modifier.padding(32.dp, 16.dp),
                     )
                 }
@@ -91,7 +90,7 @@ fun Stations(pages: Pages, store: Store, ways: Ways) {
     ) { stations -> take(stations) { editing = null } }
     removing?.let { station ->
         Ask(
-            "Remove ${station.name}?", "The station at ${station.mhz} MHz is taken out of the list.", "Remove",
+            "Remove ${station.name}?", null, "Remove",
             { removing = null }, warn = true,
         ) {
             removing = null

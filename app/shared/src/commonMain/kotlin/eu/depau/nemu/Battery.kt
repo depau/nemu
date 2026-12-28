@@ -121,7 +121,6 @@ fun BatteryPage(entry: Entry, pages: Pages, store: Store) = Box(Modifier.fillMax
     Column(Modifier.widthIn(max = 600.dp).fillMaxSize()) {
         PageBar(powerTitle(entry.model), { pages.back() }) {}
         Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp + LocalBelow.current)) {
-            Dim("For trying things out. Changes count at once.", Modifier.padding(32.dp, 0.dp))
 
             Group("Battery") {
                 fun battery(level: Int?, voltage: Int?) = set(power.copy(level = level, voltage = voltage))

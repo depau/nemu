@@ -53,10 +53,10 @@ fun About(pages: Pages, preferences: Preferences) = SettingsPage("About Nemu", p
         }
         PageGroup("Feedback") {
             val form = LocalFeedback.current
-            Leads("Send feedback", "Report a problem or suggest an idea") { form?.open() }
+            Leads("Send feedback") { form?.open() }
             if (reports.canShake) {
                 var shake by remember { mutableStateOf(preferences.boolean(SHAKE, true)) }
-                Toggle("Shake to send feedback", "Shake your phone anywhere in the app.", shake) {
+                Toggle("Shake to send feedback", null, shake) {
                     shake = it
                     preferences.set(SHAKE, it)
                 }

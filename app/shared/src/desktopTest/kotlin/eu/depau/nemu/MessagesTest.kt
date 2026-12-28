@@ -125,7 +125,7 @@ class MessagesTest {
         onNodeWithText("Delete").performClick()
         waitForIdle()
         assertEquals(listOf("delete message a", "delete message b"), store.log)
-        onNodeWithText("send it to 6368", substring = true).assertIsDisplayed()
+        onNodeWithText("6368", substring = true).assertIsDisplayed()
     }
 
     @Test fun pictureRowsStartWithANewOctetAndBadDataIsNotDrawn() {

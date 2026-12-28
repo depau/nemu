@@ -47,7 +47,7 @@ class CopyAppsTest {
         copier.others = listOf(phone("Work phone", Cable.OUT))
         waitForIdle()
         onNodeWithText("Work phone").assertIsNotEnabled()
-        onNodeWithText("Both phones have to run, with their cables in Nemu.", substring = true).assertIsDisplayed()
+        onNodeWithText("Both phones must run", substring = true).assertIsDisplayed()
         open("Snake III")
         onNodeWithText("Copy to Work phone").assertDoesNotExist()
     }

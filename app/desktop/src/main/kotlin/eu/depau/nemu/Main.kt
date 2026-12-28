@@ -224,7 +224,7 @@ private class Desk(private val data: File) {
         }
         val phone = if (name == null) phones.last else phones.all.first { it.name == name }
         if (phone == null) {
-            if (start.card != null) throw Refused("there is no phone for the card; make one with --phone")
+            if (start.card != null) throw Refused("there is no phone for the card. Make one with --phone")
             return home()
         }
         start.card?.let { phones.putCard(phone, it.path) }

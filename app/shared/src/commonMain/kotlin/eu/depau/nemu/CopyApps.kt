@@ -111,8 +111,8 @@ fun AppList(browser: Browser, copy: AppCopy) = Box(Modifier.fillMaxSize()) {
                 for (phone in others) Option(phone.name, phone === copy.target, phone.closed.orEmpty(), phone.closed == null) { copy.choose(phone) }
             }
             if (copy.target == null) Dim(
-                if (others.isEmpty()) "No other phone is on. Start the one that gets the apps, too, and plug its cable into Nemu in its side panel."
-                else "Both phones have to run, with their cables in Nemu. Each has its cable in its side panel.",
+                if (others.isEmpty()) "No other phone is on. Start the other phone and plug its cable into Nemu in the side panel."
+                else "Both phones must run with their cables plugged into Nemu in their side panels.",
                 Modifier.padding(horizontal = 16.dp),
             ) else {
                 val card = copy.target!!.status.card

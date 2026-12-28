@@ -54,7 +54,7 @@ class HubTest {
     private fun ComposeUiTest.answer(verb: String) = onNode(hasText(verb) and hasAnyAncestor(isDialog())).performClick()
 
     @Test fun theEmptyHubTellsOfBothWays() = show(FakeStore(snake)) { store ->
-        onNodeWithText("send it to 6368", substring = true).assertIsDisplayed()
+        onNodeWithText("6368", substring = true).assertIsDisplayed()
         onNodeWithText("Send").assertIsDisplayed()
     }
 

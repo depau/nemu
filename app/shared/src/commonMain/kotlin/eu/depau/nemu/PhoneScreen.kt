@@ -235,7 +235,7 @@ fun PhoneScreen(
             scope.launch {
                 try {
                     if (phone.recordOrSaveVideo(save)) {
-                        screen.snackbar.showSnackbar("The recording begins when you have chosen where to save it, and goes on when you leave this page.", duration = SnackbarDuration.Long)
+                        screen.snackbar.showSnackbar("Recording continues when you leave this page.", duration = SnackbarDuration.Long)
                     }
                 } catch (e: Refused) {
                     screen.snackbar.showSnackbar("The video was not saved: ${e.reason}.")

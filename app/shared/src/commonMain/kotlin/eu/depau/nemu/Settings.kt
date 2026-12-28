@@ -61,11 +61,11 @@ fun Settings(pages: Pages, store: Store, ways: Ways) = SettingsPage("Settings", 
             swipe = it
             preferences.set(SWIPE, it)
         }
-        Leads("Keyboard and game controller", "Which keys are those of the phone") { showKeys = true }
+        Leads("Keyboard and game controller") { showKeys = true }
         Toggle("Sharp display", "All dots of the phone's display have the same size. The phone may get smaller.", preferences.sharpDisplay) {
             preferences.sharpDisplay = it
         }
-        Leads("Skins", "How the phones look") { pages.go(Page.Skins) }
+        Leads("Skins") { pages.go(Page.Skins) }
     }
     ways.leaving?.let { LeavingSettings(it) }
     PageGroup("Phones and firmware") {
@@ -75,7 +75,7 @@ fun Settings(pages: Pages, store: Store, ways: Ways) = SettingsPage("Settings", 
             ways.quickStart(it)
         }
         // A list with a single model would have nothing to decide.
-        Leads("Models and firmware", "What phones can be made from") { pages.go(store.models.singleOrNull()?.let { Page.OneModel(it.id) } ?: Page.Models) }
+        Leads("Models and firmware") { pages.go(store.models.singleOrNull()?.let { Page.OneModel(it.id) } ?: Page.Models) }
         if (!onComputer) {
             var system by remember { mutableStateOf(preferences.boolean(SYSTEM_FILES, false)) }
             Toggle("Let other apps see phone system files", "Changes to them can stop a phone from starting.", system) {
@@ -85,7 +85,7 @@ fun Settings(pages: Pages, store: Store, ways: Ways) = SettingsPage("Settings", 
         }
     }
 
-    PageGroup(null) { Leads("About Nemu", "Version, licences and problem reports") { pages.go(Page.About) } }
+    PageGroup(null) { Leads("About Nemu") { pages.go(Page.About) } }
 
     if (showKeys) KeyboardDialog(store.models) { showKeys = false }
 }
@@ -94,12 +94,12 @@ fun Settings(pages: Pages, store: Store, ways: Ways) = SettingsPage("Settings", 
 private fun LeavingSettings(leaving: Leaving) = PageGroup("When you leave Nemu") {
     if (leaving.hasWindow) {
         val may = leaving.mayShowWindow
-        Toggle("Picture-in-picture", "Shows the phone's display when you leave it.", leaving.window && may) {
+        Toggle("Picture-in-picture", null, leaving.window && may) {
             if (may) leaving.window(it) else leaving.allowWindow()
         }
         if (!may) NotAllowed("Android does not allow picture-in-picture for Nemu.", leaving::allowWindow)
     }
-    Toggle("Keep running in the background", "The phone stays on while you use other apps. Its alarms ring in any case.", leaving.background, set = leaving::background)
+    Toggle("Keep running in the background", "Alarms ring in any case.", leaving.background, set = leaving::background)
     if (leaving.background && !leaving.mayNotify) NotAllowed("Android does not allow notifications for Nemu.", leaving::allowNotifications)
     Toggle("Keep running with the screen off", "Uses more battery.", leaving.screenOff, leaving.background, leaving::screenOff)
 }

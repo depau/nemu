@@ -32,7 +32,7 @@ fun Bluetooth(entry: Entry, pages: Pages, store: Store, ways: Ways) {
                     RestartBanner(status.state != PhoneState.SAVING, Modifier.padding(16.dp, 0.dp)) { ways.restart(entry) }
                 PageGroup("This phone reaches") {
                     Choose("Phones in Nemu and on linked devices", "Files to and from the Hub work too.", entry.adapter.isEmpty()) { use("") }
-                    if (on.isEmpty() && entry.adapter.isEmpty()) GroupNote("Real devices nearby can be reached too: plug a USB Bluetooth adapter into this device.")
+                    if (on.isEmpty() && entry.adapter.isEmpty()) GroupNote("To reach real devices, plug in a USB Bluetooth adapter.")
                     for (adapter in on) {
                         Choose("Real devices nearby", adapter.name, entry.adapter == adapter.id) { use(adapter.id) }
                         AdapterState(adapter, store)
@@ -47,9 +47,9 @@ fun Bluetooth(entry: Entry, pages: Pages, store: Store, ways: Ways) {
                         Choose("Real devices nearby", "The USB adapter is not plugged in.", true) {}
                 }
                 PageGroup("With a USB adapter") {
-                    GroupNote("Real devices nearby find this phone, and it finds them. Phones in Nemu and the Hub are out of its reach then.")
-                    if (onComputer) GroupNote("While the phone is on, this computer cannot use the adapter. What is connected to it is disconnected.")
-                    GroupNote("Games such as Snake III contact every phone nearby that can be found, also those of neighbours.")
+                    GroupNote("Phones in Nemu and the Hub are out of reach when using an adapter.")
+                    if (onComputer) GroupNote("While the phone is on, this computer cannot use the adapter and its connections end.")
+                    GroupNote("Games such as Snake III contact discoverable nearby phones, including neighbours'.")
                 }
             }
         }
@@ -78,7 +78,7 @@ private fun AdapterState(adapter: UsbAdapter, store: Store) {
         "permission" -> "Nemu needs permission to use it."
         "rights" -> "This computer does not let Nemu use the adapter: ${adapter.problem.second}"
         "busy" -> "${user ?: "Another phone"} uses it."
-        "firmware", "copy" -> "This adapter does not work with Nemu. Adapters with CSR8510 or BCM20702 do; cheap copies of the CSR8510 do not."
+        "firmware", "copy" -> "This adapter does not work with Nemu. Adapters with CSR8510 or BCM20702 do, but cheap copies of the CSR8510 do not."
         else -> adapter.problem.second
     }
     if (problem != null) GroupNote(problem)

@@ -235,14 +235,14 @@ class PagesTest {
             variant("0000003 9.80", listOf("English", "Russian"), download = download(0)),
         )
         show(Page.AddFirmware("RM-561")) {
-            onNodeWithText("Needs a free account there. The files are Windows programs (.exe); Nemu only reads them.").assertIsDisplayed()
+            onNodeWithText("Needs a free account there. The files are Windows programs (.exe). Nemu only reads them.").assertIsDisplayed()
             onNodeWithText("From archive.org, without an account").assertExists()
             onNodeWithText("Suggested").assertExists()
             onNodeWithText("Already added").assertExists()
             onNodeWithText("By RetroHack, from 5.57").assertExists()
             onNodeWithText("27 more games").assertExists()
             onNodeWithText("More places").assertDoesNotExist() // the same host
-            onNodeWithText("Files that you have already are fine too: .mcusw and .image_… together, an installer (.exe), or a .zip.").assertExists()
+            onNodeWithText("Choose .mcusw and .image_… together, an installer (.exe), or a .zip.").assertExists()
             onNodeWithText("All versions").performScrollTo().performClick()
             waitForIdle()
             onNodeWithText("Language").performClick()

@@ -79,12 +79,12 @@ fun LinkedDevices(pages: Pages, store: Store, ways: Ways) {
                 if (!set.shared) {
                     Empty(
                         Icons.Devices, "Play with phones on other devices",
-                        "Phones on linked devices find each other over Bluetooth and exchange messages, as if they lay on one table.",
+                        "Phones on linked devices reach each other by Bluetooth and text message.",
                     )
                     PageGroup("Link a device") {
-                        Step(1, "Open Nemu on both devices. They have to be in the same network: the same Wi-Fi, the hotspot of one of them, or your own VPN.")
-                        Step(2, "Tap “Show code” on one of them.")
-                        Step(3, "Send the code to the other one, and tap “Paste code” there.")
+                        Step(1, "Open Nemu on both devices on the same Wi-Fi, hotspot or your own VPN.")
+                        Step(2, "Show the code on one device.")
+                        Step(3, "Send it to the other device and paste it there.")
                         link()
                     }
                 } else {
@@ -106,12 +106,12 @@ fun LinkedDevices(pages: Pages, store: Store, ways: Ways) {
                         GroupNote(
                             if (set.on && set.networks.isNotEmpty() && set.networks.none { it.allowed == true })
                                 "This device is not in a network that Nemu may use. Switch one on under Networks."
-                            else "Both devices have to be in the same network. Show the code on one, and paste it on the other.",
+                            else "Both devices must be on the same network.",
                         )
                         link()
                     }
                     PageGroup("This device") {
-                        Fact("Name", set.name.ifEmpty { "…" }, "Linked devices show this name.", Icons.Edit, "Rename") { naming = true }
+                        Fact("Name", set.name.ifEmpty { "…" }, null, Icons.Edit, "Rename") { naming = true }
                         set.networks.firstOrNull { it.allowed == true }?.address?.takeIf { it.isNotEmpty() }?.let { Fact("Address", it) }
                         Act(Icons.Close, "Unlink this device", "Its phones no longer find those on other devices", warn = true) { unlinking = true }
                     }
@@ -266,7 +266,7 @@ private fun Phones(store: Store, ways: Ways, enter: () -> Unit) {
             }
             else -> {
                 GroupNote("None is in reach. A phone appears when it runs with its Bluetooth on, and its device is in the same network. " +
-                    "Guest and hotel networks often keep devices apart; a hotspot helps.")
+                    "Guest and hotel networks often keep devices apart. A hotspot helps.")
                 TextButton(enter, Modifier.padding(horizontal = 4.dp)) { Text("Enter an address") }
             }
         }
@@ -290,7 +290,6 @@ private fun Networks(pages: Pages, store: Store, linked: Linked, all: Boolean) {
     val rows = if (linked.shared)
         linked.networks + linked.known.filter { known -> known.id.isNotEmpty() && linked.networks.none { it.id == known.id } }
     else linked.networks
-    if (rows.isNotEmpty()) GroupNote("The phones here can be reached only in networks that are on.")
     for (net in rows) {
         var menu by remember(net) { mutableStateOf(false) }
         Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(16.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -342,8 +341,8 @@ fun LinkDevice(pages: Pages, store: Store) {
                 "waiting" -> if (exchange.link.isNotEmpty()) ShowingCode(exchange, pages::say) else {
                     Dim("The other device does not answer yet.", Modifier.padding(horizontal = 16.dp))
                     Dim(
-                        "Open Nemu there, and check that both are in the same network. Guest networks often keep devices apart; " +
-                            "a hotspot helps. A code works only once.",
+                        "Open Nemu there, and check that both are in the same network. Guest networks often keep devices apart. " +
+                            "A hotspot helps. A code works only once.",
                         Modifier.padding(16.dp, 4.dp),
                     )
                     TextButton({ end() }) { Text("Cancel") }
@@ -439,7 +438,6 @@ private fun ShowingCode(exchange: Exchange, say: (String) -> Unit) {
 private fun Numbers(exchange: Exchange, answer: (Boolean) -> Unit) {
     Column(Modifier.padding(16.dp, 4.dp)) {
         Text("Link with ${exchange.device}?", style = MaterialTheme.typography.titleMedium)
-        Text("The phones here and there can then find each other.")
         Text("Both devices must show", Modifier.padding(top = 8.dp))
         Number(exchange)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

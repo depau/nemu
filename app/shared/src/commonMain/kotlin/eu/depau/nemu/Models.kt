@@ -143,7 +143,7 @@ private fun Firmwares(model: Model, pages: Pages, store: Store) {
         }
     }
         OutlinedButton({ pages.go(Page.AddFirmware(model.id)) }, Modifier.padding(16.dp, 4.dp)) { Text("Add firmware") }
-        GroupNote(TESTED[model.id]?.let { "Nemu is tested with $it. " }.orEmpty() + "New firmware is for new phones. To change that of a phone you have, erase it.")
+        GroupNote(TESTED[model.id]?.let { "Nemu is tested with $it. " }.orEmpty() + "To change an existing phone's firmware, erase it.")
     }
 
 

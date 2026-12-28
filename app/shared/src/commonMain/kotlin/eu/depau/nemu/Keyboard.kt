@@ -255,12 +255,12 @@ fun KeyboardDialog(models: List<Model>, close: () -> Unit) {
                         Keys("Scroll key, centre", "← ↑ ↓ → Enter")
                         Keys("Left and right selection key", "Q _, E _or Backspace")
                         Keys("Call", "C")
-                        Keys("End; held, the phone switches off", "Esc")
+                        Keys("End. Hold to switch the phone off", "Esc")
                     } else {
                         Keys("Up and down", "↑ ↓")
                         Keys("Menu key", "Enter _or Q")
                         Keys("C", "Backspace _or E")
-                        Keys("Power key; held, the phone switches off", "Esc")
+                        Keys("Power key. Hold to switch the phone off", "Esc")
                     }
                     HorizontalDivider()
                 }

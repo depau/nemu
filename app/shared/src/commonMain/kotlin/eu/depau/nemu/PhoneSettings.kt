@@ -265,7 +265,7 @@ private fun RealTexts(entry: Entry, pages: Pages, store: Store, ways: RealTextsW
     val other = store.all.find { it.realIncoming && it.id != entry.id }
     Toggle(
         "Receive texts of this device",
-        if (other == null) null else "${other.name} receives them now; only one phone can.",
+        if (other == null) null else "${other.name} receives them now. Only one phone can.",
         entry.realIncoming,
     ) {
         pages.work(null, FAILED) {

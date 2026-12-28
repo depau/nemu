@@ -241,8 +241,8 @@ fun Downloads(model: Model, pages: Pages, store: Store, scroll: ScrollState) {
             Section("From $host" + if (both && !account) ", without an account" else "")
             val about = listOf(
                 if (account) "Needs a free account there." else "",
-                if (its.all { it.download!!.file.endsWith(".exe") }) "The files are Windows programs (.exe); Nemu only reads them." else "",
-                if (unpack) "The files are .rar: unpack them first, then choose the files in them." else "",
+                if (its.all { it.download!!.file.endsWith(".exe") }) "The files are Windows programs (.exe). Nemu only reads them." else "",
+                if (unpack) "Unpack the .rar files, then choose the files inside." else "",
             ).filter { it.isNotEmpty() }.joinToString(" ")
             if (about.isNotEmpty()) Dim(about, Modifier.padding(top = 2.dp))
             its.forEachIndexed { i, one ->
@@ -286,7 +286,7 @@ fun Downloads(model: Model, pages: Pages, store: Store, scroll: ScrollState) {
     val endings = model.parts.map { it.ending }
     val files = if (endings.size < 2) "a ${endings.joinToString()} file" else "${endings.dropLast(1).joinToString()} and ${endings.last()} together"
     val installer = if (all.any { it.download!!.file.endsWith(".exe") }) ", an installer (.exe)" else ""
-    if (endings.isNotEmpty()) Dim("Files that you have already are fine too: $files$installer, or a .zip.")
+    if (endings.isNotEmpty()) Dim("Choose $files$installer, or a .zip.")
 }
 
 /** The parts of a firmware, and which of them the user's files had. */
@@ -356,7 +356,7 @@ private fun Rest(one: Variant, sayUnpack: Boolean, withCode: Boolean) {
         val code = listOf(one.product.takeIf { it.length > 1 }, colour, one.description.takeIf { one.download?.changed == null })
         code.filter { !it.isNullOrEmpty() }.joinToString(" · ").ifEmpty { null }?.let { Dim(it) }
     }
-    if (one.download?.unpack == true && sayUnpack) Dim("The file is a .rar: unpack it first, then choose the files in it.")
+    if (one.download?.unpack == true && sayUnpack) Dim("Unpack the .rar file, then choose the files inside.")
     if (one.missing.isNotEmpty()) Dim("Missing: ${one.missing.joinToString()}")
     if (one.there) Dim("Already added")
 }
