@@ -46,7 +46,7 @@ const BEHIND: Duration = Duration::from_millis(100);
 /// The shortest press, in milliseconds of the phone's time. A tap can be over sooner than that.
 const KEY_HOLD: u64 = 100;
 /// If nothing ran for so long, the computer was asleep.
-const ASLEEP: Duration = Duration::from_secs(10);
+const ASLEEP: u64 = 10;
 /// So long without a card, or the phone does not notice that another one is in. In milliseconds of its time.
 const NO_CARD: u64 = 500;
 /// At most so often, say how far copying is.
@@ -880,13 +880,6 @@ impl Drop for Phone {
     }
 }
 
-/// The seconds since `seen`, which becomes now. None if the computer's clock went back.
-fn passed(seen: &mut SystemTime) -> u64 {
-    let now = SystemTime::now();
-    let time = now.duration_since(std::mem::replace(seen, now)).unwrap_or_default();
-    time.as_secs_f64().round() as u64
-}
-
 pub(crate) fn milliseconds(time: SystemTime) -> u64 {
     time.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_millis() as u64
 }
@@ -1180,7 +1173,7 @@ impl Runner {
             place.write(&phone.machine.compiled_code());
         }
         let (flash, rest) = phone.machine.saved();
-        let result = self.storage.save(&flash, &rest, SystemTime::now(), &learned);
+        let result = self.storage.save(&flash, &rest, phone.clock_time(), &learned);
         let saved = result.is_ok();
         self.shared.update(|s| s.failed_saves += u32::from(!saved));
         self.saved(result);
@@ -1200,7 +1193,8 @@ impl Runner {
 
     /// Go on with a save that does not hold up the phone.
     fn background_save(&self, saver: &mut Saver, phone: &mut Machine) {
-        if let Some(result) = saver.step(&mut phone.machine) {
+        let at = phone.clock_time();
+        if let Some(result) = saver.step(&mut phone.machine, at) {
             self.saved(result);
         }
     }
@@ -1333,9 +1327,8 @@ impl Runner {
         self.take_serial(&mut phone, self.carries.get()); // as the user left it
         let mut told = Instant::now();
         let mut saver = Saver::new(self.storage.clone());
-        // The phone ran last at `seen`. Its clock is `behind` by so many seconds, since a pause
-        // that ended at `resumed`.
-        let (mut seen, mut behind, mut resumed) = (SystemTime::now(), 0, Instant::now());
+        // Its clock is `behind` by so many seconds. The last pause ended at `resumed`.
+        let (mut behind, mut resumed) = (0, Instant::now());
         let mut advance = phone.machine.clock_advance();
         // It stands still because the user paused it, or because it rests, see [`Phone::rest`].
         let (mut paused, mut user, mut resting) = (false, false, false);
@@ -1377,7 +1370,7 @@ impl Runner {
                 let talks = mail.as_ref().is_some_and(Mail::in_call) || hub.as_ref().is_some_and(Hub::is_busy);
                 if self.rest.get() && !resting && (still || !talks && self.may_rest(&mut phone, &mut times, behind)) {
                     (paused, resting) = (true, true);
-                    behind += passed(&mut seen);
+                    behind += phone.late();
                     phone.machine.advance_clock(std::mem::take(&mut behind));
                     let (done, saved) = mpsc::channel();
                     saver.ask(done);
@@ -1409,7 +1402,7 @@ impl Runner {
                             waits = self.range(&mut range, &mut phone, paused);
                             self.exchange(radio, &mut phone, paused);
                             if waited && !waits && !paused {
-                                behind += passed(&mut seen);
+                                behind += phone.late();
                                 resumed = Instant::now();
                                 paced = false;
                                 (second, time_then, work_then) =
@@ -1480,7 +1473,7 @@ impl Runner {
                         self.rest.set(on);
                     }
                     Ok(order @ (Order::Restart | Order::TurnOff)) => {
-                        behind += passed(&mut seen);
+                        behind += phone.late();
                         // What the phone cannot do any more is in the save.
                         phone.machine.advance_clock(std::mem::take(&mut behind));
                         if self.save(&mut phone, &mut saver) {
@@ -1539,7 +1532,7 @@ impl Runner {
                         saver.ask(done);
                     }
                     Ok(Order::Hold(ready, release)) => {
-                        behind += passed(&mut seen);
+                        behind += phone.late();
                         if self.save(&mut phone, &mut saver) {
                             let _ = ready.send(Ok(()));
                             let _ = release.recv(); // there is only silence at the end
@@ -1547,7 +1540,7 @@ impl Runner {
                             let _ = ready.send(Err(self.shared.status.lock().unwrap().save_error.clone().unwrap_or_default()));
                         }
                         if !paused {
-                            behind += passed(&mut seen);
+                            behind += phone.late();
                             (resumed, paced) = (Instant::now(), false);
                             (second, time_then, work_then) = (resumed, phone.machine.guest_time(), phone.machine.icount());
                         }
@@ -1560,7 +1553,7 @@ impl Runner {
                     Ok(Order::Start) => {}
                 }
                 if paused && !user && !resting {
-                    behind += passed(&mut seen);
+                    behind += phone.late();
                     (resumed, paced) = (Instant::now(), false);
                     (second, time_then, work_then) = (resumed, now, phone.machine.icount());
                 }
@@ -1646,7 +1639,7 @@ impl Runner {
                     self.shared.update(|s| s.notice = None); // it did not help
                     return Ended::Crashed(format!("it restarts itself again and again, {why}"));
                 }
-                behind += passed(&mut seen);
+                behind += phone.late();
                 phone.machine.advance_clock(std::mem::take(&mut behind));
                 if self.save(&mut phone, &mut saver) {
                     self.shared.update(|s| s.notice = Some("The phone restarted itself.".into()));
@@ -1772,13 +1765,14 @@ impl Runner {
                 self.shared.owner.started(true);
             }
 
-            if seen.elapsed().is_ok_and(|t| t > ASLEEP) {
-                behind += passed(&mut seen);
+            let late = phone.late();
+            behind += late;
+            if late > ASLEEP {
                 resumed = Instant::now();
             }
-            seen = SystemTime::now();
             // A new time would stop an alarm that rings.
-            if behind > 0 && (!sounds && vibra == 0 || resumed.elapsed() > RINGING) {
+            let rings = guest >= times.due && guest - times.due < model.hz.seconds(RUNG);
+            if behind > 0 && !rings && (!sounds && vibra == 0 || resumed.elapsed() > RINGING) {
                 phone.machine.advance_clock(std::mem::take(&mut behind));
             }
             let progress = phone.machine.clock_advance();

@@ -31,6 +31,8 @@ pub(crate) const EPOCH: u64 = 3652 * DAY;
 const LEAST: u64 = 60;
 /// In seconds, like the next. From one new time to the next question for the time: by then the seconds are right.
 const PAUSE: u64 = 65;
+/// With less than this to move, an alarm on the way rings first: a phone that ran all the time must not miss it.
+const SHORT: u64 = 180;
 /// The time is being set: ask again after this.
 const AGAIN: u64 = 1;
 /// The user is setting it, in the form of a new phone.
@@ -266,8 +268,13 @@ impl Clock {
                 if alarms.iter().any(|a| a.0 != AlarmKind::Other && to < a.1 && a.1 < to + 60) {
                     to -= to % 60;
                 }
-                let skipped = alarms.iter().filter(|a| a.0 == AlarmKind::Clock && time < a.1 && a.1 <= to);
-                self.setting = (to - time, skipped.map(|a| a.1).min());
+                let skipped = alarms.iter().filter(|a| a.0 == AlarmKind::Clock && time < a.1 && a.1 <= to).map(|a| a.1).min();
+                if let Some(alarm) = skipped.filter(|_| self.owed < SHORT) {
+                    self.asked = false;
+                    self.alarms = Some(alarms);
+                    return again(now + self.hz.seconds(alarm - time + PAUSE));
+                }
+                self.setting = (to - time, skipped);
                 self.set(now, to)
             }
             [2, 1, ..] => {
@@ -443,6 +450,11 @@ mod tests {
         assert_eq!(run(3278, "2010-12-25 13:30:00"), (done(3278, Some("2010-12-25 13:30:00")), 0));
         assert_eq!(run(3277, "2010-12-25 13:29:00"), (done(3218, None), 59), "it rings, a little late");
         assert_eq!(run(3217, "2010-12-25 13:28:59"), (done(3217, None), 0));
+        // 100 s behind, and the alarm rings in 38 s
+        let mut c = Clock { register: 0xD5E, hz: Hz(S), ..Clock::default() };
+        c.advance(0, 100, true);
+        assert_eq!(ask(&mut c, 0, "2010-12-25 13:29:22", &clock), Some((103 * S, vec![0x0A])), "it rings first");
+        assert_eq!(ask(&mut c, 103 * S, "2010-12-25 13:31:05", &clock), Some((103 * S, set_to("2010-12-25 13:32:45"))));
     }
 
     #[test]

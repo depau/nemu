@@ -4,13 +4,13 @@ use std::collections::VecDeque;
 use std::fs;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use chrono::Local;
 use nemu_core::Event;
 use nemu_family_dct3::Dct3Machine;
 use nemu_family_rap::clock::{ClockAdvance, NextAlarm};
-use nemu_family_rap::{nor_from_fpsx, Network, RapMachine, Restart};
+use nemu_family_rap::{nor_from_fpsx, Hz, Network, RapMachine, Restart};
 use nemu_firmware::{join_service, load_fpsx};
 use nemu_gsm::Cell;
 
@@ -49,6 +49,50 @@ fn first_image(board: &nemu_family_dct3::Board, files: &[PathBuf]) -> Result<Vec
     // what comes after it are somebody's settings
     image.truncate(board.firmware_size());
     Ok(image)
+}
+
+/// How far the phone's clock is from ours. Its time stands still in a pause. While it starts, it takes as long as it
+/// takes: longer than a real phone on a slow device, and less on a fast one.
+struct Lag {
+    hz: Hz,
+    /// It was counted until then, and until this time of the phone.
+    seen: SystemTime,
+    guest: u64,
+    /// Behind, or ahead if it is less than 0.
+    seconds: f64,
+}
+
+impl Lag {
+    /// `at`: what the phone's clock shows. `None`: it is right.
+    fn new(hz: Hz, at: Option<SystemTime>) -> Self {
+        let now = SystemTime::now();
+        let seconds = at.map_or(0.0, |at| match now.duration_since(at) {
+            Ok(behind) => behind.as_secs_f64(),
+            // more than that: our own clock went back
+            Err(ahead) => -ahead.duration().as_secs_f64().min(120.0),
+        });
+        Lag { hz, seen: now, guest: 0, seconds }
+    }
+
+    fn count(&mut self, now: SystemTime, guest: u64) {
+        // 0 if our own clock went back
+        let real = now.duration_since(std::mem::replace(&mut self.seen, now)).unwrap_or_default();
+        let ran = self.hz.duration(guest - std::mem::replace(&mut self.guest, guest));
+        self.seconds += real.as_secs_f64() - ran.as_secs_f64();
+    }
+
+    /// In our time.
+    fn shows(&self) -> SystemTime {
+        let apart = Duration::from_secs_f64(self.seconds.abs());
+        if self.seconds > 0.0 { self.seen - apart } else { self.seen + apart }
+    }
+
+    /// Whole seconds that it is behind. They count as given back.
+    fn take(&mut self) -> u64 {
+        let whole = self.seconds.max(0.0).floor();
+        self.seconds -= whole;
+        whole as u64
+    }
 }
 
 /// The machine of one family or the other, and what both can do. Its time is counted in
@@ -272,6 +316,7 @@ pub(crate) struct Machine {
     started: bool,
     /// The count of changes of the display at the last [`Machine::new_picture`].
     received: u64,
+    lag: Lag,
 }
 
 /// Seconds since 1970 in UTC, and the time zone in quarters of an hour east of it.
@@ -307,6 +352,17 @@ impl Machine {
         }
     }
 
+    /// How many seconds the clock is behind since the last call, for [`AnyMachine::advance_clock`].
+    pub fn late(&mut self) -> u64 {
+        self.lag.count(SystemTime::now(), self.machine.guest_time());
+        self.lag.take()
+    }
+
+    /// What the phone's clock shows, to save it with: it may stand still, or be ahead.
+    pub fn clock_time(&self) -> SystemTime {
+        self.lag.shows()
+    }
+
     /// The seconds until its alarm clock rings, as of the last question; `None` = there is no answer yet, or its
     /// clock is still to be set.
     pub fn next_alarm(&self) -> Option<Option<u64>> {
@@ -331,22 +387,21 @@ impl Machine {
         learned: Option<Vec<u8>>,
         code: Option<&code::Place>,
     ) -> Result<Self, String> {
-        // 0 if the computer's clock went back
-        let since = |at: SystemTime| SystemTime::now().duration_since(at).unwrap_or_default().as_secs();
+        let mut lag = Lag::new(model.hz, saved.as_ref().map(|s| s.at));
         let board = match &model.board {
             Board::Rap(board) => board,
             Board::Dct3(board) => {
                 let _ = (jit, learned, code); // it is fast enough, see `AnyMachine::learned`
                 let (flash, rest) = match saved {
                     Some(saved) if saved.flash.len() != board.flash_size() => return Err("the saved flash has the wrong size".into()),
-                    Some(saved) => (saved.flash, Some((saved.rest, saved.at))),
+                    Some(saved) => (saved.flash, Some(saved.rest)),
                     None => (first_image(board, &firmware()?)?, None),
                 };
                 let mut machine = Dct3Machine::new(board.clone(), &flash);
                 if rest.is_none() {
                     machine.set_first_clock(local_time());
                 }
-                let sim = rest.as_ref().and_then(|(rest, _)| rest.sim.clone());
+                let sim = rest.as_ref().and_then(|rest| rest.sim.clone());
                 if settings.fake_sim {
                     machine.insert_fake_sim(sim.as_deref());
                     if settings.fake_network {
@@ -356,23 +411,23 @@ impl Machine {
                         machine.set_network_clock(time, zone);
                     }
                 }
-                if let Some((rest, at)) = rest {
+                if let Some(rest) = rest {
                     machine.set_clock(clock(rest.rtc));
-                    machine.advance_clock(since(at));
+                    machine.advance_clock(lag.take());
                 }
                 machine.set_outputs(true);
-                return Ok(Self { machine: Dct3(Box::new(machine)), internet: Internet::new(false), started: false, received: u64::MAX });
+                return Ok(Self { machine: Dct3(Box::new(machine)), internet: Internet::new(false), started: false, received: u64::MAX, lag });
             }
         };
         let (flash, clock, sim) = match saved {
-            Some(saved) => (saved.flash.into(), Some((saved.rest.rtc, saved.at)), saved.rest.sim),
+            Some(saved) => (saved.flash.into(), Some(saved.rest.rtc), saved.rest.sim),
             None => (first_flash(board, &firmware()?)?, None, None),
         };
         let mut machine = RapMachine::new(board, flash).map_err(|e| e.to_string())?;
-        if let Some((rtc, at)) = clock {
+        if let Some(rtc) = clock {
             machine.cbus.lock().unwrap().set_rtc(rtc);
             // The phone sets its clock once it has started.
-            machine.advance_clock(since(at));
+            machine.advance_clock(lag.take());
         }
         // The boot needs a DRM key; this is Nemu's own (docs/architecture.md, decision 5).
         machine.synthetic_drm_key = true;
@@ -410,7 +465,7 @@ impl Machine {
                 }
             }
         }
-        Ok(Self { machine: Rap(Box::new(machine)), internet: Internet::with_proxy(settings.internet, settings.https_proxy), started: false, received: 0 })
+        Ok(Self { machine: Rap(Box::new(machine)), internet: Internet::with_proxy(settings.internet, settings.https_proxy), started: false, received: 0, lag })
     }
 
     pub fn set_message_centre(&mut self, centre: Option<crate::phones::Centre>) {
@@ -525,6 +580,33 @@ fn is_picture(frame: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_clock_keeps_what_a_start_a_pause_and_a_slow_device_cost() {
+        let hz = Hz(1000);
+        let start = SystemTime::now();
+        let at = |seconds: f64| start + Duration::from_secs_f64(seconds);
+        let lag = |seconds| Lag { hz, seen: start, guest: 0, seconds };
+        // A start on a slow device takes 40 s for 15 s of the phone, then it runs 0.5 s in each second.
+        let mut slow = lag(0.0);
+        slow.count(at(40.0), 15_000);
+        assert_eq!(slow.take(), 25);
+        let given: u64 = (1..=100).map(|i| { slow.count(at(40.0 + f64::from(i)), 15_000 + i as u64 * 500); slow.take() }).sum();
+        assert_eq!(given, 50);
+        // A fast one is ahead after the start. That is saved, and the next start waits for it.
+        let mut fast = lag(0.0);
+        fast.count(at(5.0), 35_000);
+        assert_eq!((fast.take(), fast.shows()), (0, at(35.0)));
+        fast.count(at(65.0), 65_000);
+        assert_eq!((fast.take(), fast.shows()), (0, at(65.0)), "it has caught up");
+        // It stands still from 65 s on and is saved then: the pause is not lost.
+        fast.count(at(100.0), 65_000);
+        assert_eq!(fast.shows(), at(65.0));
+        assert_eq!(fast.take(), 35);
+        // Our own clock went back.
+        fast.count(at(50.0), 65_000);
+        assert_eq!(fast.take(), 0);
+    }
 
     #[test]
     fn the_clock_of_a_3310_goes_through_the_registers() {

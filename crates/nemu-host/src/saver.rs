@@ -50,8 +50,9 @@ impl Saver {
         self.thread.is_some() || self.asked() || self.saved != Some(machine.changes()) && !machine.settling()
     }
 
-    /// Between two runs of the machine. Returns the result of a save that has just ended.
-    pub fn step(&mut self, machine: &mut AnyMachine) -> Option<Result<(), String>> {
+    /// Between two runs of the machine. `at` is what its clock shows, see [`crate::machine::Machine::clock_time`]. Returns
+    /// the result of a save that has just ended.
+    pub fn step(&mut self, machine: &mut AnyMachine, at: SystemTime) -> Option<Result<(), String>> {
         let now = Instant::now();
         if let Some(thread) = self.thread.take_if(|t| t.is_finished()) {
             let result = thread.join().unwrap_or_else(|_| Err("a fault in Nemu itself".into()));
@@ -81,7 +82,7 @@ impl Saver {
             let (flash, rest) = machine.saved();
             self.copy = Vec::new();
             let (flash, settled) = (flash.to_vec(), !machine.settling());
-            self.write(flash, rest, settled.then_some(changes), machine.learned());
+            self.write(flash, rest, settled.then_some(changes), machine.learned(), at);
             return None;
         }
         if self.saved == Some(changes) || now < self.wait || machine.settling() {
@@ -90,13 +91,13 @@ impl Saver {
         if machine.copy_flash(&mut self.copy, PIECE) {
             let copy = std::mem::take(&mut self.copy);
             let rest = machine.saved().1;
-            self.write(copy, rest, Some(changes), machine.learned());
+            self.write(copy, rest, Some(changes), machine.learned(), at);
         }
         None
     }
 
-    fn write(&mut self, copy: Vec<u8>, rest: Rest, changes: Option<u64>, learned: Vec<u8>) {
-        let (storage, at) = (self.storage.clone(), SystemTime::now());
+    fn write(&mut self, copy: Vec<u8>, rest: Rest, changes: Option<u64>, learned: Vec<u8>, at: SystemTime) {
+        let storage = self.storage.clone();
         self.saved = changes;
         self.thread = Some(thread::spawn(move || storage.save(&copy, &rest, at, &learned)));
     }
