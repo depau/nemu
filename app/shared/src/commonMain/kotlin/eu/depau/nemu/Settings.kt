@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -67,6 +68,15 @@ fun Settings(pages: Pages, store: Store, ways: Ways) = SettingsPage("Settings", 
     }
     ways.leaving?.let { LeavingSettings(it) }
     if (LocalShortcuts.current != null) Leads("Keyboard") { showKeys = true }
+    Column(Modifier.fillMaxWidth().clickable(role = Role.Button) { pages.go(Page.Messages) }.padding(16.dp, 12.dp)) {
+        Text("Messages to 6368", style = MaterialTheme.typography.bodyLarge)
+        Dim(when {
+            store.newMessages.isNotEmpty() -> "${store.newMessages.size} new"
+            store.messages.isEmpty() -> "Send a message to 6368 from any phone here"
+            store.messages.size == 1 -> "1 message"
+            else -> "${store.messages.size} messages"
+        })
+    }
     Leads("Skins") { pages.go(Page.Skins) }
     // A list with a single model would have nothing to decide.
     Leads("Models and firmware") { pages.go(store.models.singleOrNull()?.let { Page.OneModel(it.id) } ?: Page.Models) }

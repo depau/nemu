@@ -190,6 +190,7 @@ data class Entry(
     val identity: Identity = Identity("", "", "", ""),
     val card: Boolean = false,
     val cardFile: String = "",
+    val number: String = "",
 )
 
 /** Something that could not be done, with the reason in words for the user. [error] is a word for the app, if it makes a difference there. */
@@ -200,6 +201,13 @@ interface Store {
     /** Those that are on come first, then the one used last. */
     val all: List<Entry>
     val models: List<Model>
+    val messages: List<Message>
+    val newMessages: Set<String>
+    val messageError: String?
+    suspend fun message(id: String): Message
+    suspend fun sawMessages()
+    suspend fun deleteMessage(id: String)
+    suspend fun forwardMessage(id: String, phone: String)
 
     /** The phone if it is open, so that it can be on. */
     fun running(id: String): Phone?

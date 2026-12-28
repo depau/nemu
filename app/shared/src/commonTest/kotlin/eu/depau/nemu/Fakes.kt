@@ -132,6 +132,16 @@ class FakeStore(vararg entries: Entry) : Store {
     val on = mutableStateMapOf<String, FakePhone>()
     override var all by mutableStateOf(entries.toList())
     override var models by mutableStateOf(entries.map { it.model }.distinct().ifEmpty { listOf(RM561) })
+    override var messages by mutableStateOf(emptyList<Message>())
+    override var newMessages by mutableStateOf(emptySet<String>())
+    override val messageError: String? = null
+    override suspend fun message(id: String) = messages.first { it.id == id }
+    override suspend fun sawMessages() { newMessages = emptySet() }
+    override suspend fun deleteMessage(id: String) {
+        work("delete message $id")
+        messages = messages.filterNot { it.id == id }
+    }
+    override suspend fun forwardMessage(id: String, phone: String) = work("forward $id to $phone")
 
     /** What the next files turn out to be. */
     var files = AddedFirmware(emptyList(), emptyList(), emptyList(), emptyList())

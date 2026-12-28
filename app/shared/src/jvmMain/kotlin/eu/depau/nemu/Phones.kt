@@ -115,6 +115,7 @@ private fun entry(json: JsonObject, models: List<Model>) = Entry(
     json.boolean("ownCard"), json.long("cardSize"),
     Identity(json.text("imei"), json.text("bluetooth"), json.text("serial"), json.text("longSerial")),
     card = json.boolean("card"), cardFile = json.text("cardFile"),
+    number = json.text("number"),
 )
 
 /** Wait for a job of the native side and return its result. If this is cancelled, so is the job. */
@@ -159,6 +160,46 @@ class Phones(private val scope: CoroutineScope) : Store {
     private val open = mutableStateMapOf<String, NativePhone>()
     private val skins = mutableMapOf<String, Skins>()
     private lateinit var addedSkins: File
+    private lateinit var seenMessages: File
+    private var seen = emptySet<String>()
+    override var messages by mutableStateOf(emptyList<Message>())
+        private set
+    override var newMessages by mutableStateOf(emptySet<String>())
+        private set
+    override var messageError by mutableStateOf<String?>(null)
+        private set
+    private var mailJson = ""
+
+    private suspend fun readMessages() {
+        val text = slowly { Native.messages() }
+        if (text != mailJson) {
+            messages = Json.parseToJsonElement(text).jsonArray.map { receivedMessage(it.jsonObject) }
+            mailJson = text
+            newMessages = messages.map { it.id }.filterNot { it in seen }.toSet()
+        }
+        messageError = null
+    }
+
+    override suspend fun message(id: String) = receivedMessage(Json.parseToJsonElement(slowly { Native.message(id) }).jsonObject)
+
+    override suspend fun sawMessages() {
+        val ids = messages.map { it.id }.toSet()
+        if (ids == seen) return
+        slowly {
+            val temporary = File("${seenMessages.path}.new")
+            temporary.writeText(ids.joinToString("\n"))
+            if (!temporary.renameTo(seenMessages)) throw IOException("the messages could not be marked as read")
+        }
+        seen = ids
+        newMessages = emptySet()
+    }
+
+    override suspend fun deleteMessage(id: String) {
+        slowly { Native.deleteMessage(id) }
+        readMessages()
+    }
+
+    override suspend fun forwardMessage(id: String, phone: String) = slowly { Native.forwardMessage(id, phone) }
 
     override val all get() = entries.sortedBy { open[it.id]?.status?.state?.on != true }
 
@@ -167,8 +208,17 @@ class Phones(private val scope: CoroutineScope) : Store {
         slowly { Native.setUp(data.path, cache?.path, bundled?.path, legacy) }
         Faults.follow()
         read()
+        seenMessages = File(data, "messages-seen")
+        seen = slowly { if (seenMessages.exists()) seenMessages.readLines().toSet() else emptySet() }
+        readMessages()
         scope.launch {
             for (change in changes("nemu-phones") { Native.waitForPhones(it, 60_000) }) read()
+        }
+        scope.launch {
+            while (true) {
+                delay(2000)
+                try { readMessages() } catch (e: Refused) { messageError = reason(e.reason) }
+            }
         }
     }
 

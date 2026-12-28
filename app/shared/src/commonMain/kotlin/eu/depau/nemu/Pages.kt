@@ -60,6 +60,7 @@ sealed interface Page {
     data object Add : Page
     data object Skins : Page
     data object Settings : Page
+    data object Messages : Page
     data object Models : Page
     data class OneModel(val id: String) : Page
     data class AddFirmware(val model: String) : Page
@@ -201,6 +202,11 @@ class Pages(first: Page, private val scope: CoroutineScope) {
         scope.launch { snackbar.showSnackbar(text) }
     }
 
+    suspend fun arrived(message: Message) {
+        if (snackbar.showSnackbar("${message.name.ifEmpty { "Deleted phone" }} sent a message to 6368", "Show") ==
+            androidx.compose.material3.SnackbarResult.ActionPerformed) go(Page.Messages)
+    }
+
     fun fail(title: String, reason: String) {
         failure = title to reason
     }
@@ -263,6 +269,13 @@ data class Ways(
 fun PagesScreen(pages: Pages, store: Store, ways: Ways, phone: Phone?, modifier: Modifier = Modifier, running: @Composable () -> Unit) {
     val reports = LocalApp.current.reports
     LaunchedEffect(pages.page) { reports?.saw(pages.page) }
+    // One snackbar for each message, also while a phone runs behind it.
+    var told by androidx.compose.runtime.remember { mutableStateOf(emptySet<String>()) }
+    androidx.compose.runtime.LaunchedEffect(store.newMessages) {
+        val message = store.messages.firstOrNull { it.id in store.newMessages - told } ?: return@LaunchedEffect
+        told += message.id
+        if (pages.page != Page.Messages) pages.arrived(message)
+    }
     // The old page fades out, then the new one in.
     AnimatedContent(pages.page, modifier.fillMaxSize(), {
         fadeIn(tween(210, 90, Motion.Standard)) togetherWith fadeOut(tween(90, easing = Motion.Standard))
@@ -294,6 +307,7 @@ fun PagesScreen(pages: Pages, store: Store, ways: Ways, phone: Phone?, modifier:
                         Page.Settings -> Settings(pages, store, ways)
                         Page.Models -> Models(pages, store, ways)
                         is Page.OneModel -> model(page.id)?.let { OneModel(it, pages, store, ways) }
+                        Page.Messages -> Messages(pages, store)
                         is Page.AddFirmware -> model(page.model)?.let { AddFirmware(it, pages, store, ways) }
                         is Page.AllVersions -> model(page.model)?.let { AllVersions(it, pages, store) }
                         is Page.Installers -> model(page.model)?.let { Installers(it, pages, store) }
