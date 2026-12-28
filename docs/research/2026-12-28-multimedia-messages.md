@@ -50,10 +50,10 @@ So the network does this now:
   assignment of one block, but then waited for a signal of the DSP that is not known.
 - The phone leaves the channel at once after a flow (T3192 = 0), not after 0.5 s.
 
-Measured with one 2700 (09.98) and a server on the same computer, in the phone's time, 2026-12-28. "Before" is `11f6564`, the
-last version without uploads by MMS; `cb79bb8` had the first attempt, which granted every wish.
+Measured with one 2700 (09.98) and a server on the same computer, in the phone's time, 2026-12-28. "Before" is the
+last version without multimedia messages; the first one with them granted every wish.
 
-| | Before | `cb79bb8` | Now |
+| | Before | Every wish granted | Now |
 |---|---|---|---|
 | Links, pauses of 0 to 3 s: failed | 0 of 60 | 7 of 20 | 0 of 60 |
 | the same, median and slowest | 2.5 s, 3.6 s | 6.4 s, 44.5 s | 1.4 s, 1.9 s |
