@@ -93,6 +93,7 @@ pub struct Mixer {
     place: f64,
     music: Stream,
     voice: Stream,
+    radio: Stream,
     /// The next changes of the tone.
     tones: VecDeque<Tone>,
     /// The present tone, and how far it has faded in.
@@ -117,6 +118,7 @@ impl Mixer {
             place: 0.0,
             music: Stream::new(1),
             voice: Stream::new(6),
+            radio: Stream::new(1),
             tones: VecDeque::new(),
             tone: Tone::default(),
             faded: 0.0,
@@ -152,7 +154,7 @@ impl Mixer {
 
     /// Music or voice.
     pub fn streams(&self) -> bool {
-        !self.music.samples.is_empty() || !self.voice.samples.is_empty()
+        [&self.music, &self.voice, &self.radio].iter().any(|stream| !stream.samples.is_empty())
     }
 
     pub fn sounds(&self) -> bool {
@@ -170,6 +172,7 @@ impl Mixer {
         self.place = self.now as f64;
         self.music.forget(self.place);
         self.voice.forget(self.place);
+        self.radio.forget(self.place);
         while let Some(tone) = self.tones.pop_front_if(|t| t.at as f64 <= self.place) {
             self.tone = tone;
         }
@@ -184,6 +187,7 @@ impl Mixer {
             self.place = (now as f64 - START).max(0.0);
             self.music.forget(self.place);
             self.voice.forget(self.place);
+            self.radio.forget(self.place);
         }
         for Event { at, output } in events {
             match output {
@@ -193,6 +197,7 @@ impl Mixer {
                 Output::Samples { voice: true, samples } => {
                     self.voice.put(at, samples.iter().map(|&s| [s; 2]));
                 }
+                Output::Radio { samples } => self.radio.put(at, samples.into_iter()),
                 Output::Cut { voice } => {
                     let stream = if voice { &mut self.voice } else { &mut self.music };
                     if !stream.samples.is_empty() {
@@ -250,14 +255,15 @@ impl Mixer {
             } else {
                 self.phases = [0.0; 4];
             }
-            let (music, voice) = (self.music.at(self.place), self.voice.at(self.place));
+            let [music, voice, radio] = [&self.music, &self.voice, &self.radio].map(|stream| stream.at(self.place));
             for side in 0..2 {
-                frame[side] = (tone + music[side] + voice[side]) as i16; // `as` stops at the limits
+                frame[side] = (tone + music[side] + voice[side] + radio[side]) as i16; // `as` stops at the limits
             }
             self.place += step;
         }
         self.music.forget(self.place);
         self.voice.forget(self.place);
+        self.radio.forget(self.place);
     }
 }
 

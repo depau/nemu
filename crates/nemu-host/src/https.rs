@@ -29,6 +29,18 @@ impl Cancel {
         }
     }
 
+    pub(crate) fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::SeqCst)
+    }
+
+    /// Wait, but not after [`Cancel::stop`].
+    pub(crate) fn sleep(&self, time: Duration) {
+        let end = Instant::now() + time;
+        while !self.stopped() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     fn track(&self, stream: &TcpStream) -> io::Result<()> {
         let mut socket = self.socket.lock().unwrap();
         if self.stopped.load(Ordering::SeqCst) {
@@ -227,6 +239,43 @@ fn send(request: &Request, stream: &mut dyn Stream) -> io::Result<()> {
     stream.write_all(b"\r\n")?;
     stream.write_all(&request.body)?;
     stream.flush()
+}
+
+/// The body of an answer that does not end, such as that of a radio station.
+pub(crate) fn stream(mut url: Url, allowed: fn(Ipv4Addr) -> bool, cancel: &Cancel) -> io::Result<impl Read> {
+    let roots = roots();
+    for _ in 0..REDIRECTS {
+        let mut stream = connect(&url, None, allowed, roots.clone(), cancel)?;
+        let path = &url[url::Position::BeforePath..url::Position::AfterQuery];
+        let host = &url[url::Position::BeforeHost..url::Position::AfterPort];
+        // 1.0: not in chunks
+        stream.write_all(format!("GET {path} HTTP/1.0\r\nHost: {host}\r\nUser-Agent: Nemu\r\nAccept: */*\r\nConnection: close\r\n\r\n").as_bytes())?;
+        stream.flush()?;
+        let mut stream = io::BufReader::new(stream);
+        let mut data = Vec::new();
+        while !data.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            stream.read_exact(&mut byte)?;
+            data.push(byte[0]);
+            if data.len() > HEADER {
+                return Err(bad());
+            }
+        }
+        let mut headers = [httparse::EMPTY_HEADER; 64];
+        let mut response = httparse::Response::new(&mut headers);
+        if !response.parse(&data).map_err(|_| bad())?.is_complete() {
+            return Err(bad());
+        }
+        match response.code {
+            Some(200) => return Ok(stream),
+            Some(301 | 302 | 303 | 307 | 308) => {
+                let to = response.headers.iter().find(|h| h.name.eq_ignore_ascii_case("location")).ok_or_else(bad)?;
+                url = url.join(std::str::from_utf8(to.value).map_err(|_| bad())?).map_err(|_| bad())?;
+            }
+            _ => return Err(bad()),
+        }
+    }
+    Err(bad())
 }
 
 pub(crate) fn fetch(mut request: Request, first: SocketAddrV4, allowed: fn(Ipv4Addr) -> bool, cancel: &Cancel) -> Vec<u8> {

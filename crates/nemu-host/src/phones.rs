@@ -543,6 +543,10 @@ impl Owner for Keeper {
         self.folder.dir(&self.id).ok().and_then(|dir| read(&dir)).map(|d| text(&d, "number").to_owned())
     }
 
+    fn stations(&self) -> Vec<crate::radio::Station> {
+        crate::radio::stations(&self.folder.data)
+    }
+
     fn phone_id(&self) -> [u8; 16] {
         mail::id_bytes(&self.id).unwrap_or([0; 16])
     }

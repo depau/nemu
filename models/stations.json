@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "note": "What the radio of the 2700 receives. The format: models/README.md.",
+  "stations": [
+    {"mhz": 88.7, "name": "BBC WS", "stream": "http://stream.live.vc.bbcmedia.co.uk/bbc_world_service"},
+    {"mhz": 90.6, "name": "RAI 1", "stream": "https://icestreaming.rai.it/1.mp3"},
+    {"mhz": 93.7, "name": "PARADISE", "stream": "http://stream.radioparadise.com/mp3-128"},
+    {"mhz": 96.5, "name": "CLASSIC", "stream": "https://stream.srg-ssr.ch/m/rsc_de/mp3_128"},
+    {"mhz": 99.4, "name": "RAI 3", "stream": "https://icestreaming.rai.it/3.mp3"},
+    {"mhz": 101.7, "name": "JAZZ", "stream": "https://stream.srg-ssr.ch/m/rsj/mp3_128"},
+    {"mhz": 105.1, "name": "FIP", "stream": "https://icecast.radiofrance.fr/fip-midfi.mp3"}
+  ]
+}

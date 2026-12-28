@@ -426,6 +426,13 @@ impl Machine {
         self.internet.switch_off();
     }
 
+    /// What its FM radio plays.
+    pub fn play_radio(&mut self, radio: &mut crate::radio::Radio, now: u64, outputs: &mut VecDeque<Event>) {
+        if let Rap(machine) = &self.machine {
+            radio.step(machine.radio(), self.internet.is_on(), now, outputs);
+        }
+    }
+
     /// Pass on what the phone sends and gets over its data connection. After every run.
     pub fn exchange_packets(&mut self) {
         let Rap(machine) = &mut self.machine else { return };

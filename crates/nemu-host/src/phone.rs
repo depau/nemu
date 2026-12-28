@@ -30,6 +30,7 @@ use crate::machine::{local_time, Machine};
 use crate::phones::Mail;
 use crate::model::{self, Model};
 use crate::phones::described;
+use crate::radio::{self, Station};
 use crate::range::{InRange, RangeProblem, Range, View, Waiting, FOLLOW};
 use crate::serial;
 use crate::saver::Saver;
@@ -235,6 +236,10 @@ pub(crate) trait Owner: Send + Sync {
     }
     /// Its assigned number, for the SIM's own-number file.
     fn number(&self) -> Option<String> { None }
+    /// What its FM radio can receive.
+    fn stations(&self) -> Vec<Station> {
+        radio::stations(Path::new(""))
+    }
     /// Its stable id, and all saved phones here with effective local and remote numbers.
     fn phone_id(&self) -> [u8; 16] {
         [0; 16]
@@ -1316,6 +1321,10 @@ impl Runner {
         let mut ear = 0;
         let mut mail = self.shared.owner.mail();
         phone.set_message_centre(mail.as_ref().map(Mail::centre));
+        let mut fm = radio::Radio::new(self.shared.owner.stations());
+        if let Some(machine) = phone.machine.rap_mut() {
+            machine.set_stations(fm.receives());
+        }
         let mut looks = false;
         let mut dating = phone.machine.rap().is_some() && self.shared.owner.needs_date();
         let mut offering = phone.machine.rap().is_some_and(|m| m.is_sending_settings());
@@ -1684,6 +1693,7 @@ impl Runner {
             }
             heard_now.clear();
             drop(heard_now);
+            phone.play_radio(&mut fm, model.hz.samples(guest), &mut outputs);
             {
                 let mut recording = self.shared.record.lock().unwrap();
                 if recording.runs() {

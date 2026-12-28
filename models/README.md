@@ -5,6 +5,7 @@ One KDL file for each model of phone. Nemu builds the phone from it. What belong
 - [rm561.kdl](rm561.kdl): Nokia 2700 classic
 - [nhm5.kdl](nhm5.kdl): Nokia 3310
 - [downloads.json](downloads.json): where firmware for them can be downloaded, see below
+- [stations.json](stations.json): what the radio receives, see below
 
 ## Format
 
@@ -96,3 +97,19 @@ One file for all models. It is part of the program now, and is to come from the 
 - `note` can stand anywhere, for whoever reads the file.
 
 Nemu ignores fields that it does not know, and leaves out an entry that is not right; the others count. `format` changes only if an older Nemu would misunderstand the file. It then does not use it at all.
+
+## What the radio receives: `stations.json`
+
+The FM radio of the 2700 finds these stations, and Nemu plays them from the internet. For others, put a file with the
+same name and format into Nemu's folder; it counts instead of this one, from the next start of a phone.
+
+```json
+{"format": 1, "stations": [{"mhz": 90.6, "name": "RAI 1", "stream": "https://icestreaming.rai.it/1.mp3"}]}
+```
+
+- `mhz`: 87.5 to 108, at least 0.1 apart.
+- `name`: what the phone shows with "RDS on", 8 letters without accents.
+- `stream`: the address of an MP3 stream, `http://` or `https://`. Only what a station itself offers to everybody. A
+  playlist (`.m3u`, `.pls`) does not work, nor does AAC.
+
+An entry that is not right is left out.

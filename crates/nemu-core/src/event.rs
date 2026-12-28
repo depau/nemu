@@ -10,6 +10,8 @@ pub enum Output {
     /// Sound from the buffers: music has 48000 samples per second, left and right in turn;
     /// voice has 8000, one channel.
     Samples { voice: bool, samples: Vec<i16> },
+    /// What an FM radio plays: 48000 in a second, left and right.
+    Radio { samples: Vec<[i16; 2]> },
     /// The stream was closed: samples due from now on are not played.
     Cut { voice: bool },
     /// The phone makes a tone, until the next one. Up to four frequencies in 1/4 Hz, 0 =

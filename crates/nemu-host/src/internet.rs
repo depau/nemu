@@ -263,6 +263,10 @@ impl Internet {
         }
     }
 
+    pub fn is_on(&self) -> bool {
+        self.on
+    }
+
     /// The phone's user does not want the internet any more: hang up, and leave only the page.
     pub fn switch_off(&mut self) {
         *self = Internet { centre: self.centre.take(), threads: self.threads.clone(), allowed: self.allowed, ..Internet::new(false) };

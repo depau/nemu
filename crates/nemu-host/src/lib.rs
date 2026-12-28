@@ -31,6 +31,7 @@ mod machine;
 mod model;
 mod phone;
 mod phones;
+mod radio;
 mod range;
 mod saver;
 mod sharing;
