@@ -175,7 +175,7 @@ mod tests {
     fn a_gone_tool_does_not_keep_the_terminal() {
         let mut serial = Serial::new().unwrap();
         let tool = open_as_tool(&serial).unwrap();
-        let marked = unsafe { libc::ioctl(tool.as_raw_fd(), libc::TIOCEXCL) };
+        let marked = unsafe { libc::ioctl(tool.as_raw_fd(), libc::TIOCEXCL as _) };
         assert_eq!(marked, 0);
         drop(tool);
         // while the tool is not there, the phone hears nothing; after a second of that,
