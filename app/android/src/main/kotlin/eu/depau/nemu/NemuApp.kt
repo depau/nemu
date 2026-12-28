@@ -9,6 +9,9 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.AssetManager
 import android.os.BatteryManager
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
@@ -26,6 +29,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -149,7 +153,7 @@ class NemuApp : Application() {
         scope.launch { snapshotFlow { phones.all }.collect { realTexts.arrange() } }
     }
 
-    /** The phones show the battery, the charger and the signal of this device. */
+    /** The phones show the battery, charger, signal and headphones of this device. */
     private suspend fun followDevice() {
         val battery = MutableStateFlow(-1 to false)
         registerReceiver(object : BroadcastReceiver() {
@@ -159,16 +163,39 @@ class NemuApp : Application() {
                 battery.value = level to (i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0)
             }
         }, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        val radio = getSystemService(TelephonyManager::class.java)
-        while (true) {
-            val signal = try {
-                radio?.signalStrength?.level ?: -1
-            } catch (_: UnsupportedOperationException) {
-                -1 // a tablet
+        val audio = getSystemService(AudioManager::class.java)
+        fun hasHeadphones() = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any {
+            when (it.type) {
+                AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+                AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE,
+                AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+                AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_HEARING_AID -> true
+                else -> false
             }
-            // Until the battery changes, or for a minute.
-            withTimeoutOrNull(60_000) { battery.collect { (level, charger) -> phones.setDevice(level, signal, charger) } }
-            snapshotFlow { current?.phone?.status?.state?.on }.first { it == true }
+        }
+        val headset = MutableStateFlow(hasHeadphones())
+        val changes = object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(devices: Array<out AudioDeviceInfo>) { headset.value = hasHeadphones() }
+            override fun onAudioDevicesRemoved(devices: Array<out AudioDeviceInfo>) { headset.value = hasHeadphones() }
+        }
+        audio.registerAudioDeviceCallback(changes, null)
+        val radio = getSystemService(TelephonyManager::class.java)
+        try {
+            while (true) {
+                val signal = try {
+                    radio?.signalStrength?.level ?: -1
+                } catch (_: UnsupportedOperationException) {
+                    -1 // a tablet
+                }
+                // Until something changes, or for a minute.
+                withTimeoutOrNull(60_000) {
+                    combine(battery, headset) { power, headphones -> Triple(power.first, power.second, headphones) }
+                        .collect { (level, charger, headphones) -> phones.setDevice(level, signal, charger, headphones) }
+                }
+                snapshotFlow { current?.phone?.status?.state?.on }.first { it == true }
+            }
+        } finally {
+            audio.unregisterAudioDeviceCallback(changes)
         }
     }
 

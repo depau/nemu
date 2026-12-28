@@ -290,7 +290,8 @@ class FakeStore(vararg entries: Entry) : Store {
     }
     override suspend fun freeName(wanted: String) = "$wanted 2"
     override suspend fun newIdentity(model: Model) = Identity("004400001234564", "02:11:22:AA:BB:CC", "NEM000001", "NEMU00000000001")
-    override fun device() = DevicePower(82, 3, false)
+    var devicePower by mutableStateOf(DevicePower(82, 3, false))
+    override fun device() = devicePower
     override fun oddities(identity: Identity) =
         Oddities(!identity.imei.startsWith("00"), identity.imei.length < 15, identity.bluetooth.startsWith("FF"))
 }

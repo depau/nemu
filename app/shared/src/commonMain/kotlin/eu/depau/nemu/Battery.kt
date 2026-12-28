@@ -71,8 +71,8 @@ data class Power(
     ).joinToString(" · ").ifEmpty { "Follows this device" }
 }
 
-/** What this device has. Null: it is not known, and phones have it full. */
-class DevicePower(val level: Int?, val bars: Int?, val charger: Boolean)
+/** What this device has. Unknown battery and signal count as full; unknown headphones count as disconnected. */
+class DevicePower(val level: Int?, val bars: Int?, val charger: Boolean, val headset: Boolean? = null)
 
 /** What a model does with the voltage of its battery, in mV. */
 @Immutable

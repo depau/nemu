@@ -99,7 +99,7 @@ const FIELDS: [(&str, &str); 22] = [
     ("batteryVoltage", "battery_voltage"),
     ("batteryTemperature", "battery_temperature"),
     ("charger", "charger"),
-    ("headset", "headset"),
+    ("headset", "headset_mode"),
     ("signal", "signal"),
     ("signalLevel", "signal_level"),
     // Sending through the real SIM of the device, and taking what comes in, see `mail.rs`.
@@ -117,8 +117,8 @@ const CHOICES: [(&str, i64, i64); 5] =
 /// Can this field have this value?
 fn fits(name: &str, value: &Value) -> bool {
     match name {
-        "fakeSim" | "fakeNetwork" | "internet" | "httpsProxy" | "card" | "headset" | "realOutgoing" | "realIncoming" => value.is_boolean(),
-        "charger" => value.is_boolean() || value.is_null(),
+        "fakeSim" | "fakeNetwork" | "internet" | "httpsProxy" | "card" | "realOutgoing" | "realIncoming" => value.is_boolean(),
+        "charger" | "headset" => value.is_boolean() || value.is_null(),
         _ => match CHOICES.iter().find(|c| c.0 == name) {
             Some(&(_, least, most)) => value.is_null() || value.as_i64().is_some_and(|n| (least..=most).contains(&n)),
             None => value.is_string(),
@@ -126,7 +126,15 @@ fn fits(name: &str, value: &Value) -> bool {
     }
 }
 
-/// What the user has chosen for its battery, its charger and its signal.
+/// Old false was the default, not a choice to unplug. The new key also keeps an explicit null.
+fn headset(d: &Description) -> Option<bool> {
+    match d.get("headset_mode") {
+        Some(value) => value.as_bool(),
+        None => flag(d, "headset").then_some(true),
+    }
+}
+
+/// What the user has chosen for its battery, its charger, its headset and its signal.
 fn chosen(d: &Description) -> Chosen {
     fn number<T: TryFrom<i64>>(d: &Description, key: &str) -> Option<T> {
         d.get(key)?.as_i64()?.try_into().ok()
@@ -136,7 +144,7 @@ fn chosen(d: &Description) -> Chosen {
         millivolts: number(d, "battery_voltage"),
         celsius: number(d, "battery_temperature"),
         charger: d.get("charger").and_then(Value::as_bool),
-        headset: flag(d, "headset"),
+        headset: headset(d),
         bars: number(d, "signal"),
         dbm: number(d, "signal_level"),
     }
@@ -792,7 +800,7 @@ impl Phones {
             shown["number"] = text(&d, "number").into();
             shown["internet"] = flag(&d, "internet").into();
             shown["adapter"] = text(&d, "adapter").into();
-            shown["headset"] = flag(&d, "headset").into();
+            shown["headset"] = headset(&d).into();
             shown["httpsProxy"] = flag(&d, "https_proxy").into();
             shown["realOutgoing"] = flag(&d, "real_outgoing").into();
             shown["realIncoming"] = flag(&d, "real_incoming").into();
@@ -843,6 +851,9 @@ impl Phones {
             for (name, key) in FIELDS {
                 if let Some(value) = fields.get(name) {
                     d.insert(key.into(), value.clone());
+                    if name == "headset" {
+                        d.remove("headset");
+                    }
                 }
             }
         })?;
@@ -1290,11 +1301,38 @@ mod tests {
         phones.change(&id, &fields(json!({"batteryLevel": null, "batteryVoltage": 3200}))).unwrap();
         assert_eq!((&all(&phones, "batteryLevel")[0], &all(&phones, "batteryVoltage")[0]), (&Value::Null, &json!(3200)));
         let d = read(&phones.folder.dir(&id).unwrap()).unwrap();
-        assert_eq!(chosen(&d), Chosen { millivolts: Some(3200), celsius: Some(-5), charger: Some(true), headset: true, bars: Some(0), ..Chosen::default() });
+        assert_eq!(chosen(&d), Chosen { millivolts: Some(3200), celsius: Some(-5), charger: Some(true), headset: Some(true), bars: Some(0), ..Chosen::default() });
         let bad = [json!({"name": 1}), json!({"used": 5}), json!({"fakeSim": "no"}), json!({"batteryLevel": 101}), json!({"charger": 1}), json!({"signalLevel": -40.5})];
         for bad in bad {
             assert!(phones.change(&id, &fields(bad)).is_err());
         }
+    }
+
+    #[test]
+    fn old_headsets_and_all_three_new_choices_survive_a_reload() {
+        let temp = Temp::new("headset");
+        let phones = phones(&temp);
+        let id = phones.add(MODEL, None, None, "Radio", "skin").unwrap();
+        let folder = phones.folder.dir(&id).unwrap();
+        assert_eq!(phones.list()[0]["headset"], Value::Null);
+        assert_eq!(chosen(&read(&folder).unwrap()).headset, None);
+        for (old, expected) in [(false, None), (true, Some(true))] {
+            let mut d = read(&folder).unwrap();
+            d.insert("headset".into(), old.into());
+            write(&folder, &d).unwrap();
+            assert_eq!(self::phones(&temp).list()[0]["headset"], json!(expected));
+            assert_eq!(chosen(&read(&folder).unwrap()).headset, expected);
+        }
+        // Even a null overrides the old true. False must not become Auto after a restart.
+        for mode in [Value::Null, json!(false), json!(true)] {
+            phones.change(&id, &json!({"headset": mode}).as_object().unwrap().clone()).unwrap();
+            let d = read(&folder).unwrap();
+            assert!(!d.contains_key("headset"));
+            assert_eq!(d["headset_mode"], mode);
+            assert_eq!(chosen(&d).headset, mode.as_bool());
+            assert_eq!(self::phones(&temp).list()[0]["headset"], mode);
+        }
+        assert!(phones.change(&id, &json!({"headset": "auto"}).as_object().unwrap().clone()).is_err());
     }
 
     #[test]

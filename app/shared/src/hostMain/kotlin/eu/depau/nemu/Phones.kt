@@ -100,7 +100,7 @@ private fun entry(json: JsonObject, models: List<Model>) = Entry(
     json.boolean("realOutgoing"), json.boolean("realIncoming"),
     json.boolean("ownCard"), json.long("cardSize"),
     Identity(json.text("imei"), json.text("bluetooth"), json.text("serial"), json.text("longSerial")),
-    card = json.boolean("card"), cardFile = json.text("cardFile"), headset = json.boolean("headset"),
+    card = json.boolean("card"), cardFile = json.text("cardFile"), headset = (json["headset"] as? JsonPrimitive)?.booleanOrNull,
     number = json.text("number"), adapter = json.text("adapter"),
     power = Power(
         json.intOrNull("batteryLevel"), json.intOrNull("batteryVoltage"), json.intOrNull("batteryTemperature"),
@@ -299,7 +299,7 @@ class Phones(private val scope: CoroutineScope) : Store {
     fun quickStart(on: Boolean) = Native.setQuickStart(on)
 
     /** What the phones show as their battery, in percent, and as their signal, from 0 to 4; -1 = not known. */
-    fun setDevice(battery: Int, signal: Int, charger: Boolean) = Native.setDevice(battery, signal, charger)
+    fun setDevice(battery: Int, signal: Int, charger: Boolean, headset: Boolean) = Native.setDevice(battery, signal, charger, headset)
 
     private suspend fun read() {
         val (models, phones) = slowly { Native.models() to Native.phones() }
@@ -578,8 +578,8 @@ class Phones(private val scope: CoroutineScope) : Store {
         return Identity(imei, bluetooth, serial, longSerial)
     }
 
-    override fun device() = IntArray(3).also(Native::device).let { (battery, bars, charger) ->
-        DevicePower(battery.takeIf { it >= 0 }, bars.takeIf { it >= 0 }, charger != 0)
+    override fun device() = IntArray(4).also(Native::device).let { (battery, bars, charger, headset) ->
+        DevicePower(battery.takeIf { it >= 0 }, bars.takeIf { it >= 0 }, charger != 0, headset.takeIf { it >= 0 }?.let { it != 0 })
     }
 
     override fun oddities(identity: Identity): Oddities {

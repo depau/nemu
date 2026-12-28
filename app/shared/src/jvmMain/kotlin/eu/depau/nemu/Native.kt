@@ -76,12 +76,13 @@ internal object Native {
      * seconds, a new battery within 3 minutes. [charger]: this device is plugged in, so a phone with "charger" in `can`
      * says "Charging", and with 100 percent "Battery full" after a minute. A phone whose user has chosen something else, see [change], shows that.
      *
-     * Only for Android, whenever something changes. On a computer Nemu looks for a battery by itself.
+     * [headset]: this device has headphones, including Bluetooth and USB. Phones that follow it see changes at once.
+     * Only for Android, whenever something changes. On a computer Nemu looks for a battery and audio output by itself.
      */
-    external fun setDevice(battery: Int, signal: Int, charger: Boolean)
+    external fun setDevice(battery: Int, signal: Int, charger: Boolean, headset: Boolean)
 
-    /** What this device has now, into [out], which has room for 3: battery in percent and signal in bars, -1 = not known,
-     *  which phones show as full; and 1 if it is plugged in. */
+    /** What this device has now, into [out], which has room for 4: battery in percent and signal in bars, -1 = not known,
+     *  which phones show as full; 1 if it is plugged in; and headphones: 1 = in, 0 = out, -1 = the system cannot tell. */
     external fun device(out: IntArray)
 
     // ---- An open phone. `phone` is its handle. ----
@@ -732,7 +733,8 @@ internal object Native {
      * - `batteryTemperature`: in degrees, -40 to 120; null = 25. Only seen while charging: below 0 and above 60 the
      *   2700 waits with it.
      * - `charger`: true = in, false = out.
-     * - `headset`: a boolean, false at first. The radio of the 2700 only opens with one.
+     * - `headset`: true = connected, false = not connected, null = follow this device (the default).
+     *   The radio of the 2700 only opens with one. If the system cannot tell, following it counts as not connected.
      * - `signal`: 0 to 4 bars. With 0 the phone loses its network, and finds it again later.
      * - `signalLevel`: in dBm, -120 to -40, instead of that. -110 is still one bar, -113 none.
      *

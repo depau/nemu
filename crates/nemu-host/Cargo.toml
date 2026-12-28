@@ -39,6 +39,11 @@ nanomp3-core = { version = "0.2.0", default-features = false }
 rustix = { version = "1", features = ["fs", "net", "process", "pty", "termios"] }
 libc = "0.2"
 
+# Route information from PulseAudio or pipewire-pulse, without requiring pactl or libpulse.
+[target.'cfg(target_os = "linux")'.dependencies]
+pulseaudio = "0.3"
+futures = { version = "0.3", default-features = false, features = ["executor"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 

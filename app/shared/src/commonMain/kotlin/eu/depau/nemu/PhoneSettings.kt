@@ -187,12 +187,6 @@ fun InternetSwitch(entry: Entry, pages: Pages, store: Store) {
 }
 
 @Composable
-fun HeadsetSwitch(entry: Entry, pages: Pages, store: Store) =
-    Toggle("Headset", "Plugged into the phone. Its radio needs it as an aerial.", entry.headset) {
-        pages.work(null, FAILED) { store.change(entry.copy(headset = it)) }
-    }
-
-@Composable
 private fun Identifiers(entry: Entry, edit: (Over) -> Unit) {
     val (imei, bluetooth, serial, longSerial) = entry.identity
     val has = entry.model.identifiers

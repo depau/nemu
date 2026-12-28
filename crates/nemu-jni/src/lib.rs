@@ -245,6 +245,8 @@ fn setUp(env, data: JString<'l>, cache: JString<'l>, bundled: JString<'l>, legac
     let legacy = Legacy { skin, started: is("started"), failed: is("failed") };
     let phones = Phones::new(Path::new(&data), cache.as_deref().map(Path::new), bundled.as_deref().map(Path::new), legacy)?;
     let _ = PHONES.set(phones);
+    #[cfg(windows)]
+    sound::follow_headphones();
     #[cfg(target_os = "linux")]
     // SAFETY: the function stays as long as this library, which Java never lets go
     unsafe {
@@ -278,15 +280,15 @@ fn setQuickStart(env, on: jboolean) -> () {
     Ok(())
 }
 
-fn setDevice(env, battery: jint, signal: jint, charger: jboolean) -> () {
-    nemu_host::set_device(battery, signal, charger != 0);
+fn setDevice(env, battery: jint, signal: jint, charger: jboolean, headset: jboolean) -> () {
+    nemu_host::set_device(battery, signal, charger != 0, Some(headset != 0));
     Ok(())
 }
 
 fn device(env, out: JIntArray<'l>) -> () {
-    let (battery, signal, charger) = nemu_host::device();
+    let (battery, signal, charger, headset) = nemu_host::device();
     let or_not = |known: Option<u8>| known.map_or(-1, jint::from);
-    Ok(env.set_int_array_region(&out, 0, &[or_not(battery), or_not(signal), charger.into()])?)
+    Ok(env.set_int_array_region(&out, 0, &[or_not(battery), or_not(signal), charger.into(), headset.map_or(-1, jint::from)])?)
 }
 
 fn openPhone(env, id: JString<'l>) -> jlong {

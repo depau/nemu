@@ -7,6 +7,22 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, ErrorKind, StreamConfig};
 use nemu_host::Mixer;
 
+/// WASAPI describes the current endpoint. CPAL's CoreAudio and ALSA descriptions do not.
+#[cfg(windows)]
+pub fn follow_headphones() {
+    let _ = std::thread::Builder::new().name("nemu-headphones".into()).spawn(|| loop {
+        let connected = cpal::default_host().default_output_device()
+            .and_then(|d| d.description().ok())
+            .and_then(|d| match d.device_type() {
+                cpal::DeviceType::Headphones | cpal::DeviceType::Headset | cpal::DeviceType::HearingAid | cpal::DeviceType::Earpiece => Some(true),
+                cpal::DeviceType::Unknown | cpal::DeviceType::Virtual => None,
+                _ => Some(false),
+            });
+        nemu_host::set_device_headset(connected);
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    });
+}
+
 pub struct Sound {
     stream: cpal::Stream,
     playing: bool,
