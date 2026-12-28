@@ -122,6 +122,7 @@ internal object Native {
      *   "paused": false, "connected": true}, …]`. `id` tells phones with the same names apart, and is another one
      *   after each start. `here`: it runs on this device. `connected`: their Bluetooth has a connection with
      *   this phone's.
+     * - `bluetoothName`: what the phone calls itself over Bluetooth, while that is on; not with an adapter.
      * - `rangeProblem`: why the phone does not see others over Bluetooth that should be there. `{"kind": "full"}`:
      *   eight others run on this device already. `{"kind": "sameAddress", "phone": "Snake phone"}`: that phone
      *   on this device has the same Bluetooth address and was first. In both cases this one is out of range.

@@ -60,6 +60,8 @@ pub enum RangeProblem {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct View {
     pub bluetooth: bool,
+    /// What the phone calls itself, "" while its Bluetooth is off.
+    pub name: String,
     pub in_range: Arc<[InRange]>,
     pub waiting: Option<Waiting>,
     pub problem: Option<RangeProblem>,
@@ -67,7 +69,7 @@ pub(crate) struct View {
 
 impl Default for View {
     fn default() -> Self {
-        View { bluetooth: false, in_range: Arc::new([]), waiting: None, problem: None }
+        View { bluetooth: false, name: String::new(), in_range: Arc::new([]), waiting: None, problem: None }
     }
 }
 
@@ -155,11 +157,12 @@ impl Range {
         self.elsewhere.extend(self.group.addresses());
         let Some(machine) = machine else {
             self.view.bluetooth = false;
+            self.view.name.clear();
             self.view.in_range = Arc::new([]);
             self.view.problem = None;
             return;
         };
-        let (bluetooth, mut others, same) = machine.with_bluetooth(|bluetooth, _| {
+        let (bluetooth, name, mut others, same) = machine.with_bluetooth(|bluetooth, _| {
             let others = self.group.members(bluetooth).map(|m| InRange {
                 id: u64::from_be_bytes(m.id),
                 here: m.here,
@@ -169,18 +172,20 @@ impl Range {
                 paused: m.paused,
                 connected: m.linked,
             });
-            let own = bluetooth.state().address;
+            let state = bluetooth.state();
+            let own = state.address;
             let here = self.group.same_address(own).map(|n| RangeProblem::SameAddress { phone: n.phone.clone() });
             let same = here.or_else(|| {
                 let Names { phone, device, .. } = self.group.same_address_elsewhere(own)?.clone();
                 Some(RangeProblem::SameAddressElsewhere { phone, device })
             });
-            (bluetooth.is_on(), others.collect::<Vec<_>>(), same)
+            (bluetooth.is_on(), String::from_utf8_lossy(&state.name).into_owned(), others.collect::<Vec<_>>(), same)
         });
         let full = bluetooth && self.group.port().is_none();
         self.view.problem = if full { Some(RangeProblem::Full) } else { same };
         others.sort_by(|a, b| (!a.here, &a.device, &a.phone, a.id).cmp(&(!b.here, &b.device, &b.phone, b.id)));
         self.view.bluetooth = bluetooth;
+        self.view.name = name;
         if *others != *self.view.in_range {
             self.view.in_range = others.into();
         }

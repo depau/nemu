@@ -401,6 +401,9 @@ fn texts(env, phone: jlong) -> JString<'l> {
             let problem = adapter.problem.as_ref().map(|p| p.show());
             texts.insert("adapter".into(), json!({"links": adapter.links, "problem": problem}));
         }
+        if !s.bluetooth_name.is_empty() {
+            texts.insert("bluetoothName".into(), s.bluetooth_name.as_str().into());
+        }
         if !s.in_range.is_empty() {
             let phones = s.in_range.iter().map(|p| {
                 json!({

@@ -123,6 +123,8 @@ pub struct Status {
     pub wants_microphone: bool,
     /// The other phones in Bluetooth range.
     pub in_range: Arc<[InRange]>,
+    /// What the phone calls itself over Bluetooth, "" while that is off.
+    pub bluetooth_name: String,
     /// It is [`State::Paused`] because of this phone, not because the user paused it.
     pub waiting: Option<Waiting>,
     /// Why it does not see others that should be in range.
@@ -198,7 +200,7 @@ impl Status {
             &self.serial,
             &self.serial_error,
         );
-        let range = (self.bluetooth, &self.in_range, &self.waiting, &self.range_problem, &self.adapter);
+        let range = (self.bluetooth, &self.bluetooth_name, &self.in_range, &self.waiting, &self.range_problem, &self.adapter);
         (&self.error, &self.notice, errors, self.saved_at, ports, range, self.alarm)
     }
 }
@@ -487,6 +489,7 @@ impl Phone {
             wants_camera: false,
             wants_microphone: false,
             in_range: Arc::new([]),
+            bluetooth_name: String::new(),
             waiting: None,
             range_problem: None,
             adapter: None,
@@ -1004,6 +1007,7 @@ impl Runner {
                 (s.error, s.cable, s.progress, s.needs_restart) = (error, Cable::Unplugged, None, false);
                 (s.off_by_itself, s.refuses_imei) = (matches!(end, Ok(Ended::OffByItself)), refuses_imei);
                 (s.bluetooth, s.in_range, s.waiting, s.range_problem) = (false, Arc::new([]), None, None);
+                s.bluetooth_name.clear();
                 (s.rests, s.paused_by_user, s.alarm) = (false, false, None);
                 s.adapter = None;
                 match &end {
@@ -1237,12 +1241,12 @@ impl Runner {
                 false
             }
         };
-        let View { bluetooth, in_range, waiting, problem } = range.view();
+        let View { bluetooth, name, in_range, waiting, problem } = range.view();
         // the user's own pause comes first
         let waiting = waiting.as_ref().filter(|_| !paused);
         let shown = self.shared.status.lock().unwrap();
         let same = shown.waiting.as_ref() == waiting && shown.range_problem == *problem;
-        if same && shown.bluetooth == *bluetooth && shown.in_range == *in_range {
+        if same && shown.bluetooth == *bluetooth && shown.bluetooth_name == *name && shown.in_range == *in_range {
             return waits;
         }
         let before = shown.waiting.is_some();
@@ -1250,6 +1254,7 @@ impl Runner {
         self.shared.update(|s| {
             (s.bluetooth, s.in_range, s.waiting) = (*bluetooth, in_range.clone(), waiting.cloned());
             s.range_problem = problem.clone();
+            s.bluetooth_name.clone_from(name);
         });
         if waiting.is_some() != before && !paused {
             self.shared.set(if waiting.is_some() { State::Paused } else { phone.state() });

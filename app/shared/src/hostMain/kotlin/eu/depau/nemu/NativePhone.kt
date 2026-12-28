@@ -111,6 +111,7 @@ class NativePhone internal constructor(
         var (serial, serialError) = status.serial to status.serialError
         var rings = status.rings
         var inRange = status.inRange
+        var bluetoothName = status.bluetoothName
         if (numbers[Numbers.TEXTS] != texts) {
             texts = numbers[Numbers.TEXTS]
             val new = Json.parseToJsonElement(Native.texts(handle)).jsonObject
@@ -129,6 +130,7 @@ class NativePhone internal constructor(
                 val it = other.jsonObject
                 Reachable(it.text("id"), it.text("phone"), it.text("model"), it.text("device"), it.boolean("here"), it.boolean("paused"), it.boolean("connected"))
             }
+            bluetoothName = new.textOrNull("bluetoothName")
             new.textOrNull("notice")?.let {
                 if (!device.notice(it)) notices.trySend(it)
                 Native.dismissNotice(handle)
@@ -145,7 +147,7 @@ class NativePhone internal constructor(
             flags and Numbers.SOUNDS != 0, flags and Numbers.RESTS != 0, flags and Numbers.PAUSED_BY_USER != 0, rings,
             flags and Numbers.REFUSES_IMEI != 0, flags and Numbers.NEEDS_RESTART != 0,
             startError, error, numbers[Numbers.NOT_SAVED], Cable.entries[numbers[Numbers.CABLE]], lent, cableError, serial, serialError,
-            flags and Numbers.CARD != 0, inRange,
+            flags and Numbers.CARD != 0, inRange, bluetoothName,
             if (videoStarted && !videoStopRequested) recordingAt().coerceAtLeast(1) else 0,
             videoJob != null && (!videoStarted || videoStopRequested || recordingState() and Numbers.REC_RUNS == 0),
         )
