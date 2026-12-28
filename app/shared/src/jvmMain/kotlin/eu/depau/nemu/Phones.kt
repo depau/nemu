@@ -29,6 +29,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.float
 import kotlinx.serialization.json.int
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -67,6 +68,9 @@ private fun model(json: JsonObject, file: String = ""): Model = Model(
     json.list("firmwareLinks").map { Link(it.jsonObject.text("label"), it.jsonObject.text("host"), it.jsonObject.text("address")) },
     json.list("pixelShape").map { it.jsonPrimitive.float }.let { (width, height) -> width / height },
     json.texts("can").toSet(), json.boolean("builtIn"), json.list("files").map { modelFile(it.jsonObject, json) }, file,
+    (json["battery"] as? JsonObject)?.run {
+        BatteryLimits(long("least").toInt()..long("most").toInt(), long("off").toInt(), long("noStart").toInt(), long("offAfter").toInt())
+    },
 )
 
 /** The hardware of a phone: that of its file, if it has one of the user's. */
@@ -78,7 +82,7 @@ private fun hardware(json: JsonObject, models: List<Model>): Model {
     val its = model.files.find { it.name == file }?.model ?: model
     return Model(
         its.id, its.name, its.width, its.height, its.keys, its.firmwares, its.identifiers, its.parts, its.links, its.pixel, its.can, its.builtIn,
-        model.files, file,
+        model.files, file, its.battery,
     )
 }
 
@@ -116,6 +120,10 @@ private fun entry(json: JsonObject, models: List<Model>) = Entry(
     Identity(json.text("imei"), json.text("bluetooth"), json.text("serial"), json.text("longSerial")),
     card = json.boolean("card"), cardFile = json.text("cardFile"),
     number = json.text("number"), adapter = json.text("adapter"),
+    power = Power(
+        json.intOrNull("batteryLevel"), json.intOrNull("batteryVoltage"), json.intOrNull("batteryTemperature"),
+        (json["charger"] as? JsonPrimitive)?.booleanOrNull, json.intOrNull("signal"), json.intOrNull("signalLevel"),
+    ),
 )
 
 private fun net(json: JsonObject) = Net(
@@ -445,6 +453,13 @@ class Phones(private val scope: CoroutineScope) : Store {
             if (new.serial != old.serial) put("serial", new.serial)
             if (new.longSerial != old.longSerial) put("longSerial", new.longSerial)
             if (entry.adapter != before.adapter) put("adapter", entry.adapter)
+            val (now, then) = entry.power to before.power
+            if (now.level != then.level) put("batteryLevel", now.level)
+            if (now.voltage != then.voltage) put("batteryVoltage", now.voltage)
+            if (now.temperature != then.temperature) put("batteryTemperature", now.temperature)
+            if (now.charger != then.charger) put("charger", now.charger)
+            if (now.bars != then.bars) put("signal", now.bars)
+            if (now.strength != then.strength) put("signalLevel", now.strength)
         }
         if (fields.isEmpty()) return
         entries = entries.map { if (it.id == entry.id) entry else it } // at once on the screen
@@ -535,6 +550,10 @@ class Phones(private val scope: CoroutineScope) : Store {
         return Identity(imei, bluetooth, serial, longSerial)
     }
 
+    override fun device() = IntArray(3).also(Native::device).let { (battery, bars, charger) ->
+        DevicePower(battery.takeIf { it >= 0 }, bars.takeIf { it >= 0 }, charger != 0)
+    }
+
     override fun oddities(identity: Identity): Oddities {
         val odd = Native.oddities(identity.imei, identity.bluetooth, identity.serial, identity.longSerial)
         return Oddities(odd and Native.IMEI_LOCKS != 0, odd and Native.IMEI_ODD != 0, odd and Native.BLUETOOTH_ODD != 0)
@@ -570,4 +589,5 @@ internal fun changes(name: String, wait: (Long) -> Long): ReceiveChannel<Long> {
 internal fun JsonObject.textOrNull(name: String) = (this[name] as? JsonPrimitive)?.contentOrNull
 internal fun JsonObject.text(name: String) = textOrNull(name).orEmpty()
 internal fun JsonObject.long(name: String) = (this[name] as? JsonPrimitive)?.longOrNull ?: 0
+internal fun JsonObject.intOrNull(name: String) = (this[name] as? JsonPrimitive)?.intOrNull
 internal fun JsonObject.boolean(name: String) = (this[name] as? JsonPrimitive)?.booleanOrNull ?: false

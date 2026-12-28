@@ -77,6 +77,7 @@ class Model(
     val files: List<ModelFile> = emptyList(),
     /** The one of these that all of this comes from, or "" for Nemu's own. */
     val file: String = "",
+    val battery: BatteryLimits? = null,
 ) {
     /** What stands below the name of a phone. */
     val code get() = if (file.isEmpty()) id else "$id · your file"
@@ -196,6 +197,12 @@ interface Phone {
     fun pause(paused: Boolean)
     fun restart()
     fun turnOff()
+
+    /** The user has given it a battery with which it does not start. */
+    val batteryTooLow: Boolean
+
+    /** Give it the battery of this device again. */
+    fun followBattery()
     fun setTarget(percent: Int)
     fun wear(skin: String)
 

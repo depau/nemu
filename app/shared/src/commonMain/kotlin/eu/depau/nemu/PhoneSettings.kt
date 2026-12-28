@@ -109,8 +109,9 @@ fun PhoneSettings(entry: Entry, pages: Pages, store: Store, ways: Ways) {
                 }
                 if (entry.firmware.isNotEmpty()) {
                     Text("Firmware ${entry.firmware}", Modifier.padding(16.dp), style = MaterialTheme.typography.bodyLarge)
-                    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
                 }
+                if (entry.model.battery != null) Leads(powerTitle(entry.model), entry.power.said) { pages.go(Page.Battery(entry.id)) }
+                Line()
                 FlowRow(Modifier.padding(16.dp, 12.dp, 16.dp, 0.dp), Arrangement.spacedBy(8.dp)) {
                     OutlinedButton({ over = Over.DUPLICATE }) { Text("Duplicate") }
                     OutlinedButton({ over = Over.EXPORT }, enabled = entry.hasStorage) { Text("Export phone") }

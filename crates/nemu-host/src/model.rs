@@ -6,6 +6,7 @@ use std::sync::{Arc, LazyLock};
 use nemu_family_rap::Hz;
 use nemu_firmware::{about_flash, about_fls};
 use nemu_profile::{Link, Profile, ProfileError};
+use serde_json::{json, Value};
 
 use crate::Key;
 
@@ -175,6 +176,14 @@ pub(crate) fn can(model: &Model) -> Vec<&'static str> {
         ("httpsProxy", model.fake_sim && matches!(model.board, Board::Rap(_))),
     ];
     can.into_iter().filter(|c| c.1).map(|c| c.0).collect()
+}
+
+/// What its battery can have, by the names of `Native.kt`. The firmware decides that; measured with it, in mV.
+pub(crate) fn battery(model: &Model) -> Value {
+    match model.board {
+        Board::Rap(_) => json!({"least": 2580, "most": 5250, "off": 3299, "noStart": 3299, "offAfter": 30}),
+        Board::Dct3(_) => json!({"least": 140, "most": 6500, "off": 3100, "noStart": 3200, "offAfter": 480}),
+    }
 }
 
 /// Which identifiers it can be given, by the names of `Native.kt`.

@@ -50,7 +50,7 @@ pub use adapter::{adapters, AdapterState, FoundAdapter, Problem as AdapterProble
 pub use apps::{copy_apps, list_apps};
 pub use complain::hear_complaints;
 pub use cable::{Cable, End, Ports, BUS_ID};
-pub use device::set_device;
+pub use device::{device, set_device};
 pub use files::contact_request;
 pub use nemu_usb::files::{Place, Request, Store};
 pub use nemu_usb::{contacts, Offer};

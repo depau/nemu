@@ -1,12 +1,13 @@
 //! The battery, the charger and the signal of the device that Nemu runs on. All phones show them, unless their user
 //! has chosen something else, see [`Shown`].
 
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI8, Ordering};
 
 use crate::machine::AnyMachine;
 
-static BATTERY: AtomicU8 = AtomicU8::new(100);
-static SIGNAL: AtomicU8 = AtomicU8::new(FULL.1);
+/// Both -1 while it is not known.
+static BATTERY: AtomicI8 = AtomicI8::new(-1);
+static SIGNAL: AtomicI8 = AtomicI8::new(-1);
 static CHARGER: AtomicBool = AtomicBool::new(false);
 /// Percent and bars, what a phone has at first.
 const FULL: (u8, u8) = (100, 4);
@@ -14,10 +15,17 @@ const FULL: (u8, u8) = (100, 4);
 /// The battery in percent and the signal from 0 to 4 bars, and whether it is plugged in. Negative: not known, which
 /// counts as full.
 pub fn set_device(battery: i32, signal: i32, charger: bool) {
-    let known = |value: i32, most: u8| if value < 0 { most } else { value.min(most.into()) as u8 };
-    BATTERY.store(known(battery, FULL.0), Ordering::Relaxed);
-    SIGNAL.store(known(signal, FULL.1), Ordering::Relaxed);
+    BATTERY.store(battery.clamp(-1, FULL.0.into()) as i8, Ordering::Relaxed);
+    SIGNAL.store(signal.clamp(-1, FULL.1.into()) as i8, Ordering::Relaxed);
     CHARGER.store(charger, Ordering::Relaxed);
+}
+
+/// What this device has now, as [`set_device`] takes it. `None` = not known.
+pub fn device() -> (Option<u8>, Option<u8>, bool) {
+    #[cfg(target_os = "linux")]
+    laptop::watch();
+    let known = |value: &AtomicI8| value.load(Ordering::Relaxed).try_into().ok();
+    (known(&BATTERY), known(&SIGNAL), CHARGER.load(Ordering::Relaxed))
 }
 
 /// What the user has chosen for a phone instead of what the device has. `None` = as the device.
@@ -64,19 +72,18 @@ impl Shown {
 
     /// Now, for a phone with these choices.
     pub fn now(chosen: &Chosen) -> Self {
-        #[cfg(target_os = "linux")]
-        laptop::watch();
+        let (percent, bars, charger) = device();
         Shown {
             battery: match (chosen.millivolts, chosen.percent) {
                 (Some(millivolts), _) => Battery::Millivolts(millivolts),
-                (None, percent) => Battery::Percent(percent.unwrap_or_else(|| BATTERY.load(Ordering::Relaxed))),
+                (None, chosen) => Battery::Percent(chosen.or(percent).unwrap_or(FULL.0)),
             },
             celsius: chosen.celsius.unwrap_or(Self::NEW.celsius),
-            charger: chosen.charger.unwrap_or_else(|| CHARGER.load(Ordering::Relaxed)),
+            charger: chosen.charger.unwrap_or(charger),
             signal: match (chosen.dbm, chosen.bars) {
                 (Some(dbm), _) => Signal::Dbm(dbm),
                 (None, Some(0)) => Signal::Dbm(NO_SIGNAL),
-                (None, bars) => Signal::Bars(bars.unwrap_or_else(|| SIGNAL.load(Ordering::Relaxed))),
+                (None, chosen) => Signal::Bars(chosen.or(bars).unwrap_or(FULL.1)),
             },
         }
     }

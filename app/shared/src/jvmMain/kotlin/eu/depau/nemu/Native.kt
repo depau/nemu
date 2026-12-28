@@ -72,6 +72,10 @@ internal object Native {
      */
     external fun setDevice(battery: Int, signal: Int, charger: Boolean)
 
+    /** What this device has now, into [out], which has room for 3: battery in percent and signal in bars, -1 = not known,
+     *  which phones show as full; and 1 if it is plugged in. */
+    external fun device(out: IntArray)
+
     // ---- An open phone. `phone` is its handle. ----
 
     /**
@@ -936,6 +940,7 @@ internal object Native {
      *   "keys": {"0": 0, …, "9": 9, "star": 10, "hash": 11, "up": 12, "down": 13, "left": 14, "right": 15,
      *            "centre": 16, "soft_left": 17, "soft_right": 18, "call": 19, "end": 20},
      *   "can": ["card", "cable", "bluetooth", "camera", "fakeSim", "fakeNetwork", "internet", "httpsProxy", "charger", "serial"],
+     *   "battery": {"least": 2580, "most": 5250, "off": 3299, "noStart": 3299, "offAfter": 30},
      *   "identifiers": ["imei", "bluetooth", "serial", "longSerial"],
      *   "firmwares": [{"id": "5f0c13aa", "version": "9.98", "date": "2010-09-06", "languages": "MH",
      *                  "content": "mh_black", "products": ["0579811"], "bundled": true, "phones": ["…"]}, …],
@@ -958,6 +963,8 @@ internal object Native {
      * - `keys`: the keys that it has, by the names that skins use, with the numbers for [key]. A name
      *   has the same number in all models.
      * - `can`: what else it has, so that the app shows only that.
+     * - `battery`: in mV, what `batteryVoltage` can be from `least` to `most`. At `off` and below the phone switches itself off
+     *   within `offAfter` seconds, at `noStart` and below it does not start.
      * - `firmwareParts`: the files that a firmware for this model needs, `[{"name": "Program", "ending": ".mcusw"}, …]`.
      *   `ending` is how the name usually ends, with "…" for what is different in each package. Only a hint
      *   for the user: Nemu looks at the content.

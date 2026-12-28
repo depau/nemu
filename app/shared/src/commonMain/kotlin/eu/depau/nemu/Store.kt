@@ -193,6 +193,7 @@ data class Entry(
     val number: String = "",
     /** The USB Bluetooth adapter that it uses, "" for none. */
     val adapter: String = "",
+    val power: Power = Power(),
 )
 
 /** One network of this device, and whether phones may use it. */
@@ -360,4 +361,7 @@ interface Store {
     suspend fun freeName(wanted: String): String
     suspend fun newIdentity(model: Model): Identity
     fun oddities(identity: Identity): Oddities
+
+    /** What phones that follow this device show. */
+    fun device(): DevicePower
 }

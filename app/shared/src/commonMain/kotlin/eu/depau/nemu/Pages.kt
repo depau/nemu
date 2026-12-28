@@ -57,6 +57,7 @@ sealed interface Page {
     data object Running : Page
     data object Home : Page
     data class PhoneSettings(val id: String) : Page
+    data class Battery(val id: String) : Page
     data object Add : Page
     data object Skins : Page
     data object Settings : Page
@@ -320,6 +321,7 @@ fun PagesScreen(pages: Pages, store: Store, ways: Ways, phone: Phone?, modifier:
                     CompositionLocalProvider(LocalBelow provides below) { when (page) {
                         Page.Home -> Home(pages, store, ways)
                         is Page.PhoneSettings -> store.all.find { it.id == page.id }?.let { PhoneSettings(it, pages, store, ways) }
+                        is Page.Battery -> store.all.find { it.id == page.id }?.let { BatteryPage(it, pages, store) }
                         Page.Add -> if (wide) {
                             Home(pages, store, ways)
                             Dialog({ pages.back() }, DialogProperties(dismissOnClickOutside = false, usePlatformDefaultWidth = false)) {

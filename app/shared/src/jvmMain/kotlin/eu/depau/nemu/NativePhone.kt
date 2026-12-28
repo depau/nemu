@@ -197,11 +197,15 @@ class NativePhone internal constructor(
     override fun pause(paused: Boolean) = Native.pause(handle, paused)
     override fun restart() = Native.restart(handle)
     override fun turnOff() = Native.turnOff(handle)
+    override val batteryTooLow get() = entry().power.voltage?.let { it <= (model.battery?.noStart ?: 0) } == true
+    override fun followBattery() = change { it.copy(power = it.power.copy(level = null, voltage = null)) }
     override fun setTarget(percent: Int) = Native.setTarget(handle, percent)
-    override fun wear(skin: String) {
+    override fun wear(skin: String) = change { it.copy(skin = skin) }
+
+    private fun change(how: (Entry) -> Entry) {
         scope.launch {
             try {
-                phones.change(entry().copy(skin = skin))
+                phones.change(how(entry()))
             } catch (e: Refused) {
                 notices.trySend("That did not work: ${e.reason}.")
             }

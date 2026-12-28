@@ -11,7 +11,11 @@ import kotlinx.coroutines.flow.emptyFlow
 
 val RM561 = Model("RM-561", "Nokia 2700 classic", 240, 320, (Key.entries - Key.MENU - Key.CLEAR).associateWith { it.ordinal },
     listOf(Firmware("a", "9.98", "mh_black")), setOf("imei", "bluetooth", "serial", "longSerial"),
-    listOf(Part("Program", ".mcusw"), Part("Content", ".image_…")),     listOf(Link("Firmware collection", "archive.org", "https://archive.org/x")), can = setOf("card", "cable", "bluetooth", "fakeSim", "fakeNetwork", "internet"))
+    listOf(Part("Program", ".mcusw"), Part("Content", ".image_…")), listOf(Link("Firmware collection", "archive.org", "https://archive.org/x")), can = setOf("card", "cable", "bluetooth", "fakeSim", "fakeNetwork", "internet"),
+    battery = BatteryLimits(2580..5250, 3299, 3299, 30))
+
+val NHM5 = Model("NHM-5", "Nokia 3310", 84, 48, (Key.entries - setOf(Key.LEFT, Key.RIGHT, Key.CENTRE, Key.SOFT_LEFT, Key.SOFT_RIGHT, Key.CALL)).associateWith { it.ordinal },
+    battery = BatteryLimits(140..6500, 3100, 3200, 480))
 
 /** A phone without the native side. What it is told to do is in [log]. */
 class FakePhone(state: PhoneState = PhoneState.RUNNING, override val model: Model = RM561) : Phone {
@@ -30,6 +34,8 @@ class FakePhone(state: PhoneState = PhoneState.RUNNING, override val model: Mode
     override fun pause(paused: Boolean) { log += "pause $paused" }
     override fun restart() { log += "restart" }
     override fun turnOff() { log += "off" }
+    override var batteryTooLow by mutableStateOf(false)
+    override fun followBattery() { log += "follow"; batteryTooLow = false }
     override fun setTarget(percent: Int) {
         log += "target $percent"
         status = status.copy(target = percent)
@@ -236,6 +242,7 @@ class FakeStore(vararg entries: Entry) : Store {
     }
     override suspend fun freeName(wanted: String) = "$wanted 2"
     override suspend fun newIdentity(model: Model) = Identity("004400001234564", "02:11:22:AA:BB:CC", "NEM000001", "NEMU00000000001")
+    override fun device() = DevicePower(82, 3, false)
     override fun oddities(identity: Identity) =
         Oddities(!identity.imei.startsWith("00"), identity.imei.length < 15, identity.bluetooth.startsWith("FF"))
 }

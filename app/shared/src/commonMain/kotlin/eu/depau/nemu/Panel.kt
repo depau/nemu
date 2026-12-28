@@ -25,6 +25,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -182,6 +183,11 @@ private fun PhoneCard(phone: Phone, status: PhoneStatus, actions: PanelActions) 
         else -> null
     }
     if (note != null) Text(note, Modifier.padding(top = 4.dp), dim, style = MaterialTheme.typography.bodyMedium)
+    // Nobody would look for the reason in Phone settings.
+    if (state == PhoneState.OFF && phone.batteryTooLow) {
+        Text("Its battery is set too low.", Modifier.padding(top = 4.dp), dim, style = MaterialTheme.typography.bodyMedium)
+        OutlinedButton(phone::followBattery, Modifier.padding(top = 8.dp)) { Text("Follow this device") }
+    }
     status.saveError?.let { error ->
         val text = buildAnnotatedString {
             withStyle(SpanStyle(MaterialTheme.colorScheme.error)) { append("Could not save: $error.") }

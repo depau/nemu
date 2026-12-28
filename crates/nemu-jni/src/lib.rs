@@ -241,6 +241,12 @@ fn setDevice(env, battery: jint, signal: jint, charger: jboolean) -> () {
     Ok(())
 }
 
+fn device(env, out: JIntArray<'l>) -> () {
+    let (battery, signal, charger) = nemu_host::device();
+    let or_not = |known: Option<u8>| known.map_or(-1, jint::from);
+    Ok(env.set_int_array_region(&out, 0, &[or_not(battery), or_not(signal), charger.into()])?)
+}
+
 fn openPhone(env, id: JString<'l>) -> jlong {
     let id = text(env, &id)?;
     Ok(list()?.open(&id)?)

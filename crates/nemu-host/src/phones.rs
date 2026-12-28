@@ -1021,7 +1021,7 @@ impl Phones {
 fn hardware(model: Option<&Model>) -> Value {
     let Some(model) = model else {
         return json!({
-            "width": 0, "height": 0, "pixelShape": [1, 1], "keys": {}, "can": [], "identifiers": [], "firmwareParts": [], "firmwareLinks": [],
+            "width": 0, "height": 0, "pixelShape": [1, 1], "keys": {}, "can": [], "battery": null, "identifiers": [], "firmwareParts": [], "firmwareLinks": [],
         });
     };
     let number = |key: Key| Key::ALL.iter().position(|k| *k == key);
@@ -1029,7 +1029,7 @@ fn hardware(model: Option<&Model>) -> Value {
     let [width, height] = model.display();
     json!({
         "width": width, "height": height, "pixelShape": model.pixel_shape(), "keys": keys,
-        "can": model::can(model), "identifiers": model::identifiers(model),
+        "can": model::can(model), "battery": model::battery(model), "identifiers": model::identifiers(model),
         "firmwareParts": model.firmware_parts().iter().map(|(name, ending)| json!({"name": name, "ending": ending})).collect::<Vec<_>>(),
         "firmwareLinks": downloads::pages(&model.model).iter().chain(&model.firmware_links).map(|l| {
             json!({"address": l.address, "host": l.host(), "label": l.label})
