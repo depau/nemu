@@ -88,8 +88,8 @@ abstract class Licences @Inject constructor(private val exec: ExecOperations) : 
             val folder = File(crate["manifest_path"].toString()).parentFile
             val files = folder.walk().maxDepth(2).filter { it.isFile }.sortedBy { it.path }.toList()
             fun named(vararg starts: String) = files.filter { file -> starts.any { file.name.uppercase().startsWith(it) } }.map { text(it.readText()) }
-            // Where there is a choice, the text that most have in common.
-            val chosen = licence.replace(Regex("[()]"), "").split(Regex(" OR |/")).map { it.trim() }.sortedBy { !it.startsWith("Apache-2.0") }.first()
+            // Where there is a choice, the text that most have in common. Where some must be together, all.
+            val chosen = if (" AND " in licence) licence else licence.replace(Regex("[()]"), "").split(Regex(" OR |/")).map { it.trim() }.sortedBy { !it.startsWith("Apache-2.0") }.first()
             val texts = when (chosen) {
                 "Apache-2.0" -> listOf(shared("Apache-2.0")) + named("NOTICE")
                 "Apache-2.0 WITH LLVM-exception" -> listOf(shared("Apache-2.0"), shared("LLVM-exception")) + named("NOTICE")
