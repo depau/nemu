@@ -276,7 +276,7 @@ impl Machine {
     pub fn exchange_serial(&mut self, port: &mut serial::Serial) {
         let Dct3(machine) = &mut self.machine else { return };
         let now = machine.guest_time();
-        if let Some(came) = port.read() {
+        if let Some(came) = port.read(now) {
             machine.serial_in(&came, now);
         }
         let said = machine.serial_out(now);

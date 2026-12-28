@@ -68,7 +68,10 @@ pub(crate) struct Fbus {
     sending: VecDeque<(u64, u16)>,
     /// The cycle after which the wire is free for the next frame.
     wire: u64,
-    /// The firmware has sent a frame itself: the service is on and it listens.
+    /// Whether what comes from the other end is passed on to the firmware. On the wire the
+    /// phone's own first frames mark the service as set up; without them — the cable goes in
+    /// after the phone has booted, as here — the phone must listen for the service from the
+    /// start, or no tool could ever say anything to it.
     listens: bool,
     /// The frame that comes in, and the cycle at which its last byte came.
     coming: Vec<u8>,
@@ -89,7 +92,7 @@ impl Fbus {
         Fbus {
             sending: VecDeque::new(),
             wire: 0,
-            listens: false,
+            listens: true,
             coming: Vec::new(),
             last: 0,
             began: 0,
@@ -332,9 +335,11 @@ mod tests {
     }
 
     #[test]
-    fn without_the_service_the_phone_loses_what_comes() {
+    fn nothing_passes_the_phone_by_while_it_waits() {
+        // the cable goes in after the phone has booted: its service listens from the start,
+        // and a frame that comes is given to the firmware once the firmware has a port
         let mut fbus = Fbus::new();
         fbus.feed(&[ACK, &[0xCF, 0x71]].concat(), 0);
-        assert_eq!(fbus.next(), None);
+        assert!(fbus.records(u64::MAX, 16).len() == 1);
     }
 }
