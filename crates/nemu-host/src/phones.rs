@@ -38,6 +38,7 @@ use crate::Key;
 use crate::storage::{self, complete, new_identity, reason, saved_dir, Settings, Storage};
 
 mod export;
+mod card_image;
 mod hardware;
 mod packages;
 mod mail;

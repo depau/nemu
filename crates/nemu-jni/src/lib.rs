@@ -681,6 +681,16 @@ fn results(env, phone: jlong) -> JString<'l> {
     Ok(env.new_string(Value::from(open(phone)?.results()).to_string())?)
 }
 
+fn importCard(env, id: JString<'l>, from: JString<'l>) -> jlong {
+    let (phones, id, from) = (list()?, text(env, &id)?, text(env, &from)?);
+    begin(move |progress| phones.import_card(&id, Path::new(&from), progress).map(|()| String::new()))
+}
+
+fn saveCard(env, id: JString<'l>, to: JString<'l>) -> jlong {
+    let (phones, id, to) = (list()?, text(env, &id)?, text(env, &to)?);
+    begin(move |progress| phones.save_card(&id, Path::new(&to), progress).map(|()| String::new()))
+}
+
 fn cardSpace(env, id: JString<'l>, out: JLongArray<'l>) -> () {
     let id = text(env, &id)?;
     let (size, free) = list()?.card_space(&id)?.unwrap_or((0, Some(0)));

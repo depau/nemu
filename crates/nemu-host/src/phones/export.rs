@@ -109,7 +109,7 @@ fn sentence(reason: &str) -> Stopped {
 
 /// The pieces of a file that have something in them, as far as the system knows. Holes are not even
 /// read.
-fn pieces(file: &mut File, size: u64) -> io::Result<Vec<u32>> {
+pub(super) fn pieces(file: &mut File, size: u64) -> io::Result<Vec<u32>> {
     let last = size.div_ceil(PIECE as u64) as u32;
     #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     {
@@ -153,14 +153,14 @@ pub(super) fn room(folder: &Path) -> Option<u64> {
 }
 
 /// The new file. It goes when it is not finished.
-struct Part {
-    part: PathBuf,
-    to: PathBuf,
+pub(super) struct Part {
+    pub(super) part: PathBuf,
+    pub(super) to: PathBuf,
 }
 
 impl Part {
     /// Only the user can read it: it holds his messages.
-    fn new(to: &Path) -> io::Result<(Self, File)> {
+    pub(super) fn new(to: &Path) -> io::Result<(Self, File)> {
         let name = to.file_name().ok_or(io::ErrorKind::InvalidInput)?.to_string_lossy();
         let part = to.with_file_name(format!(".{name}.{}.part", std::process::id()));
         let mut options = File::options();

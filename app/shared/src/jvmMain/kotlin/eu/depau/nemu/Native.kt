@@ -713,6 +713,19 @@ internal object Native {
     external fun cardSpace(id: String, out: LongArray)
 
     /**
+     * Copy a raw image into this phone's own card, replacing it only after the copy succeeds.
+     * The old card stays on failure or cancellation. A running phone sees the replacement at once.
+     * [from] is a local path. Returns a job as [exportPhone] does.
+     */
+    external fun importCard(id: String, from: String): Long
+
+    /**
+     * Save the card's full raw image to [to]. While the phone is on, take the card out first.
+     * An existing file is replaced only on success. Returns a job as [exportPhone] does.
+     */
+    external fun saveCard(id: String, to: String): Long
+
+    /**
      * Add a phone of this model, with the fake SIM and identifiers of its own. [hardware] is the name of one of
      * the user's files for this model, or null for the one of Nemu, or the first if Nemu has none. [firmware] is the `id` of one
      * for this model, or null for the newest. If there is none at all, the phone cannot start until one is
