@@ -454,7 +454,7 @@ impl Played {
             match &event.output {
                 Output::Samples { voice: false, samples } => self.music += samples.len() / 96,
                 Output::Samples { voice: true, samples } => self.voice += samples.len() / 8,
-                Output::Cut { .. } | Output::Wave { .. } => {}
+                Output::Cut { .. } | Output::Wave { .. } | Output::Radio { .. } => {}
                 Output::Tone { .. } | Output::Vibra { .. } => self.others.push(event),
             }
         }

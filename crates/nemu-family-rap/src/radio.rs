@@ -9,6 +9,7 @@
 //! |---|---|
 //! | 0x55, 0x57 | search the bands in the mask in byte 0: 3 = 900 and 1800 MHz, 0xC = the American ones. The second comes when the networks found are not the phone's own |
 //! | 0x56 | find the synchronisation burst on these channels, 40 entries of 4 bytes |
+//! | 0x11 | the same for one channel, bytes 6 and 7, while the phone listens to a cell. A phone that knew the cell before it had read its SIM card asks for it after 0x57, and waits without end \[H\] |
 //! | 0x02 | receive a channel: bytes 7 and 8; bit 6 of byte 12 is a toggle |
 //! | 0x0F | measure these neighbours; the level of the cell is wanted too |
 //! | 0x03 | stop receiving |
@@ -154,6 +155,16 @@ impl Radio {
         to_phone(0x83, &[0, 0, self.level as u8, self.level as u8, 0, 0, 0, 0])
     }
 
+    /// The next synchronisation burst of the cell, and when it is over: frame 1, 11, 21, 31 or 41 of 51.
+    fn sync(&self, time: Time) -> (u64, Vec<u8>) {
+        let mut at = next_frame(time);
+        while frame_number(at) % 51 % 10 != 1 {
+            at = next_frame(at);
+        }
+        let frame = frame_number(at);
+        (next_frame(at) * self.cycles, received(SCH, frame, &[&[0, 0], &Cell::sync_burst(frame)[..]].concat()))
+    }
+
     /// A message from the phone. Returns the answer and when to send it.
     pub fn hear(&mut self, now: u64, message: &[u8]) -> Option<(u64, Vec<u8>)> {
         if let [MEDIUM, DEVICE, _, PACKETS, _, _, _, _, _, 0x01, _, _, block @ .., _] = message {
@@ -185,16 +196,9 @@ impl Radio {
                         None => (soon, to_phone(0x8F, &[])), // search exhausted (F0558FC6..F0558FE4)
                     });
                 }
-                Some({
-                    // the next frame with such a burst: 1, 11, 21, 31 or 41 of 51
-                    let mut at = next_frame(time);
-                    while frame_number(at) % 51 % 10 != 1 {
-                        at = next_frame(at);
-                    }
-                    let frame = frame_number(at);
-                    (next_frame(at) * self.cycles, received(SCH, frame, &[&[0, 0], &Cell::sync_burst(frame)[..]].concat()))
-                })
+                Some(self.sync(time))
             }
+            (0x11, [_, _, _, _, _, _, high, low, ..]) if [*high, *low] == ARFCN.to_be_bytes() => Some(self.sync(time)),
             (0x02, [_, _, _, _, _, _, _, _, channel, _, _, _, toggle, ..]) => {
                 self.failed.clear();
                 self.cell.tune(time, match *channel {
@@ -370,6 +374,8 @@ mod tests {
         let (at, burst) = say(0, &from_phone(0x56, &[1, 0, 0, 20, 0xFF, 0xFF])).unwrap();
         assert_eq!(at / frame, 2);
         assert_eq!(burst, [0x80, 0x40, 1, 0, 0, 0, 1, 0, 20, 0, 0, 4, 0, 4, 0]);
+        // as a phone sends it that has not read its SIM card yet
+        assert_eq!(say(0, &from_phone(0x11, &[6, 0, 0, 0, 0, 0, 0, 20, 0, 5, 1, 0, 0, 0])).unwrap(), (at, burst));
         assert_eq!(say(at, &channel(BCCH, 0x40)).unwrap().1, [0x89, 1]);
         assert_eq!(say(at, &channel(CCCH, 0)).unwrap().1, [0x89, 0]);
         // the phone compares both (0xF05903F6)
