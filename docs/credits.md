@@ -23,6 +23,20 @@ Parts of these projects are in Nemu. Their licences ask to be named.
 - Copyright: Aleph Yod (lori47), and Pablo Androetto for c3emu, of which it is a fork
 - What: the flush of the TLB by a generation number, in `crates/nemu-cpu-arm926/src/lib.rs`
 
+### QR Code generator library
+
+- Link: https://github.com/nayuki/QR-Code-generator
+- Licence: MIT
+- Copyright: Project Nayuki
+- What: `app/shared/src/commonMain/kotlin/eu/depau/nemu/Qr.kt` was written after its generator, and keeps its notice
+
+### rustc
+
+- Link: https://github.com/rust-lang/rust
+- Licence: MIT OR Apache-2.0
+- Copyright: the Rust project developers
+- What: FxHash, from its standard library and its compiler, is the model of `crates/nemu-cpu-arm926/src/fxhash.rs`
+
 ### Gammu
 
 - Link: https://github.com/gammu/gammu
