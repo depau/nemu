@@ -3,6 +3,8 @@ package eu.depau.nemu
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
 import androidx.compose.ui.unit.Density
 import java.io.File
@@ -26,7 +28,7 @@ class PagesPictures {
         Message("b", "345678", "Nokia 3310", "28 Dec · 09:02", "tune", "Popcorn"),
     )
 
-    private fun draw(name: String, page: Page, width: Int, height: Int, text: Float = 1f, change: (FakeStore) -> Unit = {}, sent: Boolean = false) = runDesktopComposeUiTest(width, height) {
+    private fun draw(name: String, page: Page, width: Int, height: Int, text: Float = 1f, change: (FakeStore) -> Unit = {}, sent: Boolean = false, tap: String? = null) = runDesktopComposeUiTest(width, height) {
         val store = FakeStore(snake, old)
         val phone = FakePhone(model = model).apply {
             this.name = snake.name
@@ -49,6 +51,8 @@ class PagesPictures {
             }
         }
         waitForIdle()
+        if (tap != null) onNodeWithText(tap).performClick()
+        waitForIdle()
         File("build/pictures").apply { mkdirs() }.resolve("$name.png").writeBytes(captureToImage().png())
     }
 
@@ -70,6 +74,8 @@ class PagesPictures {
             draw("$kind-model", Page.OneModel("RM-561"), width, height, text)
             draw("$kind-skins", Page.Skins, width, height, text)
             draw("$kind-about", Page.About, width, height, text)
+            draw("$kind-stations", Page.Stations, width, height, text)
+            draw("$kind-station", Page.Stations, width, height, text, tap = "Add a station")
         }
     }
 }
