@@ -1,7 +1,5 @@
 /target/
 **/*.rs.bk
 firmware/
-# What the first app left there: firmware and a saved phone. Never commit them.
-/android/
 # Notes about the setup of whoever works here.
 /.private/
