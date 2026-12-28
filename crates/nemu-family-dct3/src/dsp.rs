@@ -21,6 +21,7 @@
 
 use std::collections::VecDeque;
 
+use crate::fbus::Fbus;
 use crate::{mad2::CLOCK, radio::{Radio, WAITING}};
 
 const TO_DSP: u32 = 0x0A4;
@@ -34,6 +35,8 @@ const TO_DSP_SIZE: u16 = 0x52;
 const FROM_DSP_SIZE: u16 = 0x64;
 const FROM_DSP_START: u16 = 0x80;
 
+/// The bytes that every frame on the wire has before its body.
+const BODY_MIN: usize = 6;
 /// The time that the DSP takes for an answer. Not measured.
 const DELAY: u64 = CLOCK / 10_000;
 /// The time for listening to all channels. Not measured either.
@@ -59,11 +62,13 @@ pub(crate) struct Dsp {
     search: Option<(u64, Vec<Vec<u16>>)>,
     /// `None`: there is no network.
     pub(crate) radio: Option<Radio>,
+    /// `None`: no serial port is plugged in.
+    pub(crate) fbus: Option<Fbus>,
 }
 
 impl Dsp {
     pub(crate) fn new() -> Self {
-        Dsp { memory: vec![0; 0x1000], due: u64::MAX, waiting: VecDeque::new(), search: None, radio: None }
+        Dsp { memory: vec![0; 0x1000], due: u64::MAX, waiting: VecDeque::new(), search: None, radio: None, fbus: None }
     }
 
     fn word(&self, at: u32) -> u16 {
@@ -141,6 +146,12 @@ impl Dsp {
                     let answers = channels.map(|channel| vec![0x088A, channel, 0, 0, 0]).collect();
                     self.search = Some((now + SEARCH, answers));
                 }
+                // A frame for the wire of the serial port, which takes the checksum on itself.
+                // "Set the service up", shorter than a frame, needs no answer either.
+                0x05 if length as usize >= BODY_MIN => {
+                    let posted: Vec<u8> = (1..size).flat_map(|i| self.word(at(i)).to_be_bytes()).take(length.into()).collect();
+                    self.fbus.as_mut().map(|fbus| fbus.transmit(&posted, now));
+                }
                 // the others set something up and want no answer
                 _ => {}
             }
@@ -155,12 +166,21 @@ impl Dsp {
             let words = packet[1..].chunks(2).map(|two| u16::from_be_bytes([two[0], two.get(1).copied().unwrap_or(0)]));
             self.waiting.push_back([u16::from_be_bytes(start)].into_iter().chain(words).collect());
         }
+        // the frames that the serial port has taken whole go to the firmware as they come
+        let came = self.fbus.as_mut().map_or(Vec::new(), |fbus| fbus.records(now));
+        for record in came {
+            self.waiting.push_back(record);
+            self.due = self.due.min(now + DELAY);
+        }
         self.waiting.truncate(WAITING); // the firmware may have stopped reading
         lines.packet = self.send();
         if !self.waiting.is_empty() {
             self.due = now + DELAY;
         } else if let Some((at, _)) = self.search {
             self.due = at;
+        }
+        if let Some(fbus) = &self.fbus {
+            self.due = self.due.min(fbus.next().unwrap_or(u64::MAX));
         }
         if let Some(radio) = &self.radio {
             self.due = self.due.min(radio.due(now));

@@ -32,6 +32,7 @@ pub mod board;
 mod card;
 pub mod ccont;
 mod dsp;
+mod fbus; // the DSP's serial service, see `dsp`
 mod flash;
 pub mod lcd;
 pub mod mad2;
@@ -47,6 +48,7 @@ use nemu_cpu_arm926::{uc_error, Arm7tdmiBe, Bus, Cpu, RegisterARM};
 pub use board::Board;
 use card::Card;
 use dsp::Dsp;
+use fbus::Fbus;
 use radio::Radio;
 pub use nemu_gsm::{text, Network};
 use flash::Flash;
@@ -537,6 +539,28 @@ impl Dct3Machine {
     /// in a new machine. The phone does the same either way.
     pub fn set_outputs(&mut self, on: bool) {
         self.hardware.borrow_mut().mad2.outputs = on.then(VecDeque::new);
+    }
+
+    /// Plug the serial cable in: the phone's FBUS goes to a pseudo terminal, and its frames
+    /// come back through [`Dct3Machine::serial_in`]. Nothing changes without it.
+    pub fn plug_serial(&mut self) {
+        self.hardware.borrow_mut().dsp.fbus = Some(Fbus::new());
+    }
+
+    /// Pull the serial cable out. What the phone says then is lost, as with a real one.
+    pub fn unplug_serial(&mut self) {
+        self.hardware.borrow_mut().dsp.fbus = None;
+    }
+
+    /// Bytes that the other end of the serial cable says came from it, at the phone's cycle
+    /// `now`. Without a cable they are lost.
+    pub fn serial_in(&mut self, bytes: &[u8], now: u64) {
+        self.hardware.borrow_mut().dsp.fbus.as_mut().map(|fbus| fbus.feed(bytes, now));
+    }
+
+    /// The bytes that the phone has put on the serial wire by the cycle `now`.
+    pub fn serial_out(&mut self, now: u64) -> Vec<u8> {
+        self.hardware.borrow_mut().dsp.fbus.as_mut().map_or(Vec::new(), |fbus| fbus.take(now))
     }
 
     /// What the phone played since the last call, in order; empty unless
