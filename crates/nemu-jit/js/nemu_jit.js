@@ -35,7 +35,8 @@ export function table_clear(slot) {
 // are cleared, the engine frees the module.
 export function instantiate(at, bytes) {
   try {
-    const module = new WebAssembly.Module(new Uint8Array(memory.buffer, at, bytes));
+    // a copy, since no engine compiles from memory that threads share
+    const module = new WebAssembly.Module(new Uint8Array(memory.buffer, at, bytes).slice());
     new WebAssembly.Instance(module, { e: { m: memory, t: table } });
     return 1;
   } catch (error) {

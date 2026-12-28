@@ -25,6 +25,7 @@ use nemu_core::block::BlockDevice;
 use nemu_core::fat::format_fat32;
 use nemu_family_rap::identity::{self, Identity};
 
+use crate::system::{self, Lock};
 use crate::complain::complain;
 use crate::phone::milliseconds;
 
@@ -132,19 +133,17 @@ impl Settings {
 
 pub(crate) struct Storage {
     folder: PathBuf,
-    /// The system lets go of it when the process ends, however that happens.
-    _lock: File,
+    _lock: Lock,
     /// Held while the saved phone is written, or read by somebody else.
     busy: Mutex<()>,
 }
 
 /// Lock the folder of a phone. An error that is `None` says that another Nemu has it.
-pub(crate) fn lock(folder: &Path) -> Result<File, Option<io::Error>> {
-    let lock = File::options().create(true).truncate(false).write(true).open(folder.join("lock")).map_err(Some)?;
+pub(crate) fn lock(folder: &Path) -> Result<Lock, Option<io::Error>> {
     let until = Instant::now() + Duration::from_millis(200);
     loop {
-        match lock.try_lock() {
-            Ok(()) => return Ok(lock),
+        match system::try_lock(&folder.join("lock")) {
+            Ok(lock) => return Ok(lock),
             // A list may be looking whether it is locked, which takes a moment.
             Err(TryLockError::WouldBlock) if Instant::now() < until => std::thread::sleep(Duration::from_millis(5)),
             Err(TryLockError::WouldBlock) => return Err(None),
@@ -333,6 +332,7 @@ pub(crate) fn open_card(path: &Path) -> Result<File, String> {
     let failed = |e: io::Error| format!("{}: {e}", path.display());
     let mut file =
         File::options().read(true).write(true).create(true).truncate(false).open(path).map_err(failed)?;
+    #[cfg(not(target_family = "wasm"))] // there, each phone has only its own
     file.try_lock().map_err(|e| match e {
         TryLockError::WouldBlock => format!("{}: another phone has this memory card", path.display()),
         TryLockError::Error(e) => failed(e),

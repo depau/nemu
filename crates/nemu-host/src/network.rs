@@ -2,7 +2,7 @@
 
 use std::net::{IpAddr, Ipv4Addr};
 
-use if_addrs::IfAddr;
+use crate::if_addrs::{self, IfAddr};
 use nemu_group::Network;
 use serde_json::{json, Value};
 

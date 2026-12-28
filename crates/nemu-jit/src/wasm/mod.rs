@@ -256,8 +256,14 @@ fn module(functions: &[&[u8]], slots: &[u32]) -> Vec<u8> {
     let count = functions.len() as u32;
     // types: compiled code, and the calls back into Rust that it makes
     section(1, &|s| s.extend([2, 0x60, 2, I32, I32, 1, I32, 0x60, 3, I32, I32, I32, 1, I32]));
-    // imports: the memory e.m and the table e.t of the emulator
-    section(2, &|s| s.extend(b"\x02\x01e\x01m\x02\0\0\x01e\x01t\x01\x70\0\0"));
+    // imports: the memory e.m and the table e.t of the emulator. One that threads share says so, and how large
+    // any can become.
+    let memory: &[u8] = if cfg!(target_os = "wasi") { b"\x03\0\x80\x80\x04" } else { b"\0\0" };
+    section(2, &|s| {
+        s.extend(b"\x02\x01e\x01m\x02");
+        s.extend(memory);
+        s.extend(b"\x01e\x01t\x01\x70\0\0");
+    });
     section(3, &|s| {
         number(s, count);
         s.extend(functions.iter().map(|_| 0));

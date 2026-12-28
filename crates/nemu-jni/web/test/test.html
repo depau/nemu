@@ -1,0 +1,65 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Nemu's native side in a browser</title>
+<script type="module">
+import { start } from "./nemu.js";
+const options = new URLSearchParams(location.search), again = options.has("again");
+const say = (...what) => { console.log(...what); return fetch("/say", { method: "POST", body: what.join(" ") }); };
+for (const kind of ["warn", "error"]) { const before = console[kind]; console[kind] = (...what) => { before(...what); fetch("/say", { method: "POST", body: `${kind}: ${what.map((w) => w?.stack ?? w).join(" ")}` }); }; }
+const end = (code) => fetch("/done", { method: "POST", body: `${code}` });
+const seconds = (since) => ((performance.now() - since) / 1000).toFixed(1);
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+addEventListener("unhandledrejection", async (e) => { await say("rejected:", e.reason?.message ?? e.reason, e.reason?.stack ?? ""); end(1); });
+
+const began = performance.now(), nemu = await start(new URL("./", location));
+nemu.ondied = async (why) => { await say("died:", why); end(1); };
+await say(again ? "the second time:" : "the first time:", "started after", seconds(began), "s, files last:", nemu.lasts);
+const call = async (name, returns, ...args) => (await nemu.call(name, returns, args)).value;
+await call("setUp", "void", "/data", "/cache", null, null);
+const faults = async () => { while (true) await say("fault:", await call("waitForFault", "string")); };
+faults();
+await call("setJit", "void", options.get("jit") !== "0");
+await call("setQuickStart", "void", false);
+if (!again) {
+  const paths = [];
+  for (const name of await (await fetch("/firmware")).json()) paths.push(await nemu.offer(await (await fetch(`/firmware/${name}`)).blob(), name));
+  const begin = performance.now(), added = JSON.parse(await call("addFirmware", "string", paths));
+  await say("firmware added after", seconds(begin), "s:", added.added.map((a) => a.model), added.problems);
+  await call("add", "string", added.added[0].model, null, null, "Web phone", "large_keys");
+}
+const { id, model, savedAt } = JSON.parse(await call("phones", "string"))[0];
+await say("the phone is", id, model, "saved:", savedAt !== 0);
+if (again !== (savedAt !== 0)) { await say("wrong: it should", again ? "" : "not", "be saved"); await end(1); }
+const { width, height, keys } = JSON.parse(await call("models", "string")).find((m) => m.model === model);
+const phone = await call("openPhone", "long", id);
+
+let now, pictures = 0, picture;
+nemu.watch(phone, (it) => { if (!it) return now = null; now = it; if (it.picture) { picture = it.picture; pictures++; } });
+const show = async (name) => {
+  const canvas = new OffscreenCanvas(width, height);
+  canvas.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(picture.buffer, 0, width * height * 4), width, height), 0, 0);
+  await fetch(`/pictures/${name}.png`, { method: "POST", body: await canvas.convertToBlob() });
+};
+await nemu.sound(phone);
+const at = performance.now();
+await call("start", "void", phone);
+while (now?.status[0] !== 2) { if (performance.now() - at > 90000) { await say("it does not start:", now?.status); await end(1); } await pause(50); }
+await say("it runs after", seconds(at), "s");
+const speeds = [], length = +(options.get("seconds") ?? 12);
+for (let i = 0; i < length; i++) { await pause(1000); speeds.push(`${now.status[1]}/${now.status[4]}`); }
+await say("percent of the clock / MHz, each second:", speeds.join(" "), "pictures:", pictures);
+await show(again ? "second" : "first");
+if (!again) {
+  const press = async (key) => { await call("key", "void", phone, keys[key], true); await pause(120); await call("key", "void", phone, keys[key], false); await pause(900); };
+  for (const key of ["centre", "soft_right"]) if (key in keys) await press(key);
+  await show("keys");
+}
+await call("setTarget", "void", phone, 1000);
+await pause(3000);
+await say("as fast as it can:", now.status[1], "%", now.status[4], "MHz");
+const save = performance.now();
+await call("closePhone", "void", phone, true);
+await say("closed and saved after", seconds(save), "s, the watcher heard of it:", now === null);
+if (again) await end(0);
+else location.search = `${options}&again`;
+</script>

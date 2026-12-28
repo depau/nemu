@@ -6,6 +6,7 @@
 //! [`Phone::mixer`]. [`Phones`] is for an app with a list of them. What is special about
 //! a model comes from its profile, see [`Model`].
 
+#[cfg_attr(target_family = "wasm", path = "no_adapter.rs")]
 mod adapter;
 mod apps;
 mod cable;
@@ -19,6 +20,12 @@ use no_code as code;
 mod device;
 mod files;
 mod downloads;
+#[cfg(target_family = "wasm")]
+#[allow(dead_code)]
+#[path = "no_interfaces.rs"]
+mod if_addrs;
+#[cfg(not(target_family = "wasm"))]
+use ::if_addrs;
 mod network;
 mod package;
 mod catalog;
@@ -45,6 +52,7 @@ pub mod record;
 mod sound;
 mod speed;
 mod storage;
+mod system;
 
 #[cfg(target_os = "android")]
 pub use adapter::{adapter_plugged, adapter_unplugged};

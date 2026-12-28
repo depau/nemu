@@ -44,7 +44,7 @@ struct Inside {
 /// A folder for what is being unpacked. It goes with the package.
 struct Temporary {
     path: PathBuf,
-    lock: Option<File>,
+    lock: Option<crate::system::Lock>,
 }
 
 impl Temporary {
@@ -346,7 +346,7 @@ impl Phones {
 /// damaged ones. In lines that people can read and correct.
 pub fn list_installers(archive: &Path, model: &str) -> Result<String, Stopped> {
     let Opened::Contents(mut zip) = package::open(Window::new(File::open(archive)?)?)? else { return Err(nothing_in("the archive")) };
-    let folder = Temporary::new(&std::env::temp_dir().join("nemu-installers"))?;
+    let folder = Temporary::new(&crate::system::temporary().join("nemu-installers"))?;
     let mut entries: Vec<_> = zip.entries().into_iter().filter(|f| is_installer(&f.0)).collect();
     // rm561_CareDP_10[1].5_OperatorDP.exe is 10.5
     let version = |name: &str| {

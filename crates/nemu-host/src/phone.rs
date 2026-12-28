@@ -12,7 +12,6 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
-use chrono::Local;
 use nemu_core::{CameraFrame, Event, Output, Plane};
 use nemu_family_rap::{clock::ClockAdvance, identity::Oddity, RapMachine, Restart};
 use nemu_usb::files::{Error, Outcome, Place, Request};
@@ -1631,7 +1630,7 @@ impl Runner {
                 let why = fault.map_or_else(|| format!("reason 0x{reason:X} from 0x{from:08X}"), |fault| fault.to_string());
                 let lived = model.hz.duration(machine.guest_time());
                 let after = lived.as_secs_f64();
-                complain(format_args!("{}: the phone restarted itself: {why}, {after:.3} s after its start", Local::now().format("%F %T")));
+                complain(format_args!("{}: the phone restarted itself: {why}, {after:.3} s after its start", crate::system::now().format("%F %T")));
                 if self.restarted.get() && lived < AGAIN {
                     if !started {
                         self.shared.owner.started(false);

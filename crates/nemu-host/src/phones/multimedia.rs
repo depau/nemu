@@ -83,7 +83,7 @@ impl Multimedia {
     }
 }
 
-fn lock(folder: &Folder) -> Option<File> {
+fn lock(folder: &Folder) -> Option<crate::system::Lock> {
     let store = folder.data.join(BOX);
     fs::create_dir_all(&store).ok()?;
     storage::lock(&store).ok()

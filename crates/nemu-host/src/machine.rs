@@ -6,7 +6,6 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
-use chrono::Local;
 use nemu_core::Event;
 use nemu_family_dct3::Dct3Machine;
 use nemu_family_rap::clock::{ClockAdvance, NextAlarm};
@@ -19,11 +18,12 @@ use crate::internet::Internet;
 use crate::model::{Board, Model};
 use crate::serial;
 use crate::storage::{Rest, Saved, Settings};
+use crate::system::now;
 use crate::{Key, State};
 
 /// Seconds since 1970 in the computer's time zone.
 pub(crate) fn local_time() -> u64 {
-    let now = Local::now();
+    let now = now();
     (now.timestamp() + i64::from(now.offset().local_minus_utc())).max(0) as u64
 }
 
@@ -321,7 +321,7 @@ pub(crate) struct Machine {
 
 /// Seconds since 1970 in UTC, and the time zone in quarters of an hour east of it.
 fn network_time() -> (u64, i8) {
-    let now = Local::now();
+    let now = now();
     (now.timestamp().max(0) as u64, (now.offset().local_minus_utc() / (15 * 60)) as i8)
 }
 

@@ -2,16 +2,21 @@
 //!
 //! No panic crosses the border: [`guard`] turns each failure into an exception.
 
-#[cfg(not(target_os = "android"))]
+// On Android, the app does all this.
+#[cfg(not(any(target_os = "android", target_family = "wasm")))]
 mod camera;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_family = "wasm")))]
 mod microphone;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_family = "wasm")))]
 mod pads;
 #[cfg(not(target_os = "android"))]
+#[cfg_attr(target_family = "wasm", path = "web_player.rs")]
 mod player;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_family = "wasm")))]
 mod sound;
+#[cfg(target_family = "wasm")]
+#[path = "web.rs"]
+mod jni;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
@@ -72,7 +77,7 @@ macro_rules! native {
     ($l:lifetime $(fn $name:ident($env:ident $(, $arg:ident: $type:ty)* $(,)?) -> $result:ty $body:block)*) => {
         $(
             #[unsafe(export_name = concat!("Java_eu_depau_nemu_Native_", stringify!($name)))]
-            #[allow(non_snake_case)]
+            #[allow(non_snake_case, unused_variables)]
             extern "system" fn $name<$l>(mut env: JNIEnv<$l>, _: JObject<$l> $(, $arg: $type)*) -> $result {
                 #[allow(unused_variables)]
                 guard(&mut env, |$env| $body)
@@ -264,9 +269,9 @@ fn waitForFault(env) -> JString<'l> {
 }
 
 fn waitForPads(env, seen: jlong) -> jlong {
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_family = "wasm"))]
     return Ok(-1);
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_family = "wasm")))]
     Ok(pads::wait(seen))
 }
 
@@ -500,9 +505,9 @@ fn playSound(env, phone: jlong, on: jboolean) -> () {
 
 fn lookThroughCamera(env, phone: jlong, on: jboolean) -> () {
     let (its, on) = (open(phone)?, on != 0);
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_family = "wasm")))]
     camera::look(phone, its, on);
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_family = "wasm"))]
     let _ = (phone, its, on);
     Ok(())
 }
@@ -511,7 +516,7 @@ fn cameraNotice(env, phone: jlong) -> JString<'l> {
     // Why the camera cannot be used, when nothing else has changed: `waitForChange` wakes for it,
     // and this says each sentence once. On a computer the app asks this while the phone looks.
     let _ = open(phone)?;
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_family = "wasm")))]
     if let Some(said) = camera::said(phone) {
         return Ok(env.new_string(said)?);
     }

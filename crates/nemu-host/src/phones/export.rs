@@ -139,6 +139,11 @@ pub(super) fn pieces(file: &mut File, size: u64) -> io::Result<Vec<u32>> {
 pub(super) fn room(folder: &Path) -> Option<u64> {
     #[cfg(unix)]
     return rustix::fs::statvfs(folder).ok().map(|s| s.f_bavail * s.f_frsize);
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = folder;
+        None
+    }
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;
@@ -162,7 +167,7 @@ impl Part {
     /// Only the user can read it: it holds his messages.
     pub(super) fn new(to: &Path) -> io::Result<(Self, File)> {
         let name = to.file_name().ok_or(io::ErrorKind::InvalidInput)?.to_string_lossy();
-        let part = to.with_file_name(format!(".{name}.{}.part", std::process::id()));
+        let part = to.with_file_name(format!(".{name}.{}.part", crate::system::process()));
         let mut options = File::options();
         options.write(true).create_new(true);
         #[cfg(unix)]

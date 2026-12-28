@@ -83,6 +83,13 @@ impl Read for Window {
         let n = std::os::unix::fs::FileExt::read_at(&*self.file, &mut to[..most], from)?;
         #[cfg(windows)]
         let n = std::os::windows::fs::FileExt::seek_read(&*self.file, &mut to[..most], from)?;
+        #[cfg(target_family = "wasm")]
+        let n = {
+            use std::os::fd::AsRawFd;
+            // SAFETY: the file is open, and the buffer has this size
+            let n = unsafe { libc::pread(self.file.as_raw_fd(), to.as_mut_ptr().cast(), most, from as libc::off_t) };
+            usize::try_from(n).map_err(|_| io::Error::last_os_error())?
+        };
         self.at += n as u64;
         Ok(n)
     }

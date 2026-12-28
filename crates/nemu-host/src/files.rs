@@ -23,7 +23,7 @@ pub(crate) struct Part {
 impl Part {
     pub fn new(to: &Path, number: u64) -> io::Result<(Self, File)> {
         let name = to.file_name().ok_or(io::ErrorKind::InvalidInput)?.to_string_lossy();
-        let part = to.with_file_name(format!(".{name}.{}-{number}.part", std::process::id()));
+        let part = to.with_file_name(format!(".{name}.{}-{number}.part", crate::system::process()));
         let file = File::create_new(&part)?;
         Ok((Part { part, to: to.into() }, file))
     }

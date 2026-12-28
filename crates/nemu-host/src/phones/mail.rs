@@ -221,7 +221,7 @@ enum Content {
 }
 
 fn time() -> (u64, i8) {
-    let now = chrono::Local::now();
+    let now = crate::system::now();
     (now.timestamp().max(0) as u64, (now.offset().local_minus_utc() / (15 * 60)) as i8)
 }
 

@@ -19,8 +19,6 @@ nemu-profile = { path = "../nemu-profile" }
 nemu-usb = { path = "../nemu-usb" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 getrandom = { workspace = true }
-if-addrs = "0.16"
-nusb = "0.2.10"
 httparse = "1"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 url = "2"
@@ -43,6 +41,15 @@ libc = "0.2"
 [target.'cfg(target_os = "linux")'.dependencies]
 pulseaudio = "0.3"
 futures = { version = "0.3", default-features = false, features = ["executor"] }
+
+# A web page has no USB for this, and does not say how it is connected.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+if-addrs = "0.16"
+nusb = "0.2.10"
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+libc = "0.2"
+nemu-jit = { path = "../nemu-jit", features = ["wasm"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }

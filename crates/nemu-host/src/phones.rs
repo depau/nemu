@@ -26,6 +26,7 @@ use nemu_firmware::colour;
 use nemu_group::PhoneEntry;
 use serde_json::{json, Map, Value};
 
+use crate::system::{self, Lock};
 use crate::device::Chosen;
 use crate::downloads;
 use crate::sharing::{Membership, Sharing};
@@ -252,7 +253,7 @@ fn delete_all(path: &Path) -> io::Result<()> {
 
 /// Delete the folder of a phone. Whenever this is killed, the rest is no phone either. The lock is
 /// open, so it goes last, for Windows.
-fn remove(dir: &Path, lock: File) -> io::Result<()> {
+fn remove(dir: &Path, lock: Lock) -> io::Result<()> {
     let (state, deleted) = (dir.join("state"), dir.join(DELETED));
     if fs::rename(&state, &deleted).is_err() {
         fs::create_dir_all(&deleted)?;
@@ -289,13 +290,13 @@ fn copy_saved(from: &Path, to: &Path) -> io::Result<()> {
     storage::sync_folder(to)
 }
 
-fn lock(dir: &Path) -> Result<File, String> {
+fn lock(dir: &Path) -> Result<Lock, String> {
     storage::lock(dir).map_err(|e| e.map_or("this phone is open in another Nemu".into(), failed))
 }
 
 /// Does a window have this phone, here or in another process?
 fn is_open(dir: &Path) -> bool {
-    File::open(dir.join("lock")).is_ok_and(|f| matches!(f.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
+    system::is_locked(&dir.join("lock"))
 }
 
 /// What the description of a phone says, if it has one.
@@ -333,11 +334,8 @@ impl Folder {
         self.data.join("phones")
     }
 
-    fn lock(&self) -> Result<File, String> {
-        let options = File::options().create(true).truncate(false).write(true).open(self.data.join("phones.lock"));
-        let lock = options.map_err(failed)?;
-        lock.lock().map_err(failed)?;
-        Ok(lock)
+    fn lock(&self) -> Result<Lock, String> {
+        system::lock(&self.data.join("phones.lock")).map_err(failed)
     }
 
     fn dirs(&self) -> Vec<(String, PathBuf)> {
@@ -1186,7 +1184,7 @@ impl Folder {
     }
 
     /// Finish what was going on in the folder of a phone.
-    fn tidy(&self, dir: &Path, lock: File) -> Result<(), String> {
+    fn tidy(&self, dir: &Path, lock: Lock) -> Result<(), String> {
         let state = dir.join("state");
         storage::recover(&state).map_err(failed)?;
         if dir.join(DELETED).exists() || dir.join(COPY).exists() {

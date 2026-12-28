@@ -60,6 +60,7 @@ const ANSWERS: usize = 32;
 const PICK_UP: Duration = Duration::from_secs(20);
 const SILENCE: Duration = Duration::from_secs(300);
 mod local;
+use crate::if_addrs;
 use crate::phones::Centre;
 
 const NEMU: Ipv4Addr = Ipv4Addr::new(HOST[0], HOST[1], HOST[2], HOST[3]);
