@@ -15,23 +15,38 @@ use rustix::termios::{tcgetattr, tcsetattr, InputModes, OptionalActions, Special
 
 use nemu_family_dct3::mad2::CLOCK;
 
+use std::os::fd::AsRawFd;
+
 /// As many bytes as are taken from the terminal at once; the rest waits in it.
 const READ: usize = 512;
 /// After so many cycles of the phone without anything going through, what waits is dropped: a
 /// listener that has gone must not stop the phone.
 const STALL: u64 = CLOCK / 4;
+/// One second of the phone's time, in cycles: after that much silence, the terminal is
+/// marked free again for the next tool.
+const CLEAR: u64 = CLOCK;
+
+/// Gives back what a service tool such as Gammu leaves behind: it marks the terminal as its
+/// own (TIOCEXCL), and that mark outlives the tool. Without this, the next tool could not
+/// open it.
+fn alone_again(slave: &File) {
+    let not_exclusive = unsafe { libc::ioctl(slave.as_raw_fd(), libc::TIOCNXCL) };
+    let _ = not_exclusive;
+}
 
 /// The serial port: the phone's end of the cable, on a terminal of this computer.
 pub(crate) struct Serial {
     /// Nemu's end of the terminal.
     master: File,
-    /// Kept open so that what the phone says is kept until a tool opens the other end.
-    #[allow(dead_code)]
+    /// Kept open so that what the phone says is kept until a tool opens the other end, and so
+    /// that Nemus remains able to free the terminal once a tool that marked it has gone.
     slave: File,
     /// The other end's path, for the user.
     path: PathBuf,
     /// What a write did not take, and since when nothing has gone through.
     pending: Option<(Vec<u8>, u64)>,
+    /// When nothing last crossed the wire; `None` while something does.
+    quiet_since: Option<u64>,
 }
 
 impl Serial {
@@ -44,7 +59,7 @@ impl Serial {
         unlockpt(&master).map_err(tell)?;
         let path = ptsname(&master, Vec::new()).map_err(tell)?;
         let path = PathBuf::from(path.to_string_lossy().into_owned());
-        let flags = OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC | OFlags::NONBLOCK;
+        let flags = OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC;
         let slave = open(&path, flags, Mode::empty()).map_err(tell)?;
         // Whoever can read the terminal talks to the phone, so the user alone may.
         chmod(&path, Mode::RUSR | Mode::WUSR).map_err(tell)?;
@@ -55,9 +70,14 @@ impl Serial {
         raw.special_codes[SpecialCodeIndex::VMIN] = 0;
         raw.special_codes[SpecialCodeIndex::VTIME] = 0;
         tcsetattr(&master, OptionalActions::Now, &raw).map_err(tell)?;
-        let not_blocking = fcntl_getfl(&master).map_err(tell)? | OFlags::NONBLOCK;
-        fcntl_setfl(&master, not_blocking).map_err(tell)?;
-        Ok(Serial { master: File::from(master), slave: File::from(slave), path, pending: None })
+        fcntl_setfl(&master, fcntl_getfl(&master).map_err(tell)? | OFlags::NONBLOCK).map_err(tell)?;
+        Ok(Serial {
+            master: File::from(master),
+            slave: File::from(slave),
+            path,
+            pending: None,
+            quiet_since: None,
+        })
     }
 
     /// The path of the other end, for the user.
@@ -66,12 +86,14 @@ impl Serial {
     }
 
     /// What has come in; nothing if none has or the tool is not there. The phone paces it.
-    pub(crate) fn read(&mut self) -> Option<Vec<u8>> {
+    pub(crate) fn read(&mut self, now: u64) -> Option<Vec<u8>> {
         let mut came = [0; READ];
-        match self.master.read(&mut came) {
+        let came = match self.master.read(&mut came) {
             Ok(0) | Err(_) => None,
             Ok(n) => Some(came[..n].to_vec()),
-        }
+        };
+        self.heard(now, came.is_some());
+        came
     }
 
     /// What the phone has put on the wire. What the tool does not take now is tried again with
@@ -85,13 +107,32 @@ impl Serial {
         all.extend_from_slice(bytes);
         let sent = match self.master.write(&all) {
             Ok(sent) => sent,
-            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => return {
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
                 self.pending = Some((all, since));
-            },
+                return;
+            }
             Err(_) => return, // the terminal has gone: nothing is written any more
         };
+        self.heard(now, true);
         if sent < all.len() {
             self.pending = Some((all[sent..].to_vec(), since));
+        }
+    }
+
+    /// Whether an old tool's mark must be lifted: after [`CLEAR`] of silence, the terminal is
+    /// marked free again, so that the next tool can open it.
+    fn heard(&mut self, now: u64, anything: bool) {
+        if anything {
+            self.quiet_since = None;
+            return;
+        }
+        match self.quiet_since {
+            None => self.quiet_since = Some(now),
+            Some(quiet) if now.saturating_sub(quiet) >= CLEAR => {
+                self.quiet_since = Some(now);
+                alone_again(&self.slave);
+            }
+            Some(_) => {}
         }
     }
 }
@@ -121,6 +162,28 @@ mod tests {
         assert_eq!(&came, b"Nemu");
     }
 
+    /// What a tool leaves behind, the next tool can still open: the mark a tool puts on the
+    /// terminal (TIOCEXCL) is lifted once the line has been quiet.
+    #[test]
+    fn a_gone_tool_does_not_keep_the_terminal() {
+        let mut serial = Serial::new().unwrap();
+        let tool = std::fs::File::options().read(true).write(true).open(serial.place()).unwrap();
+        let marked = unsafe { libc::ioctl(tool.as_raw_fd(), libc::TIOCEXCL) };
+        assert_eq!(marked, 0);
+        drop(tool);
+        // while the tool is not there, the phone hears nothing; after a second of that,
+        // the terminal is free again
+        let mut heard = false;
+        for tick in 0.. {
+            if serial.read(tick * CLOCK / 10).is_some() {
+                heard = true;
+            }
+            if std::fs::File::options().read(true).write(true).open(serial.place()).is_ok() {
+                break;
+            }
+            assert!(tick < 40, "the terminal was never free again, heard = {heard}");
+        }
+    }
     /// With no tool there, the port takes what the phone says and does not block it.
     #[test]
     fn without_a_tool_the_phone_goes_on() {
@@ -129,6 +192,6 @@ mod tests {
             serial.write(&[word as u8], word as u64 * CLOCK / 10); // more than a quarter second
         }
         serial.write(b"again", CLOCK); // the old bytes are gone, the new ones wait
-        assert!(serial.read().is_none());
+        assert!(serial.read(CLOCK).is_none());
     }
 }

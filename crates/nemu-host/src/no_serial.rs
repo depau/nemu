@@ -11,7 +11,7 @@ impl Serial {
         String::new()
     }
 
-    pub(crate) fn read(&mut self) -> Option<Vec<u8>> {
+    pub(crate) fn read(&mut self, _: u64) -> Option<Vec<u8>> {
         None
     }
 

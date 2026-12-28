@@ -148,7 +148,8 @@ pub fn first() -> Arc<Model> {
     MODELS[0].clone()
 }
 
-pub(crate) fn known(code: &str) -> Result<Arc<Model>, String> {
+/// Find a model by its code, such as `NHM-5` for the 3310.
+pub fn known(code: &str) -> Result<Arc<Model>, String> {
     let found = MODELS.iter().find(|m| m.model == code);
     found.cloned().ok_or_else(|| format!("this Nemu does not know the model {code}"))
 }

@@ -60,7 +60,7 @@ pub use phones::{list_installers, taken_over, Legacy, Phones, Progress, Stopped}
 pub use range::{InRange, RangeProblem, Waiting};
 pub use sharing::Sharing;
 pub use firmware::{has_firmware, Added, Firmware, Incomplete};
-pub use model::{first as first_model, models, Model};
+pub use model::{first as first_model, known as known_model, models, Model};
 pub use sound::Mixer;
 pub use storage::{new_identity, reason};
 pub use nemu_core::Plane;
