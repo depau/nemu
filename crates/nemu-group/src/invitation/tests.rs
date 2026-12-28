@@ -427,8 +427,10 @@ fn the_guest_can_refuse() {
     assert_eq!(until(|| end(invitation.poll())), Progress::Refused);
 }
 
-/// All answers and messages in every order: the key goes out only after both have said yes, and one
-/// that comes counts only then.
+/// All answers and messages in every order: the key goes out only after both have said yes, and
+/// one that comes counts only then.
+///
+/// Each step waits for what it has sent. On macOS that can arrive after the step has returned.
 #[test]
 fn no_order_of_answers_and_messages_gives_the_key_away() {
     let mut invitation = Invitation::new(&[], None, "host").unwrap();
@@ -449,6 +451,15 @@ fn no_order_of_answers_and_messages_gives_the_key_away() {
             for _ in 0..4 {
                 let step = order % steps;
                 order /= steps;
+                // what this step sends, worked out from `Consent` before it runs
+                let out = match step.checked_sub(2) {
+                    None => match (step == 1, consent.own) {
+                        (false, _) => 1, // refusal
+                        (_, true) => 0,  // a second yes sends nothing
+                        (true, false) => 1 + usize::from(consent.key.is_some() && consent.other),
+                    },
+                    Some(i) => usize::from(i == 0 && !consent.other && consent.own && consent.key.is_some()),
+                };
                 let end = match step.checked_sub(2) {
                     None => {
                         yes = step == 1;
@@ -459,18 +470,24 @@ fn no_order_of_answers_and_messages_gives_the_key_away() {
                         consent.take(messages[i], wire)
                     }
                 };
+                let mut left = out;
+                while left > 0 {
+                    let heard = until(|| other.poll(&mut Budget::new()).ok().filter(|m| !m.is_empty()));
+                    left -= heard.len().min(left);
+                    assert!(heard.iter().all(|m| m[0] != KEY) || own.is_some() && yes && agreed);
+                }
                 if let Some(end) = end {
                     let expected = Progress::Joined(own.clone().unwrap_or(Key([7; 32])));
                     assert!(!matches!(end, Progress::Joined(_)) || yes && agreed && end == expected);
                     break;
                 }
             }
-            // keys that went out are only from the ends above
+            // and nothing more
             while let Ok(heard) = other.poll(&mut Budget::new()) {
                 if heard.is_empty() {
                     break;
                 }
-                assert!(heard.iter().all(|m| m[0] != KEY) || own.is_some() && yes && agreed);
+                panic!("sent without a reason: {heard:?}");
             }
         }
     }

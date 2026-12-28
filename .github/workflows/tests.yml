@@ -48,6 +48,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
       - run: cargo test --release -p nemu-jit --all-features
       - run: cargo test --release -p nemu-cpu-arm926 -p nemu-family-dct3 -p nemu-family-rap
+      # the tests of groups need two more addresses of this computer; macOS has only 127.0.0.1
+      - name: give macOS two more loopback addresses
+        if: runner.os == 'macOS'
+        run: sudo ifconfig lo0 alias 127.0.0.9 && sudo ifconfig lo0 alias 127.0.0.10
       # only on Linux each test can have an address of its own
       - run: cargo test --release -p nemu-group -- --test-threads=1
       - run: cargo test --release -p nemu-host -p nemu-jni

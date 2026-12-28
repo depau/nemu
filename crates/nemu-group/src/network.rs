@@ -26,15 +26,18 @@ const AT_ONCE: usize = 32;
 impl Network {
     /// This computer alone.
     pub(crate) fn here() -> Self {
-        #[cfg(not(all(test, target_os = "linux")))]
+        #[cfg(not(test))]
         let address = Ipv4Addr::LOCALHOST;
-        // Tests that run at the same time must not meet, also not those of another process. On
-        // other systems, only 127.0.0.1 can be used, so there: --test-threads=1.
+        // Tests that run at the same time must not meet, also not those of another process. Only
+        // Linux has all these addresses. Elsewhere: --test-threads=1, and on macOS 127.0.0.9 and
+        // 127.0.0.10 have to be added to `lo0`, see `tests.yml`.
         #[cfg(all(test, target_os = "linux"))]
         let address = {
             thread_local!(static ADDRESS: Ipv4Addr = random_here());
             ADDRESS.with(|a| *a)
         };
+        #[cfg(all(test, not(target_os = "linux")))]
+        let address = Ipv4Addr::new(127, 0, 0, 9);
         Network { address, prefix: 8 }
     }
 
@@ -57,11 +60,18 @@ impl Network {
     }
 }
 
-/// Any address of this computer.
+/// Another address of this computer than that of [`Network::here`].
 #[cfg(test)]
 pub(crate) fn random_here() -> Ipv4Addr {
-    let [a, b, c] = crate::random();
-    Ipv4Addr::new(127, a, b, c.clamp(1, 254))
+    #[cfg(target_os = "linux")]
+    {
+        let [a, b, c] = crate::random();
+        Ipv4Addr::new(127, a, b, c.clamp(1, 254))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ipv4Addr::new(127, 0, 0, 10)
+    }
 }
 
 /// Not reachable from the Internet. 100.64.0.0/10 is for networks behind a provider's router, and

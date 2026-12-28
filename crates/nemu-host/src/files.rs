@@ -207,6 +207,8 @@ mod tests {
 
         let (part, mut file) = Part::new(&to, 1).unwrap();
         file.write_all(b"half").unwrap();
+        // the writer has ended before the answer comes; Windows keeps a file that is written
+        drop(file);
         jobs.add(0, 1, Some(part), None);
         assert_eq!(there(), 2);
         assert_eq!(jobs.give_up(), [json!({"request": 1, "error": "gone", "reason": "the phone is no longer connected"})]);
@@ -214,6 +216,7 @@ mod tests {
 
         let (part, mut file) = Part::new(&to, 2).unwrap();
         file.write_all(b"whole").unwrap();
+        drop(file);
         jobs.add(0, 2, Some(part), None);
         assert_eq!(jobs.finish(vec![(7, Ok(Reply::Done)), (0, Ok(Reply::Done))]), [json!({"request": 2})]);
         assert_eq!((there(), fs::read(&to).unwrap()), (1, b"whole".to_vec()));

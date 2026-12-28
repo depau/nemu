@@ -1220,7 +1220,8 @@ mod tests {
             // as if that had taken until all are due again
             while a.dialling.iter().any(|d| !d.1.is_finished()) {}
             a.dialling.clear();
-            a.places.values_mut().for_each(|p| p.next -= RETRY);
+            // On macOS an address that nobody has takes all of DIAL, which must not use up their time.
+            a.places.values_mut().for_each(|p| (p.next, p.until) = (p.next - RETRY, p.until + DIAL));
         }
         assert_eq!(tried.len(), places.len());
         a.heard_of([1; 8], "127.0.0.99:28470".parse().unwrap());
