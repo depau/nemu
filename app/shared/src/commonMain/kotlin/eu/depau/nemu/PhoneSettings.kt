@@ -94,6 +94,10 @@ fun PhoneSettings(entry: Entry, pages: Pages, store: Store, ways: Ways) {
                     MemoryCard(entry, pages, store, ways)
                     Line()
                 }
+                if ("bluetooth" in entry.model.can) {
+                    BluetoothRow(entry, pages, store)
+                    Line()
+                }
                 if (entry.model.identifiers.isNotEmpty()) {
                     Identifiers(entry) { over = it }
                     Line()
