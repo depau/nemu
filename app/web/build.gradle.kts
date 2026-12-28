@@ -30,3 +30,5 @@ kotlin {
         }
     }
 }
+
+tasks.named<Copy>("wasmJsProcessResources") { from("../../packaging/nemu.svg") }
