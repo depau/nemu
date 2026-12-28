@@ -64,6 +64,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.core.content.FileProvider
+import androidx.core.content.IntentCompat
 import androidx.compose.ui.unit.Constraints
 import androidx.core.content.edit
 import androidx.lifecycle.Lifecycle
@@ -311,6 +312,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         obey(intent)
         linkOf(intent)
+        shareOf(intent)
     }
 
     /** What a notification asks for. */
@@ -347,6 +349,7 @@ class MainActivity : ComponentActivity() {
         // For measurements: am start -S --ez jit false -n eu.depau.nemu.next/eu.depau.nemu.MainActivity
         app.scope.launch { app.setUp(intent.getBooleanExtra("jit", true)) }
         linkOf(intent)
+        if (savedInstanceState == null) shareOf(intent)
         setContent {
             NemuTheme {
                 val current = app.current
@@ -504,6 +507,31 @@ class MainActivity : ComponentActivity() {
         if (data.scheme == "nemu" && data.host == "join") app.link = data.toString()
     }
 
+    /** What the user shares from another app. Any app can call this with anything, so Nemu's own files are left out, and
+     *  nothing is sent before the user has chosen a phone. */
+    private fun shareOf(intent: Intent) {
+        if (intent.action != Intent.ACTION_SEND && intent.action != Intent.ACTION_SEND_MULTIPLE) return
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return // it was handled then
+        val (text, files) = try {
+            val one = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+            val many = if (one == null) IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java) else null
+            intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty().take(5000) to (many ?: listOfNotNull(one))
+        } catch (e: RuntimeException) { // it cannot be unpacked
+            println("shared: $e")
+            return
+        }
+        app.scope.launch {
+            app.ready.await()
+            val chosen = withContext(Dispatchers.IO) {
+                files.filterNotNull().filter { it.scheme == "content" && it.authority?.startsWith(packageName) == false }.take(20)
+                    .mapNotNull { runCatching { UriChosen(applicationContext, it, SHARED) }.getOrNull() }
+            }
+            if (chosen.isEmpty() && (files.isNotEmpty() || text.isBlank())) return@launch app.pages.say("Nemu cannot read what was shared.")
+            app.pages.shared = Shared(text, chosen)
+            app.pages.go(Page.Messages)
+        }
+    }
+
     override fun onStop() {
         super.onStop()
         if (!isChangingConfigurations) app.away.visible = false
@@ -525,6 +553,9 @@ class MainActivity : ComponentActivity() {
         }
     }
 }
+
+/** The largest file that a phone gets by Bluetooth. */
+private const val SHARED = 20L shl 20
 
 /** Android's question about notifications was asked. */
 private const val ASKED = "notifications_asked"

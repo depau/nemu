@@ -22,6 +22,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -111,6 +112,9 @@ class NemuApp : Application() {
     private val preparing = Mutex()
     private var isPrepared = false
 
+    /** The phones are there, and the one that ran last is shown. */
+    val ready = CompletableDeferred<Unit>()
+
     /** Read the phones. Also when Android starts this process for a text, without a window. */
     suspend fun prepare() = preparing.withLock {
         if (isPrepared) return@withLock
@@ -136,7 +140,9 @@ class NemuApp : Application() {
         phones.translate(jit && !foreign)
         phones.quickStart(preferences.boolean(QUICK_START, false))
         away.begin()
+        withContext(Dispatchers.IO) { picked(this@NemuApp).deleteRecursively() } // left over from the last time
         phones.last?.let { start(it, away.ended) }
+        ready.complete(Unit)
         followNetworks()
         scope.launch { realTexts.follow() }
         scope.launch { snapshotFlow { phones.all }.collect { realTexts.arrange() } }

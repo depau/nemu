@@ -152,6 +152,17 @@ class Pages(first: Page, private val scope: CoroutineScope) {
     var browser by mutableStateOf<Browser?>(null)
         private set
 
+    /** The files that go to a phone by Bluetooth, one after the other. A card for each stands at the top
+     *  of the Hub and tells how far it is. */
+    internal var sending by mutableStateOf<List<Sending>>(emptyList())
+        private set
+
+    /** The files that are to go, after the one that already goes to the same phone. */
+    private val waiting = ArrayDeque<Triple<Sending, () -> Unit, suspend (progress: (Pair<Long, Long>) -> Unit) -> Unit>>()
+
+    /** What stops the file that goes to a phone now, by the entry of the phone. */
+    private val stopping = mutableMapOf<String, Job>()
+
     /** Where each tab was scrolled to; they keep it while the app runs. */
     internal val homeList = androidx.compose.foundation.lazy.grid.LazyGridState()
     internal val messagesList = androidx.compose.foundation.lazy.LazyListState()
@@ -178,7 +189,7 @@ class Pages(first: Page, private val scope: CoroutineScope) {
     }
 
     /** Go to a page, from which Back leads here again. Two tabs switch without a way back; Back leads from
-     *  Message center and Settings to Phones, and from a page that a tab opened back to the tab. */
+     *  Hub and Settings to Phones, and from a page that a tab opened back to the tab. */
     fun go(to: Page) {
         if (to == page) return
         leave()
@@ -232,7 +243,8 @@ class Pages(first: Page, private val scope: CoroutineScope) {
     }
 
     suspend fun arrived(message: Message) {
-        if (snackbar.showSnackbar("${message.name.ifEmpty { "Deleted phone" }} sent a message to 6368", "Show") ==
+        val what = if (message.kind == "file") "sent a file to Nemu" else "sent a message to 6368"
+        if (snackbar.showSnackbar("${message.name.ifEmpty { "Deleted phone" }} $what", "Show") ==
             androidx.compose.material3.SnackbarResult.ActionPerformed) go(Page.Messages)
     }
 
@@ -263,6 +275,38 @@ class Pages(first: Page, private val scope: CoroutineScope) {
     fun transfer(what: String, failure: String, work: suspend (progress: (Float) -> Unit) -> Unit) {
         val job = run(what, failure) { work { part = it } }
         if (job.isActive) stop = { job.cancel() }
+    }
+
+    /** What another app has shared, until the user has sent it or not. */
+    var shared by mutableStateOf<Shared?>(null)
+
+    /** Send a file to a phone by Bluetooth, while the user may be elsewhere. The Hub shows how far it is. Several to one
+     *  phone go one after the other. [show] brings the phone to the front, where the user has to accept the file. */
+    internal fun sendFile(card: Sending, show: () -> Unit, work: suspend (progress: (Pair<Long, Long>) -> Unit) -> Unit) {
+        waiting.addLast(Triple(card, show, work))
+        if (card.entry !in stopping) go(card.entry) // else its phone is busy
+    }
+
+    private fun go(entry: String) {
+        val place = waiting.indexOfFirst { it.first.entry == entry }
+        if (place < 0) return
+        val (card, show, work) = waiting.removeAt(place)
+        sending += card
+        show()
+        val job = scope.launch {
+            try {
+                work { card.howFar = it }
+                say("${card.phone} has the file")
+            } catch (e: Refused) {
+                fail("The file was not sent", reason(e.reason))
+            } finally {
+                sending = sending.filterNot { it === card }
+                stopping.remove(entry)
+            }
+            go(entry)
+        }
+        if (job.isActive) stopping[entry] = job
+        card.stop = { job.cancel() }
     }
 }
 
@@ -449,17 +493,17 @@ fun PageBar(title: String, back: (() -> Unit)?, action: @Composable RowScope.() 
 @Composable
 fun Sign(icon: ImageVector, label: String, onClick: () -> Unit) = IconButton(onClick) { Icon(icon, label) }
 
-/** The three tabs of the home: Phones, Message center, Settings. [wide] chooses the rail at the left
+/** The three tabs of the home: Phones, Hub, Settings. [wide] chooses the rail at the left
  *  over the bar at the bottom. The bar reaches the lower edge, with Android's gesture area inside it. */
 @Composable
 private fun Tabs(pages: Pages, store: Store, wide: Boolean) {
     val new = store.newMessages.size
-    val said = if (new == 0) "" else ", $new new ${if (new == 1) "message" else "messages"}"
+    val said = if (new == 0) "" else ", $new new"
     val at = pages.page
 
-    /** What one tab shows: its sign, and on the message center the count of what is new. */
+    /** What one tab shows: its sign, and on the Hub the count of what is new. */
     @Composable fun tab(page: Page.Tab, label: String, icon: ImageVector, item: @Composable (Boolean, () -> Unit, @Composable () -> Unit, Modifier, @Composable () -> Unit) -> Unit) {
-        val tell = if (page == Page.Messages) "Message center$said" else label
+        val tell = if (page == Page.Messages) "Hub$said" else label
         val sign = @Composable {
             if (page == Page.Messages && new > 0) BadgedBox({ Badge { Text("$new") } }) { Icon(icon, null) }
             else Icon(icon, null)
@@ -471,12 +515,12 @@ private fun Tabs(pages: Pages, store: Store, wide: Boolean) {
 
     if (wide) NavigationRail(content = {
         tab(Page.Home, "Phones", Icons.Phone) { chosen, go, sign, tell, say -> NavigationRailItem(chosen, go, sign, tell, label = say) }
-        tab(Page.Messages, "Message center", Icons.Chat) { chosen, go, sign, tell, say -> NavigationRailItem(chosen, go, sign, tell, label = say) }
+        tab(Page.Messages, "Hub", Icons.Chat) { chosen, go, sign, tell, say -> NavigationRailItem(chosen, go, sign, tell, label = say) }
         tab(Page.Settings, "Settings", Icons.Gear) { chosen, go, sign, tell, say -> NavigationRailItem(chosen, go, sign, tell, label = say) }
     })
     else NavigationBar(content = {
         tab(Page.Home, "Phones", Icons.Phone) { chosen, go, sign, tell, say -> NavigationBarItem(chosen, go, sign, tell, label = say) }
-        tab(Page.Messages, "Message center", Icons.Chat) { chosen, go, sign, tell, say -> NavigationBarItem(chosen, go, sign, tell, label = say) }
+        tab(Page.Messages, "Hub", Icons.Chat) { chosen, go, sign, tell, say -> NavigationBarItem(chosen, go, sign, tell, label = say) }
         tab(Page.Settings, "Settings", Icons.Gear) { chosen, go, sign, tell, say -> NavigationBarItem(chosen, go, sign, tell, label = say) }
     })
 }

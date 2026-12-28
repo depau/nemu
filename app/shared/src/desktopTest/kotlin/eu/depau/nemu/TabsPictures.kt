@@ -35,10 +35,10 @@ class TabsPictures {
 
     @Test fun narrowAndWide() {
         render(411, 891, "narrow-phones.png")
-        render(411, 891, "narrow-messages.png", "Message center")
+        render(411, 891, "narrow-messages.png", "Hub")
         render(411, 891, "narrow-settings.png", "Settings")
         render(1200, 800, "wide-phones.png")
-        render(1200, 800, "wide-messages.png", "Message center")
+        render(1200, 800, "wide-messages.png", "Hub")
         render(1200, 800, "wide-settings.png", "Settings")
     }
 }

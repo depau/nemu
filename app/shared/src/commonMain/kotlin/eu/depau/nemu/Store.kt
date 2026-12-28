@@ -88,6 +88,9 @@ interface Chosen {
     val name: String
     val size: Long
 
+    /** What kind of file it is said to be, such as "image/jpeg", or "". */
+    val type: String get() = ""
+
     /** Its path, or "fd:87" while [use] runs. */
     suspend fun <T> open(use: suspend (String) -> T): T
 
@@ -296,6 +299,18 @@ interface Store {
     suspend fun sawMessages()
     suspend fun deleteMessage(id: String)
     suspend fun forwardMessage(id: String, phone: String)
+
+    /** Send a text from 6368 to the phone, which gets it even while it is off. */
+    suspend fun sendText(phone: String, text: String)
+
+    /** Send a photo as a multimedia message from 6368. Only a phone with Bluetooth and MMS, not a 3310. */
+    suspend fun sendPhoto(phone: String, from: String, text: String)
+
+    /** Send any file by Bluetooth as [name] of [type], which come from who or what knows it: a received
+     *  file under the name the phone gave, a chosen one under the name the picker said. [from] is a local
+     *  path. [progress] hears how many bytes have gone of how many: none while it connects, then all of
+     *  them none while the phone's user is asked. */
+    suspend fun sendFile(phone: String, from: String, name: String, type: String, progress: (Pair<Long, Long>) -> Unit)
 
     /** Read again what the host says about linked devices. */
     suspend fun refreshLinked()

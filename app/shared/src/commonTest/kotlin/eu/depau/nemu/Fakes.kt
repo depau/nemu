@@ -198,6 +198,20 @@ class FakeStore(vararg entries: Entry) : Store {
         messages = messages.filterNot { it.id == id }
     }
     override suspend fun forwardMessage(id: String, phone: String) = work("forward $id to $phone")
+    override suspend fun sendText(phone: String, text: String) = work("text to $phone: $text")
+    override suspend fun sendPhoto(phone: String, from: String, text: String) = work("photo to $phone from $from: $text")
+
+    /** What the next file send answers, from the first on; the rest wait. */
+    var sendFileAnswers = ArrayDeque<Pair<Long, Long>>()
+
+    /** The send holds until this opens, as on a phone that asks its user. */
+    var gate = CompletableDeferred<Unit>()
+    override suspend fun sendFile(phone: String, from: String, name: String, type: String, progress: (Pair<Long, Long>) -> Unit) {
+        work("file to $phone from $from as $name of $type")
+        progress(0L to 0L)
+        gate.await()
+        for ((done, all) in sendFileAnswers) progress(done to all)
+    }
 
     /** What the next files turn out to be. */
     var files = AddedFirmware(emptyList(), emptyList(), emptyList(), emptyList())

@@ -27,6 +27,7 @@ internal fun receivedMessage(json: JsonObject): Message {
         },
         json.long("width").toInt(), json.long("height").toInt(), json.text("dots"), json.text("rtttl"),
         subject = json.text("subject"),
+        type = json.text("type"), size = json.long("size"), path = json.text("path"),
     )
 }
 
@@ -43,6 +44,16 @@ internal suspend fun multimediaMessage(json: JsonObject): Message = withContext(
 private const val MAX_SIDE = 4096
 
 private val PICTURES = setOf("image/jpeg", "image/png", "image/gif")
+
+/** A picture of a file that a phone has sent, or null: not a picture, damaged, or too large. Only what is
+ *  inside decides, never what the phone said the file is. */
+internal actual suspend fun filePicture(type: String, path: String): ImageBitmap? = withContext(Dispatchers.IO) {
+    try {
+        val bytes = java.io.File(path).readBytes()
+        val (width, height) = pictureSize(bytes) // a stranger's file may be anything: ask, do not decode it whole
+        if (width in 1..MAX_SIDE && height in 1..MAX_SIDE) bytes.decodeToImageBitmap() else null
+    } catch (_: Exception) { null }
+}
 
 private fun part(json: JsonObject): Attachment {
     val name = partName(json.textOrNull("name").orEmpty())

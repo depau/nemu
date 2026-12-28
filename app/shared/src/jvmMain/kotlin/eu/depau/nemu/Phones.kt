@@ -107,6 +107,11 @@ class FileChosen(path: String) : Chosen {
     private val file = File(path)
     override val name: String get() = file.name
     override val size get() = file.length()
+
+    /** What the name of the file says it is; only a computer's guess, no promise. */
+    override val type: String
+        get() = java.nio.file.Files.probeContentType(file.toPath()).orEmpty()
+
     override suspend fun <T> open(use: suspend (String) -> T) = use(file.path)
     override suspend fun copy(): String = file.path
 }
@@ -150,13 +155,15 @@ private fun adapter(json: JsonObject) = UsbAdapter(
     (json["problem"] as? JsonObject)?.textOrNull("line"),
 )
 
-/** Wait for a job of the native side and return its result. If this is cancelled, so is the job. */
-private suspend fun job(progress: (Float) -> Unit, begin: () -> Long): String {
+/** Wait for a job of the native side and return its result. If this is cancelled, so is the job. [progress]
+ *  hears how many bytes have gone of how many: none while it connects, then all of them none while the
+ *  phone's user is asked. */
+private suspend fun sent(progress: (Pair<Long, Long>) -> Unit, begin: () -> Long): String {
     val job = slowly(begin)
     val bytes = LongArray(2)
     try {
         while (Native.job(job, bytes) == Native.JOB_RUNS) {
-            if (bytes[1] > 0) progress(bytes[0].toFloat() / bytes[1])
+            progress(bytes[0] to bytes[1])
             delay(100)
         }
     } catch (e: CancellationException) {
@@ -173,6 +180,10 @@ private suspend fun job(progress: (Float) -> Unit, begin: () -> Long): String {
     }
     return slowly { Native.jobResult(job) }
 }
+
+/** The same, as how far it has gone from 0 to 1. */
+private suspend fun job(progress: (Float) -> Unit, begin: () -> Long): String =
+    sent({ pair -> if (pair.second > 0) progress(pair.first.toFloat() / pair.second) }, begin)
 
 /** What the native side does with files, or while it waits for a phone. */
 private suspend fun <T> slowly(work: () -> T): T = withContext(Dispatchers.IO) {
@@ -237,6 +248,14 @@ class Phones(private val scope: CoroutineScope) : Store {
     override suspend fun deleteMessage(id: String) {
         slowly { Native.deleteMessage(id) }
         readMessages()
+    }
+
+    override suspend fun sendText(phone: String, text: String) = slowly { Native.sendText(phone, text) }
+
+    override suspend fun sendPhoto(phone: String, from: String, text: String) = slowly { Native.sendPhoto(phone, from, text) }
+
+    override suspend fun sendFile(phone: String, from: String, name: String, type: String, progress: (Pair<Long, Long>) -> Unit) {
+        sent(progress) { Native.sendFile(phone, from, name, type) }
     }
 
     override suspend fun forwardMessage(id: String, phone: String) = slowly { Native.forwardMessage(id, phone) }

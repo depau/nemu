@@ -34,14 +34,14 @@ class TabsTest {
     @Test fun theTabsAreSwitchedAndBackLeadsToPhones() = show(Page.Home) {
         assertEquals(Page.Home, pages.page)
         onNodeWithText("Phones").assertIsDisplayed()
-        onNodeWithText("Message center").assertIsDisplayed().performClick()
+        onNodeWithText("Hub").assertIsDisplayed().performClick()
         assertEquals(Page.Messages, pages.page)
         onNodeWithText("Messages to 6368").assertDoesNotExist() // the old name is gone
         onNodeWithText("Settings").assertIsDisplayed().performClick()
         assertEquals(Page.Settings, pages.page)
         assertEquals(true, pages.back()) // Back leads from a tab to Phones
         assertEquals(Page.Home, pages.page)
-        onNodeWithText("Message center").performClick()
+        onNodeWithText("Hub").performClick()
         assertEquals(true, pages.back())
         assertEquals(Page.Home, pages.page)
         assertEquals(false, pages.back()) // from Phones there is nowhere to go back to
@@ -50,15 +50,15 @@ class TabsTest {
     @Test fun theBadgeCountsTheNewMessagesAndIsGoneOnceTheyAreSeen() = show(Page.Home) {
         store.newMessages = setOf("a")
         onNodeWithText("1", useUnmergedTree = true).assertIsDisplayed()
-        onNodeWithContentDescription("Message center, 1 new message", useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithContentDescription("Hub, 1 new", useUnmergedTree = true).assertIsDisplayed()
         store.newMessages = setOf("a", "b")
         onNodeWithText("2", useUnmergedTree = true).assertIsDisplayed()
-        onNodeWithContentDescription("Message center, 2 new messages", useUnmergedTree = true).assertIsDisplayed()
-        onNodeWithText("Message center").performClick()
+        onNodeWithContentDescription("Hub, 2 new", useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithText("Hub").performClick()
         waitForIdle()
         assertEquals(emptySet(), store.newMessages)
         onNodeWithText("1", useUnmergedTree = true).assertDoesNotExist()
-        onNodeWithText("Message center, 1 new message").assertDoesNotExist()
+        onNodeWithText("Hub, 1 new").assertDoesNotExist()
     }
 
     @Test fun aTabIsKeptWhileItsSubpagesAreOpen() = show(Page.Settings) {

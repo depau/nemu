@@ -63,4 +63,18 @@ class ReceivedMessageTest {
 
     @Test
     fun aNameFromAStrangerIsOnlyItsLastPathPartWithoutControlCharacters() = assertEquals("evil.txt", partName("../../evil\u0000.txt"))
+
+    /** A file that a phone has sent by Bluetooth, as the list and the message alone show it. */
+    @Test
+    fun aFileHasATypeAndASizeAndAPathOnlyWhenItIsAskedForAlone() {
+        val json = """{"id": "f", "from": "512345", "name": "Snake phone", "at": 1766900600000,
+            "kind": "file", "complete": true, "text": "../../\u0000notes.txt", "type": "image/jpeg",
+            "size": 48211, "notes": [], "width": 0, "height": 0, "dots": "", "rtttl": ""}"""
+        val read = receivedMessage(Json.parseToJsonElement(json).jsonObject)
+        assertEquals("file", read.kind)
+        assertEquals("notes.txt", read.file) // the name from the phone is cut to what can be shown
+        assertEquals("image/jpeg", read.type)
+        assertEquals(48211L, read.size)
+        assertEquals("", read.path) // the list has no path; the message asked for alone has it
+    }
 }
