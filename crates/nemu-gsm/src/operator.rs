@@ -53,6 +53,13 @@ fn document(name: &str, page: &str) -> Vec<u8> {
             text(&[0x22], "nemu"),
             characteristic(&[0, 1, 0x59], &[text(&[0x3A, 0, 0], page), vec![0x87, 0x1C, 1]]),
         ]),
+        // APPLICATION: MMS, using the same local GPRS access point. No internet is needed.
+        characteristic(&[0, 1, 0x55], &[
+            text(&[0x36, 0, 0], "w4"),
+            text(&[0x07], name),
+            text(&[0x22], "nemu"),
+            text(&[0, 1, 0x34, 0, 0], crate::mms::ADDRESS),
+        ]),
         vec![1],
     ]
     .concat()

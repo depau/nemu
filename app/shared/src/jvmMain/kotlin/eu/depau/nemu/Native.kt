@@ -810,7 +810,7 @@ internal object Native {
      * ```
      * - `phone`, `name`: the id and the name of the phone that sent it, "" if it does not exist any more.
      * - `kind`: `text`; `tune`, with its name in `text`; `picture`, with the text below it; or `other`: something
-     *   that Nemu cannot show, but can send on.
+     *   that Nemu cannot show, but can send on. `multimedia` has the joined plain texts in `text` and a `subject`.
      * - `complete`: false while parts of a long message are missing.
      *
      * There are at most 1000 parts of messages, and 250 from one phone; then the phone cannot send any more until
@@ -822,7 +822,11 @@ internal object Native {
     /**
      * One of [messages], with what is needed to show it. A tune has `"notes": [[523.25, 281], [0, 19], …]`, the
      * frequency in Hz, 0 for a pause, and milliseconds, and `rtttl`, the same as a text for a file. A picture has `width`, `height` and `dots`, hexadecimal
-     * digits with one bit for each dark dot, the highest bit first; each row begins with a new octet. Slow.
+     * digits with one bit for each dark dot, the highest bit first; each row begins with a new octet.
+     * Multimedia has `parts`: `[{"type": "image/jpeg", "name": "photo.jpg", "text": null, "data": "ffd8…"}, …]`.
+     * `data` is hexadecimal, unchanged; `text` is decoded plain text or null. Names and types are untrusted:
+     * do not use names as file paths, run attachments, or render SMIL/HTML. Images and sounds need bounded decoders.
+     * MMS has a separate store limit of 100 messages, 25 from one number, each at most 300 KiB. Slow.
      */
     @Throws(IOException::class)
     external fun message(id: String): String

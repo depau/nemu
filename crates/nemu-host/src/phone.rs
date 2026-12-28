@@ -1042,8 +1042,9 @@ impl Runner {
         // Switching it off and on again sends the settings again.
         if !settings.internet {
             self.storage.set_offered(false);
-        } else if !self.storage.was_offered() {
-            if let Some(machine) = phone.machine.rap_mut() {
+        }
+        if !self.storage.was_mms_offered() || settings.internet && !self.storage.was_offered() {
+            if let Some(machine) = phone.machine.rap_mut().filter(|_| settings.fake_sim && settings.fake_network) {
                 machine.send_settings("http://nemu/");
             }
         }
@@ -1284,6 +1285,7 @@ impl Runner {
         // How far the sound of a call is there, on the phone's clock.
         let mut ear = 0;
         let mut mail = self.shared.owner.mail();
+        phone.set_message_centre(mail.as_ref().map(Mail::centre));
         let mut looks = false;
         let mut dating = phone.machine.rap().is_some() && self.shared.owner.needs_date();
         let mut offering = phone.machine.rap().is_some_and(|m| m.is_sending_settings());
@@ -1575,6 +1577,7 @@ impl Runner {
             if offering && !machine.rap().is_some_and(|m| m.is_sending_settings()) {
                 offering = false;
                 self.storage.set_offered(true);
+                self.storage.set_mms_offered();
             }
             if dating && !machine.rap().is_some_and(|m| m.is_correcting()) {
                 dating = false;

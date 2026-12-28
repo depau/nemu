@@ -1,0 +1,297 @@
+//! MMS stays here, in the receiving phone's folder, until its acknowledgement or expiry.
+//! Only the synthetic packet connection can call the centre; it opens no listening socket.
+
+use nemu_gsm::mms::{self, Pdu};
+use super::*;
+
+pub(in crate::phones) const BOX: &str = "multimedia";
+const WAITING: usize = 40;
+const FROM_ONE: usize = 10;
+const STORED: usize = 100;
+const STORED_FROM_ONE: usize = 25;
+const RATE: usize = 10;
+const WINDOW: Duration = Duration::from_secs(600);
+const FILE_SIZE: u64 = (mms::MAX_SIZE * 2 + 4096) as u64;
+
+pub(crate) struct Centre {
+    folder: Arc<Folder>,
+    dir: PathBuf,
+    number: String,
+    sent: VecDeque<Instant>,
+}
+
+struct Multimedia {
+    id: String,
+    from: String,
+    to: String,
+    at: u64,
+    data: Vec<u8>,
+}
+
+fn valid_id(id: &str) -> bool { id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()) }
+
+fn files(folder: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<_> = fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path())
+        .filter(|f| f.extension().is_some_and(|e| e == "json" || e == "notified")).collect();
+    files.sort();
+    files
+}
+
+impl Multimedia {
+    fn read(path: &Path) -> Option<Self> {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        File::open(path).ok()?.take(FILE_SIZE + 1).read_to_end(&mut bytes).ok()?;
+        if bytes.len() as u64 > FILE_SIZE { return None; }
+        let d: Description = serde_json::from_slice(&bytes).ok()?;
+        let id = text(&d, "id").to_owned();
+        if !valid_id(&id) { return None; }
+        let data = unhex(text(&d, "data"))?;
+        Pdu::read(&data)?.parts()?;
+        Some(Self { id, from: text(&d, "from").into(), to: text(&d, "to").into(), at: d.get("at")?.as_u64()?, data })
+    }
+
+    fn write(&self, path: &Path) -> io::Result<()> {
+        fs::create_dir_all(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+        let d = json!({"id": self.id, "from": self.from, "to": self.to, "at": self.at, "data": hex(&self.data)});
+        storage::replace(path, d.to_string().as_bytes())
+    }
+
+    fn show(&self, folder: &Folder, full: bool) -> Value {
+        let sender = folder.with_number(&self.from);
+        let pdu = Pdu::read(&self.data);
+        let mut shown = json!({
+            "id": self.id, "from": self.from, "phone": sender.as_ref().map_or("", |s| &s.0),
+            "name": sender.as_ref().map_or("", |s| text(&s.2, "name")), "at": self.at.saturating_mul(1000),
+            "kind": "multimedia", "complete": true, "text": "", "subject": pdu.as_ref().map(Pdu::subject).unwrap_or_default(),
+        });
+        if let Some(parts) = pdu.and_then(|p| p.parts()) {
+            shown["text"] = parts.iter().filter_map(|p| p.text.as_deref()).collect::<Vec<_>>().join("\n").into();
+            if full {
+                shown["parts"] = parts.iter().map(|p| json!({"type": p.kind, "name": p.name, "text": p.text, "data": hex(p.data)})).collect();
+            }
+        }
+        shown
+    }
+}
+
+fn lock(folder: &Folder) -> Option<File> {
+    let store = folder.data.join(BOX);
+    fs::create_dir_all(&store).ok()?;
+    storage::lock(&store).ok()
+}
+
+fn find(folder: &Path, id: &str) -> Option<(PathBuf, Multimedia)> {
+    if !valid_id(id) { return None; }
+    let path = files(folder).into_iter().find(|f| stem(f).split('-').next() == Some(id))?;
+    Some((path.clone(), Multimedia::read(&path)?))
+}
+
+fn room(folder: &Path, from: &str, stored: bool) -> bool {
+    let all = files(folder);
+    let suffix = format!("-{from}");
+    let (total, one) = if stored { (STORED, STORED_FROM_ONE) } else { (WAITING, FROM_ONE) };
+    all.len() < total && all.iter().filter(|p| stem(p).ends_with(&suffix)).count() < one
+}
+
+/// The message itself is durable before the SMS is queued. A crash between the two writes can
+/// repeat a notification, but cannot lose the attachment.
+pub(super) fn offer(folder: &Folder, dir: &Path) {
+    let Some(_lock) = lock(folder) else { return };
+    let now = time().0;
+    for path in files(&dir.join(BOX)) {
+        let notified = path.extension().is_some_and(|e| e == "notified");
+        // Do not decode attachments again just to find out that the push was already sent.
+        if notified && fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_secs() < mms::LIFETIME) {
+            continue;
+        }
+        let Some(message) = Multimedia::read(&path) else { continue };
+        if now.saturating_sub(message.at) >= mms::LIFETIME {
+            let _ = fs::remove_file(path);
+            continue;
+        }
+        if notified { continue; }
+        let Some(texts) = mms::notification(&message.id, &message.from, message.data.len()) else { continue };
+        let all = texts.into_iter().all(|text| {
+            let text = Message { from: NEMU.into(), at: time(), content: Content::Text(text, None), remote: None };
+            put(&dir.join(super::BOX), &text, (super::WAITING, super::FROM_ONE))
+        });
+        if all { let _ = fs::rename(&path, path.with_extension("notified")); }
+        break;
+    }
+}
+
+impl Centre {
+    pub(super) fn new(mail: &Mail) -> Self {
+        Self { folder: mail.folder.clone(), dir: mail.dir.clone(), number: mail.number.clone(), sent: VecDeque::new() }
+    }
+
+    /// HTTP POST's payload. No number supplied by the phone can change its sender identity.
+    pub(crate) fn post(&mut self, data: &[u8]) -> Option<Vec<u8>> {
+        let pdu = Pdu::read(data)?;
+        let transaction = pdu.transaction()?;
+        let version = pdu.version()?;
+        let _lock = lock(&self.folder)?;
+        match pdu.kind()? {
+            0x80 => {
+                self.sent.retain(|at| at.elapsed() < WINDOW);
+                let result = if self.sent.len() >= RATE { Err(0xc0) } else {
+                    self.sent.push_back(Instant::now());
+                    self.accept(&pdu)
+                };
+                Some(mms::confirmation(transaction, version, result.as_deref().map_err(|e| *e)))
+            }
+            0x83 | 0x85 => {
+                // Deferred notifications keep the message. Only Retrieved, Rejected, or a full
+                // acknowledgement end it. The URL and transaction belong to this phone only.
+                let status = pdu.field(0x95).and_then(|v| v.first()).copied();
+                if pdu.kind() == Some(0x85) || matches!(status, Some(0x81 | 0x82)) {
+                    if let Some((path, message)) = find(&self.dir.join(BOX), transaction) {
+                        if status != Some(0x82) && pdu.field(0x91) != Some(&[0x81][..]) { self.report(&message); }
+                        let _ = fs::remove_file(path);
+                    }
+                }
+                Some(vec![])
+            }
+            _ => Some(mms::confirmation(transaction, version, Err(0x88))),
+        }
+    }
+
+    fn accept(&self, pdu: &Pdu<'_>) -> Result<String, u8> {
+        let recipients = pdu.recipients().ok_or(0x89u8)?;
+        pdu.parts().ok_or(0x83u8)?;
+        let mut targets = Vec::new();
+        for to in recipients {
+            let folder = if to == NEMU { self.folder.data.join(BOX) } else {
+                let (_, dir, description) = self.folder.with_number(&to).ok_or(0x89u8)?;
+                if code(&description) != "RM-561" { return Err(0x89); }
+                dir.join(BOX)
+            };
+            if !room(&folder, &self.number, to == NEMU) { return Err(0xc0); }
+            targets.push((to, folder));
+        }
+        let id = random_id().map_err(|_| 0xc0u8)?;
+        let at = time().0;
+        let mut written = Vec::new();
+        for (to, folder) in targets {
+            let message = Multimedia { data: pdu.retrieve(&id, &self.number, &to, at).ok_or(0x83u8)?, id: id.clone(), from: self.number.clone(), to, at };
+            let path = folder.join(format!("{id}-{}.json", self.number));
+            if message.write(&path).is_err() {
+                for path in written { let _ = fs::remove_file(path); }
+                return Err(0xc0);
+            }
+            if message.to == NEMU { self.report(&message); }
+            written.push(path);
+        }
+        Ok(id)
+    }
+
+    fn report(&self, message: &Multimedia) {
+        if Pdu::read(&message.data).and_then(|p| p.field(0x86)) != Some(&[0x80][..]) { return; }
+        let Some((_, dir, _)) = self.folder.with_number(&message.from) else { return };
+        let Some(texts) = mms::push(&mms::delivery(&message.id, &message.to, time().0)) else { return };
+        for text in texts {
+            let report = Message { from: NEMU.into(), at: time(), content: Content::Text(text, None), remote: None };
+            put(&dir.join(super::BOX), &report, (super::WAITING, super::FROM_ONE));
+        }
+    }
+
+    /// No global lookup: another phone cannot fetch this phone's messages, even with its URL.
+    pub(crate) fn get(&self, id: &str) -> Option<Vec<u8>> {
+        let _lock = lock(&self.folder)?;
+        let (_, message) = find(&self.dir.join(BOX), id)?;
+        (time().0.saturating_sub(message.at) < mms::LIFETIME).then_some(message.data)
+    }
+}
+
+pub(super) fn list(folder: &Folder) -> Vec<Value> {
+    files(&folder.data.join(BOX)).iter().filter_map(|f| Multimedia::read(f)).map(|m| m.show(folder, false)).collect()
+}
+pub(super) fn show(folder: &Folder, id: &str) -> Option<Value> { Some(find(&folder.data.join(BOX), id)?.1.show(folder, true)) }
+pub(super) fn delete(folder: &Folder, id: &str) -> Option<Result<(), String>> {
+    let _lock = lock(folder)?;
+    let (path, _) = find(&folder.data.join(BOX), id)?;
+    Some(fs::remove_file(path).map_err(failed))
+}
+pub(super) fn forward(folder: &Folder, id: &str, phone: &str) -> Option<Result<(), String>> {
+    let _lock = lock(folder)?;
+    let (_, mut message) = find(&folder.data.join(BOX), id)?;
+    Some((|| {
+        let dir = folder.dir(phone)?;
+        let d = read(&dir).ok_or("its description is damaged")?;
+        if code(&d) != "RM-561" { return Err("this phone cannot receive MMS".into()); }
+        if !room(&dir.join(BOX), NEMU, false) { return Err("too many multimedia messages wait for this phone".into()); }
+        message.id = random_id()?;
+        message.from = NEMU.into();
+        message.to = text(&d, "number").into();
+        message.at = time().0;
+        message.data = Pdu::read(&message.data).and_then(|p| p.retrieve(&message.id, NEMU, &message.to, message.at)).ok_or("this message is damaged")?;
+        message.write(&dir.join(BOX).join(format!("{}-{NEMU}.json", message.id))).map_err(failed)
+    })())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::testing::Temp;
+    use crate::phones::tests::phones;
+
+    fn send(to: &str) -> Vec<u8> {
+        let mut data = vec![0x8c, 0x80, 0x98, b't', 0, 0x8d, 0x92, 0x97];
+        data.extend(to.bytes());
+        data.extend([0, 0x89, 1, 0x81, 0x84, 0x83]);
+        data.extend(b"Hello picture");
+        data
+    }
+
+    #[test]
+    fn offline_delivery_storage_forwarding_and_recipient_isolation() {
+        let temp = Temp::new("multimedia");
+        let phones = phones(&temp);
+        let a = phones.add("RM-561", None, None, "A", BUILT_IN).unwrap();
+        let b = phones.add("RM-561", None, None, "B", BUILT_IN).unwrap();
+        let mut a = Centre::new(&Mail::new(phones.folder.clone(), &a).unwrap());
+        let b = Centre::new(&Mail::new(phones.folder.clone(), &b).unwrap());
+        let reply = a.post(&send(&b.number)).unwrap();
+        let pdu = Pdu::read(&reply).unwrap();
+        assert_eq!(pdu.field(0x92), Some(&[0x80][..]));
+        let value = pdu.field(0x8b).unwrap();
+        let id = std::str::from_utf8(&value[..value.len() - 1]).unwrap().to_owned();
+        assert!(a.get(&id).is_none());
+        let retrieved = b.get(&id).unwrap();
+        assert_eq!(Pdu::read(&retrieved).unwrap().parts().unwrap()[0].text.as_deref(), Some("Hello picture"));
+        offer(&phones.folder, &b.dir);
+        assert!(!files(&b.dir.join(super::super::BOX)).is_empty());
+        assert_eq!(files(&b.dir.join(BOX))[0].extension().unwrap(), "notified");
+        a.post(&send(NEMU)).unwrap();
+        assert_eq!(phones.messages()[0]["kind"], "multimedia");
+        let id = phones.messages()[0]["id"].as_str().unwrap().to_owned();
+        assert_eq!(phones.message(&id).unwrap()["parts"][0]["text"], "Hello picture");
+        assert!(phones.forward_message(&id, "unused").is_err());
+        let b_id = phones.list().as_array().unwrap().iter().find(|p| p["name"] == "B").unwrap()["id"].as_str().unwrap().to_owned();
+        phones.forward_message(&id, &b_id).unwrap();
+        assert_eq!(files(&b.dir.join(BOX)).len(), 2);
+        phones.delete_message(&id).unwrap();
+        assert!(phones.messages().as_array().unwrap().is_empty());
+        let mut b = b;
+        let mut ack = vec![0x8c, 0x85, 0x98];
+        ack.extend(Pdu::read(&retrieved).unwrap().transaction().unwrap().bytes());
+        ack.extend([0, 0x8d, 0x92]);
+        b.post(&ack).unwrap();
+        assert!(b.get(Pdu::read(&retrieved).unwrap().transaction().unwrap()).is_none());
+    }
+
+    #[test]
+    fn unknown_numbers_and_limits_refuse_without_storing() {
+        let temp = Temp::new("multimedia-limits");
+        let phones = phones(&temp);
+        let a = phones.add("RM-561", None, None, "A", BUILT_IN).unwrap();
+        let mut centre = Centre::new(&Mail::new(phones.folder.clone(), &a).unwrap());
+        let reply = centre.post(&send("112")).unwrap();
+        assert_ne!(Pdu::read(&reply).unwrap().field(0x92), Some(&[0x80][..]));
+        for _ in 1..RATE { let reply = centre.post(&send(NEMU)).unwrap(); assert_eq!(Pdu::read(&reply).unwrap().field(0x92), Some(&[0x80][..])); }
+        let reply = centre.post(&send(NEMU)).unwrap();
+        assert_eq!(Pdu::read(&reply).unwrap().field(0x92), Some(&[0xc0][..]));
+        assert_eq!(phones.messages().as_array().unwrap().len(), RATE - 1);
+    }
+}

@@ -297,7 +297,11 @@ impl Data {
             }
             self.partial.extend(&block[at..at + n]);
             at += n;
-            self.frames.push(std::mem::take(&mut self.partial));
+            let frame = std::mem::take(&mut self.partial);
+            // the network waits with these, which have a wrong check sum
+            if frame[..4] != [0x43, 0xC0, 1, 0x2B] {
+                self.frames.push(frame);
+            }
             open = length & 2 != 0;
         }
         if open {
@@ -379,34 +383,50 @@ fn a_phone_that_does_not_come_is_left_alone() {
 }
 
 #[test]
-fn a_phone_that_wants_to_send_is_let_go_after_the_next_frame() {
-    for length in 90..200 {
-        let mut packets = packet::Packets::default();
-        packets.queue.extend([vec![7; length], vec![8; 1500]]);
-        packets.open_up();
-        // it names itself; one frame, and the end
+fn a_phone_that_wants_to_send_can_do_it_once_in_each_visit() {
+    // it names itself, and sends all it has
+    let sends = |packets: &mut packet::Packets| {
         packets.turn();
         packets.turn();
         packets.from_phone(&[&[0, 3, 0, 45 << 2 | 1, 0x80, 0, 0, 1], &[9; 45][..]].concat());
-        while packets.to_phone().unwrap()[..2] != [0x48, 0x24] {}
+        while packets.to_phone().is_none_or(|b| b[..2] != [0x48, 0x24]) {}
         packets.from_phone(&[0x41, 0x07, 0]);
-        // downlink ack/nack with a wish for a flow
-        let wish = [&[0x41, 0x08][..], &[0; 9], &[0x10], &[0; 11]].concat();
+    };
+    // downlink ack/nack with a wish for a flow
+    let wish = [&[0x41, 0x08][..], &[0; 9], &[0x10], &[0; 11]].concat();
+    for length in 90..200 {
+        let mut packets = packet::Packets::default();
+        // no length in a block looks like these
+        packets.queue.extend([vec![4; length], vec![8; length], vec![12; 1500]]);
+        packets.open_up();
+        sends(&mut packets);
+        let begun = packets.to_phone().unwrap();
+        assert_eq!(begun[3..], [4; 50]);
         packets.from_phone(&wish);
-        let mut got = 0;
-        loop {
-            let block = packets.to_phone().unwrap();
-            got += block.iter().filter(|&&b| b == 7).count();
-            assert!(!block[3..].contains(&8), "the next frame waits");
-            if block[1] & 1 != 0 {
-                break; // the last one
+        let got = |packets: &mut packet::Packets, what: u8, end: &dyn Fn(&[u8]) -> bool| {
+            let mut got = 0;
+            loop {
+                let Some(block) = packets.to_phone() else { continue };
+                if end(&block) {
+                    return got;
+                }
+                assert!(!block[3..].contains(&(what + 4)), "the next frame waits");
+                got += block[3..].iter().filter(|&&b| b == what).count();
             }
-        }
-        assert_eq!(got, length);
+        };
+        assert_eq!(50 + got(&mut packets, 4, &|b| b[..2] == [0x40, 0x28]), length, "it may send after this frame");
+        sends(&mut packets);
+        assert_eq!(packets.to_phone().unwrap()[3..], [8; 50]);
         packets.from_phone(&wish);
+        assert_eq!(50 + got(&mut packets, 8, &|b| b[1] == 3), length, "the flow ends");
+        packets.from_phone(&[0x41, 0x07, 0]);
         assert_eq!(packets.to_phone(), None);
         packets.leave();
-        assert!(packets.open_down().is_some(), "the rest comes later");
+        packets.queue.clear();
+        assert!(packets.open_down().is_some(), "it is called because of its wish");
+        packets.open_up();
+        packets.leave();
+        assert!(packets.open_down().is_none(), "that was all");
     }
 }
 

@@ -48,6 +48,7 @@ pub use export::{Progress, Stopped};
 pub(crate) use export::stop;
 pub use packages::list_installers;
 pub(crate) use mail::Mail;
+pub(crate) use mail::multimedia::Centre;
 
 const FILE: &str = "phone.json";
 const DELETED: &str = "deleted";
@@ -904,13 +905,14 @@ impl Phones {
             if dir.join("state").exists() {
                 fs::rename(dir.join("state"), dir.join(ERASED)).map_err(failed)?;
             }
-            for name in ["nor.bin", "rtc.bin", storage::OFFERED] {
+            for name in ["nor.bin", "rtc.bin", storage::OFFERED, storage::MMS_OFFERED] {
                 if dir.join(name).exists() {
                     fs::remove_file(dir.join(name)).map_err(failed)?;
                 }
             }
             delete_all(&dir.join(mail::BOX)).map_err(failed)?;
             delete_all(&dir.join(mail::REALBOX)).map_err(failed)?;
+            delete_all(&dir.join(mail::multimedia::BOX)).map_err(failed)?;
             self.folder.edit(id, |d| {
                 for key in ["packed", "sim_used", "failed", "moving", "real_outgoing", "real_incoming"] {
                     d.insert(key.into(), false.into());

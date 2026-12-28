@@ -26,6 +26,11 @@ const ASK: u8 = 12;
 /// Blocks until the network stops waiting for an answer. It is due after 13 frames, or up to
 /// 12 blocks.
 const PATIENCE: u8 = 24;
+/// Blocks for which a flow to the phone goes on after the last frame. The phone can only say that it wants to send
+/// while it lasts: the answer to its last block has no place for that, and then the phone waits for ever \[H\].
+const LINGER: u8 = 16;
+/// Blocks after which a flow without frames needs a sign of life. The phone gives it up after 5 s.
+const ALIVE: u8 = 50;
 /// A phone that has been called so often is not there.
 const CALLS: u8 = 5;
 /// The longest frame there can be.
@@ -60,8 +65,31 @@ struct Down {
     /// Blocks since the last question, and those left for its answer.
     open: u8,
     asked: u8,
+    /// Blocks since the last frame.
+    idle: u8,
     /// The last block is sent.
     complete: bool,
+}
+
+impl Down {
+    /// The header of the next block. `whole`: no lengths follow.
+    fn head(&mut self, ask: bool, last: bool, whole: bool) -> [u8; 3] {
+        if ask {
+            (self.open, self.asked) = (0, PATIENCE);
+        }
+        self.complete = last;
+        let head = [u8::from(ask) << 3, (FLOW as u8) << 1 | u8::from(last), self.next << 1 | u8::from(whole)];
+        self.next = (self.next + 1) & 0x7F;
+        head
+    }
+
+    /// A block with a frame that means nothing (TS 44.064 6.4.2.2), and a question.
+    fn nothing(&mut self, last: bool) -> Vec<u8> {
+        const EMPTY: u8 = DATA as u8 - 1;
+        let mut block = [&self.head(true, last, false)[..], &[EMPTY << 2 | 1, 0x43, 0xC0, 0x01]].concat();
+        block.resize(3 + DATA, FILL);
+        block
+    }
 }
 
 #[derive(Debug, Default)]
@@ -74,10 +102,12 @@ pub(crate) struct Packets {
     down: Option<Down>,
     /// How often the phone was called since it was last heard.
     called: u8,
-    /// The phone wants to send, and has no flow for it. It has to leave the channel and ask with a
-    /// burst, so the flow to it ends after the next frame. It also accepts a flow on this channel,
-    /// but only uses the first one; after that it does not send any more \[H\].
+    /// The phone wants to send, and has no flow for it.
     wants_up: bool,
+    /// It got one during this visit. It accepts a second one, but never uses it \[H\]: it has to leave the channel first.
+    granted: bool,
+    /// It left with that wish. It does not say so by itself, and has to be called \[H\].
+    owed: bool,
     /// The last flow has ended, and the phone is about to leave.
     ended: bool,
 }
@@ -86,21 +116,23 @@ impl Packets {
     /// The phone has left the channel. A frame that was begun starts again.
     pub fn leave(&mut self) {
         let queue = std::mem::take(&mut self.queue);
-        *self = Packets { queue, phone: self.phone, called: self.called, ..Default::default() };
+        *self = Packets { queue, phone: self.phone, called: self.called, owed: self.wants_up, ..Default::default() };
     }
 
     /// The phone asked for a flow with a burst, and is told of it.
     pub fn open_up(&mut self) {
         self.leave();
+        self.owed = false;
         self.up = Some(Up::default());
     }
 
     /// Open a flow to a phone that is not on the channel, if there is something to send.
     /// Returns the message for it.
     pub fn open_down(&mut self) -> Option<Block> {
-        let phone = self.phone.filter(|_| self.up.is_none() && self.down.is_none() && !self.queue.is_empty())?;
+        let phone = self.phone.filter(|_| self.up.is_none() && self.down.is_none() && (self.owed || !self.queue.is_empty()))?;
         if self.called == CALLS {
             self.queue.clear();
+            self.owed = false;
             return None;
         }
         self.called += 1;
@@ -144,6 +176,8 @@ impl Packets {
         }
         match &mut self.down {
             None if self.queue.is_empty() => None,
+            // It would not listen to one that starts while it still sends \[H\].
+            None if self.up.as_ref().is_some_and(|up| !up.complete) => None,
             None => {
                 self.down = Some(Down::default());
                 Some(assign_down(self.phone?).into())
@@ -156,7 +190,26 @@ impl Packets {
                     }
                     return None;
                 }
-                Some(self.data())
+                if down.done > 0 || !self.queue.is_empty() && !self.wants_up {
+                    down.idle = 0;
+                    return Some(self.data());
+                }
+                if self.wants_up {
+                    if self.granted {
+                        return Some(down.nothing(true));
+                    }
+                    (self.wants_up, self.granted) = (false, true);
+                    self.up = Some(Up::default());
+                    return Some(assign_up(self.phone?).into());
+                }
+                if self.up.is_some() {
+                    // It stays open for what comes later: a second one in the same visit is not taken \[H\].
+                    (down.idle, down.open) = (0, down.open + 1);
+                    return (down.open >= ALIVE).then(|| down.nothing(false));
+                }
+                down.idle += 1;
+                let last = down.idle == LINGER;
+                (last || down.asked == 0).then(|| down.nothing(last))
             }
         }
     }
@@ -173,13 +226,9 @@ impl Packets {
             if room == 0 || ended && self.wants_up {
                 break;
             }
-            let last = self.queue.len() == 1 || self.wants_up;
-            // the last frame of a flow needs no length if it fills the block
-            if rest.len() < room || rest.len() == room && last {
-                if rest.len() < room {
-                    lengths.push((rest.len() as u8) << 2);
-                }
-                open = rest.len() == room;
+            if rest.len() < room {
+                lengths.push((rest.len() as u8) << 2);
+                open = false;
                 data.extend(rest);
                 self.queue.pop_front();
                 down.done = 0;
@@ -203,14 +252,9 @@ impl Packets {
             let last = i + 1 == count;
             *length |= u8::from(!last || open && *length != 0) << 1 | u8::from(last);
         }
-        down.complete = self.queue.is_empty() || ended && self.wants_up;
         down.open += 1;
-        let ask = down.complete || down.open == ASK;
-        if ask {
-            (down.open, down.asked) = (0, PATIENCE);
-        }
-        let head = [u8::from(ask) << 3, (FLOW as u8) << 1 | u8::from(down.complete), down.next << 1 | u8::from(count == 0)];
-        down.next = (down.next + 1) & 0x7F;
+        let ask = self.queue.is_empty() || down.open == ASK;
+        let head = down.head(ask, false, count == 0);
         let mut block = [&head[..], &lengths, &data].concat();
         block.resize(3 + DATA, FILL);
         block
@@ -229,9 +273,8 @@ impl Packets {
                         *up = None;
                         self.ended = down.is_none();
                     }
-                    // Without a flow from it, this is the 2700's way to say that it does not know
-                    // the one to it either \[H\]. The frame starts again in a new one.
-                    0x01 if up.is_none() => *down = None,
+                    // It has the last block, or does not know the flow to it \[H\] and has to leave first.
+                    0x01 => self.ended |= down.take().is_some_and(|down| !down.complete),
                     // Packet downlink ack/nack, perhaps with a wish for a flow
                     0x02 => {
                         self.wants_up |= up.is_none() && read(block, 91, 1) != 0;
@@ -318,6 +361,16 @@ fn confirmation(up: &Up, last: bool, phone: u32) -> Block {
     let fields = fields.put(1, last.into()).put(7, up.count % 128).put(32, (seen >> 32) as u32).put(32, seen as u32);
     // the phone's name; no timing, power, extension or fixed turns
     control(last, fields.put(1, 1).put(32, phone).put(4, 0))
+}
+
+/// Packet uplink assignment, for a phone that has asked for a flow in one to it.
+fn assign_up(phone: u32) -> Block {
+    let fields = Writer::new().put(6, 0x0A).put(2, 0).put(1, 0).put(2, 0b10).put(32, phone).put(1, 0);
+    // coding, also for the first blocks; no timing, no frequencies; dynamic: one block for each turn, no power
+    let fields = fields.put(2, CODING).put(1, 1).put(2, 0).put(1, 0).put(2, 0b01).put(1, 0).put(1, 0).put(1, 0);
+    // the flow, as many blocks as it wants, from now on; the turns on this slot
+    let fields = fields.put(1, 1).put(5, FLOW).put(1, 0).put(1, 0).put(1, 0).put(SLOT.into(), 0).put(1, 1).put(3, TURN);
+    control(false, fields.put(7 - usize::from(SLOT), 0))
 }
 
 /// Packet downlink assignment, for a phone that listens to the packet channel.

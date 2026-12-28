@@ -23,6 +23,9 @@ use sha2::{Digest, Sha256};
 use super::calls::Calls;
 use super::*;
 
+#[path = "multimedia.rs"]
+pub(super) mod multimedia;
+
 /// Nemu's own number: its name on the keys.
 const NEMU: &str = "6368";
 pub(super) const BOX: &str = "mail";
@@ -470,6 +473,10 @@ impl Mail {
         })
     }
 
+    pub fn centre(&self) -> multimedia::Centre {
+        multimedia::Centre::new(self)
+    }
+
     /// After every run of the phone.
     pub fn step(&mut self, cell: &mut Cell, range: Option<&mut Range>) {
         if let Some(range) = range {
@@ -490,6 +497,7 @@ impl Mail {
         }
         if self.coming.is_none() && self.look <= Instant::now() && cell.can_deliver() {
             self.look = Instant::now() + LOOK;
+            multimedia::offer(&self.folder, &self.dir);
             let Some(file) = files(&self.dir.join(BOX)).into_iter().next() else { return };
             match Message::read(&file) {
                 Some(message) => {
@@ -794,7 +802,10 @@ impl Whole {
 impl Phones {
     /// What the phones here have sent to Nemu, the newest first, as `Native.kt` describes it.
     pub fn messages(&self) -> Value {
-        Whole::all(&self.folder.mail_store()).iter().rev().map(|w| w.show(&self.folder, false)).collect()
+        let mut messages: Vec<_> = Whole::all(&self.folder.mail_store()).iter().rev().map(|w| w.show(&self.folder, false)).collect();
+        messages.extend(multimedia::list(&self.folder));
+        messages.sort_by_key(|m| std::cmp::Reverse(m["at"].as_u64().unwrap_or(0)));
+        messages.into()
     }
 
     fn message_with(&self, id: &str) -> Result<Whole, String> {
@@ -804,15 +815,20 @@ impl Phones {
 
     /// One of them, with the notes of a tune or the dots of a picture.
     pub fn message(&self, id: &str) -> Result<Value, String> {
+        if let Some(message) = multimedia::show(&self.folder, id) { return Ok(message); }
         Ok(self.message_with(id)?.show(&self.folder, true))
     }
 
     pub fn delete_message(&self, id: &str) -> Result<(), String> {
+        if let Some(result) = multimedia::delete(&self.folder, id) { return result; }
         self.message_with(id)?.parts.iter().try_for_each(|p| fs::remove_file(&p.1)).map_err(failed)
     }
 
     /// Send a message on to a phone, as it is. It comes from Nemu's number.
     pub fn forward_message(&self, id: &str, phone: &str) -> Result<(), String> {
+        if let Some(result) = multimedia::forward(&self.folder, id, phone) {
+            return result;
+        }
         self.folder.send(phone, Some(self.message_with(id)?.parts.into_iter().map(|p| p.2).collect()))
     }
 

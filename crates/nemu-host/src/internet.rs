@@ -59,8 +59,8 @@ const ANSWERS: usize = 32;
 /// How long the other side may take to pick up, and either side to say nothing at all.
 const PICK_UP: Duration = Duration::from_secs(20);
 const SILENCE: Duration = Duration::from_secs(300);
-/// Longest text of a request that the page looks at.
-const REQUEST: usize = 4096;
+mod local;
+use crate::phones::Centre;
 
 const NEMU: Ipv4Addr = Ipv4Addr::new(HOST[0], HOST[1], HOST[2], HOST[3]);
 const THE_PHONE: Ipv4Addr = Ipv4Addr::new(PHONE[0], PHONE[1], PHONE[2], PHONE[3]);
@@ -169,7 +169,7 @@ impl Device for Wire {
 /// Who a TCP connection of the phone is with.
 enum Peer {
     /// Nemu itself; the request so far.
-    Page(Vec<u8>),
+    Page(local::Local),
     ProxyRequest { request: Vec<u8>, to: SocketAddrV4, allowed: fn(Ipv4Addr) -> bool, threads: Arc<()> },
     ProxyWaiting(ProxyJob),
     ProxyAnswer(Vec<u8>, usize),
@@ -207,6 +207,7 @@ pub(crate) struct Internet {
     on: bool,
     /// The port on which [`https`](crate::https) follows redirects, if it may.
     proxy: Option<u16>,
+    centre: Option<Centre>,
     wire: Wire,
     stack: Interface,
     sockets: SocketSet<'static>,
@@ -238,6 +239,7 @@ impl Internet {
         Internet {
             on,
             proxy: proxy.then_some(HTTP),
+            centre: None,
             wire,
             stack,
             sockets: SocketSet::new(vec![]),
@@ -250,16 +252,20 @@ impl Internet {
         }
     }
 
+    pub fn set_message_centre(&mut self, centre: Option<Centre>) {
+        self.centre = centre;
+    }
+
     /// The phone's connection has ended: hang up everywhere.
     pub fn reset(&mut self) {
         if self.asked || !self.calls.is_empty() || !self.talks.is_empty() || !self.wire.to_phone.is_empty() {
-            *self = Internet { threads: self.threads.clone(), allowed: self.allowed, proxy: self.proxy, ..Internet::new(self.on) };
+            *self = Internet { centre: self.centre.take(), threads: self.threads.clone(), allowed: self.allowed, proxy: self.proxy, ..Internet::new(self.on) };
         }
     }
 
     /// The phone's user does not want the internet any more: hang up, and leave only the page.
     pub fn switch_off(&mut self) {
-        *self = Internet { threads: self.threads.clone(), allowed: self.allowed, ..Internet::new(false) };
+        *self = Internet { centre: self.centre.take(), threads: self.threads.clone(), allowed: self.allowed, ..Internet::new(false) };
     }
 
     /// A packet from the phone. `now` is the phone's time since its start.
@@ -332,7 +338,7 @@ impl Internet {
             return;
         }
         for call in &mut self.calls {
-            call.peer.poll(self.sockets.get_mut(call.handle), self.on);
+            call.peer.poll(self.sockets.get_mut(call.handle), self.on, &mut self.centre);
         }
         self.stack.poll(now, &mut self.wire, &mut self.sockets);
         self.calls.retain(|call| {
@@ -354,7 +360,7 @@ impl Internet {
         }
         // Without the internet, the page is everywhere and says so.
         let peer = if to.port() == HTTP && (*to.ip() == NEMU || !self.on) {
-            Peer::Page(vec![])
+            Peer::Page(local::Local::new(*to.ip() == NEMU))
         } else if self.on && self.proxy == Some(to.port()) && (self.allowed)(*to.ip()) {
             Peer::ProxyRequest { request: vec![], to, allowed: self.allowed, threads: self.threads.clone() }
         } else if self.on && Arc::strong_count(&self.threads) <= THREADS && (self.allowed)(*to.ip()) {
@@ -455,19 +461,10 @@ impl Internet {
 
 impl Peer {
     /// Move data between the phone's `socket` and the other side.
-    fn poll(&mut self, socket: &mut Socket<'_>, on: bool) {
+    fn poll(&mut self, socket: &mut Socket<'_>, on: bool, centre: &mut Option<Centre>) {
         match self {
             Peer::Page(request) => {
-                while socket.can_recv() {
-                    let _ = socket.recv(|data| (data.len(), request.extend_from_slice(data)));
-                }
-                if request.windows(4).any(|w| w == b"\r\n\r\n") {
-                    let _ = socket.send_slice(&page(on)); // it is smaller than the buffer
-                    socket.close();
-                    *self = Peer::Gone;
-                } else if request.len() > REQUEST || !socket.may_recv() && socket.may_send() {
-                    socket.abort();
-                }
+                if !request.poll(socket, on, centre) { *self = Peer::Gone; }
             }
             Peer::ProxyRequest { request, to, allowed, threads } => {
                 while socket.can_recv() {
@@ -872,7 +869,7 @@ mod tests {
         phone.send(at([93, 184, 216, 34], 123), b"x");
         assert!(phone.internet.talks.is_empty());
         // a request without an end
-        assert_eq!(phone.talk(at(HOST, HTTP), &[b'x'; 9000]), b"");
+        assert!(phone.talk(at(HOST, HTTP), &[b'x'; 9000]).starts_with(b"HTTP/1.1 431"));
     }
 
     #[test]

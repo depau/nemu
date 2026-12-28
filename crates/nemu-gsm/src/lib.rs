@@ -34,6 +34,7 @@ mod operator;
 mod packet;
 pub mod smart;
 pub mod text;
+pub mod mms;
 
 use calls::{Call, Next};
 use gprs::Gprs;

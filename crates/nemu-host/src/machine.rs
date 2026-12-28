@@ -406,6 +406,10 @@ impl Machine {
         Ok(Self { machine: Rap(Box::new(machine)), internet: Internet::with_proxy(settings.internet, settings.https_proxy), started: false, received: 0 })
     }
 
+    pub fn set_message_centre(&mut self, centre: Option<crate::phones::Centre>) {
+        self.internet.set_message_centre(centre);
+    }
+
     /// Until the next start, the phone's data connection leads only to Nemu's page.
     pub fn switch_off_internet(&mut self) {
         self.internet.switch_off();

@@ -214,6 +214,9 @@ impl Phone {
 
     fn whole(&mut self) {
         let frame = std::mem::take(&mut self.partial);
+        if frame.starts_with(&[0x43, 0xC0, 1, 0x2B]) {
+            return; // the network waits, in case the phone wants to send
+        }
         let end = frame.len().checked_sub(3).expect("a frame has a checksum");
         assert_eq!(frame[end..], check(&frame[..end]), "a frame of {} octets came out wrong", frame.len());
         self.frames += 1;
@@ -588,7 +591,8 @@ fn answers_that_nobody_fetches_have_a_limit() {
     let attach = checked([&[1, 0xC0, 1][..], &ATTACH].concat());
     for number in 0..ASKED {
         // the name of the phone in each, as it is not told that the network knows it
-        let head = [0x3C, 3, (number as u8) << 1, (attach.len() as u8) << 2 | 1, 0x80, 0, 0, 1];
+        let more = if number + 1 < ASKED { 0x3C } else { 0 };
+        let head = [more, 3, (number as u8) << 1, (attach.len() as u8) << 2 | 1, 0x80, 0, 0, 1];
         phone.cell.packet_from_phone(&[&head[..], &attach].concat());
     }
     phone.listen(100_000);

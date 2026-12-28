@@ -67,6 +67,7 @@ pub(crate) struct Settings {
 const SETTINGS: &str = "phone.txt";
 /// See [`Storage::was_offered`].
 pub(crate) const OFFERED: &str = "offered";
+pub(crate) const MMS_OFFERED: &str = "multimedia-offered";
 
 impl Settings {
     /// `None` if the folder has none.
@@ -193,6 +194,14 @@ impl Storage {
     pub fn set_offered(&self, offered: bool) {
         let path = self.folder.join(OFFERED);
         let _ = if offered { fs::write(path, []) } else { fs::remove_file(path) };
+    }
+
+    pub fn was_mms_offered(&self) -> bool {
+        self.folder.join(MMS_OFFERED).exists()
+    }
+
+    pub fn set_mms_offered(&self) {
+        let _ = fs::write(self.folder.join(MMS_OFFERED), []);
     }
 
     pub fn is_new(&self) -> bool {
