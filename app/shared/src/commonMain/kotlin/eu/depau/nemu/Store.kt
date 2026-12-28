@@ -194,6 +194,8 @@ data class Entry(
     val realOutgoing: Boolean = false,
     /** The real texts that this device gets come to it, see `Native.realTextCame`. */
     val realIncoming: Boolean = false,
+    /** It has fetched a multimedia message, so its settings work. */
+    val mmsWorks: Boolean = false,
     /** A memory card that is deleted with it. */
     val ownCard: Boolean = false,
     /** What the card would take in a file, in bytes. 0 without one. */

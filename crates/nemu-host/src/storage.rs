@@ -72,6 +72,8 @@ const SETTINGS: &str = "phone.txt";
 /// See [`Storage::was_offered`].
 pub(crate) const OFFERED: &str = "internet-offered";
 pub(crate) const MMS_OFFERED: &str = "multimedia-offered";
+/// A phone that has fetched or acknowledged its first multimedia message: its settings work.
+pub(crate) const MMS_WORKS: &str = "multimedia-works";
 
 impl Settings {
     /// `None` if the folder has none.

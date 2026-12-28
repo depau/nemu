@@ -560,7 +560,11 @@ private fun sendPictures(pages: Pages, store: Store, ways: Ways, entry: Entry, f
             smaller = smaller || fits != null
         }
         if (pages.sending.isEmpty()) ways.forget()
-        pages.say("Sent to ${entry.name}" + if (smaller) ", made smaller to fit a message" else "")
+        pages.say(
+            // Until the phone has fetched a multimedia message once, its settings may not be saved, and the
+            // picture waits on the phone's note to check its multimedia settings.
+            "Sent to ${entry.name}" + (if (smaller) ", made smaller to fit a message" else "") +
+                (if (entry.mmsWorks) "" else " If it does not arrive, open “Configuration settings received” on the phone and choose Save."))
     }
 
 /** One line of the choices of the send sheet, with its radio. */

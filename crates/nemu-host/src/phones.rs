@@ -805,6 +805,7 @@ impl Phones {
             shown["simplifyPages"] = flag(&d, "simplify_pages").into();
             shown["realOutgoing"] = flag(&d, "real_outgoing").into();
             shown["realIncoming"] = flag(&d, "real_incoming").into();
+            shown["mmsWorks"] = dir.join(storage::MMS_WORKS).exists().into();
             let (inside, file) = card(&dir, &d);
             shown["card"] = inside.into();
             shown["cardFile"] = file.as_deref().unwrap_or(Path::new("")).to_string_lossy().into();
@@ -961,7 +962,7 @@ impl Phones {
             if dir.join("state").exists() {
                 fs::rename(dir.join("state"), dir.join(ERASED)).map_err(failed)?;
             }
-            for name in ["nor.bin", "rtc.bin", storage::OFFERED, storage::MMS_OFFERED] {
+            for name in ["nor.bin", "rtc.bin", storage::OFFERED, storage::MMS_OFFERED, storage::MMS_WORKS] {
                 if dir.join(name).exists() {
                     fs::remove_file(dir.join(name)).map_err(failed)?;
                 }

@@ -97,7 +97,7 @@ private fun entry(json: JsonObject, models: List<Model>) = Entry(
     firmwareName(json.text("firmware"), json.text("content")), json.text("firmwareId"), json.long("savedAt"), json.long("started"),
     json.boolean("hasStorage"), json.boolean("canStart"), json.boolean("hardwareMissing"), json.boolean("failed"),
     json.boolean("fakeSim"), json.boolean("simUsed"), json.boolean("fakeNetwork"), json.boolean("internet"), json.boolean("httpsProxy"), json.boolean("simplifyPages"),
-    json.boolean("realOutgoing"), json.boolean("realIncoming"),
+    json.boolean("realOutgoing"), json.boolean("realIncoming"), json.boolean("mmsWorks"),
     json.boolean("ownCard"), json.long("cardSize"),
     Identity(json.text("imei"), json.text("bluetooth"), json.text("serial"), json.text("longSerial")),
     card = json.boolean("card"), cardFile = json.text("cardFile"), headset = (json["headset"] as? JsonPrimitive)?.booleanOrNull,

@@ -628,7 +628,7 @@ internal object Native {
      *  "hardware": "", "hardwareMissing": false,
      *  "open": true, "handle": 3, "used": 1798…, "started": 1798…, "savedAt": 1798…, "failed": false,
      *  "hasStorage": true, "canStart": true, "fakeSim": true, "simUsed": true,
-     *  "fakeNetwork": true, "internet": false, "httpsProxy": false, "simplifyPages": false, "adapter": "", "number": "482913",
+     *  "fakeNetwork": true, "internet": false, "httpsProxy": false, "simplifyPages": false, "mmsWorks": false, "adapter": "", "number": "482913",
      *  "imei": "…", "bluetooth": "…", "serial": "…", "longSerial": "…",
      *  "card": true, "cardFile": "", "ownCard": true, "cardSize": 125829120,
      *  "batteryLevel": null, "batteryVoltage": 3200, "batteryTemperature": null, "charger": true, "signal": null, "signalLevel": null}
@@ -661,6 +661,8 @@ internal object Native {
      *   real world wait for the app, see [realTexts], to go out through the real SIM of this device; with
      *   `realIncoming` the app can put real texts into the phone, see [realTextCame]. Emergency and other short
      *   numbers are never sent out.
+     * - `mmsWorks`: the phone has fetched or answered a multimedia message, so the settings it needs for them
+     *   work. Without it, a picture that was sent waits on the phone's Multimedia settings, and the Hub says so.
      * - `adapter`: the `id` of the USB adapter that is the phone's Bluetooth, see [adapters], or "" for none.
      * - `card`: the memory card is in the phone. If that did not work, [Numbers.CARD] is not set and there is a
      *   `cardError`.

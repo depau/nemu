@@ -11,6 +11,13 @@ const STORED: usize = 100;
 const STORED_FROM_ONE: usize = 25;
 const RATE: usize = 10;
 const WINDOW: Duration = Duration::from_secs(600);
+/// The longest that a notification that no phone has answered waits before it is sent again,
+/// doubling from two minutes; the date of the file says when. A phone whose user saves the
+/// settings in between fetches the picture then, without anyone sending it again; one that has
+/// none gets its note again. The fetch takes the message away, and with it the repeats.
+pub(in crate::phones) const REOFFER: Duration = Duration::from_secs(30 * 60);
+/// The shortest wait for a repeated notification.
+const SOONEST: Duration = Duration::from_secs(2 * 60);
 /// Of a picture from the user, which leaves room for its text.
 const PICTURE: u64 = 280 * 1024;
 const FILE_SIZE: u64 = (mms::MAX_SIZE * 2 + 4096) as u64;
@@ -109,8 +116,14 @@ pub(super) fn offer(folder: &Folder, dir: &Path) {
     let now = time().0;
     for path in files(&dir.join(BOX)) {
         let notified = path.extension().is_some_and(|e| e == "notified");
-        // Do not decode attachments again just to find out that the push was already sent.
-        if notified && fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_secs() < mms::LIFETIME) {
+        // The date of the file is that of the next notification: the last one pushed, and its
+        // age, at most again. A date more than [REOFFER] ahead means the clock was changed: due.
+        if notified && fs::metadata(&path).and_then(|m| m.modified()).ok().is_some_and(|at| {
+            match at.duration_since(SystemTime::now()) {
+                Ok(ahead) => ahead <= REOFFER,
+                Err(_) => false,
+            }
+        }) {
             continue;
         }
         let Some(message) = Multimedia::read(&path) else { continue };
@@ -118,13 +131,18 @@ pub(super) fn offer(folder: &Folder, dir: &Path) {
             let _ = fs::remove_file(path);
             continue;
         }
-        if notified { continue; }
         let Some(texts) = mms::notification(&message.id, &message.from, message.data.len()) else { continue };
         let all = texts.into_iter().all(|text| {
             let text = Message { from: NEMU.into(), at: time(), content: Content::Text(text, None), remote: None };
             put(&dir.join(super::BOX), &text, (super::WAITING, super::FROM_ONE))
         });
-        if all { let _ = fs::rename(&path, path.with_extension("notified")); }
+        if all {
+            // The next notification comes after the message's own age: two minutes at first,
+            // then four, eight, sixteen, [REOFFER], [REOFFER]…
+            let wait = SOONEST.max(Duration::from_secs(now.saturating_sub(message.at))).min(REOFFER);
+            let _ = File::options().write(true).open(&path).and_then(|f| f.set_modified(SystemTime::now() + wait));
+            if !notified { let _ = fs::rename(&path, path.with_extension("notified")); }
+        }
         break;
     }
 }
@@ -159,6 +177,8 @@ impl Centre {
                         let _ = fs::remove_file(path);
                     }
                 }
+                // The settings work: this is the phone's first multimedia answer.
+                let _ = fs::write(self.dir.join(crate::storage::MMS_WORKS), []);
                 Some(vec![])
             }
             _ => Some(mms::confirmation(transaction, version, Err(0x88))),
@@ -208,7 +228,10 @@ impl Centre {
     pub(crate) fn get(&self, id: &str) -> Option<Vec<u8>> {
         let _lock = lock(&self.folder)?;
         let (_, message) = find(&self.dir.join(BOX), id)?;
-        (time().0.saturating_sub(message.at) < mms::LIFETIME).then_some(message.data)
+        let works = time().0.saturating_sub(message.at) < mms::LIFETIME;
+        // The settings work: this is the phone's first multimedia fetch.
+        if works { let _ = fs::write(self.dir.join(crate::storage::MMS_WORKS), []); }
+        works.then_some(message.data)
     }
 }
 
@@ -297,6 +320,51 @@ mod tests {
         ack.extend([0, 0x8d, 0x92]);
         b.post(&ack).unwrap();
         assert!(b.get(Pdu::read(&retrieved).unwrap().transaction().unwrap()).is_none());
+    }
+
+    #[test]
+    fn an_unanswered_notification_is_repeated_not_before_its_time() {
+        let temp = Temp::new("multimedia-reoffer");
+        let phones = phones(&temp);
+        let a = phones.add("RM-561", None, None, "A", BUILT_IN).unwrap();
+        let b = phones.add("RM-561", None, None, "B", BUILT_IN).unwrap();
+        let mut a = Centre::new(&Mail::new(phones.folder.clone(), &a).unwrap());
+        let mut b = Centre::new(&Mail::new(phones.folder.clone(), &b).unwrap());
+        let reply = a.post(&send(&b.number)).unwrap();
+        let value = Pdu::read(&reply).unwrap().field(0x8b).unwrap();
+        let id = std::str::from_utf8(&value[..value.len() - 1]).unwrap().to_owned();
+        assert!(!b.dir.join(crate::storage::MMS_WORKS).exists());
+        offer(&phones.folder, &b.dir);
+        let (file, message) = find(&b.dir.join(BOX), &id).unwrap();
+        assert_eq!(file.extension().unwrap(), "notified");
+        // The push that already went out is not repeated at once: the file's date is the next
+        // one's, two minutes away. The parts already in the phone's mail box must have been
+        // taken out first.
+        let first = fs::metadata(&file).unwrap().modified().unwrap();
+        assert!(first > SystemTime::now());
+        let _ = fs::remove_dir_all(b.dir.join(super::super::BOX));
+        offer(&phones.folder, &b.dir);
+        assert!(files(&b.dir.join(super::super::BOX)).is_empty());
+        // A date too far ahead means the clock was changed: the notification is due again.
+        let _ = fs::remove_dir_all(b.dir.join(super::super::BOX));
+        let _ = File::options().write(true).open(&file).unwrap().set_modified(SystemTime::now() + REOFFER + Duration::from_secs(1));
+        offer(&phones.folder, &b.dir);
+        assert!(!files(&b.dir.join(super::super::BOX)).is_empty());
+        // Once its time has passed, the notification is sent again, for a phone that has
+        // saved its settings in between.
+        let _ = fs::remove_dir_all(b.dir.join(super::super::BOX));
+        let _ = File::options().write(true).open(&file).unwrap().set_modified(SystemTime::now() - Duration::from_secs(1));
+        offer(&phones.folder, &b.dir);
+        assert_eq!(files(&b.dir.join(super::super::BOX)).len(), 1);
+        assert_eq!(files(&b.dir.join(BOX))[0].extension().unwrap(), "notified");
+        assert!(!b.dir.join(crate::storage::MMS_WORKS).exists());
+        // The answer of the phone ends it, and remembers that its settings work.
+        let mut ack = vec![0x8c, 0x85, 0x98];
+        ack.extend(Pdu::read(&message.data).unwrap().transaction().unwrap().bytes());
+        ack.extend([0, 0x8d, 0x92]);
+        b.post(&ack).unwrap();
+        assert!(files(&b.dir.join(BOX)).is_empty());
+        assert!(b.dir.join(crate::storage::MMS_WORKS).exists());
     }
 
     #[test]
