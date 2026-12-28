@@ -1319,6 +1319,7 @@ impl Runner {
         let mut heard = false;
         // How far the sound of a call is there, on the phone's clock.
         let mut ear = 0;
+        let mut showed = true;
         let mut mail = self.shared.owner.mail();
         phone.set_message_centre(mail.as_ref().map(Mail::centre));
         let mut fm = radio::Radio::new(self.shared.owner.stations());
@@ -1421,8 +1422,8 @@ impl Runner {
                                 let pixel = model.pixel_shape();
                                 let (size, given) = {
                                     let frame = self.shared.frame.lock().unwrap();
-                                    let fit = frame.pixels.len() == frame.size[0] * frame.size[1] * 3;
-                                    (frame.size, if fit { frame.pixels.clone() } else { vec![0; frame.size[0] * frame.size[1] * 3] })
+                                    let shows = phone.lit() && frame.pixels.len() == frame.size[0] * frame.size[1] * 3;
+                                    (frame.size, if shows { frame.pixels.clone() } else { vec![0; frame.size[0] * frame.size[1] * 3] })
                                 };
                                 record.begin(model.hz.samples(guest), size, pixel, &given);
                                 record.continue_sound(&self.shared.mixer.lock().unwrap());
@@ -1712,12 +1713,16 @@ impl Runner {
             let new = phone.new_picture(&mut frame.pixels);
             frame.serial += u64::from(new);
             let pictures = frame.serial;
-            if new {
+            // A display that is off has white in its memory.
+            let shows = phone.lit();
+            if new || shows != showed {
                 let mut recording = self.shared.record.lock().unwrap();
                 if recording.runs() {
-                    recording.picture(model.hz.samples(guest), &frame.pixels);
+                    let black = if shows { vec![] } else { vec![0; frame.pixels.len()] };
+                    recording.picture(model.hz.samples(guest), if shows { &frame.pixels } else { &black });
                 }
             }
+            showed = shows;
             drop(frame);
             if !started && phone.state().awake() {
                 started = true;

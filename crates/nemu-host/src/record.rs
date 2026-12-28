@@ -397,19 +397,21 @@ mod tests {
 
     #[test]
     fn a_sound_already_playing_is_kept_from_the_start_of_the_recording() {
-        let mut playing = Mixer::new();
-        playing.push(RATE, [Event {
-            at: RATE,
-            output: nemu_core::Output::Samples { voice: false, samples: vec![2345; RATE as usize * 2].into() },
-        }]);
-        let mut recording = Recording::nothing();
-        recording.begin(RATE + RATE / 2, [2, 2], [1, 1], &[0; 12]);
-        recording.continue_sound(&playing);
-        recording.sound(RATE * 2, []);
-        let mut block = [0; 9600];
-        let (_, count) = recording.listen(&mut block).unwrap();
-        assert_eq!(count, block.len());
-        assert!(block.iter().all(|&sample| sample == 2345));
+        for output in [
+            nemu_core::Output::Samples { voice: false, samples: vec![2345; RATE as usize * 2].into() },
+            nemu_core::Output::Radio { samples: vec![[2345; 2]; RATE as usize] },
+        ] {
+            let mut playing = Mixer::new();
+            playing.push(RATE, [Event { at: RATE, output }]);
+            let mut recording = Recording::nothing();
+            recording.begin(RATE + RATE / 2, [2, 2], [1, 1], &[0; 12]);
+            recording.continue_sound(&playing);
+            recording.sound(RATE * 2, []);
+            let mut block = [0; 9600];
+            let (_, count) = recording.listen(&mut block).unwrap();
+            assert_eq!(count, block.len());
+            assert!(block.iter().all(|&sample| sample == 2345));
+        }
     }
 
     #[test]

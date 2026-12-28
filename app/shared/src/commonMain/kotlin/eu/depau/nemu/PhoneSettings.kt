@@ -78,7 +78,7 @@ fun PhoneSettings(entry: Entry, pages: Pages, store: Store, ways: Ways) {
                 }
                 // It does nothing without the fake SIM.
                 if ("fakeNetwork" in entry.model.can) Toggle(
-                    "Fake network", "Messages reach other phones in Nemu. Calls go nowhere.",
+                    "Fake network", "Messages reach the other phones in Nemu, calls only those that run.",
                     entry.fakeNetwork && entry.fakeSim, entry.fakeSim,
                 ) { change(entry.copy(fakeNetwork = it)) }
                 // It goes online through this device, but only into the fake network's tunnel.

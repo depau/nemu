@@ -141,7 +141,7 @@ impl Mixer {
         mixer.place = 0.0;
         mixer.still = false;
         mixer.quiet = false;
-        for stream in [&mut mixer.music, &mut mixer.voice] {
+        for stream in [&mut mixer.music, &mut mixer.voice, &mut mixer.radio] {
             stream.forget(at as f64);
             stream.start = stream.start.saturating_sub(at);
         }
