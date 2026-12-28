@@ -115,7 +115,7 @@ private fun entry(json: JsonObject, models: List<Model>) = Entry(
     json.text("id"), json.text("name"), hardware(json, models), json.text("skin"),
     firmwareName(json.text("firmware"), json.text("content")), json.text("firmwareId"), json.long("savedAt"), json.long("started"),
     json.boolean("hasStorage"), json.boolean("canStart"), json.boolean("hardwareMissing"), json.boolean("failed"),
-    json.boolean("fakeSim"), json.boolean("simUsed"), json.boolean("fakeNetwork"), json.boolean("internet"),
+    json.boolean("fakeSim"), json.boolean("simUsed"), json.boolean("fakeNetwork"), json.boolean("internet"), json.boolean("httpsProxy"),
     json.boolean("ownCard"), json.long("cardSize"),
     Identity(json.text("imei"), json.text("bluetooth"), json.text("serial"), json.text("longSerial")),
     card = json.boolean("card"), cardFile = json.text("cardFile"),
@@ -464,6 +464,7 @@ class Phones(private val scope: CoroutineScope) : Store {
             if (entry.fakeSim != before.fakeSim) put("fakeSim", entry.fakeSim)
             if (entry.fakeNetwork != before.fakeNetwork) put("fakeNetwork", entry.fakeNetwork)
             if (entry.internet != before.internet) put("internet", entry.internet)
+            if (entry.httpsProxy != before.httpsProxy) put("httpsProxy", entry.httpsProxy)
             if (entry.card != before.card) put("card", entry.card)
             if (entry.cardFile != before.cardFile) put("cardFile", entry.cardFile)
             val (new, old) = entry.identity to before.identity

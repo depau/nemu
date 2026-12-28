@@ -183,6 +183,8 @@ data class Entry(
     val fakeNetwork: Boolean = true,
     /** That network leads to the internet. Off for every phone at first. */
     val internet: Boolean = false,
+    /** Nemu fetches https pages for it, see `Native.change`. */
+    val httpsProxy: Boolean = false,
     /** A memory card that is deleted with it. */
     val ownCard: Boolean = false,
     /** What the card would take in a file, in bytes. 0 without one. */

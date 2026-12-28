@@ -87,6 +87,12 @@ fun PhoneSettings(entry: Entry, pages: Pages, store: Store, ways: Ways) {
                     "The phone goes online through this device. After its next start it gets a message with the settings: open it and choose Save. Programs on the phone reach the internet, but not your own network, except what your router shows on its public address.",
                     entry.internet && entry.fakeNetwork && entry.fakeSim, entry.fakeNetwork && entry.fakeSim,
                 ) { change(entry.copy(internet = it)) }
+                val online = entry.internet && entry.fakeNetwork && entry.fakeSim
+                if (online && "httpsProxy" in entry.model.can) Toggle(
+                    "Open https pages through Nemu",
+                    "Most sites need newer encryption than the phone has. If a site asked for over http moves to https, Nemu fetches it and checks its certificate. Nemu can then read these pages and what is typed there. Some sites still do not work.",
+                    entry.httpsProxy,
+                ) { change(entry.copy(httpsProxy = it)) }
                 if (entry.fakeNetwork && entry.fakeSim && entry.number.isNotEmpty()) PhoneNumber(entry, pages)
                 Line()
 
