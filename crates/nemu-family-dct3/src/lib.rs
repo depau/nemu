@@ -595,10 +595,11 @@ impl Dct3Machine {
     }
 }
 
-/// Teach a saved phone that Nemu made before 2026-12-28 to charge: 6 bytes and their sum. False, and nothing
+/// Teach a saved phone that Nemu made before 2026-12-28 to charge: 88 bytes and their sum. False, and nothing
 /// is changed, if it can already, or if anything in its settings is not as Nemu and the firmware write it.
 pub fn mend_charging(board: &Board, flash: &mut [u8]) -> bool {
-    flash.get_mut(board.settings.start..).is_some_and(|settings| settings::mend_charging(settings, board.settings.size))
+    let Some((firmware, settings)) = flash.split_at_mut_checked(board.settings.start) else { return false };
+    settings::mend_charging(settings, board.settings.size, firmware)
 }
 
 /// The architectural entry of an exception: ARM state, interrupts masked, `lr` in the link

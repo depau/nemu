@@ -77,6 +77,19 @@ const CHARGING: usize = 0x264;
 /// firmware has defaults, but without these it takes every charger for a wrong one \[H, 5.79: 0x22A054\].
 const CALIBRATION: [u8; 6] = { let ([a, b], [c, d], [e, f]) = (634u16.to_be_bytes(), 649u16.to_be_bytes(), 30u16.to_be_bytes()); [a, b, c, d, e, f] };
 
+/// What a phone needs to charge, and where it belongs.
+///
+/// After the [`CALIBRATION`] it is how much current each activity takes, from which the phone reckons what the
+/// battery has left. The firmware has a table for service shops, and three real phones have the same \[H, 5.79:
+/// 0x32E2A0\]. With erased memory here a phone believes after 31 s that it takes 45 A, and has all bars after
+/// charging for a moment.
+fn charging(firmware: &[u8]) -> Vec<(usize, Vec<u8>)> {
+    const STARTS: [[u8; 5]; 2] = [[100, 75, 100, 100, 100], [100, 94, 86, 82, 78]];
+    let table = firmware.windows(0x52).step_by(4).find(|table| table.starts_with(&STARTS[0]) && table[8..].starts_with(&STARTS[1]));
+    let parts = table.map(|table| [(0x354, table[..7].to_vec()), (0x35B, table[8..0x30].to_vec()), (0x384, [&table[0x30..], &[100]].concat())]);
+    [(CHARGING, CALIBRATION.to_vec())].into_iter().chain(parts.into_iter().flatten()).collect()
+}
+
 /// Do these settings, all of the flash after the firmware, know how to charge? Phones that Nemu made
 /// before 2026-12-28 do not until [`mend_charging`], and say "Not charging" 4 s after "Charging".
 pub(crate) fn can_charge(settings: &[u8]) -> bool {
@@ -86,18 +99,22 @@ pub(crate) fn can_charge(settings: &[u8]) -> bool {
     values.any(|v| ![[0; 2], [0xFF; 2]].iter().any(|none| v[..2] == *none || v[2..] == *none))
 }
 
-/// Give a phone that Nemu made before 2026-12-28 the [`CALIBRATION`] that it lacks. `settings` is all of the
-/// flash after the firmware, of a phone that is off; `size` that of the EEPROM. Nothing is changed, and it
+/// Give a phone that Nemu made before 2026-12-28 what it lacks to charge, see [`charging`]. `settings` is all of
+/// the flash after the firmware, of a phone that is off; `size` that of the EEPROM. Nothing is changed, and it
 /// is false, unless all is as expected: one journal, whose first record and all changes after it have the
-/// right sums, with those 6 bytes erased and never written since.
-pub(crate) fn mend_charging(settings: &mut [u8], size: usize) -> bool {
+/// right sums, with those bytes erased and never written since.
+pub(crate) fn mend_charging(settings: &mut [u8], size: usize, firmware: &[u8]) -> bool {
+    let missing = charging(firmware);
     let sum = |bytes: &[u8]| bytes.iter().fold(0u8, |sum, b| sum.wrapping_add(*b));
     let mut journals = (0..settings.len()).step_by(0x100).filter(|&at| settings[at..].get(6..12) == Some(&HEADER[6..12]));
     let (Some(journal), None) = (journals.next(), journals.next()) else { return false };
     let record = journal + HEADER.len();
     let Some(([0, check, high, low, 0, 0], rest)) = settings[record..].split_first_chunk() else { return false };
     let Some((eeprom, mut changes)) = rest.split_at_checked(size) else { return false };
-    if usize::from(u16::from_be_bytes([*high, *low])) != size || sum(eeprom) != *check || eeprom[CHARGING..][..6] != [0xFF; 6] {
+    if usize::from(u16::from_be_bytes([*high, *low])) != size || sum(eeprom) != *check {
+        return false;
+    }
+    if missing.iter().any(|(at, bytes)| eeprom[*at..][..bytes.len()].iter().any(|&b| b != 0xFF)) {
         return false;
     }
     // Each change: 4 times its length, or 0 and later the length; the sum of the rest; the place; the bytes.
@@ -111,15 +128,17 @@ pub(crate) fn mend_charging(settings: &mut [u8], size: usize) -> bool {
         };
         let Some((change, next)) = body.split_at_checked(2 + length) else { return false };
         let place = usize::from(u16::from_be_bytes([change[0], change[1]]));
-        if sum(change) != *check || place < CHARGING + 6 && CHARGING < place + length {
+        if sum(change) != *check || missing.iter().any(|(at, bytes)| place < at + bytes.len() && *at < place + length) {
             return false;
         }
         changes = next.get(length % 2..).unwrap_or(&[]);
     }
-    let values = &mut settings[record + 6 + CHARGING..][..6];
-    let added = sum(&CALIBRATION).wrapping_sub(sum(values));
-    values.copy_from_slice(&CALIBRATION);
-    settings[record + 1] = settings[record + 1].wrapping_add(added);
+    for (at, bytes) in missing {
+        let values = &mut settings[record + 6 + at..][..bytes.len()];
+        let added = sum(&bytes).wrapping_sub(sum(values));
+        values.copy_from_slice(&bytes);
+        settings[record + 1] = settings[record + 1].wrapping_add(added);
+    }
     true
 }
 
@@ -148,17 +167,8 @@ pub(crate) fn new_phone(size: usize, firmware: &[u8]) -> Vec<u8> {
     let mut eeprom = vec![0xFF; size];
     // Net Monitor, a display for technicians, is off.
     eeprom[0x57C] = 0;
-    eeprom[CHARGING..][..6].copy_from_slice(&CALIBRATION);
-    // How much current each activity takes, from which the phone reckons what the battery has left.
-    // The firmware has a table for service shops, and three real phones have the same \[H, 5.79:
-    // 0x32E2A0\]. With erased memory here a phone believes after 31 s that it takes 45 A, and has all
-    // bars after charging for a moment.
-    const STARTS: [[u8; 5]; 2] = [[100, 75, 100, 100, 100], [100, 94, 86, 82, 78]];
-    if let Some(table) = firmware.windows(0x52).step_by(4).find(|table| table.starts_with(&STARTS[0]) && table[8..].starts_with(&STARTS[1])) {
-        eeprom[0x354..0x35B].copy_from_slice(&table[..7]);
-        eeprom[0x35B..0x383].copy_from_slice(&table[8..0x30]);
-        eeprom[0x384..0x3A6].copy_from_slice(&table[0x30..]);
-        eeprom[0x3A6] = 100;
+    for (at, bytes) in charging(firmware) {
+        eeprom[at..][..bytes.len()].copy_from_slice(&bytes);
     }
     // The volume of calls, 0 to 9, that of accessories, and more that three real phones have alike
     // \[M\]. With erased memory here the keys cannot turn it down.
@@ -215,13 +225,24 @@ mod tests {
     /// Where the bytes of the EEPROM begin.
     const EEPROM: usize = HEADER.len() + 6;
 
-    /// All settings of a phone with this journal, as Nemu made them until 2026-12-28: without the calibration.
+    /// With a table of what each activity takes.
+    fn firmware() -> Vec<u8> {
+        let mut table = [50; 0x52];
+        table[..5].copy_from_slice(&[100, 75, 100, 100, 100]);
+        table[8..13].copy_from_slice(&[100, 94, 86, 82, 78]);
+        [&[0; 0x100][..], &table].concat()
+    }
+
+    /// All settings of a phone with this journal, as Nemu made them until 2026-12-28: without what it needs to charge.
     fn old(new: &[u8], changes: &[u8]) -> Vec<u8> {
         let mut journal = new.to_vec();
-        let values = &mut journal[EEPROM + CHARGING..][..6];
-        let less = values.iter().fold(0u8, |sum, v| sum.wrapping_add(0xFFu8.wrapping_sub(*v)));
-        values.fill(0xFF);
-        journal[HEADER.len() + 1] = journal[HEADER.len() + 1].wrapping_add(less);
+        for (at, bytes) in charging(&firmware()) {
+            let values = &mut journal[EEPROM + at..][..bytes.len()];
+            assert_eq!(values, bytes);
+            let less = values.iter().fold(0u8, |sum, v| sum.wrapping_add(0xFFu8.wrapping_sub(*v)));
+            values.fill(0xFF);
+            journal[HEADER.len() + 1] = journal[HEADER.len() + 1].wrapping_add(less);
+        }
         let mut settings = vec![0xFF; 0x3_0000];
         settings[0x1_0000..][..journal.len()].copy_from_slice(&journal);
         settings[0x1_0000 + journal.len()..][..changes.len()].copy_from_slice(changes);
@@ -238,23 +259,31 @@ mod tests {
 
     #[test]
     fn an_old_phone_learns_to_charge_once() {
-        let new = new_phone(SIZE, &[]);
-        let changes = [change(0x498, &[1, 2, 3]), change(0x1000, &[7; 100]), change(0x262, &[5; 2]), change(0x26A, &[6; 2])].concat();
+        let new = new_phone(SIZE, &firmware());
+        let changes = [change(0x498, &[1, 2, 3]), change(0x1000, &[7; 100]), change(0x262, &[5; 2]), change(0x26A, &[6; 2]), change(0x383, &[1]), change(0x3A7, &[1])].concat();
         let mut phone = old(&new, &changes);
         assert!(!can_charge(&phone));
-        assert!(mend_charging(&mut phone, SIZE) && can_charge(&phone));
+        assert!(mend_charging(&mut phone, SIZE, &firmware()) && can_charge(&phone));
         let mut expected = vec![0xFF; 0x3_0000];
         expected[0x1_0000..][..new.len()].copy_from_slice(&new);
         expected[0x1_0000 + new.len()..][..changes.len()].copy_from_slice(&changes);
         assert!(phone == expected, "as a new phone, and nothing else");
-        assert!(!mend_charging(&mut phone, SIZE) && phone == expected);
+        assert!(!mend_charging(&mut phone, SIZE, &firmware()) && phone == expected);
+    }
+
+    #[test]
+    fn a_firmware_without_the_table_gives_only_the_calibration() {
+        let mut phone = old(&new_phone(SIZE, &firmware()), &[]);
+        let before = phone.clone();
+        assert!(mend_charging(&mut phone, SIZE, &[]) && can_charge(&phone));
+        assert_eq!(phone.iter().zip(&before).filter(|(a, b)| a != b).count(), 7);
     }
 
     #[test]
     fn other_settings_stay_as_they_are() {
-        let new = new_phone(SIZE, &[]);
+        let new = new_phone(SIZE, &firmware());
         let good = old(&new, &change(0x498, &[1, 2, 3]));
-        let mut with = vec![vec![0xFF; 0x3_0000], vec![], good[..0x1_4000].to_vec(), old(&new, &change(CHARGING as u16 + 5, &[1])), old(&new, &change(0x200, &[0xFF; 0x80]))];
+        let mut with = vec![vec![0xFF; 0x3_0000], vec![], good[..0x1_4000].to_vec(), old(&new, &change(CHARGING as u16 + 5, &[1])), old(&new, &change(0x3A6, &[1])), old(&new, &change(0x200, &[0xFF; 0x80]))];
         // a sum of the record, a byte of it, one of the values, a change's sum, its length, and a second journal
         for (at, value) in [(HEADER.len() + 1, 1), (EEPROM + 0x700, 0x55), (EEPROM + CHARGING, 0), (new.len() + 1, 9), (new.len(), 0xFC)] {
             let mut phone = good.clone();
@@ -267,7 +296,7 @@ mod tests {
         with.push(two);
         for (n, phone) in with.into_iter().enumerate() {
             let mut after = phone.clone();
-            assert!(!mend_charging(&mut after, SIZE) && after == phone, "{n}");
+            assert!(!mend_charging(&mut after, SIZE, &firmware()) && after == phone, "{n}");
         }
     }
 }

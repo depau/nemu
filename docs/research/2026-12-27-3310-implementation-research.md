@@ -536,9 +536,10 @@ charges with 0xFF. For all of this it needs two parts of the factory's settings,
 
 Bars before and after charging for 3 s to 10 min are the same now, from 0 to 100 percent. When full, after some 3 minutes at
 4.1 V, the bars stand still; no message was seen. Phones that Nemu made before 2026-12-28 lack both parts. At its next
-start such a phone gets the first one, 6 bytes and their sum, if its settings are otherwise as expected; decided by the user on
-2026-12-28. It is saved at once, and the phone as it was stays in `state.before-charging`. Without the second part the bars show
-full after a charge until the next start \[M, 40 % of the battery\]. One whose settings are not as expected is not told of a charger.
+start such a phone gets them, 88 bytes and their sum, if its settings are otherwise as expected; decided by the user on
+2026-12-28, first for the first part, then for both: with the first part alone the bars show full after a charge until
+the next start \[M, 40 % of the battery\]. It is saved at once, and the phone as it was stays in `state.before-charging`.
+One whose settings are not as expected is not told of a charger.
 
 **Voltage** (6.39) \[M, run\]: at 3.2 V "Battery low" after ten minutes, at 3.1 V "Battery empty" and off after eight. At 3.2 V and below it does not start.
 
