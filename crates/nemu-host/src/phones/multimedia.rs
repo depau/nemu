@@ -30,6 +30,12 @@ struct Multimedia {
     data: Vec<u8>,
 }
 
+/// The time in a message, for the phone. It should be that of Greenwich, and the phone shows it by its own time zone. But the
+/// zone of a phone in Nemu stays at Greenwich, while its clock shows our local time.
+fn shown(at: u64) -> u64 {
+    at.saturating_add_signed(i64::from(time().1) * 15 * 60)
+}
+
 fn valid_id(id: &str) -> bool { id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()) }
 
 fn files(folder: &Path) -> Vec<PathBuf> {
@@ -176,7 +182,7 @@ impl Centre {
         let at = time().0;
         let mut written = Vec::new();
         for (to, folder) in targets {
-            let message = Multimedia { data: pdu.retrieve(&id, &self.number, &to, at).ok_or(0x83u8)?, id: id.clone(), from: self.number.clone(), to, at };
+            let message = Multimedia { data: pdu.retrieve(&id, &self.number, &to, shown(at)).ok_or(0x83u8)?, id: id.clone(), from: self.number.clone(), to, at };
             let path = folder.join(format!("{id}-{}.json", self.number));
             if message.write(&path).is_err() {
                 for path in written { let _ = fs::remove_file(path); }
@@ -191,7 +197,7 @@ impl Centre {
     fn report(&self, message: &Multimedia) {
         if Pdu::read(&message.data).and_then(|p| p.field(0x86)) != Some(&[0x80][..]) { return; }
         let Some((_, dir, _)) = self.folder.with_number(&message.from) else { return };
-        let Some(texts) = mms::push(&mms::delivery(&message.id, &message.to, time().0)) else { return };
+        let Some(texts) = mms::push(&mms::delivery(&message.id, &message.to, shown(time().0))) else { return };
         for text in texts {
             let report = Message { from: NEMU.into(), at: time(), content: Content::Text(text, None), remote: None };
             put(&dir.join(super::BOX), &report, (super::WAITING, super::FROM_ONE));
@@ -238,7 +244,7 @@ fn give(folder: &Folder, phone: &str, write: impl FnOnce(&str, &str, u64) -> Res
     if code(&d) != "RM-561" { return Err("this phone cannot receive MMS".into()); }
     if !room(&dir.join(BOX), NEMU, false) { return Err("too many multimedia messages wait for this phone".into()); }
     let (id, to, at) = (random_id()?, text(&d, "number").to_owned(), time().0);
-    let message = Multimedia { data: write(&id, &to, at)?, id, from: NEMU.into(), to, at };
+    let message = Multimedia { data: write(&id, &to, shown(at))?, id, from: NEMU.into(), to, at };
     message.write(&dir.join(BOX).join(format!("{}-{NEMU}.json", message.id))).map_err(failed)
 }
 
