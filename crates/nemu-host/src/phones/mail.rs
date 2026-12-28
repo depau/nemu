@@ -20,6 +20,7 @@ use nemu_group::{PhoneEntry, TextEvent, TextPacket};
 use crate::range::Range;
 use sha2::{Digest, Sha256};
 
+use super::calls::Calls;
 use super::*;
 
 /// Nemu's own number: its name on the keys.
@@ -441,6 +442,7 @@ pub(crate) struct Mail {
     look: Instant,
     outbox_look: Instant,
     resent: HashMap<[u8; 16], Instant>,
+    calls: Calls,
 }
 
 impl Mail {
@@ -451,6 +453,7 @@ impl Mail {
         // run's back.
         let _ = fs::remove_dir_all(dir.join(REALBOX));
         Some(Mail {
+            calls: Calls::new(folder.exchange.clone()),
             folder,
             id: id_bytes(id)?,
             dir,
@@ -472,6 +475,8 @@ impl Mail {
         if let Some(range) = range {
             self.sync(range);
         }
+        let exists = |number: &str| self.phones.iter().any(|p| p.number == number) || self.folder.with_number(number).is_some();
+        self.calls.step(cell, &self.number, exists);
         if let Some(sent) = cell.take_sent() {
             if let Some(answer) = self.accept(sent) {
                 cell.answer_sent(answer);
@@ -494,6 +499,11 @@ impl Mail {
                 None => drop(fs::remove_file(file)), // not one of ours
             }
         }
+    }
+
+    /// Does the phone ring, or is it in a call?
+    pub fn in_call(&self) -> bool {
+        self.calls.any()
     }
 
     fn sync(&mut self, range: &mut Range) {

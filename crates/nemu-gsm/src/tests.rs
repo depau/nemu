@@ -56,7 +56,8 @@ impl Phone {
         self.cell.tune(self.now, Tuned::Common);
         let frame = self.cell.access(self.now, 0xA7);
         let events = self.listen(102);
-        let [Event::Block { channel: Channel::Ccch, data, .. }] = events[..] else { panic!("{events:?}") };
+        // pages may follow
+        let Some(Event::Block { channel: Channel::Ccch, data, .. }) = events.first() else { panic!("{events:?}") };
         // SDCCH/4, colour code 1, channel 20, then the phone's own burst
         assert_eq!(data[..8], [0x2D, 6, 0x3F, 0, 0x20, 0x20, 20, 0xA7]);
         let time = u32::from(data[8]) << 8 | u32::from(data[9]);
@@ -505,11 +506,16 @@ fn the_settings_come_as_a_text_message() {
 impl Phone {
     /// Send a message on the link for text messages, and return the answer when it is complete.
     fn say_mail(&mut self, numbers: &mut (u8, u8), message: &[u8]) -> Vec<Vec<u8>> {
+        self.say_on(0x0C, numbers, message)
+    }
+
+    fn say_on(&mut self, link: u8, numbers: &mut (u8, u8), message: &[u8]) -> Vec<Vec<u8>> {
+        let (link_up, link_down) = (link | 1, link | 3);
         let (sent, got) = numbers;
         let parts: Vec<_> = message.chunks(20).collect();
         let (mut heard, mut partial) = (vec![], vec![]);
         let mut take = |block: Block, got: &mut u8| {
-            if block[0] == 0x0F && block[1] & 1 == 0 {
+            if block[0] == link_down && block[1] & 1 == 0 {
                 assert_eq!(block[1] >> 1 & 7, *got);
                 *got = (*got + 1) % 8;
                 partial.extend(&block[3..][..usize::from(block[2] >> 2)]);
@@ -519,12 +525,12 @@ impl Phone {
             }
         };
         for (i, part) in parts.iter().enumerate() {
-            let block = self.say(link::frame(0x0D, *got << 5 | *sent << 1, part, i + 1 < parts.len()));
+            let block = self.say(link::frame(link_up, *got << 5 | *sent << 1, part, i + 1 < parts.len()));
             *sent = (*sent + 1) % 8;
             take(block, got);
         }
         for _ in 0..4 {
-            let block = self.say(link::frame(0x0F, *got << 5 | 1, &[], false));
+            let block = self.say(link::frame(link_down, *got << 5 | 1, &[], false));
             take(block, got);
         }
         heard
@@ -566,6 +572,67 @@ fn a_phone_sends_text_messages() {
     }
     let releases = p.log.iter().filter(|(up, channel, _, block)| !up && *channel == Channel::Sdcch && block[3..6] == messages::RELEASE);
     assert_eq!(releases.count(), 1, "after the last one");
+}
+
+#[test]
+fn a_phone_calls_and_is_called() {
+    let mut p = Phone::new(0);
+    p.cell.take_calls();
+    // still no emergency call
+    call(&mut p, 0x4E);
+    p.cell.tune(p.now, Tuned::Common);
+    assert!(p.cell.take_call().is_none() && !p.cell.can_call());
+    p.call(&REGISTER);
+    p.hear();
+
+    p.call(&[&[5, 0x24, 0x71], &WHO[..]].concat());
+    assert_eq!(p.say(link::frame(1, 0x03, &[], false)), link::frame(3, 0x00, &[5, 0x21], false));
+    let mut numbers = (0, 1);
+    let mut say = |p: &mut Phone, message: &[u8]| p.say_on(0, &mut numbers, message);
+    let setup = [&[3, 0x45, 4, 6, 0x60, 4, 2, 0, 5, 0x81][..], &[0x5E, 5, 0x81, 0x55, 0x15, 0x32, 0xF4, 0x15, 2, 1, 1]].concat();
+    assert_eq!(say(&mut p, &setup), [[0x83, 2]]);
+    assert_eq!(p.cell.take_call(), Some(CallEvent::Dials("5551234".into())));
+    p.cell.other_rings();
+    assert_eq!(say(&mut p, &[]), [[0x83, 1]]);
+    p.cell.other_answers();
+    assert_eq!(say(&mut p, &[]), [[0x83, 7]]);
+    assert!(say(&mut p, &[3, 0x4F]).is_empty());
+    assert_eq!(say(&mut p, &[3, 0x75, 0x2C, 0x35]), [[0x83, 0x36, 0x2C, 0x35]], "a key");
+    assert_eq!(say(&mut p, &setup.iter().enumerate().map(|(i, b)| if i == 0 { 0x13 } else { *b }).collect::<Vec<_>>())[0][..2], [0x93, 0x2A], "a second call");
+    p.cell.hang_up(cause::BUSY);
+    assert_eq!(say(&mut p, &[]), [[0x83, 0x25, 8, 2, 0xE2, 0x80 | 17]]);
+    assert_eq!(say(&mut p, &[3, 0x6D]), [&[0x83, 0x2A][..], &messages::RELEASE]);
+    p.cell.tune(p.now, Tuned::Common);
+    assert_eq!(p.cell.take_call(), None);
+
+    let comes = [&[6, 0x27, 7, 3, 0x33, 0x19, 0xA2][..], &REGISTER[9..18]].concat();
+    for leaves in [false, true] {
+        assert!(p.cell.can_call());
+        p.cell.call("870840");
+        p.call(&comes);
+        let mut numbers = (0, 0);
+        let mut say = |p: &mut Phone, message: &[u8]| p.say_on(0, &mut numbers, message);
+        assert_eq!(say(&mut p, &[]), [[3, 5, 4, 1, 0xA0, 0x34, 1, 0x5C, 4, 0x81, 0x78, 0x80, 0x04]]);
+        assert!(say(&mut p, &[0x83, 8]).is_empty() && say(&mut p, &[0x83, 0x41]).is_empty());
+        assert_eq!(p.cell.take_call(), Some(CallEvent::Rings));
+        if leaves {
+            p.cell.tune(p.now, Tuned::Common);
+            assert_eq!(p.cell.take_call(), Some(CallEvent::Ends(cause::AWAY)));
+            continue;
+        }
+        assert_eq!(say(&mut p, &[0x83, 7]), [[3, 0x0F]]);
+        assert_eq!(p.cell.take_call(), Some(CallEvent::Answers));
+        assert_eq!(say(&mut p, &[0x83, 0x65, 2, 0xE0, 0x90]), [[3, 0x2D]]);
+        assert_eq!(p.cell.take_call(), Some(CallEvent::Ends(cause::NORMAL)));
+        assert_eq!(say(&mut p, &[0x83, 0x2A]), [messages::RELEASE]);
+        p.cell.tune(p.now, Tuned::Common);
+        assert_eq!(p.cell.take_call(), None);
+    }
+
+    p.cell.call("870840");
+    p.listen(2400);
+    assert_eq!(p.cell.take_call(), Some(CallEvent::Ends(cause::AWAY)), "it does not come");
+    assert!(p.cell.can_call());
 }
 
 #[test]

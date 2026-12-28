@@ -5,9 +5,11 @@
 //! No sockets, no threads and no clock: every call gets the guest's time in microseconds, so
 //! the same calls give the same blocks.
 //!
-//! **It connects to nothing by itself.** Calls and everything else are refused. Emergency calls
-//! are forbidden in the system information, so that a phone does not even try, and refused if it
-//! does. Nobody calls the phone either, except the network itself with a text message.
+//! **It connects to nothing by itself.** Emergency calls are forbidden in the system information, so
+//! that a phone does not even try, and refused if it does. What it does not know is refused, too.
+//!
+//! Calls are refused, unless the caller connects them, see [`Cell::take_calls`]. **There is no sound
+//! yet:** a call stays on the channel for signalling.
 //!
 //! Text messages are given to the caller, who says whether there is such a number, and brings the
 //! phone others, see [`Cell::take_texts`] and [`Cell::deliver`].
@@ -24,6 +26,7 @@
 use std::collections::VecDeque;
 
 mod bits;
+mod calls;
 mod gprs;
 mod link;
 mod messages;
@@ -32,10 +35,12 @@ mod packet;
 pub mod smart;
 pub mod text;
 
+use calls::{Call, Next};
 use gprs::Gprs;
 use link::Link;
 use packet::Packets;
 use text::{Heard, Mail, Sent};
+pub use calls::{cause, CallEvent};
 pub use gprs::{HOST, LONGEST, PHONE};
 pub use messages::Network;
 pub use packet::SLOT;
@@ -71,6 +76,10 @@ const CALL: u64 = 6500;
 const CALL_AGAIN: u64 = 13_000;
 /// After a message the network waits so many frames for the next one, before it ends the conversation.
 const MORE: u64 = 51;
+/// A phone that does not come for a telephone call after so many frames cannot be reached: 10 s.
+const COMES_TO_CALL: u64 = 2170;
+/// After the network has hung up, the phone has so many frames to say goodbye: 3 s.
+const GOODBYE: u64 = 650;
 /// A phone that does not say whether it takes a message is let go after so many frames: 30 s.
 const PATIENCE: u64 = 6500;
 /// A phone that has just registered is still starting: it would listen, but never answer. 10 s.
@@ -163,6 +172,11 @@ pub struct Cell {
     ends: Option<u64>,
     /// It is not called before this frame.
     ready: u64,
+    /// The phone may make calls, and gets them. Otherwise they are refused.
+    takes_calls: bool,
+    call: Option<Call>,
+    /// What the phone did with it.
+    call_events: VecDeque<CallEvent>,
     /// When the phone was first called for that, in frames.
     called: Option<u64>,
     /// The number of the phone (IMSI) with its length, from its registration.
@@ -195,6 +209,9 @@ impl Cell {
             delivered: None,
             ends: None,
             ready: 0,
+            takes_calls: false,
+            call: None,
+            call_events: VecDeque::new(),
             called: None,
             identity: vec![],
             packets: Packets::default(),
@@ -240,6 +257,9 @@ impl Cell {
         self.mail = None;
         self.ends = None;
         self.sent = None;
+        if self.call.take_if(|call| !call.waits()).is_some_and(|call| call.goes_on()) {
+            self.call_events.push_back(CallEvent::Ends(cause::AWAY));
+        }
         if tuned != Tuned::Packet {
             self.packets.leave();
         }
@@ -336,6 +356,59 @@ impl Cell {
         self.delivered.take()
     }
 
+    /// Let phones make calls, and call them. The caller then has to look at [`Cell::take_call`].
+    pub fn take_calls(&mut self) {
+        self.takes_calls = true;
+    }
+
+    /// What the phone did next with its call.
+    pub fn take_call(&mut self) -> Option<CallEvent> {
+        self.call_events.pop_front()
+    }
+
+    /// Is the phone there, and has no other call?
+    pub fn can_call(&self) -> bool {
+        self.takes_calls && self.registered && self.call.is_none()
+    }
+
+    /// Call the phone, from this number. Only after [`Cell::can_call`].
+    pub fn call(&mut self, from: &str) {
+        self.called = None;
+        self.call = Some(Call::from(from));
+    }
+
+    /// The phone that this one calls rings.
+    pub fn other_rings(&mut self) {
+        if let Some(call) = &self.call {
+            self.link.send(call.other_rings());
+        }
+    }
+
+    /// Somebody takes the call that this phone makes.
+    pub fn other_answers(&mut self) {
+        if let Some(call) = &self.call {
+            self.link.send(call.other_answers());
+        }
+    }
+
+    /// The other side ends the call, or there is none, for this [`cause`].
+    pub fn hang_up(&mut self, cause: u8) {
+        self.call.take_if(|call| call.waits());
+        if let Some(call) = &mut self.call {
+            self.link.send(call.hang_up(cause));
+            self.ends = Some(self.frame + GOODBYE);
+        }
+    }
+
+    fn follow_call(&mut self, next: Next) {
+        next.say.into_iter().for_each(|message| self.link.send(message));
+        self.call_events.extend(next.tell);
+        if next.done {
+            self.call = None;
+            self.link.send(messages::RELEASE.to_vec());
+        }
+    }
+
     fn answer_mail(&mut self, heard: Heard) {
         match heard {
             Heard::Nothing => return,
@@ -355,7 +428,9 @@ impl Cell {
                 return self.ends = Some(self.frame + MORE);
             }
         }
-        self.link.send(messages::RELEASE.to_vec());
+        if self.call.is_none() {
+            self.link.send(messages::RELEASE.to_vec());
+        }
     }
 
     /// A block from the phone on the packet channel.
@@ -409,11 +484,16 @@ impl Cell {
             self.settings = settings.len();
             settings.into_iter().rev().for_each(|part| self.texts.push_front(part));
         }
-        if self.texts.is_empty() {
+        let telephone = self.call.as_ref().is_some_and(Call::waits);
+        if self.texts.is_empty() && !telephone {
             return false;
         }
         let since = self.called.filter(|since| self.frame <= since + CALL_AGAIN).unwrap_or(self.frame);
         self.called = Some(since);
+        if telephone && self.frame >= since + COMES_TO_CALL {
+            self.call = None;
+            self.call_events.push_back(CallEvent::Ends(cause::AWAY));
+        }
         self.frame < since + CALL
     }
 
@@ -502,7 +582,11 @@ impl Cell {
                 self.link.send(self.network.registered());
                 self.link.send(self.network.names(time));
             }
-            // paging response
+            // paging response, for a call first
+            (messages::RR, 0x27, _) if self.call.as_ref().is_some_and(Call::waits) => {
+                let setup = self.call.as_mut().and_then(Call::arrives);
+                return setup.into_iter().for_each(|setup| self.link.send(setup));
+            }
             (messages::RR, 0x27, _) if !self.texts.is_empty() => {
                 self.mail = Some(Mail::bringing(&self.texts[0]));
                 self.ends = Some(self.frame + PATIENCE);
@@ -523,6 +607,19 @@ impl Cell {
             (messages::MM, 0x24, [service, ..]) if service & 0xF == 1 => {
                 return self.link.send(messages::ACCEPTED.to_vec());
             }
+            (messages::CC, 0x05, _) if self.takes_calls && self.call.is_none() => {
+                if let Some((call, next)) = Call::to(*protocol, body) {
+                    self.call = Some(call);
+                    return self.follow_call(next);
+                }
+                self.link.send(messages::no_call(protocol | 0x80));
+            }
+            (messages::CC, kind, _) if self.call.as_ref().is_some_and(|call| call.is(*protocol)) => {
+                let next = self.call.as_mut().map(|call| call.hear(kind, body)).unwrap_or_default();
+                return self.follow_call(next);
+            }
+            // another call beside the one there is
+            (messages::CC, 0x05, _) if self.call.is_some() => return self.link.send(messages::no_call(protocol | 0x80)),
             // Setup, and emergency setup. The phone's identifier of the call gets the bit for
             // the other side.
             (messages::CC, 0x05 | 0x0E, _) => self.link.send(messages::no_call(protocol | 0x80)),

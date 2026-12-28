@@ -81,7 +81,7 @@ pub fn report(number: u8, to: &str, sent: (u64, i8), arrived: (u64, i8)) -> Vec<
 }
 
 /// A number as [`Text`] has it, or a name of at most 11 letters.
-fn address(number: &str) -> Vec<u8> {
+pub(crate) fn address(number: &str) -> Vec<u8> {
     let (kind, digits) = number.strip_prefix('+').map_or((0x81, number), |rest| (0x91, rest));
     let digits: Option<Vec<u8>> = digits.bytes().map(|c| SIGNS.iter().position(|s| *s == c).map(|i| i as u8)).collect();
     match digits {
@@ -273,7 +273,7 @@ fn submitted(message: &[u8]) -> Option<Sent> {
 }
 
 /// The number with so many digits in these octets.
-fn number_of(kind: u8, count: usize, octets: &[u8]) -> Option<String> {
+pub(crate) fn number_of(kind: u8, count: usize, octets: &[u8]) -> Option<String> {
     let signs = octets.iter().flat_map(|pair| [pair & 0xF, pair >> 4]).take(count);
     let signs: Option<String> = signs.map(|s| SIGNS.get(usize::from(s)).map(|&c| char::from(c))).collect();
     Some(format!("{}{}", if kind >> 4 & 7 == 1 { "+" } else { "" }, signs?))

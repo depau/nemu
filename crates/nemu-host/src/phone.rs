@@ -1290,7 +1290,8 @@ impl Runner {
                 let now = phone.machine.guest_time();
                 // Not only for a moment, see `range`.
                 let still = paused || self.shared.status.lock().unwrap().waiting.is_some();
-                if self.rest.get() && !resting && (still || self.may_rest(&mut phone, &mut times, behind)) {
+                let talks = mail.as_ref().is_some_and(Mail::in_call);
+                if self.rest.get() && !resting && (still || !talks && self.may_rest(&mut phone, &mut times, behind)) {
                     (paused, resting) = (true, true);
                     behind += passed(&mut seen);
                     phone.machine.advance_clock(std::mem::take(&mut behind));

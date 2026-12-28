@@ -37,6 +37,7 @@ use crate::model::{self, known, models, Board, Model};
 use crate::Key;
 use crate::storage::{self, complete, new_identity, reason, saved_dir, Settings, Storage};
 
+mod calls;
 mod export;
 mod card_image;
 mod hardware;
@@ -318,6 +319,8 @@ struct Folder {
     /// For compiled code, if the app gave a private folder.
     code: Option<Arc<code::Cache>>,
     sharing: Arc<Sharing>,
+    /// For calls between the phones here.
+    exchange: Arc<calls::Exchange>,
 }
 
 impl Folder {
@@ -598,6 +601,7 @@ impl Phones {
             quick_start: AtomicBool::new(false),
             code: cache.and_then(code::Cache::new).map(Arc::new),
             sharing: Sharing::new(data.into()),
+            exchange: Arc::default(),
         };
         let lock = folder.lock()?;
         let (firmware, before) = (data.join("firmware").join(&model::first().model), data.join("app_firmware"));
