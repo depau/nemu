@@ -953,8 +953,8 @@ internal object Native {
     /**
      * Send the picture in the file [from] with a [text], which may be "", as a multimedia message from 6368. JPEG, PNG or
      * GIF by its content, at most 280 KB: make a photo smaller first, the display has 240 x 320. Only a phone that
-     * can receive MMS; it needs its internet on and the settings from
-     * Nemu. If it is off, it gets it later. It fetches 280 KB in up to a minute. Slow.
+     * can receive MMS; its user must have saved the settings from Nemu, but its internet may be off. If the phone is off,
+     * it gets the message later. It fetches 280 KB in up to a minute. Slow.
      */
     @Throws(IOException::class)
     external fun sendPhoto(phone: String, from: String, text: String)
