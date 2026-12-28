@@ -353,14 +353,18 @@ fn copy_with(
         }
         Err(error) => return Err(failed(error)),
     };
+    let mut there = Vec::new();
     for app in &selected {
-        let collisions: Vec<_> = target_entries.iter().filter(|entry| belongs_to(&entry.name, app)).collect();
-        if collisions.iter().any(|entry| entry.folder) {
+        let mut collisions = target_entries.iter().filter(|entry| belongs_to(&entry.name, app)).peekable();
+        if collisions.peek().is_some() {
+            there.push(&app.name);
+        }
+        if collisions.any(|entry| entry.folder) {
             return Err(stop(format!("A folder on the target phone uses the name of {}.", app.name)));
         }
-        if !collisions.is_empty() && !overwrite {
-            return Err(stop(format!("{} is already on the target phone. Allow replacing it to copy.", app.name)));
-        }
+    }
+    if !there.is_empty() && !overwrite {
+        return Ok(json!({"copied": 0, "savedGames": 0, "bytes": 0, "there": there}));
     }
 
     let mut base = 0;
@@ -392,7 +396,7 @@ fn copy_with(
 }
 
 /// Copy selected application ids from [`list_apps`]. Existing applications are touched only with
-/// `overwrite`; all collisions are found before the first one is replaced.
+/// `overwrite`; without it nothing is copied if there are any, and `there` has their names.
 pub fn copy_apps(
     source: &Phone,
     target: &Phone,
@@ -581,8 +585,8 @@ mod tests {
         target.add(Store::Card, "Apps/snake_m_old.rms", b"old score".to_vec(), false);
         target.add(Store::Card, "Apps/unrelated.txt", b"keep".to_vec(), false);
         let ids = vec!["memory:predefjava/predefgames/snake.jar".to_string()];
-        let error = copy_with(&source, &target, &ids, true, false, &Progress::default()).unwrap_err();
-        assert!(matches!(error, Stopped::Failed(_)));
+        let asked = copy_with(&source, &target, &ids, true, false, &Progress::default()).unwrap();
+        assert_eq!((&asked["copied"], &asked["there"]), (&json!(0), &json!(["Snake III"])));
         assert_eq!(target.bytes(Store::Card, "Apps/snake_m_old.rms"), Some(b"old score".to_vec()));
         assert_eq!(target.bytes(Store::Card, "Apps/snake.jar"), None);
 

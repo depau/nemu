@@ -276,6 +276,9 @@ data class Ways(
 
     /** Only on Android: let the user allow a USB Bluetooth adapter. */
     val askAdapter: (suspend (String) -> Boolean)? = null,
+
+    /** Null where only one phone can be on. */
+    val apps: AppCopier? = null,
 )
 
 /** What Android alone can do about the location. */

@@ -574,7 +574,8 @@ internal object Native {
      * Begin to copy the application [ids] returned by [listApps] from [source] to [target], which must be
      * of the same family. They go to `Apps` on its memory card if [card], otherwise to Gallery's `Apps` in
      * its memory. Record stores come with them. Existing files of those applications are replaced only if
-     * [overwrite]; without it, any collision fails before anything is copied. Other files are never touched.
+     * [overwrite]; without it, nothing is copied if there are any, and the result has their names, `"there": ["Snake III"]`.
+     * Other files are never touched.
      * Both phones must be on, unpaused, with their cables in Nemu. Returns a [job], with bytes read and
      * written as progress. Its result is
      * `{"copied": 2, "savedGames": 1, "bytes": 530000}`. Cancellation can leave earlier applications copied;

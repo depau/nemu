@@ -34,6 +34,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -165,15 +166,16 @@ fun BatteryPage(entry: Entry, pages: Pages, store: Store) = Box(Modifier.fillMax
 }
 
 @Composable
-private fun Group(title: String, options: @Composable ColumnScope.() -> Unit) {
+fun Group(title: String, options: @Composable ColumnScope.() -> Unit) {
     Section(title, Modifier.padding(16.dp, 16.dp, 16.dp, 4.dp))
     Column(Modifier.selectableGroup(), content = options)
 }
 
 /** One of several, with what it means now at the right. */
 @Composable
-private fun Option(label: String, chosen: Boolean, now: String = "", choose: () -> Unit) = Row(
-    Modifier.fillMaxWidth().selectable(chosen, role = Role.RadioButton, onClick = choose).heightIn(min = 48.dp).padding(horizontal = 16.dp),
+fun Option(label: String, chosen: Boolean, now: String = "", enabled: Boolean = true, choose: () -> Unit) = Row(
+    Modifier.fillMaxWidth().selectable(chosen, enabled, Role.RadioButton, onClick = choose).alpha(if (enabled) 1f else 0.38f)
+        .heightIn(min = 48.dp).padding(horizontal = 16.dp),
     Arrangement.spacedBy(16.dp), Alignment.CenterVertically,
 ) {
     RadioButton(chosen, null)

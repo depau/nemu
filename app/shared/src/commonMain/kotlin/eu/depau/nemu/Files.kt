@@ -71,8 +71,8 @@ fun Files(browser: Browser, modifier: Modifier = Modifier, close: () -> Unit) = 
         Column(Modifier.weight(1f).widthIn(max = 840.dp)) {
             if (spot is Spot.Person) ContactPage(browser, spot.draft)
             else Column {
-                PageBar(if (spot == Spot.Contacts) "Contacts" else "Files", { if (!browser.back()) close() }) {
-                    if (browser.ready) Menu("More") { done ->
+                PageBar(if (spot == Spot.Contacts) "Contacts" else if (spot == Spot.Apps) "Copy apps" else "Files", { if (!browser.back()) close() }) {
+                    if (browser.ready && spot != Spot.Apps) Menu("More") { done ->
                         if (spot == Spot.Contacts) Choice("Export all", done, !browser.contacts.isNullOrEmpty()) {
                             browser.export(browser.contacts.orEmpty(), "${fileName(phone.name)} contacts")
                         } else {
@@ -95,6 +95,7 @@ fun Files(browser: Browser, modifier: Modifier = Modifier, close: () -> Unit) = 
                     else when (spot) {
                         Spot.Top -> Top(browser)
                         is Spot.Folder -> FileList(browser) { asked = it }
+                        Spot.Apps -> AppList(browser, browser.apps!!)
                         else -> ContactList(browser)
                     }
                     if (trouble == null && browser.ready && browser.problem == null) {
@@ -156,6 +157,7 @@ private fun Path(browser: Browser) {
     val parts = buildList<Pair<String, Spot>> {
         add(browser.phone.name to Spot.Top)
         if (spot == Spot.Contacts) add("Contacts" to spot)
+        if (spot == Spot.Apps) add("Copy apps" to spot)
         if (spot is Spot.Folder) {
             var place = spot.place
             val below = mutableListOf<Pair<String, Spot>>()
@@ -203,6 +205,7 @@ private fun Top(browser: Browser) = Column {
     Entry(Icons.Phone, "Phone memory", null) { browser.go(Spot.Folder(Place(false, ""))) }
     Entry(Icons.Card, "Memory card", if (card) null else "No memory card", card) { browser.go(Spot.Folder(Place(true, ""))) }
     Entry(Icons.Person, "Contacts", null) { browser.go(Spot.Contacts) }
+    if (browser.apps != null) Entry(Icons.Copy, "Copy apps to another phone", null) { browser.go(Spot.Apps) }
 }
 
 @Composable
@@ -266,6 +269,20 @@ private fun FileRow(browser: Browser, row: Row, delete: () -> Unit) {
     }
 }
 
+/** A box to tick. */
+@Composable
+fun Tick(label: String, about: String?, on: Boolean, enabled: Boolean = true, set: (Boolean) -> Unit) = Row(
+    Modifier.fillMaxWidth().toggleable(on, enabled, Role.Checkbox, onValueChange = set).alpha(if (enabled) 1f else 0.38f)
+        .heightIn(min = 64.dp).padding(16.dp, 8.dp),
+    Arrangement.spacedBy(16.dp), Alignment.CenterVertically,
+) {
+    Checkbox(on, null)
+    Column(Modifier.weight(1f)) {
+        Text(label, overflow = TextOverflow.Ellipsis, maxLines = 2, style = MaterialTheme.typography.bodyLarge)
+        if (about != null) Dim(about)
+    }
+}
+
 private val PICTURES = setOf("jpg", "jpeg", "png", "gif", "bmp", "wbmp", "svg")
 
 /** "412 kB" */
@@ -289,11 +306,10 @@ fun fileName(name: String) = name.replace(Regex("[/\\\\:*?\"<>|\\p{Cntrl}]"), " 
 @Composable
 private fun CopyingLine(what: Copying, cancel: () -> Unit) = Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
     Column {
-        val to = if (what.toPhone) "the phone" else if (onComputer) "this computer" else "this device"
         val part = what.part
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                "Copying ${what.name} to $to" + if (part == null) "" else ", ${(part * 100).toInt()} %", Modifier.weight(1f),
+                "Copying ${what.name} to ${what.to}" + if (part == null) "" else ", ${(part * 100).toInt()} %", Modifier.weight(1f),
                 overflow = TextOverflow.Ellipsis, maxLines = 2, style = MaterialTheme.typography.bodyMedium,
             )
             TextButton(cancel) { Text("Cancel") }

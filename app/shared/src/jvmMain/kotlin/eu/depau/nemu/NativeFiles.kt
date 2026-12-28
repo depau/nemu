@@ -91,11 +91,15 @@ internal class NativeFiles(private val phone: Long) : PhoneFiles {
         return result
     }
 
-    private suspend fun copy(size: Long, progress: (Float) -> Unit, begin: () -> Long) {
+    private suspend fun copy(size: Long, progress: (Float) -> Unit, begin: () -> Long) =
+        copying { ask({ if (size > 0) progress((it.toFloat() / size).coerceAtMost(1f)) }, begin) }
+
+    /** Do this, which copies files. */
+    suspend fun <T> copying(work: suspend () -> T): T {
         fun count(by: Int) = synchronized(now) { copies += by }
         count(1)
         try {
-            ask({ if (size > 0) progress((it.toFloat() / size).coerceAtMost(1f)) }, begin)
+            return work()
         } finally {
             count(-1)
         }
@@ -106,10 +110,12 @@ internal class NativeFiles(private val phone: Long) : PhoneFiles {
     }
 
     override suspend fun get(file: Place, size: Long, to: String, progress: (Float) -> Unit) =
-        copy(size, progress) { Native.copyFromPhone(phone, file.card, file.path, to) }
+        copy(size, progress) { Native.copyFromPhone(phone, file.card, file.path, to) }.let {}
 
-    override suspend fun put(from: String, file: Place, progress: (Float) -> Unit) =
-        copy(File(from).length(), progress) { Native.copyToPhone(phone, from, file.card, file.path) }.also { changed() }
+    override suspend fun put(from: String, file: Place, progress: (Float) -> Unit) {
+        copy(File(from).length(), progress) { Native.copyToPhone(phone, from, file.card, file.path) }
+        changed()
+    }
 
     private fun changed() = synchronized(now) { changes++ }
 

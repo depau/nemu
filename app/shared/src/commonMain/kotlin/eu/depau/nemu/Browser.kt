@@ -20,12 +20,18 @@ sealed interface Spot {
     data class Folder(val place: Place, val system: Boolean = false) : Spot
     data object Contacts : Spot
 
+    /** Those that can go to another phone. */
+    data object Apps : Spot
+
     /** A new one, or one of the phone's. */
     data class Person(val draft: ContactDraft) : Spot
 }
 
-/** What is being copied, and how much of it is done if that is known. */
-class Copying(val name: String, val toPhone: Boolean, val part: Float?)
+/** What is being copied and where to, and how much of it is done if that is known. */
+class Copying(val name: String, val to: String, val part: Float?)
+
+private const val THE_PHONE = "the phone"
+private val HERE = if (onComputer) "this computer" else "this device"
 
 /** A file on the phone has the name of one that is to be copied there. */
 class Clash(val name: String, val several: Boolean, val answer: CompletableDeferred<Pair<Boolean, Boolean>>)
@@ -53,6 +59,9 @@ class Browser(val phone: Phone, private val ways: Ways, private val scope: Corou
         private set
     var clash by mutableStateOf<Clash?>(null)
         private set
+
+    /** Copying apps to another phone, where two can be on. */
+    val apps = ways.apps?.let { AppCopy(this, it) }
 
     /** The user leaves a contact that he has changed; this goes on. */
     var discards by mutableStateOf<(() -> Unit)?>(null)
@@ -101,7 +110,7 @@ class Browser(val phone: Phone, private val ways: Ways, private val scope: Corou
                     val up = spot.place.parent
                     if (up == GALLERY || up.path.isEmpty()) Spot.Folder(up.copy(path = "")) else Spot.Folder(up, spot.system)
                 }
-                Spot.Contacts -> Spot.Top
+                Spot.Contacts, Spot.Apps -> Spot.Top
                 is Spot.Person -> Spot.Contacts
             },
         )
@@ -125,6 +134,7 @@ class Browser(val phone: Phone, private val ways: Ways, private val scope: Corou
         try {
             when (spot) {
                 is Spot.Folder -> rows = phone.files.rows(spot.place, showSystem, spot.system)
+                Spot.Apps -> apps!!.load()
                 Spot.Contacts -> contacts = phone.files.contacts().sortedBy { it.title.lowercase() }
                 else -> Unit
             }
@@ -133,7 +143,7 @@ class Browser(val phone: Phone, private val ways: Ways, private val scope: Corou
             if (spot != this.spot) return
             rows = null
             // Without a connection, that is said already.
-            if (e.error != "gone") problem = if (e.error == "noCard") "No memory card" else sentence(e.reason)
+            if (e.error != "gone") problem = if (e.error == "noCard") "No memory card" else sentence(e.reason.removeSuffix("."))
         }
     }
 
@@ -178,6 +188,12 @@ class Browser(val phone: Phone, private val ways: Ways, private val scope: Corou
         job?.cancel()
     }
 
+    /** Copy these apps, as [AppCopy] says. */
+    internal fun copyApps(what: String, to: String, work: suspend (progress: (Float) -> Unit) -> Unit) = copy {
+        copying = Copying(what, to, null)
+        work { copying = Copying(what, to, it) }
+    }
+
     fun toPhone(folder: Spot.Folder) = copy {
         val into = target(folder)
         val files = ways.pick(true)
@@ -186,7 +202,7 @@ class Browser(val phone: Phone, private val ways: Ways, private val scope: Corou
             var all: Boolean? = null
             files.forEachIndexed { i, path ->
                 val name = path.substringAfterLast('/').substringAfterLast('\\')
-                copying = Copying(name, true, null)
+                copying = Copying(name, THE_PHONE, null)
                 // The phone does not tell large letters from small ones.
                 val old = there.find { !it.folder && it.name.equals(name, ignoreCase = true) }
                 if (old != null) {
@@ -200,7 +216,7 @@ class Browser(val phone: Phone, private val ways: Ways, private val scope: Corou
                     if (!replace) return@forEachIndexed
                     phone.files.delete(into / old.name, false)
                 }
-                phone.files.put(path, into / name) { copying = Copying(name, true, it) }
+                phone.files.put(path, into / name) { copying = Copying(name, THE_PHONE, it) }
             }
         } finally {
             ways.forget()
@@ -208,8 +224,8 @@ class Browser(val phone: Phone, private val ways: Ways, private val scope: Corou
     }
 
     private suspend fun get(row: Row, to: String) {
-        copying = Copying(row.item.name, false, null)
-        phone.files.get(row.place, row.item.size, to) { copying = Copying(row.item.name, false, it) }
+        copying = Copying(row.item.name, HERE, null)
+        phone.files.get(row.place, row.item.size, to) { copying = Copying(row.item.name, HERE, it) }
     }
 
     fun toDevice(row: Row) = copy { ways.save(row.item.name) { get(row, it) }.let {} }

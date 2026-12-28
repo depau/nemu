@@ -108,6 +108,26 @@ class FakeFiles : PhoneFiles {
     }
 }
 
+/** Apps in memory, by phone. */
+class FakeCopier : AppCopier {
+    val log = mutableListOf<String>()
+    var others by mutableStateOf(listOf<Phone>())
+    val apps = mutableMapOf<Phone, List<PhoneApp>>()
+
+    /** Copying waits for this. */
+    var gate = CompletableDeferred(Unit)
+    override fun others(phone: Phone) = others.filter { it !== phone }
+    override suspend fun list(phone: Phone) = apps[phone].orEmpty()
+    override suspend fun copy(from: Phone, to: Phone, apps: List<PhoneApp>, card: Boolean, replace: Boolean, progress: (Float) -> Unit): List<String> {
+        log += "copy ${apps.map { it.name }} card=$card replace=$replace"
+        progress(0.4f)
+        gate.await()
+        val there = this.apps[to].orEmpty().map { it.name }.filter { name -> apps.any { it.name == name } }
+        if (there.isEmpty() || replace) this.apps[to] = this.apps[to].orEmpty().filter { it.name !in there } + apps
+        return if (replace) emptyList() else there
+    }
+}
+
 class FakePreferences(vararg known: Pair<String, Any>) : Preferences {
     val values = mutableMapOf(*known)
     override fun boolean(name: String, default: Boolean) = values[name] as Boolean? ?: default

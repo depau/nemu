@@ -317,6 +317,25 @@ class Phones(private val scope: CoroutineScope) : Store {
         return NativePhone(handle, entry, this, scope, device(handle)).also { open[entry.id] = it }
     }
 
+    /** Copies apps between the phones that are open here. */
+    val apps = object : AppCopier {
+        override fun others(phone: Phone) = open.values.filter { it !== phone && it.status.state.on && "cable" in it.model.can }
+
+        override suspend fun list(phone: Phone): List<PhoneApp> =
+            Json.parseToJsonElement(job({}) { Native.listApps((phone as NativePhone).handle) }).jsonArray.map { it.jsonObject }.map {
+                PhoneApp(it.text("id"), it.text("name"), it.text("version"), it.long("size"), it.boolean("saved"), it.textOrNull("reason"), it.textOrNull("download"))
+            }
+
+        override suspend fun copy(from: Phone, to: Phone, apps: List<PhoneApp>, card: Boolean, replace: Boolean, progress: (Float) -> Unit): List<String> {
+            val (source, target) = from as NativePhone to to as NativePhone
+            val ids = apps.map { it.id }.toTypedArray()
+            val result = source.nativeFiles.copying {
+                target.nativeFiles.copying { job(progress) { Native.copyApps(source.handle, target.handle, ids, card, replace) } }
+            }
+            return Json.parseToJsonElement(result).jsonObject.texts("there")
+        }
+    }
+
     /** Whether another phone than this one is on. */
     fun others(phone: NativePhone) = open.values.any { it !== phone && it.status.state.on }
 

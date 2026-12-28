@@ -55,7 +55,7 @@ class NativePhone internal constructor(
         private set
     private var lcd by mutableStateOf(newLcd(model.width, model.height))
     override val picture get() = lcd.bitmap
-    private val nativeFiles = NativeFiles(handle)
+    internal val nativeFiles = NativeFiles(handle)
     override val files: PhoneFiles get() = nativeFiles
 
     /** Counts what Nemu has changed in its files. */

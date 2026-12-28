@@ -276,6 +276,7 @@ private class Desk(private val data: File) {
         preferences = preferences,
         haptics = Haptics.None,
         quickStart = phones::quickStart,
+        apps = phones.apps,
     )
 }
 
