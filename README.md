@@ -46,6 +46,10 @@ On x86-64 and ARM64, Nemu translates the phone's code while it runs, which makes
 - docs/hardware-bringup.md — reviving your physical phones (batteries, cables, dumping)
 - docs/research/ — raw research reports, each with sources, confidence levels and blocked URLs
 
+## CI
+
+`.github/workflows` is for GitHub Actions: tests for each change, on Linux, Windows, macOS and in Node, and packages without firmware for each tag. Tests that need firmware skip and say so.
+
 ## License
 
 Code: GPL-3.0-or-later. What is from others, and thanks: docs/credits.md. Docs: CC-BY-SA-4.0. See docs/architecture.md for the reuse rules this implies (notably: djr's GPL-2-only emulator is documentation-only reference — no code copying).

@@ -72,7 +72,10 @@ class NativeTest {
 
     @Test
     fun phones() {
-        if (library == null || firmware == null) return
+        if (library == null || firmware == null) {
+            println("skipped: set the system properties nemu.library and nemu.firmware to run NativeTest")
+            return
+        }
         System.load(File(library).absolutePath)
         assertFailsWith<IllegalStateException> { Native.phones() }
 

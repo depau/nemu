@@ -1,0 +1,63 @@
+# Packages for computers, without firmware, as artifacts of the run. Makes no release.
+name: packages
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions: { contents: read }
+
+env:
+  CARGO_INCREMENTAL: '0'
+
+jobs:
+  # They are drawn with programs that are easy to get only on Linux.
+  skins:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with: { distribution: temurin, java-version: '21' }
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      - run: sudo apt-get update && sudo apt-get install -y librsvg2-bin && cargo install --locked resvg
+      - run: ./gradlew :shared:renderSkins
+        working-directory: app
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: skins, path: app/shared/build/skins }
+
+  package:
+    needs: skins
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, tasks: ':desktop:packageDeb :desktop:packageRpm' }
+          - { os: windows-latest, tasks: ':desktop:packageMsi' }
+          - { os: macos-latest, tasks: ':desktop:packageDmg' } # arm64
+          - { os: macos-15-intel, tasks: ':desktop:packageDmg' }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with: { distribution: temurin, java-version: '21' }
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev rpm
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: skins, path: app/shared/build/skins }
+      - run: ./gradlew ${{ matrix.tasks }} -x :shared:renderSkins
+        shell: bash
+        working-directory: app
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nemu-${{ matrix.os }}
+          path: |
+            app/desktop/build/compose/binaries/main/*/*.deb
+            app/desktop/build/compose/binaries/main/*/*.rpm
+            app/desktop/build/compose/binaries/main/*/*.msi
+            app/desktop/build/compose/binaries/main/*/*.dmg
+          if-no-files-found: error
