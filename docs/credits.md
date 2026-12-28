@@ -3,7 +3,9 @@
 Nemu would have been much harder to make without the work of others. This page names the open source
 projects that it took code from, and those whose documents, sources or measurements it learned from.
 
-Nemu itself is GPL-3.0-or-later, its documents are CC-BY-SA-4.0.
+Nemu itself is GPL-3.0-or-later, its documents are CC-BY-SA-4.0. Names, logos and pictures from
+the phones' software belong to Nokia and are not under Nemu's licences; that includes the logos on
+the drawn phones.
 
 ## Code and artwork
 

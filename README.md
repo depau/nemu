@@ -4,6 +4,8 @@ nemu emulates classic Nokia mobile phones so their **real retail firmware** boot
 
 Nemu is a work in progress without releases: it is published as code to read and build, not as a product to try. Things may change or break at any time.
 
+<img src="docs/pictures/2700-classic.png" alt="Nokia 2700 classic in Nemu" width="260"> <img src="docs/pictures/3310.png" alt="Nokia 3310 in Nemu" width="260">
+
 Targets:
 
 | Phone | Year | Platform | SoC / CPU | What works in Nemu |
@@ -60,3 +62,5 @@ On x86-64 and ARM64, Nemu translates the phone's code while it runs, which makes
 ## License
 
 Code: GPL-3.0-or-later. What is from others, and thanks: docs/credits.md. Docs: CC-BY-SA-4.0. See docs/architecture.md for the reuse rules this implies (notably: djr's GPL-2-only emulator is documentation-only reference — no code copying).
+
+Names, logos and pictures from the phones' software belong to Nokia and are not under Nemu's licences; that includes the logos on the drawn phones.
