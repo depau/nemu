@@ -501,6 +501,11 @@ impl Mail {
         }
     }
 
+    /// The call, see [`Calls::talks`].
+    pub fn calls(&mut self) -> &mut Calls {
+        &mut self.calls
+    }
+
     /// Does the phone ring, or is it in a call?
     pub fn in_call(&self) -> bool {
         self.calls.any()

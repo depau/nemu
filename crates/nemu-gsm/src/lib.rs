@@ -8,8 +8,8 @@
 //! **It connects to nothing by itself.** Emergency calls are forbidden in the system information, so
 //! that a phone does not even try, and refused if it does. What it does not know is refused, too.
 //!
-//! Calls are refused, unless the caller connects them, see [`Cell::take_calls`]. **There is no sound
-//! yet:** a call stays on the channel for signalling.
+//! Calls are refused, unless the caller connects them, see [`Cell::take_calls`]. A call stays on
+//! the channel for signalling: the host carries the sound from phone to phone.
 //!
 //! Text messages are given to the caller, who says whether there is such a number, and brings the
 //! phone others, see [`Cell::take_texts`] and [`Cell::deliver`].

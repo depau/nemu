@@ -426,6 +426,11 @@ earpiece, through the DSP: the halfwords 0xAE and 0xB0 of the shared memory are 
 loud, taken over with the next command at 0x30000. The digits have the tones of any telephone, 5 is 770 and 1336 Hz; the
 other keys 900 Hz \[H\].
 
+**Calls** need no channel for speech here. The phone rings on the channel for signalling if the setup has the element
+"signal", otherwise it waits for one for speech \[M, 6.39\]. When the call is answered, the firmware switches the sound on by
+itself: command 8 of the DSP at 0xA8, 0x860B, with the bits 0x0201 \[H, bitplane; M\]. Nemu does not look at that, it
+knows when a call is connected.
+
 Register 0x1E is not a loudness but the width of the buzzer's pulses, in 256ths of a period: MADos plays samples of 8 bits
 with it \[H\]. The firmware has five widths for each semitone, one for each volume (5.79: table at 0x32C9F8, 5 bytes a
 note): 11, 17, 25, 34 and 71 for 2093 Hz, but 4, 7, 11, 16 and 92 or similar for others. They make up for the buzzer's

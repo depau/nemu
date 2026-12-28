@@ -579,6 +579,11 @@ impl Dct3Machine {
         self.hardware.borrow_mut().dsp.fbus.as_mut().map_or(Vec::new(), |fbus| fbus.take(now))
     }
 
+    /// The volume that the user chose for calls, 0 to 9.
+    pub fn call_volume(&self) -> u8 {
+        self.hardware.borrow().dsp.volume()
+    }
+
     /// What the phone played since the last call, in order; empty unless
     /// [`Dct3Machine::set_outputs`] is on. Only the last 1024 events are kept.
     pub fn take_outputs(&mut self) -> VecDeque<Event> {

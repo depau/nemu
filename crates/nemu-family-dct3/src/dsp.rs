@@ -108,6 +108,11 @@ impl Dsp {
         (self.word(0x0B6), [self.word(0x0AE), self.word(0x0B0)])
     }
 
+    /// The volume of the earpiece in a call, 0 to 9: 0xBE says how many steps below the loudest \[M, tried with 6.39\].
+    pub(crate) fn volume(&self) -> u8 {
+        9 - (self.word(0x0BE) as u8).min(9)
+    }
+
     pub(crate) fn poll(&mut self, now: u64) -> Lines {
         let mut lines = Lines::default();
         if now < self.due {

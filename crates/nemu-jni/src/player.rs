@@ -1,7 +1,7 @@
 //! Plays the sound of open phones on a computer, and lets them hear its microphone.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -21,6 +21,17 @@ const RETRY: Duration = Duration::from_secs(5);
 struct Player {
     stop: AtomicBool,
     silent: AtomicBool,
+    /// Its phone listens to its microphone.
+    listens: AtomicBool,
+}
+
+/// The phone whose key was pressed last.
+static USED: AtomicI64 = AtomicI64::new(0);
+
+/// A key of this phone was pressed. Two phones that both listen, in a call with each other, have only one microphone:
+/// this one hears it now.
+pub fn use_phone(handle: i64) {
+    USED.store(handle, Ordering::Relaxed);
 }
 
 static PLAYERS: LazyLock<Mutex<HashMap<i64, Arc<Player>>>> = LazyLock::new(Mutex::default);
@@ -40,7 +51,7 @@ pub fn play(handle: i64, phone: Arc<Phone>, on: bool) {
         let its = player.clone();
         // A thread, because a stream must stay in one on some systems.
         thread::spawn(move || {
-            run(&its, &phone);
+            run(handle, &its, &phone);
             PLAYERS.lock().unwrap().retain(|_, p| !Arc::ptr_eq(p, &its));
         });
         player
@@ -52,7 +63,7 @@ pub fn silent(handle: i64) -> bool {
     PLAYERS.lock().unwrap().get(&handle).is_some_and(|p| p.silent.load(Ordering::Relaxed))
 }
 
-fn run(player: &Player, phone: &Arc<Phone>) {
+fn run(handle: i64, player: &Player, phone: &Arc<Phone>) {
     // It has failed since the phone began to listen.
     let (mut microphone, mut deaf) = (None::<Microphone>, false);
     let (mut output, mut again, mut seen) = (None::<sound::Sound>, Instant::now(), 0);
@@ -68,7 +79,10 @@ fn run(player: &Player, phone: &Arc<Phone>) {
             output.play(phone.with_status(|s| s.state.awake() || s.state == State::Starting));
         }
         // Only while the phone listens: the system shows its user that somebody does.
-        let listens = phone.with_status(|s| s.wants_microphone);
+        let mut listens = phone.with_status(|s| s.wants_microphone);
+        player.listens.store(listens, Ordering::Relaxed);
+        let used = USED.load(Ordering::Relaxed);
+        listens &= used == handle || !PLAYERS.lock().unwrap().get(&used).is_some_and(|p| p.listens.load(Ordering::Relaxed));
         deaf &= listens;
         if !listens || microphone.as_ref().is_some_and(Microphone::lost) {
             deaf |= listens;

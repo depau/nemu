@@ -13,7 +13,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
 use chrono::Local;
-use nemu_core::{CameraFrame, Plane};
+use nemu_core::{CameraFrame, Event, Output, Plane};
 use nemu_family_rap::{clock::ClockAdvance, identity::Oddity, RapMachine, Restart};
 use nemu_usb::files::{Error, Outcome, Place, Request};
 use nemu_group::PhoneEntry;
@@ -56,6 +56,8 @@ const RINGING: Duration = Duration::from_secs(70);
 const AGAIN: Duration = Duration::from_secs(60);
 /// While the phone stands still, look so often whether others say something over Bluetooth.
 const LISTEN: Duration = Duration::from_millis(10);
+/// The sound of a call may pile up so far, in samples of the phone's clock: 0.2 s.
+const EAR: u64 = nemu_core::SAMPLE_RATE / 5;
 /// Ask the phone for its next alarm so often, in seconds of its time, for when the user pauses it.
 const ASK_ALARM: u64 = 60;
 /// Before it rests, the phone runs for so long, in milliseconds of its time: it answers when its next
@@ -1279,6 +1281,8 @@ impl Runner {
         // The phone's time at `wall` was `base`. Its clock runs like ours from there.
         let (mut wall, mut base, mut paced) = (Instant::now(), 0, false);
         let mut heard = false;
+        // How far the sound of a call is there, on the phone's clock.
+        let mut ear = 0;
         let mut mail = self.shared.owner.mail();
         let mut looks = false;
         let mut dating = phone.machine.rap().is_some() && self.shared.owner.needs_date();
@@ -1609,11 +1613,26 @@ impl Runner {
             if let Some(machine) = phone.machine.rap_mut().filter(|_| !heard_now.is_empty()) {
                 machine.hear(&heard_now);
             }
+            let mut listens = phone.machine.rap().is_some_and(RapMachine::wants_microphone);
+
+            let mut outputs = phone.machine.take_outputs();
+            if let Some(calls) = mail.as_mut().map(Mail::calls).filter(|calls| calls.talks()) {
+                let (volume, muted) = phone.machine.call_sound();
+                listens |= !muted;
+                if !muted {
+                    calls.say(&heard_now);
+                }
+                let (samples, now) = (calls.listen(volume), model.hz.samples(guest));
+                // One piece behind the other; one that comes too far behind the phone is left out.
+                ear = ear.max(now);
+                if !samples.is_empty() && ear < now + EAR {
+                    let length = samples.len() as u64 * nemu_core::SAMPLE_RATE / 8000;
+                    outputs.push_back(Event { at: ear, output: Output::Samples { voice: true, samples } });
+                    ear += length;
+                }
+            }
             heard_now.clear();
             drop(heard_now);
-            let listens = phone.machine.rap().is_some_and(RapMachine::wants_microphone);
-
-            let outputs = phone.machine.take_outputs();
             let mut mixer = self.shared.mixer.lock().unwrap();
             mixer.push(model.hz.samples(guest), outputs);
             if mixer.quiet {

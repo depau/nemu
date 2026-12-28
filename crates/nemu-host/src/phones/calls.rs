@@ -2,6 +2,9 @@
 //!
 //! Each running phone has a line, under its number. One that is off, stands still, or runs in
 //! another process does not look at its line, and cannot be reached.
+//!
+//! The sound goes the same way: what the microphone of one phone hears is played by the other. So neither the
+//! network nor the phones' DSPs need channels and codecs for speech.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -14,11 +17,13 @@ const DEAD: Duration = Duration::from_secs(2);
 /// So long a phone rings at most.
 const PATIENCE: Duration = Duration::from_secs(60);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 enum Signal {
     Calls,
     Rings,
     Answers,
+    /// 8000 samples in a second.
+    Sound(Vec<i16>),
     Ends(u8),
 }
 
@@ -41,20 +46,43 @@ struct Other {
 }
 
 /// What a running phone has to do with it.
-pub(super) struct Calls {
+pub(crate) struct Calls {
     exchange: Arc<Exchange>,
     number: String,
     other: Option<Other>,
+    /// What the other phone has heard and this one has not played yet.
+    ear: Vec<i16>,
 }
 
 impl Calls {
-    pub fn new(exchange: Arc<Exchange>) -> Self {
-        Calls { exchange, number: String::new(), other: None }
+    pub(super) fn new(exchange: Arc<Exchange>) -> Self {
+        Calls { exchange, number: String::new(), other: None, ear: Vec::new() }
     }
 
     /// Is there a call?
     pub fn any(&self) -> bool {
         self.other.is_some()
+    }
+
+    /// Is somebody at both ends?
+    pub fn talks(&self) -> bool {
+        self.other.as_ref().is_some_and(|other| other.answered)
+    }
+
+    /// The microphone has heard this.
+    pub fn say(&self, samples: &[i16]) {
+        if self.talks() && !samples.is_empty() {
+            self.tell(Signal::Sound(samples.into()));
+        }
+    }
+
+    /// What the other phone's microphone has heard, at one of the volumes from 0 to 9.
+    pub fn listen(&mut self, volume: u8) -> Vec<i16> {
+        // 2 dB a step, not measured
+        let gain = 10f32.powf(-0.1 * f32::from(9 - volume.min(9)));
+        let mut samples = std::mem::take(&mut self.ear);
+        samples.iter_mut().for_each(|s| *s = (f32::from(*s) * gain) as i16);
+        samples
     }
 
     fn tell(&self, signal: Signal) {
@@ -129,6 +157,7 @@ impl Calls {
                     cell.other_answers();
                     self.other.iter_mut().for_each(|other| other.answered = true);
                 }
+                Signal::Sound(samples) => self.ear.extend(samples),
                 Signal::Ends(cause) => self.end(cell, cause),
             }
         }
@@ -177,5 +206,27 @@ mod tests {
         first.step(&mut cell, "222222", |_| true);
         assert!(!first.any());
         assert_eq!(exchange.0.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn sound_goes_over_only_while_both_talk() {
+        let exchange: Arc<Exchange> = Arc::default();
+        let mut cell = Cell::new(Network::default());
+        let mut calls = ["222222", "333333"].map(|number| {
+            let mut calls = Calls::new(exchange.clone());
+            calls.step(&mut cell, number, |_| true);
+            calls
+        });
+        let [first, second] = &mut calls;
+        first.begin("333333".into(), true);
+        second.begin("222222".into(), false);
+        first.say(&[1000]);
+        for one in [&mut *first, &mut *second] {
+            one.other.as_mut().unwrap().answered = true;
+        }
+        first.say(&[10_000, -10_000]);
+        second.step(&mut cell, "333333", |_| true);
+        assert_eq!(second.listen(4), [3162, -3162]);
+        assert!(second.listen(9).is_empty());
     }
 }

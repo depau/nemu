@@ -548,6 +548,8 @@ fn setTarget(env, phone: jlong, percent: jint) -> () {
 fn key(env, phone: jlong, key: jint, down: jboolean) -> () {
     let key = usize::try_from(key).ok().and_then(|i| Key::ALL.get(i)).ok_or(Fault::Caller("there is no such key"))?;
     open(phone)?.key(*key, down != 0);
+    #[cfg(not(target_os = "android"))]
+    player::use_phone(phone);
     Ok(())
 }
 

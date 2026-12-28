@@ -1421,6 +1421,11 @@ impl RapMachine {
         self.dsp.lock().unwrap().listens()
     }
 
+    /// In a call: the volume that the user chose, 0 to 9, and whether he has muted the microphone.
+    pub fn call_sound(&self) -> (u8, bool) {
+        self.dsp.lock().unwrap().call_sound
+    }
+
     /// What the host's microphone has heard since the last call: 8000 samples in a second of the phone's time, one channel.
     /// Ignored unless [`RapMachine::wants_microphone`]. The phone hears silence where there is nothing. An input like a
     /// key press.

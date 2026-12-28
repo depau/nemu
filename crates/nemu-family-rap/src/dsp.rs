@@ -59,6 +59,10 @@
 //! | 0x3B, 0x3D | connect, disconnect | the same, and a status |
 //! | 0x3F, 0x51 | routing, effects | a status |
 //!
+//! 0x1B sets up blocks, each with a number, its length and the content \[M, tried in a call with 09.98\]. Block 2 has at 2
+//! the volume in a call, 0 to 9, and block 4 at 1 the bit 0x20 when the user has muted the microphone. The sound of a
+//! call itself is not in these messages; the host carries it, see [`crate::RapMachine::call_sound`].
+//!
 //! Music is 48 kHz stereo: blocks of 240 samples left, then 240 right, 24 bits in 32.
 //! The microphone is that of the host, see [`crate::RapMachine::hear`]: 8 kHz, one channel, 16 bits, in blocks of
 //! 160 samples in the last buffer. The firmware was never seen to use the other one. The table at the start of the IRAM says how far each stream has got (0xF011E30C) \[M\], in milliseconds \[H\].
@@ -287,6 +291,8 @@ pub struct DspState {
     pub(crate) requests: Requests,
     speech: Speech,
     pub(crate) microphone: Microphone,
+    /// In a call: the volume, and whether the microphone is muted.
+    pub(crate) call_sound: (u8, bool),
     /// The radio, if there is a network.
     pub(crate) radio: Option<Radio>,
     /// When line 23 goes up next.
@@ -307,6 +313,20 @@ pub struct DspState {
     pub(crate) log: bool,
     /// Every ISI message so far, in order, if `log` is set.
     pub messages: Vec<Message>,
+}
+
+/// What the blocks of a message 0x1B say about a call.
+fn set_up((volume, muted): &mut (u8, bool), mut blocks: &[u8]) {
+    while let [_, number, high, low, rest @ ..] = blocks {
+        let length = usize::from(u16::from_be_bytes([*high, *low])).saturating_sub(4);
+        let Some((content, rest)) = rest.split_at_checked(length) else { return };
+        match (number, content) {
+            (2, [_, _, _, level, ..]) => *volume = *level,
+            (4, [_, bits, ..]) => *muted = bits & 0x20 != 0,
+            _ => {}
+        }
+        blocks = rest;
+    }
 }
 
 impl DspState {
@@ -504,6 +524,9 @@ impl DspState {
                 }
             }
         }
+        if let [MEDIUM, DEVICE, _, AUDIO, _, _, _, _, _, 0x1B, _, _, blocks @ ..] = &bytes[..] {
+            set_up(&mut self.call_sound, blocks);
+        }
         if let [MEDIUM, DEVICE, from, speech::RESOURCE, _, _, to, object, body @ ..] = &bytes[..] {
             let who = [*from, DEVICE, *object, *to];
             if !self.listens() {
@@ -697,6 +720,20 @@ impl Component for Dsp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Blocks that 09.98 sent in a call: at the volume 3, and when the user muted the microphone.
+    #[test]
+    fn volume_and_mute_of_a_call() {
+        let mut call = (0, false);
+        set_up(&mut call, &[0, 1, 0, 8, 0, 0, 0, 0, 0, 2, 0, 20, 0, 1, 0, 3, 0, 1, 0xFF, 0xEC, 0xFF, 0xEC, 16, 0, 0, 0, 0, 0, 0, 4, 0, 8, 12, 0, 0, 0]);
+        assert_eq!(call, (3, false));
+        set_up(&mut call, &[0, 1, 0, 8, 0, 0, 0, 0, 0, 4, 0, 8, 12, 0x20, 0, 0]);
+        assert_eq!(call, (3, true));
+        for nonsense in [&[0, 2, 0, 0][..], &[0, 4, 0, 4], &[0, 2, 0xFF, 0xFF, 1], &[0, 2, 0]] {
+            set_up(&mut call, nonsense);
+        }
+        assert_eq!(call, (3, true));
+    }
 
     #[test]
     fn a_message_is_a_tone_a_vibration_or_neither() {

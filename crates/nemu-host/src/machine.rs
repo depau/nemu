@@ -169,6 +169,14 @@ impl AnyMachine {
         }
     }
 
+    /// In a call: the volume, 0 to 9, and whether the microphone is muted. The 3310 cannot do that.
+    pub fn call_sound(&self) -> (u8, bool) {
+        match self {
+            Rap(m) => m.call_sound(),
+            Dct3(m) => (m.call_volume(), false),
+        }
+    }
+
     pub fn take_outputs(&mut self) -> VecDeque<Event> {
         match self {
             Rap(m) => m.take_outputs(),
