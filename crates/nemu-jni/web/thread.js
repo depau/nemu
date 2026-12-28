@@ -120,16 +120,17 @@ function call(name, returns, args) {
 
 /** Tell the page whatever changes about a phone, until it is closed. The page takes one thing after the other. */
 function watch(phone, taken) {
-  let seen = 0n, shown = 0, texts = null, size = 16384;
+  let seen = 0n, shown = 0, texts = null, results = 0, size = 16384;
   try {
     while (true) {
       const { value: count } = call("waitForChange", "long", [phone, seen, 1000]);
       if (count < 0n) return;
       seen = count;
       const status = call("status", "void", [phone, { out: "int", size: 12 }]).outs[0];
-      const now = { status, serial: status[6], picture: null, texts: null, cameraNotice: call("cameraNotice", "string", [phone]).value };
+      const now = { status, serial: status[6], picture: null, texts: null, results: null, cameraNotice: call("cameraNotice", "string", [phone]).value };
       now.progress = call("progress", "void", [phone, { out: "long", size: 2 }]).outs[0];
       if (texts !== status[7]) { texts = status[7]; now.texts = call("texts", "string", [phone]).value; }
+      if (results !== status[11]) { results = status[11]; now.results = call("results", "string", [phone]).value; }
       while (status[6] !== shown) {
         try {
           const { value, outs } = call("picture", "int", [phone, { out: "bytes", size }, shown]);

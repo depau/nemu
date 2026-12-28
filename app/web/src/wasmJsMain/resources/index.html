@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Nemu</title>
+  <style>
+    html, body, #nemu { margin: 0; height: 100%; background: #101418; color: #e0e2e8; overflow: hidden }
+    #loading { position: fixed; inset: 0; display: grid; place-items: center; font: 16px sans-serif }
+  </style>
+</head>
+<body>
+  <div id="nemu"></div>
+  <div id="loading">Nemu is loading…</div>
+  <script type="module">
+    globalThis.nemuNative = async () => (await import("./native/nemu.js")).start(new URL("./native/", location));
+  </script>
+  <script type="module" src="nemu-app.js"></script>
+</body>
+</html>

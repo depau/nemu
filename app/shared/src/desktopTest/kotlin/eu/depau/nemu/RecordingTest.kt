@@ -31,7 +31,7 @@ class RecordingTest {
         data.deleteRecursively()
         try {
             val phones = Phones(CoroutineScope(SupervisorJob() + Dispatchers.Default))
-            runBlocking { phones.setUp(data.path, "$data/cache", firmware, { FileSkins(File(data, "skins"), it) }, "probe", null) }
+            runBlocking { phones.setUp(data.path, "$data/cache", firmware, { FileSkins("$data/skins", it) }, "probe", null) }
             val model = phones.models.first { it.id == "RM-561" }
             // The firmware of the property may be a folder of links, which the app does not follow.
             val files = File(firmware).walk().filter { it.isFile }.toList()

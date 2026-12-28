@@ -52,7 +52,7 @@ import kotlinx.coroutines.runBlocking
 class FileSkinsTest {
     private val folder = createTempDirectory().toFile()
     private val other = Model("NHM-5", "Nokia 3310", 84, 48, RM561.keys)
-    private val skins = listOf(other, RM561).associateWith { FileSkins(File(folder, "skins"), it) }
+    private val skins = listOf(other, RM561).associateWith { FileSkins("$folder/skins", it) }
     private val wears = Entry("snake", "Snake phone", RM561, "org.example.blue")
     private val store = FakeStore(wears).apply {
         models = listOf(other, RM561)
@@ -129,7 +129,7 @@ class FileSkinsTest {
                 }
                 val preferences = FakePreferences()
                 val screen = PhoneScreenState(phone, preferences, Haptics.None)
-                setContent { Face(screen, FileSkins(folder, model)) }
+                setContent { Face(screen, FileSkins(folder.path, model)) }
                 waitUntil(timeoutMillis = 10_000) { screen.drawn && onAllNodesWithTag("display").fetchSemanticsNodes().size == 1 }
                 val display = onNodeWithTag("display")
                 val before = display.fetchSemanticsNode().size
@@ -162,7 +162,7 @@ class FileSkinsTest {
             var loaded by mutableStateOf<LoadedSkin?>(null)
             val phone = FakePhone(model = model)
             setContent {
-                LaunchedEffect(Unit) { loaded = FileSkins(folder, model).load(BUILT_IN_SKINS.getValue(model.id)) }
+                LaunchedEffect(Unit) { loaded = FileSkins(folder.path, model).load(BUILT_IN_SKINS.getValue(model.id)) }
                 // Only the key areas count here, not a tap on the display.
                 loaded?.let { Box(Modifier.testTag("face")) { SkinFace(it, phone, Keypad(phone, Haptics.None) { false }, {}) {} } }
             }

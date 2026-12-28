@@ -12,4 +12,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "nemu"
-include(":shared", ":android", ":desktop")
+include(":shared", ":android", ":desktop", ":web")

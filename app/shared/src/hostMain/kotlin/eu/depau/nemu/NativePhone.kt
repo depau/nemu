@@ -4,7 +4,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import kotlin.concurrent.Volatile
 import kotlin.math.roundToInt
 import kotlin.time.Clock
 import kotlin.time.TimeSource
@@ -237,8 +236,10 @@ class NativePhone internal constructor(
     private var videoJob: Job? = null
     private var videoError: String? = null
     private var pendingVideoNotice: String? = null
-    @Volatile internal var videoStopRequested = false
-    @Volatile internal var videoStarted = false
+
+    // Whoever writes the video looks at them from another thread.
+    internal var videoStopRequested by mutableStateOf(false)
+    internal var videoStarted by mutableStateOf(false)
 
     /** The button only requests a stop. The job owns draining, finalizing and saving. */
     internal fun recordOrSave(save: suspend (String, suspend (String) -> Unit) -> Boolean): Boolean {

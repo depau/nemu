@@ -352,8 +352,35 @@ const page = {
     await leave(node);
     return new Blob(parts);
   },
-  /** At once: it is never half written. */
+  /** The names of the folders in this one. */
+  folders({ path }) {
+    const { node } = find(path, false);
+    return [...node?.names ?? []].filter(([, of]) => of.names).map(([name]) => name);
+  },
+  async remove({ path }) {
+    const { node, parent, name } = find(path, false);
+    if (!node) return;
+    parent.names.delete(name);
+    changed(parent);
+    keep();
+    const all = async (node) => { if (!node.names) return drop(node); for (const of of node.names.values()) await all(of); };
+    await all(node);
+  },
+  /** To a name that is free. */
+  rename({ path, to }) {
+    const from = find(path), there = find(to, false);
+    if (there.node) fail(EXIST);
+    from.parent.names.delete(from.name);
+    there.parent.names.set(there.name, from.node);
+    dirty = true;
+    keep();
+  },
+  /** At once: it is never half written. The folders are made. */
   async write({ path, bytes }) {
+    path.split("/").slice(1, -1).reduce((node, name) => {
+      if (!node.names.has(name)) node.names.set(name, folder());
+      return node.names.get(name);
+    }, root);
     const { node: before, parent, name, lasting } = find(path, false);
     const node = create(lasting);
     await use(node);

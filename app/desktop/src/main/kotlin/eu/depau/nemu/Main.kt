@@ -186,7 +186,7 @@ private class Desk(private val data: File) {
         } catch (_: java.net.UnknownHostException) {
             ""
         }
-        phones.setUp(data.path, cacheFolder()?.path, bundled?.path, { FileSkins(File(data, "skins"), it) }, computer, null)
+        phones.setUp(data.path, cacheFolder()?.path, bundled?.path, { FileSkins("$data/skins", it) }, computer, null)
         phones.translate(!start.noJit)
         phones.quickStart(start.quickStart || preferences.boolean(QUICK_START, false))
         follow(start)

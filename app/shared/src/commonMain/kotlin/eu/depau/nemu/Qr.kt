@@ -90,7 +90,7 @@ internal fun message(bytes: ByteArray, version: Int): BooleanArray {
 
 /** The dark modules of the smallest QR code that says [text], row by row. */
 internal fun qr(text: String): BooleanArray {
-    val bytes = text.toByteArray(Charsets.ISO_8859_1)
+    val bytes = ByteArray(text.length) { if (text[it].code < 256) text[it].code.toByte() else '?'.code.toByte() }
     val version = (0..4).firstOrNull { 12 + bytes.size <= DATA[it] } ?: return qr(text.take(96))
     val side = 21 + 4 * version
     val dark = BooleanArray(side * side)

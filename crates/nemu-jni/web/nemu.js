@@ -114,6 +114,9 @@ class Nemu {
   scratch = (name) => `/tmp/${this.#scratch++}-${name.replaceAll("/", "_")}`;
   /** A Blob, or null if there is no such file. */
   read = (path) => this.#later((id) => this.#files.postMessage({ id, what: "read", path }));
+  folders = (path) => this.#later((id) => this.#files.postMessage({ id, what: "folders", path }));
+  remove = (path) => this.#later((id) => this.#files.postMessage({ id, what: "remove", path }));
+  rename = (path, to) => this.#later((id) => this.#files.postMessage({ id, what: "rename", path, to }));
   write = (path, bytes) => this.#later((id) => this.#files.postMessage({ id, what: "write", path, bytes }));
 
   /** Play this phone. Browsers want the user to do something first: it begins with the next key or click. */

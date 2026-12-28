@@ -74,7 +74,7 @@ val PANEL_WIDTH = 320.dp
 /** Milliseconds as `m:ss` or `mm:ss`, the length of a recording so far. */
 internal fun howLong(millis: Long): String {
     val all = millis / 1000
-    return "%d:%02d".format(all / 60, all % 60)
+    return "${all / 60}:${"${all % 60}".padStart(2, '0')}"
 }
 
 /** What the panel asks for that needs a question or changes something outside it. */

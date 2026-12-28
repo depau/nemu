@@ -11,12 +11,7 @@ import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import eu.depau.nemu.resources.Res
-import java.io.ByteArrayOutputStream
-import java.io.File
-import java.io.IOException
-import java.util.zip.ZipFile
 import kotlin.math.roundToInt
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.withContext
@@ -25,16 +20,16 @@ import org.jetbrains.compose.resources.decodeToImageBitmap
 /** One for all models, because a skin can be for several. */
 private var changed by mutableIntStateOf(0)
 
-/** The built-in skins, from the app, and those that the user has added, from a folder each in `added`. */
-class FileSkins(private val added: File, private val model: Model) : Skins {
+/** The built-in skins, from the app, and those that the user has added, from a folder each in the folder [added]. */
+class FileSkins(private val added: String, private val model: Model) : Skins {
     override val changes get() = changed
-    override suspend fun all(): List<Skin> = withContext(Dispatchers.IO) {
-        val own = added.listFiles().orEmpty().filter { it.isDirectory }.map { it.name }.sorted()
+    override suspend fun all(): List<Skin> = withContext(slow) {
+        val own = foldersIn(added).sorted()
         (listOfNotNull(BUILT_IN_SKINS[model.id]) + own).mapNotNull { id ->
             try {
                 manifest(id)
-            } catch (e: IOException) {
-                println("skin $id: ${e.message}")
+            } catch (e: Refused) {
+                println("skin $id: ${e.reason}")
                 null
             }
         }
@@ -42,18 +37,18 @@ class FileSkins(private val added: File, private val model: Model) : Skins {
 
     private suspend fun manifest(id: String): Skin {
         val (skin, problems) = readManifest(read(id, "skin.json").decodeToString(), model)
-        if (skin == null || skin.id != id) throw IOException("damaged: $problems")
+        if (skin == null || skin.id != id) throw Refused("damaged: $problems")
         return skin
     }
 
     private suspend fun read(id: String, file: String): ByteArray =
-        if (id in BUILT_IN_SKINS.values) Res.readBytes("files/skins/$id/$file") else File(File(added, id), file).readBytes()
+        if (id in BUILT_IN_SKINS.values) Res.readBytes("files/skins/$id/$file") else readFile("$added/$id/$file") ?: throw Refused("no $file")
 
     private suspend fun picture(skin: Skin, layer: Skin.Layer) = read(skin.id, layer.file).decodeToImageBitmap()
 
     override suspend fun load(id: String): LoadedSkin? {
         if (id == LARGE_KEYS) return null
-        return withContext(Dispatchers.IO) {
+        return withContext(slow) {
             val skin = manifest(id)
             // All at the same time: nothing is on the screen before they are there.
             val (idle, pressed, overlay, lit) = listOf(skin.idle, skin.pressed, skin.overlay, skin.lit)
@@ -62,7 +57,7 @@ class FileSkins(private val added: File, private val model: Model) : Skins {
         }
     }
 
-    override suspend fun preview(skin: Skin, width: Int): ImageBitmap = withContext(Dispatchers.IO) {
+    override suspend fun preview(skin: Skin, width: Int): ImageBitmap = withContext(slow) {
         val scale = width / skin.size.width
         val small = ImageBitmap(width, (skin.size.height * scale).roundToInt().coerceAtLeast(1))
         val canvas = Canvas(small)
@@ -75,28 +70,27 @@ class FileSkins(private val added: File, private val model: Model) : Skins {
         small
     }
 
-    override suspend fun check(path: String): SkinCandidate = withContext(Dispatchers.IO) {
-        val file = File(path)
-        val work = File(added.path + ".new")
-        work.deleteRecursively()
+    override suspend fun check(path: String): SkinCandidate = withContext(slow) {
+        val file = nameOf(path)
+        val work = "$added.new"
+        deleteAll(work)
         fun refuse(name: String, vararg problems: String) = SkinCandidate(name, null, problems.toList(), null)
         try {
-            ZipFile(file).use { zip ->
-                val text = zip.read("skin.json", MAX_MANIFEST)
+            withZip(path) { read ->
+                val text = read("skin.json", MAX_MANIFEST)
                 val (skin, problems) = readManifest(text.decodeToString(), model)
-                if (skin == null) return@withContext refuse(file.name, *problems.toTypedArray())
+                if (skin == null) return@withZip refuse(file, *problems.toTypedArray())
                 val same = all().find { it.id == skin.id }
                 if (skin.builtIn)
-                    return@withContext refuse(skin.name, "This skin has the same id as ${(same ?: skin).name}, which is built in and cannot be replaced.")
-                work.mkdirs()
-                File(work, "skin.json").writeBytes(text)
+                    return@withZip refuse(skin.name, "This skin has the same id as ${(same ?: skin).name}, which is built in and cannot be replaced.")
+                writeInside(work, "skin.json", text)
                 val broken = skin.layers.filter { layer ->
                     try {
-                        val picture = zip.read(layer.file, MAX_PICTURE)
+                        val picture = read(layer.file, MAX_PICTURE)
                         val (width, height) = pictureSize(picture)
-                        if (width.toLong() * height > MAX_PIXELS) throw IOException("$width x $height is too large")
+                        if (width.toLong() * height > MAX_PIXELS) throw Refused("$width x $height is too large")
                         picture.decodeToImageBitmap()
-                        File(work, layer.file).writeBytes(picture)
+                        writeInside(work, layer.file, picture)
                         false
                     } catch (e: Exception) { // whatever a decoder makes of a stranger's file
                         println("skin ${skin.id}: ${layer.file}: $e")
@@ -106,24 +100,23 @@ class FileSkins(private val added: File, private val model: Model) : Skins {
                 if (broken.isEmpty()) SkinCandidate(skin.name, skin, emptyList(), same)
                 else refuse(skin.name, *broken.map { "${skin.name} is damaged: ${it.file} cannot be read." }.toTypedArray())
             }
-        } catch (e: IOException) {
-            println("skin $path: $e")
-            refuse(file.name, "${file.name} is not a skin. A skin is a zip file with a skin.json in it.")
+        } catch (e: Refused) {
+            println("skin $path: ${e.reason}")
+            refuse(file, "$file is not a skin. A skin is a zip file with a skin.json in it.")
         }
     }
 
     override suspend fun install(candidate: SkinCandidate) {
-        withContext(Dispatchers.IO) {
-            val to = File(added, candidate.skin!!.id)
-            to.deleteRecursively()
-            added.mkdirs()
-            if (!File(added.path + ".new").renameTo(to)) throw Refused("$to cannot be written")
+        withContext(slow) {
+            val to = "$added/${candidate.skin!!.id}"
+            deleteAll(to)
+            moveTo("$added.new", to)
         }
         changed++
     }
 
     override suspend fun remove(skin: Skin) {
-        withContext(Dispatchers.IO) { File(added, skin.id).deleteRecursively() }
+        withContext(slow) { deleteAll("$added/${skin.id}") }
         changed++
     }
 }
@@ -132,21 +125,3 @@ class FileSkins(private val added: File, private val model: Model) : Skins {
 private const val MAX_MANIFEST = 1 shl 20
 private const val MAX_PICTURE = 32 shl 20
 private const val MAX_PIXELS = 50_000_000
-
-private fun ZipFile.read(name: String, most: Int): ByteArray {
-    val entry = getEntry(name) ?: throw IOException("no $name")
-    // What the zip says about the size may be a lie.
-    val out = ByteArrayOutputStream()
-    getInputStream(entry).use { from ->
-        val buffer = ByteArray(1 shl 16)
-        while (true) {
-            val count = from.read(buffer)
-            if (count < 0) return out.toByteArray()
-            out.write(buffer, 0, count)
-            if (out.size() > most) throw IOException("$name is too large")
-        }
-    }
-}
-
-/** Width and height, without decoding the picture. */
-internal expect fun pictureSize(picture: ByteArray): Pair<Int, Int>

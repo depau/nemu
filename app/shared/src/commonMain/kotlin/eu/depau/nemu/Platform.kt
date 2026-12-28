@@ -15,6 +15,12 @@ expect fun textOf(entry: ClipEntry): String
 /** Or throw [Refused]. */
 expect suspend fun writeFile(path: String, bytes: ByteArray)
 
+/** Large files, too. */
+internal expect suspend fun copyFile(from: String, to: String)
+
+/** [use] gets the path of a file with these bytes, which is deleted then. */
+internal expect suspend fun withTemporary(bytes: ByteArray, use: suspend (String) -> Unit)
+
 /** For the name of a file: "2026-12-27 14.32.05". */
 expect fun now(): String
 

@@ -23,9 +23,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import java.io.File
 import kotlin.math.min
 
 /** Messages stay in Rust; these are plain text and decoded previews, never executable content. */
@@ -73,7 +70,7 @@ sealed interface Attachment {
 }
 
 /** A part name from a stranger: only the last path part, without control characters, or "attachment". */
-fun partName(name: String) = File(name).name.filterNot(Char::isISOControl).ifEmpty { "attachment" }
+fun partName(name: String) = name.trimEnd('/').substringAfterLast('/').filterNot(Char::isISOControl).ifEmpty { "attachment" }
 
 /** A bounded block of a received tune. No tune is built into Nemu. */
 class TunePcm(private val notes: List<TuneNote>, private val rate: Int = 24_000) {
@@ -430,11 +427,6 @@ private fun MessagePicture(message: Message) {
     }
 }
 
-/** A copy whose blocking parts run off the UI thread. */
-internal suspend fun copyFile(from: String, to: String) = withContext(Dispatchers.IO) {
-    File(from).inputStream().use { input -> File(to).outputStream().use { input.copyTo(it) } }
-}
-
 /** The largest photo that goes as one multimedia message. */
 internal const val PHOTO_BYTES = 280 * 1024
 
@@ -541,11 +533,6 @@ private fun sendPictures(pages: Pages, store: Store, ways: Ways, entry: Entry, f
         if (pages.sending.isEmpty()) ways.forget()
         pages.say("Sent to ${entry.name}" + if (smaller) ", made smaller to fit a message" else "")
     }
-
-private suspend fun withTemporary(bytes: ByteArray, use: suspend (String) -> Unit) {
-    val file = withContext(Dispatchers.IO) { File.createTempFile("nemu", ".jpg").apply { writeBytes(bytes) } }
-    try { use(file.path) } finally { file.delete() }
-}
 
 /** One line of the choices of the send sheet, with its radio. */
 @Composable

@@ -123,7 +123,7 @@ class NemuApp : Application() {
     suspend fun prepare() = preparing.withLock {
         if (isPrepared) return@withLock
         val bundled = withContext(Dispatchers.IO) { bundled() }
-        val skins = File(filesDir, "skins")
+        val skins = File(filesDir, "skins").path
         phones.setUp(dataDir.path, codeCacheDir.path, bundled?.path, { FileSkins(skins, it) }, Build.MODEL, null)
         // The firmware is in the phones' own folder now. The storage of the phone is taken at its first start.
         withContext(Dispatchers.IO) { bundled?.listFiles(File::isFile)?.forEach(File::delete) }

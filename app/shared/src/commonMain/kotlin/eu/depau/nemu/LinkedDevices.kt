@@ -430,7 +430,7 @@ private fun ShowingCode(exchange: Exchange, say: (String) -> Unit) {
         scope.launch { clipboard.setClipEntry(clipOf(exchange.link)) }
         say("Code copied")
     }, Modifier.padding(16.dp, 0.dp)) { Text("Copy code") }
-    Dim("Valid for ${exchange.secondsLeft / 60}:${"%02d".format(exchange.secondsLeft % 60)}", Modifier.padding(horizontal = 16.dp))
+    Dim("Valid for ${exchange.secondsLeft / 60}:${"${exchange.secondsLeft % 60}".padStart(2, '0')}", Modifier.padding(horizontal = 16.dp))
     Dim("Keep Nemu open here until the other device is linked.", Modifier.padding(16.dp, 4.dp))
 }
 

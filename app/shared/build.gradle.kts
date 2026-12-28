@@ -1,4 +1,5 @@
 import org.gradle.kotlin.dsl.support.serviceOf
+import org.jetbrains.kotlin.gradle.ExperimentalWasmDsl
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -40,6 +41,8 @@ kotlin {
     jvm("desktop") {
         compilerOptions { jvmTarget = JvmTarget.JVM_17 }
     }
+    @OptIn(ExperimentalWasmDsl::class)
+    wasmJs { browser() }
 
     sourceSets {
         commonMain.dependencies {
@@ -66,6 +69,7 @@ kotlin {
             implementation(libs.sentry.android)
             implementation(libs.sentry.android.ndk)
         }
+        wasmJsMain.get().kotlin.srcDir("src/hostMain/kotlin")
         commonMain.get().kotlin.srcDir(buildInfo)
         getByName("desktopMain").dependsOn(jvmMain)
         getByName("androidDeviceTest").dependencies {
@@ -103,5 +107,5 @@ val renderSkins = tasks.register("renderSkins") {
 
 compose.resources {
     packageOfResClass = "eu.depau.nemu.resources"
-    customDirectory("jvmMain", renderSkins.map { layout.buildDirectory.dir("skins").get() })
+    for (side in listOf("jvmMain", "wasmJsMain")) customDirectory(side, renderSkins.map { layout.buildDirectory.dir("skins").get() })
 }

@@ -11,6 +11,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Date
 import java.util.Locale
+import java.util.zip.ZipFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
@@ -118,6 +119,38 @@ internal suspend fun replaceFile(path: String, bytes: ByteArray) = slowly {
     new.writeBytes(bytes)
     if (!new.renameTo(File(path))) throw IOException("$path cannot be written")
 }
+
+internal fun foldersIn(path: String) = File(path).listFiles().orEmpty().filter { it.isDirectory }.map { it.name }
+internal fun deleteAll(path: String) {
+    File(path).deleteRecursively()
+}
+
+/** Into this folder, which is made. */
+internal fun writeInside(folder: String, name: String, bytes: ByteArray) = File(File(folder).apply { mkdirs() }, name).writeBytes(bytes)
+
+/** To a place that is free. */
+internal fun moveTo(from: String, to: String) {
+    File(to).parentFile.mkdirs()
+    if (!File(from).renameTo(File(to))) throw Refused("$to cannot be written")
+}
+
+/** [work] gets what reads a file in this zip that has at most so many bytes, or throws [Refused]. */
+internal suspend fun <T> withZip(path: String, work: suspend (read: suspend (name: String, most: Int) -> ByteArray) -> T): T = try {
+    ZipFile(path).use { zip ->
+        work { name, most ->
+            val entry = zip.getEntry(name) ?: throw Refused("no $name")
+            // What the zip says about the size may be a lie.
+            val bytes = zip.getInputStream(entry).use { it.readNBytes(most + 1) }
+            if (bytes.size > most) throw Refused("$name is too large")
+            bytes
+        }
+    }
+} catch (e: IOException) {
+    throw Refused(e.message.orEmpty())
+}
+
+/** Width and height, without decoding the picture. */
+internal expect fun pictureSize(picture: ByteArray): Pair<Int, Int>
 
 private fun at(time: Long) = Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault())
 private fun english(pattern: String) = DateTimeFormatter.ofPattern(pattern, Locale.ENGLISH)

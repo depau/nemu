@@ -1,0 +1,248 @@
+package eu.depau.nemu
+
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key as Button
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.ComposeViewport
+import kotlin.js.ExperimentalWasmJsInterop
+import kotlin.js.JsAny
+import kotlin.js.JsArray
+import kotlin.js.Promise
+import kotlin.js.js
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.await
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalWasmJsInterop::class)
+private fun startNative(): Promise<NativePage> = js("globalThis.nemuNative()")
+@OptIn(ExperimentalWasmJsInterop::class)
+private fun choose(several: Boolean): Promise<JsArray<JsAny>> = js(
+    """new Promise((tell) => {
+        const input = Object.assign(document.createElement("input"), { type: "file", multiple: several });
+        input.onchange = () => tell([...input.files]);
+        input.oncancel = () => tell([]);
+        input.click();
+    })""",
+)
+@OptIn(ExperimentalWasmJsInterop::class)
+private fun nameOfFile(file: JsAny): String = js("file.name")
+@OptIn(ExperimentalWasmJsInterop::class)
+private fun typeOfFile(file: JsAny): String = js("file.type")
+@OptIn(ExperimentalWasmJsInterop::class)
+private fun sizeOfFile(file: JsAny): Double = js("file.size")
+@OptIn(ExperimentalWasmJsInterop::class)
+private fun download(blob: JsAny, name: String) {
+    js("""{
+        const link = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: name });
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+    }""")
+}
+@OptIn(ExperimentalWasmJsInterop::class)
+private fun onLeaving(hidden: () -> Unit, asks: () -> Boolean) {
+    js("""{
+        document.addEventListener("visibilitychange", () => { if (document.hidden) hidden(); });
+        addEventListener("beforeunload", (e) => { if (asks()) e.preventDefault(); });
+    }""")
+}
+@OptIn(ExperimentalWasmJsInterop::class)
+private fun stored(name: String): String? = js("localStorage.getItem('nemu.' + name)")
+@OptIn(ExperimentalWasmJsInterop::class)
+private fun store(name: String, value: String) { js("localStorage.setItem('nemu.' + name, value)") }
+@OptIn(ExperimentalWasmJsInterop::class)
+private fun loaded() { js("document.getElementById('loading')?.remove()") }
+
+private object WebPreferences : Preferences {
+    override fun boolean(name: String, default: Boolean) = stored(name)?.toBooleanStrictOrNull() ?: default
+    override fun float(name: String, default: Float) = stored(name)?.toFloatOrNull() ?: default
+    override fun set(name: String, value: Boolean) = store(name, value.toString())
+    override fun set(name: String, value: Float) = store(name, value.toString())
+}
+
+/** A file that the user has chosen. Rust reads it where it is. */
+@OptIn(ExperimentalWasmJsInterop::class)
+private class WebChosen(private val file: JsAny) : Chosen {
+    override val name = nameOfFile(file)
+    override val size = sizeOfFile(file).toLong()
+    override val type = typeOfFile(file)
+    override suspend fun <T> open(use: suspend (String) -> T): T {
+        val path = copy()
+        try {
+            return use(path)
+        } finally {
+            Native.page.forget(path)
+        }
+    }
+    override suspend fun copy(): String = Native.page.offer(file, name).await<kotlin.js.JsString>().toString()
+}
+
+private const val KEYBOARD_KNOWN = "keyboard_known"
+
+/** Nemu in a page of a browser. Like on Android, one phone can be on. */
+@OptIn(ExperimentalWasmJsInterop::class)
+private class WebApp(val scope: CoroutineScope) {
+    val phones = Phones(scope)
+    val pages = Pages(Page.Home, scope)
+    var opened by mutableStateOf<NativePhone?>(null)
+
+    /** The only phone that can be on. None after it was deleted. */
+    val current get() = opened?.takeIf { phones.running(it.id) === it }
+
+    /** Why Nemu does not work, or not any more. */
+    var failure by mutableStateOf<String?>(null)
+    var ready by mutableStateOf(false)
+    private var offered = listOf<String>()
+
+    suspend fun begin() {
+        try {
+            Native.page = startNative().await()
+        } catch (e: Throwable) {
+            failure = "Nemu cannot start: ${e.message}."
+            return
+        }
+        Native.page.ondied = { why ->
+            println("nemu: $why")
+            failure = "Nemu has stopped because of a fault in it. Load this page again. Everything since your phone was saved last is lost."
+        }
+        try {
+            phones.setUp("/data", null, null, { FileSkins("/data/skins", it) }, "Browser", null)
+        } catch (e: Refused) {
+            failure = "Nemu cannot start: ${e.reason}."
+            return
+        }
+        phones.quickStart(WebPreferences.boolean(QUICK_START, false))
+        onLeaving({ current?.takeIf { it.status.state.on }?.save() }) { current?.status?.state?.on == true }
+        ready = true
+        if (!Native.page.lasts) pages.snackbar.showSnackbar("This browser does not let Nemu keep files. When you close the page, the phones are gone.", duration = SnackbarDuration.Indefinite, withDismissAction = true)
+    }
+
+    suspend fun start(entry: Entry) {
+        if (current?.id != entry.id) {
+            current?.let { phones.close(it) }
+            opened = phones.open(entry) { handle -> WebDevice(handle) }
+        }
+        current!!.start()
+        pages.go(Page.Running)
+    }
+
+    private suspend fun look(several: Boolean): List<Chosen> {
+        val files: JsArray<JsAny> = choose(several).await()
+        return List(files.length) { WebChosen(files[it]!!) }
+    }
+
+    private suspend fun save(name: String, write: suspend (String) -> Unit): Boolean {
+        val path = Native.page.scratch(name)
+        try {
+            write(path)
+            download(blobAt(path) ?: throw Refused("there is nothing to save"), name)
+        } finally {
+            Native.page.forget(path)
+        }
+        return true
+    }
+
+    /** What the pages can ask for. [ask] is for a phone while another one is on. */
+    fun ways(ask: (Entry) -> Unit, restart: () -> Unit) = Ways(
+        start = { if (current?.status?.state?.on == true && current?.id != it.id) ask(it) else begin(it) },
+        open = { pages.go(Page.Running) },
+        home = { pages.go(Page.Home) },
+        restart = { restart() },
+        pick = { several -> look(several).map { it.copy() }.also { offered = it } },
+        look = { look(true) },
+        forget = {
+            offered.forEach { Native.page.forget(it) }
+            offered = emptyList()
+        },
+        save = ::save,
+        view = { name, write -> save(name, write) },
+        preferences = WebPreferences,
+        haptics = Haptics.None,
+        quickStart = phones::quickStart,
+    )
+
+    fun begin(entry: Entry) = pages.work(null, "The phone was not started") { start(entry) }
+}
+
+@OptIn(ExperimentalWasmJsInterop::class)
+private class WebDevice(phone: Long) : PhoneDevice {
+    init {
+        Native.page.sound(phone.toJsBigInt())
+    }
+
+    override fun status(vibra: Int, sounds: Boolean, paused: Boolean) = Unit
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+fun nemuInBrowser() {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    val app = WebApp(scope)
+    scope.launch { app.begin() }
+    ComposeViewport("nemu") { NemuTheme { WithApp(App("web"), WebPreferences) { CompositionLocalProvider(LocalShortcuts provides "Alt") { Content(app) } } } }
+    loaded()
+}
+
+@Composable
+private fun Content(app: WebApp) {
+    app.failure?.let {
+        return Surface(Modifier.fillMaxSize()) { Box(Modifier.padding(32.dp), Alignment.Center) { Text(it, style = MaterialTheme.typography.titleMedium) } }
+    }
+    if (!app.ready) return Surface(Modifier.fillMaxSize()) { }
+    val pages = app.pages
+    val phone = app.current
+    val screen = remember(phone) { phone?.let { PhoneScreenState(it, WebPreferences, Haptics.None) } }
+    val controls = remember(screen) { screen?.let { Controls(it, pages) } }
+    var asked by remember { mutableStateOf<Entry?>(null) }
+    val ways = remember(screen) { app.ways({ asked = it }) { pages.go(Page.Running); screen?.question = Question.RESTART } }
+    // The browser has the shortcuts with Ctrl.
+    Box(Modifier.fillMaxSize().onPreviewKeyEvent { controls?.key(it, it.isAltPressed) == true }.onKeyEvent {
+        it.type == KeyEventType.KeyDown && it.key == Button.Escape && pages.page != Page.Running && pages.back()
+    }) {
+        PagesScreen(pages, app.phones, ways, phone) {
+            if (screen == null || phone == null || controls == null) return@PagesScreen
+            WithControls(controls, screen) {
+                PhoneScreen(
+                    screen, app.phones.skins(phone.model), { it.width >= 720.dp }, ways.home, { pages.go(Page.PhoneSettings(phone.id)) },
+                    { pages.skins(phone::wear) }, { pages.browse(phone, ways, it) }, pages.browser, ways.save,
+                )
+            }
+            val running = phone.status.state == PhoneState.RUNNING
+            LaunchedEffect(running) {
+                if (!running || WebPreferences.boolean(KEYBOARD_KNOWN, false)) return@LaunchedEffect
+                WebPreferences.set(KEYBOARD_KNOWN, true)
+                val answer = screen.snackbar.showSnackbar("Your keyboard works as the phone's keys.", "Show keys", duration = SnackbarDuration.Long)
+                if (answer == SnackbarResult.ActionPerformed) controls.showKeys = true
+            }
+        }
+    }
+    if (controls?.showKeys == true) KeyboardDialog(listOf(phone!!.model)) { controls.showKeys = false }
+    asked?.let { entry ->
+        Ask("Start ${entry.name}?", "Only one phone runs at a time, so ${phone?.name ?: "the other one"} is turned off. Open apps and unfinished text there are lost.", "Start", { asked = null }) { app.begin(entry) }
+    }
+    val error = phone?.status?.startError
+    LaunchedEffect(error) { if (error != null && pages.page == Page.Running) pages.go(Page.Home) }
+}
