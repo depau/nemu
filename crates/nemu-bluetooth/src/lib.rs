@@ -205,6 +205,8 @@ struct Link {
     patience: Time,
     /// The phone that was called has gone, so nobody can answer.
     lost: bool,
+    /// Packets that the phone has got and not confirmed, for [`Settings::room`].
+    held: u16,
 }
 
 #[derive(Debug)]
@@ -478,7 +480,7 @@ impl Controller {
     /// Room for a link to `peer`? Then begin one.
     fn add_link(&mut self, peer: Address, stage: Stage) -> bool {
         let handle = (1..=LINKS as u16).find(|h| self.links.iter().all(|l| l.handle != *h));
-        self.links.extend(handle.map(|handle| Link { peer, handle, stage, proving: None, patience: 0, lost: false }));
+        self.links.extend(handle.map(|handle| Link { peer, handle, stage, proving: None, patience: 0, lost: false, held: 0 }));
         handle.is_some()
     }
 
@@ -528,7 +530,10 @@ impl Controller {
         if !matches!(self.links[i].stage, Stage::Open(_)) {
             return self.connected(at, i, reason);
         }
-        let [lo, hi] = self.links.remove(i).handle.to_le_bytes();
+        let Link { handle, held, .. } = self.links.remove(i);
+        let [lo, hi] = handle.to_le_bytes();
+        // The phone does not confirm the packets of a link that has ended: its room is free again.
+        self.settings.room = self.settings.room.map(|r| r.saturating_add(held).min(self.settings.host_packets));
         // what the phone has not taken from this link no longer has a place to go
         self.queue.retain(|_, p| !(p[0] == 2 && [p[1], p[2] & 0x0F] == [lo, hi]));
         self.event(at, DISCONNECTION_COMPLETE, &[0, lo, hi, reason]);
@@ -547,7 +552,9 @@ impl Controller {
                 *room = room.checked_sub(1)?;
             }
             let packet = first.remove();
-            let peer = self.open_link(&[lo, hi]).expect("its data ends with a link").peer;
+            let link = self.links.iter_mut().find(|l| l.handle == u16::from_le_bytes([lo, hi & 0x0F])).expect("its data ends with a link");
+            link.held = link.held.saturating_add(1);
+            let peer = link.peer;
             self.air.push_back((peer, Air::Delivered { count: 1 }));
             return Some(packet);
         }
@@ -784,8 +791,12 @@ impl Controller {
             }
             // The phone took packets, by connection. No answer, by the specification.
             (0x0C35, &[_, ref taken @ ..]) => {
-                let taken: u16 = taken.as_chunks().0.iter().map(|&[_, _, lo, hi]| u16::from_le_bytes([lo, hi])).sum();
-                settings.room = settings.room.map(|r| r.saturating_add(taken).min(settings.host_packets));
+                for &[a, b, lo, hi] in taken.as_chunks().0 {
+                    let Some(link) = self.links.iter_mut().find(|l| l.handle == u16::from_le_bytes([a, b]) & 0xFFF) else { continue };
+                    let taken = u16::from_le_bytes([lo, hi]).min(link.held);
+                    link.held -= taken;
+                    settings.room = settings.room.map(|r| r.saturating_add(taken).min(settings.host_packets));
+                }
                 return;
             }
             (0x0C16, &[lo, hi]) => {

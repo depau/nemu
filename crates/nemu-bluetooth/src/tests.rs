@@ -152,6 +152,23 @@ fn data_waits_until_the_phone_has_room() {
     assert_eq!(pair.run(5000), [vec![taken], vec![vec![2, 1, 0x20, 1, 0, 2]]]);
 }
 
+/// A phone does not confirm what came over a connection that has ended.
+#[test]
+fn an_ended_connection_leaves_its_room() {
+    let mut pair = Pair::new();
+    pair.send(1, 0x0C33, &[0xFD, 3, 64, 1, 0, 1, 0]);
+    pair.send(1, 0x0C31, &[1]);
+    for _ in 0..3 {
+        pair.connect();
+        pair.0[0].from_phone(pair.1, &[2, 1, 0x20, 1, 0, 7]);
+        assert_eq!(pair.run(5000)[1], [vec![2, 1, 0x20, 1, 0, 7]]);
+        pair.send(0, 0x0406, &[1, 0, 0x13]);
+        pair.run(5000);
+        // too late, and for no connection
+        pair.send(1, 0x0C35, &[1, 1, 0, 1, 0]);
+    }
+}
+
 #[test]
 fn a_connection_ends_on_both_sides() {
     let ended = |reason| vec![vec![4, 5, 4, 0, 1, 0, reason]];
