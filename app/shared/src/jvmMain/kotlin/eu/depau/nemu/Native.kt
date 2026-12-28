@@ -821,7 +821,7 @@ internal object Native {
 
     /**
      * One of [messages], with what is needed to show it. A tune has `"notes": [[523.25, 281], [0, 19], …]`, the
-     * frequency in Hz, 0 for a pause, and milliseconds. A picture has `width`, `height` and `dots`, hexadecimal
+     * frequency in Hz, 0 for a pause, and milliseconds, and `rtttl`, the same as a text for a file. A picture has `width`, `height` and `dots`, hexadecimal
      * digits with one bit for each dark dot, the highest bit first; each row begins with a new octet. Slow.
      */
     @Throws(IOException::class)

@@ -22,6 +22,9 @@ pub struct Tune {
     pub name: String,
     /// The frequency in Hz, 0 for a pause, and the length in milliseconds.
     pub notes: Vec<(f32, u32)>,
+    /// The same in the text form RTTTL, see [`tune_from_text`]. It knows only one tempo, that of the
+    /// first note, and of the longer and shorter notes only those with a dot.
+    pub text: String,
 }
 
 /// A picture with a text below it.
@@ -60,11 +63,16 @@ struct Sound {
 }
 
 /// Read one pattern of a tune. `None` if something in it is wrong.
-fn pattern(bits: &mut Bits, instructions: usize, sound: &mut Sound, notes: &mut Vec<(f32, u32)>) -> Option<()> {
+fn pattern(bits: &mut Bits, instructions: usize, sound: &mut Sound, Tune { notes, text, .. }: &mut Tune) -> Option<()> {
     for _ in 0..instructions {
         match bits.take(3)? {
             1 => {
                 let (value, length, special) = (bits.take(4)?, bits.take(3)?, bits.take(2)?);
+                let start = if notes.is_empty() { format!("d=4,o=5,b={}:", sound.tempo) } else { ",".into() };
+                let letter = ["p", "c", "c#", "d", "d#", "e", "f", "f#", "g", "g#", "a", "a#", "b"].get(value).unwrap_or(&"p");
+                let octave = if *letter == "p" { String::new() } else { (sound.scale + 4).to_string() };
+                let dot = if matches!(special, 1 | 2) { "." } else { "" };
+                text.push_str(&format!("{start}{}{letter}{octave}{dot}", 1 << length.min(5)));
                 let whole = 240_000 / u32::from(sound.tempo);
                 let length = whole >> length.min(5);
                 let length = [length, length * 3 / 2, length * 7 / 4, length * 2 / 3][special];
@@ -108,9 +116,11 @@ pub fn tune(data: &[u8]) -> Option<Tune> {
                 let length = bits.take(4)?;
                 let letters: Option<Vec<u16>> = (0..length).map(|_| bits.take(if wide { 16 } else { 8 }).map(|c| c as u16)).collect();
                 let name = char::decode_utf16(letters?).map(|c| c.unwrap_or('?')).filter(|c| !c.is_control()).collect();
-                let mut notes = vec![];
-                let _ = song(&mut bits, &mut notes);
-                return Some(Tune { name, notes });
+                let mut tune = Tune { name, notes: vec![], text: String::new() };
+                let _ = song(&mut bits, &mut tune);
+                // the name ends with the first colon
+                tune.text = format!("{}:{}", tune.name.replace(':', " "), tune.text);
+                return Some(tune);
             }
             _ => return None,
         }
@@ -118,7 +128,7 @@ pub fn tune(data: &[u8]) -> Option<Tune> {
     None
 }
 
-fn song(bits: &mut Bits, notes: &mut Vec<(f32, u32)>) -> Option<()> {
+fn song(bits: &mut Bits, tune: &mut Tune) -> Option<()> {
     let mut sound = Sound { scale: 1, tempo: 63, style: 0 };
     let mut known: [Option<(usize, usize)>; 4] = [None; 4];
     for _ in 0..bits.take(8)? {
@@ -133,11 +143,11 @@ fn song(bits: &mut Bits, notes: &mut Vec<(f32, u32)>) -> Option<()> {
         known[number] = Some((at, length));
         let mut end = bits.at;
         for _ in 0..times {
-            if notes.len() > NOTES {
+            if tune.notes.len() > NOTES {
                 return None;
             }
             let mut again = Bits { data: bits.data, at };
-            pattern(&mut again, length, &mut sound, notes)?;
+            pattern(&mut again, length, &mut sound, tune)?;
             end = end.max(again.at);
         }
         bits.at = end;
@@ -293,6 +303,7 @@ mod tests {
         let first = heard[0];
         // c c g g a a g
         assert_eq!(heard.iter().map(|n| n - first).take(7).collect::<Vec<_>>(), [0, 0, 7, 7, 9, 9, 7]);
+        assert_eq!(tune.text, "A:d=4,o=5,b=112:4c5,4c5,4g5,4g5,4a5,4a5,4g5");
         for end in 0..TWINKLE.len() {
             let _ = super::tune(&TWINKLE[..end]);
         }
@@ -308,6 +319,9 @@ mod tests {
         // 125 beats a minute are the nearest; a quarter with a dot is as long as three eighths
         let total: u32 = tune.notes.iter().map(|n| n.1).sum();
         assert_eq!(total, 240 * 2 + 720 + 240 * 2 + 120);
+        // and back
+        assert_eq!(tune.text, "Scale:d=4,o=5,b=125:8c5,8d#5,4e5.,8p,8a6,16b4");
+        assert_eq!(tune_from_text(&tune.text).unwrap(), data);
         for wrong in ["", "x", "x:d=4", "x:d=a:c", "x:d=4:z", &format!("x:d=4:{}", "c,".repeat(300))] {
             assert_eq!(tune_from_text(wrong), None, "{wrong}");
         }

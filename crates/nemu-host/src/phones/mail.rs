@@ -764,6 +764,7 @@ impl Whole {
                     (shown["kind"], shown["text"]) = ("tune".into(), tune.name.into());
                     if full {
                         shown["notes"] = tune.notes.iter().map(|n| json!([n.0, n.1])).collect();
+                        shown["rtttl"] = tune.text.into();
                     }
                 }
             }
@@ -1205,6 +1206,7 @@ mod tests {
         assert_eq!((&of("text")[4], &of("name")[4], &of("phone")[4]), (&json!(long), &json!("Snake"), &json!(a)));
         let id = |i: usize| of("id")[i].as_str().unwrap().to_owned();
         assert_eq!(phones.message(&id(3)).unwrap()["notes"][0][0].as_f64().unwrap().round(), 523.0);
+        assert_eq!(phones.message(&id(3)).unwrap()["rtttl"], "Scale:d=4,o=5,b=100:4c5,4d5,4e5");
         assert_eq!(phones.message(&id(2)).unwrap()["dots"], "f00f");
 
         phones.forward_message(&id(4), &b).unwrap();

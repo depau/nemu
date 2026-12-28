@@ -340,7 +340,7 @@ fun PagesScreen(pages: Pages, store: Store, ways: Ways, phone: Phone?, modifier:
                         Page.Settings -> Settings(pages, store, ways)
                         Page.Models -> Models(pages, store, ways)
                         is Page.OneModel -> model(page.id)?.let { OneModel(it, pages, store, ways) }
-                        Page.Messages -> Messages(pages, store)
+                        Page.Messages -> Messages(pages, store, ways)
                         Page.LinkedDevices -> LinkedDevices(pages, store, ways)
                         Page.LinkDevice -> LinkDevice(pages, store)
                         is Page.Bluetooth -> store.all.find { it.id == page.id }?.let { Bluetooth(it, pages, store, ways) }

@@ -15,6 +15,6 @@ internal fun receivedMessage(json: JsonObject): Message {
             val note = pair.jsonArray
             TuneNote(note[0].jsonPrimitive.double, note[1].jsonPrimitive.int)
         },
-        json.long("width").toInt(), json.long("height").toInt(), json.text("dots"),
+        json.long("width").toInt(), json.long("height").toInt(), json.text("dots"), json.text("rtttl"),
     )
 }

@@ -26,6 +26,8 @@ data class Message(
     val id: String, val from: String, val name: String, val time: String,
     val kind: String, val text: String, val complete: Boolean = true,
     val notes: List<TuneNote> = emptyList(), val width: Int = 0, val height: Int = 0, val dots: String = "",
+    /** A tune in the text form RTTTL, which other programs read. */
+    val rtttl: String = "",
 )
 
 data class TuneNote(val hz: Double, val millis: Int)
@@ -63,7 +65,7 @@ internal fun pictureDots(width: Int, height: Int, hex: String): BooleanArray {
 }
 
 @Composable
-fun Messages(pages: Pages, store: Store) {
+fun Messages(pages: Pages, store: Store, ways: Ways) {
     var deleting by remember { mutableStateOf<Message?>(null) }
     var deleteAll by remember { mutableStateOf(false) }
     var forwarding by remember { mutableStateOf<Message?>(null) }
@@ -105,6 +107,14 @@ fun Messages(pages: Pages, store: Store) {
                                 Sign(Icons.More, "Options for message from ${message.name.ifEmpty { "Deleted phone" }}") { menu = true }
                                 DropdownMenu(menu, { menu = false }) {
                                     DropdownMenuItem({ Text("Forward") }, { menu = false; forwarding = message })
+                                    if (message.kind == "tune") DropdownMenuItem({ Text("Save") }, {
+                                        menu = false
+                                        pages.work(null, "The tune was not saved") {
+                                            val text = store.message(message.id).rtttl
+                                            val name = "${fileName(message.text).ifBlank { "Tune" }}.rtttl"
+                                            if (ways.save(name) { writeFile(it, text.encodeToByteArray()) }) pages.say("$name saved")
+                                        }
+                                    })
                                     DropdownMenuItem({ Text("Delete") }, { menu = false; deleting = message })
                                 }
                             }

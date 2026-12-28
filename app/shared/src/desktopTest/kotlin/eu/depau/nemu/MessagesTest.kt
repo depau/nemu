@@ -2,6 +2,8 @@ package eu.depau.nemu
 
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.v2.runComposeUiTest
+import java.io.File
+import kotlin.io.path.createTempDirectory
 import kotlin.test.*
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -13,12 +15,14 @@ class MessagesTest {
     private val other = Message("b", "623456", "", "14:19", "unknown", "")
     private val store = FakeStore(phone)
     private lateinit var pages: Pages
+    private val saved = createTempDirectory("tunes").toFile()
+    private val ways = Ways({}, {}, {}, {}, { emptyList() }, { emptyList() }, {}, { name, write -> write(File(saved, name).path); true }, { _, _ -> }, FakePreferences(), Haptics.None, {})
 
     private fun show(test: suspend ComposeUiTest.() -> Unit) = runComposeUiTest {
         store.messages = listOf(text, other)
         store.newMessages = setOf("a")
         pages = Pages(Page.Messages, CoroutineScope(Dispatchers.Unconfined))
-        setContent { NemuTheme { Messages(pages, store) } }
+        setContent { NemuTheme { Messages(pages, store, ways) } }
         waitForIdle()
         test()
     }
@@ -35,6 +39,22 @@ class MessagesTest {
         assertEquals(listOf("forward b to off"), store.log)
         assertEquals(listOf(text, other), store.messages)
         assertEquals(emptySet(), store.newMessages)
+    }
+
+    @Test fun aTuneCanBeSavedAsAFile() = show {
+        store.messages = listOf(text, Message("c", "512345", "Snake phone", "14:21", "tune", "A/B", rtttl = "A/B:d=4,o=5,b=112:4c5"), Message("d", "1", "Other", "14:22", "tune", "", rtttl = ":x"))
+        waitForIdle()
+        for (name in listOf("Snake phone", "Other")) {
+            onAllNodesWithContentDescription("Options for message from $name").onLast().performClick()
+            onNodeWithText("Save").performClick()
+            waitForIdle()
+        }
+        assertEquals(mapOf("A B.rtttl" to "A/B:d=4,o=5,b=112:4c5", "Tune.rtttl" to ":x"), saved.listFiles()!!.associate { it.name to it.readText() })
+        saved.deleteRecursively()
+        // a text has nothing to save
+        onAllNodesWithContentDescription("Options for message from Snake phone").onFirst().performClick()
+        onNodeWithText("Forward").assertIsDisplayed()
+        onNodeWithText("Save").assertDoesNotExist()
     }
 
     @Test fun deleteAllAsksAndDoesNotDeleteAnythingOnCancel() = show {
