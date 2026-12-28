@@ -90,9 +90,9 @@ nemu/                    (workspace)
     nemu-family-dct3/    # MAD2, CCONT, COBBA-stub, PCD8544, DSP HLE, EEPROM-in-flash
     nemu-profile/        # reads the profiles in models/, which are part of it
     nemu-host/           # what every frontend needs: phones, storage, pace, keys, picture, sound; no UI
-    nemu-jni/            # nemu-host for the app, on Android and desktop
+    nemu-jni/            # nemu-host for the app, on Android, desktop and in browsers (web/)
     nemu-firmware/       # loaders/converters: FIASCO/DCT3 .fls, S40 mcusw/ppm/image
-  app/                   # Gradle project, Kotlin, Compose Multiplatform: shared/, android/, desktop/
+  app/                   # Gradle project, Kotlin, Compose Multiplatform: shared/, android/, desktop/, web/
   models/                # one KDL file for each model of phone
   docs/                  # this documentation
 ```

@@ -24,3 +24,5 @@ internal actual suspend fun withTemporary(bytes: ByteArray, use: suspend (String
     val file = withContext(Dispatchers.IO) { File.createTempFile("nemu", ".jpg").apply { writeBytes(bytes) } }
     try { use(file.path) } finally { file.delete() }
 }
+
+actual val networkHere = true

@@ -138,13 +138,14 @@ internal object Native {
     suspend fun waitForFault() = text("waitForFault")
     fun setJit(on: Boolean) = order("setJit", on)
     fun setQuickStart(on: Boolean) = order("setQuickStart", on)
-    fun setDevice(battery: Int, signal: Int, charger: Boolean) = order("setDevice", battery, signal, charger)
+    fun setDevice(battery: Int, signal: Int, charger: Boolean, headset: Boolean) = order("setDevice", battery, signal, charger, headset)
 
     /** A page does not know them. */
     fun device(out: IntArray) {
         out[0] = -1
         out[1] = -1
         out[2] = 0
+        out[3] = -1
     }
 
     suspend fun openPhone(id: String): Long {
@@ -297,6 +298,11 @@ internal object Native {
     suspend fun realTextTake(id: String, send: Boolean) = act("realTextTake", id, send)
     suspend fun realTextFailed(phone: String, to: String) = act("realTextFailed", phone, to)
     suspend fun realTextCame(phone: String, pdu: String) = act("realTextCame", phone, pdu)
+
+    suspend fun stationsList() = text("stationsList")
+    suspend fun stationsPut(stations: String) = act("stationsPut", stations)
+    suspend fun stationsOwn() = act("stationsOwn")
+    suspend fun tryStation(stream: String) = text("tryStation", stream)
 
     suspend fun models() = text("models")
     suspend fun addModelFile(path: String, replace: Boolean) = text("addModelFile", path, replace)

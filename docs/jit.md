@@ -850,7 +850,7 @@ Tested with the spike on 2026-12-27:
    checks. **Done.** One shared exit gave nothing.
 7. The same on the Pixel. **The backend is done**, see "Results". Next, behind the switch
    in the app, with sound and the display.
-8. wasm backend, in a browser page. **The backend is done**, see "Results". A web frontend is not.
+8. wasm backend, in a browser page. **Done**, see "Results", and `crates/nemu-jni/web/README.md` for the web version of the app.
 9. Saved profiles: **done in the translator**, and so is saved host code. The host has to store both.
 10. As measurements ask: inlining, lookups in generated code, register sets of
     callees.

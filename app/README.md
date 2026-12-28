@@ -1,12 +1,17 @@
 # The Nemu app
 
-One app for Android and for computers, with Compose Multiplatform over `crates/nemu-jni`. `shared` has the
-screens, `android` and `desktop` what is different there. Both need the Android SDK; the app for Android also
+One app for Android, for computers and for browsers, with Compose Multiplatform over `crates/nemu-jni`. `shared` has the
+screens, `android`, `desktop` and `web` what is different there. All need the Android SDK; the app for Android also
 needs its NDK, version 29.0.14206865, and can only be built on Linux x86-64. Rust, `rsvg-convert` and `resvg` too.
 
     ./gradlew :shared:desktopTest           # the tests
     ./gradlew :desktop:run                  # on this computer
     ./gradlew :android:assembleRelease      # android/build/outputs/apk/release
+    ./gradlew :web:wasmJsBrowserDistribution    # web/build/dist/wasmJs/productionExecutable
+
+How to serve the web version, and what it cannot do: `../crates/nemu-jni/web/README.md`. `shared/src/hostMain` is what runs the
+phones, compiled for Java and again for the web, where the functions of `Native` are suspended: nothing in it may be Java's, and
+calls that may take a moment stay inside `slowly { }`.
 
 ## Releases
 

@@ -57,7 +57,7 @@ private fun model(json: JsonObject, file: String = ""): Model = Model(
     json.list("firmwareParts").map { Part(it.jsonObject.text("name"), it.jsonObject.text("ending")) },
     json.list("firmwareLinks").map { Link(it.jsonObject.text("label"), it.jsonObject.text("host"), it.jsonObject.text("address")) },
     json.list("pixelShape").map { it.jsonPrimitive.float }.let { (width, height) -> width / height },
-    json.texts("can").toSet(), json.boolean("builtIn"), json.list("files").map { modelFile(it.jsonObject, json) }, file,
+    json.texts("can").toSet() - (if (networkHere) emptySet() else setOf("internet", "httpsProxy")), json.boolean("builtIn"), json.list("files").map { modelFile(it.jsonObject, json) }, file,
     (json["battery"] as? JsonObject)?.run {
         BatteryLimits(long("least").toInt()..long("most").toInt(), long("off").toInt(), long("noStart").toInt(), long("offAfter").toInt())
     },

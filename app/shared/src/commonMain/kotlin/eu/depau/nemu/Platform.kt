@@ -29,6 +29,9 @@ expect fun ImageBitmap.png(): ByteArray
 /** Not Android. */
 expect val onComputer: Boolean
 
+/** Phones here can reach the internet, other devices, and computers through their cable. A web page cannot. */
+expect val networkHere: Boolean
+
 /** The serial port of a phone can end on this device itself: a terminal such as /dev/pts/3. */
 expect val serialHere: Boolean
 

@@ -309,6 +309,9 @@ impl Sharing {
 
     /// Where the phones are now. Cheap enough to ask every second.
     pub(crate) fn place(self: &Arc<Self>) -> Option<Membership> {
+        if cfg!(target_family = "wasm") {
+            return None; // no other device can be reached from a page
+        }
         let (settings, key) = self.read().inspect_err(|e| complain(format_args!("Bluetooth range: {e}"))).ok()?;
         let reach = if settings.shared && settings.on {
             let mut networks: Vec<_> = self.networks();

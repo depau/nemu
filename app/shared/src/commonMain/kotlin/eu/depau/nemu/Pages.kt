@@ -519,13 +519,13 @@ private fun Tabs(pages: Pages, store: Store, wide: Boolean) {
 
     if (wide) NavigationRail(content = {
         tab(Page.Home, "Phones", Icons.Phone) { chosen, go, sign, tell, say -> NavigationRailItem(chosen, go, sign, tell, label = say) }
-        tab(Page.LinkedDevices, "Linked devices", Icons.Devices) { chosen, go, sign, tell, say -> NavigationRailItem(chosen, go, sign, tell, label = say) }
+        if (networkHere) tab(Page.LinkedDevices, "Linked devices", Icons.Devices) { chosen, go, sign, tell, say -> NavigationRailItem(chosen, go, sign, tell, label = say) }
         tab(Page.Messages, "Hub", Icons.Chat) { chosen, go, sign, tell, say -> NavigationRailItem(chosen, go, sign, tell, label = say) }
         tab(Page.Settings, "Settings", Icons.Gear) { chosen, go, sign, tell, say -> NavigationRailItem(chosen, go, sign, tell, label = say) }
     })
     else NavigationBar(content = {
         tab(Page.Home, "Phones", Icons.Phone) { chosen, go, sign, tell, say -> NavigationBarItem(chosen, go, sign, tell, label = say) }
-        tab(Page.LinkedDevices, "Linked devices", Icons.Devices) { chosen, go, sign, tell, say -> NavigationBarItem(chosen, go, sign, tell, label = say) }
+        if (networkHere) tab(Page.LinkedDevices, "Linked devices", Icons.Devices) { chosen, go, sign, tell, say -> NavigationBarItem(chosen, go, sign, tell, label = say) }
         tab(Page.Messages, "Hub", Icons.Chat) { chosen, go, sign, tell, say -> NavigationBarItem(chosen, go, sign, tell, label = say) }
         tab(Page.Settings, "Settings", Icons.Gear) { chosen, go, sign, tell, say -> NavigationBarItem(chosen, go, sign, tell, label = say) }
     })

@@ -33,6 +33,7 @@ internal actual suspend fun withTemporary(bytes: ByteArray, use: suspend (String
 actual fun now() = hereAndNow().replace('T', ' ').replace(':', '.')
 actual fun ImageBitmap.png(): ByteArray = Image.makeFromBitmap(asSkiaBitmap()).encodeToData()!!.bytes
 actual val onComputer = true
+actual val networkHere = false
 actual val serialHere = false
 actual val saysCopied = false
 actual val copiesCardImages = true

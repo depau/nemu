@@ -32,7 +32,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
       - name: app tests
         working-directory: app
-        run: ./gradlew :shared:desktopTest :desktop:test
+        run: ./gradlew :shared:desktopTest :desktop:test :shared:compileKotlinWasmJs
 
   other-systems:
     # The JIT comes first: its memory works in another way on each.
@@ -58,9 +58,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
         with:
-          targets: wasm32-unknown-unknown
+          targets: wasm32-unknown-unknown, wasm32-wasip1-threads
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: node crates/nemu-jit/js/test.mjs
+      # the native side of the web version
+      - run: crates/nemu-jni/web/build.sh page
 
   android:
     runs-on: ubuntu-latest

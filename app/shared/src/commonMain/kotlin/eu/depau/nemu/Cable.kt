@@ -151,7 +151,7 @@ fun CableCard(cable: CableState, files: () -> Unit) = PanelCard(0.dp) {
         )
     }) {
         Column(Modifier.selectableGroup().padding(bottom = 8.dp)) {
-            for (end in listOf(End.NOTHING, End.NEMU, End.COMPUTER)) Row(
+            for (end in listOfNotNull(End.NOTHING, End.NEMU, End.COMPUTER.takeIf { networkHere })) Row(
                 Modifier.fillMaxWidth().selectable(end == cable.end, status.state != PhoneState.SAVING, Role.RadioButton) { cable.plug(end) }
                     .heightIn(min = 56.dp).padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
