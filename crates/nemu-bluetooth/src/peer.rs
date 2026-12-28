@@ -658,7 +658,7 @@ mod tests {
     fn files_arrive_whole_one_after_the_other() {
         let mut pair = Pair::new();
         for size in [0, 1, 4000, 99_999] {
-            let data: Vec<u8> = (0..size as u32).map(|i| (i * i >> 5) as u8).collect();
+            let data: Vec<u8> = (0..size as u32).map(|i| (i.wrapping_mul(i) >> 5) as u8).collect();
             let (at_a, at_b) = pair.send("Gr\u{fc}\u{df}e \u{1F600}.jpg", &data);
             assert_eq!(at_a, [Event::Sent(Ok(()))], "{size}");
             assert_eq!(at_b[0], Event::Begins { name: "Gr\u{fc}\u{df}e \u{1F600}.jpg".into(), kind: "image/jpeg".into() });
