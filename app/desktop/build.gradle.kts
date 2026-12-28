@@ -58,3 +58,40 @@ compose.desktop {
         }
     }
 }
+
+// jpackage's launcher of JDK 21 aborts each time the app ends (JDK-8348560). On Linux nemu.sh takes its place,
+// and needs the runtime's own `java`, which jpackage leaves out.
+if (System.getProperty("os.name") == "Linux") {
+    val launcherScript = file("nemu.sh")
+    val launcherModules = listOf(
+        "java.base", "java.datatransfer", "java.xml", "java.prefs", "java.desktop",
+        "java.logging", "jdk.crypto.ec", "java.management", "jdk.management",
+    )
+    val javaHome = System.getProperty("java.home")
+    val imageDir = layout.buildDirectory.dir("compose/binaries/main/app/nemu")
+    val linuxLauncher = tasks.register("linuxLauncher") {
+        inputs.file(launcherScript)
+        inputs.property("modules", launcherModules)
+        inputs.property("javaHome", javaHome)
+        outputs.dir(imageDir)
+        doLast {
+            val app = imageDir.get().asFile.apply { require(isDirectory) { "run createDistributable first" } }
+            File(app, "lib/runtime").deleteRecursively()
+            ProcessBuilder(
+                "$javaHome/bin/jlink", "--add-modules", launcherModules.joinToString(","),
+                "--output", File(app, "lib/runtime").path, "--strip-debug", "--no-header-files", "--no-man-pages",
+            ).redirectErrorStream(true).inheritIO().start().waitFor().let {
+                check(it == 0) { "jlink failed ($it)" }
+            }
+            launcherScript.copyTo(File(app, "bin/nemu"), overwrite = true)
+            File(app, "lib/libapplauncher.so").delete()
+            File(app, "bin/nemu").setExecutable(true, false)
+        }
+    }
+    tasks.named { it == "createDistributable" || it == "createReleaseDistributable" }.configureEach {
+        finalizedBy(linuxLauncher)
+    }
+    tasks.named { it.startsWith("package") && !it.contains("Uber") && !it.contains("Distribution") }.configureEach {
+        dependsOn(linuxLauncher)
+    }
+}
