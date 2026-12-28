@@ -83,7 +83,8 @@ fn pattern(bits: &mut Bits, instructions: usize, sound: &mut Sound, Tune { notes
                     continue;
                 }
                 let above = value as f32 - 10.0 + 12.0 * sound.scale as f32;
-                let sounds = [length - length / 16, length, length / 2][sound.style];
+                // a 3310 leaves 12 ms between notes at any tempo (6.39, measured)
+                let sounds = [length - 12.min(length / 2), length, length / 2][sound.style];
                 notes.push((440.0 * (above / 12.0).exp2(), sounds));
                 if sounds < length {
                     notes.push((0.0, length - sounds));
