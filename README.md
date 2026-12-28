@@ -47,7 +47,6 @@ On x86-64 and ARM64, Nemu translates the phone's code while it runs, which makes
 - docs/phones-as-data.md — a phone is a KDL file: how to write your own, and how to add a model
 - docs/findings.md — synthesis of the 2026-12-26 prior-art research
 - docs/architecture.md — architecture decisions
-- docs/roadmap.md — what is still to do
 - docs/android-haptics.md — haptics design (buttons + firmware vibra)
 - docs/firmware-sourcing.md — where firmware comes from, legally
 - docs/hardware-bringup.md — reviving your physical phones (batteries, cables, dumping)

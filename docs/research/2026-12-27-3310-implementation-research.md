@@ -558,7 +558,7 @@ the address of the interrupt stack and of the memory for `malloc`.
   file; recheck before relying)
 - Local: docs/research/2026-12-26-3310-hardware.md,
   2026-12-26-dct3-prior-art.md, 2026-12-26-firmware-formats.md,
-  docs/reviews/2026-12-27-phone-ism-audit.md, crates/nemu-cpu-arm926/src
+  crates/nemu-cpu-arm926/src
   (lib.rs, arm.rs, thumb.rs), crates/nemu-family-rap/src/lib.rs,
   crates/nemu-firmware/src/dct3.rs, models/rm561.kdl
 - AlexD's listing of the boot ROM (via djr's doc): web.archive.org —

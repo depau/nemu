@@ -1,4 +1,4 @@
-# nemu architecture & roadmap
+# nemu architecture
 
 Status: proposal, no code yet. Informed by docs/findings.md. Decisions marked **[decision]** are decided (2026-12-26, user).
 
@@ -403,44 +403,6 @@ The architectural invariants to keep while interpreter-only:
 The current c3emu lift satisfies the first and third; the `dyn Bus` dispatch
 inside `Cpu` is the known gap to close at the nemu-family-rap layer (wrap the
 bus behind the accessor before boot work, not after).
-
-## Backlog
-
-Wishes of the user in his own words, in no order. What is open, and what comes
-first: [roadmap.md](roadmap.md).
-
-- **Website** with a catalog of the phones, made from the profiles (decision
-  14). Needs a place first.
-- **Optional proxy for https** (decision 10), after the internet connection.
-- **Text messages between phones** (2026-12-27): "3310s have the amazing
-  composer, and composer music as well as pictures for the home can be sent to
-  other phones via sms. should we extend the bluetooth over wifi functionality
-  to also allow sending SMS, MMS and other stuff between paired phones? this
-  should apply to the 2700 too as it can play 3310 composer tunes it receives.
-  maybe we could have a special number that is always received by nemu so that
-  it can store the messages, maybe even display them, and forward them to any
-  installed phones. and finally, what about allowing SMSs to get through?"
-  In this order: phones on one device and Nemu's own number; a network for the
-  3310; added devices; MMS (only the 2700, over its data connection). Messages
-  are passed on as they are, so tunes and pictures need nothing of their own.
-  Text messages between linked devices were built on 2026-12-28; MMS is still open.
-  Nemu's number is 6368. Each phone's number may come from its key or the like,
-  so that phones of different devices do not clash. With this it is no longer
-  called "Bluetooth range".
-  The phone book of the SIM card comes with Nemu's number, the other phones and
-  those of linked devices. Each phone has an inbox and history of its own; the
-  messages to 6368 do not go onto the SIM card ("i'd prefer each phone to have
-  its own inbox/history").
-  **Real messages of the device's SIM, decided 2026-12-27:** they come
-  in and go out by themselves, "with toggles for allowing it in the settings,
-  maybe an optional confirmation message before actually allowing anything
-  through. android does ask for confirmation for expensive SMSs anyway". Known
-  to him: they cost money, Java programs on the phone can send them, and Nemu
-  then sees all of the user's messages, codes of banks too. So it is off by
-  default, and incoming and outgoing are two switches.
-  Built 2026-12-28 for Android: Nemu asks before each text at first, 25 an hour at
-  most, none to numbers of less than 6 digits. The phone hears "sent" only when the
-  app has taken the text; one that waits for more than 25 s never goes out.
 
 ## Deferred, not current decisions
 

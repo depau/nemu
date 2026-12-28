@@ -36,7 +36,7 @@ private const val RUNNING = "running"
 private const val EARLY = 2 * 60_000L
 
 /** Decides whether the phone runs while the user is elsewhere, and what keeps this process and the device
- *  awake for that. Everything here is for the UI thread. "Leaving Nemu" in docs/design/panel-discovery.md. */
+ *  awake for that. Everything here is for the UI thread. */
 class Away(private val app: NemuApp, preferences: Preferences) : Leaving(preferences) {
     private val settings = app.getSharedPreferences("app", Context.MODE_PRIVATE)
     private val power = app.getSystemService(PowerManager::class.java)
