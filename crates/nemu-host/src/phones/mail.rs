@@ -121,6 +121,17 @@ impl Folder {
         phones.filter_map(|(id, dir)| Some((id, read(&dir)?)).map(|(id, d)| (id, dir, d))).find(|p| text(&p.2, "number") == number)
     }
 
+    /// Put messages of Nemu's into the box of a phone.
+    pub(super) fn send(&self, phone: &str, texts: Option<Vec<Text>>) -> Result<(), String> {
+        let (folder, texts) = (self.dir(phone)?.join(BOX), texts.ok_or("this cannot be sent")?);
+        let at = time();
+        let all = texts.into_iter().all(|text| {
+            let message = Message { from: NEMU.into(), at, content: Content::Text(text, None), remote: None };
+            put(&folder, &message, (WAITING, FROM_ONE))
+        });
+        if all { Ok(()) } else { Err("too many messages wait for this phone".into()) }
+    }
+
     fn mail_store(&self) -> PathBuf {
         self.data.join(STORE)
     }
@@ -792,36 +803,25 @@ impl Phones {
 
     /// Send a message on to a phone, as it is. It comes from Nemu's number.
     pub fn forward_message(&self, id: &str, phone: &str) -> Result<(), String> {
-        self.send(phone, Some(self.message_with(id)?.parts.into_iter().map(|p| p.2).collect()))
-    }
-
-    /// Put messages of Nemu's into the box of a phone.
-    fn send(&self, phone: &str, texts: Option<Vec<Text>>) -> Result<(), String> {
-        let (folder, texts) = (self.folder.dir(phone)?.join(BOX), texts.ok_or("this cannot be sent")?);
-        let at = time();
-        let all = texts.into_iter().all(|text| {
-            let message = Message { from: NEMU.into(), at, content: Content::Text(text, None), remote: None };
-            put(&folder, &message, (WAITING, FROM_ONE))
-        });
-        if all { Ok(()) } else { Err("too many messages wait for this phone".into()) }
+        self.folder.send(phone, Some(self.message_with(id)?.parts.into_iter().map(|p| p.2).collect()))
     }
 
     /// Send a text to a phone. If it is off, it gets it later.
     pub fn send_text(&self, phone: &str, text: &str) -> Result<(), String> {
-        self.send(phone, Text::write(text, part_number()))
+        self.folder.send(phone, Text::write(text, part_number()))
     }
 
     /// Send a tune, in the text form RTTTL.
     pub fn send_tune(&self, phone: &str, tune: &str) -> Result<(), String> {
         let data = smart::tune_from_text(tune).ok_or("this is not a tune")?;
-        self.send(phone, Text::to_port(smart::TUNE, &data, part_number()))
+        self.folder.send(phone, Text::to_port(smart::TUNE, &data, part_number()))
     }
 
     /// Send a picture with a text. `dots` has a bit for each dot, in hexadecimal digits; each row
     /// begins with a new octet.
     pub fn send_picture(&self, phone: &str, [width, height]: [u8; 2], dots: &str, text: &str) -> Result<(), String> {
         let picture = unhex(dots).and_then(|dots| smart::Picture { width, height, dots, text: text.into() }.encode());
-        self.send(phone, Text::to_port(smart::PICTURE, &picture.ok_or("this is not a picture")?, part_number()))
+        self.folder.send(phone, Text::to_port(smart::PICTURE, &picture.ok_or("this is not a picture")?, part_number()))
     }
 
     /// The texts waiting to go out through the real SIM, the oldest first, every field that
@@ -1015,6 +1015,26 @@ mod tests {
         d.insert("number".into(), before.clone().into());
         phones.folder.set_number(&b, &mut d);
         assert_eq!(text(&d, "number"), numbers(&b).next().unwrap());
+    }
+
+    #[test]
+    fn a_3310_from_before_gets_the_logo_once() {
+        let temp = Temp::new("logo");
+        let phones = phones(&temp);
+        let [new, old] = ["new", "old"].map(|name| phones.add("NHM-5", None, None, name, BUILT_IN).unwrap());
+        let other = add(&phones, "2700");
+        for id in [&old, &other] {
+            crate::storage::testing::fake(&dir(&temp, id).join("state"), 7);
+        }
+        let start = |id: &str| {
+            Keeper { folder: phones.folder.clone(), id: id.into() }.boots().unwrap();
+            waiting(&phones, &temp, id).len()
+        };
+        assert_eq!([&new, &old, &other].map(|id| start(id)), [0, 1, 0]);
+        // the phone has got it, and now the new one has contents, too
+        fs::remove_dir_all(dir(&temp, &old).join(BOX)).unwrap();
+        crate::storage::testing::fake(&dir(&temp, &new).join("state"), 7);
+        assert_eq!([&new, &old].map(|id| start(id)), [0, 0]);
     }
 
     #[test]

@@ -266,6 +266,13 @@ impl Bus for Shared {
     }
 }
 
+/// The logo that a new phone shows in Nemu's network, as a message for one that has another.
+pub fn logo_message() -> text::Text {
+    // the network 001 01, then the picture as in the settings
+    let data = [&[0x00, 0xF1, 0x10, 0, 72, 14, 1][..], &settings::logo()[8..][..126]].concat();
+    text::Text::to_port(0x1582, &data, 0).expect("it is short enough").remove(0)
+}
+
 /// A phone of this family.
 pub struct Dct3Machine {
     pub cpu: Cpu<'static, Arm7tdmiBe>,

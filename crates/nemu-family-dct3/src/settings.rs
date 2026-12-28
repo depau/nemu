@@ -50,7 +50,7 @@ const LOGO: [&[u8; 35]; 10] = [
 
 /// As the firmware saves it when it comes in a message: the network 001 01, 5 bytes of unknown meaning, and
 /// the picture, 9 bytes for a line \[H, 5.79\].
-fn logo() -> [u8; 0x88] {
+pub(crate) fn logo() -> [u8; 0x88] {
     let mut saved = [0; 0x88];
     saved[..3].copy_from_slice(&[0x00, 0xF1, 0x10]);
     for (y, line) in LOGO.iter().enumerate() {

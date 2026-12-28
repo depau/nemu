@@ -142,6 +142,43 @@ fn a_tune_goes_through_the_network() {
     }
 }
 
+/// A phone without the logo gets it in a message, and then looks like a new one.
+#[test]
+fn the_logo_can_come_in_a_message() {
+    // a short one: a longer one scrolls on
+    let tap = |phone: &mut Dct3Machine, key: &str| {
+        for (down, ms) in [(true, 200), (false, 1500)] {
+            assert!(phone.set_key(key, down));
+            phone.run(ms * MS).unwrap();
+        }
+    };
+    for firmware in [V5_79, V6_39] {
+        let Some(mut phone) = phone_with(firmware, true) else { return };
+        phone.insert_fake_sim(None);
+        phone.start_network(nemu_family_dct3::Network::default());
+        phone.run(14_000 * MS).unwrap();
+        let standby = phone.lcd().to_string();
+        // "Restore factory settings" removes it
+        for key in ["menu", "6", "up", "up", "menu", "1", "2", "3", "4", "5", "menu"] {
+            tap(&mut phone, key);
+        }
+        phone.run(9000 * MS).unwrap();
+        for _ in 0..2 {
+            tap(&mut phone, "clear");
+        }
+        assert_ne!(phone.lcd().to_string(), standby, "{firmware}");
+        phone.with_cell(|cell| cell.deliver(nemu_family_dct3::logo_message().deliver("6368", (1_800_000_000, 4))));
+        phone.run(9000 * MS).unwrap();
+        assert_eq!(phone.with_cell(|cell| cell.take_delivered()), Some(Some(Ok(()))), "{firmware}");
+        // Options, Save
+        for key in ["menu", "down", "menu"] {
+            tap(&mut phone, key);
+        }
+        phone.run(5000 * MS).unwrap();
+        assert_eq!(phone.lcd().to_string(), standby, "{firmware}");
+    }
+}
+
 /// The clock of a new phone is as if the user had set it by hand, and both keep it when they are off.
 #[test]
 fn a_new_phone_knows_the_date() {

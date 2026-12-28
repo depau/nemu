@@ -33,7 +33,7 @@ use crate::code;
 use crate::complain::complain;
 use crate::phone::{milliseconds, Files, Owner, Phone};
 use crate::firmware::{Added, Firmware, From, Store};
-use crate::model::{self, known, models, Model};
+use crate::model::{self, known, models, Board, Model};
 use crate::Key;
 use crate::storage::{self, complete, new_identity, reason, saved_dir, Settings, Storage};
 
@@ -479,8 +479,15 @@ struct Keeper {
 
 impl Owner for Keeper {
     fn boots(&self) -> Result<Settings, String> {
-        self.folder.prepare(&self.folder.dir(&self.id)?)?;
+        let dir = self.folder.dir(&self.id)?;
+        self.folder.prepare(&dir)?;
+        // A new 3310 has the logo of Nemu's network. One from before gets it in a message, once.
+        let (mut logo, used) = (false, saved_dir(&dir).is_some());
         let d = self.folder.edit(&self.id, |d| {
+            if !flag(d, "logo") && self.folder.model(d).is_ok_and(|m| matches!(m.board, Board::Dct3(_))) {
+                d.insert("logo".into(), true.into());
+                logo = used;
+            }
             self.folder.set_number(&self.id, d);
             d.insert("started".into(), now().into());
             d.insert("used".into(), now().into());
@@ -488,6 +495,10 @@ impl Owner for Keeper {
                 d.insert("sim_used".into(), true.into());
             }
         })?;
+        if logo {
+            // a full box is no reason not to start
+            let _ = self.folder.send(&self.id, Some(vec![nemu_family_dct3::logo_message()]));
+        }
         Ok(settings(&d))
     }
 
