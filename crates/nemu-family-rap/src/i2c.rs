@@ -34,7 +34,7 @@ use std::sync::{Arc, Mutex};
 
 use nemu_core::{Component, Width};
 
-use crate::{camera::Sensor, intc::IntcState, note, Board, MmioLog, TimersState};
+use crate::{camera::Sensor, tuner::Tuner, intc::IntcState, note, Board, MmioLog, TimersState};
 
 pub(crate) const BASE: u32 = 0x2003_2200;
 /// Interrupt line \[M, registered at 0xF0480FC4\].
@@ -123,6 +123,7 @@ impl std::fmt::Display for Transfer {
 enum Chip {
     Small { pointer: u8, regs: [u8; 256] },
     Sensor(Sensor),
+    Tuner(Box<Tuner>),
 }
 
 struct Target {
@@ -139,6 +140,7 @@ impl Target {
                 regs[usize::from(pointer.wrapping_sub(1))]
             }
             Chip::Sensor(s) => s.read(),
+            Chip::Tuner(t) => t.read(),
         }
     }
 
@@ -151,6 +153,8 @@ impl Target {
                 *pointer = pointer.wrapping_add(1);
             }
             Chip::Sensor(s) => s.write(n, byte),
+            Chip::Tuner(t) if n == 0 => t.select(byte),
+            Chip::Tuner(t) => t.write(byte),
         }
     }
 }
@@ -181,11 +185,16 @@ impl I2cState {
             Target { name: chip.name[..].into(), address: chip.address, chip: Chip::Small { pointer: 0, regs } }
         });
         let sensor = board.camera.iter().map(|c| Target { name: "camera".into(), address: c.address, chip: Chip::Sensor(Sensor::new(c.size)) });
-        Self { targets: targets.chain(sensor).collect(), nack_time: board.hz.micros(NACK_TIME), ..Self::default() }
+        let tuner = board.tuner.iter().map(|t| Target { name: "tuner".into(), address: t.address, chip: Chip::Tuner(Tuner::new(board.hz).into()) });
+        Self { targets: targets.chain(sensor).chain(tuner).collect(), nack_time: board.hz.micros(NACK_TIME), ..Self::default() }
     }
 
     pub(crate) fn sensor(&self) -> Option<&Sensor> {
         self.targets.iter().find_map(|t| if let Chip::Sensor(s) = &t.chip { Some(s) } else { None })
+    }
+
+    pub(crate) fn tuner(&mut self) -> Option<&mut Tuner> {
+        self.targets.iter_mut().find_map(|t| if let Chip::Tuner(t) = &mut t.chip { Some(&mut **t) } else { None })
     }
 
     fn irq(&self) -> bool {

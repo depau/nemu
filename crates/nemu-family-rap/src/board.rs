@@ -20,8 +20,8 @@ const PAGE: u32 = 0x1000;
 pub const FIRMWARE_PARTS: [(&str, &str); 3] = [("Program", ".mcusw"), ("Languages", ".ppm_…"), ("Content", ".image_…")];
 
 /// The components that a profile of this family can have.
-const COMPONENTS: [&str; 15] = [
-    "firmware", "cpu", "nor-flash", "sdram", "lcd", "keypad", "avilma", "betty", "battery", "i2c-chip", "bcm2048", "vibra",
+const COMPONENTS: [&str; 17] = [
+    "firmware", "cpu", "nor-flash", "sdram", "lcd", "keypad", "avilma", "betty", "battery", "i2c-chip", "bcm2048", "fm-radio", "headset", "vibra",
     "usb", "card-slot", "camera",
 ];
 
@@ -91,6 +91,13 @@ pub(crate) struct Panel {
     pub byte_cycles: u64,
     /// Its tearing signal, on GPIO bank 0.
     pub tearing_pin: Option<u32>,
+}
+
+/// The FM radio: its address, and its pin as a bit of GPIO bank 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TunerChip {
+    pub address: u16,
+    pub pin: u32,
 }
 
 /// The matrix, as bits of GPIO bank 1, and the switch of the card slot.
@@ -170,6 +177,9 @@ pub struct Board {
     pub(crate) power_key: String,
     pub(crate) power: PowerChips,
     pub(crate) i2c: Vec<I2cChip>,
+    pub(crate) tuner: Option<TunerChip>,
+    /// It has a socket for a headset.
+    pub headset: bool,
     pub(crate) bluetooth: Option<BluetoothChip>,
     pub(crate) camera: Option<CameraChip>,
 }
@@ -349,8 +359,19 @@ impl Board {
             }
             None => None,
         };
+        let tuner = match p.find("fm-radio") {
+            Some(mut c) => {
+                let (address, pin) = (c.number("address", 0..=0x3FF)? as u16, c.number("irq-pin", 0x20..=0x3F)?);
+                if i2c.iter().any(|other| other.address == address) {
+                    return error(c.line, format!("there are two I2C chips at the address 0x{address:X}"));
+                }
+                c.finish()?;
+                Some(TunerChip { address, pin: 1 << (pin - 0x20) })
+            }
+            None => None,
+        };
         let mut plain = |kind| p.find(kind).map(|c| c.finish()).transpose().map(|found| found.is_some());
-        let (usb, vibra) = (plain("usb")?, plain("vibra")?);
+        let (usb, vibra, headset) = (plain("usb")?, plain("vibra")?, plain("headset")?);
 
         let board = Board {
             model: p.model.clone(),
@@ -372,6 +393,8 @@ impl Board {
             power_key,
             power: PowerChips { ids: chip_ids, irqs, battery, battery_levels },
             i2c,
+            tuner,
+            headset,
             bluetooth,
             camera,
         };

@@ -28,7 +28,7 @@
 //! | AVILMA 8 | ADC: channel in bits 10 to 13, result in bits 0 to 9 (0xF03D2118) |
 //! | BETTY 1, 2, 3 | bit 0 of each: the USB cable came or went, it is in (0xF01A66D4), and the interrupt's mask |
 //! | AVILMA 0x0E, 0x18, 0x19, BETTY 7 | switches of the pin loops, see [`crate::gpio`] |
-//! | AVILMA 0x16 | status: bit 5 = power key up (0xF017767C), bit 8 = battery present, bit 12 = charger present, bit 13 = SIM card detected |
+//! | AVILMA 0x16 | status: bit 5 = power key up (0xF017767C), bit 6 = key of the headset down, bit 7 = headset in (0xF02A5412), bit 8 = battery present, bit 12 = charger present, bit 13 = SIM card detected |
 //! | AVILMA 0x17 | watchdog in bits 0 to 5: 0x20 = kick (0xF03D298C), 0 = switch off (0xF029A27E) |
 
 use std::collections::BTreeMap;
@@ -93,6 +93,9 @@ fn temperature_adc(celsius: i8) -> u16 {
 const CABLE: u16 = 1 << 0;
 /// A charger came or went (0xF01649F8) \[M\].
 const CHARGER: u16 = 1 << 1;
+/// The key of the headset and the headset itself, in the status and as interrupts when they change (0xF02A5494) \[M\].
+const HEADSET_KEY: u16 = 1 << 6;
+const HEADSET: u16 = 1 << 7;
 /// AVILMA status: there is a charger (0xF016552A) \[M\].
 const CHARGER_IN: u16 = 1 << 12;
 /// BETTY has measured the current of the battery (0xF0165814) \[M\].
@@ -167,6 +170,8 @@ pub struct CbusState {
     millivolts: Option<u16>,
     /// A charger is in.
     charger: bool,
+    /// [`HEADSET`] and [`HEADSET_KEY`], as far as they are true.
+    headset: u16,
     /// When BETTY will have measured the current.
     measured_at: Option<u64>,
     /// The power key, down at the start: it switched the phone on.
@@ -237,7 +242,7 @@ impl CbusState {
                 stored & !0x3FF | adc([kind, temperature], self.voltage(), charger, stored >> 10 & 0xF)
             }
             (AVILMA, 0x16) => {
-                AVILMA_STATUS | if self.power_key_up { POWER_KEY_UP } else { 0 } | if self.charger { CHARGER_IN } else { 0 }
+                AVILMA_STATUS | if self.power_key_up { POWER_KEY_UP } else { 0 } | if self.charger { CHARGER_IN } else { 0 } | self.headset
             }
             (BETTY, 0xD) => self.current(),
             _ => stored,
@@ -362,6 +367,14 @@ impl CbusState {
             self.measure();
             self.update_irq(intc);
         }
+    }
+
+    /// Plug a headset in or pull it out, and press its key.
+    pub(crate) fn set_headset(&mut self, on: bool, key: bool, intc: &mut IntcState) {
+        let headset = if on { HEADSET | if key { HEADSET_KEY } else { 0 } } else { 0 };
+        self.interrupts |= self.headset ^ headset;
+        self.headset = headset;
+        self.update_irq(intc);
     }
 
     fn betty(&self, register: u32) -> u16 {
@@ -591,6 +604,18 @@ mod tests {
     }
 
     /// The formulas are those of the firmware, at 0xF0166280 and 0xF01659D0.
+    #[test]
+    fn a_headset_and_its_key() {
+        let mut c = Cbus { state: state(), timers: Default::default(), intc: Default::default(), log: Default::default() };
+        let (state, intc) = (c.state.clone(), c.intc.clone());
+        let set = |on, key| state.lock().unwrap().set_headset(on, key, &mut intc.lock().unwrap());
+        for (on, key, status, changed) in [(true, false, 0x80, 0x80), (true, true, 0xC0, 0x40), (false, true, 0, 0xC0)] {
+            set(on, key);
+            assert_eq!((read(&mut c, AVILMA, 0x16) & 0xC0, read(&mut c, AVILMA, 1) & 0xC0), (status, changed));
+            write(&mut c, AVILMA, 1, 0xC0);
+        }
+    }
+
     #[test]
     fn a_charger_gives_a_current_that_the_firmware_can_measure() {
         let mut c = Cbus { state: state(), timers: Default::default(), intc: Default::default(), log: Default::default() };

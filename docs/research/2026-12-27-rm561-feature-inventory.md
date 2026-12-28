@@ -138,7 +138,9 @@ A JAR on the card shows its own name and icon in Gallery, and "Open" starts it. 
 
 - **Tuner:** the Bluetooth chip's second half, at I2C address **0x22**, with the registers of Linux's [radio-bcm2048.c](https://github.com/torvalds/linux/blob/v4.19/drivers/staging/media/bcm2048/radio-bcm2048.c) (GPL-2.0-only: facts only) \[H, probe\].
 - It writes 0x5BCC to registers 0x0A and 0x0B, which is 87.5 MHz above a base of 64 MHz, then 1 to register 0x09. Bit 0 of register 0x12 must then report "tuned". Its interrupt is pin 0x3D, active low (0xF013E8C2).
-- With that, the radio opened at 87.50 MHz, "Stereo", and offered to search \[H, probe\]. The search itself was not tried.
+- With that, the radio opened at 87.50 MHz, "Stereo", and offered to search \[H, probe\].
+- **Built 2026-12-28** (`tuner.rs`). The search begins 100 kHz above each station and goes upwards (register 0x07 = 0xE2, mode 2) until the tuner reports that it has found nothing; then "Saved stations: 4". RDS is off until the user chooses "RDS on" in the radio's settings; then the name shows after a second \[M\]. A call that comes in switches the radio off (register 0x00).
+- **The volume** was not found: neither the DSP, the amplifier at 0x60 nor CBUS hears of the volume keys while the radio plays. Message 0x1B to the DSP has it, but comes only when the way of the sound changes.
 - **Sound does not pass through the ARM.** Register 5 is set to 0x1C, which Linux calls the chip's own analog outputs \[M\]. nemu must play the station itself.
 - **Host:** Android gives apps no FM tuner. A "station" can be a music file or a web stream, chosen for each frequency. The first needs no permission, the second needs `INTERNET`. The rest is honest silence or noise.
 

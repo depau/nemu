@@ -80,7 +80,7 @@ fn number(d: &Description, key: &str) -> u64 {
 }
 
 /// The names in the file, by those in [`Phones::list`] and [`Phones::change`].
-const FIELDS: [(&str, &str); 22] = [
+const FIELDS: [(&str, &str); 23] = [
     ("name", "name"),
     ("skin", "skin"),
     ("fakeSim", "fake_sim"),
@@ -99,6 +99,7 @@ const FIELDS: [(&str, &str); 22] = [
     ("batteryVoltage", "battery_voltage"),
     ("batteryTemperature", "battery_temperature"),
     ("charger", "charger"),
+    ("headset", "headset"),
     ("signal", "signal"),
     ("signalLevel", "signal_level"),
     // Sending through the real SIM of the device, and taking what comes in, see `mail.rs`.
@@ -116,7 +117,7 @@ const CHOICES: [(&str, i64, i64); 5] =
 /// Can this field have this value?
 fn fits(name: &str, value: &Value) -> bool {
     match name {
-        "fakeSim" | "emulatedSim" | "fakeNetwork" | "internet" | "httpsProxy" | "card" | "realOutgoing" | "realIncoming" => value.is_boolean(),
+        "fakeSim" | "emulatedSim" | "fakeNetwork" | "internet" | "httpsProxy" | "card" | "headset" | "realOutgoing" | "realIncoming" => value.is_boolean(),
         "charger" => value.is_boolean() || value.is_null(),
         _ => match CHOICES.iter().find(|c| c.0 == name) {
             Some(&(_, least, most)) => value.is_null() || value.as_i64().is_some_and(|n| (least..=most).contains(&n)),
@@ -135,6 +136,7 @@ fn chosen(d: &Description) -> Chosen {
         millivolts: number(d, "battery_voltage"),
         celsius: number(d, "battery_temperature"),
         charger: d.get("charger").and_then(Value::as_bool),
+        headset: flag(d, "headset"),
         bars: number(d, "signal"),
         dbm: number(d, "signal_level"),
     }
@@ -784,6 +786,7 @@ impl Phones {
             shown["number"] = text(&d, "number").into();
             shown["internet"] = flag(&d, "internet").into();
             shown["adapter"] = text(&d, "adapter").into();
+            shown["headset"] = flag(&d, "headset").into();
             shown["httpsProxy"] = flag(&d, "https_proxy").into();
             shown["realOutgoing"] = flag(&d, "real_outgoing").into();
             shown["realIncoming"] = flag(&d, "real_incoming").into();
@@ -1277,11 +1280,11 @@ mod tests {
         let shown = &phones.list()[0];
         assert_eq!((&shown["name"], &shown["fakeSim"], &shown["imei"], &shown["httpsProxy"]), (&json!("Snake"), &json!(false), &json!("0044"), &json!(true)));
         assert!(fs::read_to_string(&file).unwrap().contains("from_the_future"));
-        phones.change(&id, &fields(json!({"batteryLevel": 7, "batteryTemperature": -5, "charger": true, "signal": 0}))).unwrap();
+        phones.change(&id, &fields(json!({"batteryLevel": 7, "batteryTemperature": -5, "charger": true, "headset": true, "signal": 0}))).unwrap();
         phones.change(&id, &fields(json!({"batteryLevel": null, "batteryVoltage": 3200}))).unwrap();
         assert_eq!((&all(&phones, "batteryLevel")[0], &all(&phones, "batteryVoltage")[0]), (&Value::Null, &json!(3200)));
         let d = read(&phones.folder.dir(&id).unwrap()).unwrap();
-        assert_eq!(chosen(&d), Chosen { millivolts: Some(3200), celsius: Some(-5), charger: Some(true), bars: Some(0), ..Chosen::default() });
+        assert_eq!(chosen(&d), Chosen { millivolts: Some(3200), celsius: Some(-5), charger: Some(true), headset: true, bars: Some(0), ..Chosen::default() });
         let bad = [json!({"name": 1}), json!({"used": 5}), json!({"fakeSim": "no"}), json!({"batteryLevel": 101}), json!({"charger": 1}), json!({"signalLevel": -40.5})];
         for bad in bad {
             assert!(phones.change(&id, &fields(bad)).is_err());

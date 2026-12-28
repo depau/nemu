@@ -196,6 +196,8 @@ data class Entry(
     val identity: Identity = Identity("", "", "", ""),
     val card: Boolean = false,
     val cardFile: String = "",
+    /** A headset is in it. */
+    val headset: Boolean = false,
     val number: String = "",
     /** The USB Bluetooth adapter that it uses, "" for none. */
     val adapter: String = "",

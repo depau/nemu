@@ -119,7 +119,7 @@ private fun entry(json: JsonObject, models: List<Model>) = Entry(
     json.boolean("realOutgoing"), json.boolean("realIncoming"),
     json.boolean("ownCard"), json.long("cardSize"),
     Identity(json.text("imei"), json.text("bluetooth"), json.text("serial"), json.text("longSerial")),
-    card = json.boolean("card"), cardFile = json.text("cardFile"),
+    card = json.boolean("card"), cardFile = json.text("cardFile"), headset = json.boolean("headset"),
     number = json.text("number"), adapter = json.text("adapter"),
     power = Power(
         json.intOrNull("batteryLevel"), json.intOrNull("batteryVoltage"), json.intOrNull("batteryTemperature"),
@@ -500,6 +500,7 @@ class Phones(private val scope: CoroutineScope) : Store {
             if (entry.realOutgoing != before.realOutgoing) put("realOutgoing", entry.realOutgoing)
             if (entry.realIncoming != before.realIncoming) put("realIncoming", entry.realIncoming)
             if (entry.card != before.card) put("card", entry.card)
+            if (entry.headset != before.headset) put("headset", entry.headset)
             if (entry.cardFile != before.cardFile) put("cardFile", entry.cardFile)
             val (new, old) = entry.identity to before.identity
             if (new.imei != old.imei) put("imei", new.imei)

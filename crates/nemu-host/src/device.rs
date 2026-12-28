@@ -37,6 +37,8 @@ pub(crate) struct Chosen {
     /// Without it, 25.
     pub celsius: Option<i8>,
     pub charger: Option<bool>,
+    /// A headset is in the phone. That does not follow the device.
+    pub headset: bool,
     pub bars: Option<u8>,
     /// Comes before `bars`.
     pub dbm: Option<i8>,
@@ -63,12 +65,13 @@ pub(crate) struct Shown {
     battery: Battery,
     celsius: i8,
     pub charger: bool,
+    headset: bool,
     signal: Signal,
 }
 
 impl Shown {
     /// What a new machine has.
-    pub const NEW: Self = Shown { battery: Battery::Percent(FULL.0), celsius: 25, charger: false, signal: Signal::Bars(FULL.1) };
+    pub const NEW: Self = Shown { battery: Battery::Percent(FULL.0), celsius: 25, charger: false, headset: false, signal: Signal::Bars(FULL.1) };
 
     /// Now, for a phone with these choices.
     pub fn now(chosen: &Chosen) -> Self {
@@ -80,6 +83,7 @@ impl Shown {
             },
             celsius: chosen.celsius.unwrap_or(Self::NEW.celsius),
             charger: chosen.charger.unwrap_or(charger),
+            headset: chosen.headset,
             signal: match (chosen.dbm, chosen.bars) {
                 (Some(dbm), _) => Signal::Dbm(dbm),
                 (None, Some(0)) => Signal::Dbm(NO_SIGNAL),
@@ -96,6 +100,7 @@ impl Shown {
         machine.set_charger(self.charger);
         let Some(machine) = machine.rap_mut() else { return };
         machine.set_battery_temperature(self.celsius);
+        machine.set_headset(self.headset, false);
         match self.signal {
             Signal::Bars(bars) => machine.set_signal(bars),
             Signal::Dbm(dbm) => machine.set_signal_level(dbm),

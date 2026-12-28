@@ -101,6 +101,12 @@ fun PhoneSettings(entry: Entry, pages: Pages, store: Store, ways: Ways) {
                     MemoryCard(entry, pages, store, ways)
                     Line()
                 }
+                if ("headset" in entry.model.can) {
+                    Toggle("Headset", "Plugged into the phone. Its radio needs it as an aerial.", entry.headset) { on ->
+                        pages.work(null, "That did not work") { store.change(entry.copy(headset = on)) }
+                    }
+                    Line()
+                }
                 if ("bluetooth" in entry.model.can) {
                     BluetoothRow(entry, pages, store)
                     Line()

@@ -141,6 +141,13 @@ model "RM-561" format=1 family="rap" name="Nokia 2700 classic" {
         cts-pin 0x45 evidence="M"
     }
 
+    // The other half of that chip, on the I2C bus; `tuner.rs`. It needs the headset as its aerial.
+    component "fm-radio" evidence="H" {
+        address 0x22
+        irq-pin 0x3D    // low = it wants something (0xF013E8C2)
+    }
+    component "headset" evidence="M"
+
     component "vibra" evidence="H"
     // A socket for USB. What the phone tells a computer about itself is in
     // docs/research/2026-12-27-live-2700-probe.md; the firmware does that alone.

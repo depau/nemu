@@ -172,6 +172,7 @@ pub(crate) fn can(model: &Model) -> Vec<&'static str> {
         ("fakeNetwork", model.fake_sim),
         ("internet", model.fake_sim && matches!(model.board, Board::Rap(_))), // over that network
         ("charger", true),
+        ("headset", matches!(&model.board, Board::Rap(b) if b.headset)),
         ("signal", matches!(model.board, Board::Rap(_))), // and the temperature of the battery
         ("serial", matches!(model.board, Board::Dct3(_))), // its service cable, over FBUS
         ("httpsProxy", model.fake_sim && matches!(model.board, Board::Rap(_))),

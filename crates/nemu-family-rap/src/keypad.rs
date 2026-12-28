@@ -11,6 +11,7 @@
 //! | `0x20031D88` | input levels |
 //! | `0x20031D8C` | mask, only stored \[I\] |
 //! | `0x20031D90`, `0x20031D94` | enable, disable pin interrupts |
+//! | `0x20031DA0` | forget the interrupts of these pins that are stored |
 //! | `0x20031DB4`, `0x20031DB8` | interrupt on high, on low |
 //! | `0x20031DBC` | number of a pin with an interrupt, 0xFFFFFFFF = none |
 //!
@@ -21,8 +22,10 @@
 //! overruns its stack when it finds all 20 keys down (found by lori47).
 //!
 //! Pin 0x2E is high while a memory card is in (0xF0185B7C) and has a line for itself
-//! ([`crate::gpio::line`]). The firmware waits for the other level each time. The other inputs of the
-//! bank read low.
+//! ([`crate::gpio::line`]). The firmware waits for the other level each time.
+//!
+//! Pin 0x3D is low while the FM radio wants something (0xF013E8C2). Its handler reads the radio only later, and the
+//! interrupt has to be over at once \[H, probe\]: so it is stored when the pin goes low. The other inputs of the bank read low.
 
 use std::sync::{Arc, Mutex};
 
@@ -41,6 +44,7 @@ const LEVEL: u32 = 0x2003_1D88;
 const MASK: u32 = 0x2003_1D8C;
 const IRQ_ENABLE: u32 = 0x2003_1D90;
 const IRQ_DISABLE: u32 = 0x2003_1D94;
+const FORGET: u32 = 0x2003_1DA0;
 const IRQ_ON_HIGH: u32 = 0x2003_1DB4;
 const IRQ_ON_LOW: u32 = 0x2003_1DB8;
 const PENDING: u32 = 0x2003_1DBC;
@@ -61,25 +65,28 @@ pub struct KeypadState {
     irq_enabled: u32,
     irq_on_high: u32,
     card: bool,
+    /// The pin of the radio, whether it is low, and whether its interrupt is stored.
+    tuner: (u32, bool, bool),
 }
 
 impl KeypadState {
     pub(crate) fn new(board: &Board) -> Self {
         let matrix = board.matrix.clone();
         let mut lines = Vec::<(u32, u32)>::new();
-        for pin in matrix.columns.iter().chain(&matrix.card) {
+        let tuner = board.tuner.map_or(0, |t| t.pin);
+        for pin in matrix.columns.iter().chain(&matrix.card).chain(Some(&tuner).filter(|t| **t != 0)) {
             let line = gpio::line(0x20 + pin.trailing_zeros());
             match lines.iter_mut().find(|l| l.0 == line) {
                 Some((_, pins)) => *pins |= pin,
                 None => lines.push((line, *pin)),
             }
         }
-        KeypadState { matrix, lines, outputs: 0, inputs: 0, pressed: 0, mask: 0, irq_enabled: 0, irq_on_high: 0, card: false }
+        KeypadState { matrix, lines, outputs: 0, inputs: 0, pressed: 0, mask: 0, irq_enabled: 0, irq_on_high: 0, card: false, tuner: (tuner, false, false) }
     }
 
     fn levels(&self) -> u32 {
         let low = !self.inputs & !self.outputs;
-        let card = self.matrix.card.filter(|_| self.card).unwrap_or(0);
+        let card = self.matrix.card.filter(|_| self.card).unwrap_or(0) | if self.tuner.1 { 0 } else { self.tuner.0 };
         let rows = &self.matrix.rows;
         self.matrix.columns.iter().enumerate().fold(card, |levels, (c, column)| {
             let connected = rows.iter().enumerate().any(|(r, row)| self.pressed >> (c * rows.len() + r) & 1 != 0 && low & row != 0);
@@ -88,8 +95,9 @@ impl KeypadState {
     }
 
     fn pending(&self) -> u32 {
-        let known = self.lines.iter().fold(0, |all, (_, pins)| all | pins);
-        !(self.levels() ^ self.irq_on_high) & self.irq_enabled & known
+        let known = self.lines.iter().fold(0, |all, (_, pins)| all | pins) & !self.tuner.0;
+        let stored = if self.tuner.2 { self.tuner.0 } else { 0 };
+        (!(self.levels() ^ self.irq_on_high) & known | stored) & self.irq_enabled
     }
 
     /// Press or release a key, by its number.
@@ -102,6 +110,15 @@ impl KeypadState {
     pub(crate) fn set_card(&mut self, card: bool, intc: &mut IntcState) {
         self.card = card;
         self.update_irq(intc);
+    }
+
+    /// The FM radio wants something, or not any more.
+    pub(crate) fn set_tuner(&mut self, low: bool, intc: &mut IntcState) {
+        if self.tuner.1 != low {
+            self.tuner.2 |= low;
+            self.tuner.1 = low;
+            self.update_irq(intc);
+        }
     }
 
     fn update_irq(&self, intc: &mut IntcState) {
@@ -150,6 +167,7 @@ impl Component for Keypad {
             MASK => s.mask = value,
             IRQ_ENABLE => s.irq_enabled |= value,
             IRQ_DISABLE => s.irq_enabled &= !value,
+            FORGET => s.tuner.2 &= value & s.tuner.0 == 0,
             IRQ_ON_HIGH => s.irq_on_high |= value,
             IRQ_ON_LOW => s.irq_on_high &= !value,
             _ => note(&self.log, addr, true, value, "keypad"),
@@ -240,6 +258,24 @@ mod tests {
             assert_eq!(k.read(PENDING, Width::Word), 0x2E - 0x20);
             write(&mut k, next, CARD);
             assert_eq!(pending(), None);
+        }
+    }
+
+    #[test]
+    fn the_radio_interrupts_once() {
+        let mut k = keypad();
+        let (state, intc) = (k.state.clone(), k.intc.clone());
+        let line = gpio::line(0x3D);
+        RapIntc::new(intc.clone(), &MmioLog::default()).write(0x0C, line, Width::Word);
+        let pending = || intc.lock().unwrap().pending();
+        write(&mut k, IRQ_ENABLE, 1 << 0x1D);
+        assert_eq!((pending(), k.read(LEVEL, Width::Word) >> 0x1D & 1), (None, 1));
+        for _ in 0..2 {
+            state.lock().unwrap().set_tuner(true, &mut intc.lock().unwrap());
+            assert_eq!((pending(), k.read(PENDING, Width::Word), k.read(LEVEL, Width::Word) >> 0x1D & 1), (Some(line), 0x1D, 0));
+            write(&mut k, FORGET, 1 << 0x1D);
+            assert_eq!(pending(), None, "although the radio still waits");
+            state.lock().unwrap().set_tuner(false, &mut intc.lock().unwrap());
         }
     }
 }

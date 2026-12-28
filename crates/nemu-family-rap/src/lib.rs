@@ -63,6 +63,7 @@ mod sim;
 mod requests;
 pub mod secure_rom;
 mod speech;
+pub mod tuner;
 mod tearing;
 pub mod udc;
 
@@ -96,6 +97,7 @@ use dma::{Dma, DmaState};
 use dsp::{Dsp, DspState};
 use gpio::{Gpio, GpioState};
 use i2c::{I2cState, RapI2c};
+use tuner::Station;
 use identity::Identity;
 use intc::{IntcState, RapIntc};
 use keypad::{Keypad, KeypadState};
@@ -1076,7 +1078,7 @@ impl RapMachine {
         let (chip, coprocessor, display) = (bt, dsp.clone(), lcd.clone());
         let (i2c_bus, power, memory, card) = (i2c.clone(), cbus.clone(), bus.clone(), mmc.clone());
         let (controller, cable) = (udc, usb.clone());
-        let eye = camera.clone();
+        let (eye, pins) = (camera.clone(), keypad.clone());
         let reader = sim.clone();
         // Devices act and interrupts are checked once per counter tick. Register accesses in
         // between get the time from `Bus::set_time`.
@@ -1120,6 +1122,10 @@ impl RapMachine {
             tearing.lock().unwrap().poll(now, &mut lines.lock().unwrap());
             let mut i2c = i2c_bus.lock().unwrap();
             i2c.poll(now, &mut lines.lock().unwrap());
+            if let Some(tuner) = i2c.tuner() {
+                tuner.poll(now);
+                pins.lock().unwrap().set_tuner(tuner.interrupts(), &mut lines.lock().unwrap());
+            }
             if let (Some(eye), Some(sensor)) = (&eye, i2c.sensor()) {
                 eye.lock().unwrap().poll(
                     now,
@@ -1345,6 +1351,23 @@ impl RapMachine {
     /// supported". An input like a key press.
     pub fn set_charger(&mut self, on: bool) {
         self.dsp.lock().unwrap().requests.charger = on;
+    }
+
+    /// Plug a headset in or pull it out; `key`: the key on its cable is down. An input like a key press.
+    pub fn set_headset(&mut self, on: bool, key: bool) {
+        self.cbus.lock().unwrap().set_headset(on && self.board.headset, key, &mut self.intc.lock().unwrap());
+    }
+
+    /// The stations that the FM radio can receive.
+    pub fn set_stations(&mut self, stations: Vec<Station>) {
+        if let Some(tuner) = self.i2c.lock().unwrap().tuner() {
+            tuner.stations = stations;
+        }
+    }
+
+    /// While the FM radio is on: its frequency in kHz, and whether it is to be heard. The host has to play the station.
+    pub fn radio(&self) -> Option<(u32, bool)> {
+        self.i2c.lock().unwrap().tuner()?.plays()
     }
 
     /// How well the phone receives its network, 0 to 4 bars; 4 in a new machine. It gets at least
