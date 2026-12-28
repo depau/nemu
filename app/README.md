@@ -1,8 +1,8 @@
 # The Nemu app
 
 One app for Android and for computers, with Compose Multiplatform over `crates/nemu-jni`. `shared` has the
-screens, `android` and `desktop` what is different there. Needs the Android SDK and NDK, Rust, `rsvg-convert` and
-`resvg`.
+screens, `android` and `desktop` what is different there. Both need the Android SDK; the app for Android also
+needs its NDK, version 29.0.14206865, and runs only on Linux x86-64. Rust, `rsvg-convert` and `resvg` too.
 
     ./gradlew :shared:desktopTest           # the tests
     ./gradlew :desktop:run                  # on this computer

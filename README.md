@@ -1,19 +1,21 @@
 # nemu — emulator for classic Nokia phones
 
-nemu emulates classic Nokia mobile phones so their **real retail firmware** boots and runs unmodified. It exists for preservation and nostalgia. No firmware is or will be shipped with this project — supply your own dump (see docs/firmware-sourcing.md).
+nemu emulates classic Nokia mobile phones so their **real retail firmware** boots and runs unmodified. It exists for preservation and nostalgia. No firmware is or will be shipped with this project — supply your own dump, or follow a link that Nemu gives you to a place that has firmware (see docs/firmware-sourcing.md).
 
-Initial targets:
+Nemu is a work in progress without releases: it is published as code to read and build, not as a product to try. Things may change or break at any time.
 
-| Phone | Year | Platform | SoC / CPU | Status elsewhere |
+Targets:
+
+| Phone | Year | Platform | SoC / CPU | What works in Nemu |
 |---|---|---|---|---|
-| **Nokia 3310** (NHM-5, DCT3) | 2000 | DCT3 | TI MAD2WD1: big-endian ARM7TDMI @ 13 MHz + TMS320C54x DSP | Solved publicly — djr-747/nokia-dct3-emulator boots 29 DCT3 profiles with calls/SMS |
-| **Nokia 2700 classic** (RM-561, BB5) | 2009 | Series 40 5th Ed. FP1 | RAPGSM-class (RAP3Gv3 service family): ARM926EJ-S @ ~200 MHz, DSP in RAP | Unsolved publicly — furthest is lori47's fork reaching the date/time screen |
+| **Nokia 3310** (NHM-5, DCT3) | 2000 | DCT3 | TI MAD2WD1: big-endian ARM7TDMI @ 13 MHz + TMS320C54x DSP | Boots with sound, calls and messages |
+| **Nokia 2700 classic** (RM-561, BB5) | 2009 | Series 40 5th Ed. FP1 | RAPGSM-class (RAP3Gv3 service family): ARM926EJ-S @ ~200 MHz, DSP in RAP | Boots with calls, messages, internet, Bluetooth, games and sound |
 
 Core idea: **one emulator, phones as data** (memory maps, LCD geometry, keypad matrices, ADC defaults, firmware entry points per model profile), Rust implementation, high-fidelity Android haptics (physical-feeling button clicks; firmware-driven vibration rendered faithfully).
 
 ## Install
 
-There is no release yet, so all packages have to be built.
+There is no release yet; build it yourself.
 
 - **Arch Linux:** `cd packaging/arch && makepkg -si`
 - **Debian, Ubuntu, Fedora:** the workflow `packages` makes a `.deb` and an `.rpm`, for systems with glibc 2.39 or newer. By hand: `./gradlew :desktop:createDistributable` in `app`, then `packaging/linux/package.sh deb .`
@@ -35,11 +37,8 @@ On Linux, building needs JDK 21, Rust, the headers of ALSA and udev (`alsa-lib` 
 - **Keys:** digits, arrows, Enter for the centre key, Q and E for the selection keys, C to call, Esc for the end key. F1 shows them all.
 - **Saving:** a phone saves itself some seconds after each change, and when it is turned off or its window closes. Its clock goes on while it is off.
 - **Recordings:** the panel's red-dot button records the display and stereo sound as MP4. Choose the destination before recording starts. Stop with the same button; turning off or closing the phone also finishes and saves it. Recording continues off the page and in Android's background service. Recordings follow the phone's clock, pause with it, and stop after ten minutes. Computers need `ffmpeg` on `PATH`.
-- **Phones of the first Nemu window** in the data folder (`~/.local/share/nemu` on Linux) are taken over. One that was made elsewhere with `--phone <folder>` is too, if its folder is moved there while Nemu does not run.
 
-On x86-64 and ARM64, Nemu translates the phone's code while it runs, which makes games about twice as fast. If a phone misbehaves, try `--no-jit`.
-
-`nemu --help` has the rest. Tested on Linux. Windows was only tried with Wine, and macOS never.
+On x86-64 and ARM64, Nemu translates the phone's code while it runs, which makes games about twice as fast. If a phone misbehaves, try `--no-jit`. `nemu --help` has the rest. Tested on Linux. Windows was only tried with Wine, and macOS never.
 
 ## Docs
 

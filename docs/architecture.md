@@ -1,6 +1,6 @@
 # nemu architecture
 
-Status: proposal, no code yet. Informed by docs/findings.md. Decisions marked **[decision]** are decided (2026-12-26, user).
+Informed by docs/findings.md. Decisions marked **[decision]** are decided (2026-12-26, user). Where this document says "the user" of a decision it means the author of Nemu; the app's users are the people it is written for.
 
 **[decision]** Target 2 confirmed **RM-561 / 2700c-2** (user-verified).
 **[decision]** License: **GPL-3.0-or-later**, docs CC-BY-SA. Same-license code (c3emu, lori47, Taurus) may be copied directly; ngfxe's MPL-2.0 core files usable with attribution; **djr's emulator is GPL-2-only — reference as documentation only, never copy code**. No Unicorn (GPL-2-only, incompatible).
@@ -147,12 +147,11 @@ Other documents refer to these numbers.
    (0xF0750834) for a non-asserting PA_CRYPT error path; only model a key if
    boot truly needs one. Anything the firmware persists under the synthetic
    key (NVRAM/NAND images, golden frames) must be marked "synthetic DRM key"
-   since it won't survive a key change. Queued for the user to confirm or
-   revert — including whether the opt-in should become the default.
-   **Result of the probe:** no non-asserting path exists. A missing PA_CRYPT, a
-   bad status and an empty answer all end as length 0, and 0xF0750830 accepts
-   nothing below 16 \[M\]. The setting is `synthetic-drm-key` in the profile
-   (`#false`); the boot example turns it on and marks its frame.
+   since it won't survive a key change. The probe decided the matter: no
+   non-asserting path exists. A missing PA_CRYPT, a bad status and an empty
+   answer all end as length 0, and 0xF0750830 accepts nothing below 16 \[M\].
+   The setting is therefore `synthetic-drm-key` in the profile (`#false`),
+   opt-in; the boot example turns it on and marks its frame.
 
 6. **Java games, 2026-12-27.** The first one is the last open line of M2.
    **Result:** reachable. Snake III from the content image starts and can be
@@ -263,12 +262,11 @@ Other documents refer to these numbers.
       Nemu sets an Android alarm for it, with the permission that needs. This
       replaces the decision in item 10 to do nothing about them.
 
-13. **2026-12-27, user — one user interface.** "i thought desktop would have the
-    same ui as android ... can we use compose multiplatform or something like
-    that", then "ok for compose multiplatform (or something else if you think
-    it's better)". So the apps for Android and desktop become one, with Compose
-    Multiplatform. This replaces egui for the desktop, and the plain Java
-    without Gradle in which the Android app was first written.
+13. **2026-12-27, user — one user interface.** The apps for Android and desktop
+    become one, with Compose Multiplatform: the desktop should have the same
+    interface as Android. This replaces egui for the desktop, and the plain
+    Java without Gradle in which the Android app was first written, which had
+    been built against this document's decision for egui.
     Done on 2026-12-28: `crates/nemu-desktop` and `android/` are gone.
     - The approved designs hold for both; a computer gets the layout of the
       tablet.
@@ -276,7 +274,7 @@ Other documents refer to these numbers.
       storage, firmware, pace, sound mixing, card, cable. Kotlin has the
       screens, the skins, and what only the platform can do (Android's service,
       notifications, vibration, picture-in-picture).
-    - He knows the costs: a rewrite of the Android screens, a desktop app of
+    - The costs were accepted: a rewrite of the Android screens, a desktop app of
       perhaps 60 to 100 MB because Java comes with it, XWayland instead of
       native Wayland at first, and a build that downloads libraries.
     - Both old frontends stay until the new one does what they do; then they
@@ -287,20 +285,19 @@ Other documents refer to these numbers.
       from the start. On Android too, with several windows of the app, but that
       is not urgent; picture-in-picture shows only one there. So nothing below
       the screens may assume that there is one running phone.
-14. **2026-12-27, user — firmware links, distribution, backups.** "i'm not
-    publishing the app to any store, just obtainium. i'm planning to add a
-    public page anyway, so i'd actually do both a and b (i was thinking the
-    website could have a catalog of the phones and the hardware)", and
-    "backups: yes, export/import only works".
+14. **2026-12-27, user — firmware links, distribution, backups.** The app is
+    not published to any store, only through Obtainium; a public website is
+    planned all the same, so both ways are wanted, and the website is to have
+    a catalog of the phones and their hardware. Backups are export and import
+    only.
     - The profiles that come with Nemu carry links to places that have
       firmware, and so may a user's own file. "Add firmware" shows them, and a
       link to the phone's page on the website.
-    - **2026-12-27, later, user:** "i'd separate the downloads out of the kdl
-      into a common index, which we can keep shipped in the app for now, to
-      revisit later". So the links of all models are in `models/downloads.json`
-      with what is in the files, and no longer in the profiles that come with
-      Nemu. Later the index can come from the website. A user's own file may
-      still have links.
+    - **2026-12-27, later, user:** the downloads are separate from the KDL
+      files, in one common index, shipped in the app for now. So the links of
+      all models are in `models/downloads.json` with what is in the files, and
+      no longer in the profiles that come with Nemu. Later the index can come
+      from the website. A user's own file may still have links.
     - The website has a catalog of the phones and their hardware, made from
       the profiles.
     - Nemu itself still contains no firmware (firmware-sourcing.md). A build
@@ -310,13 +307,13 @@ Other documents refer to these numbers.
       Built in `nemu-host`, `phones/export.rs`: a ZIP file with the ending `.nemu`, with
       the flash (so the firmware, contacts and messages, too), the clock, and the card if
       wanted. A phone of a model that this Nemu does not know is refused by the model's name.
-15. **2026-12-27, user — in which networks phones find each other.** On whether
-    Nemu opens itself in every Wi-Fi, or only in networks that he allowed: "i'd
-    do b, and make the location permission required, unless we want to do it
-    with wifi direct. why not a vpn?"
-    - Nemu uses a network only if he has allowed it. The one in which a device
-      is added counts as allowed; about any other he is asked once, and there
-      is a list to remove from. Before the answer nothing listens there.
+15. **2026-12-27, user — in which networks phones find each other.** Nemu opens
+    itself only in networks that the author has allowed, not in every Wi-Fi;
+    the location permission is needed for that on Android, unless Wi-Fi Direct
+    is used instead, and a VPN is to be thought about.
+    - Nemu uses a network only if the author has allowed it. The one in which a
+      device is added counts as allowed; about any other he is asked once, and
+      there is a list to remove from. Before the answer nothing listens there.
     - On Android a Wi-Fi is recognised by its name, which needs the permission
       for the precise location, and location switched on. It is asked for only
       when he adds a device. Without it nothing is opened, and phones on the
@@ -324,8 +321,8 @@ Other documents refer to these numbers.
     - On a computer: a Wi-Fi by its name from NetworkManager, others by the
       hardware address of the router. What cannot be recognised is asked about
       after each change.
-    - A VPN counts as a network that he is asked about, with the hint that
-      others in it can see that Nemu runs.
+    - A VPN counts as a network that the author is asked about, with the hint
+      that others in it can see that Nemu runs.
     - No Wi-Fi Direct: in practice only between Android devices, with another
       permission, and it does not reach a computer.
     - One switch closes Nemu to all networks and keeps the devices added.

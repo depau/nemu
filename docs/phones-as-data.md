@@ -26,10 +26,10 @@ A profile holds facts, never code. If a phone has a part that behaves in a way N
 
 ## Write your own
 
-You need the firmware files of the phone and what its schematic or its firmware says about it. So far there is one family, `rap`: phones with the chipset of the Nokia 2700 classic.
+You need the firmware files of the phone and what its schematic or its firmware says about it. There are two families: `rap`, phones with the chipset of the Nokia 2700 classic, and `dct3`, phones with the chipset of the Nokia 3310.
 
-1. Copy [rm561.kdl](../models/rm561.kdl). Change the name of the phone in the first line.
-2. Change one thing at a time. The comments say where each fact of the 2700 comes from; do the same for yours.
+1. Copy the profile of the family, [rm561.kdl](../models/rm561.kdl) or [nhm5.kdl](../models/nhm5.kdl). Change the name of the phone in the first line.
+2. Change one thing at a time. The comments say where each fact of that phone comes from; do the same for yours.
 3. Try it:
 
    ```sh
@@ -52,20 +52,20 @@ A file without mistakes can still describe a phone that does not work. Then the 
 
 ## Add a phone to Nemu
 
-**Another phone of the family `rap`:**
+**Another phone of a family that is there, `rap` or `dct3`:**
 
 1. Write its profile as above and put it into `models/`, with the evidence tags. State where every fact comes from.
 2. Add it to `MODELS` in `crates/nemu-profile/src/lib.rs`.
-3. What the profile cannot say yet needs code in `nemu-family-rap`: another display controller, a flash that is not Intel NOR (many later phones have OneNAND), another Bluetooth chip. Give it a name that a profile can choose.
+3. What the profile cannot say yet needs code in the family's crate, `nemu-family-rap` or `nemu-family-dct3`: another display controller, a flash that is not Intel NOR (many later phones have OneNAND), another Bluetooth chip. Give it a name that a profile can choose.
 4. Boot it. What the firmware misses shows in the report of the example.
 
-**A phone of another family,** such as the 3310, needs a crate of its own beside `nemu-family-rap`. It reads the same format with `nemu_profile::Profile` and decides which components and facts it knows. `nemu-host` then has to choose the crate by the `family` in the first line; today it has only `rap`.
+**A phone of another family** needs a crate of its own beside the two. It reads the same format with `nemu_profile::Profile` and decides which components and facts it knows. `nemu-host` then has to choose the crate by the `family` in the first line.
 
 ## Firmware
 
 A profile fits every firmware for its model. For the 2700, Nemu was tested with 9.95, 9.97 and 9.98. 7.15, 7.80, 7.81, 9.80 and 9.96 start and reach the home screen; more was not tried with them.
 
-A firmware of the family `rap` is a set of three files. Nemu knows them by what is in them. Their names do not matter.
+A firmware of the family `rap` is a set of three files, and of `dct3` a program and a language pack. Nemu knows them by what is in them. Their names do not matter.
 
 | Part | Usual ending | What Nemu reads in it |
 |---|---|---|

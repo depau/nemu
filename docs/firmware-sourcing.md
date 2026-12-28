@@ -4,8 +4,7 @@ Not legal advice. Working position shared by every surveyed project; nothing her
 
 ## Position
 
-- **Nemu links to places that have firmware** (user, 2026-12-27; architecture.md, decision 14). Stores may refuse such an app; it is not meant for one.
-- **nemu ships no firmware, ever.** Users run dumps of their own devices or firmware update packages they lawfully obtained, converted with our tooling into a loadable image. Same as virtually all preservation-oriented emulator projects.
+- **Nemu links to places that have firmware, and ships none itself.** Users run dumps of their own devices or firmware update packages they lawfully obtained, converted with our tooling into a loadable image. Same as virtually all preservation-oriented emulator projects.
 - Firmware remains Nokia copyright; there is no known Nokia/HMD takedown against emulators or firmware archives, but do not rely on that. All target firmware is unencrypted (DCT3 was checksums-only; S40-era `.mcusw` never encrypted).
 - Dumping your own phone's flash over its service port is standard device-owner maintenance (backup), akin to ripping your own game cartridges — done with user-owned hardware, outside nemu.
 
@@ -15,7 +14,7 @@ Not legal advice. Working position shared by every surveyed project; nothing her
 
 - Firmware update packages: archive.org `Nokia_DCT3_firmwares` (v5.03–6.39 `.exe` installers). Reference image: **v5.79** — MAME CRC32 `26b4f0df` / SHA-1 `649de05ed88205a080693b918cd1295ac691dff1`. Full 2 MB dumps of v5.79 and v4.18 also circulate (cosconor.fr "original FuBu").
 - Best: dump your own unit (docs/hardware-bringup.md) — a dump carries the IMEI and personal data (an argument *for* sourcing from the public reference image instead of your own).
-- All 22 language packs of 6.39: Nokia's own files, in a `.zip` of 7.7 MB (cosconor.fr; seen 2026-12-27). `NHM5NY06.390` is the program, `NHM5NY06.39B` and so on are the packs. Nemu makes a firmware from the program and each pack that the user chooses; the languages are in `models/nhm5-installers.txt`.
+- All 22 language packs of 6.39: Nokia's own files, in a `.zip` of 7.7 MB (cosconor.fr; seen 2026-12-27). `NHM5NY06.390` is the program, `NHM5NY06.39B` and so on are the packs. Nemu makes a firmware from the program and each pack that the user chooses; what is in them is in `models/downloads.json`.
 - DSP ROM6 is not in any package. HLE DSP mode needs none. If we ever ship LLE DSP, the dump must come from a real handset.
 
 ### Nokia 2700 classic (RM-561)
