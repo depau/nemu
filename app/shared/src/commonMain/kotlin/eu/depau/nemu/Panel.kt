@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -87,6 +86,9 @@ class PanelActions(
     val wear: (String) -> Unit,
     val overlay: (Boolean) -> Unit,
     val home: () -> Unit,
+    /** To the settings of this phone. */
+    val phoneSettings: () -> Unit,
+    /** To those of Nemu. */
     val settings: () -> Unit,
     /** To the page with all skins. */
     val library: () -> Unit,
@@ -97,7 +99,7 @@ class PanelActions(
 )
 
 @Composable
-fun Panel(phone: Phone, cable: CableState, skins: List<Skin>, preview: suspend (Skin, Int) -> ImageBitmap, overlay: Boolean, actions: PanelActions, docked: Boolean, modifier: Modifier = Modifier) {
+fun Panel(phone: Phone, cable: CableState, skins: List<Skin>, preview: suspend (Skin, Int) -> ImageBitmap, overlay: Boolean, actions: PanelActions, docked: Boolean, modifier: Modifier = Modifier, live: @Composable () -> Unit = {}) {
     val status = phone.status
     val left = 16.dp
     Surface(
@@ -112,15 +114,18 @@ fun Panel(phone: Phone, cable: CableState, skins: List<Skin>, preview: suspend (
                 Arrangement.spacedBy(8.dp),
             ) {
                 PhoneCard(phone, status, actions)
+                if (status.state.on && status.needsRestart) RestartBanner(status.state != PhoneState.SAVING, restart = actions.restart)
                 SkinCard(phone, skins, preview, actions.library, actions.wear)
                 if ("cable" in phone.model.can && status.state.on) CableCard(cable, actions.files)
                 if (serialHere && "serial" in phone.model.can && status.state.on) SerialCard(phone)
+                live()
                 if (status.state.awake || status.state == PhoneState.STARTING) SpeedCard(phone, status, overlay, actions.overlay)
+                PanelCard(0.dp) { Leads("All phone settings…", open = actions.phoneSettings) }
             }
             HorizontalDivider()
-            FlowRow(Modifier.padding(horizontal = 8.dp, vertical = 12.dp)) {
-                Way(Icons.Home, "Home", actions.home)
-                Way(Icons.Settings, "Phone settings", actions.settings)
+            Row(Modifier.padding(8.dp), Arrangement.spacedBy(8.dp)) {
+                Way(Icons.Home, "Home", Modifier.weight(1f), actions.home)
+                Way(Icons.Gear, "Settings", Modifier.weight(1f), actions.settings)
             }
         }
     }
@@ -138,7 +143,7 @@ fun PanelTitle(text: String, modifier: Modifier = Modifier) =
 
 /** A way out of the panel. */
 @Composable
-private fun Way(icon: ImageVector, label: String, go: () -> Unit) = TextButton(go, contentPadding = PaddingValues(12.dp)) {
+private fun Way(icon: ImageVector, label: String, modifier: Modifier, go: () -> Unit) = TextButton(go, modifier, contentPadding = PaddingValues(12.dp)) {
     val colour = MaterialTheme.colorScheme.onSurface
     Icon(icon, null, Modifier.size(20.dp), colour)
     Text(label, Modifier.padding(start = 10.dp), colour)
@@ -267,6 +272,22 @@ private fun Control(icon: ImageVector, label: String, enabled: Boolean, modifier
         Column(Modifier.padding(8.dp), Arrangement.spacedBy(4.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
             Icon(icon, null)
             Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+        }
+    }
+}
+
+/** What the user may want to change while the phone is on. The rest is in the phone's settings. */
+@Composable
+fun LiveCards(entry: Entry, phone: Phone, pages: Pages, store: Store) {
+    val can = entry.model.can
+    if ("bluetooth" in can) BluetoothCard(entry, phone.status, pages, store)
+    if ("headset" in can || "card" in can || "internet" in can || entry.model.battery != null) PanelCard(0.dp) {
+        Column(Modifier.padding(vertical = 8.dp)) {
+            if ("headset" in can) HeadsetSwitch(entry, pages, store)
+            if ("card" in can) CardSwitch(entry, pages, store, if (entry.card) "In the phone" else "Not in the phone")
+            if ("internet" in can) InternetSwitch(entry, pages, store)
+            if (entry.model.battery != null) Leads(powerTitle(entry.model), entry.power.said) { pages.go(Page.Battery(entry.id)) }
+            if (entry.fakeNetwork && entry.fakeSim && entry.number.isNotEmpty()) PhoneNumber(entry, pages)
         }
     }
 }

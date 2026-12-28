@@ -173,6 +173,10 @@ fun PhoneScreen(
     /** They take the place of the panel. */
     browser: Browser?,
     save: suspend (String, suspend (String) -> Unit) -> Boolean, modifier: Modifier = Modifier,
+    /** To the settings of Nemu; [settings] are those of the phone. */
+    nemu: () -> Unit = {},
+    /** Cards of the panel for what can be changed while the phone is on. */
+    live: @Composable () -> Unit = {},
 ) {
     val phone = screen.phone
     val preferences = screen.preferences
@@ -239,7 +243,7 @@ fun PhoneScreen(
             }
         }
         val show = { if (screen.docked) files(true) else leaving({ files(false) })() }
-        PanelLayer(screen, all, skins, shown, pane, leaving(home), leaving(settings), leaving(library), show, picture, record) { scope.launch(block = it) }
+        PanelLayer(screen, all, skins, shown, pane, leaving(home), leaving(settings), leaving(nemu), leaving(library), show, picture, record, live) { scope.launch(block = it) }
         SnackbarHost(
             screen.snackbar,
             // It leaves the handle free.
@@ -400,8 +404,8 @@ private fun Notice(icon: ImageVector, colour: Color, title: String, text: String
 
 @Composable
 private fun BoxScope.PanelLayer(
-    screen: PhoneScreenState, all: List<Skin>, skins: Skins, browser: Browser?, pane: Dp, home: () -> Unit, settings: () -> Unit, library: () -> Unit,
-    files: () -> Unit, picture: () -> Unit, record: () -> Unit, launch: (suspend CoroutineScope.() -> Unit) -> Unit,
+    screen: PhoneScreenState, all: List<Skin>, skins: Skins, browser: Browser?, pane: Dp, home: () -> Unit, settings: () -> Unit, nemu: () -> Unit, library: () -> Unit,
+    files: () -> Unit, picture: () -> Unit, record: () -> Unit, live: @Composable () -> Unit, launch: (suspend CoroutineScope.() -> Unit) -> Unit,
 ) {
     val panel = screen.panel
     val phone = screen.phone
@@ -433,10 +437,10 @@ private fun BoxScope.PanelLayer(
                     if (!screen.docked) open(false)
                     phone.start()
                 },
-                phone::wear, screen::showOverlay, home, settings, library, files, picture, record,
+                phone::wear, screen::showOverlay, home, settings, nemu, library, files, picture, record,
             )
         },
-        docked, place,
+        docked, place, live,
     )
     Handle(
         panel.targetValue, { open(!panel.targetValue) },

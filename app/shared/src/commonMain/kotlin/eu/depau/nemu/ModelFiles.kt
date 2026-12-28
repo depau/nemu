@@ -137,10 +137,8 @@ fun Hardware(model: Model, pages: Pages, store: Store, ways: Ways, add: (() -> U
         val name = file?.name ?: "${model.id.lowercase().filter { it.isLetterOrDigit() }}.kdl"
         if (ways.save(name) { store.saveModelFile(model, file, it) }) pages.say("$name saved")
     }
-    Section("Hardware", Modifier.padding(16.dp, 16.dp, 16.dp, 4.dp))
     val rows = (if (model.builtIn) listOf(null) else emptyList()) + model.files
-    rows.forEachIndexed { i, file ->
-        if (i > 0) HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+    PageGroup("Hardware") { rows.forEach { file ->
         Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(16.dp, 8.dp, 4.dp, 8.dp), Arrangement.spacedBy(12.dp)) {
             val scheme = MaterialTheme.colorScheme
             val wrong = file?.mistake != null
@@ -168,7 +166,8 @@ fun Hardware(model: Model, pages: Pages, store: Store, ways: Ways, add: (() -> U
             }
         }
     }
-    if (add != null) OutlinedButton(add, Modifier.padding(16.dp, 4.dp)) { Text("Add a model file") }
+        if (add != null) OutlinedButton(add, Modifier.padding(16.dp, 4.dp)) { Text("Add a model file") }
+    }
 
     remove?.let { file ->
         val used = users(file)
@@ -214,8 +213,8 @@ fun PhoneHardware(entry: Entry, pages: Pages, store: Store) {
     var asked by remember { mutableStateOf<Pair<ModelFile?, String>?>(null) }
     val now = entry.model.file
     Unfolding(Modifier.heightIn(min = 64.dp).padding(16.dp, 8.dp), {
-        Section("Hardware")
-        Text(now.ifEmpty { "Built in" }, style = MaterialTheme.typography.bodyLarge)
+        Text("Phone hardware", style = MaterialTheme.typography.bodyLarge)
+        Dim(now.ifEmpty { "Built in" })
         if (entry.fileMissing) Dim("This file is missing.")
     }) {
         Box(Modifier.padding(horizontal = 16.dp)) {

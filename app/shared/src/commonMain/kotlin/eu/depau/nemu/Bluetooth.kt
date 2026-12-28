@@ -1,8 +1,8 @@
 package eu.depau.nemu
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -10,6 +10,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 
 /** Which Bluetooth a phone uses: the phones of Nemu and linked devices, or a USB adapter. */
 @Composable
@@ -21,80 +22,112 @@ fun Bluetooth(entry: Entry, pages: Pages, store: Store, ways: Ways) {
     Box(Modifier.fillMaxSize(), Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 600.dp).fillMaxSize()) {
             PageBar("Bluetooth", { pages.back() }) {}
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp + LocalBelow.current)) {
                 val on = all ?: return@Column
-                for ((id, label, about) in listOf(
-                    Triple("", "Phones in Nemu and on linked devices", null as String?),
-                    Triple("adapter", "USB adapter", "Real devices nearby can find this phone, and it finds them. Phones in Nemu cannot be reached then."),
-                )) Row(
-                    Modifier.fillMaxWidth().clickable(role = Role.RadioButton) {
-                        pages.work(null, "That did not work") {
-                            store.change(entry.copy(adapter = if (id == "adapter") on.firstOrNull()?.id.orEmpty() else ""))
-                        }
-                    }.padding(16.dp, 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    RadioButton(if (id == "adapter") entry.adapter.isNotEmpty() else entry.adapter.isEmpty(), null)
-                    Column {
-                        Text(label, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyLarge)
-                        if (about != null) Dim(about)
-                    }
-                }
-                if (entry.adapter.isNotEmpty() || on.isNotEmpty()) Line()
-                if (on.isEmpty()) Dim("Plug a Bluetooth adapter into this device.", Modifier.padding(16.dp, 4.dp))
-                for (adapter in on) Row(
-                    Modifier.fillMaxWidth().clickable(role = Role.Button) {
-                        pages.work(null, "That did not work") { store.change(entry.copy(adapter = adapter.id)) }
-                    }.padding(16.dp, 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(adapter.name, style = MaterialTheme.typography.bodyLarge)
-                        val user = adapter.phones.firstNotNullOfOrNull { other -> store.all.find { it.id == other }?.name }
-                        val problem = when (adapter.problem?.first) {
-                            null -> "Ready"
-                            "permission" -> "Nemu needs permission to use it."
-                            "rights" -> "This computer does not let Nemu use the adapter: ${adapter.problem.second}"
-                            "busy" -> "${user ?: "Another phone"} uses it."
-                            "firmware", "copy" -> "This adapter does not work with Nemu. Adapters with CSR8510 or BCM20702 do; cheap copies of the CSR8510 do not."
-                            else -> adapter.problem?.second.orEmpty()
-                        }
-                        Dim(problem)
-                        if (adapter.line != null) Dim(adapter.line, Modifier.padding(top = 4.dp))
+                fun use(adapter: String) = pages.work(null, FAILED) { store.change(entry.copy(adapter = adapter)) }
+                val status = store.running(entry.id)?.status
+                if (status != null && status.state.on && status.needsRestart)
+                    RestartBanner(status.state != PhoneState.SAVING, Modifier.padding(16.dp, 0.dp)) { ways.restart(entry) }
+                PageGroup("This phone reaches") {
+                    Choose("Phones in Nemu and on linked devices", "Files to and from the Hub work too.", entry.adapter.isEmpty()) { use("") }
+                    if (on.isEmpty() && entry.adapter.isEmpty()) GroupNote("Real devices nearby can be reached too: plug a USB Bluetooth adapter into this device.")
+                    for (adapter in on) {
+                        Choose("Real devices nearby", adapter.name, entry.adapter == adapter.id) { use(adapter.id) }
+                        AdapterState(adapter, store)
                         if (adapter.problem?.first == "permission" && ways.askAdapter != null) TextButton({
-                            pages.work(null, "That did not work") {
+                            pages.work(null, FAILED) {
                                 ways.askAdapter.invoke(adapter.id)
                                 all = store.adapters()
                             }
-                        }) { Text("Allow") }
+                        }, Modifier.padding(horizontal = 4.dp)) { Text("Allow") }
                     }
-                    Text(
-                        if (entry.adapter == adapter.id) "Chosen" else "", style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
+                    if (entry.adapter.isNotEmpty() && on.none { it.id == entry.adapter })
+                        Choose("Real devices nearby", "The USB adapter is not plugged in.", true) {}
                 }
-                if (onComputer) Dim(
-                    "While the phone is on, this computer cannot use the adapter. What is connected to it is disconnected.",
-                    Modifier.padding(16.dp, 4.dp),
-                )
-                Dim("Games such as Snake III contact every phone nearby that can be found, also those of neighbours.", Modifier.padding(16.dp, 4.dp))
-                Dim("It counts from the next start.", Modifier.padding(16.dp, 4.dp))
+                PageGroup("With a USB adapter") {
+                    GroupNote("Real devices nearby find this phone, and it finds them. Phones in Nemu and the Hub are out of its reach then.")
+                    if (onComputer) GroupNote("While the phone is on, this computer cannot use the adapter. What is connected to it is disconnected.")
+                    GroupNote("Games such as Snake III contact every phone nearby that can be found, also those of neighbours.")
+                }
             }
         }
     }
 }
 
+/** One of several, with what it means below. */
+@Composable
+private fun Choose(label: String, about: String, chosen: Boolean, choose: () -> Unit) = Row(
+    Modifier.fillMaxWidth().selectable(chosen, role = Role.RadioButton, onClick = choose).heightIn(min = 56.dp).padding(16.dp, 8.dp),
+    Arrangement.spacedBy(16.dp), Alignment.CenterVertically,
+) {
+    RadioButton(chosen, null)
+    Column {
+        Text(label, style = MaterialTheme.typography.bodyLarge)
+        Dim(about)
+    }
+}
+
+/** Why the adapter cannot be used, or nothing. */
+@Composable
+private fun AdapterState(adapter: UsbAdapter, store: Store) {
+    val user = adapter.phones.firstNotNullOfOrNull { other -> store.all.find { it.id == other }?.name }
+    val problem = when (adapter.problem?.first) {
+        null -> null
+        "permission" -> "Nemu needs permission to use it."
+        "rights" -> "This computer does not let Nemu use the adapter: ${adapter.problem.second}"
+        "busy" -> "${user ?: "Another phone"} uses it."
+        "firmware", "copy" -> "This adapter does not work with Nemu. Adapters with CSR8510 or BCM20702 do; cheap copies of the CSR8510 do not."
+        else -> adapter.problem.second
+    }
+    if (problem != null) GroupNote(problem)
+    if (adapter.line != null) GroupNote(adapter.line)
+}
+
 /** The row in Phone settings. */
 @Composable
-fun BluetoothRow(entry: Entry, pages: Pages, store: Store) {
-    var name by remember(entry.adapter) { mutableStateOf(entry.adapter) }
-    if (entry.adapter.isNotEmpty()) LaunchedEffect(Unit) {
-        runCatching { name = store.adapters().firstOrNull { it.id == entry.adapter }?.name ?: entry.adapter }
+fun BluetoothRow(entry: Entry, pages: Pages, store: Store) = Leads("Bluetooth", bluetoothOf(entry, pluggedIn(store))) { pages.go(Page.Bluetooth(entry.id)) }
+
+/** The adapters that are plugged in now, or null while that is not known. */
+@Composable
+private fun pluggedIn(store: Store) = produceState<List<UsbAdapter>?>(null) {
+    while (true) {
+        try { value = store.adapters() } catch (e: Refused) { println("adapters: ${e.reason}") }
+        delay(3000)
     }
-    Row(Modifier.fillMaxWidth().clickable(role = Role.Button) { pages.go(Page.Bluetooth(entry.id)) }.padding(16.dp, 12.dp)) {
-        Column(Modifier.weight(1f)) {
-            Text("Bluetooth", style = MaterialTheme.typography.bodyLarge)
-            Dim(name.ifEmpty { "Phones in Nemu and on linked devices" })
+}.value
+
+private fun bluetoothOf(entry: Entry, adapters: List<UsbAdapter>?): String {
+    if (entry.adapter.isEmpty()) return "Reaches phones in Nemu and on linked devices"
+    val adapter = adapters?.find { it.id == entry.adapter }
+    val name = adapter?.name ?: "USB adapter"
+    return if (adapters != null && adapter == null) "$name, not plugged in" else "$name. Reaches real devices nearby"
+}
+
+/** The same in the side panel, where it can be changed at once. */
+@Composable
+fun BluetoothCard(entry: Entry, status: PhoneStatus, pages: Pages, store: Store) = PanelCard(0.dp) {
+    val adapters = pluggedIn(store)
+    Column(Modifier.padding(16.dp, 16.dp, 16.dp, 4.dp), Arrangement.spacedBy(12.dp)) {
+        PanelTitle("Bluetooth")
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+            val usesAdapter = entry.adapter.isNotEmpty()
+            SegmentedButton(!usesAdapter, {
+                if (usesAdapter) pages.work(null, FAILED) { store.change(entry.copy(adapter = "")) }
+            }, SegmentedButtonDefaults.itemShape(0, 2)) { Text("Nemu") }
+            SegmentedButton(usesAdapter, {
+                // With none there, or several, the page explains and lets him choose.
+                val only = adapters?.singleOrNull()?.takeIf { it.problem == null }
+                if (!usesAdapter && only != null) pages.work(null, FAILED) { store.change(entry.copy(adapter = only.id)) }
+                else pages.go(Page.Bluetooth(entry.id))
+            }, SegmentedButtonDefaults.itemShape(1, 2)) { Text("USB adapter") }
         }
+        Dim(bluetoothOf(entry, adapters))
+        val reach = status.inRange
+        if (entry.adapter.isEmpty() && status.state.on) Dim(when {
+            status.bluetoothName == null -> "It is switched off on the phone."
+            reach.isEmpty() -> "No other phone is in reach."
+            else -> "In reach: ${reach.joinToString { it.phone }}"
+        })
     }
+    TextButton({ pages.go(Page.Bluetooth(entry.id)) }, Modifier.padding(4.dp, 0.dp, 4.dp, 4.dp)) { Text("More about Bluetooth") }
 }

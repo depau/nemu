@@ -1,7 +1,6 @@
 package eu.depau.nemu
 
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -36,60 +35,61 @@ fun Settings(pages: Pages, store: Store, ways: Ways) = SettingsPage("Settings", 
     var quick by remember { mutableStateOf(preferences.boolean(QUICK_START, false)) }
     var showKeys by remember { mutableStateOf(false) }
     val haptics = ways.haptics
-    if (haptics.there) Toggle("Key vibration", null, vibrates) {
-        vibrates = it
-        preferences.set(VIBRATION, it)
-        haptics.configure()
+    PageGroup("Keys and display") {
+        if (haptics.there) Toggle("Key vibration", null, vibrates) {
+            vibrates = it
+            preferences.set(VIBRATION, it)
+            haptics.configure()
+        }
+        if (haptics.hasStrength) FlowRow( // the buttons get a line of their own where there is no room
+            Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(16.dp, 4.dp), Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Strength", style = MaterialTheme.typography.bodyLarge)
+            SingleChoiceSegmentedButtonRow {
+                val names = listOf("Light", "Medium", "Strong")
+                names.forEachIndexed { i, name ->
+                    SegmentedButton(i == strength, {
+                        strength = i
+                        preferences.set(STRENGTH, i.toFloat())
+                        haptics.configure()
+                        haptics.click()
+                    }, SegmentedButtonDefaults.itemShape(i, names.size), enabled = vibrates) { Text(name) }
+                }
+            }
+        }
+        Toggle("Swipe on the display", "Works like the scroll key. Hold to repeat.", swipe) {
+            swipe = it
+            preferences.set(SWIPE, it)
+        }
+        Leads("Keyboard and game controller", "Which keys are those of the phone") { showKeys = true }
+        Toggle("Sharp display", "All dots of the phone's display have the same size. The phone may get smaller.", preferences.sharpDisplay) {
+            preferences.sharpDisplay = it
+        }
+        Leads("Skins", "How the phones look") { pages.go(Page.Skins) }
     }
-    if (haptics.hasStrength) FlowRow( // the buttons get a line of their own where there is no room
-        Modifier.fillMaxWidth().padding(16.dp, 4.dp), Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text("Strength", style = MaterialTheme.typography.bodyLarge)
-        SingleChoiceSegmentedButtonRow {
-            val names = listOf("Light", "Medium", "Strong")
-            names.forEachIndexed { i, name ->
-                SegmentedButton(i == strength, {
-                    strength = i
-                    preferences.set(STRENGTH, i.toFloat())
-                    haptics.configure()
-                    haptics.click()
-                }, SegmentedButtonDefaults.itemShape(i, names.size), enabled = vibrates) { Text(name) }
+    ways.leaving?.let { LeavingSettings(it) }
+    PageGroup("Phones and firmware") {
+        Toggle("Quick start", "Skips the phone's startup tune.", quick) {
+            quick = it
+            preferences.set(QUICK_START, it)
+            ways.quickStart(it)
+        }
+        // A list with a single model would have nothing to decide.
+        Leads("Models and firmware", "What phones can be made from") { pages.go(store.models.singleOrNull()?.let { Page.OneModel(it.id) } ?: Page.Models) }
+        if (!onComputer) {
+            var system by remember { mutableStateOf(preferences.boolean(SYSTEM_FILES, false)) }
+            Toggle("Let other apps see phone system files", "Changes to them can stop a phone from starting.", system) {
+                system = it
+                preferences.set(SYSTEM_FILES, it)
             }
         }
     }
-    Toggle("Swipe on the display", "Works like the scroll key. Hold to repeat.", swipe) {
-        swipe = it
-        preferences.set(SWIPE, it)
-    }
-    Toggle("Sharp display", "All dots of the phone's display have the same size. The phone may get smaller.", preferences.sharpDisplay) {
-        preferences.sharpDisplay = it
-    }
-    Toggle("Quick start", "Skips the phone's startup tune.", quick) {
-        quick = it
-        preferences.set(QUICK_START, it)
-        ways.quickStart(it)
-    }
-    ways.leaving?.let { LeavingSettings(it) }
-    LinkedDevicesRow(pages, store)
-    if (!onComputer) {
-        var system by remember { mutableStateOf(preferences.boolean(SYSTEM_FILES, false)) }
-        Toggle("Let other apps see phone system files", "Changes to them can stop a phone from starting.", system) {
-            system = it
-            preferences.set(SYSTEM_FILES, it)
-        }
-    }
-    Leads("Keyboard and game controller") { showKeys = true }
-    Leads("Skins") { pages.go(Page.Skins) }
-    // A list with a single model would have nothing to decide.
-    Leads("Models and firmware") { pages.go(store.models.singleOrNull()?.let { Page.OneModel(it.id) } ?: Page.Models) }
-    Leads("About Nemu") { pages.go(Page.About) }
+    PageGroup(null) { Leads("About Nemu", "Version, licences and problem reports") { pages.go(Page.About) } }
     if (showKeys) KeyboardDialog(store.models) { showKeys = false }
 }
 
 @Composable
-private fun LeavingSettings(leaving: Leaving) {
-    Line()
-    Section("When you leave Nemu", Modifier.padding(16.dp, 16.dp, 16.dp, 4.dp))
+private fun LeavingSettings(leaving: Leaving) = PageGroup("When you leave Nemu") {
     if (leaving.hasWindow) {
         val may = leaving.mayShowWindow
         Toggle("Picture-in-picture", "Shows the phone's display when you leave it.", leaving.window && may) {
@@ -97,11 +97,9 @@ private fun LeavingSettings(leaving: Leaving) {
         }
         if (!may) NotAllowed("Android does not allow picture-in-picture for Nemu.", leaving::allowWindow)
     }
-    Toggle("Keep running in the background", "The phone stays on while you use other apps.", leaving.background, set = leaving::background)
+    Toggle("Keep running in the background", "The phone stays on while you use other apps. Its alarms ring in any case.", leaving.background, set = leaving::background)
     if (leaving.background && !leaving.mayNotify) NotAllowed("Android does not allow notifications for Nemu.", leaving::allowNotifications)
     Toggle("Keep running with the screen off", "Uses more battery.", leaving.screenOff, leaving.background, leaving::screenOff)
-    Dim("The phone's alarms still ring.", Modifier.padding(16.dp, 8.dp))
-    Line()
 }
 
 /** What Android forbids, with the way to its page. */

@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -157,14 +158,12 @@ fun Messages(pages: Pages, store: Store, ways: Ways) {
                     }
                 }
             }
-            Dim("Texts, pictures and files that your phones send to Nemu arrive here.", Modifier.padding(horizontal = 16.dp))
             store.messageError?.let { Dim(it, Modifier.padding(16.dp)) }
             // What goes to a phone by Bluetooth: cards here, so that the list gives them no room.
             for (card in pages.sending) SendingCard(card)
-            LazyColumn(Modifier.fillMaxWidth().weight(1f), state = pages.messagesList, contentPadding = PaddingValues(bottom = 88.dp)) {
-                if (store.messages.isEmpty()) item {
-                    Dim("Nothing yet. Send a text to 6368, or a file by Bluetooth to \u201cNemu\u201d.", Modifier.padding(16.dp))
-                }
+            LazyColumn(Modifier.fillMaxWidth().weight(1f), state = pages.messagesList, contentPadding = PaddingValues(16.dp, 0.dp, 16.dp, 88.dp + LocalBelow.current), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (store.messages.isEmpty()) item { EmptyHub() }
+                else item { Dim("Phones send here by text to $NEMU, or by Bluetooth to “Nemu”.", Modifier.padding(16.dp, 0.dp, 16.dp, 8.dp)) }
                 items(store.messages, key = { it.id }) { message ->
                     val shown = message.id in unread
                     MessageCard(message, store, ways, pages, playing, { playing = if (playing?.id == message.id) null else message },
@@ -251,10 +250,14 @@ private fun MessageCard(
     if (message.kind == "multimedia") LaunchedEffect(message) {
         pages.work(null, "The parts of the message could not be read") { parts = store.message(message.id).attachments }
     }
-    Column(Modifier.padding(horizontal = 16.dp)) {
+    Surface(Modifier.fillMaxWidth(), RoundedCornerShape(16.dp), MaterialTheme.colorScheme.surfaceContainer, MaterialTheme.colorScheme.onSurface) {
+    Column(Modifier.padding(16.dp, 8.dp, 4.dp, 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f).padding(top = 12.dp)) {
-                Text((if (fresh) "• " else "") + message.name.ifEmpty { "Deleted phone" }, style = MaterialTheme.typography.titleSmall)
+            Column(Modifier.weight(1f)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(message.name.ifEmpty { "Deleted phone" }, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleMedium)
+                    if (fresh) Badge(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary) { Text("New", maxLines = 1) }
+                }
                 Dim("${message.from} · ${message.time}")
             }
             Box {
@@ -289,8 +292,8 @@ private fun MessageCard(
                 }
             }
         }
-        when (message.kind) {
-            "text" -> Text(message.text, Modifier.padding(vertical = 8.dp))
+        Column(Modifier.padding(end = 12.dp)) { when (message.kind) {
+            "text" -> Text(message.text, Modifier.padding(top = 8.dp))
             "tune" -> Row(verticalAlignment = Alignment.CenterVertically) {
                 FilledTonalButton(play) { Text(if (playing?.id == message.id) "Stop" else "Play") }
                 Text(message.text, Modifier.padding(start = 12.dp))
@@ -303,10 +306,28 @@ private fun MessageCard(
             }
             "multimedia" -> Multimedia(message, parts)
             "file" -> FileBody(message, store, pages)
-            else -> Dim("A message that Nemu cannot show", Modifier.padding(vertical = 8.dp))
+            else -> Dim("A message that Nemu cannot show", Modifier.padding(top = 8.dp))
         }
-        if (!message.complete) Dim("A part of this message is missing.", Modifier.padding(bottom = 8.dp))
-        HorizontalDivider(Modifier.padding(top = 12.dp))
+        if (!message.complete) Dim("A part of this message is missing.", Modifier.padding(top = 8.dp)) }
+    }
+    }
+}
+
+/** Nemu's own number, which spells its name on the keys. */
+private const val NEMU = "6368"
+
+/** What the Hub is for, and how something gets there. */
+@Composable
+private fun EmptyHub() = Column {
+    Empty(Icons.Chat, "Send something from a phone", "Messages and files that your phones send to Nemu arrive here. You can keep them, share them, or pass them on to another phone.")
+    Surface(
+        Modifier.fillMaxWidth().padding(top = 24.dp), RoundedCornerShape(16.dp), MaterialTheme.colorScheme.surfaceContainer, MaterialTheme.colorScheme.onSurface,
+    ) {
+        Column(Modifier.padding(vertical = 6.dp)) {
+            HowTo(Icons.Chat, "A message", "Write a text, picture message or tune on the phone and send it to $NEMU. That spells NEMU on its keys.")
+            HowTo(Icons.Bluetooth, "A file, on phones with Bluetooth", "Switch Bluetooth on. In the Gallery choose a file, then Options, Send, Via Bluetooth, and the device “Nemu”.")
+            HowTo(Icons.Out, "The other way", if (onComputer) "The button Send brings a text, a picture or a file to a phone." else "The button Send, or Share in any other app, brings a text, a picture or a file to a phone.")
+        }
     }
 }
 
@@ -406,20 +427,6 @@ private fun MessagePicture(message: Message) {
             val dot = Size(size.width / message.width, size.height / message.height)
             dots.forEachIndexed { i, dark -> if (dark) drawRect(Color(0xff20291b), Offset(i % message.width * dot.width, i / message.width * dot.height), dot) }
         }
-    }
-}
-
-@Composable
-fun PhoneNumber(entry: Entry, pages: Pages) {
-    val clipboard = LocalClipboard.current
-    Column(Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = "Copy number") {
-        pages.work(null, "The number was not copied") {
-            clipboard.setClipEntry(clipOf(entry.number))
-            pages.say("Number copied")
-        }
-    }.padding(16.dp, 12.dp)) {
-        Row { Text("Number", Modifier.weight(1f)); Text(entry.number) }
-        Dim("Other phones in Nemu and on linked devices reach it under this number.", Modifier.padding(top = 8.dp))
     }
 }
 

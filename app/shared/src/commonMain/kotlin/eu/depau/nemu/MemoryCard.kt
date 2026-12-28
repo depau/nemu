@@ -31,7 +31,6 @@ fun MemoryCard(entry: Entry, pages: Pages, store: Store, ways: Ways, copies: Boo
     var menu by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     var replace by remember { mutableStateOf<String?>(null) }
-    var takeOut by remember { mutableStateOf(false) }
     val phone = store.running(entry.id)
     val on = phone?.status?.state?.on == true
     val status by produceState<Pair<String?, Boolean>>(null to false, entry, on) {
@@ -43,8 +42,8 @@ fun MemoryCard(entry: Entry, pages: Pages, store: Store, ways: Ways, copies: Boo
     val space by produceState<Pair<Long, Long>?>(null, entry, status.first) {
         try { value = store.cardSpace(entry) } catch (_: Refused) { /* The insertion error is shown below. */ }
     }
-    fun change(card: Boolean = entry.card, file: String = entry.cardFile) = pages.work(null, "The memory card was not changed") {
-        store.change(entry.copy(card = card, cardFile = file))
+    fun change(file: String) = pages.work(null, "The memory card was not changed") {
+        store.change(entry.copy(cardFile = file))
     }
     fun import(path: String) = pages.transfer("Importing the card…", "The memory card was not imported") { progress ->
         try {
@@ -56,7 +55,7 @@ fun MemoryCard(entry: Entry, pages: Pages, store: Store, ways: Ways, copies: Boo
         scope.launch {
             try {
                 ways.pick(false).firstOrNull()?.let { path ->
-                    if (!copies) change(file = path)
+                    if (!copies) change(path)
                     else if (entry.ownCard || entry.cardFile.isNotEmpty()) replace = path
                     else import(path)
                 }
@@ -73,9 +72,7 @@ fun MemoryCard(entry: Entry, pages: Pages, store: Store, ways: Ways, copies: Boo
         }
         else -> null
     }
-    Toggle("Memory card", about, entry.card) { inside ->
-        if (!inside && status.second) takeOut = true else change(card = inside)
-    }
+    CardSwitch(entry, pages, store, about)
     if (entry.card) Dim("To put files on it, plug the USB cable into Nemu in the side panel.", Modifier.padding(16.dp, 4.dp))
     Row(Modifier.fillMaxWidth().padding(16.dp, 4.dp, 4.dp, 0.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
         Text("Card image", Modifier.weight(1f))
@@ -86,7 +83,7 @@ fun MemoryCard(entry: Entry, pages: Pages, store: Store, ways: Ways, copies: Boo
                 fun close(action: () -> Unit) { menu = false; action() }
                 if (copies) DropdownMenuItem({ Text("Import an image…") }, { close(::choose) })
                 else {
-                    DropdownMenuItem({ Text("Nemu's own") }, { close { change(file = "") } })
+                    DropdownMenuItem({ Text("Nemu's own") }, { close { change("") } })
                     DropdownMenuItem({ Text("Choose a file…") }, { close(::choose) })
                     DropdownMenuItem({ Text("New file…") }, { close {
                         pages.work(null, "The memory card was not changed") {
@@ -121,7 +118,20 @@ fun MemoryCard(entry: Entry, pages: Pages, store: Store, ways: Ways, copies: Boo
             confirmButton = { TextButton({ replace = null; import(path) }) { Text("Replace") } },
         )
     }
-    if (takeOut) Ask("Take out the memory card?", "Copying stops.", "Take out", { takeOut = false }) { change(card = false) }
+}
+
+/** Puts the card into the phone or takes it out, also while the phone is on. */
+@Composable
+fun CardSwitch(entry: Entry, pages: Pages, store: Store, about: String?) {
+    var takeOut by remember { mutableStateOf(false) }
+    fun change(inside: Boolean) = pages.work(null, "The memory card was not changed") { store.change(entry.copy(card = inside)) }
+    Toggle("Memory card", about, entry.card) { inside ->
+        if (inside) change(true)
+        else pages.work(null, "The memory card was not changed") {
+            if (store.cardStatus(entry).second) takeOut = true else store.change(entry.copy(card = false))
+        }
+    }
+    if (takeOut) Ask("Take out the memory card?", "Copying stops.", "Take out", { takeOut = false }) { change(false) }
 }
 
 /** Cards use binary capacities; the default 1 GiB card is called 1 GB on the phone too. */

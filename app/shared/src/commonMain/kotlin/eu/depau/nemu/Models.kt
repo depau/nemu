@@ -107,11 +107,9 @@ private fun ModelDetails(model: Model, pages: Pages, store: Store, ways: Ways, a
         ModelPicture(model, store, 56.dp)
         Dim(model.id)
     }
-    Line()
     BoxWithConstraints {
         if (maxWidth < 720.dp) Column {
             Firmwares(model, pages, store)
-            Line()
             Hardware(model, pages, store, ways, addFile)
         } else Row {
             Column(Modifier.weight(1f)) { Firmwares(model, pages, store) }
@@ -123,10 +121,8 @@ private fun ModelDetails(model: Model, pages: Pages, store: Store, ways: Ways, a
 @Composable
 private fun Firmwares(model: Model, pages: Pages, store: Store) {
     var remove by remember { mutableStateOf<Firmware?>(null) }
-    Section("Firmware", Modifier.padding(16.dp, 16.dp, 16.dp, 4.dp))
     fun users(firmware: Firmware) = store.all.filter { it.id in firmware.phones }
-    model.firmwares.forEachIndexed { i, firmware ->
-        if (i > 0) HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+    PageGroup("Firmware") { model.firmwares.forEach { firmware ->
         Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(16.dp, 8.dp, 4.dp, 8.dp), Arrangement.spacedBy(12.dp)) {
             Icon(Icons.Disc, null, Modifier.size(20.dp), MaterialTheme.colorScheme.onSurfaceVariant)
             Column(Modifier.weight(1f)) {
@@ -146,9 +142,9 @@ private fun Firmwares(model: Model, pages: Pages, store: Store) {
             }
         }
     }
-    OutlinedButton({ pages.go(Page.AddFirmware(model.id)) }, Modifier.padding(16.dp, 4.dp)) { Text("Add firmware") }
-    TESTED[model.id]?.let { Dim("Nemu is tested with $it.", Modifier.padding(16.dp, 4.dp)) }
-    Dim("New firmware is for new phones. To change that of a phone you have, erase it.", Modifier.padding(16.dp, 4.dp))
+        OutlinedButton({ pages.go(Page.AddFirmware(model.id)) }, Modifier.padding(16.dp, 4.dp)) { Text("Add firmware") }
+        GroupNote(TESTED[model.id]?.let { "Nemu is tested with $it. " }.orEmpty() + "New firmware is for new phones. To change that of a phone you have, erase it.")
+    }
 
 
     remove?.let { firmware ->

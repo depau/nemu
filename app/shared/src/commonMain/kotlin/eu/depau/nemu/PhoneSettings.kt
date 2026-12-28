@@ -46,7 +46,7 @@ import androidx.compose.ui.unit.dp
 /** What is open over the page. */
 private enum class Over { RENAME, SIM, IMEI, BLUETOOTH, SERIAL, RESET, DUPLICATE, EXPORT, ERASE, DELETE }
 
-private const val FAILED = "That did not work"
+internal const val FAILED = "That did not work"
 
 /** The page about one phone. */
 @Composable
@@ -58,82 +58,69 @@ fun PhoneSettings(entry: Entry, pages: Pages, store: Store, ways: Ways) {
     Box(Modifier.fillMaxSize(), Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 600.dp).fillMaxSize()) {
             PageBar(entry.name, { pages.back() }) { Sign(Icons.Edit, "Rename") { over = Over.RENAME } }
-            Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp + LocalBelow.current)) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp + LocalBelow.current)) {
                 val status = phone?.status
-                if (status != null && status.state.on && status.needsRestart) RestartLine(status.state != PhoneState.SAVING) { ways.restart(entry) }
-                Dim("Model ${entry.model.code}", Modifier.padding(horizontal = 16.dp))
-                val skins = store.skins(entry.model)
-                val all = allSkins(skins)
-                Unfolding(Modifier.heightIn(min = 64.dp).padding(16.dp, 8.dp), {
-                    Section("Skin")
-                    Text(skinName(all, entry.skin), style = MaterialTheme.typography.bodyLarge)
-                }) { SkinChoice(entry.skin, all, skins::preview, { pages.skins { change(entry.copy(skin = it)) } }) {
-                    change(entry.copy(skin = it))
-                } }
-                Line()
-
-                Section("SIM card", Modifier.padding(16.dp, 16.dp, 16.dp, 4.dp))
-                Toggle("Fake SIM", "Nemu never places real calls, not even emergency calls.", entry.fakeSim) { on ->
-                    if (on && !entry.simUsed && entry.hasStorage) over = Over.SIM else change(entry.copy(fakeSim = on))
+                if (status != null && status.state.on && status.needsRestart)
+                    RestartBanner(status.state != PhoneState.SAVING, Modifier.padding(16.dp, 0.dp)) { ways.restart(entry) }
+                val can = entry.model.can
+                PageGroup("About this phone") {
+                    Fact("Model", "${entry.model.name} (${entry.model.code})")
+                    if (entry.firmware.isNotEmpty()) Fact("Firmware", entry.firmware)
+                    if (entry.fakeNetwork && entry.fakeSim && entry.number.isNotEmpty()) PhoneNumber(entry, pages)
+                    if ("bluetooth" in can) Fact(
+                        "Bluetooth name", status?.bluetoothName ?: "Shown here while its Bluetooth is on",
+                        "Other phones find it under this name. It is changed on the phone.",
+                    )
+                    if (entry.model.identifiers.isNotEmpty()) Identifiers(entry) { over = it }
                 }
-                // It does nothing without the fake SIM.
-                if ("fakeNetwork" in entry.model.can) Toggle(
-                    "Fake network", "Messages reach the other phones in Nemu, calls only those that run.",
-                    entry.fakeNetwork && entry.fakeSim, entry.fakeSim,
-                ) { change(entry.copy(fakeNetwork = it)) }
-                // It goes online through this device, but only into the fake network's tunnel.
-                if ("internet" in entry.model.can) Toggle(
-                    "Internet",
-                    "The phone goes online through this device. After its next start it gets a message with the settings: open it and choose Save. Programs on the phone reach the internet, but not your own network, except what your router shows on its public address.",
-                    entry.internet && entry.fakeNetwork && entry.fakeSim, entry.fakeNetwork && entry.fakeSim,
-                ) { change(entry.copy(internet = it)) }
-                val online = entry.internet && entry.fakeNetwork && entry.fakeSim
-                if (online && "httpsProxy" in entry.model.can) Toggle(
-                    "Open https pages through Nemu",
-                    "Most sites need newer encryption than the phone has. If a site asked for over http moves to https, Nemu fetches it and checks its certificate. Nemu can then read these pages and what is typed there. Some sites still do not work.",
-                    entry.httpsProxy,
-                ) { change(entry.copy(httpsProxy = it)) }
-                if (entry.fakeNetwork && entry.fakeSim && entry.number.isNotEmpty()) PhoneNumber(entry, pages)
-                if (ways.realTexts != null && entry.fakeNetwork && entry.fakeSim) RealTexts(entry, pages, store, ways.realTexts, ways.preferences)
-                Line()
-
-                if ("card" in entry.model.can) {
-                    MemoryCard(entry, pages, store, ways)
-                    Line()
+                PageGroup("Appearance") {
+                    val skins = store.skins(entry.model)
+                    val all = allSkins(skins)
+                    Unfolding(Modifier.heightIn(min = 56.dp).padding(16.dp, 8.dp), {
+                        Text("Skin", style = MaterialTheme.typography.bodyLarge)
+                        Dim(skinName(all, entry.skin))
+                    }) { SkinChoice(entry.skin, all, skins::preview, { pages.skins { change(entry.copy(skin = it)) } }) {
+                        change(entry.copy(skin = it))
+                    } }
                 }
-                if ("headset" in entry.model.can) {
-                    Toggle("Headset", "Plugged into the phone. Its radio needs it as an aerial.", entry.headset) { on ->
-                        pages.work(null, "That did not work") { store.change(entry.copy(headset = on)) }
+                PageGroup("SIM card and network") {
+                    Toggle("SIM card", "Made by Nemu. The phone never places real calls, not even emergency calls.", entry.fakeSim) { on ->
+                        if (on && !entry.simUsed && entry.hasStorage) over = Over.SIM else change(entry.copy(fakeSim = on))
                     }
-                    Line()
+                    // It does nothing without the SIM card.
+                    if ("fakeNetwork" in can) Toggle(
+                        "Phone network", "Messages and calls between the phones in Nemu.",
+                        entry.fakeNetwork && entry.fakeSim, entry.fakeSim,
+                    ) { change(entry.copy(fakeNetwork = it)) }
+                    // It goes online through this device, but only into that network's tunnel.
+                    if ("internet" in can) InternetSwitch(entry, pages, store)
+                    val online = entry.internet && entry.fakeNetwork && entry.fakeSim
+                    if (online) GroupNote("After its next start the phone gets a message with the settings. Open it and choose Save. " +
+                        "Programs on it do not reach your own network, except what your router shows on its public address.")
+                    if (online && "httpsProxy" in can) Toggle(
+                        "Open secure pages through Nemu",
+                        "For sites that need newer encryption than the phone has. Nemu can then read these pages and what is typed there. Some sites still do not work.",
+                        entry.httpsProxy,
+                    ) { change(entry.copy(httpsProxy = it)) }
                 }
-                if ("bluetooth" in entry.model.can) {
-                    BluetoothRow(entry, pages, store)
-                    Line()
+                if (ways.realTexts != null && entry.fakeNetwork && entry.fakeSim)
+                    PageGroup("Texts of this device") { RealTexts(entry, pages, store, ways.realTexts, ways.preferences) }
+                if ("bluetooth" in can || "headset" in can) PageGroup("Connections") {
+                    if ("bluetooth" in can) BluetoothRow(entry, pages, store)
+                    if ("headset" in can) HeadsetSwitch(entry, pages, store)
                 }
-                if (entry.model.identifiers.isNotEmpty()) {
-                    Identifiers(entry) { over = it }
-                    Line()
+                if ("card" in can) PageGroup("Storage") { MemoryCard(entry, pages, store, ways) }
+                // The hardware only where there is a choice.
+                val hardware = entry.model.files.isNotEmpty() || entry.fileMissing
+                if (hardware || entry.model.battery != null) PageGroup("Hardware") {
+                    if (entry.model.battery != null) Leads(powerTitle(entry.model), entry.power.said) { pages.go(Page.Battery(entry.id)) }
+                    if (hardware) PhoneHardware(entry, pages, store)
                 }
-                // Only where there is a choice.
-                if (entry.model.files.isNotEmpty() || entry.fileMissing) {
-                    PhoneHardware(entry, pages, store)
-                    Line()
-                }
-                if (entry.firmware.isNotEmpty()) {
-                    Text("Firmware ${entry.firmware}", Modifier.padding(16.dp), style = MaterialTheme.typography.bodyLarge)
-                }
-                if (entry.model.battery != null) Leads(powerTitle(entry.model), entry.power.said) { pages.go(Page.Battery(entry.id)) }
-                Line()
-                FlowRow(Modifier.padding(16.dp, 12.dp, 16.dp, 0.dp), Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton({ over = Over.DUPLICATE }) { Text("Duplicate") }
-                    OutlinedButton({ over = Over.EXPORT }, enabled = entry.hasStorage) { Text("Export phone") }
-                }
-                Line()
-                Row(Modifier.padding(4.dp, 8.dp), Arrangement.spacedBy(8.dp)) {
-                    val red = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
-                    TextButton({ over = Over.ERASE }, colors = red) { Text("Erase") }
-                    TextButton({ over = Over.DELETE }, colors = red) { Text("Delete") }
+                PageGroup("Manage") {
+                    Act(Icons.Copy, "Duplicate", "Make a second phone with the same contents") { over = Over.DUPLICATE }
+                    Act(Icons.Out, "Export phone", "Save it with its contents in a file", entry.hasStorage) { over = Over.EXPORT }
+                    Act(Icons.Restart, "Erase", "Start again as a new phone", warn = true) { over = Over.ERASE }
+                    Act(Icons.Bin, "Delete", "Remove it from Nemu", warn = true) { over = Over.DELETE }
                 }
             }
         }
@@ -144,7 +131,7 @@ fun PhoneSettings(entry: Entry, pages: Pages, store: Store, ways: Ways) {
     val random: suspend () -> Identity = { store.newIdentity(entry.model) }
     when (over) {
         Over.RENAME -> NameDialog("Rename", "Save", entry.name, null, close) { change(entry.copy(name = it)) }
-        Over.SIM -> Ask("Use the fake SIM?", "The next start deletes this phone's call log for good.", "Use", close, warn = true) {
+        Over.SIM -> Ask("Put the SIM card in?", "The next start deletes this phone's call log for good.", "Put in", close, warn = true) {
             change(entry.copy(fakeSim = true))
         }
         Over.IMEI -> ImeiDialog(entry.identity, store::oddities, random, pages::say, close, ::identity)
@@ -190,38 +177,38 @@ fun PhoneSettings(entry: Entry, pages: Pages, store: Store, ways: Ways) {
     }
 }
 
+/** Counts at once when it is switched off, and from the next start when it is switched on. */
 @Composable
-private fun RestartLine(enabled: Boolean, restart: () -> Unit) = Surface(
-    Modifier.padding(16.dp, 0.dp, 16.dp, 8.dp), RoundedCornerShape(12.dp), MaterialTheme.colorScheme.surfaceContainerHigh,
-) {
-    Row(Modifier.padding(12.dp, 8.dp, 8.dp, 8.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-        Icon(Icons.Info, null, Modifier.size(20.dp), MaterialTheme.colorScheme.onSurfaceVariant)
-        Text("Changes take effect when the phone starts again.", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-        FilledTonalButton(restart, enabled = enabled) { Text("Restart") }
+fun InternetSwitch(entry: Entry, pages: Pages, store: Store) {
+    val network = entry.fakeNetwork && entry.fakeSim
+    Toggle("Internet", "The phone goes online through this device.", entry.internet && network, network) {
+        pages.work(null, FAILED) { store.change(entry.copy(internet = it)) }
     }
 }
+
+@Composable
+fun HeadsetSwitch(entry: Entry, pages: Pages, store: Store) =
+    Toggle("Headset", "Plugged into the phone. Its radio needs it as an aerial.", entry.headset) {
+        pages.work(null, FAILED) { store.change(entry.copy(headset = it)) }
+    }
 
 @Composable
 private fun Identifiers(entry: Entry, edit: (Over) -> Unit) {
     val (imei, bluetooth, serial, longSerial) = entry.identity
     val has = entry.model.identifiers
-    Section("Identifiers", Modifier.padding(16.dp, 16.dp, 16.dp, 4.dp))
-    if ("imei" in has) IdentifierRow("IMEI", imei) { edit(Over.IMEI) }
-    if ("bluetooth" in has) IdentifierRow("Bluetooth address", bluetooth) { edit(Over.BLUETOOTH) }
-    if ("serial" in has) IdentifierRow("Serial number", listOf(serial, longSerial).filter { it.isNotEmpty() }.joinToString("\n")) { edit(Over.SERIAL) }
-    OutlinedButton({ edit(Over.RESET) }, Modifier.padding(16.dp, 4.dp)) { Text("Reset identifiers") }
-}
-
-@Composable
-private fun IdentifierRow(label: String, value: String, edit: () -> Unit) = Row(
-    Modifier.fillMaxWidth().clickable(onClickLabel = "Edit", role = Role.Button, onClick = edit).heightIn(min = 64.dp).padding(16.dp, 8.dp),
-    verticalAlignment = Alignment.CenterVertically,
-) {
-    Column(Modifier.weight(1f)) {
-        Dim(label)
-        Text(value, style = MaterialTheme.typography.bodyLarge.copy(fontFeatureSettings = "tnum"))
+    val rows = listOf(
+        Triple("imei", "IMEI", imei) to Over.IMEI, Triple("bluetooth", "Bluetooth address", bluetooth) to Over.BLUETOOTH,
+        Triple("serial", "Serial number", listOf(serial, longSerial).filter { it.isNotEmpty() }.joinToString("\n")) to Over.SERIAL,
+    ).filter { it.first.first in has }
+    Unfolding(Modifier.heightIn(min = 56.dp).padding(16.dp, 8.dp), {
+        Text("Identifiers", style = MaterialTheme.typography.bodyLarge)
+        Dim(rows.joinToString { it.first.second })
+    }) {
+        Column {
+            for ((row, dialog) in rows) Fact(row.second, row.third, icon = Icons.Edit, action = "Edit") { edit(dialog) }
+            TextButton({ edit(Over.RESET) }, Modifier.padding(4.dp, 0.dp)) { Text("Reset identifiers") }
+        }
     }
-    Icon(Icons.Edit, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 /** With several firmwares the user chooses with which one it starts again. */
@@ -271,7 +258,6 @@ fun Line() = HorizontalDivider(Modifier.padding(16.dp, 12.dp, 16.dp, 0.dp))
 /** The texts of this device's own SIM card. */
 @Composable
 private fun RealTexts(entry: Entry, pages: Pages, store: Store, ways: RealTextsWays, preferences: Preferences) {
-    Section("Texts of this device", Modifier.padding(16.dp, 16.dp, 16.dp, 4.dp))
     Toggle(
         "Send texts to real numbers",
         "Texts to numbers outside of Nemu go out through the SIM card of this device. They cost what your contract says.",
@@ -299,15 +285,17 @@ private fun RealTexts(entry: Entry, pages: Pages, store: Store, ways: RealTextsW
     }
 }
 
-/** A switch with what it does below it. All of it is one button. */
+/** A switch, with what it does. All of it is one button. */
 @Composable
-fun Toggle(label: String, about: String?, on: Boolean, enabled: Boolean = true, set: (Boolean) -> Unit) = Column(
-    Modifier.fillMaxWidth().toggleable(on, enabled, Role.Switch, onValueChange = set).padding(16.dp, 4.dp).alpha(if (enabled) 1f else 0.38f),
+fun Toggle(label: String, about: String?, on: Boolean, enabled: Boolean = true, set: (Boolean) -> Unit) = Row(
+    Modifier.fillMaxWidth().toggleable(on, enabled, Role.Switch, onValueChange = set).heightIn(min = 56.dp).padding(16.dp, 8.dp)
+        .alpha(if (enabled) 1f else 0.38f),
+    Arrangement.spacedBy(16.dp), Alignment.CenterVertically,
 ) {
-    Row(Modifier.heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-        // The whole row is dim already.
-        Switch(on, null, thumbContent = if (on) ({ Icon(Icons.Check, null, Modifier.size(16.dp)) }) else null)
+    Column(Modifier.weight(1f)) {
+        Text(label, style = MaterialTheme.typography.bodyLarge)
+        if (about != null) Dim(about)
     }
-    if (about != null) Dim(about)
+    // The whole row is dim already.
+    Switch(on, null, thumbContent = if (on) ({ Icon(Icons.Check, null, Modifier.size(16.dp)) }) else null)
 }

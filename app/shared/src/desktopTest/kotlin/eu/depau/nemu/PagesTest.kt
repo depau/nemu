@@ -89,16 +89,17 @@ class PagesTest {
     @Test fun theFakeSimAsksWhenItCostsTheCallLog() {
         store.all = listOf(snake.copy(fakeSim = false))
         settings {
-            onNodeWithText("Fake network").assertIsNotEnabled().assertIsOff()
-            onNodeWithText("Fake SIM").performClick()
+            onNodeWithText("Phone network").assertIsNotEnabled().assertIsOff()
+            onNodeWithText("SIM card").performClick()
             assertEquals(emptyList(), store.log)
-            onNodeWithText("Use").performClick()
+            onNodeWithText("Put in").performClick()
             waitForIdle()
-            onNodeWithText("Fake network").assertIsEnabled()
+            onNodeWithText("Phone network").assertIsEnabled()
         }
     }
 
     @Test fun anImeiThatLocksIsWarnedAboutAndSaved() = settings {
+        onNodeWithText("Identifiers").performScrollTo().performClick()
         onNodeWithText("004400001234564").performScrollTo().performClick()
         onNode(hasSetTextAction()).performTextReplacement("99-99 99z")
         onNodeWithText("The phone locks itself and switches off with this IMEI. The rest is filled up with F.").assertIsDisplayed()
@@ -108,6 +109,7 @@ class PagesTest {
     }
 
     @Test fun anAddressIsOnlySavedWhole() = settings {
+        onNodeWithText("Identifiers").performScrollTo().performClick()
         onNodeWithText("02:11:22:AA:BB:CC").performScrollTo().performClick()
         onNode(hasSetTextAction()).performTextReplacement("02:11:22:aa:bb")
         onNodeWithText("Save").assertIsNotEnabled()

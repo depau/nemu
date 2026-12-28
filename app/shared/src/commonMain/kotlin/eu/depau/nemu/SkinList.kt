@@ -61,7 +61,7 @@ fun Unfolding(modifier: Modifier, head: @Composable ColumnScope.() -> Unit, cont
                 .semantics { stateDescription = if (open) "Expanded" else "Collapsed" }.then(modifier),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(Modifier.weight(1f), content = head)
+            Column(Modifier.weight(1f).padding(end = 16.dp), content = head)
             Icon(Icons.Expand, null, Modifier.rotate(turn), MaterialTheme.colorScheme.onSurfaceVariant)
         }
         val time = tween<IntSize>(250, easing = Motion.Standard)

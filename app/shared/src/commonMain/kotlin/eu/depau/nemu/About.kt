@@ -48,27 +48,24 @@ fun About(pages: Pages, preferences: Preferences) = SettingsPage("About Nemu", p
         Icon(Icons.Copy, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     app.reports?.let { reports ->
-        Line()
-        Section("Privacy", Modifier.padding(16.dp, 16.dp, 16.dp, 4.dp))
-        Toggle("Send crash reports", "Error and device details, without your contacts, messages, numbers or files.", reports.on) { reports.on = it }
-        Line()
-        Section("Feedback", Modifier.padding(16.dp, 16.dp, 16.dp, 4.dp))
-        val form = LocalFeedback.current
-        Leads("Send feedback", "Report a problem or suggest an idea") { form?.open() }
-        if (reports.canShake) {
-            var shake by remember { mutableStateOf(preferences.boolean(SHAKE, true)) }
-            Toggle("Shake to send feedback", "Shake your phone anywhere in the app.", shake) {
-                shake = it
-                preferences.set(SHAKE, it)
+        PageGroup("Privacy") {
+            Toggle("Send crash reports", "Error and device details, without your contacts, messages, numbers or files.", reports.on) { reports.on = it }
+        }
+        PageGroup("Feedback") {
+            val form = LocalFeedback.current
+            Leads("Send feedback", "Report a problem or suggest an idea") { form?.open() }
+            if (reports.canShake) {
+                var shake by remember { mutableStateOf(preferences.boolean(SHAKE, true)) }
+                Toggle("Shake to send feedback", "Shake your phone anywhere in the app.", shake) {
+                    shake = it
+                    preferences.set(SHAKE, it)
+                }
             }
         }
     }
-    Line()
-    Section("Free software", Modifier.padding(16.dp, 16.dp, 16.dp, 4.dp))
-    Dim(
-        "You may use, study, share and change Nemu under the GNU General Public License, version 3 or later. It comes without any warranty.",
-        Modifier.padding(16.dp, 4.dp),
-    )
-    if (BuildInfo.SOURCE.isNotEmpty()) Leads("Source code", BuildInfo.SOURCE.substringAfter("://")) { links.openUri(BuildInfo.SOURCE) }
-    Leads("Licences and thanks", "The work of others in Nemu, and what it learned from") { pages.go(Page.Licences) }
+    PageGroup("Free software") {
+        GroupNote("You may use, study, share and change Nemu under the GNU General Public License, version 3 or later. It comes without any warranty.")
+        if (BuildInfo.SOURCE.isNotEmpty()) Leads("Source code", BuildInfo.SOURCE.substringAfter("://")) { links.openUri(BuildInfo.SOURCE) }
+        Leads("Licences and thanks", "The work of others in Nemu, and what it learned from") { pages.go(Page.Licences) }
+    }
 }

@@ -45,7 +45,7 @@ class MemoryCardTest {
         store.all = listOf(snake.copy(internet = true))
         page {
             onNodeWithText("Internet").performScrollTo().assertIsOn()
-            onNodeWithText("Programs on the phone reach the internet, but not your own network, except what your router shows on its public address.", substring = true).assertIsDisplayed()
+            onNodeWithText("Programs on it do not reach your own network, except what your router shows on its public address.", substring = true).performScrollTo().assertIsDisplayed()
         }
     }
 

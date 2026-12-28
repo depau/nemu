@@ -46,6 +46,10 @@ object Icons {
     val Chip = lines(1.8f, "M7 5.500h10a1.500 1.500 0 0 1 1.500 1.500v10a1.500 1.500 0 0 1 -1.500 1.500H7a1.500 1.500 0 0 1 -1.500 -1.500V7a1.500 1.500 0 0 1 1.500 -1.500zM9.500 2.800v2.700M14.500 2.800v2.700M9.500 18.500v2.700M14.500 18.500v2.700M2.800 9.500h2.700M2.800 14.500h2.700M18.500 9.500h2.700M18.500 14.500h2.700")
     val Info = lines(1.8f, "M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0zM12 11v5.500M12 7.600v.1")
 
+    val Devices = lines(1.8f, "M3 17.500h9M5 14.500v-8a1 1 0 0 1 1 -1h13M16.500 9h3.500a1 1 0 0 1 1 1v8.500a1 1 0 0 1 -1 1h-3.500a1 1 0 0 1 -1 -1V10a1 1 0 0 1 1 -1z")
+    val Bluetooth = lines(1.8f, "M7 8l10 8l-5 4V4l5 4l-10 8")
+    val Bin = lines(1.8f, "M5 7h14M9.500 7V4.500h5V7M7 7l0.800 12.500h8.400L17 7M10.500 10.500v5.500M13.500 10.500v5.500")
+
     private fun lines(width: Float, path: String) = icon(width, false, path)
 
     private fun icon(width: Float, filled: Boolean, path: String): ImageVector =

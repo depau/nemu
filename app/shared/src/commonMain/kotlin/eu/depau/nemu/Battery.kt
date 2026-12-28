@@ -121,7 +121,7 @@ fun BatteryPage(entry: Entry, pages: Pages, store: Store) = Box(Modifier.fillMax
     Column(Modifier.widthIn(max = 600.dp).fillMaxSize()) {
         PageBar(powerTitle(entry.model), { pages.back() }) {}
         Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp + LocalBelow.current)) {
-            Dim("For trying things out. Changes count at once.", Modifier.padding(horizontal = 16.dp))
+            Dim("For trying things out. Changes count at once.", Modifier.padding(32.dp, 0.dp))
 
             Group("Battery") {
                 fun battery(level: Int?, voltage: Int?) = set(power.copy(level = level, voltage = voltage))
@@ -129,8 +129,7 @@ fun BatteryPage(entry: Entry, pages: Pages, store: Store) = Box(Modifier.fillMax
                 Numbers("Level", power.level, 0..100, "%", field = false) { battery(it ?: device.level ?: 100, null) }
                 Numbers("Voltage", power.voltage, limits.range, "mV", step = 10, about = limits::warning) { battery(null, it ?: GOOD_VOLTAGE) }
             }
-            Dim(if (more) "The phone shows it after 2 to 3 minutes." else "The phone shows it from its next start.", Modifier.padding(horizontal = 16.dp))
-            Line()
+            Dim(if (more) "The phone shows it after 2 to 3 minutes." else "The phone shows it from its next start.", Modifier.padding(32.dp, 8.dp, 32.dp, 0.dp))
 
             if (more) {
                 Group("Temperature of the battery") {
@@ -139,8 +138,7 @@ fun BatteryPage(entry: Entry, pages: Pages, store: Store) = Box(Modifier.fillMax
                         "Below 0 and above 60 °C the phone does not charge."
                     }) { set(power.copy(temperature = it ?: 25)) }
                 }
-                Line()
-            }
+                }
             if ("charger" in entry.model.can) {
                 Group("Charger") {
                     val connected = "Connected"
@@ -150,8 +148,7 @@ fun BatteryPage(entry: Entry, pages: Pages, store: Store) = Box(Modifier.fillMax
                     Option(connected, power.charger == true) { charger(true) }
                     Option(not, power.charger == false) { charger(false) }
                 }
-                Line()
-            }
+                }
             if (more) {
                 Group("Signal") {
                     fun signal(bars: Int?, strength: Int?) = set(power.copy(bars = bars, strength = strength))
@@ -162,8 +159,7 @@ fun BatteryPage(entry: Entry, pages: Pages, store: Store) = Box(Modifier.fillMax
                     }
                     Numbers("Strength", power.strength, -120..-40, "dBm", about = { none.takeIf { _ -> it < -112 } }) { signal(null, it ?: GOOD_SIGNAL) }
                 }
-                Line()
-            }
+                }
             FilledTonalButton({ set(Power()) }, Modifier.padding(16.dp), enabled = power != Power()) { Text(follow) }
         }
     }
@@ -171,8 +167,7 @@ fun BatteryPage(entry: Entry, pages: Pages, store: Store) = Box(Modifier.fillMax
 
 @Composable
 fun Group(title: String, options: @Composable ColumnScope.() -> Unit) {
-    Section(title, Modifier.padding(16.dp, 16.dp, 16.dp, 4.dp))
-    Column(Modifier.selectableGroup(), content = options)
+    PageGroup(title) { Column(Modifier.selectableGroup(), content = options) }
 }
 
 /** One of several, with what it means now at the right. */

@@ -70,7 +70,7 @@ sealed interface Page {
     /** The running phone, with its panel. */
     data object Running : Page
 
-    /** One of the three tabs that the home shows; Back leads to Phones. */
+    /** One of the tabs of Home; Back leads to Phones. */
     interface Tab : Page
     data object Home : Tab
     data class PhoneSettings(val id: String) : Page
@@ -79,7 +79,7 @@ sealed interface Page {
     data object Skins : Page
     data object Settings : Tab
     data object Messages : Tab
-    data object LinkedDevices : Page
+    data object LinkedDevices : Tab
     data object LinkDevice : Page
 
     /** Which USB Bluetooth adapter a phone uses. */
@@ -165,6 +165,7 @@ class Pages(first: Page, private val scope: CoroutineScope) {
 
     /** Where each tab was scrolled to; they keep it while the app runs. */
     internal val homeList = androidx.compose.foundation.lazy.grid.LazyGridState()
+    internal val linkedScroll = androidx.compose.foundation.ScrollState(0)
     internal val messagesList = androidx.compose.foundation.lazy.LazyListState()
     internal val settingsScroll = androidx.compose.foundation.ScrollState(0)
 
@@ -189,7 +190,7 @@ class Pages(first: Page, private val scope: CoroutineScope) {
     }
 
     /** Go to a page, from which Back leads here again. Two tabs switch without a way back; Back leads from
-     *  Hub and Settings to Phones, and from a page that a tab opened back to the tab. */
+     *  the others to Phones, and from a page that a tab opened back to the tab. */
     fun go(to: Page) {
         if (to == page) return
         leave()
@@ -394,7 +395,7 @@ fun PagesScreen(pages: Pages, store: Store, ways: Ways, phone: Phone?, modifier:
                 val wide = maxWidth >= 600.dp
 
                 // The room for a button in the corner.
-                val above = if (page == Page.Home || page == Page.Skins || page == Page.Add) 72.dp else 0.dp
+                val above = if (page == Page.Home || page == Page.Messages || page == Page.Skins || page == Page.Add) 72.dp else 0.dp
 
                 val body: @Composable () -> Unit = {
                     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -440,7 +441,7 @@ fun PagesScreen(pages: Pages, store: Store, ways: Ways, phone: Phone?, modifier:
                     }
                 }
 
-                // The three tabs: at the left where there is room, else below everything, and into the edge of the screen.
+                // The tabs: at the left where there is room, else below everything, and into the edge of the screen.
                 val beside = page is Page.Tab && wide
                 val under = page is Page.Tab && !wide
                 Row(Modifier.fillMaxSize()) {
@@ -479,7 +480,7 @@ fun PagesScreen(pages: Pages, store: Store, ways: Ways, phone: Phone?, modifier:
 /** The bar of a page, 64 dp high. [back] is null on Home. */
 @Composable
 fun PageBar(title: String, back: (() -> Unit)?, action: @Composable RowScope.() -> Unit) = Row(
-    Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically,
+    Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(4.dp, 8.dp), verticalAlignment = Alignment.CenterVertically,
 ) {
     if (back != null) Sign(Icons.Back, "Back", back)
     Text(
@@ -493,7 +494,7 @@ fun PageBar(title: String, back: (() -> Unit)?, action: @Composable RowScope.() 
 @Composable
 fun Sign(icon: ImageVector, label: String, onClick: () -> Unit) = IconButton(onClick) { Icon(icon, label) }
 
-/** The three tabs of the home: Phones, Hub, Settings. [wide] chooses the rail at the left
+/** The tabs of Home. [wide] chooses the rail at the left
  *  over the bar at the bottom. The bar reaches the lower edge, with Android's gesture area inside it. */
 @Composable
 private fun Tabs(pages: Pages, store: Store, wide: Boolean) {
@@ -509,17 +510,19 @@ private fun Tabs(pages: Pages, store: Store, wide: Boolean) {
             else Icon(icon, null)
         }
         item(page == at, { pages.go(page) }, sign, Modifier.semantics { contentDescription = tell }) {
-            Text(label, Modifier.widthIn(max = if (wide) 72.dp else 120.dp), textAlign = TextAlign.Center) // the rail is 80 dp wide
+            Text(label, Modifier.widthIn(max = if (wide) 72.dp else 96.dp), textAlign = TextAlign.Center) // the rail is 80 dp wide
         }
     }
 
     if (wide) NavigationRail(content = {
         tab(Page.Home, "Phones", Icons.Phone) { chosen, go, sign, tell, say -> NavigationRailItem(chosen, go, sign, tell, label = say) }
+        tab(Page.LinkedDevices, "Linked devices", Icons.Devices) { chosen, go, sign, tell, say -> NavigationRailItem(chosen, go, sign, tell, label = say) }
         tab(Page.Messages, "Hub", Icons.Chat) { chosen, go, sign, tell, say -> NavigationRailItem(chosen, go, sign, tell, label = say) }
         tab(Page.Settings, "Settings", Icons.Gear) { chosen, go, sign, tell, say -> NavigationRailItem(chosen, go, sign, tell, label = say) }
     })
     else NavigationBar(content = {
         tab(Page.Home, "Phones", Icons.Phone) { chosen, go, sign, tell, say -> NavigationBarItem(chosen, go, sign, tell, label = say) }
+        tab(Page.LinkedDevices, "Linked devices", Icons.Devices) { chosen, go, sign, tell, say -> NavigationBarItem(chosen, go, sign, tell, label = say) }
         tab(Page.Messages, "Hub", Icons.Chat) { chosen, go, sign, tell, say -> NavigationBarItem(chosen, go, sign, tell, label = say) }
         tab(Page.Settings, "Settings", Icons.Gear) { chosen, go, sign, tell, say -> NavigationBarItem(chosen, go, sign, tell, label = say) }
     })
