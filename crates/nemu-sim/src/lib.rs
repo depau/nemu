@@ -30,7 +30,7 @@ struct File {
     data: Vec<u8>,
 }
 
-pub(crate) struct Card {
+pub struct Card {
     files: Vec<File>,
     directory: u16,
     file: Option<usize>,
@@ -41,7 +41,7 @@ pub(crate) struct Card {
     /// What GET RESPONSE will get.
     response: Vec<u8>,
     /// How often the phone wrote to it.
-    pub(crate) changes: u64,
+    pub changes: u64,
 }
 
 /// Bytes of a name with its number in the phone book.
@@ -79,7 +79,7 @@ fn digits(text: &str) -> Vec<u8> {
 }
 
 impl Card {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         let mut files = Vec::new();
         let mut add = |directory, id, record, writable, data: Vec<u8>| files.push(File { directory, id, record, writable, data });
         // the number of the card
@@ -91,9 +91,8 @@ impl Card {
         add(GSM, 0x6F20, 0, true, [vec![0xFF; 8], vec![7]].concat()); // no key for encryption
         add(GSM, 0x6F30, 0, true, vec![0xFF; 24]); // preferred networks
         add(GSM, 0x6F31, 0, false, vec![0]); // do not look for the home network
-        // what the card can: names (service 2), messages (4), preferred networks (7), message
-        // centres (12)
-        add(GSM, 0x6F38, 0, false, vec![0xCC, 0x30, 0xC0, 0, 0]);
+        // Names (2), messages (4), preferred networks (7), own number (9), message centres (12).
+        add(GSM, 0x6F38, 0, false, vec![0xCC, 0x30, 0xC3, 0, 0]);
         add(GSM, 0x6F74, 0, true, vec![0; 16]); // frequencies seen last
         add(GSM, 0x6F78, 0, false, vec![0, 2]); // access class 1
         add(GSM, 0x6F7B, 0, true, vec![0xFF; 12]); // forbidden networks
@@ -103,6 +102,7 @@ impl Card {
         add(GSM, 0x6FAE, 0, false, vec![2]); // phase 2
         add(GSM, 0x6FB7, 0, false, digits("112FFF")); // emergency number
         add(TELECOM, 0x6F3A, NAME, true, vec![0xFF; NAME * 100]); // names
+        add(TELECOM, 0x6F40, NAME, true, vec![0xFF; NAME]); // own number
         add(0, OWN, NAME, true, vec![0xFF; NAME * 100]);
         let message = [vec![0], vec![0xFF; 175]].concat();
         add(TELECOM, 0x6F3C, 176, true, message.repeat(15));
@@ -111,8 +111,23 @@ impl Card {
         Card { files, directory: MF, file: None, record: 0, received: Vec::new(), response: Vec::new(), changes: 0 }
     }
 
+    /// Keep a subscriber identity that a phone already knows. Before the first reset.
+    pub fn set_imsi(&mut self, imsi: [u8; 8]) {
+        self.files.iter_mut().find(|f| f.id == 0x6F07).unwrap().data[1..].copy_from_slice(&imsi);
+    }
+
+    /// The number assigned to this phone. Before its first run, or when that assignment changes.
+    pub fn set_number(&mut self, number: &str) {
+        let record = name(&("My number".into(), number.into()));
+        let file = self.files.iter_mut().find(|f| f.id == 0x6F40).unwrap();
+        if file.data != record {
+            file.data.copy_from_slice(&record);
+            self.changes += 1;
+        }
+    }
+
     /// 6368, which is NEMU on the keys, unless the user has entered another one.
-    pub(crate) fn set_message_centre(&mut self) {
+    pub fn set_message_centre(&mut self) {
         let file = self.files.iter_mut().find(|f| f.id == 0x6F42).expect("it is there");
         if file.data.iter().all(|b| *b == 0xFF) {
             // 12 letters for a name, then: it has a centre, a protocol, a coding and a duration
@@ -121,12 +136,13 @@ impl Card {
             file.data[25..29].copy_from_slice(&[3, 0x81, 0x36, 0x86]);
             // text to a phone, letters of 7 bits, 3 days
             file.data[37..].copy_from_slice(&[0, 0, 0xA9]);
+            self.changes += 1;
         }
     }
 
     /// Bring the names that Nemu wrote up to date: each with its number. One that the user has
     /// changed or deleted since stays so, and so do all others.
-    pub(crate) fn update_names(&mut self, now: &[(String, String)]) {
+    pub fn update_names(&mut self, now: &[(String, String)]) {
         const FREE: [u8; NAME] = [0xFF; NAME];
         let now: Vec<_> = now.iter().map(name).collect();
         let number = |name: &[u8; NAME]| name[18..].to_vec();
@@ -155,14 +171,14 @@ impl Card {
 
     /// Everything that a phone can write: for each file its directory, name and length, 2 bytes
     /// each, and its content.
-    pub(crate) fn saved(&self) -> Vec<u8> {
+    pub fn saved(&self) -> Vec<u8> {
         let files = self.files.iter().filter(|f| f.writable);
         files.flat_map(|f| [&[f.directory, f.id, f.data.len() as u16].map(u16::to_be_bytes).concat()[..], &f.data].concat()).collect()
     }
 
     /// Put back what [`Card::saved`] returned. A file that this card does not have with the same
     /// length is left out.
-    pub(crate) fn restore(&mut self, mut saved: &[u8]) {
+    pub fn restore(&mut self, mut saved: &[u8]) {
         while let Some((&[d0, d1, i0, i1, l0, l1], rest)) = saved.split_first_chunk() {
             let [directory, id, length] = [[d0, d1], [i0, i1], [l0, l1]].map(u16::from_be_bytes);
             let Some((data, rest)) = rest.split_at_checked(length.into()) else { return };
@@ -174,16 +190,16 @@ impl Card {
         }
     }
 
-    /// Switched on. It says that it could go faster, which phones do not take up.
-    pub(crate) fn reset(&mut self) -> Vec<u8> {
+    /// Reset at the normal T=0 rate: 372 card clocks per bit.
+    pub fn reset(&mut self) -> Vec<u8> {
         (self.directory, self.file, self.record) = (MF, None, 0);
         self.received.clear();
         self.response.clear();
-        vec![0x3B, 0x10, 0x05]
+        vec![0x3B, 0x10, 0x11]
     }
 
     /// The phone sent a byte: what the card answers, often nothing yet.
-    pub(crate) fn byte(&mut self, byte: u8) -> Vec<u8> {
+    pub fn byte(&mut self, byte: u8) -> Vec<u8> {
         self.received.push(byte);
         // Agreeing on the speed: the answer is the usual one, whatever the phone asks for.
         if self.received[0] == 0xFF {
@@ -259,7 +275,8 @@ impl Card {
             directory => (0, inside(directory)),
         };
         // no PIN is asked for; three tries for each PIN and ten for its key
-        [&[0, 0, 0x20, 0, high, low, kind, 0, 0, 0, 0, 0, 9][..], &[0x80, directories, files, 4, 0, 0x83, 0x8A, 0x83, 0x8A]].concat()
+        // 3 V and clock stopping are supported (TS 51.011, 9.2.1). RAP rejects 5 V-only cards.
+        [&[0, 0, 0x20, 0, high, low, kind, 0, 0, 0, 0, 0, 9][..], &[0x91, directories, files, 4, 0, 0x83, 0x8A, 0x83, 0x8A]].concat()
     }
 
     fn selected(&mut self, records: bool) -> Result<&mut File, [u8; 2]> {
@@ -405,9 +422,33 @@ mod tests {
     }
 
     #[test]
+    fn subscriber_and_own_number_survive_saved_contents() {
+        let mut card = Card::new();
+        let imsi = [0x09, 0x10, 0x10, 0x10, 0x10, 0x03, 0x10, 0x93];
+        card.set_imsi(imsi);
+        card.set_number("234567");
+        let saved = card.saved();
+        let mut card = Card::new();
+        card.set_imsi(imsi);
+        card.restore(&saved);
+        send(&mut card, &[0xA0, 0xA4, 0, 0, 2, 0x7F, 0x20]);
+        send(&mut card, &[0xA0, 0xA4, 0, 0, 2, 0x6F, 0x07]);
+        assert_eq!(send(&mut card, &[0xA0, 0xB0, 0, 0, 9]), [vec![0xB0, 8], imsi.to_vec(), OK.to_vec()].concat());
+        send(&mut card, &[0xA0, 0xA4, 0, 0, 2, 0x6F, 0x38]);
+        assert_eq!(send(&mut card, &[0xA0, 0xB0, 0, 0, 5])[3] & 3, 3, "service 9 is active");
+        send(&mut card, &[0xA0, 0xA4, 0, 0, 2, 0x7F, 0x10]);
+        send(&mut card, &[0xA0, 0xA4, 0, 0, 2, 0x6F, 0x40]);
+        let own = send(&mut card, &[0xA0, 0xB2, 1, 4, 32]);
+        assert_eq!(&own[19..24], &[4, 0x81, 0x32, 0x54, 0x76]);
+        card.set_number("345678");
+        assert_eq!(card.changes, 1);
+        assert_eq!(&send(&mut card, &[0xA0, 0xB2, 1, 4, 32])[19..24], &[4, 0x81, 0x43, 0x65, 0x87]);
+    }
+
+    #[test]
     fn files_and_records() {
         let mut card = Card::new();
-        assert_eq!(card.reset(), [0x3B, 0x10, 0x05]);
+        assert_eq!(card.reset(), [0x3B, 0x10, 0x11]);
         assert_eq!(send(&mut card, &[0xFF, 0x00, 0xFF]), [0xFF, 0x00, 0xFF]);
         // the IMSI is in the directory GSM, not in the first one
         let imsi = [0xA0, 0xA4, 0, 0, 2, 0x6F, 0x07];

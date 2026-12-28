@@ -59,6 +59,7 @@ mod microphone;
 pub mod mmc;
 pub mod nor;
 mod radio;
+mod sim;
 mod requests;
 pub mod secure_rom;
 mod speech;
@@ -159,7 +160,7 @@ impl Pace {
 /// window around the CBUS and I2C controllers, the GPIO banks and the DSP's
 /// start bit, the 0x20040000 window around the semaphore block, the DSP's
 /// doorbell and the DMA controller.
-pub const PERIPHERALS: [(&str, u32, u32); 41] = [
+pub const PERIPHERALS: [(&str, u32, u32); 43] = [
     ("block-14000000", 0x1400_0000, 0x1000),
     ("block-20010000", 0x2001_0000, 0x1000),
     ("block-20020000", 0x2002_0000, 0x700),
@@ -188,7 +189,9 @@ pub const PERIPHERALS: [(&str, u32, u32); 41] = [
     ("clock", 0x2003_2780, 0x594),
     ("reset", RESET, 4),
     ("dsp", dsp::START, 4),
-    ("clock-control", 0x2003_2D1C, 0x38E4),
+    ("clock-control", 0x2003_2D1C, 0x32E4),
+    ("sim", sim::BASE, 0x80),
+    ("clock-control", 0x2003_6080, 0x580),
     ("usb", udc::BASE, udc::SIZE),
     ("block-20036710", 0x2003_6710, 0x8F0),
     ("timers", TIMERS_BASE, 0x200),
@@ -608,11 +611,12 @@ struct Devices<'a> {
     reset: &'a Arc<AtomicBool>,
     tearing: &'a Arc<Mutex<TearingState>>,
     camera: &'a Option<Arc<Mutex<CameraState>>>,
+    sim: &'a Arc<Mutex<sim::SimState>>,
 }
 
 impl PhysBus {
     fn new(board: &Board, nor: Rc<[u8]>, layout: &Layout, devices: Devices) -> Self {
-        let Devices { log, timers, i2c, cbus, bt, dsp, lcd, keypad, mmc, udc, reset, tearing, camera } = devices;
+        let Devices { log, timers, i2c, cbus, bt, dsp, lcd, keypad, mmc, udc, reset, tearing, camera, sim } = devices;
         let intc = &bt.intc;
         let pins = Arc::new(Mutex::new(GpioState::default()));
         let mut regs = nemu_core::Bus::new();
@@ -623,6 +627,7 @@ impl PhysBus {
                     None => Box::new(MmioLogger { name, base, log: log.clone() }),
                 },
                 "gpio-0" => Box::new(Tearing { state: tearing.clone(), timers: timers.clone(), intc: intc.clone(), log: log.clone() }),
+                "sim" => Box::new(sim::Sim { state: sim.clone(), intc: intc.clone(), timers: timers.clone(), log: log.clone() }),
                 "intc" => Box::new(RapIntc::new(intc.clone(), log)),
                 "timers" => Box::new(RapTimers {
                     start: base - TIMERS_BASE,
@@ -957,6 +962,7 @@ pub struct RapMachine {
     pub lcd: Arc<Mutex<LcdState>>,
     keypad: Arc<Mutex<KeypadState>>,
     mmc: Arc<Mutex<MmcState>>,
+    sim: Arc<Mutex<sim::SimState>>,
     camera: Option<Arc<Mutex<CameraState>>>,
     /// The computer at the other end of the USB cable.
     usb: Rc<RefCell<Option<Arc<Mutex<dyn UsbHost>>>>>,
@@ -1040,6 +1046,7 @@ impl RapMachine {
         let faults: Rc<Cell<Faults>> = Default::default();
         let tearing = Arc::new(Mutex::new(TearingState::new(board)));
         let camera = board.camera.as_ref().map(|c| Arc::new(Mutex::new(CameraState::new(c.size, board.hz))));
+        let sim = Arc::new(Mutex::new(sim::SimState::new(board.hz)));
         let devices = Devices {
             log: &mmio,
             timers: &timers,
@@ -1054,6 +1061,7 @@ impl RapMachine {
             reset: &reset,
             tearing: &tearing,
             camera: &camera,
+            sim: &sim,
         };
         let mut phys = PhysBus::new(board, nor, layout, devices);
         for &(base, size) in ram {
@@ -1069,6 +1077,7 @@ impl RapMachine {
         let (i2c_bus, power, memory, card) = (i2c.clone(), cbus.clone(), bus.clone(), mmc.clone());
         let (controller, cable) = (udc, usb.clone());
         let eye = camera.clone();
+        let reader = sim.clone();
         // Devices act and interrupts are checked once per counter tick. Register accesses in
         // between get the time from `Bus::set_time`.
         let (speed, stops) = (pace.clone(), reset.clone());
@@ -1079,6 +1088,7 @@ impl RapMachine {
             let now = speed.get().time(cpu.icount);
             clock.lock().unwrap().now = now;
             chip.poll(now, &mut memory.borrow_mut());
+            reader.lock().unwrap().poll(now, &mut lines.lock().unwrap());
             display.lock().unwrap().poll(
                 now,
                 &mut chip.dma.lock().unwrap(),
@@ -1180,7 +1190,7 @@ impl RapMachine {
         .unwrap();
         cpu.set_pc((board.program_va + layout.entry).into()).unwrap();
         let applications = secure_rom::Applications { crypt: layout.pa_crypt, esn: layout.pa_esn };
-        RapMachine { board: board.clone(), applications, cpu, mmio, intc, timers, i2c, cbus, bluetooth, dsp, lcd, keypad, mmc, camera, usb, irq_count: 0, secure_calls: Vec::new(), synthetic_drm_key: board.synthetic_drm_key, identity: Identity::default(), random: None, bus, pace, reset, faults, poll }
+        RapMachine { board: board.clone(), applications, cpu, mmio, intc, timers, i2c, cbus, bluetooth, dsp, lcd, keypad, mmc, sim, camera, usb, irq_count: 0, secure_calls: Vec::new(), synthetic_drm_key: board.synthetic_drm_key, identity: Identity::default(), random: None, bus, pace, reset, faults, poll }
     }
 
     /// What it was made from.
@@ -1245,6 +1255,37 @@ impl RapMachine {
         self.dsp.lock().unwrap().requests.insert_fake_sim();
     }
 
+    /// Insert Nemu's card in the reader before the first run. Its subscriber identity matches
+    /// the firmware's built-in card. `saved` comes from [`RapMachine::sim`].
+    /// Existing phones must keep their selected card unless a change was approved.
+    pub fn insert_sim(&mut self, saved: Option<&[u8]>) {
+        let mut card = nemu_sim::Card::new();
+        card.set_imsi([0x09, 0x10, 0x10, 0x10, 0x10, 0x03, 0x10, 0x93]);
+        card.restore(saved.unwrap_or_default());
+        self.sim.lock().unwrap().card = Some(card);
+        self.cbus.lock().unwrap().sim_reader = true;
+    }
+
+    /// The writable contents of Nemu's card; absent for the built-in card or no card.
+    pub fn sim(&self) -> Option<Vec<u8>> {
+        self.sim.lock().unwrap().card.as_ref().map(nemu_sim::Card::saved)
+    }
+
+    /// Changes to the card since this start, for saving it with the phone.
+    pub fn sim_changes(&self) -> u64 {
+        self.sim.lock().unwrap().card.as_ref().map_or(0, |card| card.changes)
+    }
+
+    /// Update only names that Nemu put on its card, as on a 3310.
+    pub fn update_names(&mut self, names: &[(String, String)]) {
+        if let Some(card) = &mut self.sim.lock().unwrap().card { card.update_names(names); }
+    }
+
+    /// Give Nemu's card the number assigned to this phone.
+    pub fn set_number(&mut self, number: &str) {
+        if let Some(card) = &mut self.sim.lock().unwrap().card { card.set_number(number); }
+    }
+
     /// Let the phone find a GSM network that lives in this machine: it registers and shows the
     /// network's name. It refuses calls and messages, and the phone does not even
     /// try emergency calls. IP packets go to [`RapMachine::take_packet`] and no further. Before the first [`RapMachine::run`], at every
@@ -1253,7 +1294,7 @@ impl RapMachine {
     /// Panics if there is no SIM: call [`RapMachine::insert_fake_sim`] first.
     pub fn start_network(&mut self, network: Network) {
         let mut dsp = self.dsp.lock().unwrap();
-        assert!(dsp.requests.has_fake_sim(), "a phone without a SIM does not register");
+        assert!(dsp.requests.has_fake_sim() || self.sim.lock().unwrap().card.is_some(), "a phone without a SIM does not register");
         dsp.radio = Some(Radio::new(network, self.board.hz));
     }
 

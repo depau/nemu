@@ -55,6 +55,8 @@ pub(crate) struct Saved {
 pub(crate) struct Settings {
     pub identity: Identity,
     pub fake_sim: bool,
+    /// Nemu's card in the reader, rather than the RAP firmware's built-in card.
+    pub emulated_sim: bool,
     /// A GSM network that leads nowhere, for a phone with the fake SIM.
     pub fake_network: bool,
     /// Let that network lead to the internet.
@@ -93,6 +95,7 @@ impl Settings {
         line("serial", self.identity.serial.map(|v| v.to_string()));
         line("long-serial", self.identity.long_serial.map(|v| v.to_string()));
         line("fake-sim", Some(if self.fake_sim { "yes" } else { "no" }.into()));
+        if self.emulated_sim { line("emulated-sim", Some("yes".into())); }
         line("fake-network", Some(if self.fake_network { "yes" } else { "no" }.into()));
         line("internet", Some(if self.internet { "yes" } else { "no" }.into()));
         line("adapter", self.adapter.clone());
@@ -101,7 +104,7 @@ impl Settings {
     }
 
     fn from_text(text: &str) -> Result<Self, String> {
-        let mut settings = Settings { identity: Identity::default(), fake_sim: false, fake_network: true, internet: false, adapter: None, https_proxy: false };
+        let mut settings = Settings { identity: Identity::default(), fake_sim: false, emulated_sim: false, fake_network: true, internet: false, adapter: None, https_proxy: false };
         for line in text.lines().filter(|l| !l.is_empty()) {
             let (name, value) = line.split_once(" = ").ok_or_else(|| format!("not \"name = value\": {line}"))?;
             let unfit = |e: identity::Unfit| format!("{line}: {e}");
@@ -110,6 +113,8 @@ impl Settings {
                 ("bluetooth", v) => settings.identity.bluetooth = Some(v.parse().map_err(unfit)?),
                 ("serial", v) => settings.identity.serial = Some(v.parse().map_err(unfit)?),
                 ("long-serial", v) => settings.identity.long_serial = Some(v.parse().map_err(unfit)?),
+                ("emulated-sim", "yes") => settings.emulated_sim = true,
+                ("emulated-sim", "no") => settings.emulated_sim = false,
                 ("fake-sim", "yes") => settings.fake_sim = true,
                 ("fake-sim", "no") => settings.fake_sim = false,
                 ("fake-network", "yes") => settings.fake_network = true,
@@ -240,7 +245,7 @@ impl Storage {
         if let Some(settings) = Settings::read(&self.folder)? {
             return Ok(settings);
         }
-        let settings = Settings { identity: new_identity()?, fake_sim: self.is_new(), fake_network: true, internet: false, adapter: None, https_proxy: false };
+        let settings = Settings { identity: new_identity()?, fake_sim: self.is_new(), emulated_sim: self.is_new(), fake_network: true, internet: false, adapter: None, https_proxy: false };
         let path = self.folder.join(SETTINGS);
         replace(&path, settings.to_text().as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
         Ok(settings)
@@ -599,6 +604,7 @@ mod tests {
         let storage = Storage::open(&temp.0).unwrap();
         let settings = storage.settings().unwrap();
         assert!(settings.fake_sim, "a new phone has it");
+        assert!(settings.emulated_sim);
         fake(&temp.0.join("state"), 1);
         assert_eq!(storage.settings().unwrap(), settings);
         fs::write(temp.0.join("phone.txt"), "imei = nonsense\n").unwrap();
@@ -611,6 +617,7 @@ mod tests {
         fake(&temp.0, 7);
         let storage = Storage::open(&temp.0).unwrap();
         assert!(!storage.settings().unwrap().fake_sim, "it was used without one");
+        assert!(!storage.settings().unwrap().emulated_sim);
         assert_eq!(storage.load().unwrap().unwrap().flash[0], 7);
         storage.save(&vec![8; FLASH], &rtc([0; 4]), SystemTime::now(), &[]).unwrap();
         assert_eq!(storage.load().unwrap().unwrap().flash[0], 8);

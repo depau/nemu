@@ -230,6 +230,8 @@ pub(crate) trait Owner: Send + Sync {
     fn names(&self) -> Vec<(String, String)> {
         vec![]
     }
+    /// Its assigned number, for the SIM's own-number file.
+    fn number(&self) -> Option<String> { None }
     /// Its stable id, and all saved phones here with effective local and remote numbers.
     fn phone_id(&self) -> [u8; 16] {
         [0; 16]
@@ -1034,6 +1036,7 @@ impl Runner {
         drop(frame);
         let mut phone = Machine::new(&model, saved, || self.shared.owner.firmware(), &settings, self.shared.owner.jit(), self.storage.learned(), self.shared.owner.code().as_ref())?;
         phone.machine.update_names(&self.shared.owner.names());
+        if let Some(number) = self.shared.owner.number() { phone.machine.set_number(&number); }
         if self.shared.owner.needs_date() {
             if let Some(machine) = phone.machine.rap_mut() {
                 machine.correct_clock(local_time(), 60);
@@ -1161,6 +1164,7 @@ impl Runner {
                 range.follow(phone.machine.rap(), place, name, local, all);
                 if let Some(book) = range.phone_book() {
                     phone.machine.update_names(&book);
+                    if let Some(number) = self.shared.owner.number() { phone.machine.set_number(&number); }
                 }
             }
             self.shared.owner.met(range.elsewhere());

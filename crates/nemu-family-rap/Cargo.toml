@@ -12,6 +12,7 @@ nemu-core = { path = "../nemu-core" }
 nemu-cpu-arm926 = { path = "../nemu-cpu-arm926" }
 nemu-firmware = { path = "../nemu-firmware" }
 nemu-gsm = { path = "../nemu-gsm" }
+nemu-sim = { path = "../nemu-sim" }
 nemu-profile = { path = "../nemu-profile" }
 amr-nb = "0.2.4"
 chacha20 = { workspace = true }

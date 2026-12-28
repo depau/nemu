@@ -9,7 +9,7 @@ Built 2026-12-28, for the 2700 (firmware 09.98) and the 3310. Tags as in the [in
 - A number that belongs to a phone on a linked device goes there, through the encrypted connection of the group, only in networks that the user has allowed and only while one of its phones runs. If that device is not there now, the message waits in an outbox for three days and goes when it appears; the sender hears "sent" at once and gets the report only when the other phone really got it. Its own limits apply to the other device, per sender and per device.
 - The content is passed on unchanged: tunes, logos, pictures, contacts and calendar entries need nothing from Nemu.
 
-The 2700 cannot show its own number: its SIM card is a table in the firmware and has no file for it \[M\]. The app shows it.
+New and erased 2700s use [Nemu's own SIM card](2026-12-28-rm561-sim.md): Contacts > My numbers shows the phone's number, and the SIM phone book contains Nemu and the other phones. Existing 2700s keep the built-in card, which has no own-number file; the app still shows their number.
 
 ## 2. Seen to work
 

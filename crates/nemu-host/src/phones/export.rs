@@ -283,8 +283,8 @@ fn short(json: &Description, key: &str) -> String {
 }
 
 /// The settings in `phone.json`, by the names in [`Phones::list`].
-const KEPT: [&str; 10] =
-    ["skin", "fakeSim", "fakeNetwork", "imei", "bluetooth", "serial", "longSerial", "firmware", "languages", "number"];
+const KEPT: [&str; 11] =
+    ["skin", "fakeSim", "emulatedSim", "fakeNetwork", "imei", "bluetooth", "serial", "longSerial", "firmware", "languages", "number"];
 
 impl Phones {
     /// Write a phone to a file, with its memory card if there is one and `with_card`. The file is
@@ -601,6 +601,7 @@ mod tests {
         let temp = Temp::new("export");
         let phones = phones(&temp);
         let id = phone(&phones, &temp);
+        fs::write(dir(&temp, &id).join("state/sim.bin"), b"card contents").unwrap();
         fs::write(dir(&temp, &id).join(LEARNED), "a hint").unwrap();
         let then = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
         File::options().write(true).open(dir(&temp, &id).join("state/rtc.bin")).unwrap().set_modified(then).unwrap();
@@ -623,14 +624,14 @@ mod tests {
             let list = phones.list();
             let find = |id: &str| list.as_array().unwrap().iter().find(|p| p["id"] == *id).unwrap().clone();
             let (old, new) = (find(&id), find(&copy));
-            for key in ["skin", "fakeSim", "fakeNetwork", "simUsed", "card"] {
+            for key in ["skin", "fakeSim", "emulatedSim", "fakeNetwork", "simUsed", "card"] {
                 assert_eq!(old[key], new[key], "{key}");
             }
             assert_eq!((&new["name"], &new["hasStorage"]), (&json!("Again"), &json!(true)));
             assert_eq!(old["imei"] != new["imei"], new_ones);
             assert_ne!(old["number"], new["number"], "both are here");
             let files = |id: &str, name: &str| fs::read(dir(&temp, id).join(name)).unwrap();
-            for name in ["state/nor.bin", "state/rtc.bin", "card.img", LEARNED] {
+            for name in ["state/nor.bin", "state/rtc.bin", "state/sim.bin", "card.img", LEARNED] {
                 assert!(files(&id, name) == files(&copy, name), "{name}");
             }
             assert_eq!(fs::metadata(dir(&temp, &copy).join("state/rtc.bin")).unwrap().modified().unwrap(), then);

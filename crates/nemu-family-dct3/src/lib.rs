@@ -29,7 +29,6 @@
 //! 2.7 of them on average \[M, measured by djr-747 on an emulator with exact timing\].
 
 pub mod board;
-mod card;
 pub mod ccont;
 mod dsp;
 mod fbus; // the DSP's serial service, see `dsp`
@@ -46,7 +45,7 @@ use nemu_core::Event;
 use nemu_cpu_arm926::{uc_error, Arm7tdmiBe, Bus, Cpu, RegisterARM};
 
 pub use board::Board;
-use card::Card;
+use nemu_sim::Card;
 use dsp::Dsp;
 use fbus::Fbus;
 use radio::Radio;
@@ -400,6 +399,11 @@ impl Dct3Machine {
         if let Some(card) = &mut self.hardware.borrow_mut().mad2.simi.card {
             card.update_names(names);
         }
+    }
+
+    /// Give the card the number assigned to this phone.
+    pub fn set_number(&mut self, number: &str) {
+        if let Some(card) = &mut self.hardware.borrow_mut().mad2.simi.card { card.set_number(number); }
     }
 
     /// What the phone wrote to the SIM card, such as names and messages. `None` without one.

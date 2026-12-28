@@ -1758,6 +1758,7 @@ dependencies = [
  "nemu-cpu-arm926",
  "nemu-gsm",
  "nemu-profile",
+ "nemu-sim",
 ]
 
 [[package]]
@@ -1774,6 +1775,7 @@ dependencies = [
  "nemu-gsm",
  "nemu-jit",
  "nemu-profile",
+ "nemu-sim",
  "nemu-usb",
  "thiserror 2.0.24",
 ]
@@ -1872,6 +1874,10 @@ dependencies = [
  "kdl",
  "thiserror 2.0.24",
 ]
+
+[[package]]
+name = "nemu-sim"
+version = "0.1.0"
 
 [[package]]
 name = "nemu-usb"

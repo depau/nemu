@@ -179,6 +179,9 @@ pub struct CbusState {
     /// Seconds the clock is behind, which [`crate::RapMachine::advance_clock`] has not yet
     /// made up for. A saved phone has them.
     owed: u64,
+    sim_timer: Option<u64>,
+    /// Enable the reader's waiting-time timer only for Nemu's card.
+    pub(crate) sim_reader: bool,
     /// Transactions by (device, register, is-write): count and last value.
     pub log: BTreeMap<(u32, u32, bool), (u64, u16)>,
 }
@@ -387,6 +390,10 @@ impl CbusState {
     pub(crate) fn poll(&mut self, now: u64, intc: &mut IntcState) {
         let minute = self.seconds() / 60;
         self.now = now;
+        if self.sim_timer.is_some_and(|at| now >= at) {
+            self.sim_timer = None;
+            self.interrupts |= 0x400;
+        }
         self.unsettled.take_if(|u| u.until <= now);
         if self.seconds() / 60 != minute {
             self.interrupts |= MINUTE;
@@ -424,6 +431,12 @@ impl CbusState {
             let before = self.regs.insert((device, register), self.data as u16).unwrap_or(0);
             if (device, register) == (BETTY, 8) && (self.data as u16 & BEGIN != 0 || (before ^ self.data as u16) & MEASURES != 0) {
                 self.measure();
+            }
+            // The firmware converts microseconds to 32.768 kHz ticks (FE001620).
+            // Control bits 0 and 3 start it; its interrupt is bit 10 (handler index 5).
+            if device == AVILMA && (register == 0x1C || register == 0x1D) && self.sim_reader {
+                let on = self.chip_read(AVILMA, 0x1C) & 9 == 9;
+                self.sim_timer = on.then(|| self.now + u64::from(self.chip_read(AVILMA, 0x1D)) * self.hz.0 / 32768);
             }
             if (device, register) == (AVILMA, 3) {
                 self.set_day(self.data as u16);
@@ -519,6 +532,32 @@ mod tests {
         let v = read(c, AVILMA, 8);
         assert_eq!(v >> 10 & 0xF, channel);
         1.3196 * f64::from(v & 0x3FF)
+    }
+
+    #[test]
+    fn sim_waiting_time_expires_and_stops_without_changing_the_empty_reader() {
+        let mut s = CbusState::new(&Board::rm561());
+        let mut intc = IntcState::default();
+        for emulated in [false, true] {
+            s.sim_reader = emulated;
+            s.data = 32;
+            s.transfer(AVILMA << 6 | 0x1D, true);
+            s.data = 0x8D;
+            s.transfer(AVILMA << 6 | 0x1C, true);
+            let due = s.now + HZ / 1024;
+            s.poll(due - 1, &mut intc);
+            assert_eq!(s.interrupts & 0x400, 0);
+            s.poll(due, &mut intc);
+            assert_eq!(s.interrupts & 0x400, if emulated { 0x400 } else { 0 });
+            s.data = 0x400;
+            s.transfer(AVILMA << 6 | 1, true);
+        }
+        s.data = 0x8D;
+        s.transfer(AVILMA << 6 | 0x1C, true);
+        s.data = 0x88;
+        s.transfer(AVILMA << 6 | 0x1C, true);
+        s.poll(s.now + HZ / 1024, &mut intc);
+        assert_eq!(s.interrupts & 0x400, 0);
     }
 
     #[test]

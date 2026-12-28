@@ -20,7 +20,9 @@
 //! own state directory and frames, `rm561-java-<name>.ppm`. With `end` ([`END_KEYS`])
 //! and `off` ([`OFF_KEYS`]) they press the end/power key, in the same way. `sim`
 //! ([`SIM_KEYS`]) starts the phone with the fake SIM, `network` ([`NETWORK_KEYS`]) with a
-//! network as well; the others have no SIM. `bluetooth`
+//! network as well. `sim-card` uses Nemu's card in the reader, with the same subscriber identity,
+//! phone book entries for Nemu and another phone, and own number 234567; its writable files stay
+//! in `sim.bin` beside the flash. The other scripts have no SIM. `bluetooth`
 //! ([`BLUETOOTH_KEYS`]) switches Bluetooth on and searches for devices. `card`
 //! ([`CARD_KEYS`]) starts it with a memory card, the image `target/`[`CARD_FILE`]; without
 //! one, an empty card of 4 GB is made.
@@ -682,13 +684,14 @@ fn main() -> ExitCode {
         Some("end") => (&END_KEYS[..], "end-", "-end"),
         Some("off") => (&OFF_KEYS[..], "off-", "-off"),
         Some("sim") => (&SIM_KEYS[..], "sim-", "-sim"),
+        Some("sim-card") => (&SIM_KEYS[..], "sim-card-", "-sim-card"),
         Some("network") => (&NETWORK_KEYS[..], "network-", "-network"),
         Some("bluetooth") => (&BLUETOOTH_KEYS[..], "bluetooth-", "-bluetooth"),
         Some("card") => (&CARD_KEYS[..], "card-", "-card"),
         Some("camera") => (&CAMERA_KEYS[..], "camera-", "-camera"),
         Some("usb") => (&USB_KEYS[..], "usb-", "-usb"),
         Some(other) => {
-            eprintln!("error: the third argument can only be \"java\", \"end\", \"off\", \"sim\", \"network\", \"bluetooth\", \"card\", \"camera\" or \"usb\", not {other:?}");
+            eprintln!("error: the third argument can only be \"java\", \"end\", \"off\", \"sim\", \"sim-card\", \"network\", \"bluetooth\", \"card\", \"camera\" or \"usb\", not {other:?}");
             return ExitCode::FAILURE;
         }
     };
@@ -753,7 +756,20 @@ fn main() -> ExitCode {
     if matches!(script, "-sim" | "-network") {
         m.insert_fake_sim();
     }
-    if script == "-network" {
+    if script == "-sim-card" {
+        let saved = match std::fs::read(dir.join("sim.bin")) {
+            Ok(bytes) => Some(bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => {
+                eprintln!("error: cannot read SIM: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        m.insert_sim(saved.as_deref());
+        m.set_number("234567");
+        m.update_names(&[("Nemu".into(), "6368".into()), ("Other phone".into(), "345678".into())]);
+    }
+    if matches!(script, "-network" | "-sim-card") {
         m.start_network(Network::default());
     }
     if script == "-card" || script == "-usb" {
@@ -793,6 +809,13 @@ fn main() -> ExitCode {
     if let Err(e) = save_state(&m, &dir) {
         eprintln!("error: cannot save {}: {e}", dir.display());
         return ExitCode::FAILURE;
+    }
+    if let Some(sim) = m.sim() {
+        let part = dir.join("sim.bin.part");
+        if let Err(e) = std::fs::write(&part, sim).and_then(|()| std::fs::rename(part, dir.join("sim.bin"))) {
+            eprintln!("error: cannot save SIM: {e}");
+            return ExitCode::FAILURE;
+        }
     }
     println!("  state: {}", dir.display());
     ExitCode::SUCCESS

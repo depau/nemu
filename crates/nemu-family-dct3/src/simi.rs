@@ -11,7 +11,8 @@
 
 use std::collections::VecDeque;
 
-use crate::{card::Card, mad2::CLOCK};
+use nemu_sim::Card;
+use crate::mad2::CLOCK;
 
 const SENT: u8 = 0x10;
 const RECEIVED: u8 = 0x40;

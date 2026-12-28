@@ -79,8 +79,15 @@ impl AnyMachine {
     /// Bring the phone book of its SIM card up to date, before the first run.
     pub fn update_names(&mut self, names: &[(String, String)]) {
         match self {
-            Dct3(m) if !names.is_empty() => m.update_names(names),
-            _ => {} // the card of the other family is in the firmware
+            Dct3(m) => m.update_names(names),
+            Rap(m) => m.update_names(names),
+        }
+    }
+
+    pub fn set_number(&mut self, number: &str) {
+        match self {
+            Dct3(m) => m.set_number(number),
+            Rap(m) => m.set_number(number),
         }
     }
 
@@ -201,7 +208,7 @@ impl AnyMachine {
         match self {
             Rap(m) => {
                 let (flash, rtc) = m.saved();
-                (flash, Rest { rtc, sim: None })
+                (flash, Rest { rtc, sim: m.sim() })
             }
             Dct3(m) => (m.flash().into(), Rest { rtc: registers(m.clock()), sim: m.sim() }),
         }
@@ -232,7 +239,7 @@ impl AnyMachine {
     /// Counts the changes that a save has to keep, but for the clock.
     pub fn changes(&self) -> u64 {
         match self {
-            Rap(m) => m.bus().flash_changes,
+            Rap(m) => m.bus().flash_changes + m.sim_changes(),
             Dct3(m) => m.changes(),
         }
     }
@@ -357,9 +364,9 @@ impl Machine {
                 return Ok(Self { machine: Dct3(Box::new(machine)), internet: Internet::new(false), started: false, received: u64::MAX });
             }
         };
-        let (flash, clock) = match saved {
-            Some(saved) => (saved.flash.into(), Some((saved.rest.rtc, saved.at))),
-            None => (first_flash(board, &firmware()?)?, None),
+        let (flash, clock, sim) = match saved {
+            Some(saved) => (saved.flash.into(), Some((saved.rest.rtc, saved.at)), saved.rest.sim),
+            None => (first_flash(board, &firmware()?)?, None, None),
         };
         let mut machine = RapMachine::new(board, flash).map_err(|e| e.to_string())?;
         if let Some((rtc, at)) = clock {
@@ -390,7 +397,11 @@ impl Machine {
         getrandom::fill(&mut seed).map_err(|e| format!("random numbers: {e}"))?;
         machine.set_random_seed(seed);
         if settings.fake_sim && model.fake_sim {
-            machine.insert_fake_sim();
+            if settings.emulated_sim {
+                machine.insert_sim(sim.as_deref());
+            } else {
+                machine.insert_fake_sim();
+            }
             if settings.fake_network {
                 machine.start_network(Network::default());
                 machine.take_texts();

@@ -80,10 +80,11 @@ fn number(d: &Description, key: &str) -> u64 {
 }
 
 /// The names in the file, by those in [`Phones::list`] and [`Phones::change`].
-const FIELDS: [(&str, &str); 21] = [
+const FIELDS: [(&str, &str); 22] = [
     ("name", "name"),
     ("skin", "skin"),
     ("fakeSim", "fake_sim"),
+    ("emulatedSim", "emulated_sim"),
     ("fakeNetwork", "fake_network"),
     ("internet", "internet"),
     ("httpsProxy", "https_proxy"),
@@ -115,7 +116,7 @@ const CHOICES: [(&str, i64, i64); 5] =
 /// Can this field have this value?
 fn fits(name: &str, value: &Value) -> bool {
     match name {
-        "fakeSim" | "fakeNetwork" | "internet" | "httpsProxy" | "card" | "realOutgoing" | "realIncoming" => value.is_boolean(),
+        "fakeSim" | "emulatedSim" | "fakeNetwork" | "internet" | "httpsProxy" | "card" | "realOutgoing" | "realIncoming" => value.is_boolean(),
         "charger" => value.is_boolean() || value.is_null(),
         _ => match CHOICES.iter().find(|c| c.0 == name) {
             Some(&(_, least, most)) => value.is_null() || value.as_i64().is_some_and(|n| (least..=most).contains(&n)),
@@ -163,6 +164,7 @@ fn describe(model: &str, name: &str, skin: &str, settings: &Settings) -> Descrip
     d.insert("model".into(), model.into());
     d.insert("skin".into(), skin.into());
     d.insert("fake_sim".into(), settings.fake_sim.into());
+    d.insert("emulated_sim".into(), settings.emulated_sim.into());
     d.insert("fake_network".into(), settings.fake_network.into());
     d.insert("internet".into(), settings.internet.into());
     d.insert("https_proxy".into(), settings.https_proxy.into());
@@ -195,7 +197,7 @@ fn settings(d: &Description) -> Settings {
     };
     // It needs the SIM. Without one, changing it changes nothing for the phone.
     let fake_sim = flag(d, "fake_sim");
-    Settings { identity, fake_sim, fake_network: fake_sim && network(d), internet: flag(d, "internet"), adapter: adapter(d), https_proxy: flag(d, "https_proxy") }
+    Settings { identity, fake_sim, emulated_sim: flag(d, "emulated_sim"), fake_network: fake_sim && network(d), internet: flag(d, "internet"), adapter: adapter(d), https_proxy: flag(d, "https_proxy") }
 }
 
 fn read(dir: &Path) -> Option<Description> {
@@ -535,6 +537,10 @@ impl Owner for Keeper {
         self.folder.names(&self.id)
     }
 
+    fn number(&self) -> Option<String> {
+        self.folder.dir(&self.id).ok().and_then(|dir| read(&dir)).map(|d| text(&d, "number").to_owned())
+    }
+
     fn phone_id(&self) -> [u8; 16] {
         mail::id_bytes(&self.id).unwrap_or([0; 16])
     }
@@ -620,7 +626,7 @@ impl Phones {
         }
         folder.take_app_state(legacy)?;
         if first && folder.dirs().is_empty() && folder.bundled_state().is_some() {
-            let mut d = describe(&model::first().model, &model::first().name, BUILT_IN, &Settings { identity: new_identity()?, fake_sim: true, fake_network: true, internet: false, adapter: None, https_proxy: false });
+            let mut d = describe(&model::first().model, &model::first().name, BUILT_IN, &Settings { identity: new_identity()?, fake_sim: true, emulated_sim: true, fake_network: true, internet: false, adapter: None, https_proxy: false });
             d.insert(NEEDS_DATE.into(), true.into());
             d.insert("packed".into(), true.into());
             folder.create(&d)?;
@@ -774,6 +780,7 @@ impl Phones {
                 shown[name] = d.get(key).cloned().unwrap_or(Value::Null);
             }
             shown["fakeNetwork"] = network(&d).into();
+            shown["emulatedSim"] = flag(&d, "emulated_sim").into();
             shown["number"] = text(&d, "number").into();
             shown["internet"] = flag(&d, "internet").into();
             shown["adapter"] = text(&d, "adapter").into();
@@ -800,7 +807,7 @@ impl Phones {
             hardware => hardware.map(Into::into),
         }.unwrap_or_default();
         let model = self.folder.hardware(model, &hardware)?;
-        let mut d = describe(&model.model, name, skin, &Settings { identity: new_identity()?, fake_sim: true, fake_network: true, internet: false, adapter: None, https_proxy: false });
+        let mut d = describe(&model.model, name, skin, &Settings { identity: new_identity()?, fake_sim: true, emulated_sim: true, fake_network: true, internet: false, adapter: None, https_proxy: false });
         d.insert(NEEDS_DATE.into(), true.into());
         d.insert("hardware".into(), hardware.into());
         let sets = self.folder.store().list(&model.model);
@@ -911,6 +918,7 @@ impl Phones {
                     d.insert(key.into(), false.into());
                 }
                 d.insert(NEEDS_DATE.into(), true.into());
+                d.insert("emulated_sim".into(), true.into());
             })?;
             if let Some(code) = self.folder.code(id) {
                 code.delete();
@@ -1081,7 +1089,7 @@ impl Folder {
     /// A copy of the phone in `from`, whose storage nobody writes now.
     fn copy(&self, from: &Path, name: &str) -> Result<String, String> {
         let old = read(from).ok_or("its description is damaged")?;
-        let settings = Settings { identity: new_identity()?, fake_sim: flag(&old, "fake_sim"), fake_network: network(&old), internet: flag(&old, "internet"), adapter: None, https_proxy: flag(&old, "https_proxy") };
+        let settings = Settings { identity: new_identity()?, fake_sim: flag(&old, "fake_sim"), emulated_sim: flag(&old, "emulated_sim"), fake_network: network(&old), internet: flag(&old, "internet"), adapter: None, https_proxy: flag(&old, "https_proxy") };
         let mut d = old.clone();
         d.extend(describe(&code(&old), name, text(&old, "skin"), &settings));
         d.remove("card");
@@ -1143,7 +1151,7 @@ impl Folder {
         }
         let settings = match desktop {
             Some(settings) => settings,
-            None => Settings { identity: new_identity()?, fake_sim: false, fake_network: true, internet: false, adapter: None, https_proxy: false },
+            None => Settings { identity: new_identity()?, fake_sim: false, emulated_sim: false, fake_network: true, internet: false, adapter: None, https_proxy: false },
         };
         self.adopt(dir, &model::first().name, &settings)
     }
@@ -1203,7 +1211,7 @@ impl Folder {
             Some(begun) => begun,
             None => {
                 let skin = legacy.skin.as_deref().unwrap_or(BUILT_IN);
-                let mut d = describe(&model::first().model, &model::first().name, skin, &Settings { identity: new_identity()?, fake_sim: false, fake_network: true, internet: false, adapter: None, https_proxy: false });
+                let mut d = describe(&model::first().model, &model::first().name, skin, &Settings { identity: new_identity()?, fake_sim: false, emulated_sim: false, fake_network: true, internet: false, adapter: None, https_proxy: false });
                 let started = if legacy.started { now() } else { 0 };
                 d.insert("started".into(), started.into());
                 d.insert("failed".into(), legacy.failed.into());
@@ -1392,6 +1400,25 @@ mod tests {
             assert_eq!(find(&copy)["name"], "Copy");
             assert_ne!(find(&copy)["bluetooth"], find(&id)["bluetooth"]);
         }
+    }
+
+    #[test]
+    fn existing_phones_and_copies_keep_their_sim_until_erased() {
+        let temp = Temp::new("sim-selection");
+        let phones = phones(&temp);
+        let id = phones.add(MODEL, None, None, "New", "skin").unwrap();
+        let folder = dir(&temp, &id);
+        let mut description = read(&folder).unwrap();
+        assert!(settings(&description).emulated_sim);
+        description.remove("emulated_sim"); // a phone made by an older Nemu
+        write(&folder, &description).unwrap();
+        fake(&folder.join("state"), 7);
+        let (copy, _) = phones.duplicate(&id, "Copy").unwrap();
+        assert!(!settings(&read(&folder).unwrap()).emulated_sim);
+        assert!(!settings(&read(&dir(&temp, &copy)).unwrap()).emulated_sim);
+        phones.erase(&id).unwrap();
+        assert!(settings(&read(&folder).unwrap()).emulated_sim);
+        assert_eq!(first_byte(&dir(&temp, &copy).join("state")), 7);
     }
 
     #[test]

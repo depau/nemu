@@ -13,6 +13,7 @@ members = [
     "crates/nemu-group",
     "crates/nemu-host",
     "crates/nemu-gsm",
+    "crates/nemu-sim",
     "crates/nemu-jni",
 ]
 
