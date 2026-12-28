@@ -917,6 +917,7 @@ impl Phones {
                     fs::remove_file(dir.join(name)).map_err(failed)?;
                 }
             }
+            delete_all(&dir.join(storage::BEFORE_CHARGING)).map_err(failed)?;
             delete_all(&dir.join(mail::BOX)).map_err(failed)?;
             delete_all(&dir.join(mail::REALBOX)).map_err(failed)?;
             delete_all(&dir.join(mail::multimedia::BOX)).map_err(failed)?;

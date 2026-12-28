@@ -28,7 +28,7 @@ use crate::files::{answer, Job, Jobs, Part};
 use crate::firmware::newest_in;
 use crate::machine::{local_time, Machine};
 use crate::phones::Mail;
-use crate::model::{self, Model};
+use crate::model::{self, Board, Model};
 use crate::phones::described;
 use crate::radio::{self, Station};
 use crate::range::{InRange, RangeProblem, Range, View, Waiting, FOLLOW};
@@ -36,7 +36,7 @@ use crate::serial;
 use crate::saver::Saver;
 use crate::sharing::{Membership, Sharing};
 use crate::speed::{Governor, STARTING};
-use crate::storage::{open_card, reason, Settings, Storage};
+use crate::storage::{open_card, reason, Saved, Settings, Storage};
 use crate::{Key, Mixer, Recording};
 
 /// How long the phone runs at a time, in microseconds of its time.
@@ -1050,10 +1050,13 @@ impl Runner {
         self.shared.set(State::Starting);
         let settings = self.shared.owner.boots()?;
         let model = self.shared.owner.model()?;
-        let saved = self.storage.load()?;
+        let mut saved = self.storage.load()?;
         if let Some(has) = saved.as_ref().map(|s| s.flash.len()).filter(|&has| has != model.flash_size()) {
             let [has, says] = [has, model.flash_size()].map(|bytes| bytes >> 20);
             return Err(format!("The model file does not fit this phone: its storage has {has} MB, the file says {says} MB."));
+        }
+        if let (Board::Dct3(board), Some(saved)) = (&model.board, &mut saved) {
+            self.mend_charging(board, saved);
         }
         *self.shared.booted.lock().unwrap() = Some((settings.clone(), model.clone()));
         *self.model.borrow_mut() = model.clone();
@@ -1087,6 +1090,23 @@ impl Runner {
             self.radio.replace(radio);
         }
         Ok(ended)
+    }
+
+    /// Once: an old 3310 of Nemu's learns to charge. It stays as it is if the copy or the new save fails.
+    fn mend_charging(&self, board: &nemu_family_dct3::Board, saved: &mut Saved) {
+        let mut flash = saved.flash.clone();
+        if !nemu_family_dct3::mend_charging(board, &mut flash) {
+            return;
+        }
+        let kept = self.storage.keep_before_charging().and_then(|()| self.storage.save(&flash, &saved.rest, saved.at, &[]));
+        match kept {
+            Ok(()) => {
+                eprintln!("a 3310 from before knows chargers now; the old one is in state.before-charging");
+                saved.flash = flash;
+                self.shared.update(|s| s.notice = Some("This phone knows chargers now.".into()));
+            }
+            Err(e) => complain(format_args!("a 3310 from before could not learn to charge: {e}")),
+        }
     }
 
     /// Put the wanted card into the phone, which has none.

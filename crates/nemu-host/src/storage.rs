@@ -5,6 +5,7 @@
 //! | `state/nor.bin`, `state/rtc.bin` | the flash and the clock, as the Android app saves them |
 //! | `state/sim.bin` | what the phone wrote to a SIM card that Nemu made, if it has one |
 //! | `state/nor.hashes` | tells the next save whether the flash has changed |
+//! | `state.before-charging` | a copy from before Nemu taught an old 3310 to charge |
 //! | `card.img` | the memory card, if the phone has one |
 //! | `offered` | the phone has got the settings for the internet; empty |
 //! | `phone.txt` | the identity and the fake SIM, see [`Settings`] |
@@ -66,6 +67,7 @@ pub(crate) struct Settings {
     pub https_proxy: bool,
 }
 
+pub(crate) const BEFORE_CHARGING: &str = "state.before-charging";
 const SETTINGS: &str = "phone.txt";
 /// See [`Storage::was_offered`].
 pub(crate) const OFFERED: &str = "offered";
@@ -225,6 +227,31 @@ impl Storage {
             sim => Some(sim.map_err(|e| format!("{}: {e}", dir.join(SIM).display()))?),
         };
         Ok(Some(Saved { flash, at, rest: Rest { rtc, sim } }))
+    }
+
+    /// Copy the saved phone to [`BEFORE_CHARGING`], unless there is such a copy.
+    pub fn keep_before_charging(&self) -> Result<(), String> {
+        let _held = self.hold();
+        let Some(from) = saved_dir(&self.folder) else { return Ok(()) };
+        let (part, to) = (self.folder.join("state.copy"), self.folder.join(BEFORE_CHARGING));
+        if complete(&to) {
+            return Ok(());
+        }
+        let _ = fs::remove_dir_all(&part);
+        let copied = (|| {
+            fs::create_dir(&part)?;
+            for name in ["nor.bin", SIM, "rtc.bin"].into_iter().filter(|name| from.join(name).exists()) {
+                // with its time, which is that of the phone's clock
+                write_as_of(&part.join(name), &fs::read(from.join(name))?, fs::metadata(from.join(name))?.modified()?)?;
+            }
+            sync_folder(&part)?;
+            fs::rename(&part, &to)?;
+            sync_folder(&self.folder)
+        })();
+        copied.map_err(|e| {
+            let _ = fs::remove_dir_all(&part);
+            reason(&e)
+        })
     }
 
     /// `at` is when the clock was read, and `learned` what the JIT says, or nothing.
@@ -543,6 +570,25 @@ mod tests {
         assert!(Storage::open(&temp.0).err().unwrap().contains("already open"));
         drop(first);
         Storage::open(&temp.0).unwrap();
+    }
+
+    #[test]
+    fn a_copy_from_before_is_made_once() {
+        let temp = Temp::new("before");
+        let storage = Storage::open(&temp.0).unwrap();
+        storage.keep_before_charging().unwrap(); // nothing is saved yet
+        let copy = temp.0.join(BEFORE_CHARGING);
+        assert!(!copy.exists());
+        let then = SystemTime::now() - Duration::from_secs(5000);
+        for byte in [1, 2] {
+            storage.save(&vec![byte; 1 << 20], &Rest { rtc: [byte.into(); 4], sim: Some(vec![byte; 9]) }, then, &[]).unwrap();
+            storage.keep_before_charging().unwrap();
+        }
+        let read = |name| fs::read(copy.join(name)).unwrap();
+        assert!(read("nor.bin") == vec![1; 1 << 20] && read(SIM) == [1; 9] && read("rtc.bin") == [1, 0].repeat(4));
+        assert_eq!(fs::metadata(copy.join("rtc.bin")).unwrap().modified().unwrap(), then);
+        assert_eq!(storage.load().unwrap().unwrap().flash[0], 2);
+        assert!(!temp.0.join("state.copy").exists());
     }
 
     #[test]

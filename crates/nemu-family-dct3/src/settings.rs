@@ -71,16 +71,56 @@ fn place(firmware: &[u8], number: u16, size: u16, usual: usize) -> usize {
     found.map_or(usual, |e| u16::from_be_bytes([e[2], e[3]]).into())
 }
 
-/// Two values that the firmware needs to charge, neither 0 nor erased.
+/// Two values that the firmware needs to charge, neither 0 nor erased, and a third.
 const CHARGING: usize = 0x264;
+/// The factory's calibration for charging, as in four real phones \[M\]. For the values before it the
+/// firmware has defaults, but without these it takes every charger for a wrong one \[H, 5.79: 0x22A054\].
+const CALIBRATION: [u8; 6] = { let ([a, b], [c, d], [e, f]) = (634u16.to_be_bytes(), 649u16.to_be_bytes(), 30u16.to_be_bytes()); [a, b, c, d, e, f] };
 
 /// Do these settings, all of the flash after the firmware, know how to charge? Phones that Nemu made
-/// before 2026-12-28 do not, and say "Not charging" 4 s after "Charging".
+/// before 2026-12-28 do not until [`mend_charging`], and say "Not charging" 4 s after "Charging".
 pub(crate) fn can_charge(settings: &[u8]) -> bool {
     // the firmware begins a new journal elsewhere when one is full
     let journals = (0..settings.len()).step_by(0x100).filter(|&at| settings[at..].get(6..12) == Some(&HEADER[6..12]));
     let mut values = journals.filter_map(|at| settings.get(at + HEADER.len() + 6 + CHARGING..)?.first_chunk::<4>());
     values.any(|v| ![[0; 2], [0xFF; 2]].iter().any(|none| v[..2] == *none || v[2..] == *none))
+}
+
+/// Give a phone that Nemu made before 2026-12-28 the [`CALIBRATION`] that it lacks. `settings` is all of the
+/// flash after the firmware, of a phone that is off; `size` that of the EEPROM. Nothing is changed, and it
+/// is false, unless all is as expected: one journal, whose first record and all changes after it have the
+/// right sums, with those 6 bytes erased and never written since.
+pub(crate) fn mend_charging(settings: &mut [u8], size: usize) -> bool {
+    let sum = |bytes: &[u8]| bytes.iter().fold(0u8, |sum, b| sum.wrapping_add(*b));
+    let mut journals = (0..settings.len()).step_by(0x100).filter(|&at| settings[at..].get(6..12) == Some(&HEADER[6..12]));
+    let (Some(journal), None) = (journals.next(), journals.next()) else { return false };
+    let record = journal + HEADER.len();
+    let Some(([0, check, high, low, 0, 0], rest)) = settings[record..].split_first_chunk() else { return false };
+    let Some((eeprom, mut changes)) = rest.split_at_checked(size) else { return false };
+    if usize::from(u16::from_be_bytes([*high, *low])) != size || sum(eeprom) != *check || eeprom[CHARGING..][..6] != [0xFF; 6] {
+        return false;
+    }
+    // Each change: 4 times its length, or 0 and later the length; the sum of the rest; the place; the bytes.
+    while let [kind, check, body @ ..] = changes {
+        if *kind == 0xFF {
+            break;
+        }
+        let (length, body) = match (kind >> 2, body) {
+            (0, [high, low, body @ ..]) => (usize::from(u16::from_be_bytes([*high, *low])), body),
+            (length, body) => (length.into(), body),
+        };
+        let Some((change, next)) = body.split_at_checked(2 + length) else { return false };
+        let place = usize::from(u16::from_be_bytes([change[0], change[1]]));
+        if sum(change) != *check || place < CHARGING + 6 && CHARGING < place + length {
+            return false;
+        }
+        changes = next.get(length % 2..).unwrap_or(&[]);
+    }
+    let values = &mut settings[record + 6 + CHARGING..][..6];
+    let added = sum(&CALIBRATION).wrapping_sub(sum(values));
+    values.copy_from_slice(&CALIBRATION);
+    settings[record + 1] = settings[record + 1].wrapping_add(added);
+    true
 }
 
 /// Write the date into what [`new_phone`] made, as the user does in "Date setting": the start of
@@ -108,11 +148,7 @@ pub(crate) fn new_phone(size: usize, firmware: &[u8]) -> Vec<u8> {
     let mut eeprom = vec![0xFF; size];
     // Net Monitor, a display for technicians, is off.
     eeprom[0x57C] = 0;
-    // The factory's calibration for charging, as in four real phones \[M\]. For the values before it the
-    // firmware has defaults, but without these it takes every charger for a wrong one \[H, 5.79: 0x22A054\].
-    for (at, value) in [(CHARGING, 634u16), (CHARGING + 2, 649), (CHARGING + 4, 30)] {
-        eeprom[at..at + 2].copy_from_slice(&value.to_be_bytes());
-    }
+    eeprom[CHARGING..][..6].copy_from_slice(&CALIBRATION);
     // How much current each activity takes, from which the phone reckons what the battery has left.
     // The firmware has a table for service shops, and three real phones have the same \[H, 5.79:
     // 0x32E2A0\]. With erased memory here a phone believes after 31 s that it takes 45 A, and has all
@@ -169,4 +205,69 @@ pub(crate) fn new_phone(size: usize, firmware: &[u8]) -> Vec<u8> {
     let check = sum(&eeprom, 0..size) as u8;
     let record = [&[0, check][..], &(size as u16).to_be_bytes(), &[0, 0]].concat();
     [&HEADER[..], &record, &eeprom].concat()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SIZE: usize = 0x4800;
+    /// Where the bytes of the EEPROM begin.
+    const EEPROM: usize = HEADER.len() + 6;
+
+    /// All settings of a phone with this journal, as Nemu made them until 2026-12-28: without the calibration.
+    fn old(new: &[u8], changes: &[u8]) -> Vec<u8> {
+        let mut journal = new.to_vec();
+        let values = &mut journal[EEPROM + CHARGING..][..6];
+        let less = values.iter().fold(0u8, |sum, v| sum.wrapping_add(0xFFu8.wrapping_sub(*v)));
+        values.fill(0xFF);
+        journal[HEADER.len() + 1] = journal[HEADER.len() + 1].wrapping_add(less);
+        let mut settings = vec![0xFF; 0x3_0000];
+        settings[0x1_0000..][..journal.len()].copy_from_slice(&journal);
+        settings[0x1_0000 + journal.len()..][..changes.len()].copy_from_slice(changes);
+        settings
+    }
+
+    fn change(place: u16, bytes: &[u8]) -> Vec<u8> {
+        let body = [&place.to_be_bytes()[..], bytes].concat();
+        let sum = body.iter().fold(0u8, |sum, b| sum.wrapping_add(*b));
+        let length = bytes.len() as u16;
+        let head = if length < 0x40 { vec![(length as u8) << 2, sum] } else { [&[0, sum][..], &length.to_be_bytes()].concat() };
+        [&head[..], &body, &vec![0xFF; bytes.len() % 2]].concat()
+    }
+
+    #[test]
+    fn an_old_phone_learns_to_charge_once() {
+        let new = new_phone(SIZE, &[]);
+        let changes = [change(0x498, &[1, 2, 3]), change(0x1000, &[7; 100]), change(0x262, &[5; 2]), change(0x26A, &[6; 2])].concat();
+        let mut phone = old(&new, &changes);
+        assert!(!can_charge(&phone));
+        assert!(mend_charging(&mut phone, SIZE) && can_charge(&phone));
+        let mut expected = vec![0xFF; 0x3_0000];
+        expected[0x1_0000..][..new.len()].copy_from_slice(&new);
+        expected[0x1_0000 + new.len()..][..changes.len()].copy_from_slice(&changes);
+        assert!(phone == expected, "as a new phone, and nothing else");
+        assert!(!mend_charging(&mut phone, SIZE) && phone == expected);
+    }
+
+    #[test]
+    fn other_settings_stay_as_they_are() {
+        let new = new_phone(SIZE, &[]);
+        let good = old(&new, &change(0x498, &[1, 2, 3]));
+        let mut with = vec![vec![0xFF; 0x3_0000], vec![], good[..0x1_4000].to_vec(), old(&new, &change(CHARGING as u16 + 5, &[1])), old(&new, &change(0x200, &[0xFF; 0x80]))];
+        // a sum of the record, a byte of it, one of the values, a change's sum, its length, and a second journal
+        for (at, value) in [(HEADER.len() + 1, 1), (EEPROM + 0x700, 0x55), (EEPROM + CHARGING, 0), (new.len() + 1, 9), (new.len(), 0xFC)] {
+            let mut phone = good.clone();
+            assert_ne!(phone[0x1_0000 + at], value);
+            phone[0x1_0000 + at] = value;
+            with.push(phone);
+        }
+        let mut two = good.clone();
+        two[0x2_0000..][..HEADER.len()].copy_from_slice(&HEADER);
+        with.push(two);
+        for (n, phone) in with.into_iter().enumerate() {
+            let mut after = phone.clone();
+            assert!(!mend_charging(&mut after, SIZE) && after == phone, "{n}");
+        }
+    }
 }
