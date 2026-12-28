@@ -35,6 +35,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.AlertDialog
@@ -440,7 +445,8 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        PagesScreen(pages, app.phones, ways, screen?.phone, Modifier.background(ground).safeDrawingPadding()) {
+        val edges = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+        PagesScreen(pages, app.phones, ways, screen?.phone, Modifier.background(ground).windowInsetsPadding(edges)) {
             if (screen == null) return@PagesScreen
             ReportDrawnWhen { screen.drawn } // so that Android learns what to prepare for a start
             WithControls(controls!!, screen) {

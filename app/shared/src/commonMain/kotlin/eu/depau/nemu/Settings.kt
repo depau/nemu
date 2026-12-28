@@ -28,7 +28,7 @@ import androidx.compose.ui.unit.dp
 
 /** What counts for all phones. */
 @Composable
-fun Settings(pages: Pages, store: Store, ways: Ways) = SettingsPage("Settings", pages) {
+fun Settings(pages: Pages, store: Store, ways: Ways) = SettingsPage("Settings", pages, back = false, pages.settingsScroll) {
     val preferences = ways.preferences
     var vibrates by remember { mutableStateOf(preferences.boolean(VIBRATION, true)) }
     var strength by remember { mutableStateOf(preferences.float(STRENGTH, 1f).toInt()) }
@@ -76,15 +76,6 @@ fun Settings(pages: Pages, store: Store, ways: Ways) = SettingsPage("Settings", 
         }
     }
     Leads("Keyboard and game controller") { showKeys = true }
-    Column(Modifier.fillMaxWidth().clickable(role = Role.Button) { pages.go(Page.Messages) }.padding(16.dp, 12.dp)) {
-        Text("Messages to 6368", style = MaterialTheme.typography.bodyLarge)
-        Dim(when {
-            store.newMessages.isNotEmpty() -> "${store.newMessages.size} new"
-            store.messages.isEmpty() -> "Send a message to 6368 from any phone here"
-            store.messages.size == 1 -> "1 message"
-            else -> "${store.messages.size} messages"
-        })
-    }
     Leads("Skins") { pages.go(Page.Skins) }
     // A list with a single model would have nothing to decide.
     Leads("Models and firmware") { pages.go(store.models.singleOrNull()?.let { Page.OneModel(it.id) } ?: Page.Models) }

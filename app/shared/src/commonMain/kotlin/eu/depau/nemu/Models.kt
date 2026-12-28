@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -38,14 +39,15 @@ import androidx.compose.ui.unit.dp
 /** The version that Nemu is tested with. */
 private val TESTED = mapOf("RM-561" to "9.98")
 
-/** A page of settings: as wide as a large smartphone, and it scrolls. */
+/** A page of settings: as wide as a large smartphone, and it scrolls. [back] is false on the Settings tab. */
 @Composable
-fun SettingsPage(title: String, pages: Pages, content: @Composable () -> Unit) = Box(Modifier.fillMaxSize(), Alignment.TopCenter) {
-    Column(Modifier.widthIn(max = 600.dp).fillMaxSize()) {
-        PageBar(title, { pages.back() }) {}
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp + LocalBelow.current)) { content() }
+fun SettingsPage(title: String, pages: Pages, back: Boolean = true, scroll: ScrollState = rememberScrollState(), content: @Composable () -> Unit) =
+    Box(Modifier.fillMaxSize(), Alignment.TopCenter) {
+        Column(Modifier.widthIn(max = 600.dp).fillMaxSize()) {
+            PageBar(title, if (back) ({ pages.back() }) else null) {}
+            Column(Modifier.verticalScroll(scroll).padding(bottom = 16.dp + LocalBelow.current)) { content() }
+        }
     }
-}
 
 /** The models, and beside them the one that is chosen where there is room. */
 @Composable

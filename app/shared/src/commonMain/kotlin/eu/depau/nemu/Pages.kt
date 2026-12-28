@@ -5,6 +5,11 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -19,6 +24,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -26,6 +33,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -37,13 +48,16 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -55,13 +69,16 @@ import kotlinx.coroutines.launch
 sealed interface Page {
     /** The running phone, with its panel. */
     data object Running : Page
-    data object Home : Page
+
+    /** One of the three tabs that the home shows; Back leads to Phones. */
+    interface Tab : Page
+    data object Home : Tab
     data class PhoneSettings(val id: String) : Page
     data class Battery(val id: String) : Page
     data object Add : Page
     data object Skins : Page
-    data object Settings : Page
-    data object Messages : Page
+    data object Settings : Tab
+    data object Messages : Tab
     data object LinkedDevices : Page
     data object LinkDevice : Page
 
@@ -135,6 +152,11 @@ class Pages(first: Page, private val scope: CoroutineScope) {
     var browser by mutableStateOf<Browser?>(null)
         private set
 
+    /** Where each tab was scrolled to; they keep it while the app runs. */
+    internal val homeList = androidx.compose.foundation.lazy.grid.LazyGridState()
+    internal val messagesList = androidx.compose.foundation.lazy.LazyListState()
+    internal val settingsScroll = androidx.compose.foundation.ScrollState(0)
+
     fun browse(phone: Phone, ways: Ways, beside: Boolean) {
         val now = browser?.takeIf { it.phone === phone } ?: Browser(phone, ways, scope).also {
             browser?.cancel()
@@ -155,12 +177,13 @@ class Pages(first: Page, private val scope: CoroutineScope) {
         useSkin = use
     }
 
-    /** Go to a page, from which Back leads here again. */
+    /** Go to a page, from which Back leads here again. Two tabs switch without a way back; Back leads from
+     *  Message center and Settings to Phones, and from a page that a tab opened back to the tab. */
     fun go(to: Page) {
         if (to == page) return
         leave()
         if (to == Page.Running) windowGone = false
-        if (to == Page.Running || to == Page.Home) before.clear() else before += page
+        if (to is Page.Tab || to == Page.Running) before.clear() else before += page
         page = to
         closeFiles()
     }
@@ -317,18 +340,23 @@ fun PagesScreen(pages: Pages, store: Store, ways: Ways, phone: Phone?, modifier:
     AnimatedContent(pages.page, modifier.fillMaxSize(), {
         fadeIn(tween(210, 90, Motion.Standard)) togetherWith fadeOut(tween(90, easing = Motion.Standard))
     }) { page ->
-        if (page == Page.Running) return@AnimatedContent running()
+        // What is at the lower edge of the screen, the keyboard too. The other edges are the caller's.
+        val aboveEdge = Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
+        if (page == Page.Running) return@AnimatedContent Box(aboveEdge.fillMaxSize(), propagateMinConstraints = true) { running() }
         val shown = phone?.takeIf { it.status.state.on }
         val floats = shown != null && ways.leaving?.floats == true && !pages.windowGone
-        // The room for a button in the corner.
-        val above = if (page == Page.Home || page == Page.Skins || page == Page.Add) 72.dp else 0.dp
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
-            Column {
-                BoxWithConstraints(Modifier.weight(1f)) {
-                    val wide = maxWidth >= 600.dp
-                    val below = if (floats) smallWindow(shown.model, maxWidth).second + 16.dp else 0.dp
-                    fun model(id: String) = store.models.find { it.id == id }
-                    CompositionLocalProvider(LocalBelow provides below) { when (page) {
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val wide = maxWidth >= 600.dp
+
+                // The room for a button in the corner.
+                val above = if (page == Page.Home || page == Page.Skins || page == Page.Add) 72.dp else 0.dp
+
+                val body: @Composable () -> Unit = {
+                    BoxWithConstraints(Modifier.fillMaxSize()) {
+                        val below = if (floats) smallWindow(shown.model, maxWidth).second + 16.dp else 0.dp
+                        fun model(id: String) = store.models.find { it.id == id }
+                        CompositionLocalProvider(LocalBelow provides below) { when (page) {
                         Page.Home -> Home(pages, store, ways)
                         is Page.PhoneSettings -> store.all.find { it.id == page.id }?.let { PhoneSettings(it, pages, store, ways) }
                         is Page.Battery -> store.all.find { it.id == page.id }?.let { BatteryPage(it, pages, store) }
@@ -357,12 +385,28 @@ fun PagesScreen(pages: Pages, store: Store, ways: Ways, phone: Phone?, modifier:
                         Page.About -> About(pages, ways.preferences)
                         Page.Licences -> LicencesPage(pages)
                         is Page.OneLicence -> OneLicence(page.name, pages)
+                        is Page.Tab -> Unit
                         Page.Running -> Unit
                     } }
                     if (floats) FloatingDisplay(shown, pages, above) { pages.go(Page.Running) }
-                    SnackbarHost(pages.snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = above).widthIn(max = 600.dp))
+                    SnackbarHost(
+                        pages.snackbar,
+                        Modifier.align(Alignment.BottomCenter).padding(bottom = above).widthIn(max = 600.dp),
+                    )
+                    }
                 }
-                if (shown != null && !floats) PhoneBar(shown, store) { pages.go(Page.Running) }
+
+                // The three tabs: at the left where there is room, else below everything, and into the edge of the screen.
+                val beside = page is Page.Tab && wide
+                val under = page is Page.Tab && !wide
+                Row(Modifier.fillMaxSize()) {
+                    if (beside) Tabs(pages, store, true)
+                    Column(Modifier.weight(1f).then(if (under) Modifier else aboveEdge)) {
+                        Box(Modifier.weight(1f)) { body() }
+                        if (shown != null && !floats) PhoneBar(shown, store) { pages.go(Page.Running) }
+                        if (under) Tabs(pages, store, false)
+                    }
+                }
             }
         }
     }
@@ -404,6 +448,38 @@ fun PageBar(title: String, back: (() -> Unit)?, action: @Composable RowScope.() 
 /** A button that is only a sign. */
 @Composable
 fun Sign(icon: ImageVector, label: String, onClick: () -> Unit) = IconButton(onClick) { Icon(icon, label) }
+
+/** The three tabs of the home: Phones, Message center, Settings. [wide] chooses the rail at the left
+ *  over the bar at the bottom. The bar reaches the lower edge, with Android's gesture area inside it. */
+@Composable
+private fun Tabs(pages: Pages, store: Store, wide: Boolean) {
+    val new = store.newMessages.size
+    val said = if (new == 0) "" else ", $new new ${if (new == 1) "message" else "messages"}"
+    val at = pages.page
+
+    /** What one tab shows: its sign, and on the message center the count of what is new. */
+    @Composable fun tab(page: Page.Tab, label: String, icon: ImageVector, item: @Composable (Boolean, () -> Unit, @Composable () -> Unit, Modifier, @Composable () -> Unit) -> Unit) {
+        val tell = if (page == Page.Messages) "Message center$said" else label
+        val sign = @Composable {
+            if (page == Page.Messages && new > 0) BadgedBox({ Badge { Text("$new") } }) { Icon(icon, null) }
+            else Icon(icon, null)
+        }
+        item(page == at, { pages.go(page) }, sign, Modifier.semantics { contentDescription = tell }) {
+            Text(label, Modifier.widthIn(max = if (wide) 72.dp else 120.dp), textAlign = TextAlign.Center) // the rail is 80 dp wide
+        }
+    }
+
+    if (wide) NavigationRail(content = {
+        tab(Page.Home, "Phones", Icons.Phone) { chosen, go, sign, tell, say -> NavigationRailItem(chosen, go, sign, tell, label = say) }
+        tab(Page.Messages, "Message center", Icons.Chat) { chosen, go, sign, tell, say -> NavigationRailItem(chosen, go, sign, tell, label = say) }
+        tab(Page.Settings, "Settings", Icons.Gear) { chosen, go, sign, tell, say -> NavigationRailItem(chosen, go, sign, tell, label = say) }
+    })
+    else NavigationBar(content = {
+        tab(Page.Home, "Phones", Icons.Phone) { chosen, go, sign, tell, say -> NavigationBarItem(chosen, go, sign, tell, label = say) }
+        tab(Page.Messages, "Message center", Icons.Chat) { chosen, go, sign, tell, say -> NavigationBarItem(chosen, go, sign, tell, label = say) }
+        tab(Page.Settings, "Settings", Icons.Gear) { chosen, go, sign, tell, say -> NavigationBarItem(chosen, go, sign, tell, label = say) }
+    })
+}
 
 /** The way back to the phone. All of it is one button. */
 @Composable

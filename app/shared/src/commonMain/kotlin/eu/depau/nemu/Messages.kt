@@ -115,7 +115,7 @@ fun Messages(pages: Pages, store: Store, ways: Ways) {
     }
     Box(Modifier.fillMaxSize(), Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 600.dp).fillMaxSize()) {
-            PageBar("Messages to 6368", { pages.back() }) {
+            PageBar("Message center", null) {
                 Box {
                     Sign(Icons.More, "More") { more = true }
                     DropdownMenu(more, { more = false }) {
@@ -123,10 +123,11 @@ fun Messages(pages: Pages, store: Store, ways: Ways) {
                     }
                 }
             }
+            Dim("Texts and pictures that your phones send to 6368 arrive here.", Modifier.padding(horizontal = 16.dp))
             store.messageError?.let { Dim(it, Modifier.padding(16.dp)) }
-            LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(bottom = 16.dp)) {
+            LazyColumn(Modifier.fillMaxWidth().weight(1f), state = pages.messagesList, contentPadding = PaddingValues(bottom = 16.dp)) {
                 if (store.messages.isEmpty()) item {
-                    Dim("No messages. Send a text, a tune or a picture to 6368 from any phone here.", Modifier.padding(16.dp))
+                    Dim("No messages yet. Send one from any phone here.", Modifier.padding(16.dp))
                 }
                 items(store.messages, key = { it.id }) { message ->
                     var menu by remember { mutableStateOf(false) }
