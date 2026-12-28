@@ -41,6 +41,11 @@ adds his own.
 - A panic ends everything, as wasm cannot unwind here: `ondied` hears of it, and the page has to be loaded again.
 - The JIT works in the thread of the phone, see "In browsers" in `docs/jit.md`.
 
+## Browsers
+
+Tried with the whole app on 2026-12-28: Chromium 159 and Firefox 162 on Linux, also as narrow as a phone. Safari was never tried.
+Compose draws with WebGL2, without which there is only a message.
+
 ## What does not work in a page
 
 Whatever needs a network or a device: the phone's internet, linked devices, a cable to another computer, USB Bluetooth adapters

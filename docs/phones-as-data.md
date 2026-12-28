@@ -97,11 +97,13 @@ Tried on 2026-12-27 with the three contents of the 9.98 package:
 
 | Content | Product code | A new phone |
 |---|---|---|
-| `mh_black` | 0579811 | reaches the home screen |
-| `CTV IN v3` | 059B0G7 | reaches the home screen |
+| `mh_black` | 0579811 | reaches the home screen; 3 of 64 restarted once before that |
+| `CTV IN v3` | 059B0G7 | reaches the home screen; a few of 64 restarted once before that |
 | `ctv IN v4` | 0588814 | restarts itself once, 15 to 40 seconds after the start, and then reaches the home screen |
 
 The restart comes from a mistake in the firmware. `ctv IN v4` has 54 licences for music, which the phone puts into a database at its first start. Meanwhile another task has begun something in a second database, and waits. Each database has a lock of its own, but both tasks keep the current command in the same variable (written at 0xF088E3F8), so the waiting task goes on with one that is no longer there. The CPU then finds an address that does not exist, and the firmware's handler restarts the phone. After that the licences are in place. Whether a real phone does the same is not known: with the CPU at 60 to 95 % of its speed the tasks do not meet.
+
+The other two contents restart rarely, 12 to 16 seconds after the first start, always with "no access to 0xD9D6B000 at 0xFE001A82" (counted on 2026-12-28, at full speed on Linux). It is probably the same mistake, but that was not traced. All 64 phones with `mh_black` were running afterwards. It happens with translated and with interpreted code, and the more often the closer the phone is to its real speed: none of 96 did it on a computer that was too slow.
 
 In the code: `crates/nemu-firmware/src/about.rs` reads the files, `crates/nemu-host/src/firmware.rs` keeps them.
 
