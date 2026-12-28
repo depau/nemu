@@ -9,10 +9,7 @@ use std::time::{Duration, Instant};
 use nemu_host::{Phone, State};
 
 use crate::microphone::Microphone;
-
-// It moves here when nemu-desktop goes.
-#[path = "../../nemu-desktop/src/sound.rs"]
-mod sound;
+use crate::sound;
 
 /// After no device was found.
 const RETRY: Duration = Duration::from_secs(5);

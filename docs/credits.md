@@ -42,7 +42,7 @@ Parts of these projects are in Nemu. Their licences ask to be named.
 - Link: https://github.com/liberationfonts/liberation-fonts
 - Licence: OFL-1.1
 - Copyright: Digitized data copyright (c) 2010 Google Corporation, with Reserved Font Arimo, Tinos and Cousine. Copyright (c) 2012 Red Hat, Inc., with Reserved Font Name Liberation.
-- What: outlines of letters and digits on the keys of the 3310, stretched: `android/design/nhm5.svg`
+- What: outlines of letters and digits on the keys of the 3310, stretched: `docs/design/nhm5.svg`
 
 ## Thanks
 
@@ -185,7 +185,7 @@ No code of these projects is in Nemu. What it knows from them is named where it 
 ### Photographs on Wikimedia Commons
 
 - Link: https://commons.wikimedia.org
-- Licence: named for each picture in `android/design/nhm5.md`
+- Licence: named for each picture in `docs/design/nhm5.md`
 - What: Smial, Michael Brandtner, Beamish4, Asimzb, Multicherry, Rtz and BosnaIHercegovinaYT photographed the 3310. The skin was measured on their pictures
 
 ## Libraries

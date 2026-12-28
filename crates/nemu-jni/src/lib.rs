@@ -10,6 +10,8 @@ mod microphone;
 mod pads;
 #[cfg(not(target_os = "android"))]
 mod player;
+#[cfg(not(target_os = "android"))]
+mod sound;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;

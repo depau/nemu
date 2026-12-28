@@ -12,10 +12,9 @@ resvg --query-all rm561.svg                                           # id,x,y,w
 ## Skin package
 
 A skin is a zip with a manifest, `skin.json`, and its pictures, all at the top
-level. `android/build.sh` renders this SVG into the built-in one, unpacked in
-`assets/skins/eu.depau.nemu.rm561-onyx/` of the APK. It is build output, not in
-git. The user adds others in the app, under Skins; they are unpacked to the
-app's private storage. `Skin.java` reads and checks both.
+level. `app/shared/render-skin.sh` makes the built-in one from this SVG while the
+app is built. The user adds others in the app, under Skins; they are unpacked in
+Nemu's data folder. `Skin.kt` reads and checks both.
 
 | field | content |
 |---|---|
@@ -35,10 +34,10 @@ Pictures may have any resolution up to 4096 pixels a side. Here they have 2
 pixels per unit: `idle.png` is the whole front, `pressed.png` the same with every
 key lit, `glare.png` only `screen_glare`, cropped to its area.
 
-A second face, large keys, is a layout in `LargeKeys.java` and not a package. It
+A second face, large keys, is a layout in the app and not a package. It
 fits every display, and it is what the app shows when a skin cannot be loaded.
 
-`build.sh` takes the areas from `resvg --query-all`: `body` is the size (it must
+`render-skin.sh` takes the areas from `resvg --query-all`: `body` is the size (it must
 fill the viewBox from 0,0), `screen`, `screen_glare`, and every `key_*` without
 its prefix, except `key_dpad`. That is the bounding box of a whole group, so the
 artwork of a key must stay inside its touch region. Otherwise the region in the

@@ -554,7 +554,7 @@ session and for every phone with that firmware.
   through a handle of that folder and without following links, and refused if it is somebody
   else's, if others may write it, or if it has a second name. It is deleted when it is read and
   written again when the phone is closed or the app leaves the screen, so code that ends the
-  process does so once. Phones of `nemu-desktop` have none.
+  process does so once.
 - **Start of a saved phone** until it is awake, quick start on the desktop, 8 runs in turns,
   medians: 2.4 s with nothing, 1.9 s with the profile, 1.6 s with the code. CPU time of all threads: 3.9,
   3.6 and 1.5 s.

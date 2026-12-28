@@ -21,24 +21,20 @@ There is no release yet, so all packages have to be built.
 
 The phones stay in `~/.local/share/nemu` when a package is removed.
 
-## Running the Nokia 2700 classic on a computer
+## Running it
 
-Put a firmware package of the RM-561 anywhere under `firmware/` in this folder. Nemu was tested with 9.95, 9.97 and 9.98, and takes others too. It needs three files of the same version: the program (`.mcusw`), the languages (`.ppm_…`) and the content (`.image_…`). Then:
+The app for Android and computers is in `app/`; [app/README.md](app/README.md) says how to build it. From this folder:
 
 ```sh
-cargo run --release -p nemu-desktop
+cd app && ./gradlew :desktop:run
 ```
 
-On Linux, building needs the headers of ALSA and udev (`alsa-lib` and `systemd-libs` on Arch, `libasound2-dev` and `libudev-dev` on Debian and Ubuntu).
+On Linux, building needs JDK 21, Rust, the headers of ALSA and udev (`alsa-lib` and `systemd-libs` on Arch, `libasound2-dev` and `libudev-dev` on Debian and Ubuntu), `rsvg-convert` and `resvg`.
 
+- **Firmware:** the app asks for it. For the 2700 classic it needs three files of the same version: the program (`.mcusw`), the languages (`.ppm_…`) and the content (`.image_…`). Tested with 9.95, 9.97 and 9.98.
 - **Keys:** digits, arrows, Enter for the centre key, Q and E for the selection keys, C to call, Esc for the end key. F1 shows them all.
-- **Saving:** the phone saves itself some seconds after each change, and when it is restarted, turned off or the window closes. If Nemu is killed, open apps and the last seconds are lost.
-- **Time:** the phone's clock goes on while it is paused or off.
-- **Where it is saved:** in `RM-561` in Nemu's data folder, on Linux `~/.local/share/nemu`. `--phone <folder>` opens another phone, or makes a new one there. Each window needs its own.
-- **Memory card:** *Phone > Memory card* puts one in, 1 GB, kept as `card.img` with the phone. `--card <file>` uses another image.
-- **USB cable:** *Phone > USB cable…* connects the phone to a virtual machine or to this computer, for example for Nokia PC Suite in a Windows guest. The window shows the text to copy for QEMU, libvirt and Linux. Only programs on this computer can connect.
-- **Two phones with Bluetooth:** open a second window with `--phone <another folder>`. The phones in all windows of one user can reach each other over Bluetooth, so they can send files and play games for two, such as Snake III. Nothing outside this computer can reach them: this window has no page for linking other devices, only the new app will have one. At most eight phones on one computer can be reached; the line below the display says when a phone cannot. Phones that are connected stop together: if one is paused, the other one waits and offers to continue alone.
-- **From the Android app:** give `--phone` a copy of the app's folder with `nor.bin` and `rtc.bin`. Nemu reads those two and saves to `state` beside them. To go back, copy the two files out of `state`.
+- **Saving:** a phone saves itself some seconds after each change, and when it is turned off or its window closes. Its clock goes on while it is off.
+- **Phones of the first Nemu window** in the data folder (`~/.local/share/nemu` on Linux) are taken over. One that was made elsewhere with `--phone <folder>` is too, if its folder is moved there while Nemu does not run.
 
 On x86-64 and ARM64, Nemu translates the phone's code while it runs, which makes games about twice as fast. If a phone misbehaves, try `--no-jit`.
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # A built-in skin from its drawing: render-skin.sh DRAWING.svg ID MODEL NAME OVERLAY DIR. It is a package
-# like those that users add, see android/design/README.md. OVERLAY is the group that lies over the display.
+# like those that users add, see docs/design/README.md. OVERLAY is the group that lies over the display.
 # Needs rsvg-convert and resvg.
 set -euo pipefail
 svg=$1 id=$2 model=$3 name=$4 overlay=$5 skin=$6/files/skins/$2

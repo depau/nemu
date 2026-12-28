@@ -1,9 +1,5 @@
 /target/
 **/*.rs.bk
 firmware/
-# The APK's assets are firmware and a saved phone, never commit them, and the
-# skin that build.sh renders.
-/android/app/assets/
-/android/build/
-/android/rust/target/
-/android/rust/Cargo.lock
+# What the first app left there: firmware and a saved phone. Never commit them.
+/android/

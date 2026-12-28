@@ -142,6 +142,13 @@ mod tests {
     use super::*;
 
     /// The terminal belongs to this user alone.
+    /// Opens the terminal as a service tool does, but not as the terminal of this process: its end would end the
+    /// tests too.
+    fn open_as_tool(serial: &Serial) -> std::io::Result<std::fs::File> {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::File::options().read(true).write(true).custom_flags(OFlags::NOCTTY.bits() as i32).open(serial.place())
+    }
+
     #[test]
     fn the_terminal_is_the_user_s_alone() {
         let serial = Serial::new().unwrap();
@@ -156,7 +163,7 @@ mod tests {
     fn what_the_phone_says_the_tool_reads() {
         let mut serial = Serial::new().unwrap();
         serial.write(b"Nemu", 0);
-        let mut tool = std::fs::File::options().read(true).write(true).open(serial.place()).unwrap();
+        let mut tool = open_as_tool(&serial).unwrap();
         let mut came = [0; 4];
         Read::read_exact(&mut tool, &mut came).unwrap();
         assert_eq!(&came, b"Nemu");
@@ -167,7 +174,7 @@ mod tests {
     #[test]
     fn a_gone_tool_does_not_keep_the_terminal() {
         let mut serial = Serial::new().unwrap();
-        let tool = std::fs::File::options().read(true).write(true).open(serial.place()).unwrap();
+        let tool = open_as_tool(&serial).unwrap();
         let marked = unsafe { libc::ioctl(tool.as_raw_fd(), libc::TIOCEXCL) };
         assert_eq!(marked, 0);
         drop(tool);
@@ -178,7 +185,7 @@ mod tests {
             if serial.read(tick * CLOCK / 10).is_some() {
                 heard = true;
             }
-            if std::fs::File::options().read(true).write(true).open(serial.place()).is_ok() {
+            if open_as_tool(&serial).is_ok() {
                 break;
             }
             assert!(tick < 40, "the terminal was never free again, heard = {heard}");

@@ -43,7 +43,7 @@ model "NHM-5" format=1 family="dct3" name="Nokia 3310" {
         // One bit for each pixel. Whether the modules had the original chip or a compatible one
         // is not known. The backlight is yellow-green (570 nm).
         controller "pcd8544"
-        // From photographs, see android/design/nhm5.md: width and height of a pixel in relation to
+        // From photographs, see docs/design/nhm5.md: width and height of a pixel in relation to
         // each other, the empty border in pixels, at the sides and above and below, and the colours
         // of an empty pixel and of a dark one, 0xRRGGBB. That of the light is an estimate.
         pixel-shape 4 5 evidence="M"

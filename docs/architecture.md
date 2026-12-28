@@ -91,10 +91,8 @@ nemu/                    (workspace)
     nemu-profile/        # reads the profiles in models/, which are part of it
     nemu-host/           # what every frontend needs: phones, storage, pace, keys, picture, sound; no UI
     nemu-jni/            # nemu-host for the app, on Android and desktop
-    nemu-desktop/        # egui window; goes when the app replaces it
     nemu-firmware/       # loaders/converters: FIASCO/DCT3 .fls, S40 mcusw/ppm/image
   app/                   # Gradle project, Kotlin, Compose Multiplatform: shared/, android/, desktop/
-  android/               # the first app, plain Java; goes when app/ replaces it
   models/                # one KDL file for each model of phone
   docs/                  # this documentation
 ```
@@ -271,6 +269,7 @@ Other documents refer to these numbers.
     it's better)". So the apps for Android and desktop become one, with Compose
     Multiplatform. This replaces egui for the desktop, and the plain Java
     without Gradle in which the Android app was first written.
+    Done on 2026-12-28: `crates/nemu-desktop` and `android/` are gone.
     - The approved designs hold for both; a computer gets the layout of the
       tablet.
     - What does not draw belongs in Rust, in `nemu-host`: phones and their

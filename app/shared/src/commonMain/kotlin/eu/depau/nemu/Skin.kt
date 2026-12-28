@@ -21,7 +21,7 @@ val BUILT_IN_SKINS = mapOf("RM-561" to "eu.depau.nemu.rm561-onyx", "NHM-5" to "e
 private const val FORMAT = 1
 
 /** A skin package: a manifest, skin.json, and its pictures. The format is described in
- *  android/design/README.md. */
+ *  docs/design/README.md. */
 class Skin(
     val id: String,
     val name: String,

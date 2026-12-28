@@ -1,4 +1,0 @@
-[target.aarch64-linux-android]
-# From the NDK, whose toolchains/llvm/prebuilt/linux-x86_64/bin must be in PATH.
-linker = "aarch64-linux-android30-clang"
-# rustflags: none needed; the linker wrapper from the NDK carries -llog

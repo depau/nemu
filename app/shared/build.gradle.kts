@@ -82,7 +82,7 @@ tasks.withType<Test>().configureEach {
 
 /** The skins that come with the app, one for each model, drawn once and rendered here. */
 val renderSkins = tasks.register("renderSkins") {
-    val drawings = rootProject.file("../android/design")
+    val drawings = rootProject.file("../docs/design")
     val to = layout.buildDirectory.dir("skins")
     val script = file("render-skin.sh")
     inputs.files(drawings.resolve("rm561.svg"), drawings.resolve("nhm5.svg"), script)
