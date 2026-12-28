@@ -11,7 +11,7 @@ import kotlinx.coroutines.flow.emptyFlow
 
 val RM561 = Model("RM-561", "Nokia 2700 classic", 240, 320, (Key.entries - Key.MENU - Key.CLEAR).associateWith { it.ordinal },
     listOf(Firmware("a", "9.98", "mh_black")), setOf("imei", "bluetooth", "serial", "longSerial"),
-    listOf(Part("Program", ".mcusw"), Part("Content", ".image_…")), listOf(Link("Firmware collection", "archive.org", "https://archive.org/x")), can = setOf("card", "cable", "bluetooth", "fakeSim", "fakeNetwork"))
+    listOf(Part("Program", ".mcusw"), Part("Content", ".image_…")),     listOf(Link("Firmware collection", "archive.org", "https://archive.org/x")), can = setOf("card", "cable", "bluetooth", "fakeSim", "fakeNetwork", "internet"))
 
 /** A phone without the native side. What it is told to do is in [log]. */
 class FakePhone(state: PhoneState = PhoneState.RUNNING, override val model: Model = RM561) : Phone {
@@ -188,6 +188,12 @@ class FakeStore(vararg entries: Entry) : Store {
     override suspend fun lookInto(path: String) = file
     override suspend fun import(file: PhoneFile, asCopy: Boolean, replaces: Entry?, replaceModelFile: Boolean, progress: (Float) -> Unit) =
         work("import ${file.name} copy=$asCopy replaces=${replaces?.id}${if (replaceModelFile) " and the model file" else ""}")
+    var cardSpace: Pair<Long, Long>? = null
+    var cardStatus: Pair<String?, Boolean> = null to false
+    override suspend fun cardSpace(entry: Entry) = cardSpace
+    override suspend fun cardStatus(entry: Entry) = cardStatus
+    override suspend fun importCard(entry: Entry, from: String, progress: (Float) -> Unit) = work("import card $from")
+    override suspend fun saveCard(entry: Entry, to: String, progress: (Float) -> Unit) = work("save card $to")
     override suspend fun change(entry: Entry) {
         work("change")
         all = all.map { if (it.id == entry.id) entry else it }

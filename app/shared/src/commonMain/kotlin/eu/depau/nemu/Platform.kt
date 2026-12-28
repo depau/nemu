@@ -22,3 +22,6 @@ expect val onComputer: Boolean
 
 /** The system itself says that something was copied. */
 expect val saysCopied: Boolean
+
+/** Android keeps a copy; computers can use an image file directly. */
+expect val copiesCardImages: Boolean

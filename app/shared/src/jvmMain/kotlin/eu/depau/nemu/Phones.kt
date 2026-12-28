@@ -111,8 +111,10 @@ private fun entry(json: JsonObject, models: List<Model>) = Entry(
     json.text("id"), json.text("name"), hardware(json, models), json.text("skin"),
     firmwareName(json.text("firmware"), json.text("content")), json.text("firmwareId"), json.long("savedAt"), json.long("started"),
     json.boolean("hasStorage"), json.boolean("canStart"), json.boolean("hardwareMissing"), json.boolean("failed"),
-    json.boolean("fakeSim"), json.boolean("simUsed"), json.boolean("fakeNetwork"), json.boolean("ownCard"), json.long("cardSize"),
+    json.boolean("fakeSim"), json.boolean("simUsed"), json.boolean("fakeNetwork"), json.boolean("internet"),
+    json.boolean("ownCard"), json.long("cardSize"),
     Identity(json.text("imei"), json.text("bluetooth"), json.text("serial"), json.text("longSerial")),
+    card = json.boolean("card"), cardFile = json.text("cardFile"),
 )
 
 /** Wait for a job of the native side and return its result. If this is cancelled, so is the job. */
@@ -327,6 +329,9 @@ class Phones(private val scope: CoroutineScope) : Store {
             if (entry.skin != before.skin) put("skin", entry.skin)
             if (entry.fakeSim != before.fakeSim) put("fakeSim", entry.fakeSim)
             if (entry.fakeNetwork != before.fakeNetwork) put("fakeNetwork", entry.fakeNetwork)
+            if (entry.internet != before.internet) put("internet", entry.internet)
+            if (entry.card != before.card) put("card", entry.card)
+            if (entry.cardFile != before.cardFile) put("cardFile", entry.cardFile)
             val (new, old) = entry.identity to before.identity
             if (new.imei != old.imei) put("imei", new.imei)
             if (new.bluetooth != old.bluetooth) put("bluetooth", new.bluetooth)
@@ -340,6 +345,31 @@ class Phones(private val scope: CoroutineScope) : Store {
         } finally {
             read()
         }
+    }
+
+    override suspend fun cardSpace(entry: Entry): Pair<Long, Long>? = slowly {
+        val out = LongArray(2)
+        Native.cardSpace(entry.id, out)
+        if (out[0] == 0L) null else out[0] to out[1]
+    }
+
+    override suspend fun cardStatus(entry: Entry): Pair<String?, Boolean> {
+        val handle = running(entry.id)?.handle ?: return null to false
+        return slowly {
+            val texts = Json.parseToJsonElement(Native.texts(handle)).jsonObject
+            val progress = LongArray(2)
+            Native.progress(handle, progress)
+            texts.text("cardError").ifEmpty { null } to (progress[0] != 0L)
+        }
+    }
+
+    override suspend fun importCard(entry: Entry, from: String, progress: (Float) -> Unit) {
+        job(progress) { Native.importCard(entry.id, from) }
+        read()
+    }
+
+    override suspend fun saveCard(entry: Entry, to: String, progress: (Float) -> Unit) {
+        job(progress) { Native.saveCard(entry.id, to) }
     }
 
     override suspend fun export(entry: Entry, to: String, card: Boolean, progress: (Float) -> Unit) {

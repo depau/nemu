@@ -14,3 +14,4 @@ actual fun clipOf(text: String) = ClipEntry(StringSelection(text))
 actual fun ImageBitmap.png(): ByteArray = Image.makeFromBitmap(asSkiaBitmap()).encodeToData()!!.bytes // PNG if nothing is said
 actual val onComputer = true
 actual val saysCopied = false
+actual val copiesCardImages = false

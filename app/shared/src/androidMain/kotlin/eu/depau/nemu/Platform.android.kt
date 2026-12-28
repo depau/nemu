@@ -16,3 +16,4 @@ actual fun ImageBitmap.png(): ByteArray =
     ByteArrayOutputStream().also { asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
 actual val onComputer = false
 actual val saysCopied = Build.VERSION.SDK_INT >= 33
+actual val copiesCardImages = true

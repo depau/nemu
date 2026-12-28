@@ -181,11 +181,15 @@ data class Entry(
     /** It was on with the fake SIM, so its call log is gone already. */
     val simUsed: Boolean = false,
     val fakeNetwork: Boolean = true,
+    /** That network leads to the internet. Off for every phone at first. */
+    val internet: Boolean = false,
     /** A memory card that is deleted with it. */
     val ownCard: Boolean = false,
     /** What the card would take in a file, in bytes. 0 without one. */
     val cardSize: Long = 0,
     val identity: Identity = Identity("", "", "", ""),
+    val card: Boolean = false,
+    val cardFile: String = "",
 )
 
 /** Something that could not be done, with the reason in words for the user. [error] is a word for the app, if it makes a difference there. */
@@ -237,6 +241,14 @@ interface Store {
 
     /** What has another value there than now. */
     suspend fun change(entry: Entry)
+
+    /** Card capacity and free bytes, or null without one. A negative free size is unknown. */
+    suspend fun cardSpace(entry: Entry): Pair<Long, Long>?
+    suspend fun importCard(entry: Entry, from: String, progress: (Float) -> Unit)
+    suspend fun saveCard(entry: Entry, to: String, progress: (Float) -> Unit)
+
+    /** Card insertion error and whether a file transfer is under way. */
+    suspend fun cardStatus(entry: Entry): Pair<String?, Boolean>
 
     /** Whether the original has a memory card, which the copy does not have. */
     suspend fun duplicate(entry: Entry, name: String): Boolean
