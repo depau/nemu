@@ -834,13 +834,13 @@ mod tests {
 
     #[test]
     fn a_code_ends_with_its_network_the_switch_and_the_range() {
-        let nets = Arc::new(Mutex::new(vec![net("home", "wifi", [127, 0, 9, 1], 8)]));
+        let nets = Arc::new(Mutex::new(vec![net("home", "wifi", [127, 0, 0, 9], 8)]));
         let a = Device(open_in("code-a", nets.clone()));
         let _ = fs::remove_dir_all(&a.0.folder);
         a.0.show_code().unwrap();
         let link = a.until("waiting")["link"].take();
         assert!(port_is_open(&link));
-        *nets.lock().unwrap() = vec![net("cafe", "wifi", [127, 0, 9, 1], 8)];
+        *nets.lock().unwrap() = vec![net("cafe", "wifi", [127, 0, 0, 9], 8)];
         a.0.look_now();
         a.until("networkChanged");
         assert!(!port_is_open(&link));

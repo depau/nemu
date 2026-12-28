@@ -289,7 +289,7 @@ mod tests {
 
     #[test]
     fn a_picture_cannot_come_from_a_home_network() {
-        let forbidden = TcpListener::bind("127.0.0.2:0").unwrap();
+        let forbidden = TcpListener::bind("127.0.0.10:0").unwrap();
         forbidden.set_nonblocking(true).unwrap();
         let inside = format!("http://{}/", forbidden.local_addr().unwrap());
         let (at, site) = site(vec![format!("HTTP/1.1 302 Found\r\nLocation: {inside}\r\nContent-Length: 0\r\n\r\n").into()]);

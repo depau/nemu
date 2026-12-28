@@ -868,7 +868,12 @@ mod tests {
         phone.step();
         assert!(phone.heard.is_empty());
         peer.send_to(b"peer", from).unwrap();
-        phone.step();
+        // macOS brings it later
+        for _ in 0..100 {
+            phone.step();
+            if !phone.heard.is_empty() { break; }
+            thread::sleep(Duration::from_millis(1));
+        }
         assert_eq!(phone.heard, [b"peer"]);
         phone.internet.allowed = |_| false;
         phone.send(to, b"after");
