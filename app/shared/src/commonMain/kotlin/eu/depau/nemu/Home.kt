@@ -31,6 +31,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.max
 import androidx.compose.ui.unit.min
 
 /** The phones, one card for each, those that are on first. */
@@ -40,7 +41,8 @@ fun Home(pages: Pages, store: Store, ways: Ways) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 600.dp
         val side = if (wide) 24.dp else 16.dp
-        val columns = GridCells.Adaptive(min(360.dp, maxWidth - side * 2))
+        // Smaller than the sides leaves no room for a column; the grid dies below zero.
+        val columns = GridCells.Adaptive(max(64.dp, min(360.dp, maxWidth - side * 2)))
         Column {
             Row(Modifier.padding(start = side - 16.dp)) { PageBar("Nemu", null) {} }
             if (phones.isEmpty()) Box(Modifier.fillMaxSize(), Alignment.Center) {
