@@ -19,17 +19,17 @@ internal suspend fun writeVideo(phone: NativePhone, writer: VideoWriter, shape: 
     val at = LongArray(1)
     val sound = ShortArray(9600)
     while (true) {
-        val bytes = phone.takeRecording(pixels, at)
+        val bytes = Native.takeRecording(phone.handle, pixels, at)
         if (bytes > 0) {
             pixels.rewind()
             pixels.get(rgb)
             writer.picture(at[0], rgb)
         }
-        val count = phone.takeRecordingSound(sound, at)
+        val count = Native.takeRecordingSound(phone.handle, sound, at)
         if (count > 0) writer.sound(at[0], sound, count)
         val state = phone.recordingState()
-        if (state and Native.REC_FAILED != 0) throw Refused(phone.recordingFailed() ?: "the recording failed")
-        if (state and Native.REC_DRAINED != 0 && bytes == 0 && count == 0) break
+        if (state and Numbers.REC_FAILED != 0) throw Refused(Native.recordingFailed(phone.handle) ?: "the recording failed")
+        if (state and Numbers.REC_DRAINED != 0 && bytes == 0 && count == 0) break
         if (bytes == 0 && count == 0) delay(10)
     }
     writer.end()

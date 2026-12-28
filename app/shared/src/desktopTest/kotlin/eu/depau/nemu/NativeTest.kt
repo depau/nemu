@@ -35,12 +35,12 @@ class NativeTest {
     private fun JsonElement.flag(key: String) = jsonObject.getValue(key).jsonPrimitive.boolean
 
     private class Running(val phone: Long) {
-        val status = IntArray(Native.STATUS_SIZE)
+        val status = IntArray(Numbers.STATUS_SIZE)
         val picture: ByteBuffer = ByteBuffer.allocateDirect(240 * 320 * 4)
 
         fun state(): Int {
             Native.status(phone, status)
-            return status[Native.STATE]
+            return status[Numbers.STATE]
         }
 
         /** Wait like the app does, without a look at the time in between. */
@@ -122,7 +122,7 @@ class NativeTest {
             }
         }
         fun result(job: Long): JsonObject {
-            assertEquals(Native.JOB_DONE, jobIsOver(job))
+            assertEquals(Numbers.JOB_DONE, jobIsOver(job))
             return Json.parseToJsonElement(Native.jobResult(job)).jsonObject
         }
         val opened = result(Native.openPackage(zip.path, "firmware.zip"))
@@ -130,7 +130,7 @@ class NativeTest {
         val number = opened.getValue("package").jsonPrimitive.int.toLong()
         assertTrue(result(Native.addFromPackage(number, arrayOf("*"))).getValue("known").jsonArray.isNotEmpty())
         Native.closePackage(number)
-        assertEquals(Native.JOB_FAILED, jobIsOver(Native.addFromPackage(number, arrayOf("*"))))
+        assertEquals(Numbers.JOB_FAILED, jobIsOver(Native.addFromPackage(number, arrayOf("*"))))
         assertFailsWith<IOException> { Native.openPackage(File(folder, "nothing").path, "nothing") }
 
         val known = Json.parseToJsonElement(Native.knownFirmware("RM-561")).jsonArray
@@ -148,12 +148,12 @@ class NativeTest {
         val id = Native.add("NHM-5", null, null, "Old phone", "skin")
         val first = Running(Native.openPhone(id))
         Native.start(first.phone)
-        first.until("a picture", 10) { first.state() == Native.RUNNING }
+        first.until("a picture", 10) { first.state() == Numbers.RUNNING }
         Thread.sleep(12_000)
-        assertTrue(first.status[Native.FLAGS] and Native.LIGHT != 0, "the light is on after the start")
+        assertTrue(first.status[Numbers.FLAGS] and Numbers.LIGHT != 0, "the light is on after the start")
         val standby = first.still()
         first.press(menu)
-        first.until("the click of the key", 2) { first.state() == Native.RUNNING && first.status[Native.FLAGS] and Native.SOUNDS != 0 }
+        first.until("the click of the key", 2) { first.state() == Numbers.RUNNING && first.status[Numbers.FLAGS] and Numbers.SOUNDS != 0 }
         Thread.sleep(500)
         Native.picture(first.phone, first.picture, 0)
         val size = model.getValue("width").jsonPrimitive.int * model.getValue("height").jsonPrimitive.int * 4
@@ -161,12 +161,12 @@ class NativeTest {
         Native.closePhone(first.phone, true)
 
         val file = File(folder, "Old phone.nemu")
-        assertEquals(Native.JOB_DONE, jobIsOver(Native.exportPhone(id, file.path, true)))
+        assertEquals(Numbers.JOB_DONE, jobIsOver(Native.exportPhone(id, file.path, true)))
         val import = Native.importPhone(file.path, "Older phone", false, null, false)
-        assertEquals(Native.JOB_DONE, jobIsOver(import))
+        assertEquals(Numbers.JOB_DONE, jobIsOver(import))
         val again = Running(Native.openPhone(Native.jobResult(import)))
         Native.start(again.phone)
-        again.until("a picture", 10) { again.state() == Native.RUNNING }
+        again.until("a picture", 10) { again.state() == Numbers.RUNNING }
         Thread.sleep(12_000)
         assertTrue(standby.contentEquals(again.still()), "the same phone")
         Native.closePhone(again.phone, true)
@@ -175,7 +175,7 @@ class NativeTest {
     private fun aPhoneReachesItsHomeScreen(phone: Running, keys: Map<String, Int>) = with(phone) {
         val began = System.nanoTime()
         Native.start(this.phone)
-        until("a picture", 60) { state() == Native.RUNNING }
+        until("a picture", 60) { state() == Numbers.RUNNING }
         println("first picture after ${(System.nanoTime() - began) / 1_000_000} ms")
         Thread.sleep(12_000)
         press(keys.getValue("centre")) // "Save" for date and time
@@ -193,35 +193,35 @@ class NativeTest {
         assertEquals(home.toList().size, still().size)
 
         Native.pause(this.phone, true)
-        until("a pause", 5) { state() == Native.PAUSED }
+        until("a pause", 5) { state() == Numbers.PAUSED }
         Native.pause(this.phone, false)
-        until("going on", 5) { state() == Native.RUNNING }
-        fun rests() = state() == Native.PAUSED && status[Native.FLAGS] and Native.RESTS != 0
+        until("going on", 5) { state() == Numbers.RUNNING }
+        fun rests() = state() == Numbers.PAUSED && status[Numbers.FLAGS] and Numbers.RESTS != 0
         Native.rest(this.phone, true)
         until("the rest", 10, ::rests)
         Native.pause(this.phone, true)
         Native.rest(this.phone, false)
         until("the end of the rest", 5) { !rests() }
-        assertEquals(Native.PAUSED, state(), "the user has paused it")
+        assertEquals(Numbers.PAUSED, state(), "the user has paused it")
         Native.rest(this.phone, true)
         until("the rest of a paused phone", 10, ::rests)
         Native.rest(this.phone, false)
         Native.pause(this.phone, false)
-        until("going on", 5) { state() == Native.RUNNING }
+        until("going on", 5) { state() == Numbers.RUNNING }
         Native.save(this.phone)
         assertTrue("savedAt" in Native.texts(this.phone))
 
         // An IMEI counts from the next start.
-        assertEquals(0, status[Native.FLAGS] and Native.NEEDS_RESTART)
+        assertEquals(0, status[Numbers.FLAGS] and Numbers.NEEDS_RESTART)
         val id = list().single().text("id")
         Native.change(id, """{"imei": "004400001409174"}""")
-        until("the hint to restart", 5) { state(); status[Native.FLAGS] and Native.NEEDS_RESTART != 0 }
+        until("the hint to restart", 5) { state(); status[Numbers.FLAGS] and Numbers.NEEDS_RESTART != 0 }
         Native.restart(this.phone)
-        until("the start", 10) { state() == Native.STARTING }
+        until("the start", 10) { state() == Numbers.STARTING }
         Native.rest(this.phone, true)
         until("the rest during the start", 5, ::rests)
         Native.rest(this.phone, false)
-        until("the end of the hint", 60) { state() == Native.RUNNING && status[Native.FLAGS] and Native.NEEDS_RESTART == 0 }
+        until("the end of the hint", 60) { state() == Numbers.RUNNING && status[Numbers.FLAGS] and Numbers.NEEDS_RESTART == 0 }
     }
 
     /** The result of a request, which must be the next one. */
@@ -250,7 +250,7 @@ class NativeTest {
         println("the phone sees the card after ${(System.nanoTime() - began) / 1_000_000} ms")
     }
 
-    private fun Running.cableIs(state: Int) = until("the cable at $state", 60) { state(); status[Native.CABLE] == state }
+    private fun Running.cableIs(state: Int) = until("the cable at $state", 60) { state(); status[Numbers.CABLE] == state }
 
     private fun theCardAndTheFiles(id: String, phone: Running, folder: File) = with(phone) {
         val space = LongArray(2)
@@ -258,10 +258,10 @@ class NativeTest {
         assertEquals(0, space[0])
         assertEquals("gone", result(Native.listFiles(this.phone, false, "")).text("error"))
         Native.change(id, """{"card": true}""")
-        until("a card", 5) { state(); status[Native.FLAGS] and Native.CARD != 0 }
-        Native.plugCable(this.phone, Native.END_NEMU, null)
+        until("a card", 5) { state(); status[Numbers.FLAGS] and Numbers.CARD != 0 }
+        Native.plugCable(this.phone, Numbers.END_NEMU, null)
         val began = System.nanoTime()
-        cableIs(Native.CABLE_FILES)
+        cableIs(Numbers.CABLE_FILES)
         println("files after ${(System.nanoTime() - began) / 1_000_000} ms")
 
         assertTrue("predefgallery" in names(false, ""))
@@ -333,7 +333,7 @@ class NativeTest {
         assertTrue("first.jpg" !in names(true, ""), "it is another card")
         Native.change(id, """{"cardFile": "$here"}""")
         until("a refusal", 10) { "cardError" in Native.texts(this.phone) }
-        assertEquals(0, status.also { state() }[Native.FLAGS] and Native.CARD)
+        assertEquals(0, status.also { state() }[Numbers.FLAGS] and Numbers.CARD)
         assertTrue(here.readBytes().contentEquals(bytes))
         assertTrue(result(Native.listFiles(this.phone, true, "")).text("error") == "noCard")
         Native.change(id, """{"cardFile": ""}""")
@@ -343,8 +343,8 @@ class NativeTest {
 
     private fun jobIsOver(job: Long): Int {
         val bytes = LongArray(2)
-        while (Native.job(job, bytes) == Native.JOB_RUNS) Thread.sleep(10)
-        if (Native.job(job, bytes) == Native.JOB_DONE) assertEquals(bytes[1], bytes[0])
+        while (Native.job(job, bytes) == Numbers.JOB_RUNS) Thread.sleep(10)
+        if (Native.job(job, bytes) == Numbers.JOB_DONE) assertEquals(bytes[1], bytes[0])
         return Native.job(job, bytes)
     }
 
@@ -353,10 +353,10 @@ class NativeTest {
         val file = File(folder, "Snake phone.nemu")
         val began = System.nanoTime()
         val job = Native.exportPhone(id, file.path, true)
-        until("the phone to stand still", 10) { state() == Native.SAVING }
-        until("the phone to go on", 60) { state() == Native.RUNNING }
+        until("the phone to stand still", 10) { state() == Numbers.SAVING }
+        until("the phone to go on", 60) { state() == Numbers.RUNNING }
         println("the phone stood still until ${(System.nanoTime() - began) / 1_000_000} ms after the export began")
-        assertEquals(Native.JOB_DONE, jobIsOver(job))
+        assertEquals(Numbers.JOB_DONE, jobIsOver(job))
         println("exported in ${(System.nanoTime() - began) / 1_000_000} ms, ${file.length() / 1000} KB")
         assertEquals("", Native.jobResult(job))
         assertFailsWith<IllegalStateException> { Native.jobResult(job) }
@@ -366,14 +366,14 @@ class NativeTest {
         assertTrue(Json.parseToJsonElement(Native.lookIntoPhone(File(folder, "here.jpg").path)).text("problem").endsWith("."))
         val stopped = Native.importPhone(file.path, "Stopped", true, null, false)
         Native.cancelJob(stopped)
-        assertEquals(Native.JOB_CANCELLED, jobIsOver(stopped))
+        assertEquals(Numbers.JOB_CANCELLED, jobIsOver(stopped))
         val refused = Native.importPhone(file.path, "x", false, id, false)
-        assertEquals(Native.JOB_FAILED, jobIsOver(refused))
+        assertEquals(Numbers.JOB_FAILED, jobIsOver(refused))
         println(assertFailsWith<IOException> { Native.jobResult(refused) }.message)
         assertEquals(1, list().size)
 
         val import = Native.importPhone(file.path, "From a file", true, null, false)
-        assertEquals(Native.JOB_DONE, jobIsOver(import))
+        assertEquals(Numbers.JOB_DONE, jobIsOver(import))
         println("exported and imported after ${(System.nanoTime() - began) / 1_000_000} ms")
         val copy = Native.jobResult(import)
         // The compiled code belongs to the phone here and goes nowhere.
@@ -386,21 +386,21 @@ class NativeTest {
         if (learned.exists()) learned.writeBytes(learned.readBytes().also { it[it.size / 2]++ })
         val other = Running(Native.openPhone(copy))
         Native.start(other.phone)
-        other.until("a start from the file", 60) { other.state() == Native.RUNNING }
+        other.until("a start from the file", 60) { other.state() == Numbers.RUNNING }
         Thread.sleep(5000) // its wallpaper comes last, before that the home screen is white, too
         val screen = other.still()
         System.getProperty("nemu.picture")?.let { File("$it-import").writeBytes(screen) }
         // "Contact service" stands on a white screen.
         assertTrue((0 until screen.size / 4).count { p -> (0..2).all { screen[4 * p + it] == (-1).toByte() } } < screen.size / 8)
-        Native.plugCable(other.phone, Native.END_NEMU, null)
-        other.cableIs(Native.CABLE_FILES)
+        Native.plugCable(other.phone, Numbers.END_NEMU, null)
+        other.cableIs(Numbers.CABLE_FILES)
         other.cardIsThere()
         assertTrue("first.jpg" in other.names(true, ""))
         Native.save(other.phone)
         val both = code.list().orEmpty().size
         Native.delete(copy)
         assertTrue(!File(code, copy).exists() && both == 2 * code.list().orEmpty().size)
-        assertTrue(state() in listOf(Native.RUNNING, Native.SLEEPING))
+        assertTrue(state() in listOf(Numbers.RUNNING, Numbers.SLEEPING))
         assertTrue(file.delete())
     }
 
@@ -409,8 +409,8 @@ class NativeTest {
         println("addresses: $here")
         assertEquals("this" to "127.0.0.1", here.first())
         fun cable() = Json.parseToJsonElement(Native.texts(this.phone)).jsonObject.getValue("cable").jsonObject
-        Native.plugCable(this.phone, Native.END_COMPUTER, null)
-        cableIs(Native.CABLE_WAITING)
+        Native.plugCable(this.phone, Numbers.END_COMPUTER, null)
+        cableIs(Numbers.CABLE_WAITING)
         assertEquals("127.0.0.1", cable().text("address"))
 
         // Ask for the phone as usbip does.
@@ -418,38 +418,38 @@ class NativeTest {
         Socket("127.0.0.1", port).use { socket ->
             socket.soTimeout = 20_000
             Thread.sleep(3000)
-            val bus = Native.BUS_ID.toByteArray().copyOf(32)
+            val bus = Numbers.BUS_ID.toByteArray().copyOf(32)
             socket.getOutputStream().write(byteArrayOf(1, 0x11, 0x80.toByte(), 3, 0, 0, 0, 0) + bus)
             val answer = socket.getInputStream().readNBytes(8)
             assertEquals(listOf<Byte>(1, 0x11, 0, 3, 0, 0, 0, 0), answer.toList())
-            cableIs(Native.CABLE_CONNECTED)
+            cableIs(Numbers.CABLE_CONNECTED)
             assertEquals("127.0.0.1", cable().text("computer"))
-            Native.plugCable(this.phone, Native.END_COMPUTER, "127.0.0.1")
+            Native.plugCable(this.phone, Numbers.END_COMPUTER, "127.0.0.1")
             Thread.sleep(300)
-            assertEquals(Native.CABLE_CONNECTED, status.also { state() }[Native.CABLE])
-            Native.plugCable(this.phone, Native.END_COMPUTER, "127.0.0.2")
+            assertEquals(Numbers.CABLE_CONNECTED, status.also { state() }[Numbers.CABLE])
+            Native.plugCable(this.phone, Numbers.END_COMPUTER, "127.0.0.2")
             until("the end of the connection", 10) { "127.0.0.2" in Native.texts(this.phone) }
             assertEquals(-1, socket.getInputStream().readAllBytes().let { socket.getInputStream().read() })
         }
         assertFailsWith<java.net.ConnectException> { Socket("127.0.0.1", port) }
         for (wrong in listOf("0.0.0.0", "192.0.2.1")) {
-            Native.plugCable(this.phone, Native.END_COMPUTER, wrong)
-            until("a refusal", 10) { "cableError" in Native.texts(this.phone) && state() >= 0 && status[Native.CABLE] == Native.CABLE_OUT }
-            Native.plugCable(this.phone, Native.END_NOTHING, null)
+            Native.plugCable(this.phone, Numbers.END_COMPUTER, wrong)
+            until("a refusal", 10) { "cableError" in Native.texts(this.phone) && state() >= 0 && status[Numbers.CABLE] == Numbers.CABLE_OUT }
+            Native.plugCable(this.phone, Numbers.END_NOTHING, null)
             until("no error", 10) { "cableError" !in Native.texts(this.phone) }
         }
 
         // It stays plugged in during a restart, and what was asked before ends.
-        Native.plugCable(this.phone, Native.END_NEMU, null)
-        cableIs(Native.CABLE_FILES)
+        Native.plugCable(this.phone, Numbers.END_NEMU, null)
+        cableIs(Numbers.CABLE_FILES)
         val big = Native.listFiles(this.phone, false, "")
         Native.restart(this.phone)
         result(big)
-        cableIs(Native.CABLE_CONNECTING)
-        cableIs(Native.CABLE_FILES)
-        Native.plugCable(this.phone, Native.END_NOTHING, null)
-        cableIs(Native.CABLE_OUT)
-        until("the start", 60) { state() == Native.RUNNING }
+        cableIs(Numbers.CABLE_CONNECTING)
+        cableIs(Numbers.CABLE_FILES)
+        Native.plugCable(this.phone, Numbers.END_NOTHING, null)
+        cableIs(Numbers.CABLE_OUT)
+        until("the start", 60) { state() == Numbers.RUNNING }
     }
 
     private fun twoRunAtOnce(first: String, one: Running, model: String) {
@@ -460,22 +460,22 @@ class NativeTest {
         assertNotEquals(seen, Native.waitForPhones(seen, 5000))
         val other = Running(Native.openPhone(id))
         Native.start(other.phone)
-        other.until("a second phone", 60) { other.state() == Native.RUNNING }
+        other.until("a second phone", 60) { other.state() == Numbers.RUNNING }
         Thread.sleep(3000)
-        assertEquals(listOf(Native.RUNNING, Native.RUNNING), listOf(one.state(), other.state()))
-        println("clocks of two phones: ${one.status[Native.CLOCK]} and ${other.status[Native.CLOCK]} %")
+        assertEquals(listOf(Numbers.RUNNING, Numbers.RUNNING), listOf(one.state(), other.state()))
+        println("clocks of two phones: ${one.status[Numbers.CLOCK]} and ${other.status[Numbers.CLOCK]} %")
         val imeis = list().map { it.text("imei") }
         assertEquals(2, imeis.toSet().size)
 
         // Erased while it runs: it stays open and is off. Deleted: closed.
         Native.erase(id)
-        assertEquals(Native.OFF, other.state())
+        assertEquals(Numbers.OFF, other.state())
         val closed = Thread { while (Native.waitForChange(other.phone, 0, 100) != -1L) Thread.sleep(1) }.apply { start() }
         Native.delete(id)
         closed.join(5000)
         assertTrue(!closed.isAlive, "who waits hears that it is closed")
         assertFailsWith<IllegalStateException> { other.state() }
-        assertEquals(Native.RUNNING, one.state())
+        assertEquals(Numbers.RUNNING, one.state())
         assertFailsWith<IOException> { Native.add("XYZ-1", null, null, "Old", "skin") }
         Native.delete(Native.add(model, null, null, "Never started", "skin"))
 
@@ -496,7 +496,7 @@ class NativeTest {
     private fun mistakesAreExceptions(phone: Long) {
         for (wrong in listOf(0L, -1L, Long.MAX_VALUE)) {
             val calls = listOf<() -> Unit>(
-                { Native.status(wrong, IntArray(Native.STATUS_SIZE)) },
+                { Native.status(wrong, IntArray(Numbers.STATUS_SIZE)) },
                 { Native.texts(wrong) },
                 { Native.dismissNotice(wrong) },
                 { Native.picture(wrong, ByteBuffer.allocateDirect(1 shl 20), 0) },
@@ -510,7 +510,7 @@ class NativeTest {
                 { Native.save(wrong) },
                 { Native.setTarget(wrong, 100) },
                 { Native.key(wrong, 0, true) },
-                { Native.plugCable(wrong, Native.END_NEMU, null) },
+                { Native.plugCable(wrong, Numbers.END_NEMU, null) },
                 { Native.listFiles(wrong, true, "") },
                 { Native.progress(wrong, LongArray(2)) },
                 { Native.results(wrong) },
@@ -527,14 +527,14 @@ class NativeTest {
         assertFailsWith<RuntimeException> { Native.status(phone, IntArray(3)) }
         assertFailsWith<IllegalStateException> { Native.change("x", "no JSON") }
         assertFailsWith<IllegalStateException> { Native.plugCable(phone, 3, null) }
-        assertFailsWith<IllegalStateException> { Native.plugCable(phone, Native.END_COMPUTER, "here") }
+        assertFailsWith<IllegalStateException> { Native.plugCable(phone, Numbers.END_COMPUTER, "here") }
         assertFailsWith<IllegalStateException> { Native.writeContact(phone, null, null) }
         assertFailsWith<IOException> { Native.copyToPhone(phone, "/not/there", true, "x") }
         assertFailsWith<IOException> { Native.copyFromPhone(phone, true, "x", "/not/there/x") }
         assertFailsWith<IOException> { Native.change("../..", "{}") }
         assertFailsWith<IOException> { Native.openPhone("") }
         val odd = Native.oddities("490154203237518", "FF:FF:FF:FF:FF:FF", "ABC", "NEMU34408067121")
-        assertEquals(Native.IMEI_LOCKS or Native.BLUETOOTH_ODD or Native.SERIAL_UNFIT, odd)
+        assertEquals(Numbers.IMEI_LOCKS or Numbers.BLUETOOTH_ODD or Numbers.SERIAL_UNFIT, odd)
         val (imei, bluetooth, serial, long) = Native.newIdentity("RM-561")
         assertEquals(0, Native.oddities(imei, bluetooth, serial, long))
     }

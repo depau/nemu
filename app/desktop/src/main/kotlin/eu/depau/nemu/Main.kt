@@ -186,7 +186,7 @@ private class Desk(private val data: File) {
         } catch (_: java.net.UnknownHostException) {
             ""
         }
-        phones.setUp(data, cacheFolder(), bundled, File(data, "skins"), computer, null)
+        phones.setUp(data.path, cacheFolder()?.path, bundled?.path, { FileSkins(File(data, "skins"), it) }, computer, null)
         phones.translate(!start.noJit)
         phones.quickStart(start.quickStart || preferences.boolean(QUICK_START, false))
         follow(start)
@@ -227,7 +227,7 @@ private class Desk(private val data: File) {
             if (start.card != null) throw Refused("there is no phone for the card; make one with --phone")
             return home()
         }
-        start.card?.let { phones.putCard(phone, it) }
+        start.card?.let { phones.putCard(phone, it.path) }
         show(phone, start = true)
     }
 

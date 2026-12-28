@@ -4,17 +4,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.graphics.ImageBitmap
-import java.io.IOException
-import java.nio.ByteBuffer
-import java.text.DateFormat
-import java.util.Calendar
-import java.util.Date
+import kotlin.concurrent.Volatile
 import kotlin.math.roundToInt
+import kotlin.time.Clock
+import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -28,14 +24,6 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
-
-/** A picture of the phone that can be drawn, filled from rows of red, green, blue and 255. */
-internal interface Lcd {
-    val bitmap: ImageBitmap
-    fun set(pixels: ByteBuffer)
-}
-
-internal expect fun newLcd(width: Int, height: Int): Lcd
 
 /** A phone that is open on the native side. It lives longer than the screen that shows it. */
 class NativePhone internal constructor(
@@ -57,8 +45,8 @@ class NativePhone internal constructor(
         private set
     override var serial by mutableLongStateOf(0)
         private set
-    private var lcd by mutableStateOf(newLcd(model.width, model.height))
-    override val picture get() = lcd.bitmap
+    private var display by mutableStateOf(Display(model.width, model.height))
+    override val picture get() = display.bitmap
     internal val nativeFiles = NativeFiles(handle)
     override val files: PhoneFiles get() = nativeFiles
 
@@ -68,14 +56,13 @@ class NativePhone internal constructor(
     override val messages = notices.receiveAsFlow()
 
     private var savedAt = entry.savedAt
-    private val numbers = IntArray(Native.STATUS_SIZE)
-    private var pixels = ByteBuffer.allocateDirect(model.width * model.height * 4)
+    private val numbers = IntArray(Numbers.STATUS_SIZE)
     private var shown = 0
     private var texts = 0
     private var crash: String? = null
 
     // For the pictures in a second.
-    private var second = 0L
+    private var second = TimeSource.Monotonic.markNow()
     private var then = 0
 
     init {
@@ -96,30 +83,26 @@ class NativePhone internal constructor(
     /** Its model file may be another one now. */
     private fun boots() {
         val new = entry().model
-        if (new.width != model.width || new.height != model.height) {
-            pixels = ByteBuffer.allocateDirect(new.width * new.height * 4)
-            lcd = newLcd(new.width, new.height)
-        }
+        if (new.width != model.width || new.height != model.height) display = Display(new.width, new.height)
         model = new
     }
 
     private fun read() {
         Native.status(handle, numbers)
-        nativeFiles.look(numbers[Native.RESULTS])
-        val flags = numbers[Native.FLAGS]
-        val state = PhoneState.entries[numbers[Native.STATE]]
+        nativeFiles.look(numbers[Numbers.RESULTS])
+        val flags = numbers[Numbers.FLAGS]
+        val state = PhoneState.entries[numbers[Numbers.STATE]]
         if (state == PhoneState.STARTING && status.state != PhoneState.STARTING) boots()
-        device.status(numbers[Native.VIBRA], flags and Native.SOUNDS != 0, !state.awake)
-        if (seen && numbers[Native.PICTURE] != shown) {
-            shown = Native.picture(handle, pixels, shown)
-            lcd.set(pixels)
+        device.status(numbers[Numbers.VIBRA], flags and Numbers.SOUNDS != 0, !state.awake)
+        if (seen && numbers[Numbers.PICTURE] != shown) {
+            shown = display.read(handle, shown)
             serial++
         }
         var pictures = status.pictures
-        val now = System.nanoTime()
-        if (now - second >= 900_000_000) {
-            pictures = ((shown - then) * 1e9 / (now - second)).roundToInt().coerceAtMost(999)
-            second = now
+        val passed = second.elapsedNow().inWholeNanoseconds
+        if (passed >= 900_000_000) {
+            pictures = ((shown - then) * 1e9 / passed).roundToInt().coerceAtMost(999)
+            second = TimeSource.Monotonic.markNow()
             then = shown
         }
         var error = status.saveError
@@ -128,8 +111,8 @@ class NativePhone internal constructor(
         var (serial, serialError) = status.serial to status.serialError
         var rings = status.rings
         var inRange = status.inRange
-        if (numbers[Native.TEXTS] != texts) {
-            texts = numbers[Native.TEXTS]
+        if (numbers[Numbers.TEXTS] != texts) {
+            texts = numbers[Numbers.TEXTS]
             val new = Json.parseToJsonElement(Native.texts(handle)).jsonObject
             error = new.textOrNull("saveError")
             savedAt = new.long("savedAt")
@@ -155,54 +138,50 @@ class NativePhone internal constructor(
         Native.cameraNotice(handle)?.let(notices::trySend)
         if (state != status.state) crumb("phone", "${model.id} $state")
         status = PhoneStatus(
-            state, numbers[Native.SPEED], numbers[Native.CLOCK], numbers[Native.TARGET], numbers[Native.MEGAHERTZ],
-            pictures, flags and Native.LIT != 0, flags and Native.LIGHT != 0,
-            if (state == PhoneState.PAUSED) status.unlit else state == PhoneState.SLEEPING && flags and Native.LIT == 0,
-            flags and Native.WANTS_CAMERA != 0, flags and Native.WANTS_MICROPHONE != 0,
-            flags and Native.SOUNDS != 0, flags and Native.RESTS != 0, flags and Native.PAUSED_BY_USER != 0, rings,
-            flags and Native.REFUSES_IMEI != 0, flags and Native.NEEDS_RESTART != 0,
-            startError, error, numbers[Native.NOT_SAVED], Cable.entries[numbers[Native.CABLE]], lent, cableError, serial, serialError,
-            flags and Native.CARD != 0, inRange,
+            state, numbers[Numbers.SPEED], numbers[Numbers.CLOCK], numbers[Numbers.TARGET], numbers[Numbers.MEGAHERTZ],
+            pictures, flags and Numbers.LIT != 0, flags and Numbers.LIGHT != 0,
+            if (state == PhoneState.PAUSED) status.unlit else state == PhoneState.SLEEPING && flags and Numbers.LIT == 0,
+            flags and Numbers.WANTS_CAMERA != 0, flags and Numbers.WANTS_MICROPHONE != 0,
+            flags and Numbers.SOUNDS != 0, flags and Numbers.RESTS != 0, flags and Numbers.PAUSED_BY_USER != 0, rings,
+            flags and Numbers.REFUSES_IMEI != 0, flags and Numbers.NEEDS_RESTART != 0,
+            startError, error, numbers[Numbers.NOT_SAVED], Cable.entries[numbers[Numbers.CABLE]], lent, cableError, serial, serialError,
+            flags and Numbers.CARD != 0, inRange,
             if (videoStarted && !videoStopRequested) recordingAt().coerceAtLeast(1) else 0,
-            videoJob != null && (!videoStarted || videoStopRequested || recordingState() and Native.REC_RUNS == 0),
+            videoJob != null && (!videoStarted || videoStopRequested || recordingState() and Numbers.REC_RUNS == 0),
         )
     }
 
     /** What reads or writes files. Its errors are for the user. */
-    private fun slowly(work: () -> Unit) {
-        scope.launch(Dispatchers.IO) {
+    private fun later(work: suspend () -> Unit) {
+        scope.launch(slow) {
             try {
-                work()
-            } catch (e: IOException) {
-                notices.trySend("That did not work: ${e.message}.")
+                slowly(work)
+            } catch (e: Refused) {
+                notices.trySend("That did not work: ${e.reason}.")
             }
         }
     }
 
     override fun savedAgo(): String? {
         if (savedAt == 0L) return null
-        val minutes = (System.currentTimeMillis() - savedAt) / 60_000
+        val minutes = (Clock.System.now().toEpochMilliseconds() - savedAt) / 60_000
         return when {
             minutes < 1 -> "just now"
             minutes < 60 -> "$minutes min ago"
             minutes < 24 * 60 -> "${minutes / 60} h ago"
-            else -> "on ${DateFormat.getDateInstance().format(Date(savedAt))}"
+            else -> "on ${localDay(savedAt)}"
         }
     }
 
     override fun lost(): String {
         if (savedAt == 0L) return if (entry().hasStorage) "It starts again as it came with the app." else "It starts again empty."
-        val midnight = Calendar.getInstance().apply {
-            for (field in listOf(Calendar.HOUR_OF_DAY, Calendar.MINUTE, Calendar.SECOND, Calendar.MILLISECOND)) set(field, 0)
-        }.timeInMillis
-        val time = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(savedAt))
-        val day = if (savedAt >= midnight) "today" else "on ${DateFormat.getDateInstance().format(Date(savedAt))}"
-        return "Everything since $time $day is lost."
+        val day = if (savedAt >= midnight()) "today" else "on ${localDay(savedAt)}"
+        return "Everything since ${localTime(savedAt)} $day is lost."
     }
 
     override fun key(key: Key, down: Boolean) = Native.key(handle, model.keys.getValue(key), down)
     override fun start() = Native.start(handle)
-    override fun resetImeiAndStart() = slowly {
+    override fun resetImeiAndStart() = later {
         Native.change(id, buildJsonObject { put("imei", Native.newIdentity(model.id)[0]) }.toString())
         Native.start(handle)
     }
@@ -230,11 +209,6 @@ class NativePhone internal constructor(
 
     override fun switchSerial(on: Boolean) = Native.switchSerial(handle, on)
 
-    /** See [Native.cameraFrame]. */
-    fun cameraFrame(
-        y: ByteBuffer, u: ByteBuffer, v: ByteBuffer, width: Int, height: Int, yStride: Int, uvStride: Int, uvPixelStride: Int, rotation: Int,
-    ) = Native.cameraFrame(handle, y, u, v, width, height, yStride, uvStride, uvPixelStride, rotation)
-
     /** Whether it is on the screen. If not, its pictures are not drawn. */
     var seen = true
         set(value) {
@@ -257,9 +231,6 @@ class NativePhone internal constructor(
     fun tell(text: String) {
         notices.trySend(text)
     }
-
-    /** See [Native.hear]. */
-    fun hear(samples: ShortArray, count: Int) = Native.hear(handle, samples, count)
 
     private var videoJob: Job? = null
     private var videoError: String? = null
@@ -323,24 +294,20 @@ class NativePhone internal constructor(
     }
 
     /**
-     * Record what the phone shows and plays, or end that, see [Native.record]. All the functions
-     * below belong to the one that writes the video, on a thread of its own.
+     * Record what the phone shows and plays, or end that, see [Native.record]. The one that
+     * writes the video has a thread of its own.
      */
     fun record(on: Boolean) = Native.record(handle, on)
     fun recordingAt() = Native.recordingAt(handle)
-    fun recordingShape() = Native.recordingShape(handle)
-    fun takeRecording(out: ByteBuffer, at: LongArray) = Native.takeRecording(handle, out, at)
-    fun takeRecordingSound(out: ShortArray, at: LongArray) = Native.takeRecordingSound(handle, out, at)
     fun recordingState() = Native.recordingState(handle)
-    fun recordingFailed() = Native.recordingFailed(handle)
 
     /** Before the app may be ended. A failure shows in [status]. */
     fun save() {
-        scope.launch(Dispatchers.IO) {
+        scope.launch(slow) {
             try {
-                Native.save(handle)
-            } catch (e: IOException) {
-                println("$id is not saved: ${e.message}")
+                slowly { Native.save(handle) }
+            } catch (e: Refused) {
+                println("$id is not saved: ${e.reason}")
             } catch (_: IllegalStateException) {
                 // It was closed or deleted just now.
             }

@@ -1,11 +1,6 @@
 package eu.depau.nemu
 
 import androidx.compose.ui.graphics.ImageBitmap
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Locale
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -17,9 +12,8 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.jetbrains.compose.resources.decodeToImageBitmap
 
 internal fun receivedMessage(json: JsonObject): Message {
-    val time = Instant.ofEpochMilli(json.long("at")).atZone(ZoneId.systemDefault())
     return Message(
-        json.text("id"), json.text("from"), json.text("name"), DateTimeFormatter.ofPattern("d MMM · HH:mm", Locale.ENGLISH).format(time),
+        json.text("id"), json.text("from"), json.text("name"), dayAndTime(json.long("at")),
         json.text("kind"), json.text("text"), json.boolean("complete"),
         (json["notes"] as? JsonArray).orEmpty().map { pair ->
             val note = pair.jsonArray
@@ -32,7 +26,7 @@ internal fun receivedMessage(json: JsonObject): Message {
 }
 
 /** The same with the parts of a multimedia message, its pictures decoded. Off the thread of the user. */
-internal suspend fun multimediaMessage(json: JsonObject): Message = withContext(Dispatchers.IO) {
+internal suspend fun multimediaMessage(json: JsonObject): Message = withContext(slow) {
     receivedMessage(json).copy(
         // The host never lists them; here the presentation and texts that are already in the text stay out.
         attachments = (json["parts"] as? JsonArray).orEmpty().map { part(it.jsonObject) }
@@ -47,9 +41,9 @@ private val PICTURES = setOf("image/jpeg", "image/png", "image/gif")
 
 /** A picture of a file that a phone has sent, or null: not a picture, damaged, or too large. Only what is
  *  inside decides, never what the phone said the file is. */
-internal actual suspend fun filePicture(type: String, path: String): ImageBitmap? = withContext(Dispatchers.IO) {
+internal actual suspend fun filePicture(type: String, path: String): ImageBitmap? = withContext(slow) {
     try {
-        val bytes = java.io.File(path).readBytes()
+        val bytes = readFile(path)!!
         val (width, height) = pictureSize(bytes) // a stranger's file may be anything: ask, do not decode it whole
         if (width in 1..MAX_SIDE && height in 1..MAX_SIDE) bytes.decodeToImageBitmap() else null
     } catch (_: Exception) { null }

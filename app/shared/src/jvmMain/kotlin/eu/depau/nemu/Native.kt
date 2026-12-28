@@ -107,93 +107,8 @@ internal object Native {
      */
     external fun waitForChange(phone: Long, seen: Long, millis: Int): Long
 
-    /** Fill [out] with [STATUS_SIZE] numbers, at the places below. Allocates nothing. */
+    /** Fill [out] with [Numbers.STATUS_SIZE] numbers, at the places below. Allocates nothing. */
     external fun status(phone: Long, out: IntArray)
-
-    const val STATE = 0
-    /** Of the processor, in percent of a real phone, over the last second. */
-    const val SPEED = 1
-    /** Of the phone's clock, the same way. Below 97, say that it runs slow. */
-    const val CLOCK = 2
-    /** What [setTarget] was given. */
-    const val TARGET = 3
-    /** Million instructions in the last second. */
-    const val MEGAHERTZ = 4
-    /** The drive of the vibra motor, -32768 to 32767. 0 = off, below 0 it brakes. 0 when the phone stands still. */
-    const val VIBRA = 5
-    /** The count that [picture] returns. */
-    const val PICTURE = 6
-    /** Changes when [texts] has something new. */
-    const val TEXTS = 7
-    /** How often the phone could not be saved when it was to restart or turn off, so that it stayed on. */
-    const val NOT_SAVED = 8
-    /** Bits, see below. */
-    const val FLAGS = 9
-    /** Where the USB cable is, one of the CABLE_ values. */
-    const val CABLE = 10
-    /** Changes when [results] has something new. */
-    const val RESULTS = 11
-    const val STATUS_SIZE = 12
-
-    // Values of STATE.
-    const val OFF = 0
-    /** It takes no keys yet, and runs as fast as it can until it is heard. See [LIT]. */
-    const val STARTING = 1
-    const val RUNNING = 2
-    /** The firmware has switched the display off. */
-    const val SLEEPING = 3
-    const val PAUSED = 4
-    /** While it restarts or turns off. */
-    const val SAVING = 5
-    /** Its last picture is still there. [start] goes on from its last save. */
-    const val CRASHED = 6
-
-    // Bits in FLAGS.
-    /** It makes a sound now: music, voice or a tone. */
-    const val SOUNDS = 1
-    /** The sound is music or voice, not only a tone. */
-    const val MUSIC = 2
-    /** It is off because its firmware switched it off, not the user in Nemu. */
-    const val OFF_BY_ITSELF = 4
-    /** Something was changed that the phone only reads at its start. */
-    const val NEEDS_RESTART = 8
-    /** It went off by itself because it does not accept its IMEI. */
-    const val REFUSES_IMEI = 16
-    /** [playSound] is on, but there is no sound device. */
-    const val NO_SOUND = 32
-    /** The memory card is in the phone, or will be when it starts. */
-    const val CARD = 64
-    /** The phone's Bluetooth is on. */
-    const val BLUETOOTH = 128
-    /**
-     * It is [PAUSED], but not by its user: it is connected over Bluetooth with a phone that stands still,
-     * see `waitsFor` in [texts]. It goes on by itself, or with [continueAlone].
-     */
-    const val WAITS = 256
-    /** The display is on. Already while the phone is [STARTING]: show [picture] then, for the phone's animation. */
-    const val LIT = 512
-    /** The light of the display and the keys is on. A display like that of the 3310 can be read without it, too. */
-    const val LIGHT = 1024
-    /**
-     * The phone's camera is on: give it what the camera sees, with [cameraFrame] on Android, while on a computer
-     * [lookThroughCamera] does that by itself. It goes off about a second after the phone has switched the camera off,
-     * and while the phone is paused. Never without "camera" in `can`, see [models].
-     */
-    const val WANTS_CAMERA = 2048
-    /** It is [PAUSED] because of [rest], and saved, so that this device may sleep now. */
-    const val RESTS = 4096
-    /** It is [PAUSED] by its user, see [pause]. It may rest, too. */
-    const val PAUSED_BY_USER = 8192
-    /**
-     * The phone listens to its microphone: give it what the one of this device hears, with [hear]. Not while it is paused.
-     * On a computer Nemu does that by itself while [playSound] is on.
-     */
-    const val WANTS_MICROPHONE = 16384
-
-    /** Bits of [recordingState]. */
-    const val REC_RUNS = 1 shl 15
-    const val REC_DRAINED = 1 shl 16
-    const val REC_FAILED = 1 shl 17
 
     /**
      * Rare things, as JSON. Only the keys that there is something to say about:
@@ -215,7 +130,7 @@ internal object Native {
      * - `adapter`: the phone uses a USB adapter for its Bluetooth, so it has no `inRange`. `{"links": 1, "problem": null}`:
      *   with how many devices it is connected, and why it has no Bluetooth, as in [adapters]. When the problem
      *   begins, there is a `notice`, too. Once the adapter is there again, the phone's Bluetooth goes on by itself.
-     * - `waitsFor`: with [WAITS], `{"phone": "Snake phone", "device": "Pixel 9", "paused": true}`. If it
+     * - `waitsFor`: with [Numbers.WAITS], `{"phone": "Snake phone", "device": "Pixel 9", "paused": true}`. If it
      *   is not `paused`, nothing is heard from the other phone any more.
      * - `crash`: why the phone crashed, for a log.
      * - `notice`: a whole sentence to show once, such as "The alarm at 07:00 was missed." It stays
@@ -237,7 +152,7 @@ internal object Native {
     external fun picture(phone: Long, out: ByteBuffer, seen: Int): Int
 
     /**
-     * What the camera sees now, while [WANTS_CAMERA]. The planes are those of Android's `YUV_420_888`, as direct buffers with
+     * What the camera sees now, while [Numbers.WANTS_CAMERA]. The planes are those of Android's `YUV_420_888`, as direct buffers with
      * the strides in bytes; the last row of each may end with its last pixel. They are copied, in about a millisecond, from
      * whatever thread this is.
      *
@@ -255,7 +170,7 @@ internal object Native {
 
     /**
      * Fill [out] with the next sound, 48 kHz, left and right in turn, for a thread that plays it. Returns
-     * [SOUNDS] and [MUSIC]. Silence while the phone is paused or off.
+     * [Numbers.SOUNDS] and [Numbers.MUSIC]. Silence while the phone is paused or off.
      */
     external fun sound(phone: Long, out: ShortArray): Int
 
@@ -279,7 +194,7 @@ internal object Native {
     external fun cameraNotice(phone: Long): String?
 
     /**
-     * What the microphone has heard since the last call, while [WANTS_MICROPHONE]: the first [count] of [samples], 8000 in a
+     * What the microphone has heard since the last call, while [Numbers.WANTS_MICROPHONE]: the first [count] of [samples], 8000 in a
      * second, one channel, some 20 ms at a time, from whatever thread this is. Until the first call, or if there never is one,
      * the phone hears silence, and its recorder goes on.
      */
@@ -287,7 +202,7 @@ internal object Native {
 
     /**
      * Boot the phone from its storage, or as a new one. After a crash it goes on from its last save.
-     * Nothing happens if it is on. If it cannot start it is [OFF] again, and [texts] has a `startError`.
+     * Nothing happens if it is on. If it cannot start it is [Numbers.OFF] again, and [texts] has a `startError`.
      */
     external fun start(phone: Long)
 
@@ -334,7 +249,7 @@ internal object Native {
     external fun takeRecordingSound(phone: Long, out: ShortArray, at: LongArray): Int
 
     /**
-     * Where the recording is, as bits: [REC_RUNS], [REC_DRAINED] and [REC_FAILED]. Drained means it is
+     * Where the recording is, as bits: [Numbers.REC_RUNS], [Numbers.REC_DRAINED] and [Numbers.REC_FAILED]. Drained means it is
      * over and everything has been taken; the writer may stop and tell the user that the video is saved,
      * unless it failed, when [recordingFailed] says why.
      */
@@ -345,7 +260,7 @@ internal object Native {
 
     /**
      * Let the phone stand still while nobody needs it, or let it go on, apart from the user's [pause]: it stands
-     * still for either. This also works while it starts. It is saved before, and [RESTS] says when all is done; if it
+     * still for either. This also works while it starts. It is saved before, and [Numbers.RESTS] says when all is done; if it
      * cannot be saved, there is a `saveError`, and it rests all the same. With nobody in Bluetooth range it closes
      * its network ports, as with [pause]; they reopen automatically when it goes on.
      *
@@ -358,10 +273,10 @@ internal object Native {
     /** Do not wait any more for the phone in `waitsFor`: end the Bluetooth connection with it. */
     external fun continueAlone(phone: Long)
 
-    /** Save the phone and boot it again. If it cannot be saved it stays on, see [NOT_SAVED]. */
+    /** Save the phone and boot it again. If it cannot be saved it stays on, see [Numbers.NOT_SAVED]. */
     external fun restart(phone: Long)
 
-    /** Save the phone and turn it off. If it cannot be saved it stays on, see [NOT_SAVED]. */
+    /** Save the phone and turn it off. If it cannot be saved it stays on, see [Numbers.NOT_SAVED]. */
     external fun turnOff(phone: Long)
 
     /**
@@ -371,14 +286,12 @@ internal object Native {
     @Throws(IOException::class)
     external fun save(phone: Long)
 
-    /** The speed of the processor in percent, or [NO_LIMIT]. 100 after [openPhone]. */
+    /** The speed of the processor in percent, or [Numbers.NO_LIMIT]. 100 after [openPhone]. */
     external fun setTarget(phone: Long, percent: Int)
-
-    const val NO_LIMIT = 1000
 
     /**
      * Press or release a key, by its number in [models]. Several can be down at once. The phone sees each press for at least 100 ms.
-     * Presses are ignored unless the phone is [RUNNING] or [SLEEPING]; releases never.
+     * Presses are ignored unless the phone is [Numbers.RUNNING] or [Numbers.SLEEPING]; releases never.
      */
     external fun key(phone: Long, key: Int, down: Boolean)
 
@@ -386,9 +299,9 @@ internal object Native {
 
     /**
      * Plug the cable of a phone into something else, only when the user asks for it. It stays there during a
-     * restart. [CABLE] tells how it goes on, and `cableError` in [texts] if it did not work.
+     * restart. [Numbers.CABLE] tells how it goes on, and `cableError` in [texts] if it did not work.
      *
-     * With [END_COMPUTER] Nemu listens on [address], one of [addresses], or for null only on this device.
+     * With [Numbers.END_COMPUTER] Nemu listens on [address], one of [addresses], or for null only on this device.
      * **Everybody who reaches the address gets the phone; there is no password.** So any other address
      * than that of this device is only for a user who has chosen it. Another address ends the connection of
      * a computer; the same one changes nothing.
@@ -402,32 +315,6 @@ internal object Native {
      * why there is none.
      */
     external fun switchSerial(phone: Long, on: Boolean)
-
-    const val END_NOTHING = 0
-    const val END_COMPUTER = 1
-    const val END_NEMU = 2
-
-    // Values of CABLE.
-    const val CABLE_OUT = 0
-    const val CABLE_WAITING = 1
-    const val CABLE_CONNECTED = 2
-    /**
-     * This device does not have the chosen address any more. When it comes back, so does the cable. Nemu
-     * never takes another address by itself.
-     */
-    const val CABLE_NO_NETWORK = 3
-    /** The others are with Nemu at the end of the cable. The phone is not ready yet. */
-    const val CABLE_CONNECTING = 4
-    /** The functions for files and contacts work. */
-    const val CABLE_FILES = 5
-    /** The user has chosen "Data storage" on the phone. */
-    const val CABLE_STORAGE = 6
-    /** The user has chosen "Printing & media" on the phone. */
-    const val CABLE_MEDIA = 7
-    const val CABLE_UNKNOWN = 8
-
-    /** USB/IP calls the phone this at each address and port. */
-    const val BUS_ID = "1-1"
 
     /**
      * The addresses of this device that the user can choose from, as JSON, the best first:
@@ -616,7 +503,7 @@ internal object Native {
     /** The user has left the page. What is not finished ends, also for the other device. */
     external fun endExchange()
 
-    // ---- Files and contacts over the cable, with [CABLE_FILES] ----
+    // ---- Files and contacts over the cable, with [Numbers.CABLE_FILES] ----
     //
     // Each function returns the number of its request, from 1 on. Its result comes later, see [results]. The
     // phone does one after the other, and nothing while it is paused. Requests end with the error `gone`
@@ -770,7 +657,7 @@ internal object Native {
      *   `realIncoming` the app can put real texts into the phone, see [realTextCame]. Emergency and other short
      *   numbers are never sent out.
      * - `adapter`: the `id` of the USB adapter that is the phone's Bluetooth, see [adapters], or "" for none.
-     * - `card`: the memory card is in the phone. If that did not work, [CARD] is not set and there is a
+     * - `card`: the memory card is in the phone. If that did not work, [Numbers.CARD] is not set and there is a
      *   `cardError`.
      * - `cardFile`: the image that the user has chosen as the card, or "" for the phone's own.
      * - `cardSize`: the bytes that the card, that file or its own, really takes on this disk, 0 without one: about
@@ -824,7 +711,7 @@ internal object Native {
     /**
      * Change what [fields] names, a JSON object with some of `name`, `skin`, `fakeSim`, `fakeNetwork`, `internet`, `httpsProxy`, `imei`, `bluetooth`,
      * `serial`, `longSerial`, `card`, `cardFile`, `adapter`, and those below. `fakeSim`, `fakeNetwork`, `internet`, `httpsProxy`, `adapter` and the identifiers count from the phone's next start,
-     * see [NEEDS_RESTART]. Slow.
+     * see [Numbers.NEEDS_RESTART]. Slow.
      *
      * `realOutgoing` and `realIncoming` see [realTexts] and [realTextCame]: they count at once, without a start.
      *
@@ -993,7 +880,7 @@ internal object Native {
      * user can read it on a computer.
      *
      * **It holds the phone's contacts and messages, and its firmware.** A phone that is on is saved first and
-     * goes on; with its card it stands still in [SAVING] while that is read.
+     * goes on; with its card it stands still in [Numbers.SAVING] while that is read.
      */
     external fun exportPhone(id: String, to: String, card: Boolean): Long
 
@@ -1032,11 +919,6 @@ internal object Native {
      */
     external fun job(job: Long, out: LongArray): Int
 
-    const val JOB_RUNS = 0
-    const val JOB_DONE = 1
-    const val JOB_FAILED = 2
-    const val JOB_CANCELLED = 3
-
     /** Stop a job soon. Nothing is left of what it was making. */
     external fun cancelJob(job: Long)
 
@@ -1060,18 +942,6 @@ internal object Native {
 
     /** What is unusual about identifiers, as bits. The phone starts with them all the same. */
     external fun oddities(imei: String, bluetooth: String, serial: String, longSerial: String): Int
-
-    /** The phone locks itself and switches off with this IMEI. */
-    const val IMEI_LOCKS = 1
-    const val IMEI_ODD = 2
-    const val BLUETOOTH_ODD = 4
-    /** Characters that no real serial number has. */
-    const val SERIAL_ODD = 8
-    // The phone cannot take these at all, and keeps what it has.
-    const val IMEI_UNFIT = 16
-    const val BLUETOOTH_UNFIT = 32
-    const val SERIAL_UNFIT = 64
-    const val LONG_SERIAL_UNFIT = 128
 
     // ---- Models and their firmware ----
 
@@ -1140,7 +1010,7 @@ internal object Native {
      *   the user, and call it again with [replace]. The same file again is no question.
      * - `error`: the first mistake, with its line, or 0 if it is about the whole file.
      *
-     * Its phones have it from their next start; until then [NEEDS_RESTART] is set for those that are on. If it does
+     * Its phones have it from their next start; until then [Numbers.NEEDS_RESTART] is set for those that are on. If it does
      * not fit the storage of a phone, that does not start, and says why in `startError`. Slow.
      */
     @Throws(IOException::class)

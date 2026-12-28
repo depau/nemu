@@ -3,11 +3,8 @@ package eu.depau.nemu
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
-import java.io.File
-import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -31,6 +28,9 @@ internal class NativeFiles(private val phone: Long) : PhoneFiles {
     }
 
     private val requests = HashMap<Long, Request>()
+
+    /** Results that came before [ask] knew the number of its request. */
+    private val early = HashMap<Long, JsonObject>()
     private var seen = 0
     private val now = LongArray(2)
     private var copies by mutableIntStateOf(0)
@@ -38,35 +38,37 @@ internal class NativeFiles(private val phone: Long) : PhoneFiles {
         private set
     override val copying get() = copies > 0
 
-    /** Look for what has come, after something has changed; [count] is [Native.RESULTS]. Only one thread may do so. */
+    /** Look for what has come, after something has changed; [count] is [Numbers.RESULTS]. Only one thread may do so. */
     fun look(count: Int) {
         if (count != seen) {
             seen = count
             for (result in Json.parseToJsonElement(Native.results(phone)).jsonArray) {
-                synchronized(requests) { requests.remove(result.jsonObject.long("request")) }?.result?.complete(result.jsonObject)
+                val (its, number) = result.jsonObject to result.jsonObject.long("request")
+                locked(requests) { requests.remove(number).also { if (it == null) early[number] = its } }?.result?.complete(its)
             }
         }
-        if (synchronized(requests) { requests.isEmpty() }) return
+        if (locked(requests) { requests.isEmpty() }) return
         Native.progress(phone, now)
-        synchronized(requests) { requests[now[0]] }?.progress?.invoke(now[1])
+        locked(requests) { requests[now[0]] }?.progress?.invoke(now[1])
     }
 
     /** The phone is closed. */
     fun end() {
-        val open = synchronized(requests) { requests.values.toList().also { requests.clear() } }
+        val open = locked(requests) { requests.values.toList().also { requests.clear() } }
         for (request in open) request.result.completeExceptionally(gone())
     }
 
     private fun gone() = Refused("the phone is no longer connected", "gone")
 
-    private suspend fun ask(progress: (Long) -> Unit = {}, begin: () -> Long): JsonObject {
+    private suspend fun ask(progress: (Long) -> Unit = {}, begin: suspend () -> Long): JsonObject {
         val request = Request(progress)
-        val number = withContext(NonCancellable + Dispatchers.IO) {
+        val number = withContext(NonCancellable) {
             try {
-                // The result may come before this returns, and has to wait for the lock then.
-                synchronized(requests) { begin().also { requests[it] = request } }
-            } catch (e: IOException) {
-                throw Refused(e.message.orEmpty(), "here")
+                slowly(begin).also { number ->
+                    locked(requests) { early.remove(number).also { if (it == null) requests[number] = request } }?.let(request.result::complete)
+                }
+            } catch (e: Refused) {
+                throw Refused(e.reason, "here")
             } catch (_: IllegalStateException) {
                 throw gone() // it was closed just now
             }
@@ -91,12 +93,12 @@ internal class NativeFiles(private val phone: Long) : PhoneFiles {
         return result
     }
 
-    private suspend fun copy(size: Long, progress: (Float) -> Unit, begin: () -> Long) =
+    private suspend fun copy(size: Long, progress: (Float) -> Unit, begin: suspend () -> Long) =
         copying { ask({ if (size > 0) progress((it.toFloat() / size).coerceAtMost(1f)) }, begin) }
 
     /** Do this, which copies files. */
     suspend fun <T> copying(work: suspend () -> T): T {
-        fun count(by: Int) = synchronized(now) { copies += by }
+        fun count(by: Int) = locked(now) { copies += by }
         count(1)
         try {
             return work()
@@ -113,11 +115,11 @@ internal class NativeFiles(private val phone: Long) : PhoneFiles {
         copy(size, progress) { Native.copyFromPhone(phone, file.card, file.path, to) }.let {}
 
     override suspend fun put(from: String, file: Place, progress: (Float) -> Unit) {
-        copy(File(from).length(), progress) { Native.copyToPhone(phone, from, file.card, file.path) }
+        copy(sizeOf(from), progress) { Native.copyToPhone(phone, from, file.card, file.path) }
         changed()
     }
 
-    private fun changed() = synchronized(now) { changes++ }
+    private fun changed() = locked(now) { changes++ }
 
     override suspend fun makeFolder(folder: Place) {
         ask { Native.makeFolder(phone, folder.card, folder.path) }

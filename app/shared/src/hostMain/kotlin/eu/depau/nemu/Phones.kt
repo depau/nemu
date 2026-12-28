@@ -4,19 +4,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import java.io.File
-import java.io.IOException
-import java.time.Instant
-import java.time.LocalDate
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -102,20 +92,6 @@ private fun Firmware.same(variant: Variant) = version == variant.version &&
     if (variant.product.length > 1) products.any { it.first == variant.product }
     else changedBy == variant.download?.changed?.first && languages == variant.languages
 
-/** A file at a path. */
-class FileChosen(path: String) : Chosen {
-    private val file = File(path)
-    override val name: String get() = file.name
-    override val size get() = file.length()
-
-    /** What the name of the file says it is; only a computer's guess, no promise. */
-    override val type: String
-        get() = java.nio.file.Files.probeContentType(file.toPath()).orEmpty()
-
-    override suspend fun <T> open(use: suspend (String) -> T) = use(file.path)
-    override suspend fun copy(): String = file.path
-}
-
 private fun entry(json: JsonObject, models: List<Model>) = Entry(
     json.text("id"), json.text("name"), hardware(json, models), json.text("skin"),
     firmwareName(json.text("firmware"), json.text("content")), json.text("firmwareId"), json.long("savedAt"), json.long("started"),
@@ -158,18 +134,18 @@ private fun adapter(json: JsonObject) = UsbAdapter(
 /** Wait for a job of the native side and return its result. If this is cancelled, so is the job. [progress]
  *  hears how many bytes have gone of how many: none while it connects, then all of them none while the
  *  phone's user is asked. */
-private suspend fun sent(progress: (Pair<Long, Long>) -> Unit, begin: () -> Long): String {
+private suspend fun sent(progress: (Pair<Long, Long>) -> Unit, begin: suspend () -> Long): String {
     val job = slowly(begin)
     val bytes = LongArray(2)
     try {
-        while (Native.job(job, bytes) == Native.JOB_RUNS) {
+        while (Native.job(job, bytes) == Numbers.JOB_RUNS) {
             progress(bytes[0] to bytes[1])
             delay(100)
         }
     } catch (e: CancellationException) {
         Native.cancelJob(job)
         withContext(NonCancellable) {
-            while (Native.job(job, bytes) == Native.JOB_RUNS) delay(20)
+            while (Native.job(job, bytes) == Numbers.JOB_RUNS) delay(20)
             try {
                 slowly { Native.jobResult(job) }
             } catch (_: Refused) {
@@ -182,17 +158,8 @@ private suspend fun sent(progress: (Pair<Long, Long>) -> Unit, begin: () -> Long
 }
 
 /** The same, as how far it has gone from 0 to 1. */
-private suspend fun job(progress: (Float) -> Unit, begin: () -> Long): String =
+private suspend fun job(progress: (Float) -> Unit, begin: suspend () -> Long): String =
     sent({ pair -> if (pair.second > 0) progress(pair.first.toFloat() / pair.second) }, begin)
-
-/** What the native side does with files, or while it waits for a phone. */
-private suspend fun <T> slowly(work: () -> T): T = withContext(Dispatchers.IO) {
-    try {
-        work()
-    } catch (e: IOException) {
-        throw Refused(e.message.orEmpty())
-    }
-}
 
 /** The phones of the native side, and those that are open in this process. There is one for the process.
  *  Everything here is for the UI thread, which [scope] must use. */
@@ -200,10 +167,10 @@ class Phones(private val scope: CoroutineScope) : Store {
     private var entries by mutableStateOf(emptyList<Entry>())
     override var models by mutableStateOf(emptyList<Model>())
         private set
-    private val open = mutableStateMapOf<String, NativePhone>()
+    internal val open = mutableStateMapOf<String, NativePhone>()
     private val skins = mutableMapOf<String, Skins>()
-    private lateinit var addedSkins: File
-    private lateinit var seenMessages: File
+    private lateinit var skinsFor: (Model) -> Skins
+    private lateinit var seenMessages: String
     private var seen = emptySet<String>()
     override var messages by mutableStateOf(emptyList<Message>())
         private set
@@ -227,7 +194,7 @@ class Phones(private val scope: CoroutineScope) : Store {
 
     override suspend fun message(id: String) = multimediaMessage(Json.parseToJsonElement(slowly { Native.message(id) }).jsonObject)
 
-    override suspend fun part(id: String, name: String): ByteArray = withContext(Dispatchers.IO) {
+    override suspend fun part(id: String, name: String): ByteArray = withContext(slow) {
         val parts = (Json.parseToJsonElement(slowly { Native.message(id) }).jsonObject)["parts"] as? JsonArray ?: emptyList()
         partBytes(parts.map { it.jsonObject }.firstOrNull { partName(it.textOrNull("name").orEmpty()) == name }
             ?: throw Refused("the message has no part called \"$name\""))
@@ -236,11 +203,7 @@ class Phones(private val scope: CoroutineScope) : Store {
     override suspend fun sawMessages() {
         val ids = messages.map { it.id }.toSet()
         if (ids == seen) return
-        slowly {
-            val temporary = File("${seenMessages.path}.new")
-            temporary.writeText(ids.joinToString("\n"))
-            if (!temporary.renameTo(seenMessages)) throw IOException("the messages could not be marked as read")
-        }
+        replaceFile(seenMessages, ids.joinToString("\n").encodeToByteArray())
         seen = ids
         newMessages = emptySet()
     }
@@ -287,13 +250,14 @@ class Phones(private val scope: CoroutineScope) : Store {
 
     override val all get() = entries.sortedBy { open[it.id]?.status?.state?.on != true }
 
-    suspend fun setUp(data: File, cache: File?, bundled: File?, addedSkins: File, name: String, legacy: String?) {
-        this.addedSkins = addedSkins
-        slowly { Native.setUp(data.path, cache?.path, bundled?.path, legacy) }
+    /** [data], [cache] and [bundled] are the paths of folders, see `Native.setUp`. */
+    suspend fun setUp(data: String, cache: String?, bundled: String?, skins: (Model) -> Skins, name: String, legacy: String?) {
+        skinsFor = skins
+        slowly { Native.setUp(data, cache, bundled, legacy) }
         Faults.follow()
         read()
-        seenMessages = File(data, "messages-seen")
-        seen = slowly { if (seenMessages.exists()) seenMessages.readLines().toSet() else emptySet() }
+        seenMessages = "$data/messages-seen"
+        seen = readFile(seenMessages)?.decodeToString()?.lines()?.toSet().orEmpty()
         readMessages()
         Native.deviceName(name)
         scope.launch {
@@ -351,7 +315,7 @@ class Phones(private val scope: CoroutineScope) : Store {
 
     fun find(id: String) = entries.find { it.id == id }
     override fun running(id: String): NativePhone? = open[id]
-    override fun skins(model: Model) = skins.getOrPut(model.id) { FileSkins(addedSkins, model) }
+    override fun skins(model: Model) = skins.getOrPut(model.id) { skinsFor(model) }
 
     /** The one started last, with which the app opens, or null if nothing should start by itself. */
     val last get() = entries.filter { it.hasStorage }.maxByOrNull { it.startedAt }?.takeIf { it.canStart && !it.failed }
@@ -393,18 +357,6 @@ class Phones(private val scope: CoroutineScope) : Store {
         open -= phone.id
     }
 
-    /** Before the process ends, on whatever thread. */
-    fun closeAll() = open.values.toList().forEach {
-        try {
-            kotlinx.coroutines.runBlocking { it.finishVideo() }
-            Native.closePhone(it.handle, true)
-        } catch (e: IOException) {
-            System.err.println("nemu: ${it.name} is not saved: ${e.message}")
-        } catch (e: Refused) {
-            System.err.println("nemu: ${e.reason}")
-        }
-    }
-
     override suspend fun add(model: Model, file: ModelFile?, firmware: Firmware?, name: String, skin: String) {
         slowly { Native.add(model.id, file?.name, firmware?.id, name, skin) }
         read()
@@ -424,7 +376,7 @@ class Phones(private val scope: CoroutineScope) : Store {
     }
 
     override suspend fun saveModelFile(model: Model, file: ModelFile?, to: String) =
-        slowly { File(to).writeText(Native.modelFile(model.id, file?.name)) }
+        writeFile(to, slowly { Native.modelFile(model.id, file?.name) }.encodeToByteArray())
 
     override suspend fun setHardware(entry: Entry, file: ModelFile?) {
         slowly { Native.setHardware(entry.id, file?.name) }
@@ -432,10 +384,10 @@ class Phones(private val scope: CoroutineScope) : Store {
     }
 
     /** Give the phone a memory card that is a file of the user's. */
-    suspend fun putCard(entry: Entry, image: File) {
+    suspend fun putCard(entry: Entry, image: String) {
         val fields = buildJsonObject {
             put("card", true)
-            put("cardFile", image.path)
+            put("cardFile", image)
         }
         slowly { Native.change(entry.id, fields.toString()) }
         read()
@@ -460,7 +412,7 @@ class Phones(private val scope: CoroutineScope) : Store {
         )
     }
 
-    override suspend fun downloads(model: Model): List<Variant> = withContext(Dispatchers.IO) {
+    override suspend fun downloads(model: Model): List<Variant> = withContext(slow) {
         Json.parseToJsonElement(Native.knownFirmware(model.id)).jsonArray.map { it.jsonObject }.map { json ->
             val new = variant(json, false, download(json))
             if (model.firmwares.any { it.same(new) }) variant(json, true, new.download) else new
@@ -500,7 +452,7 @@ class Phones(private val scope: CoroutineScope) : Store {
     }
 
     override fun close(file: Package) = Native.closePackage(file.number)
-    override val language get() = languageName(Locale.getDefault().language)
+    override val language get() = languageName(systemLanguage())
 
     override suspend fun removeFirmware(model: Model, firmware: Firmware) {
         slowly { Native.removeFirmware(model.id, firmware.id) }
@@ -573,15 +525,14 @@ class Phones(private val scope: CoroutineScope) : Store {
         job(progress) { Native.exportPhone(entry.id, to, card) }
     }
 
-    override fun exportName(entry: Entry) = "${entry.name.replace(Regex("[/\\\\:*?\"<>|\\p{Cntrl}]"), " ")} ${LocalDate.now()}.nemu"
+    override fun exportName(entry: Entry) = "${entry.name.replace(Regex("[/\\\\:*?\"<>|\\p{Cntrl}]"), " ")} ${today()}.nemu"
 
     override suspend fun lookInto(path: String): PhoneFile {
         val json = Json.parseToJsonElement(slowly { Native.lookIntoPhone(path) }).jsonObject
         val same = json.list("same").map { it.jsonObject.text("id") }
-        val exported = Instant.ofEpochMilli(json.long("exported")).atZone(ZoneId.systemDefault())
         return PhoneFile(
-            path, File(path).name, json.text("name"), json.text("modelName"),
-            DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH).format(exported), json.long("card") > 0,
+            path, nameOf(path), json.text("name"), json.text("modelName"),
+            day(json.long("exported")), json.long("card") > 0,
             entries.filter { it.id in same }, json.text("problem").ifEmpty { null },
             json.text("hardware"), if (json.boolean("otherHardware")) json.texts("hardwarePhones").mapNotNull(::find) else null,
         )
@@ -633,7 +584,7 @@ class Phones(private val scope: CoroutineScope) : Store {
 
     override fun oddities(identity: Identity): Oddities {
         val odd = Native.oddities(identity.imei, identity.bluetooth, identity.serial, identity.longSerial)
-        return Oddities(odd and Native.IMEI_LOCKS != 0, odd and Native.IMEI_ODD != 0, odd and Native.BLUETOOTH_ODD != 0)
+        return Oddities(odd and Numbers.IMEI_LOCKS != 0, odd and Numbers.IMEI_ODD != 0, odd and Numbers.BLUETOOTH_ODD != 0)
     }
 }
 
@@ -644,27 +595,6 @@ interface PhoneDevice {
     /** Something the user should know. False if the phone's screen should say it. */
     fun notice(text: String) = false
 }
-
-/** The counts that a native wait returns, from a thread of its own, until it returns -1. A slow
- *  reader gets only the last one. */
-internal fun changes(name: String, wait: (Long) -> Long): ReceiveChannel<Long> {
-    val channel = Channel<Long>(Channel.CONFLATED)
-    Thread({
-        var seen = 0L
-        while (true) {
-            val next = wait(seen)
-            if (next < 0) break
-            // Also without a change: what is said about time goes on.
-            channel.trySend(next)
-            seen = next
-        }
-        channel.close()
-    }, name).apply { isDaemon = true }.start()
-    return channel
-}
-
-/** For [Pad]: how all game controllers of a computer are, whenever that changes. */
-fun padStates(): ReceiveChannel<Long> = changes("nemu-pads", Native::waitForPads)
 
 internal fun JsonObject.textOrNull(name: String) = (this[name] as? JsonPrimitive)?.contentOrNull
 internal fun JsonObject.text(name: String) = textOrNull(name).orEmpty()

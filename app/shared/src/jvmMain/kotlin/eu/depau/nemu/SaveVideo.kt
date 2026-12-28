@@ -20,9 +20,9 @@ internal suspend fun saveVideo(phone: NativePhone, save: suspend (String, suspen
                 if (phone.videoStopRequested) throw Refused("the recording was stopped before it began")
                 phone.record(true)
                 withTimeout(10_000) {
-                    while (phone.recordingState() and Native.REC_RUNS == 0) delay(10)
+                    while (phone.recordingState() and Numbers.REC_RUNS == 0) delay(10)
                 }
-                val shape = phone.recordingShape()
+                val shape = Native.recordingShape(phone.handle)
                 videoWriter(shape, made).use { writer ->
                     phone.videoBegan()
                     if (phone.videoStopRequested) phone.record(false)

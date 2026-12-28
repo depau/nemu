@@ -5,7 +5,7 @@ import java.io.IOException
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
-actual fun writeFile(path: String, bytes: ByteArray) = try {
+actual suspend fun writeFile(path: String, bytes: ByteArray) = try {
     File(path).writeBytes(bytes)
 } catch (e: IOException) {
     println("write: $e")

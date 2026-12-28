@@ -56,6 +56,9 @@ kotlin {
         // Both targets have the Java library: files, zip and the native side.
         val jvmMain = create("jvmMain") {
             dependsOn(commonMain.get())
+            // Compiled anew for each side of the native library: there the functions of Native return at once, on the
+            // web they are suspended. That is why it is no source set of its own.
+            kotlin.srcDir("src/hostMain/kotlin")
             dependencies { implementation(libs.sentry) }
         }
         androidMain.get().dependsOn(jvmMain)

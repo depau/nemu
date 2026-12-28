@@ -13,7 +13,7 @@ expect fun clipOf(text: String): ClipEntry
 expect fun textOf(entry: ClipEntry): String
 
 /** Or throw [Refused]. */
-expect fun writeFile(path: String, bytes: ByteArray)
+expect suspend fun writeFile(path: String, bytes: ByteArray)
 
 /** For the name of a file: "2026-12-27 14.32.05". */
 expect fun now(): String

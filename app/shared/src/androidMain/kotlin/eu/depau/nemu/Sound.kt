@@ -101,8 +101,8 @@ internal class Sound(
             // The track stays for some seconds, because opening one takes time.
             while (on && quiet < 10 * SECOND) {
                 val playing = Native.sound(phone, block)
-                music = if (playing and Native.MUSIC != 0) 0 else music + 1
-                quiet = if (playing and Native.SOUNDS != 0) 0 else quiet + 1
+                music = if (playing and Numbers.MUSIC != 0) 0 else music + 1
+                quiet = if (playing and Numbers.SOUNDS != 0) 0 else quiet + 1
                 if (!focused && music == 0) {
                     focused = true
                     silenced = manager.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED
