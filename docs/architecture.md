@@ -445,8 +445,6 @@ first: [roadmap.md](roadmap.md).
   to him: they cost money, Java programs on the phone can send them, and Nemu
   then sees all of the user's messages, codes of banks too. So it is off by
   default, and incoming and outgoing are two switches.
-- **"Copy apps from my phone"**, with their saved games: facts in
-  `android/design/panel-discovery.md`.
 
 ## Deferred, not current decisions
 

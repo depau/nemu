@@ -17,7 +17,7 @@ use jni::objects::{JByteBuffer, JIntArray, JLongArray, JObject, JObjectArray, JS
 use jni::sys::{jboolean, jint, jlong, jsize};
 use jni::JNIEnv;
 use nemu_host::{
-    contact_request, contacts, known_firmware, new_identity, reason, Cable, End, Identity, Key, Legacy,
+    contact_request, contacts, copy_apps, known_firmware, list_apps, new_identity, reason, Cable, End, Identity, Key, Legacy,
     Oddity, Offer, Phone, Phones, Place, Plane, Progress, RangeProblem, Request, State, Stopped, Store,
 };
 use serde_json::{json, Map, Value};
@@ -580,6 +580,17 @@ fn endExchange(env) -> () {
 fn listFiles(env, phone: jlong, card: jboolean, path: JString<'l>) -> jlong {
     let place = place(env, card, &path)?;
     Ok(open(phone)?.request(Request::List(place)) as jlong)
+}
+
+fn listApps(env, phone: jlong) -> jlong {
+    let phone = open(phone)?;
+    begin(move |progress| list_apps(&phone, progress).map(|apps| apps.to_string()))
+}
+
+fn copyApps(env, source: jlong, target: jlong, ids: JObjectArray<'l>, card: jboolean, overwrite: jboolean) -> jlong {
+    let (source, target) = (open(source)?, open(target)?);
+    let ids = text_list(env, &ids)?;
+    begin(move |progress| copy_apps(&source, &target, &ids, card != 0, overwrite != 0, progress).map(|result| result.to_string()))
 }
 
 fn copyFromPhone(env, phone: jlong, card: jboolean, path: JString<'l>, to: JString<'l>) -> jlong {

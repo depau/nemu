@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::Sender;
 
 use nemu_usb::contacts::{self, Contact, Kind};
 use nemu_usb::files::{Entry, Error, Outcome, Reply, Request, Time};
@@ -43,15 +44,17 @@ pub(crate) struct Job {
     pub id: u64,
     pub request: Request,
     pub part: Option<Part>,
+    /// Work inside Nemu gets the typed answer instead of adding to the frontend's results.
+    pub private: Option<Sender<Outcome>>,
 }
 
 /// The requests that a [`nemu_usb::Computer`] has, by its own numbers.
 #[derive(Default)]
-pub(crate) struct Jobs(HashMap<u64, (u64, Option<Part>)>);
+pub(crate) struct Jobs(HashMap<u64, (u64, Option<Part>, Option<Sender<Outcome>>)>);
 
 impl Jobs {
-    pub fn add(&mut self, theirs: u64, id: u64, part: Option<Part>) {
-        self.0.insert(theirs, (id, part));
+    pub fn add(&mut self, theirs: u64, id: u64, part: Option<Part>, private: Option<Sender<Outcome>>) {
+        self.0.insert(theirs, (id, part, private));
     }
 
     pub fn id(&self, theirs: u64) -> Option<u64> {
@@ -65,20 +68,29 @@ impl Jobs {
     /// The results, for the frontend.
     pub fn finish(&mut self, outcomes: Vec<(u64, Outcome)>) -> Vec<Value> {
         let known = outcomes.into_iter().filter_map(|(theirs, outcome)| Some((self.0.remove(&theirs)?, outcome)));
-        known.map(|((id, part), outcome)| result(id, part, outcome)).collect()
+        known.filter_map(|((id, part, private), outcome)| answer(id, part, private, outcome)).collect()
     }
 
     /// The computer is no longer there.
     pub fn give_up(&mut self) -> Vec<Value> {
-        self.0.drain().map(|(_, (id, part))| result(id, part, Err(Error::Gone))).collect()
+        self.0.drain().filter_map(|(_, (id, part, private))| answer(id, part, private, Err(Error::Gone))).collect()
     }
 }
 
-pub(crate) fn result(id: u64, part: Option<Part>, outcome: Outcome) -> Value {
+/// Finish a request. Private work gets its own answer; the rest goes to the frontend.
+pub(crate) fn answer(id: u64, part: Option<Part>, private: Option<Sender<Outcome>>, outcome: Outcome) -> Option<Value> {
     let outcome = outcome.and_then(|reply| {
         part.map_or(Ok(()), Part::finish)?;
         Ok(reply)
     });
+    if let Some(private) = private {
+        let _ = private.send(outcome);
+        return None;
+    }
+    Some(result(id, outcome))
+}
+
+fn result(id: u64, outcome: Outcome) -> Value {
     match outcome {
         Ok(Reply::Done) => json!({"request": id}),
         Ok(Reply::Entries(entries)) => json!({"request": id, "entries": entries.iter().map(entry).collect::<Vec<_>>()}),
@@ -195,14 +207,14 @@ mod tests {
 
         let (part, mut file) = Part::new(&to, 1).unwrap();
         file.write_all(b"half").unwrap();
-        jobs.add(0, 1, Some(part));
+        jobs.add(0, 1, Some(part), None);
         assert_eq!(there(), 2);
         assert_eq!(jobs.give_up(), [json!({"request": 1, "error": "gone", "reason": "the phone is no longer connected"})]);
         assert_eq!((there(), fs::read(&to).unwrap()), (1, b"old".to_vec()));
 
         let (part, mut file) = Part::new(&to, 2).unwrap();
         file.write_all(b"whole").unwrap();
-        jobs.add(0, 2, Some(part));
+        jobs.add(0, 2, Some(part), None);
         assert_eq!(jobs.finish(vec![(7, Ok(Reply::Done)), (0, Ok(Reply::Done))]), [json!({"request": 2})]);
         assert_eq!((there(), fs::read(&to).unwrap()), (1, b"whole".to_vec()));
         fs::remove_dir_all(&dir).unwrap();

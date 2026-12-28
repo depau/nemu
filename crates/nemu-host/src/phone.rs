@@ -15,14 +15,14 @@ use std::time::{Duration, Instant, SystemTime};
 use chrono::Local;
 use nemu_core::{CameraFrame, Plane};
 use nemu_family_rap::{clock::ClockAdvance, identity::Oddity, RapMachine, Restart};
-use nemu_usb::files::{Error, Place, Request};
+use nemu_usb::files::{Error, Outcome, Place, Request};
 use serde_json::Value;
 
 use crate::adapter::{AdapterState, Radio};
 use crate::code;
 use crate::cable::{Cable, End, Plugged};
 use crate::device;
-use crate::files::{result, Job, Jobs, Part};
+use crate::files::{answer, Job, Jobs, Part};
 use crate::firmware::newest_in;
 use crate::machine::{local_time, Machine};
 use crate::phones::Mail;
@@ -688,8 +688,16 @@ impl Phone {
     }
 
     fn send(&self, request: Request, part: Option<Part>, id: u64) -> u64 {
-        self.order(Order::Request(Job { id, request, part }));
+        self.order(Order::Request(Job { id, request, part, private: None }));
         id
+    }
+
+    /// A request whose answer belongs to work inside Nemu, not to the frontend.
+    pub(crate) fn request_private(&self, request: Request) -> (u64, Receiver<Outcome>) {
+        let (send, receive) = mpsc::channel();
+        let id = self.next_request();
+        self.order(Order::Request(Job { id, request, part: None, private: Some(send) }));
+        (id, receive)
     }
 
     fn next_request(&self) -> u64 {
@@ -837,9 +845,9 @@ impl Runner {
                     self.rest.set(on);
                     continue;
                 }
-                Order::Request(Job { id, request, part }) => {
+                Order::Request(Job { id, request, part, private }) => {
                     drop(request);
-                    self.shared.answer(vec![result(id, part, Err(Error::Gone))]);
+                    self.shared.answer(answer(id, part, private, Err(Error::Gone)).into_iter().collect());
                     continue;
                 }
                 Order::Hold(ready, release) => {
@@ -1269,14 +1277,14 @@ impl Runner {
                             self.cable(&mut phone, &mut cable, end);
                         }
                     }
-                    Ok(Order::Request(Job { id, request, part })) => match cable.as_ref().and_then(Plugged::computer) {
+                    Ok(Order::Request(Job { id, request, part, private })) => match cable.as_ref().and_then(Plugged::computer) {
                         Some(mut computer) => {
                             let theirs = computer.request(request);
-                            self.jobs.borrow_mut().add(theirs, id, part);
+                            self.jobs.borrow_mut().add(theirs, id, part, private);
                         }
                         None => {
                             drop(request);
-                            self.shared.answer(vec![result(id, part, Err(Error::Gone))]);
+                            self.shared.answer(answer(id, part, private, Err(Error::Gone)).into_iter().collect());
                         }
                     },
                     Ok(Order::Cancel(id)) => {

@@ -290,6 +290,16 @@ fn never_overwrites_and_never_leaves_a_part() {
 }
 
 #[test]
+fn java_record_store_names_are_files() {
+    let mut b = Bench::new(Phone::Emulated);
+    let name = "Apps/snake3d_X1\u{7F}_m_Snake3dHighscore.rms";
+    b.ask(Request::Put(card(name), data(20))).unwrap();
+    let read = Shared::default();
+    b.ask(Request::Get(card(name), Box::new(read.clone()))).unwrap();
+    assert_eq!(*read.0.lock().unwrap(), vec![7; 20]);
+}
+
+#[test]
 fn system_files_of_a_real_phone_are_only_read() {
     let changes = |place: &dyn Fn(&str) -> Place, folder: &str| {
         [

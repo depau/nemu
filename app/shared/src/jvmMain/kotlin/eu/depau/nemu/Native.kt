@@ -526,6 +526,30 @@ internal object Native {
     external fun listFiles(phone: Long, card: Boolean, path: String): Long
 
     /**
+     * Begin to list Java applications as a [job]. Its result is a JSON array, by name:
+     * ```
+     * [{"id": "memory:predefjava/predefgames/snake.jar", "name": "Snake III", "version": "3.1.0",
+     *   "size": 258004, "saved": true, "copyable": true, "reason": null, "download": null}, …]
+     * ```
+     * `size` is the JAR's size. `saved` says whether record stores come with it. If `copyable` is false,
+     * `reason` is "Built into the firmware" or "Locked to this phone". `download` is the JAD's HTTP(S)
+     * address, or null. The phone must be on, unpaused, with its cable in Nemu.
+     */
+    external fun listApps(phone: Long): Long
+
+    /**
+     * Begin to copy the application [ids] returned by [listApps] from [source] to [target], which must be
+     * of the same family. They go to `Apps` on its memory card if [card], otherwise to Gallery's `Apps` in
+     * its memory. Record stores come with them. Existing files of those applications are replaced only if
+     * [overwrite]; without it, any collision fails before anything is copied. Other files are never touched.
+     * Both phones must be on, unpaused, with their cables in Nemu. Returns a [job], with bytes read and
+     * written as progress. Its result is
+     * `{"copied": 2, "savedGames": 1, "bytes": 530000}`. Cancellation can leave earlier applications copied;
+     * a file being written is removed by the phone.
+     */
+    external fun copyApps(source: Long, target: Long, ids: Array<String>, card: Boolean, overwrite: Boolean): Long
+
+    /**
      * Copy a file from the phone to the file [to]. That is there only when it is complete, and replaces one
      * that was there. Throws if there can be no such file.
      */

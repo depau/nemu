@@ -250,12 +250,13 @@ impl Place {
         self.store == Store::Memory && self.path.split('/').next() != Some(GALLERY)
     }
 
-    /// Only names that mean one thing on the phone: it takes `*` as "all files".
+    /// Only names that mean one thing on the phone: it takes `*` as "all files". Java record
+    /// stores are the exception with their 0x7F between the application's name and `_m_` or `_s_`.
     fn is_valid(&self) -> bool {
         let good = |name: &str| {
             !name.is_empty()
                 && !name.chars().all(|c| c == '.')
-                && !name.chars().any(|c| c.is_control() || "\\:*?\"<>|".contains(c))
+                && !name.chars().any(|c| c.is_control() && c != '\u{7F}' || "\\:*?\"<>|".contains(c))
         };
         self.path.is_empty() || self.path.split('/').all(good)
     }
