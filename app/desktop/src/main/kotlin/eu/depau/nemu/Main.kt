@@ -370,7 +370,7 @@ private fun NemuWindow(window: NemuWindow, desk: Desk) {
     }
 }
 
-/** Any page takes what another program drops: a model file on the pages about models, any other file to send from the Hub. */
+/** What another program drops: a model file on the pages about models, a file to send on the Hub. */
 @OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
 @Composable
 private fun Modifier.takesDroppedFiles(pages: Pages, phones: Phones, ways: Ways): Modifier {
@@ -379,17 +379,14 @@ private fun Modifier.takesDroppedFiles(pages: Pages, phones: Phones, ways: Ways)
             override fun onDrop(event: DragAndDropEvent): Boolean {
                 val file = (event.dragData() as? DragData.FilesList)?.readFiles()?.firstOrNull() ?: return false
                 val path = File(URI(file)).path
-                if (phones.isModelFile(path)) pages.dropModelFile(path, phones, ways)
-                else pages.shared = Shared("", listOf(FileChosen(path)))
+                if (pages.page == Page.Messages) pages.shared = Shared("", listOf(FileChosen(path)))
+                else pages.dropModelFile(path, phones, ways)
                 return true
             }
         }
     }
-    return dragAndDropTarget({ true }, target)
+    return dragAndDropTarget({ pages.page == Page.Messages || pages.page == Page.Models || pages.page is Page.OneModel }, target)
 }
-
-/** Whether this file is a model file of the user's own, which is added instead of sent. */
-private fun Phones.isModelFile(path: String) = models.any { model -> model.files.any { it.name == File(path).name } }
 
 /** The window of one phone. */
 private class PhoneWindow(val phone: NativePhone, desk: Desk) : Front() {
