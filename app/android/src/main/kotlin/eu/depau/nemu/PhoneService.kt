@@ -95,7 +95,14 @@ class PhoneService : Service() {
     private fun said(): Triple<String, String, Boolean> {
         val phone = app.current?.phone
         val paused = phone?.status?.pausedByUser == true
-        val text = phone?.status?.saveError?.let { "Could not save: $it." } ?: if (paused) "Paused" else "Running"
+        val status = phone?.status
+        val text = when {
+            status?.videoSaving == true -> "Saving video…"
+            (status?.recordingMs ?: 0) > 0 -> "Recording video"
+            status?.saveError != null -> "Could not save: ${status.saveError}."
+            paused -> "Paused"
+            else -> "Running"
+        }
         return Triple(phone?.name.orEmpty(), text, paused)
     }
 

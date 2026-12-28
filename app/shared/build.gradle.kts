@@ -77,7 +77,7 @@ kotlin {
 // NativeTest runs only with these: -Pnemu.library=…/libnemu_jni.so -Pnemu.firmware=…, and with a 3310 with
 // -Pnemu.firmware3310=….fls
 tasks.withType<Test>().configureEach {
-    for (name in listOf("nemu.library", "nemu.firmware", "nemu.firmware3310")) providers.gradleProperty(name).orNull?.let { systemProperty(name, it) }
+    for (name in listOf("nemu.library", "nemu.firmware", "nemu.firmware3310", "nemu.data", "nemu.recording")) providers.gradleProperty(name).orNull?.let { systemProperty(name, it) }
 }
 
 /** The skins that come with the app, one for each model, drawn once and rendered here. */

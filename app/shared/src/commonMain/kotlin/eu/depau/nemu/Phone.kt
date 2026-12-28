@@ -160,6 +160,10 @@ data class PhoneStatus(
     val card: Boolean = false,
     /** The other phones in Bluetooth range of this one, those of this device first. */
     val inRange: List<Reachable> = emptyList(),
+    /** How long its recording has come, in milliseconds of the phone's clock; 0 while there is none. */
+    val recordingMs: Long = 0,
+    /** Choosing a destination, or finishing the video. No second recording can begin yet. */
+    val videoSaving: Boolean = false,
 ) {
     /** The display shows the picture. One without a light of its own does so also while the phone sleeps. */
     val shows get() = state == PhoneState.RUNNING || lit && (state == PhoneState.STARTING || state == PhoneState.SLEEPING)

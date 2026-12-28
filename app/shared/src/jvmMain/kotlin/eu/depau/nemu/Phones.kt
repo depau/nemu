@@ -369,6 +369,7 @@ class Phones(private val scope: CoroutineScope) : Store {
 
     /** If it is on it is saved, and stays open if that fails. */
     suspend fun close(phone: NativePhone, save: Boolean = true) {
+        phone.finishVideo()
         slowly { Native.closePhone(phone.handle, save) }
         open -= phone.id
     }
@@ -376,9 +377,12 @@ class Phones(private val scope: CoroutineScope) : Store {
     /** Before the process ends, on whatever thread. */
     fun closeAll() = open.values.toList().forEach {
         try {
+            kotlinx.coroutines.runBlocking { it.finishVideo() }
             Native.closePhone(it.handle, true)
         } catch (e: IOException) {
             System.err.println("nemu: ${it.name} is not saved: ${e.message}")
+        } catch (e: Refused) {
+            System.err.println("nemu: ${e.reason}")
         }
     }
 
@@ -564,6 +568,7 @@ class Phones(private val scope: CoroutineScope) : Store {
     }
 
     override suspend fun import(file: PhoneFile, asCopy: Boolean, replaces: Entry?, replaceModelFile: Boolean, progress: (Float) -> Unit) {
+        open[replaces?.id]?.finishVideo()
         val name = if (asCopy) freeName(file.name) else file.name
         val id = job(progress) { Native.importPhone(file.path, name, asCopy, replaces?.id, replaceModelFile) }
         if (replaces != null) open -= replaces.id
@@ -581,6 +586,7 @@ class Phones(private val scope: CoroutineScope) : Store {
     }
 
     override suspend fun erase(entry: Entry, firmware: Firmware?) {
+        open[entry.id]?.finishVideo()
         slowly {
             Native.erase(entry.id)
             if (firmware != null && firmware.id != entry.firmwareId) Native.setFirmware(entry.id, firmware.id)
@@ -589,6 +595,7 @@ class Phones(private val scope: CoroutineScope) : Store {
     }
 
     override suspend fun delete(entry: Entry) {
+        open[entry.id]?.finishVideo()
         slowly { Native.delete(entry.id) }
         open -= entry.id
         read()

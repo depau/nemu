@@ -137,7 +137,7 @@ class MainActivity : ComponentActivity() {
         place.cancel()
         place = CompletableDeferred()
         val to = choose({ create.launch(name) }) { place.await() } ?: return false
-        val file = File(cacheDir, "saved")
+        val file = File.createTempFile("saved-", ".tmp", cacheDir)
         var complete = false
         try {
             write(file.path)

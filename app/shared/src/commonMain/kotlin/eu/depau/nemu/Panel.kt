@@ -72,6 +72,12 @@ import kotlin.math.roundToInt
 
 val PANEL_WIDTH = 320.dp
 
+/** Milliseconds as `m:ss` or `mm:ss`, the length of a recording so far. */
+internal fun howLong(millis: Long): String {
+    val all = millis / 1000
+    return "%d:%02d".format(all / 60, all % 60)
+}
+
 /** What the panel asks for that needs a question or changes something outside it. */
 class PanelActions(
     val pauseOrResume: () -> Unit,
@@ -86,6 +92,8 @@ class PanelActions(
     val library: () -> Unit,
     val files: () -> Unit,
     val picture: () -> Unit,
+    /** Record what the phone shows and plays, or save the video that ends. */
+    val record: () -> Unit,
 )
 
 @Composable
@@ -170,12 +178,28 @@ private fun PhoneCard(phone: Phone, status: PhoneStatus, actions: PanelActions) 
         Column(Modifier.weight(1f)) {
             PanelTitle(phone.name)
             Text("Model ${phone.model.code}", Modifier.padding(top = 4.dp), dim, style = MaterialTheme.typography.bodyMedium)
+            // While it records, the phone says so, in red, with how long it has come.
+            if (status.recordingMs > 0) Text(
+                howLong(status.recordingMs), Modifier.padding(top = 2.dp),
+                MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelMedium,
+            )
         }
         // Its sign is as far from the corner as the text.
         Hint("Save picture of the display") {
             IconButton(actions.picture, Modifier.offset(12.dp, (-12).dp), !status.dark) { Icon(Icons.Picture, "Save picture of the display") }
         }
+        // While it records, the sign of it is a red dot and how long it has come.
+        val recording = status.recordingMs > 0
+        Hint(if (recording) "Stop and save the video" else "Record a video") {
+            IconButton(actions.record, Modifier.offset(12.dp, (-12).dp), !status.videoSaving && (!status.dark || recording)) {
+                Icon(
+                    Icons.Record, if (recording) "Stop and save the video" else "Record a video",
+                    Modifier.size(24.dp), if (recording) MaterialTheme.colorScheme.error else Color.Unspecified,
+                )
+            }
+        }
     }
+    if (status.videoSaving) Text("Saving…", color = dim, style = MaterialTheme.typography.labelMedium)
     Condition(status.said, Modifier.padding(top = 10.dp, bottom = 6.dp))
     val note = when (state) {
         PhoneState.CRASHED -> phone.lost()

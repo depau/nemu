@@ -36,7 +36,7 @@ use crate::saver::Saver;
 use crate::sharing::{Membership, Sharing};
 use crate::speed::{Governor, STARTING};
 use crate::storage::{open_card, reason, Settings, Storage};
-use crate::{Key, Mixer};
+use crate::{Key, Mixer, Recording};
 
 /// How long the phone runs at a time, in microseconds of its time.
 const SLICE: u64 = 3_300;
@@ -167,6 +167,9 @@ pub struct Status {
     pub saved_at: u64,
     /// The serial of the frame.
     pub pictures: u64,
+    /// How long the recording of the display and the sound has come, in milliseconds of the
+    /// phone's time, see [`Phone::record`]. 0 while there is none.
+    pub recording: u64,
     /// Counts the changes of the texts and of `saved_at`.
     pub texts: u32,
     /// How often a save has failed since [`Phone::open`]. A frontend that waits for a phone to
@@ -311,6 +314,8 @@ struct Shared {
     status: Mutex<Status>,
     frame: Mutex<Frame>,
     mixer: Arc<Mutex<Mixer>>,
+    /// What is recorded of the phone, while it is, see [`Phone::record`].
+    record: Mutex<Recording>,
     /// What the camera sees, if the phone has not taken it yet.
     camera: Mutex<CameraFrame>,
     /// The same for the microphone.
@@ -389,6 +394,8 @@ enum Order {
     /// The user has switched the internet off.
     Offline,
     Pause(bool),
+    /// Begin or end a recording of the phone, see [`Phone::record`].
+    Record(bool),
     /// See [`Phone::rest`].
     Rest(bool),
     ContinueAlone,
@@ -496,6 +503,7 @@ impl Phone {
             texts: 0,
             failed_saves: 0,
             error: None,
+            recording: 0,
             notice: None,
         };
         let [width, height] = model.display();
@@ -503,6 +511,7 @@ impl Phone {
             status: Mutex::new(status),
             frame: Mutex::new(Frame { size: [width, height], pixels: vec![0; width * height * 3], serial: 0 }),
             mixer: Arc::new(Mutex::new(Mixer::new())),
+            record: Mutex::default(),
             camera: Mutex::default(),
             heard: Mutex::default(),
             chosen: Mutex::default(),
@@ -672,6 +681,19 @@ impl Phone {
     /// Freeze the phone, with its clock and its sound, or let it go on.
     pub fn pause(&self, paused: bool) {
         self.order(Order::Pause(paused));
+    }
+
+    /// Record what the phone shows and plays, or end that; the one who saves the video takes the
+    /// pictures and the sound through the recordings guard while it runs and after it ends. The
+    /// recording ends by itself after ten minutes, and with the phone: turning it off saves it.
+    pub fn record(&self, on: bool) {
+        self.order(Order::Record(on));
+    }
+
+    /// What the phone is recording, behind one lock, see [`Recording`]. The phone's own thread
+    /// feeds it and the one who writes the video takes from it; neither holds it for long.
+    pub fn recording(&self) -> std::sync::MutexGuard<'_, Recording> {
+        self.shared.record.lock().unwrap()
     }
 
     /// Let the phone stand still while nobody needs it, or let it go on. Apart from [`Phone::pause`], which
@@ -945,6 +967,8 @@ impl Runner {
                     Err(_) => break Ok(Ended::Crashed(FAULT.into())),
                 }
             };
+            // What was recorded ends with the phone, and what there is can still be taken.
+            self.shared.record.lock().unwrap().end(None);
             self.end.set(End::Nothing);
             self.radio.take();
             self.restarted.set(false);
@@ -1246,6 +1270,8 @@ impl Runner {
 
     fn drive(&self, mut phone: Machine, radio: &mut Option<Radio>) -> Ended {
         let model = self.model.borrow().clone();
+        // A phone that starts over ends what was recorded, and what there is can be taken still.
+        self.shared.record.lock().unwrap().end(None);
         // Presses and releases that the phone has not seen yet. A release waits until the key
         // was down for KEY_HOLD, and what comes after it waits behind it.
         let mut keys = VecDeque::new();
@@ -1378,6 +1404,24 @@ impl Runner {
                     }
                     Ok(Order::Offline) => phone.switch_off_internet(),
                     Ok(Order::Pause(on)) => user = on && phone.state().awake(),
+                    Ok(Order::Record(on)) => {
+                        if on != self.shared.record.lock().unwrap().runs() {
+                            let guest = phone.machine.guest_time();
+                            let mut record = self.shared.record.lock().unwrap();
+                            if on {
+                                let pixel = model.pixel_shape();
+                                let (size, given) = {
+                                    let frame = self.shared.frame.lock().unwrap();
+                                    let fit = frame.pixels.len() == frame.size[0] * frame.size[1] * 3;
+                                    (frame.size, if fit { frame.pixels.clone() } else { vec![0; frame.size[0] * frame.size[1] * 3] })
+                                };
+                                record.begin(model.hz.samples(guest), size, pixel, &given);
+                                record.continue_sound(&self.shared.mixer.lock().unwrap());
+                            } else {
+                                record.end(None);
+                            }
+                        }
+                    }
                     Ok(Order::Rest(on)) => {
                         if on && !self.rest.get() {
                             (times.from, times.ask_at) = (now, now);
@@ -1640,6 +1684,12 @@ impl Runner {
             }
             heard_now.clear();
             drop(heard_now);
+            {
+                let mut recording = self.shared.record.lock().unwrap();
+                if recording.runs() {
+                    recording.sound(model.hz.samples(guest), outputs.clone());
+                }
+            }
             let mut mixer = self.shared.mixer.lock().unwrap();
             mixer.push(model.hz.samples(guest), outputs);
             if mixer.quiet {
@@ -1652,6 +1702,12 @@ impl Runner {
             let new = phone.new_picture(&mut frame.pixels);
             frame.serial += u64::from(new);
             let pictures = frame.serial;
+            if new {
+                let mut recording = self.shared.record.lock().unwrap();
+                if recording.runs() {
+                    recording.picture(model.hz.samples(guest), &frame.pixels);
+                }
+            }
             drop(frame);
             if !started && phone.state().awake() {
                 started = true;
@@ -1707,6 +1763,8 @@ impl Runner {
                 (s.vibra, s.sounds, s.music) = (vibra, sounds, music);
                 (s.lit, s.light, s.vibrating, s.pictures) = (phone.lit(), phone.light(), vibra > 0, pictures);
                 (s.cable, s.wants_camera, s.wants_microphone) = (end, looks, listens);
+                let record = self.shared.record.lock().unwrap();
+                s.recording = if record.runs() { record.millis() } else { 0 };
                 if progress.map(|p| p.0) != s.progress.map(|p| p.0) || told.elapsed() > PROGRESS {
                     (s.progress, told) = (progress, now);
                 }

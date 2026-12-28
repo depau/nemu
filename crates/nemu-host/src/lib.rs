@@ -40,6 +40,7 @@ mod no_serial;
 mod serial;
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 use no_serial as serial;
+pub mod record;
 mod sound;
 mod speed;
 mod storage;
@@ -59,6 +60,7 @@ pub use phone::{Files, Frame, Phone, State, Status};
 pub use downloads::known_firmware;
 pub use phones::{list_installers, Legacy, Phones, Progress, Stopped};
 pub use range::{InRange, RangeProblem, Waiting};
+pub use record::Recording;
 pub use sharing::Sharing;
 pub use firmware::{Added, Firmware, Incomplete};
 pub use model::{known as known_model, models, Model};

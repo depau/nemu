@@ -190,6 +190,11 @@ internal object Native {
      */
     const val WANTS_MICROPHONE = 16384
 
+    /** Bits of [recordingState]. */
+    const val REC_RUNS = 1 shl 15
+    const val REC_DRAINED = 1 shl 16
+    const val REC_FAILED = 1 shl 17
+
     /**
      * Rare things, as JSON. Only the keys that there is something to say about:
      * - `startError`, `saveError`: why the last start or save failed.
@@ -292,6 +297,51 @@ internal object Native {
      * They reopen automatically when it goes on, if Bluetooth is on and the network is allowed.
      */
     external fun pause(phone: Long, on: Boolean)
+
+    /**
+     * Record what the phone shows and plays, or end the recording. The one that writes the video takes
+     * from it while it runs and after it ends, with the functions below, always on a thread of its own.
+     * The recording begins with the picture on the display, follows the phone's own clock and ends with
+     * the phone, by itself after ten minutes, or when it cannot be kept.
+     */
+    external fun record(phone: Long, on: Boolean)
+
+    /** Release the native recording's buffers after its owner has finished or failed. */
+    external fun discardRecording(phone: Long)
+
+    /** How long the recording has come, in milliseconds of the phone's clock, or 0 if there is none. See [record]. */
+    external fun recordingAt(phone: Long): Long
+
+    /**
+     * The size of the video: `[width, height]`, and `[pixelW, pixelH]`, the shape of one pixel of the
+     * display. `[0, 0, 1, 1]` while there is no recording. Take this once, before the first picture.
+     */
+    external fun recordingShape(phone: Long): IntArray
+
+    /**
+     * Copy the next picture of the video into [out], a direct buffer of `width * height * 3` bytes, see
+     * [recordingShape], and the time of it, in microseconds of the recording, into `at[0]`. Returns how
+     * many bytes fit; 0 when there is none to take now: the writer waits, or the recording is over, see
+     * [recordingState]. Slow, like [picture]: for the writer's thread.
+     */
+    external fun takeRecording(phone: Long, out: ByteBuffer, at: LongArray): Int
+
+    /**
+     * Copy the sound that has not been taken into [out], left and right in turn, and put where it begins,
+     * in microseconds of the recording, into `at[0]`. Returns how many samples were copied; 0 when there
+     * is nothing to hear up to where the phone has played. Slow, like [picture]: for the writer's thread.
+     */
+    external fun takeRecordingSound(phone: Long, out: ShortArray, at: LongArray): Int
+
+    /**
+     * Where the recording is, as bits: [REC_RUNS], [REC_DRAINED] and [REC_FAILED]. Drained means it is
+     * over and everything has been taken; the writer may stop and tell the user that the video is saved,
+     * unless it failed, when [recordingFailed] says why.
+     */
+    external fun recordingState(phone: Long): Int
+
+    /** Why the recording ended without a video, or null, in words that fit behind "The video was not saved: ". */
+    external fun recordingFailed(phone: Long): String?
 
     /**
      * Let the phone stand still while nobody needs it, or let it go on, apart from the user's [pause]: it stands

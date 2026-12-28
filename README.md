@@ -34,6 +34,7 @@ On Linux, building needs JDK 21, Rust, the headers of ALSA and udev (`alsa-lib` 
 - **Firmware:** the app asks for it. For the 2700 classic it needs three files of the same version: the program (`.mcusw`), the languages (`.ppm_…`) and the content (`.image_…`). Tested with 9.95, 9.97 and 9.98.
 - **Keys:** digits, arrows, Enter for the centre key, Q and E for the selection keys, C to call, Esc for the end key. F1 shows them all.
 - **Saving:** a phone saves itself some seconds after each change, and when it is turned off or its window closes. Its clock goes on while it is off.
+- **Recordings:** the panel's red-dot button records the display and stereo sound as MP4. Choose the destination before recording starts. Stop with the same button; turning off or closing the phone also finishes and saves it. Recording continues off the page and in Android's background service. Recordings follow the phone's clock, pause with it, and stop after ten minutes. Computers need `ffmpeg` on `PATH`.
 - **Phones of the first Nemu window** in the data folder (`~/.local/share/nemu` on Linux) are taken over. One that was made elsewhere with `--phone <folder>` is too, if its folder is moved there while Nemu does not run.
 
 On x86-64 and ARM64, Nemu translates the phone's code while it runs, which makes games about twice as fast. If a phone misbehaves, try `--no-jit`.

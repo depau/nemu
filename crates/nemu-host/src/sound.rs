@@ -25,6 +25,7 @@ const LOST: f64 = 0.500 * RATE;
 const FADE: f64 = 0.003;
 
 /// Samples of the phone, left and right, that are not played yet.
+#[derive(Clone)]
 struct Stream {
     /// One sample lasts this long on the phone's clock.
     period: u64,
@@ -71,7 +72,7 @@ impl Stream {
 }
 
 /// Up to four sines, or a wave at the first frequency.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Tone {
     at: u64,
     loudness: f64,
@@ -82,9 +83,12 @@ struct Tone {
 /// The loudness of a wave as it is.
 const FULL: f64 = 8192.0;
 
+#[derive(Clone)]
 pub struct Mixer {
     /// How far the phone has got.
     now: u64,
+    /// Recordings use the guest clock without the speaker's catch-up or dropped silence.
+    recording: bool,
     /// How far the player has got.
     place: f64,
     music: Stream,
@@ -109,6 +113,7 @@ impl Mixer {
     pub fn new() -> Self {
         Self {
             now: 0,
+            recording: false,
             place: 0.0,
             music: Stream::new(1),
             voice: Stream::new(6),
@@ -121,6 +126,28 @@ impl Mixer {
             still: false,
             quiet: false,
         }
+    }
+
+    pub(crate) fn recording() -> Self {
+        Self { recording: true, ..Self::new() }
+    }
+
+    pub(crate) fn record_from(&self, at: u64) -> Self {
+        let mut mixer = self.clone();
+        mixer.recording = true;
+        mixer.now = 0;
+        mixer.place = 0.0;
+        mixer.still = false;
+        mixer.quiet = false;
+        for stream in [&mut mixer.music, &mut mixer.voice] {
+            stream.forget(at as f64);
+            stream.start = stream.start.saturating_sub(at);
+        }
+        for tone in &mut mixer.tones {
+            tone.at = tone.at.saturating_sub(at);
+        }
+        mixer.tone.at = mixer.tone.at.saturating_sub(at);
+        mixer
     }
 
     /// Music or voice.
@@ -153,7 +180,7 @@ impl Mixer {
     pub fn push(&mut self, now: u64, events: impl IntoIterator<Item = Event>) {
         self.now = now;
         // Nothing was playing, or nobody was listening.
-        if !self.sounds() || now as f64 - self.place > LOST {
+        if !self.recording && (!self.sounds() || now as f64 - self.place > LOST) {
             self.place = (now as f64 - START).max(0.0);
             self.music.forget(self.place);
             self.voice.forget(self.place);
@@ -188,11 +215,11 @@ impl Mixer {
 
     /// The next samples for a device that plays `rate` in a second, left and right in turn.
     pub fn render(&mut self, out: &mut [i16], rate: f64) {
-        if self.still || self.quiet || !self.sounds() {
+        if self.still || self.quiet || (!self.recording && !self.sounds()) {
             return out.fill(0);
         }
         let behind = (self.now as f64 - self.place).max(0.0);
-        let step = 1f64.clamp(behind / FAR, behind / NEAR) * RATE / rate;
+        let step = if self.recording { RATE / rate } else { 1f64.clamp(behind / FAR, behind / NEAR) * RATE / rate };
         for frame in out.chunks_exact_mut(2) {
             while let Some(tone) = self.tones.pop_front_if(|t| !self.within && t.at as f64 <= self.place) {
                 // The old tone fades out with its own frequencies.

@@ -11,12 +11,16 @@ import java.text.DateFormat
 import java.util.Calendar
 import java.util.Date
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -159,6 +163,8 @@ class NativePhone internal constructor(
             flags and Native.REFUSES_IMEI != 0, flags and Native.NEEDS_RESTART != 0,
             startError, error, numbers[Native.NOT_SAVED], Cable.entries[numbers[Native.CABLE]], lent, cableError, serial, serialError,
             flags and Native.CARD != 0, inRange,
+            if (videoStarted && !videoStopRequested) recordingAt().coerceAtLeast(1) else 0,
+            videoJob != null && (!videoStarted || videoStopRequested || recordingState() and Native.REC_RUNS == 0),
         )
     }
 
@@ -235,6 +241,10 @@ class NativePhone internal constructor(
             field = value
             if (value) try {
                 read()
+                pendingVideoNotice?.let {
+                    pendingVideoNotice = null
+                    tell(it)
+                }
             } catch (_: IllegalStateException) {
                 // It was closed just now.
             }
@@ -251,6 +261,79 @@ class NativePhone internal constructor(
     /** See [Native.hear]. */
     fun hear(samples: ShortArray, count: Int) = Native.hear(handle, samples, count)
 
+    private var videoJob: Job? = null
+    private var videoError: String? = null
+    private var pendingVideoNotice: String? = null
+    @Volatile internal var videoStopRequested = false
+    @Volatile internal var videoStarted = false
+
+    /** The button only requests a stop. The job owns draining, finalizing and saving. */
+    internal fun recordOrSave(save: suspend (String, suspend (String) -> Unit) -> Boolean): Boolean {
+        if (videoJob != null) {
+            videoStopRequested = true
+            if (videoStarted) record(false)
+            read()
+            return false
+        }
+        checkVideoRecording()
+        videoStopRequested = false
+        videoStarted = false
+        videoError = null
+        videoJob = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                if (saveVideo(this@NativePhone, save)) videoNotice("Video saved")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                videoError = if (e is Refused) e.reason else e.message ?: "the encoder failed"
+                videoNotice("The video was not saved: $videoError.")
+            } finally {
+                videoStarted = false
+                videoJob = null
+                read()
+            }
+        }
+        videoJob!!.start()
+        read()
+        return true
+    }
+
+    internal suspend fun videoBegan() = withContext(scope.coroutineContext.minusKey(Job)) {
+        videoStarted = true
+        read()
+    }
+
+    private fun videoNotice(text: String) {
+        if (seen) tell(text) else {
+            pendingVideoNotice = text
+            device.notice(text)
+        }
+    }
+
+    /** Finish before the native handle or the process is closed. Refuse a silent loss on close. */
+    internal suspend fun finishVideo() {
+        val job = videoJob ?: return
+        videoStopRequested = true
+        if (videoStarted) record(false)
+        job.join()
+        videoError?.let {
+            videoError = null
+            throw Refused("the video was not saved: $it")
+        }
+    }
+
+    /**
+     * Record what the phone shows and plays, or end that, see [Native.record]. All the functions
+     * below belong to the one that writes the video, on a thread of its own.
+     */
+    fun record(on: Boolean) = Native.record(handle, on)
+    fun recordingAt() = Native.recordingAt(handle)
+    fun recordingShape() = Native.recordingShape(handle)
+    fun takeRecording(out: ByteBuffer, at: LongArray) = Native.takeRecording(handle, out, at)
+    fun takeRecordingSound(out: ShortArray, at: LongArray) = Native.takeRecordingSound(handle, out, at)
+    fun recordingState() = Native.recordingState(handle)
+    fun recordingFailed() = Native.recordingFailed(handle)
+
     /** Before the app may be ended. A failure shows in [status]. */
     fun save() {
         scope.launch(Dispatchers.IO) {
@@ -264,3 +347,7 @@ class NativePhone internal constructor(
         }
     }
 }
+
+/** True when starting; false when a stop was requested. Completion comes through messages. */
+actual suspend fun Phone.recordOrSaveVideo(save: suspend (String, suspend (String) -> Unit) -> Boolean): Boolean =
+    (this as? NativePhone ?: throw Refused("this phone cannot record a video")).recordOrSave(save)

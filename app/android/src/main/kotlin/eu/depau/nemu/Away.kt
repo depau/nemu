@@ -104,7 +104,8 @@ class Away(private val app: NemuApp, preferences: Preferences) : Leaving(prefere
                 val phone = phone
                 val status = phone?.status
                 // Without what changes all the time, such as the speed.
-                val state = listOf(status?.state, status?.sounds, status?.rests, status?.pausedByUser, status?.rings, status?.saveError)
+                val state = listOf(status?.state, status?.sounds, status?.rests, status?.pausedByUser, status?.rings, status?.saveError,
+                    status?.recordingMs?.let { it > 0 }, status?.videoSaving)
                 listOf(phone, phone?.name, state, phone?.files?.copying, visible, background, screenOff)
             }.collect { arrange() }
         }
@@ -135,12 +136,17 @@ class Away(private val app: NemuApp, preferences: Preferences) : Leaving(prefere
     private fun on(): Pair<NativePhone, PhoneStatus>? = phone?.let { it to it.status }?.takeIf { it.second.state.on }
 
     /** Behind another app it finishes this first. */
-    private fun busy(phone: NativePhone, status: PhoneStatus) = status.state == PhoneState.STARTING || phone.files.copying
+    private fun recording(status: PhoneStatus) = status.recordingMs > 0 || status.videoSaving
+
+    private fun busy(phone: NativePhone, status: PhoneStatus) = status.state == PhoneState.STARTING || phone.files.copying || recording(status)
 
     /** While the user is elsewhere, a service keeps this process, and says that a phone is on. */
     val needsService: Boolean
         get() {
-            val (phone, status) = on() ?: return false
+            val phone = phone ?: return false
+            val status = phone.status
+            if (status.videoSaving) return true
+            if (!status.state.on) return false
             // Over the lock screen it is on the screen only for as long as it rings, and could not start again then.
             return (!visible || keyguard.isKeyguardLocked) && (background || busy(phone, status) || System.currentTimeMillis() < wokenUntil)
         }
@@ -157,7 +163,7 @@ class Away(private val app: NemuApp, preferences: Preferences) : Leaving(prefere
         } else {
             val (phone, status) = current
             phone.seen = visible
-            val rests = !phone.files.copying && if (!screenOn) !background || !screenOff
+            val rests = !phone.files.copying && !recording(status) && if (!screenOn) !background || !screenOff
                 else !visible && !background && !busy(phone, status)
             if (told != phone to rests) {
                 told = phone to rests

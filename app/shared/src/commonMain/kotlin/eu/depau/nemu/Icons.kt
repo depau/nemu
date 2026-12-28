@@ -18,6 +18,7 @@ object Icons {
     val Error = lines(1.8f, "M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0zM12 7.5v5.5M12 16.4v.1")
     val Check = lines(2.2f, "M5.5 12.5l4.200 4.200l9 -9.500")
     val Dot = icon(0f, true, "M4.500 12a7.500 7.500 0 1 0 15 0a7.500 7.500 0 1 0 -15 0z")
+    val Record = icon(0f, true, "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z M12 5a7 7 0 1 1 0 14a7 7 0 1 1 0-14z M12 8a4 4 0 1 0 0 8a4 4 0 1 0 0-8z")
     val Moon = icon(0f, true, "M19.800 15.150A8.400 8.400 0 0 1 8.850 4.200a8.400 8.400 0 1 0 10.950 10.950z")
 
     val Home = lines(1.8f, "M4 11l8 -7l8 7M6 9.500V20h4.500v-5.500h3V20H18V9.500")

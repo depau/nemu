@@ -31,3 +31,9 @@ expect val saysCopied: Boolean
 
 /** Android keeps a copy; computers can use an image file directly. */
 expect val copiesCardImages: Boolean
+
+/**
+ * Choose a destination and begin recording, or request a stop. True for a start, false for a stop.
+ * The phone owns saving and reports completion through its messages, even off this page.
+ */
+expect suspend fun Phone.recordOrSaveVideo(save: suspend (String, suspend (String) -> Unit) -> Boolean): Boolean

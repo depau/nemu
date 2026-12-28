@@ -208,6 +208,11 @@ const WANTS_CAMERA: jint = 2048;
 const RESTS: jint = 4096;
 const PAUSED_BY_USER: jint = 8192;
 const WANTS_MICROPHONE: jint = 16384;
+/// Bits of `recordingState`: the recording runs, it is over with nothing more to take, and it
+/// ended without a video that could be saved. The last says why, in `recordingFailed`.
+const REC_RUNS: jint = 32768;
+const REC_DRAINED: jint = 65536;
+const REC_FAILED: jint = 131072;
 
 /// Those bits of `bits` that are true.
 fn flags(bits: &[(bool, jint)]) -> jint {
@@ -516,6 +521,100 @@ fn start(env, phone: jlong) -> () {
 fn pause(env, phone: jlong, on: jboolean) -> () {
     open(phone)?.pause(on != 0);
     Ok(())
+}
+
+// Record or stop, as the user with the button. The one that saves the video takes the
+// pictures and the sound while it runs, and after it ends, until there is none.
+fn record(env, phone: jlong, on: jboolean) -> () {
+    open(phone)?.record(on != 0);
+    Ok(())
+}
+
+fn discardRecording(env, phone: jlong) -> () {
+    let phone = open(phone)?;
+    *phone.recording() = Default::default();
+    Ok(())
+}
+
+// How long the recording has come, in milliseconds of the phone's clock, or 0 if it is not
+// running. The count follows the display's and so it tells the user how long the video is.
+fn recordingAt(env, phone: jlong) -> jlong {
+    let phone = open(phone)?;
+    let at = phone.recording().millis();
+    Ok(at as jlong)
+}
+
+// The size of the video and of one pixel of the display, as [width, height, pixelW, pixelH],
+// so that the caller can make its buffers before it takes anything.
+fn recordingShape(env, phone: jlong) -> JIntArray<'l> {
+    let phone = open(phone)?;
+    let ([wide, high], [dotw, doth]) = phone.recording().shape();
+    let numbers: [jint; 4] = [wide as jint, high as jint, dotw as jint, doth as jint];
+    let out = env.new_int_array(numbers.len() as jsize)?;
+    env.set_int_array_region(&out, 0, &numbers)?;
+    Ok(out)
+}
+
+// Take one picture of the video into `out`, a direct buffer of the size that `recordingShape`
+// said. The time, in microseconds of the recording, goes into at[0]. Returns how many bytes
+// fit, or 0 if there is none to take now. When this returns 0 for the last picture, the
+// recording is over and drained: the next call, and recordingState, say so.
+fn takeRecording(env, phone: jlong, out: JByteBuffer<'l>, at: JLongArray<'l>) -> jint {
+    let phone = open(phone)?;
+    let (into, size) = (env.get_direct_buffer_address(&out)?, env.get_direct_buffer_capacity(&out)?);
+    // SAFETY: the buffer has this size, and Java keeps it until the call returns.
+    let into = unsafe { std::slice::from_raw_parts_mut(into, size) };
+    let taken = phone.recording().take(into);
+    match taken {
+        Some((time, bytes)) => {
+            env.set_long_array_region(&at, 0, &[time as jlong])?;
+            Ok(bytes as jint)
+        }
+        None => Ok(0),
+    }
+}
+
+// Take the next piece of sound into `out`, in samples of 48 kHz, left and right in turn. The
+// time of it, in microseconds of the recording, goes into at[0]. Returns how many samples
+// were taken, or 0 if there is none to take now. The caller takes all that it can, until it
+// gets 0 from this and from takeRecording. The sound ends where the phone has played to.
+fn takeRecordingSound(env, phone: jlong, out: JShortArray<'l>, at: JLongArray<'l>) -> jint {
+    let phone = open(phone)?;
+    let into = env.get_array_length(&out)?.min(9600) as usize;
+    let mut part = vec![0i16; into];
+    let taken = match phone.recording().listen(&mut part) {
+        Some((time, made)) => {
+            env.set_long_array_region(&at, 0, &[time as jlong])?;
+            env.set_short_array_region(&out, 0, &part[..made])?;
+            made
+        }
+        None => 0,
+    };
+    Ok(taken as jint)
+}
+
+// Where the recording is: the bits REC_RUNS, REC_DRAINED and REC_FAILED. Nothing to take,
+// and drained and not failed, is the video saved: the one who writes it may stop.
+fn recordingState(env, phone: jlong) -> jint {
+    let phone = open(phone)?;
+    let recording = phone.recording();
+    let ended = recording.ended();
+    Ok(flags(&[
+        (recording.runs(), REC_RUNS),
+        (ended.is_some() && !recording.more(), REC_DRAINED),
+        (ended.is_some_and(|failed| failed.is_some()), REC_FAILED),
+    ]))
+}
+
+// Why the recording was ended without a video: "it could not be written fast enough", or
+// "the size of the display changed", or null if the video is saved.
+fn recordingFailed(env, phone: jlong) -> JString<'l> {
+    let phone = open(phone)?;
+    let failed = phone.recording().ended().flatten();
+    match failed {
+        Some(reason) => Ok(env.new_string(reason)?),
+        None => Ok(JString::from(JObject::null())),
+    }
 }
 
 fn rest(env, phone: jlong, on: jboolean) -> () {
