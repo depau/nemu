@@ -135,7 +135,7 @@ fn other_facts_make_another_machine() {
     // what the phone does not have
     let without = changed("component \"card-slot\" evidence=\"H\" {\n        detect-pin 0x2E    // high = card in (0xF0185B7C)\n    }", "");
     let mut m = build(&without);
-    let refusal = m.insert_card(Box::new(std::fs::File::open("/dev/null").unwrap()), true).unwrap_err();
+    let refusal = m.insert_card(Box::new(std::fs::File::open(std::env::current_exe().unwrap()).unwrap()), true).unwrap_err();
     assert_eq!(refusal.to_string(), "this phone has no slot for a memory card");
 }
 
