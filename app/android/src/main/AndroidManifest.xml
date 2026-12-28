@@ -32,7 +32,7 @@
     <application
         android:name=".NemuApp"
         android:allowBackup="false"
-        android:label="Nemu next"
+        android:label="Nemu"
         android:theme="@style/App">
         <!-- The phone goes on when the activity is made again, but its picture flickers. -->
         <activity android:name=".MainActivity" android:exported="true"

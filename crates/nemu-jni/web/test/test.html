@@ -60,6 +60,6 @@ await say("as fast as it can:", now.status[1], "%", now.status[4], "MHz");
 const save = performance.now();
 await call("closePhone", "void", phone, true);
 await say("closed and saved after", seconds(save), "s, the watcher heard of it:", now === null);
-if (again) await end(0);
+if (again || options.has("once")) await end(0);
 else location.search = `${options}&again`;
 </script>

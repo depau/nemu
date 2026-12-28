@@ -346,7 +346,7 @@ class MainActivity : ComponentActivity() {
         val clear = SystemBarStyle.dark(Color.Transparent.toArgb())
         enableEdgeToEdge(clear, clear)
         volumeControlStream = AudioManager.STREAM_MUSIC // also while the phone is quiet
-        // For measurements: am start -S --ez jit false -n eu.depau.nemu.next/eu.depau.nemu.MainActivity
+        // For measurements: am start -S --ez jit false -n eu.depau.nemu/.MainActivity
         app.scope.launch { app.setUp(intent.getBooleanExtra("jit", true)) }
         linkOf(intent)
         if (savedInstanceState == null) shareOf(intent)

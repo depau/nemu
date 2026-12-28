@@ -62,12 +62,11 @@ android {
         assets.directories += about.get().asFile.path
     }
     defaultConfig {
-        // Beside the old app until this one does all that it does.
-        applicationId = "eu.depau.nemu.next"
+        applicationId = "eu.depau.nemu"
         minSdk = 29
         targetSdk = 36
-        versionCode = 16
-        versionName = "0.1.15"
+        versionCode = 17
+        versionName = "0.1.16"
         // The firmware is not ours to give away.
         if (providers.gradleProperty("nemu.firmware").isPresent) versionNameSuffix = "-private"
         ndk { abiFilters += abi }
