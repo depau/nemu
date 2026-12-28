@@ -10,7 +10,7 @@ screens, `android` and `desktop` what is different there. Needs the Android SDK 
 
 ## Releases
 
-A release is `./gradlew :android:assembleRelease :desktop:packageDeb` **without** `nemu.firmware`; a build with firmware
+A release is `./gradlew :android:assembleRelease` and the packages for computers (README, "Install") **without** `nemu.firmware`; a build with firmware
 is called "-private" and must never be published. The APK is signed with the key that `nemu.keystore` and
 `nemu.keystorePassword` in `~/.gradle/gradle.properties` name. Raise `versionCode` and `versionName` in
 `android/build.gradle.kts` before, and check the result with `apksigner verify --print-certs`: it must not say

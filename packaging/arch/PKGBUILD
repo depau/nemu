@@ -8,7 +8,7 @@ arch=(x86_64 aarch64)
 url="https://github.com/depau/nemu"
 license=(GPL-3.0-or-later)
 # The second line is for the Java runtime inside, which is made from Arch's own.
-depends=(alsa-lib fontconfig gcc-libs libglvnd libudev.so libx11 libxext libxi libxrender libxtst
+depends=(alsa-lib fontconfig gcc-libs libglvnd libudev.so libx11 libxext libxi libxrender libxtst ttf-font
          freetype2 giflib harfbuzz lcms2 libjpeg-turbo libpng zlib)
 makedepends=(git jdk21-openjdk librsvg resvg rust)
 provides=(nemu)

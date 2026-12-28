@@ -81,6 +81,25 @@ macro_rules! native {
 
 static PHONES: OnceLock<Phones> = OnceLock::new();
 
+#[cfg(target_os = "linux")]
+extern "C" {
+    fn atexit(function: extern "C" fn()) -> i32;
+}
+
+/// When the display goes away, as at a logout, Xlib ends the process with `exit`, and Java's shutdown hooks do
+/// not run. After those, no phone is open any more.
+#[cfg(target_os = "linux")]
+extern "C" fn save_at_exit() {
+    let (saved, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        if let Some(phones) = PHONES.get() {
+            phones.save_all();
+        }
+        let _ = saved.send(());
+    });
+    let _ = wait.recv_timeout(Duration::from_secs(10));
+}
+
 fn list() -> Result<&'static Phones, Fault> {
     PHONES.get().ok_or(Fault::Caller("setUp comes first"))
 }
@@ -219,6 +238,11 @@ fn setUp(env, data: JString<'l>, cache: JString<'l>, bundled: JString<'l>, legac
     let legacy = Legacy { skin, started: is("started"), failed: is("failed") };
     let phones = Phones::new(Path::new(&data), cache.as_deref().map(Path::new), bundled.as_deref().map(Path::new), legacy)?;
     let _ = PHONES.set(phones);
+    #[cfg(target_os = "linux")]
+    // SAFETY: the function stays as long as this library, which Java never lets go
+    unsafe {
+        atexit(save_at_exit);
+    }
     Ok(())
 }
 

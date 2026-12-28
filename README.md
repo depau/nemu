@@ -11,6 +11,16 @@ Initial targets:
 
 Core idea: **one emulator, phones as data** (memory maps, LCD geometry, keypad matrices, ADC defaults, firmware entry points per model profile), Rust implementation, high-fidelity Android haptics (physical-feeling button clicks; firmware-driven vibration rendered faithfully).
 
+## Install
+
+There is no release yet, so all packages have to be built.
+
+- **Arch Linux:** `cd packaging/arch && makepkg -si`
+- **Debian, Ubuntu, Fedora:** the workflow `packages` makes a `.deb` and an `.rpm`, for systems with glibc 2.39 or newer. By hand: `./gradlew :desktop:createDistributable` in `app`, then `packaging/linux/package.sh deb .`
+- **Windows, macOS:** the same workflow makes an `.msi` and a `.dmg`. Nobody has tried them yet.
+
+The phones stay in `~/.local/share/nemu` when a package is removed.
+
 ## Running the Nokia 2700 classic on a computer
 
 Put a firmware package of the RM-561 anywhere under `firmware/` in this folder. Nemu was tested with 9.95, 9.97 and 9.98, and takes others too. It needs three files of the same version: the program (`.mcusw`), the languages (`.ppm_…`) and the content (`.image_…`). Then:

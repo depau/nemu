@@ -694,6 +694,14 @@ impl Phones {
         self.open.lock().unwrap().phones.get(&handle).map(|p| p.1.clone())
     }
 
+    /// Save all that are open, while they go on: before the process ends.
+    pub fn save_all(&self) {
+        let open: Vec<_> = self.open.lock().unwrap().phones.values().map(|p| p.1.clone()).collect();
+        for phone in open {
+            let _ = phone.save(); // nobody is left to hear of it
+        }
+    }
+
     /// Save the phone if it is on and `save`, turn it off and let go of it. If it cannot be saved
     /// it stays open.
     pub fn close(&self, handle: i64, save: bool) -> Result<(), String> {
