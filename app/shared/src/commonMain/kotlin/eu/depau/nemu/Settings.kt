@@ -61,6 +61,9 @@ fun Settings(pages: Pages, store: Store, ways: Ways) = SettingsPage("Settings", 
         swipe = it
         preferences.set(SWIPE, it)
     }
+    Toggle("Sharp display", "All dots of the phone's display have the same size. The phone may get smaller.", preferences.sharpDisplay) {
+        preferences.sharpDisplay = it
+    }
     Toggle("Quick start", "Skips the phone's startup tune.", quick) {
         quick = it
         preferences.set(QUICK_START, it)

@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -44,6 +43,7 @@ import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
@@ -56,6 +56,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -83,11 +84,10 @@ fun DrawScope.display(phone: Phone, at: Rect) {
     phone.serial // draw again when it changes
     val left = at.left.roundToInt()
     val top = at.top.roundToInt()
-    drawImage(
-        phone.picture, dstOffset = IntOffset(left, top), dstSize = IntSize(at.right.roundToInt() - left, at.bottom.roundToInt() - top),
-        // Dots that are this large have edges.
-        filterQuality = if (at.width > phone.model.width * 3) FilterQuality.None else FilterQuality.Low,
-    )
+    val size = IntSize(at.right.roundToInt() - left, at.bottom.roundToInt() - top)
+    // Dots that are this large have edges, and so have those that are all the same.
+    val edges = size.width > phone.model.width * 3 || size.width % phone.model.width == 0 && size.height % phone.model.height == 0
+    drawImage(phone.picture, dstOffset = IntOffset(left, top), dstSize = size, filterQuality = if (edges) FilterQuality.None else FilterQuality.Low)
     if (still) drawRect(Dim, at.topLeft, at.size)
 }
 
@@ -160,13 +160,17 @@ private fun Modifier.keySemantics(key: Key, keypad: Keypad): Modifier {
 
 // ---- A skin ----
 
-/** The phone: a skin with the live display in its window. `sign` is laid over the display. */
+/** The phone: a skin with the live display in its window. `sign` is laid over the display. [sharp]: see [sharpDisplay]. */
 @Composable
-fun SkinFace(loaded: LoadedSkin, phone: Phone, keypad: Keypad, onDown: () -> Unit, modifier: Modifier = Modifier, sign: @Composable BoxScope.() -> Unit) {
+fun SkinFace(
+    loaded: LoadedSkin, phone: Phone, keypad: Keypad, onDown: () -> Unit, modifier: Modifier = Modifier, sharp: Boolean = false,
+    sign: @Composable BoxScope.() -> Unit,
+) {
     val skin = loaded.skin
-    val keyAt = remember(skin) {
+    val model = phone.model.takeIf { sharp }
+    val keyAt = remember(skin, model) {
         { at: Offset, area: IntSize ->
-            val fit = Fit(skin.size, area)
+            val fit = Fit(skin, area, model)
             skin.keyAt((at - fit.corner) / fit.scale)
         }
     }
@@ -184,11 +188,12 @@ fun SkinFace(loaded: LoadedSkin, phone: Phone, keypad: Keypad, onDown: () -> Uni
             for (key in order) Spacer(Modifier.pointerHoverIcon(PointerIcon.Hand).keySemantics(key, keypad))
         },
     ) { parts, constraints ->
-        val fit = Fit(skin.size, IntSize(constraints.maxWidth, constraints.maxHeight))
+        val fit = Fit(skin, IntSize(constraints.maxWidth, constraints.maxHeight), model)
         val front = Rect(Offset.Zero, skin.size)
         val areas = listOf(skin.idle.area, skin.screen, skin.overlay?.area ?: skin.screen, front, skin.lit?.area ?: front, skin.screen) +
             order.map { skin.keys.getValue(it) }
         val placed = parts.mapIndexed { i, part ->
+            if (i == 1 || i == 5) fit.display?.let { return@mapIndexed part.measure(Constraints.fixed(it.width, it.height)) to it.topLeft }
             val area = areas[i]
             // From edge to edge, so that neighbours meet.
             val left = (fit.corner.x + area.left * fit.scale).roundToInt()
@@ -203,10 +208,28 @@ fun SkinFace(loaded: LoadedSkin, phone: Phone, keypad: Keypad, onDown: () -> Uni
     }
 }
 
-/** The skin as large as it fits, in the middle. */
-private class Fit(front: Size, area: IntSize) {
-    val scale = min(area.width / front.width, area.height / front.height)
-    val corner = Offset((area.width - front.width * scale) / 2, (area.height - front.height * scale) / 2)
+/** The skin as large as it fits, in the middle. With a [model], a little smaller, so that its display is sharp. */
+private class Fit(skin: Skin, area: IntSize, model: Model?) {
+    private val largest = min(area.width / skin.size.width, area.height / skin.size.height)
+    private val sharp = model?.sharpSize(skin.screen.size * largest)
+    // The window in the skin may have a slightly different shape, and must not cover any of the display.
+    val scale = sharp?.let { max(it.width / skin.screen.width, it.height / skin.screen.height) } ?: largest
+    val corner = Offset((area.width - skin.size.width * scale) / 2, (area.height - skin.size.height * scale) / 2)
+
+    /** Where the display is, if it is sharp: in the middle of its window. */
+    val display = sharp?.let {
+        val middle = corner + skin.screen.center * scale
+        IntRect(IntOffset((middle.x - it.width / 2f).roundToInt(), (middle.y - it.height / 2f).roundToInt()), it)
+    }
+}
+
+/** As large as it fits in the shape of the display. */
+private fun Modifier.displaySize(model: Model, sharp: Boolean) = layout { part, room ->
+    val width = min(room.maxWidth.toFloat(), room.maxHeight * model.shape)
+    val size = model.sharpSize(Size(room.maxWidth.toFloat(), room.maxHeight.toFloat())).takeIf { sharp }
+        ?: IntSize(width.roundToInt(), (width / model.shape).roundToInt())
+    val placed = part.measure(Constraints.fixed(size.width, size.height))
+    layout(size.width, size.height) { placed.place(0, 0) }
 }
 
 /** Between two keys there is none: that is better than the wrong one. */
@@ -242,7 +265,9 @@ private val KeyText = Color(0xFFE8E8EA)
  *  with the square scroll key between them; a silver line; the number keys. It is there when a skin
  *  cannot be loaded. The keys keep the typeface of the system. */
 @Composable
-fun LargeKeys(phone: Phone, keypad: Keypad, onDown: () -> Unit, modifier: Modifier = Modifier, sign: @Composable BoxScope.() -> Unit) {
+fun LargeKeys(
+    phone: Phone, keypad: Keypad, onDown: () -> Unit, modifier: Modifier = Modifier, sharp: Boolean = false, sign: @Composable BoxScope.() -> Unit,
+) {
     val menu = Key.MENU in phone.model.keys // as on a 3310
     Column(modifier.fillMaxSize().background(Color.Black)) {
         // The key is on the top edge of the phone.
@@ -251,7 +276,7 @@ fun LargeKeys(phone: Phone, keypad: Keypad, onDown: () -> Unit, modifier: Modifi
         }
         Box(Modifier.weight(1f).fillMaxWidth(), if (menu) Alignment.Center else Alignment.TopCenter) {
             Box(
-                Modifier.aspectRatio(phone.model.shape, matchHeightConstraintsFirst = phone.model.shape < 1).isDisplay()
+                Modifier.displaySize(phone.model, sharp).isDisplay()
                     .drawBehind {
                         drawRect(Unlit)
                         lcd(phone)

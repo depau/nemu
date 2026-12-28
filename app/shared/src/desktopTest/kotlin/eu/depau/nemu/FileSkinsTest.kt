@@ -7,18 +7,28 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Canvas
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.v2.runComposeUiTest
+import androidx.compose.ui.test.v2.runSkikoComposeUiTest
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.toSize
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -26,6 +36,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import javax.imageio.ImageIO
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.io.path.createTempDirectory
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -102,9 +113,51 @@ class FileSkinsTest {
         }
     }
 
+    private val old = Model("NHM-5", "Nokia 3310", 84, 48, (Key.entries.take(14) + Key.END + Key.MENU + Key.CLEAR).associateWith { it.ordinal }, pixel = 0.8f)
+
+    /** In windows of many sizes, with a built-in skin and the large keys. Also while the setting changes. */
+    @Test fun allDotsOfASharpDisplayHaveTheSameSize() {
+        for ((model, dot) in listOf(RM561 to IntSize(1, 1), old to IntSize(4, 5))) {
+            for (skin in listOf(BUILT_IN_SKINS.getValue(model.id), LARGE_KEYS)) for (window in listOf(IntSize(411, 914), IntSize(960, 2142), IntSize(777, 1333), IntSize(300, 640))) runSkikoComposeUiTest(window.toSize()) {
+                val phone = FakePhone(model = model).apply { this.skin = skin }
+                Canvas(phone.picture).run {
+                    val paint = Paint()
+                    for (y in 0 until model.height) for (x in 0 until model.width) {
+                        paint.color = if ((x * 7 + y * 13) % 5 < 2) Color.White else Color.Black
+                        drawRect(Rect(x.toFloat(), y.toFloat(), x + 1f, y + 1f), paint)
+                    }
+                }
+                val preferences = FakePreferences()
+                val screen = PhoneScreenState(phone, preferences, Haptics.None)
+                setContent { Face(screen, FileSkins(folder, model)) }
+                waitUntil(timeoutMillis = 10_000) { screen.drawn && onAllNodesWithTag("display").fetchSemanticsNodes().size == 1 }
+                val display = onNodeWithTag("display")
+                val before = display.fetchSemanticsNode().size
+                preferences.sharpDisplay = true
+                waitForIdle()
+                val node = display.fetchSemanticsNode()
+                val size = node.size
+                if (before.width < model.width * dot.width || before.height < model.height * dot.height) {
+                    assertEquals(before, size, "there is no room for whole dots")
+                    return@runSkikoComposeUiTest
+                }
+                val times = size.width / (model.width * dot.width)
+                val where = "$skin in $window: $before, then $size at ${node.positionInRoot}"
+                assertEquals(IntSize(model.width * dot.width * times, model.height * dot.height * times), size, where)
+                assertTrue(size.width <= before.width + 1 && size.width > before.width - model.width * dot.width - 3, where)
+                assertEquals(Offset(node.positionInRoot.x.roundToInt().toFloat(), node.positionInRoot.y.roundToInt().toFloat()), node.positionInRoot, where)
+                if (skin != LARGE_KEYS) return@runSkikoComposeUiTest // its glass lies over the dots
+                val seen = display.captureToImage().toPixelMap()
+                for (y in 0 until size.height) for (x in 0 until size.width) {
+                    val wanted = if ((x * model.width / size.width * 7 + y * model.height / size.height * 13) % 5 < 2) Color.White else Color.Black
+                    if (seen[x, y] != wanted) throw AssertionError("$where: ${seen[x, y]} at $x, $y")
+                }
+            }
+        }
+    }
+
     /** The built-in ones, touched all over: between two keys nothing is pressed. */
     @Test fun aTouchCountsOnlyInsideTheAreaOfAKey() {
-        val old = Model("NHM-5", "Nokia 3310", 84, 48, (Key.entries.take(14) + Key.END + Key.MENU + Key.CLEAR).associateWith { it.ordinal })
         for (model in listOf(RM561, old)) runComposeUiTest {
             var loaded by mutableStateOf<LoadedSkin?>(null)
             val phone = FakePhone(model = model)

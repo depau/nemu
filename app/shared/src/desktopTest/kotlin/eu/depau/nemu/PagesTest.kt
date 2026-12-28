@@ -315,7 +315,7 @@ class PagesTest {
         onNodeWithText("Quick start").performClick()
         assertEquals(listOf("quick true"), log)
         assertEquals(true, preferences.boolean(QUICK_START, false))
-        onNodeWithText("Models and firmware").performClick()
+        onNodeWithText("Models and firmware").performScrollTo().performClick()
         waitForIdle()
         assertEquals(Page.OneModel("RM-561"), pages.page)
         onNodeWithText("9.98 · mh_black").assertIsDisplayed()

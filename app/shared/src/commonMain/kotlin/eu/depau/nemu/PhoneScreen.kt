@@ -309,8 +309,9 @@ internal fun Face(screen: PhoneScreenState, skins: Skins) {
             Spoken(phone)
             Sign(phone, Modifier.focusRequester(screen.start))
         }
-        if (loaded == null) LargeKeys(phone, screen.keypad, {}, sign = sign)
-        else SkinFace(loaded, phone, screen.keypad, {}, sign = sign)
+        val sharp = screen.preferences.sharpDisplay
+        if (loaded == null) LargeKeys(phone, screen.keypad, {}, sharp = sharp, sign = sign)
+        else SkinFace(loaded, phone, screen.keypad, {}, sharp = sharp, sign = sign)
     }
 }
 
