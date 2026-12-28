@@ -424,6 +424,7 @@ first: [roadmap.md](roadmap.md).
   In this order: phones on one device and Nemu's own number; a network for the
   3310; added devices; MMS (only the 2700, over its data connection). Messages
   are passed on as they are, so tunes and pictures need nothing of their own.
+  Text messages between linked devices were built on 2026-12-28; MMS is still open.
   Nemu's number is 6368. Each phone's number may come from its key or the like,
   so that phones of different devices do not clash. With this it is no longer
   called "Bluetooth range".

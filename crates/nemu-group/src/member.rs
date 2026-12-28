@@ -4,7 +4,7 @@
 //! until that connection ends. But all members have the same key, so any of them can pretend to
 //! be a phone that is not there.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpStream};
 use std::ops::RangeInclusive;
 use std::thread::JoinHandle;
@@ -39,6 +39,13 @@ const RETRY: Duration = Duration::from_secs(5);
 const DIALLING: usize = 8;
 const PLACES: usize = 128;
 const PHONES: usize = 32;
+/// Saved phones that one device names, in each message, and all that it may name. A member could
+/// send more, so this is a limit on memory, not on the phones a user may have.
+const DIRECTORY: usize = 128;
+const SAVED: usize = 1024;
+const TEXTS: usize = 256;
+/// One text message as JSON. MMS gets its own kind and limits later.
+const TEXT: usize = 4096;
 /// With those that are still new, on either side.
 const CONNECTIONS: usize = 256;
 /// Links of one phone, and access codes that it answers to. No Bluetooth controller has more.
@@ -64,6 +71,34 @@ pub struct Names {
     pub model: String,
     /// The device it runs on.
     pub device: String,
+}
+
+/// A phone that can get text messages, whether it is running or not.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PhoneEntry {
+    /// The saved phone's 16 random bytes.
+    pub id: [u8; 16],
+    pub name: String,
+    pub number: String,
+    /// Filled from the connection, not sent in every entry.
+    pub device: String,
+}
+
+/// One message for a saved phone. The host decides what `body` means.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextPacket {
+    /// Different for every new message, so its acceptance can come back.
+    pub id: [u8; 16],
+    pub from: [u8; 16],
+    pub to: [u8; 16],
+    pub body: Vec<u8>,
+}
+
+/// What a message centre asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TextEvent {
+    Message { device: String, packet: TextPacket },
+    Accepted([u8; 16]),
 }
 
 /// Where a phone looks for others besides on its own computer. By default, nowhere: then
@@ -137,6 +172,9 @@ struct Peer {
     status: Status,
     /// What it knows of this phone.
     told: Option<(State, Status)>,
+    /// The saved phones on its device, and those this one told it of.
+    phones: Vec<PhoneEntry>,
+    told_phones: Option<Vec<PhoneEntry>>,
     /// Those that it was told of, see [`Participant::others`].
     others: HashSet<SocketAddrV4>,
     /// Those of its device, and what it knows of this one's.
@@ -170,6 +208,9 @@ pub struct Participant {
     turn: usize,
     /// Calls to phones that are not there yet, until the caller gives up.
     calls: Vec<(Address, Air)>,
+    /// All saved phones on this device, and messages for its message centre.
+    directory: Vec<PhoneEntry>,
+    texts: Vec<TextEvent>,
     places: HashMap<SocketAddrV4, Place>,
     dialling: Vec<(SocketAddrV4, JoinHandle<Option<TcpStream>>)>,
     looked: Option<Instant>,
@@ -190,6 +231,8 @@ impl Participant {
             seen: Seen::default(),
             turn: 0,
             calls: Vec::new(),
+            directory: Vec::new(),
+            texts: Vec::new(),
             places: HashMap::new(),
             dialling: Vec::new(),
             looked: None,
@@ -221,6 +264,71 @@ impl Participant {
     /// the phones at their other ends stop too. Without a link it is out of range.
     pub fn set_paused(&mut self, paused: bool) {
         self.paused = paused;
+    }
+
+    /// Name every saved phone of this device. Any running phone can then accept messages for all
+    /// of them, and keeps the network open for text messages even with Bluetooth off.
+    pub fn set_directory(&mut self, mut phones: Vec<PhoneEntry>) {
+        for phone in &mut phones {
+            phone.name = tidy(phone.name.as_bytes());
+            phone.device = self.names.device.clone();
+        }
+        self.directory = phones;
+    }
+
+    /// The saved phones of the other devices. Entries of a lost device go away with its connections.
+    pub fn directory(&self) -> Vec<PhoneEntry> {
+        let own: HashSet<_> = self.directory.iter().map(|p| p.id).collect();
+        let mut phones = BTreeMap::new();
+        for peer in &self.peers {
+            for phone in &peer.phones {
+                if !own.contains(&phone.id) {
+                    phones.entry(phone.id).or_insert_with(|| phone.clone());
+                }
+            }
+        }
+        phones.into_values().collect()
+    }
+
+    /// Queue a message with a device that names its recipient. `false` while nobody there runs.
+    pub fn send_text(&mut self, packet: TextPacket) -> bool {
+        if packet.body.len() > TEXT {
+            return false;
+        }
+        // There can be two connections to one phone for a moment; whoever keeps one reads it.
+        let peers: Vec<usize> = self.peers.iter().enumerate().filter(|(_, p)| !p.replaced && p.greeted && p.phones.iter().any(|phone| phone.id == packet.to)).map(|(i, _)| i).collect();
+        let sent = !peers.is_empty();
+        for i in peers {
+            self.peers[i].say(&Message::Text(packet.clone()));
+        }
+        sent
+    }
+
+    /// Say that the recipient's message centre kept a message. The sender can drop its outbox copy.
+    pub fn accept_text(&mut self, id: [u8; 16], to: [u8; 16]) -> bool {
+        let Some(peer) = self.peers.iter_mut().find(|p| p.greeted && p.phones.iter().any(|phone| phone.id == to)) else { return false };
+        peer.say(&Message::Accepted { id, to });
+        true
+    }
+
+    /// Take what arrived since the last call.
+    pub fn take_texts(&mut self) -> Vec<TextEvent> {
+        std::mem::take(&mut self.texts)
+    }
+
+    /// Exchange directories and text messages on a phone without Bluetooth.
+    pub fn step_texts(&mut self) {
+        self.step(&mut Controller::default(), 0);
+    }
+
+    /// Close everything on a phone without Bluetooth.
+    pub fn leave_texts(&mut self) {
+        self.leave(&mut Controller::default(), 0);
+    }
+
+    /// Where peers say that their devices are reachable.
+    pub fn addresses(&self) -> Vec<Ipv4Addr> {
+        self.peers.iter().flat_map(|p| p.addresses.iter().copied()).collect()
     }
 
     /// Must this phone stop now? It must while any phone is paused that it is linked to,
@@ -303,7 +411,7 @@ impl Participant {
     /// phone's time, a few milliseconds at most while [`Controller::needs_real_time`]. While
     /// the phone is paused or waits, go on calling it about every 10 ms.
     pub fn step(&mut self, bluetooth: &mut Controller, now: Time) {
-        if !bluetooth.is_on() {
+        if !bluetooth.is_on() && self.directory.is_empty() {
             return self.leave(bluetooth, now);
         }
         self.open_doors();
@@ -322,7 +430,7 @@ impl Participant {
         }
         let status = Status { paused: self.paused, links: bluetooth.links().collect() };
         let own = bluetooth.state();
-        let away = self.same_address(own.address).is_some() || self.paused && status.links.is_empty();
+        let away = !bluetooth.is_on() || self.same_address(own.address).is_some() || self.paused && status.links.is_empty();
         let own = if away { State::default() } else { own };
         // A phone whose Bluetooth was only on for this call has first to find the other one again.
         let mut messages = std::mem::take(&mut self.calls);
@@ -351,6 +459,12 @@ impl Participant {
             if peer.told_addresses != addresses && !peer.wire.remote().ip().is_loopback() {
                 peer.told_addresses.clone_from(&addresses);
                 peer.say(&Message::Addresses(addresses.clone()));
+            }
+            if peer.told_phones.as_ref() != Some(&self.directory) {
+                for (at, part) in self.directory.chunks(DIRECTORY).enumerate() {
+                    peer.say(&Message::Directory(part.to_vec(), at == 0));
+                }
+                peer.told_phones = Some(self.directory.clone());
             }
             let told = peer.told.as_ref();
             let news = [told.is_none_or(|t| t.0 != own), told.is_none_or(|t| t.1 != status)];
@@ -519,6 +633,8 @@ impl Participant {
                 state: None,
                 status: Status::default(),
                 told: None,
+                phones: Vec::new(),
+                told_phones: None,
                 others: HashSet::new(),
                 addresses: Vec::new(),
                 told_addresses: Vec::new(),
@@ -579,6 +695,29 @@ impl Participant {
                     }
                 }
                 (Message::Status(status), _) => peer.status = status,
+                (Message::Directory(mut phones, first), _) if peer.hello.is_some() => {
+                    let device = peer.hello.as_ref().unwrap().names.device.clone();
+                    phones.iter_mut().for_each(|p| p.device = device.clone());
+                    if first {
+                        peer.phones.clear();
+                    }
+                    if peer.phones.len() + phones.len() <= SAVED {
+                        peer.phones.extend(phones);
+                    }
+                }
+                (Message::Text(packet), _) if peer.hello.is_some() => {
+                    let from = peer.phones.iter().any(|p| p.id == packet.from);
+                    let to = self.directory.iter().any(|p| p.id == packet.to);
+                    if from && to && self.texts.len() < TEXTS {
+                        let device = peer.hello.as_ref().unwrap().names.device.clone();
+                        self.texts.push(TextEvent::Message { device, packet });
+                    }
+                }
+                (Message::Accepted { id, to }, _) => {
+                    if self.directory.iter().any(|p| p.id == to) && self.texts.len() < TEXTS {
+                        self.texts.push(TextEvent::Accepted(id));
+                    }
+                }
                 (Message::Air(_), Some(state)) if state.address == bluetooth.state().address => {}
                 (Message::Air(message), Some(state)) => bluetooth.from_air(now, state.address, message),
                 (Message::Alive, _) => {}
@@ -621,6 +760,7 @@ impl Participant {
         // It stays in the list until the loop in `step` comes to it.
         self.peers[new].state = self.peers[other].state.take();
         self.peers[new].status = std::mem::take(&mut self.peers[other].status);
+        self.peers[new].phones = std::mem::take(&mut self.peers[other].phones);
         self.peers[other].replaced = true;
         Some(())
     }
@@ -662,6 +802,9 @@ enum Message {
     Others(Vec<(Id, SocketAddrV4)>),
     /// See [`Member::addresses`].
     Addresses(Vec<Ipv4Addr>),
+    Directory(Vec<PhoneEntry>, bool),
+    Text(TextPacket),
+    Accepted { id: [u8; 16], to: [u8; 16] },
 }
 
 impl Message {
@@ -693,6 +836,12 @@ impl Message {
                 let one = |(id, at): &(Id, SocketAddrV4)| [&id[..], &at.ip().octets(), &at.port().to_be_bytes()].concat();
                 [vec![9], others.iter().flat_map(one).collect()].concat()
             }
+            Message::Directory(phones, first) => {
+                let one = |p: &PhoneEntry| [&p.id[..], p.number.as_bytes(), &[p.name.len() as u8], p.name.as_bytes()].concat();
+                [vec![16, phones.len() as u8, u8::from(*first)], phones.iter().flat_map(one).collect()].concat()
+            }
+            Message::Text(packet) => [&[17], &packet.id[..], &packet.from[..], &packet.to[..], &packet.body[..]].concat(),
+            Message::Accepted { id, to } => [&[18], &id[..], &to[..]].concat(),
         }
     }
 
@@ -744,6 +893,38 @@ impl Message {
                     ([a, b, c, d, e, f, g, h], at)
                 };
                 Message::Others(others.as_chunks().0.iter().map(one).collect())
+            }
+            (16, rest) if rest.len() >= 2 && usize::from(rest[0]) <= DIRECTORY => {
+                let (&count, rest) = rest.split_first()?;
+                let (&first, mut rest) = rest.split_first()?;
+                let mut phones = Vec::new();
+                for _ in 0..count {
+                    let (&id, after) = rest.split_first_chunk()?;
+                    let (number, after) = after.split_at_checked(6)?;
+                    let number = std::str::from_utf8(number).ok()?;
+                    if number.bytes().any(|c| !c.is_ascii_digit()) || !(b'2'..=b'8').contains(&number.as_bytes()[0]) {
+                        return None;
+                    }
+                    let (&length, after) = after.split_first()?;
+                    let (name, after) = after.split_at_checked(length.into())?;
+                    phones.push(PhoneEntry { id, name: tidy(name), number: number.into(), device: String::new() });
+                    rest = after;
+                }
+                if !rest.is_empty() {
+                    return None;
+                }
+                Message::Directory(phones, first != 0)
+            }
+            (17, rest) if (48..=48 + TEXT).contains(&rest.len()) => {
+                let (&id, rest) = rest.split_first_chunk()?;
+                let (&from, rest) = rest.split_first_chunk()?;
+                let (&to, body) = rest.split_first_chunk()?;
+                Message::Text(TextPacket { id, from, to, body: body.to_vec() })
+            }
+            (18, rest) if rest.len() == 32 => {
+                let (&id, rest) = rest.split_first_chunk()?;
+                let (&to, _) = rest.split_first_chunk()?;
+                Message::Accepted { id, to }
             }
             _ => return None,
         })
@@ -900,7 +1081,11 @@ mod tests {
         let others = |n| Message::Others(vec![([1; 8], "10.0.0.1:28470".parse().unwrap()); n]).write();
         let state = |n| Message::State(State { access_codes: vec![[1; 3]; n], ..State::default() }).write();
         let addresses = |n| Message::Addresses(vec![[10, 0, 0, 1].into(); n]).write();
+        let directory = |n| Message::Directory(vec![PhoneEntry { id: [1; 16], number: "234567".into(), ..Default::default() }; n], true).write();
+        let text = |n| Message::Text(TextPacket { id: [1; 16], from: [2; 16], to: [3; 16], body: vec![0; n] }).write();
         assert!(Message::read(&addresses(ADDRESSES)).is_some() && Message::read(&addresses(ADDRESSES + 1)).is_none());
+        assert!(Message::read(&directory(DIRECTORY)).is_some() && Message::read(&directory(DIRECTORY + 1)).is_none());
+        assert!(Message::read(&text(TEXT)).is_some() && Message::read(&text(TEXT + 1)).is_none());
         for (good, bad) in [(status(LINKS), status(LINKS + 1)), (others(PHONES), others(PHONES + 1)), (state(CODES), state(CODES + 1))] {
             assert!(Message::read(&good).is_some() && Message::read(&bad).is_none());
         }
@@ -947,6 +1132,9 @@ mod tests {
             Message::Addresses(vec![[10, 0, 0, 1].into(), [100, 64, 0, 7].into()]),
             Message::Status(Status { paused: true, links: vec![[1; 6], [2; 6]] }),
             Message::Others(vec![([3; 8], "192.168.1.20:28470".parse().unwrap()), ([4; 8], "10.0.0.1:1".parse().unwrap())]),
+            Message::Directory(vec![PhoneEntry { id: [3; 16], name: "Anna".into(), number: "234567".into(), device: String::new() }], true),
+            Message::Text(TextPacket { id: [4; 16], from: [3; 16], to: [5; 16], body: b"message".to_vec() }),
+            Message::Accepted { id: [4; 16], to: [3; 16] },
         ] {
             let written = message.write();
             assert_eq!(Message::read(&written), Some(message));
@@ -972,6 +1160,9 @@ mod tests {
             Message::Air(Air::Delivered { count: 300 }),
             Message::Air(Air::Pin(b"1234".to_vec())),
             Message::Air(Air::Paired([5; 16])),
+            Message::Directory(vec![PhoneEntry { id: [3; 16], name: "Anna".into(), number: "234567".into(), device: String::new() }], true),
+            Message::Text(TextPacket { id: [4; 16], from: [3; 16], to: [5; 16], body: vec![7; 100] }),
+            Message::Accepted { id: [4; 16], to: [3; 16] },
         ].map(|m| m.write());
         let mut seed = 1u64;
         let mut random = |below: usize| {

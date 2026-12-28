@@ -24,7 +24,7 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 
 pub use invitation::{Invitation, Joining, LinkError, Progress};
-pub use member::{Member, Names, Participant, Reach, Waiting, PORTS};
+pub use member::{Member, Names, Participant, PhoneEntry, Reach, TextEvent, TextPacket, Waiting, PORTS};
 pub use network::Network;
 
 /// The secret of a group. Whoever has it is a member.

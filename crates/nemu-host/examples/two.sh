@@ -1,7 +1,7 @@
 #!/bin/bash
 # Runs the example `two` as two devices: two network namespaces that are joined by a cable, without
 # root and without touching the real network.
-# Usage: two.sh path/to/the/built/example new-data-folder firmware-folder snake|pair|file [delay]
+# Usage: two.sh path/to/the/built/example new-data-folder firmware-folder snake|pair|file|tune [delay]
 # With VPN=1 they are in a VPN instead, which carries no broadcasts.
 # With a delay, each packet takes so many milliseconds: a round trip twice that.
 set -e

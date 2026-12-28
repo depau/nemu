@@ -1,6 +1,6 @@
-//! Two phones play Snake III, pair, or send a file over Bluetooth.
+//! Two phones play Snake III, pair, or send a file or a composed tune over Bluetooth.
 //!
-//! `cargo run --release -p nemu-host --example two <data folder> <firmware folder> snake|pair|file [host|guest [link file]]`
+//! `cargo run --release -p nemu-host --example two <data folder> <firmware folder> snake|pair|file|tune [host|guest [link file]]`
 //!
 //! The data folder should be a new one. Without a fourth argument both phones run in this
 //! process; otherwise only one does, and the other one in a second process at the same time.
@@ -19,6 +19,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use nemu_host::{Key, Legacy, Phone, Phones, State};
+use nemu_group::Key as GroupKey;
 use serde_json::{json, Value};
 
 /// When, in millions of the phone's cycles since its reset; which key; or something else to do.
@@ -240,6 +241,111 @@ const FILE_GUEST: &Keys = &[
     (22_100, Key::Digit(1), ""),
 ];
 
+/// The 3310 composes a tune and sends it to the 2700 classic of the other device.
+fn tune(data: &Path, firmware: &Path, only: &Option<String>, link: Option<&Path>) -> Result<(), String> {
+    /// A phone that runs, until its `Phones` is given back.
+    fn begin(phones: Phones, firmware: &Path, model: &str, name: &str) -> Result<(Phones, i64, String, Arc<Phone>), String> {
+        let added = phones.add_firmware(&[firmware.to_owned()])?;
+        added.problems.iter().for_each(|p| println!("{p}"));
+        let id = phones.add(model, None, None, name, "")?;
+        let handle = phones.open(&id)?;
+        let phone = phones.phone(handle).expect("it is open");
+        phone.start();
+        while !phone.with_status(|s| s.state.awake()) {
+            assert_ne!(phone.status().state, State::Crashed, "{:?}", phone.status());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok((phones, handle, id, phone))
+    }
+
+    /// Says its number, then waits for the tune.
+    fn host(phones: Phones, firmware: &Path, data: &Path, exchange: &Path) -> Result<(), String> {
+        let (phones, handle, id, _) = begin(phones, firmware, "RM-561", "host")?;
+        let number = loop {
+            let number = phones.list().as_array().unwrap().iter().find(|p| p["id"] == *id).unwrap()["number"].as_str().unwrap().to_owned();
+            if !number.is_empty() {
+                break number;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        let part = exchange.with_extension("part");
+        std::fs::write(&part, number).and_then(|()| std::fs::rename(&part, exchange)).map_err(|e| e.to_string())?;
+        let box_of = data.join("phones").join(&id).join("mail");
+        let begin = Instant::now();
+        let mut parts = 0;
+        while begin.elapsed() < Duration::from_secs(180) {
+            let files: Vec<_> = std::fs::read_dir(&box_of).into_iter().flatten().flatten().map(|e| e.path()).collect();
+            parts = files.len();
+            if parts > 0 {
+                let message: Value = serde_json::from_slice(&std::fs::read(&files[0]).map_err(|e| e.to_string())?).unwrap_or_default();
+                println!("host got: {}", message["data"].as_str().unwrap_or_default());
+                assert!(message["header"] == true && message["data"].as_str().unwrap_or_default().contains("1581"), "not a tune: {message}");
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        phones.close(handle, false)?;
+        (parts > 0).then_some(()).ok_or_else(|| "no tune arrived".to_string())
+    }
+
+    /// Composes a tune and sends it to the number in `exchange`.
+    fn guest(phones: Phones, firmware: &Path, data: &Path, exchange: &Path) -> Result<(), String> {
+        let (phones, handle, _, phone) = begin(phones, firmware, "NHM-5", "guest")?;
+        while !exchange.exists() {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let number = std::fs::read_to_string(exchange).map_err(|e| e.to_string())?;
+        std::thread::sleep(Duration::from_secs(15));
+        let tap = |key: Key| {
+            phone.key(key, true);
+            std::thread::sleep(Duration::from_millis(200));
+            phone.key(key, false);
+            std::thread::sleep(Duration::from_millis(1300));
+        };
+        for key in [Key::Menu, Key::Digit(5), Key::Digit(4), Key::Menu, Key::Digit(1), Key::Digit(1), Key::Digit(5), Key::Digit(5), Key::Digit(6), Key::Digit(6), Key::Digit(5), Key::Menu, Key::Down, Key::Down, Key::Down, Key::Menu] {
+            tap(key);
+        }
+        tap(Key::Digit(2));
+        tap(Key::Menu);
+        for digit in number.trim().bytes() {
+            tap(Key::Digit(digit - b'0'));
+        }
+        tap(Key::Menu);
+        std::thread::sleep(Duration::from_secs(5));
+        picture(&phone, data.join("guest-end.ppm"));
+        phones.close(handle, false)
+    }
+
+    let new = |data: &Path| Phones::new(data, None, None, Legacy::default());
+    match (only.as_deref(), link) {
+        (None, _) => {
+            let (here, there) = (data.join("host"), data.join("guest"));
+            std::fs::create_dir_all(&there).map_err(|e| e.to_string())?;
+            let key = GroupKey::load_or_create(&here.join("range.key")).map_err(|e| e.to_string())?;
+            key.save(&there.join("range.key")).map_err(|e| e.to_string())?;
+            let exchange = data.join("tune.number");
+            let to_guest = exchange.clone();
+            let (firmware, for_guest) = (firmware.to_owned(), firmware.to_owned());
+            let host = std::thread::spawn(move || host(new(&here)?, &firmware, &here, &exchange));
+            let guest = std::thread::spawn(move || guest(new(&there)?, &for_guest, &there, &to_guest));
+            host.join().map_err(|_| "the host thread panicked")??;
+            guest.join().map_err(|_| "the guest thread panicked")??;
+            Ok(())
+        }
+        (Some("host"), Some(link)) => {
+            let phones = new(data)?;
+            add_device(&phones, true, link)?;
+            host(phones, firmware, data, &link.with_extension("number"))
+        }
+        (Some("guest"), Some(link)) => {
+            let phones = new(data)?;
+            add_device(&phones, false, link)?;
+            guest(phones, firmware, data, &link.with_extension("number"))
+        }
+        _ => Err("tune needs host or guest and a link file".into()),
+    }
+}
+
 /// Two devices share a range: both users see the same number, and say so.
 fn add_device(phones: &Phones, shows: bool, file: &Path) -> Result<(), String> {
     let sharing = phones.sharing();
@@ -283,14 +389,17 @@ fn main() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
     let data = PathBuf::from(args.next().expect("a data folder"));
     let firmware = PathBuf::from(args.next().expect("a firmware folder"));
-    let game = args.next().expect("snake, pair or file");
+    let game = args.next().expect("snake, pair, file or tune");
+    let (only, link) = (args.next(), args.next());
+    if game == "tune" {
+        return tune(&data, &firmware, &only, link.as_deref().map(Path::new));
+    }
     let games: [(&str, [&Keys; 2]); 2] = match &*game {
         "snake" => [("host", [GAMES, HOST]), ("guest", [GAMES, GUEST])],
         "pair" => [("host", [BLUETOOTH_ON, PAIR_HOST]), ("guest", [BLUETOOTH_ON, PAIR_GUEST])],
         "file" => [("host", [&[], FILE_HOST]), ("guest", [&[], FILE_GUEST])],
-        _ => return Err("snake, pair or file".into()),
+        _ => return Err("snake, pair, file or tune".into()),
     };
-    let (only, link) = (args.next(), args.next());
     let phones = Phones::new(&data, None, None, Legacy::default())?;
     let added = phones.add_firmware(&[firmware])?;
     added.problems.iter().for_each(|p| println!("{p}"));

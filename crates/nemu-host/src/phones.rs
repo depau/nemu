@@ -23,6 +23,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use nemu_firmware::colour;
+use nemu_group::PhoneEntry;
 use serde_json::{json, Map, Value};
 
 use crate::device::Chosen;
@@ -520,6 +521,14 @@ impl Owner for Keeper {
 
     fn names(&self) -> Vec<(String, String)> {
         self.folder.names(&self.id)
+    }
+
+    fn phone_id(&self) -> [u8; 16] {
+        mail::id_bytes(&self.id).unwrap_or([0; 16])
+    }
+
+    fn directory(&self, remote: &[PhoneEntry]) -> (Vec<PhoneEntry>, Vec<PhoneEntry>) {
+        self.folder.directory(remote)
     }
 
     fn mail(&self) -> Option<Mail> {

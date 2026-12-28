@@ -9,7 +9,7 @@ use nemu_bluetooth::{Address, Air, Controller};
 
 use crate::network::random_here;
 use crate::wire::{Budget, Purpose, Wire};
-use crate::{Invitation, Joining, Key, Names, Network, Participant, Progress, Reach, PORTS};
+use crate::{Invitation, Joining, Key, Names, Network, Participant, PhoneEntry, Progress, Reach, TextEvent, TextPacket, PORTS};
 
 struct Phone {
     bluetooth: Controller,
@@ -67,6 +67,63 @@ fn members_find_each_other_and_strangers_do_not() {
     until(&mut [&mut a, &mut b, &mut c], |p| p[1].group.port().is_none() && p[0].group.members(&p[0].bluetooth).count() == 1);
     b.bluetooth.from_phone(0, &[1, 0x1A, 0x0C, 1, 3]);
     until(&mut [&mut a, &mut b, &mut c], |p| p.iter().all(|p| p.group.members(&p.bluetooth).count() == 2));
+}
+
+#[test]
+fn texts_reach_saved_phones_with_bluetooth_off() {
+    let key = Key::random();
+    let (mut a, mut b) = (phone(&key, "a", 1), phone(&key, "b", 2));
+    let entry = |id, name: &str, number: &str| PhoneEntry { id, name: name.into(), number: number.into(), device: String::new() };
+    a.group.set_directory(vec![entry([1; 16], "A", "234561")]);
+    b.group.set_directory(vec![entry([2; 16], "B", "234562"), entry([3; 16], "Off", "234563")]);
+    a.bluetooth.power_off();
+    b.bluetooth.power_off();
+    until(&mut [&mut a, &mut b], |p| p[0].group.directory().len() == 2 && p[1].group.directory().len() == 1);
+    assert!(a.group.directory().iter().any(|p| p.name == "Off" && p.device == "b"));
+
+    let packet = |to| TextPacket { id: [9; 16], from: [1; 16], to, body: b"tune or text".to_vec() };
+    assert!(a.group.send_text(packet([3; 16])));
+    let mut received = None;
+    until(&mut [&mut a, &mut b], |p| {
+        received = p[1].group.take_texts().into_iter().next();
+        received.is_some()
+    });
+    let Some(TextEvent::Message { device, packet }) = received else { panic!("not a message") };
+    assert_eq!((device, packet.to, packet.body), ("a".into(), [3; 16], b"tune or text".to_vec()));
+
+    assert!(b.group.accept_text([8; 16], [1; 16]));
+    let mut accepted = false;
+    until(&mut [&mut a, &mut b], |p| {
+        accepted = p[0].group.take_texts().into_iter().any(|e| e == TextEvent::Accepted([8; 16]));
+        accepted
+    });
+}
+
+#[test]
+fn texts_work_on_a_phone_that_never_had_bluetooth() {
+    let key = Key::random();
+    let names = |device: &str| Names { device: device.into(), ..Default::default() };
+    let mut a = Participant::new(key.clone(), names("a"));
+    let mut b = Participant::new(key, names("b"));
+    let entry = |id, number: &str| PhoneEntry { id, number: number.into(), ..Default::default() };
+    let many = (0..200).map(|i| entry([i as u8 + 3; 16], "234563"));
+    a.set_directory([entry([1; 16], "234561")].into_iter().chain(many).collect());
+    b.set_directory(vec![entry([2; 16], "234562")]);
+    let begin = Instant::now();
+    while !a.directory().iter().any(|p| p.id == [2; 16]) {
+        assert!(begin.elapsed() < Duration::from_secs(10));
+        a.step_texts();
+        b.step_texts();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(b.directory().len(), 201, "a directory crosses message chunks");
+    assert!(a.send_text(TextPacket { id: [3; 16], from: [1; 16], to: [2; 16], body: b"x".to_vec() }));
+    while b.take_texts().is_empty() {
+        assert!(begin.elapsed() < Duration::from_secs(10));
+        a.step_texts();
+        b.step_texts();
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
 
 #[test]

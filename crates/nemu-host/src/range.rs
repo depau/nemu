@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use nemu_family_rap::RapMachine;
-use nemu_group::{Names, Participant};
+use nemu_group::{Names, Participant, PhoneEntry, TextEvent, TextPacket};
 
 use crate::sharing::Membership;
 
@@ -76,6 +76,11 @@ pub(crate) struct Range {
     group: Participant,
     place: Membership,
     names: Names,
+    own: [u8; 16],
+    /// Effective numbers of all local and remote phones, for texts and the SIM phone book.
+    phones: Vec<PhoneEntry>,
+    /// The phone book as it was told to the SIM card last.
+    book: Vec<(String, String)>,
     view: View,
     elsewhere: Vec<Ipv4Addr>,
     looked: Instant,
@@ -85,25 +90,30 @@ pub(crate) struct Range {
 
 impl Range {
     /// The phone and its model as others see them.
-    pub fn new(place: Membership, phone: String, model: String) -> Self {
+    pub fn new(place: Membership, phone: String, model: String, own: [u8; 16], local: Vec<PhoneEntry>) -> Self {
         let names = Names { phone, model, device: place.device.clone() };
         let mut group = Participant::new(place.key.clone(), names.clone());
         group.set_reach(place.reach.clone());
-        Range { group, place, names, view: View::default(), elsewhere: Vec::new(), looked: Instant::now(), waits: None }
+        group.set_directory(local.clone());
+        Range { group, place, names, own, phones: local, book: Vec::new(), view: View::default(), elsewhere: Vec::new(), looked: Instant::now(), waits: None }
     }
 
     /// The user may have changed something. With another key the phone loses its connections; with
     /// another name it does not, so the others see that only when there is none.
-    pub fn follow(&mut self, machine: &RapMachine, place: Membership, phone: String) {
+    pub fn follow(&mut self, machine: Option<&RapMachine>, place: Membership, phone: String, local: Vec<PhoneEntry>, all: Vec<PhoneEntry>) {
         let names = Names { phone, model: self.names.model.clone(), device: place.device.clone() };
         let moves = place.key != self.place.key;
-        let linked = || machine.with_bluetooth(|bluetooth, _| bluetooth.links().next().is_some());
+        let linked = || machine.is_some_and(|m| m.with_bluetooth(|bluetooth, _| bluetooth.links().next().is_some()));
         if moves || names != self.names && !linked() {
-            machine.with_bluetooth(|bluetooth, now| self.group.leave(bluetooth, now));
-            *self = Range { view: std::mem::take(&mut self.view), ..Range::new(place, names.phone, names.model) };
-        } else if place.reach != self.place.reach {
-            self.group.set_reach(place.reach.clone());
-            self.place.reach = place.reach;
+            machine.map(|m| m.with_bluetooth(|bluetooth, now| self.group.leave(bluetooth, now)));
+            *self = Range { view: std::mem::take(&mut self.view), ..Range::new(place, names.phone, names.model, self.own, local) };
+            self.phones = all;
+        } else {
+            if place.reach != self.place.reach {
+                self.group.set_reach(place.reach.clone());
+                self.place.reach = place.reach;
+            }
+            self.set_phones(local, all);
         }
     }
 
@@ -125,15 +135,31 @@ impl Range {
         self.view.waiting = waiting.filter(|_| since.is_some_and(|s| s.elapsed() >= NOTICEABLE));
         if self.looked.elapsed() >= LOOK {
             self.looked = Instant::now();
-            self.look(machine);
+            self.look(Some(machine));
         }
         since.is_some()
     }
 
-    fn look(&mut self, machine: &RapMachine) {
+    /// A phone without Bluetooth still takes part in directories and text messages.
+    pub fn step_texts(&mut self, paused: bool) {
+        self.group.set_paused(paused);
+        self.group.step_texts();
+        if self.looked.elapsed() >= LOOK {
+            self.looked = Instant::now();
+            self.look(None);
+        }
+    }
+
+    fn look(&mut self, machine: Option<&RapMachine>) {
+        self.elsewhere.clear();
+        self.elsewhere.extend(self.group.addresses());
+        let Some(machine) = machine else {
+            self.view.bluetooth = false;
+            self.view.in_range = Arc::new([]);
+            self.view.problem = None;
+            return;
+        };
         let (bluetooth, mut others, same) = machine.with_bluetooth(|bluetooth, _| {
-            self.elsewhere.clear();
-            self.elsewhere.extend(self.group.members(bluetooth).filter(|m| !m.here).flat_map(|m| m.addresses));
             let others = self.group.members(bluetooth).map(|m| InRange {
                 id: u64::from_be_bytes(m.id),
                 here: m.here,
@@ -172,7 +198,50 @@ impl Range {
 
     /// Do others have to hear from this phone even while it stands still?
     pub fn must_answer(&self) -> bool {
-        self.view.bluetooth && !self.view.in_range.is_empty()
+        !self.phones.is_empty() || self.view.bluetooth && !self.view.in_range.is_empty()
+    }
+
+    /// Raw remote entries, before the common number-collision rule.
+    pub fn remote_phones(&self) -> Vec<PhoneEntry> {
+        self.group.directory()
+    }
+
+    pub fn set_phones(&mut self, local: Vec<PhoneEntry>, all: Vec<PhoneEntry>) {
+        self.group.set_directory(local);
+        self.phones = all;
+        self.book.clear();
+    }
+
+    pub fn phones(&self) -> &[PhoneEntry] {
+        &self.phones
+    }
+
+    /// Nemu and every other phone, including saved phones that are off. `None` if nothing changed
+    /// since the last call, so the SIM card is not rewritten every second.
+    pub fn phone_book(&mut self) -> Option<Vec<(String, String)>> {
+        let mut names: Vec<_> = self.phones.iter().filter(|p| p.id != self.own).map(|p| (p.name.clone(), p.number.clone())).collect();
+        names.sort();
+        let book = [vec![("Nemu".into(), "6368".into())], names].concat();
+        (book != self.book).then(|| {
+            self.book = book.clone();
+            book
+        })
+    }
+
+    pub fn take_texts(&mut self) -> Vec<TextEvent> {
+        self.group.take_texts()
+    }
+
+    pub fn send_text(&mut self, packet: TextPacket) -> bool {
+        self.group.send_text(packet)
+    }
+
+    pub fn accept_text(&mut self, id: [u8; 16], to: [u8; 16]) -> bool {
+        self.group.accept_text(id, to)
+    }
+
+    pub fn leave_texts(&mut self) {
+        self.group.leave_texts();
     }
 
     pub fn view(&self) -> &View {

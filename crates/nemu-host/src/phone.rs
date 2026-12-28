@@ -16,6 +16,7 @@ use chrono::Local;
 use nemu_core::{CameraFrame, Plane};
 use nemu_family_rap::{clock::ClockAdvance, identity::Oddity, RapMachine, Restart};
 use nemu_usb::files::{Error, Outcome, Place, Request};
+use nemu_group::PhoneEntry;
 use serde_json::Value;
 
 use crate::adapter::{AdapterState, Radio};
@@ -226,6 +227,13 @@ pub(crate) trait Owner: Send + Sync {
     /// The names and numbers of the other phones, for the phone book of a SIM card that is Nemu's.
     fn names(&self) -> Vec<(String, String)> {
         vec![]
+    }
+    /// Its stable id, and all saved phones here with effective local and remote numbers.
+    fn phone_id(&self) -> [u8; 16] {
+        [0; 16]
+    }
+    fn directory(&self, _remote: &[PhoneEntry]) -> (Vec<PhoneEntry>, Vec<PhoneEntry>) {
+        (vec![], vec![])
     }
     /// Its text messages. `None`: it cannot send any.
     fn mail(&self) -> Option<Mail> {
@@ -1141,15 +1149,26 @@ impl Runner {
     /// Exchange messages with the phones in Bluetooth range. True if this one has to wait for one
     /// of them; the user hears of it only if that takes longer.
     fn range(&self, range: &mut Option<(Range, Instant)>, phone: &mut Machine, paused: bool) -> bool {
-        let (Some((range, followed)), Some(machine)) = (range, phone.machine.rap()) else { return false };
+        let Some((range, followed)) = range else { return false };
         if followed.elapsed() >= FOLLOW {
             *followed = Instant::now();
             if let Some((place, name)) = self.shared.owner.range() {
-                range.follow(machine, place, name);
+                let remote = range.remote_phones();
+                let (local, all) = self.shared.owner.directory(&remote);
+                range.follow(phone.machine.rap(), place, name, local, all);
+                if let Some(book) = range.phone_book() {
+                    phone.machine.update_names(&book);
+                }
             }
             self.shared.owner.met(range.elsewhere());
         }
-        let waits = range.step(machine, paused);
+        let waits = match phone.machine.rap() {
+            Some(machine) => range.step(machine, paused),
+            None => {
+                range.step_texts(paused);
+                false
+            }
+        };
         let View { bluetooth, in_range, waiting, problem } = range.view();
         // the user's own pause comes first
         let waiting = waiting.as_ref().filter(|_| !paused);
@@ -1250,8 +1269,11 @@ impl Runner {
         let (mut rest_saved, mut alarm_asked) = (None::<Receiver<Result<(), String>>>, false);
         let mut started = false;
         // One with an adapter meets those that the adapter reaches, and no others.
-        let place = self.shared.owner.range().filter(|_| model.bluetooth() && radio.is_none());
-        let mut range = place.map(|(place, name)| (Range::new(place, name, model.name.clone()), Instant::now()));
+        let place = self.shared.owner.range().filter(|_| radio.is_none());
+        let mut range = place.map(|(place, name)| {
+            let (local, _) = self.shared.owner.directory(&[]);
+            (Range::new(place, name, model.name.clone(), self.shared.owner.phone_id(), local), Instant::now())
+        });
         // A phone that this one is connected with stands still, so this one does, too.
         let mut waits = false;
         // The phone's time at `wall` was `base`. Its clock runs like ours from there.
@@ -1287,8 +1309,11 @@ impl Runner {
                 let listens = waits || paused && (range.as_ref().is_some_and(|r| r.0.must_answer()) || busy);
                 if paused && !listens {
                     // It is out of range, and does not hear when the user closes the network.
-                    if let (Some((range, _)), Some(machine)) = (&mut range, phone.machine.rap()) {
-                        range.leave(machine);
+                    if let Some((range, _)) = &mut range {
+                        match phone.machine.rap() {
+                            Some(machine) => range.leave(machine),
+                            None => range.leave_texts(),
+                        }
                     }
                 }
                 let order = if listens {
@@ -1537,7 +1562,7 @@ impl Runner {
                 phone.exchange_serial(serial);
             }
             phone.machine.with_cell(|cell| match &mut mail {
-                Some(mail) => mail.step(cell),
+                Some(mail) => mail.step(cell, range.as_mut().map(|(range, _)| range)),
                 None if cell.take_sent().is_some() => cell.answer_sent(false),
                 None => {}
             });

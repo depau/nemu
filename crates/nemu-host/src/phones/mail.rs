@@ -2,17 +2,20 @@
 //!
 //! A message is one small file. It waits in the folder `mail` of the phone it is for, so it does
 //! not matter which process has that phone, or whether it is on. What is for Nemu stays in the
-//! folder `messages` until the user deletes it. **Nothing leaves this device.**
+//! folder `messages` until the user deletes it. Messages for linked devices go through their
+//! encrypted group connections; an outbox keeps them for three days while nobody there runs.
 //!
 //! Any program on a phone can send, with any content. So there are limits, and only what is
 //! shown to the user is looked into.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::AtomicU32;
 use std::time::Instant;
 
 use nemu_gsm::text::{Sent, Text};
 use nemu_gsm::{smart, Cell};
+use nemu_group::{PhoneEntry, TextEvent, TextPacket};
+use crate::range::Range;
 use sha2::{Digest, Sha256};
 
 use super::*;
@@ -21,6 +24,11 @@ use super::*;
 const NEMU: &str = "6368";
 pub(super) const BOX: &str = "mail";
 const STORE: &str = "messages";
+const OUTBOX: &str = "outbox";
+/// A remote message waits this long for its device. One packet is small JSON.
+const KEEP: Duration = Duration::from_secs(3 * 24 * 60 * 60);
+const PACKET: usize = 4096;
+const RESEND: Duration = Duration::from_secs(5);
 
 /// Messages that wait for a phone, and those of them from one number. A long text is several.
 const WAITING: usize = 200;
@@ -81,6 +89,57 @@ impl Folder {
     fn mail_store(&self) -> PathBuf {
         self.data.join(STORE)
     }
+
+    fn outbox(&self) -> PathBuf {
+        self.data.join(OUTBOX)
+    }
+
+    fn listings(&self) -> Vec<PhoneEntry> {
+        self.dirs()
+            .into_iter()
+            .filter(|(_, dir)| is_phone(dir))
+            .filter_map(|(id, dir)| {
+                let d = read(&dir)?;
+                Some(PhoneEntry { id: id_bytes(&id)?, name: text(&d, "name").into(), number: text(&d, "number").into(), device: String::new() })
+            })
+            .collect()
+    }
+
+    /// Apply the same rule on both sides: the lower phone id keeps its number. Every other phone
+    /// takes its first hashed number that no lower id uses. Only this device writes its own phones.
+    pub(crate) fn directory(&self, remote: &[PhoneEntry]) -> (Vec<PhoneEntry>, Vec<PhoneEntry>) {
+        let local = self.listings();
+        let own: HashSet<_> = local.iter().map(|p| p.id).collect();
+        let mut all: Vec<_> = local.iter().cloned().chain(remote.iter().filter(|p| !own.contains(&p.id)).cloned()).collect();
+        all.sort_by_key(|p| p.id);
+        let mut used = HashSet::new();
+        for phone in &mut all {
+            if !is_number(&phone.number) || used.contains(&phone.number) {
+                phone.number = numbers(&hex(&phone.id)).find(|n| !used.contains(n)).expect("there are more numbers than phones");
+            }
+            used.insert(phone.number.clone());
+        }
+        for before in &local {
+            let after = all.iter().find(|p| p.id == before.id).unwrap();
+            if after.number != before.number {
+                let id = hex(&before.id);
+                let number = after.number.clone();
+                let _ = self.edit(&id, |d| drop(d.insert("number".into(), number.into())));
+            }
+        }
+        let local = all.iter().filter(|p| own.contains(&p.id)).cloned().collect();
+        (local, all)
+    }
+
+    fn with_id(&self, id: [u8; 16]) -> Option<(String, PathBuf, Description)> {
+        let id = hex(&id);
+        let dir = self.dir(&id).ok()?;
+        Some((id, dir.clone(), read(&dir)?))
+    }
+}
+
+pub(super) fn id_bytes(id: &str) -> Option<[u8; 16]> {
+    unhex(id)?.try_into().ok()
 }
 
 /// A message on its way, or in the store.
@@ -90,6 +149,15 @@ struct Message {
     /// When it was sent, in seconds since 1970, and the time zone in quarters of an hour.
     at: (u64, i8),
     content: Content,
+    /// Where its delivery report goes, and how a repeated packet is recognised.
+    remote: Option<Remote>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Remote {
+    origin: [u8; 16],
+    id: [u8; 16],
+    device: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -123,6 +191,11 @@ impl Message {
             }),
             Content::Arrived(number, at) => json!({"arrived": number, "then": at.0, "thenZone": at.1}),
         };
+        if let Some(remote) = &self.remote {
+            json["origin"] = hex(&remote.origin).into();
+            json["packet"] = hex(&remote.id).into();
+            json["device"] = remote.device.clone().into();
+        }
         json.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         json
     }
@@ -138,10 +211,27 @@ impl Message {
                 text.fits().then(|| Content::Text(text, small("report")))?
             }
         };
-        Some(Message { from: text(d, "from").into(), at: time("at", "zone")?, content })
+        let remote = match d.get("origin") {
+            Some(origin) => {
+                let device = text(d, "device");
+                if device.chars().count() > 40 || device.chars().any(char::is_control) {
+                    return None;
+                }
+                Some(Remote { origin: id_bytes(origin.as_str()?)?, id: id_bytes(text(d, "packet"))?, device: device.into() })
+            }
+            None => None,
+        };
+        let from = text(d, "from");
+        if from != NEMU && !is_number(from) {
+            return None;
+        }
+        Some(Message { from: from.into(), at: time("at", "zone")?, content, remote })
     }
 
     fn read(file: &Path) -> Option<Self> {
+        if fs::metadata(file).ok()?.len() > PACKET as u64 {
+            return None;
+        }
         Self::from_json(&serde_json::from_slice(&fs::read(file).ok()?).ok()?)
     }
 
@@ -174,33 +264,110 @@ fn put(folder: &Path, message: &Message, (most, from_one): (usize, usize)) -> bo
     if there.len() >= most || there.iter().filter(|f| stem(f).ends_with(&from)).count() >= from_one {
         return false;
     }
+    if let Some(remote) = &message.remote {
+        let from_device = there.iter().filter_map(|f| Message::read(f)).filter(|m| m.remote.as_ref().is_some_and(|r| r.device == remote.device)).count();
+        if from_device >= from_one {
+            return false;
+        }
+    }
     let name = format!("{:011}-{:010}{from}.json", message.at.0, COUNT.fetch_add(1, Ordering::Relaxed));
     let written = fs::create_dir_all(folder).and_then(|()| storage::replace(&folder.join(name), message.to_json().to_string().as_bytes()));
     written.inspect_err(|e| complain(format_args!("a message was not kept: {e}"))).is_ok()
 }
 
+/// A message that waits for a linked device.
+#[derive(Debug, Clone, PartialEq)]
+struct Outgoing {
+    id: [u8; 16],
+    from: [u8; 16],
+    to: [u8; 16],
+    device: String,
+    expires: u64,
+    message: Message,
+}
+
+impl Outgoing {
+    fn read(file: &Path) -> Option<Self> {
+        if fs::metadata(file).ok()?.len() > PACKET as u64 {
+            return None;
+        }
+        let mut d: Description = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
+        let id = id_bytes(text(&d, "packetId"))?;
+        let from = id_bytes(text(&d, "sender"))?;
+        let to = id_bytes(text(&d, "to"))?;
+        let device = text(&d, "targetDevice").into();
+        let expires = d.get("expires")?.as_u64()?;
+        for key in ["packetId", "sender", "to", "targetDevice", "expires"] {
+            d.remove(key);
+        }
+        let message = Message::from_json(&d)?;
+        if message.remote.is_some() {
+            return None;
+        }
+        Some(Outgoing { id, from, to, device, expires, message })
+    }
+
+    fn write(&self) -> Vec<u8> {
+        let mut json = self.message.to_json();
+        json["packetId"] = hex(&self.id).into();
+        json["sender"] = hex(&self.from).into();
+        json["to"] = hex(&self.to).into();
+        json["targetDevice"] = self.device.clone().into();
+        json["expires"] = self.expires.into();
+        json.to_string().into_bytes()
+    }
+}
+
+/// Lock the outbox against another message centre in this or another process.
+fn outbox_lock(folder: &Path) -> Option<File> {
+    fs::create_dir_all(folder).ok()?;
+    let lock = File::options().create(true).truncate(false).write(true).open(folder.with_extension("lock")).ok()?;
+    lock.try_lock().is_ok().then_some(lock)
+}
+
 /// What a running phone has to do with it.
 pub(crate) struct Mail {
     folder: Arc<Folder>,
+    id: [u8; 16],
     dir: PathBuf,
     number: String,
-    /// When it sent its last messages.
+    /// Local and remote phones with their effective numbers.
+    phones: Vec<PhoneEntry>,
+    /// When it sent its last messages, and when remote devices did.
     sent: VecDeque<Instant>,
+    remote_sent: HashMap<String, VecDeque<Instant>>,
     /// The message that the phone is getting.
     coming: Option<(PathBuf, Message)>,
-    /// When to look for the next one.
+    /// When to look for the next one, and when to try the outbox.
     look: Instant,
+    outbox_look: Instant,
+    resent: HashMap<[u8; 16], Instant>,
 }
 
 impl Mail {
     pub(super) fn new(folder: Arc<Folder>, id: &str) -> Option<Self> {
         let dir = folder.dir(id).ok()?;
         let number = text(&read(&dir)?, "number").to_owned();
-        Some(Mail { folder, dir, number, sent: VecDeque::new(), coming: None, look: Instant::now() })
+        Some(Mail {
+            folder,
+            id: id_bytes(id)?,
+            dir,
+            number,
+            phones: Vec::new(),
+            sent: VecDeque::new(),
+            remote_sent: HashMap::new(),
+            coming: None,
+            look: Instant::now(),
+            outbox_look: Instant::now(),
+            resent: HashMap::new(),
+        })
     }
 
     /// After every run of the phone.
-    pub fn step(&mut self, cell: &mut Cell) {
+    pub fn step(&mut self, cell: &mut Cell, range: Option<&mut Range>) {
+        if let Some(range) = range {
+            self.sync(range);
+        }
         if let Some(sent) = cell.take_sent() {
             cell.answer_sent(self.accept(sent));
         }
@@ -222,6 +389,25 @@ impl Mail {
         }
     }
 
+    fn sync(&mut self, range: &mut Range) {
+        if self.phones != *range.phones() {
+            self.phones = range.phones().to_vec();
+            if let Some(own) = self.phones.iter().find(|p| p.id == self.id) {
+                self.number.clone_from(&own.number);
+            }
+        }
+        for event in range.take_texts() {
+            match event {
+                TextEvent::Message { device, packet } => self.receive(range, device, packet),
+                TextEvent::Accepted(id) => self.accepted(id),
+            }
+        }
+        if self.outbox_look <= Instant::now() {
+            self.outbox_look = Instant::now() + LOOK;
+            self.pump(range);
+        }
+    }
+
     /// A message from the phone. `false` if there is no such number, or too many messages.
     fn accept(&mut self, sent: Sent) -> bool {
         self.sent.retain(|at| at.elapsed() < RATE.1);
@@ -230,21 +416,100 @@ impl Mail {
         }
         self.sent.push_back(Instant::now());
         let at = time();
-        let mut message = Message { from: self.number.clone(), at, content: Content::Text(sent.text, None) };
-        // Another way out belongs here, for numbers that are not Nemu's.
-        if sent.to == NEMU {
+        let Sent { to, report, text } = sent;
+        let content = Content::Text(text, if to == NEMU { None } else { report });
+        let message = Message { from: self.number.clone(), at, content, remote: None };
+        if to == NEMU {
             let done = put(&self.folder.mail_store(), &message, (STORED, STORED_FROM_ONE));
-            if let Some(number) = sent.report.filter(|_| done) {
-                let report = Message { from: sent.to, at, content: Content::Arrived(number, at) };
+            if let Some(number) = report.filter(|_| done) {
+                let report = Message { from: to, at, content: Content::Arrived(number, at), remote: None };
                 put(&self.dir.join(BOX), &report, (WAITING, FROM_ONE));
             }
             return done;
         }
-        let Some((_, dir, _)) = self.folder.with_number(&sent.to) else { return false };
-        if let Content::Text(_, report) = &mut message.content {
-            *report = sent.report;
+        if let Some((_, dir, _)) = self.folder.with_number(&to) {
+            return put(&dir.join(BOX), &message, (WAITING, FROM_ONE));
         }
-        put(&dir.join(BOX), &message, (WAITING, FROM_ONE))
+        let Some(remote) = self.phones.iter().find(|p| p.number == to) else { return false };
+        self.queue(remote.id, &remote.device, message)
+    }
+
+    fn queue(&self, to: [u8; 16], device: &str, message: Message) -> bool {
+        let folder = self.folder.outbox();
+        let Some(_lock) = outbox_lock(&folder) else { return false };
+        let there = files(&folder);
+        let existing: Vec<_> = there.iter().filter_map(|f| Outgoing::read(f)).collect();
+        let from = existing.iter().filter(|o| o.from == self.id).count();
+        let for_device = existing.iter().filter(|o| o.device == device).count();
+        if there.len() >= WAITING || from >= FROM_ONE || for_device >= FROM_ONE {
+            return false;
+        }
+        let mut id = [0; 16];
+        if getrandom::fill(&mut id).is_err() {
+            return false;
+        }
+        let outgoing = Outgoing { id, from: self.id, to, device: device.into(), expires: time().0 + KEEP.as_secs(), message };
+        let name = format!("{:011}-{}.json", outgoing.message.at.0, hex(&id));
+        storage::replace(&folder.join(name), &outgoing.write()).is_ok()
+    }
+
+    fn receive(&mut self, range: &mut Range, device: String, packet: TextPacket) {
+        if packet.body.len() > PACKET {
+            return;
+        }
+        let Ok(d) = serde_json::from_slice(&packet.body) else { return };
+        let Some(mut message) = Message::from_json(&d) else { return };
+        let Some((_, dir, _)) = self.folder.with_id(packet.to) else { return };
+        let repeated = files(&dir.join(BOX)).iter().filter_map(|f| Message::read(f)).any(|m| m.remote.as_ref().is_some_and(|r| r.id == packet.id));
+        let allowed = repeated || matches!(message.content, Content::Arrived(..)) || self.remote_allowed(&device);
+        message.remote = Some(Remote { origin: packet.from, id: packet.id, device });
+        let done = allowed && put(&dir.join(BOX), &message, (WAITING, FROM_ONE));
+        if done {
+            range.accept_text(packet.id, packet.from);
+        }
+    }
+
+    fn remote_allowed(&mut self, device: &str) -> bool {
+        let sent = self.remote_sent.entry(device.into()).or_default();
+        sent.retain(|at| at.elapsed() < RATE.1);
+        if sent.len() >= RATE.0 {
+            return false;
+        }
+        sent.push_back(Instant::now());
+        true
+    }
+
+    fn accepted(&mut self, id: [u8; 16]) {
+        let folder = self.folder.outbox();
+        let Some(_lock) = outbox_lock(&folder) else { return };
+        if let Some(file) = files(&folder).into_iter().find(|f| Outgoing::read(f).is_some_and(|o| o.id == id)) {
+            let _ = fs::remove_file(file);
+        }
+        self.resent.remove(&id);
+    }
+
+    fn pump(&mut self, range: &mut Range) {
+        let folder = self.folder.outbox();
+        let Some(_lock) = outbox_lock(&folder) else { return };
+        let now = time().0;
+        for file in files(&folder) {
+            let Some(outgoing) = Outgoing::read(&file) else {
+                let _ = fs::remove_file(file);
+                continue;
+            };
+            if outgoing.expires <= now {
+                let _ = fs::remove_file(file);
+                continue;
+            }
+            if self.resent.get(&outgoing.id).is_some_and(|at| at.elapsed() < RESEND) {
+                continue;
+            }
+            let body = outgoing.message.to_json().to_string().into_bytes();
+            let packet = TextPacket { id: outgoing.id, from: outgoing.from, to: outgoing.to, body };
+            if range.send_text(packet) {
+                self.resent.insert(outgoing.id, Instant::now());
+            }
+        }
     }
 
     fn arrived(&mut self, result: Result<(), u8>, file: &Path, message: &Message) {
@@ -257,9 +522,14 @@ impl Mail {
         }
         let _ = fs::remove_file(file);
         self.look = Instant::now(); // the next part
-        let Content::Text(_, Some(number)) = message.content else { return };
-        if let (Ok(()), Some((_, dir, _))) = (result, self.folder.with_number(&message.from)) {
-            let report = Message { from: self.number.clone(), at: message.at, content: Content::Arrived(number, time()) };
+        let Content::Text(_, Some(number)) = &message.content else { return };
+        if !result.is_ok() {
+            return;
+        }
+        let report = Message { from: self.number.clone(), at: message.at, content: Content::Arrived(*number, time()), remote: None };
+        if let Some(remote) = &message.remote {
+            self.queue(remote.origin, &remote.device, report);
+        } else if let Some((_, dir, _)) = self.folder.with_number(&message.from) {
             put(&dir.join(BOX), &report, (WAITING, FROM_ONE));
         }
     }
@@ -283,7 +553,7 @@ impl Whole {
     fn all(store: &Path) -> Vec<Whole> {
         let mut all: Vec<Whole> = vec![];
         for file in files(store) {
-            let Some(Message { from, at, content: Content::Text(text, _) }) = Message::read(&file) else { continue };
+            let Some(Message { from, at, content: Content::Text(text, _), .. }) = Message::read(&file) else { continue };
             let (number, count, part) = text.read_header().part.map_or((None, 1, 1), |(n, count, part)| (Some(n), count.into(), part));
             let fits = |w: &&mut Whole| number.is_some() && w.number == number && w.from == from && w.count == count && w.parts.iter().all(|p| p.0 != part);
             match all.iter_mut().rev().find(fits) {
@@ -365,7 +635,7 @@ impl Phones {
         let (folder, texts) = (self.folder.dir(phone)?.join(BOX), texts.ok_or("this cannot be sent")?);
         let at = time();
         let all = texts.into_iter().all(|text| {
-            let message = Message { from: NEMU.into(), at, content: Content::Text(text, None) };
+            let message = Message { from: NEMU.into(), at, content: Content::Text(text, None), remote: None };
             put(&folder, &message, (WAITING, FROM_ONE))
         });
         if all { Ok(()) } else { Err("too many messages wait for this phone".into()) }
@@ -400,7 +670,10 @@ fn part_number() -> u8 {
 mod tests {
     use super::super::tests::{dir, phones};
     use super::*;
+    use crate::range::Range;
+    use crate::sharing::Membership;
     use crate::storage::testing::Temp;
+    use nemu_group::{Key, Reach};
 
     fn number(phones: &Phones, id: &str) -> String {
         phones.list().as_array().unwrap().iter().find(|p| p["id"] == *id).unwrap()["number"].as_str().unwrap().into()
@@ -421,6 +694,89 @@ mod tests {
 
     fn add(phones: &Phones, name: &str) -> String {
         phones.add("RM-561", None, None, name, BUILT_IN).unwrap()
+    }
+
+    /// Two centres, one process, the same key: a tune crosses as it is, and the sender hears of it
+    /// only when the other phone got it. A number that both had is settled by the shared rule.
+    #[test]
+    fn messages_go_from_one_centre_to_another_and_back() {
+        let place = |key: &Key, device: &str| Membership { key: key.clone(), device: device.into(), reach: Reach::default() };
+        let dir_phones = |phones: &Phones, id: &str| phones.folder.dir(id).unwrap();
+        let entry = |phones: &Phones, id: &str| {
+            let d = read(&dir_phones(phones, id)).unwrap();
+            PhoneEntry { id: id_bytes(id).unwrap(), name: text(&d, "name").into(), number: text(&d, "number").into(), device: String::new() }
+        };
+        let temp_a = Temp::new("mail-a");
+        let temp_b = Temp::new("mail-b");
+        let (phones_a, phones_b) = (phones(&temp_a), phones(&temp_b));
+        let (a, b) = (add(&phones_a, "A"), add(&phones_b, "B"));
+        let key = Key::random();
+        let both = number(&phones_a, &a);
+        let _ = phones_b.folder.edit(&b, |d| drop(d.insert("number".into(), both.clone().into())));
+        let (own_a, own_b) = (id_bytes(&a).unwrap(), id_bytes(&b).unwrap());
+        let (local_a, all_a) = phones_a.folder.directory(&[entry(&phones_b, &b)]);
+        let mut range_a = Range::new(place(&key, "a"), "A".into(), "RM-561".into(), own_a, local_a);
+        let (local_b, _) = phones_b.folder.directory(&[]);
+        let mut range_b = Range::new(place(&key, "b"), "B".into(), "RM-561".into(), own_b, local_b);
+        let follow = |phones: &Phones, range: &mut Range| {
+            let remote = range.remote_phones();
+            let (local, all) = phones.folder.directory(&remote);
+            range.set_phones(local, all);
+        };
+
+        // while b is not there, a knows its number and keeps the message
+        let remote_b = all_a.iter().find(|p| p.id == own_b).cloned().unwrap();
+        let mut mail_a = mail(&phones_a, &a);
+        mail_a.phones = vec![remote_b.clone()];
+        assert!(mail_a.accept(sent(&remote_b.number, "a tune", Some(5)).remove(0)));
+        assert_eq!(files(&phones_a.folder.outbox()).len(), 1);
+        assert!(files(&dir(&temp_b, &b).join(BOX)).is_empty());
+        assert!(matches!(&waiting(&phones_a, &temp_a, &a)[..], []), "sent means sent, not arrived");
+
+        let begin = Instant::now();
+        while !range_a.phones().iter().any(|p| p.device == "b") {
+            assert!(begin.elapsed() < Duration::from_secs(10), "the centres do not find each other");
+            range_a.step_texts(false);
+            range_b.step_texts(false);
+            follow(&phones_a, &mut range_a);
+            follow(&phones_b, &mut range_b);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let (number_a, number_b) = (number(&phones_a, &a), number(&phones_b, &b));
+        assert_ne!(number_a, number_b, "the same number becomes two");
+        assert_eq!(range_a.phone_book().unwrap(), [("Nemu".into(), "6368".into()), ("B".into(), number_b.clone())]);
+        assert_eq!(range_b.phone_book().unwrap(), [("Nemu".into(), "6368".into()), ("A".into(), number_a.clone())]);
+
+        let mut mail_b = mail(&phones_b, &b);
+        let begin = Instant::now();
+        while waiting(&phones_b, &temp_b, &b).is_empty() {
+            assert!(begin.elapsed() < Duration::from_secs(30), "the tune does not arrive");
+            range_a.step_texts(false);
+            range_b.step_texts(false);
+            mail_a.sync(&mut range_a);
+            mail_b.sync(&mut range_b);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let file = files(&dir(&temp_b, &b).join(BOX)).remove(0);
+        let message = Message::read(&file).unwrap();
+        assert_eq!(message.from, number_a);
+        assert!(matches!(&message.content, Content::Text(text, Some(5)) if text.read().as_deref() == Some("a tune")));
+
+        // the report waits until the phone says that it got it
+        assert!(waiting(&phones_a, &temp_a, &a).is_empty());
+        mail_b.arrived(Ok(()), &file, &message);
+        let begin = Instant::now();
+        while waiting(&phones_a, &temp_a, &a).is_empty() || !files(&phones_b.folder.outbox()).is_empty() {
+            assert!(begin.elapsed() < Duration::from_secs(30), "the report does not arrive");
+            range_a.step_texts(false);
+            range_b.step_texts(false);
+            mail_a.sync(&mut range_a);
+            mail_b.sync(&mut range_b);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(matches!(&waiting(&phones_a, &temp_a, &a)[..], [Message { content: Content::Arrived(5, _), from, .. }] if *from == number_b));
+        assert!(files(&phones_a.folder.outbox()).is_empty(), "the accepted copy goes away");
+        assert!(files(&phones_b.folder.outbox()).is_empty(), "the accepted copy goes away");
     }
 
     #[test]

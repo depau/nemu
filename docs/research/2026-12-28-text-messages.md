@@ -6,7 +6,7 @@ Built 2026-12-28, for the 2700 (firmware 09.98) and the 3310. Tags as in the [in
 
 - Each phone has a **number of 6 digits**, the first one 2 to 8. It comes from a hash of the phone's id, and the next hash if another phone here has the same. It is kept in `phone.json`, so it stays when the rule changes. An imported phone keeps its number unless another phone here has it; a copy gets a new one.
 - **6368** ("NEMU" on the keys) is Nemu itself. What is sent there is stored; the app lists, shows, forwards and deletes it.
-- Every other number is refused. **Nothing leaves the device.** In `mail.rs`, `Mail::accept` is the place for another way out.
+- A number that belongs to a phone on a linked device goes there, through the encrypted connection of the group, only in networks that the user has allowed and only while one of its phones runs. If that device is not there now, the message waits in an outbox for three days and goes when it appears; the sender hears "sent" at once and gets the report only when the other phone really got it. Its own limits apply to the other device, per sender and per device.
 - The content is passed on unchanged: tunes, logos, pictures, contacts and calendar entries need nothing from Nemu.
 
 The 2700 cannot show its own number: its SIM card is a table in the firmware and has no file for it \[M\]. The app shows it.
@@ -34,9 +34,10 @@ One small JSON file for each, written whole and renamed, in the folder `mail` of
 
 | Limit | |
 |---|---|
-| Waiting for one phone | 200, of them 40 from one number |
+| Waiting for one phone | 200, of them 40 from one number and 40 from one device |
 | Stored for 6368 | 1000, of them 250 from one number |
 | Sent by one phone | 60 in 10 minutes |
+| Waiting for one device | 200, of them 40 from one phone and 40 for one device, for three days |
 
 A long text counts as several. The sender gets a refusal when a limit is reached. A phone that says that it is full is asked again after a minute. A phone that rests or is paused gets its messages when it goes on.
 
@@ -45,9 +46,15 @@ An export does not contain what waits: it could come twice. Deleting or erasing 
 ## 5. Open
 
 - Whether the messages to 6368 belong into a complete backup.
-- Two linked devices can have phones with the same number. The hash gives both sides the same order of numbers to try.
 - A program on a phone can send any port, for example settings for the internet. The other phone then asks its user, as for a real message. Nemu does not filter that.
 
-## 6. Picture messages with MMS, later
+## 6. Numbers that two devices chose the same
+
+Both sides follow the same rule: all phones of the range are put in the order of their ids, and each keeps
+its number if it is free; otherwise it takes the first of its hashed numbers that no phone before it
+uses. The phone with the lower id wins, and only the device that owns the other phone writes its new
+number into its description. Imported phones keep a number of their own while it is free.
+
+## 7. Picture messages with MMS, later
 
 The [packet path](2026-12-27-rm561-internet.md) can carry MMS with Nemu as the centre: the phone sends the message as an `m-send-req` over `http` to an address that Nemu answers itself, like its own page, also with the internet off. Nemu keeps it and tells the other phone with a WAP push in a text message (`m-notification-ind`, port 2948); that phone fetches it from Nemu over `http`. It needs a coder for the MMS format, a second account in the settings message (`w4`, with a page for the centre), and larger limits. The 3310 has no MMS and would get a text instead. \[I\]

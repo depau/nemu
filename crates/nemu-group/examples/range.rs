@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use nemu_bluetooth::Controller;
-use nemu_group::{Key, Names, Network, Participant, Reach};
+use nemu_group::{Key, Names, Network, Participant, PhoneEntry, Reach, TextEvent, TextPacket};
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -36,14 +36,30 @@ fn main() {
     let names = Names { device: device.clone(), ..Default::default() };
     let mut group = Participant::new(key, names);
     group.set_reach(reach);
+    // one saved phone that is not running, so directories and texts are tried, too
+    let mut id = [0; 16];
+    device.bytes().enumerate().for_each(|(at, byte)| id[at % 16] ^= byte.wrapping_add(at as u8));
+    let phone = PhoneEntry { id, name: device.clone(), number: (200_000 + u64::from(number) % 700_000).to_string(), device: String::new() };
+    group.set_directory(vec![phone]);
     let begin = Instant::now();
-    let mut before = BTreeSet::new();
+    let (mut members, mut phones, mut sent) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
     loop {
         group.step(&mut bluetooth, 0);
-        let members: BTreeSet<String> = group.members(&bluetooth).map(|m| m.names.device.clone()).collect();
-        if members != before {
-            println!("{:5.1} s  {device}: {members:?}", begin.elapsed().as_secs_f64());
-            before = members;
+        let now_members: BTreeSet<String> = group.members(&bluetooth).map(|m| m.names.device.clone()).collect();
+        let now_phones: BTreeSet<String> = group.directory().iter().map(|p| format!("{} {}", p.name, p.number)).collect();
+        if now_members != members || now_phones != phones {
+            println!("{:5.1} s  {device}: {now_members:?}, phones {now_phones:?}", begin.elapsed().as_secs_f64());
+            (members, phones) = (now_members, now_phones);
+        }
+        for phone in group.directory() {
+            if sent.insert(phone.id) {
+                group.send_text(TextPacket { id: [7; 16], from: id, to: phone.id, body: b"hello".to_vec() });
+            }
+        }
+        for event in group.take_texts() {
+            if let TextEvent::Message { device, packet } = event {
+                println!("{:5.1} s  {device}: text {}", begin.elapsed().as_secs_f64(), String::from_utf8_lossy(&packet.body));
+            }
         }
         std::thread::sleep(Duration::from_millis(5));
     }
