@@ -57,6 +57,9 @@ class NativePhone internal constructor(
     override val picture get() = lcd.bitmap
     private val nativeFiles = NativeFiles(handle)
     override val files: PhoneFiles get() = nativeFiles
+
+    /** Counts what Nemu has changed in its files. */
+    val changes get() = nativeFiles.changes
     private val notices = Channel<String>(Channel.UNLIMITED)
     override val messages = notices.receiveAsFlow()
 

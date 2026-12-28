@@ -34,6 +34,8 @@ internal class NativeFiles(private val phone: Long) : PhoneFiles {
     private var seen = 0
     private val now = LongArray(2)
     private var copies by mutableIntStateOf(0)
+    var changes by mutableIntStateOf(0)
+        private set
     override val copying get() = copies > 0
 
     /** Look for what has come, after something has changed; [count] is [Native.RESULTS]. Only one thread may do so. */
@@ -107,14 +109,18 @@ internal class NativeFiles(private val phone: Long) : PhoneFiles {
         copy(size, progress) { Native.copyFromPhone(phone, file.card, file.path, to) }
 
     override suspend fun put(from: String, file: Place, progress: (Float) -> Unit) =
-        copy(File(from).length(), progress) { Native.copyToPhone(phone, from, file.card, file.path) }
+        copy(File(from).length(), progress) { Native.copyToPhone(phone, from, file.card, file.path) }.also { changed() }
+
+    private fun changed() = synchronized(now) { changes++ }
 
     override suspend fun makeFolder(folder: Place) {
         ask { Native.makeFolder(phone, folder.card, folder.path) }
+        changed()
     }
 
     override suspend fun delete(place: Place, folder: Boolean) {
         ask { if (folder) Native.deleteFolder(phone, place.card, place.path) else Native.deleteFile(phone, place.card, place.path) }
+        changed()
     }
 
     override suspend fun contacts() = ask { Native.listContacts(phone) }.array("contacts").map { json ->

@@ -41,7 +41,8 @@ class NemuApp : Application() {
     val scope: CoroutineScope = MainScope()
     val phones = Phones(scope)
     val pages = Pages(Page.Home, scope)
-    private val settings by lazy { getSharedPreferences("app", MODE_PRIVATE) }
+    /** Also of the files provider, which listens for the switch for system files. */
+    val settings by lazy { getSharedPreferences("app", MODE_PRIVATE) }
     val preferences by lazy { AppPreferences(settings) }
 
     /** When this version of the app was installed. */

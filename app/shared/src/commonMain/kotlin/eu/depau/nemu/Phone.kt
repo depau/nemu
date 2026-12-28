@@ -235,6 +235,9 @@ const val VIBRATION = "key_vibration"
 const val STRENGTH = "key_strength"
 const val QUICK_START = "quick_start"
 
+/** Other apps on Android see the phone's own files, too. */
+const val SYSTEM_FILES = "system_files_for_apps"
+
 /** What fingers, mouse and keyboard press. */
 class Keypad(private val phone: Phone, private val haptics: Haptics, private val swipeOn: () -> Boolean = { true }) {
     private val down = mutableStateSetOf<Key>()

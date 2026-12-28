@@ -68,6 +68,13 @@ fun Settings(pages: Pages, store: Store, ways: Ways) = SettingsPage("Settings", 
     }
     ways.leaving?.let { LeavingSettings(it) }
     LinkedDevicesRow(pages, store)
+    if (!onComputer) {
+        var system by remember { mutableStateOf(preferences.boolean(SYSTEM_FILES, false)) }
+        Toggle("Let other apps see phone system files", "Changes to them can stop a phone from starting.", system) {
+            system = it
+            preferences.set(SYSTEM_FILES, it)
+        }
+    }
     if (LocalShortcuts.current != null) Leads("Keyboard") { showKeys = true }
     Column(Modifier.fillMaxWidth().clickable(role = Role.Button) { pages.go(Page.Messages) }.padding(16.dp, 12.dp)) {
         Text("Messages to 6368", style = MaterialTheme.typography.bodyLarge)

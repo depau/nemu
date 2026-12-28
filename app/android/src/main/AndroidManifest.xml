@@ -45,6 +45,14 @@
                 <data android:scheme="nemu" android:host="join" />
             </intent-filter>
         </activity>
+        <!-- Android's file picker, which has this permission, is the only one that can ask for anything. It gives other
+             apps what the user chooses there. -->
+        <provider android:name=".PhoneDocuments" android:authorities="${applicationId}.documents"
+            android:exported="true" android:grantUriPermissions="true" android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
         <!-- One file of a phone, for the app in which the user opens it. -->
         <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.opened"
             android:exported="false" android:grantUriPermissions="true">

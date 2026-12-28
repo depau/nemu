@@ -289,6 +289,12 @@ class Phones(private val scope: CoroutineScope) : Store {
         entries = Json.parseToJsonElement(phones).jsonArray.map { entry(it.jsonObject, this.models) }.onEach(::keepSecret)
     }
 
+    /** Those that are ready at the end of a cable that is with Nemu, for whatever thread. */
+    val withNemu get() = open.toMap().values.filter {
+        val status = it.status
+        status.state.on && status.cable.end == End.NEMU && status.cable != Cable.CONNECTING
+    }
+
     fun find(id: String) = entries.find { it.id == id }
     override fun running(id: String): NativePhone? = open[id]
     override fun skins(model: Model) = skins.getOrPut(model.id) { FileSkins(addedSkins, model) }
