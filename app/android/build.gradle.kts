@@ -1,3 +1,8 @@
+import com.android.tools.profgen.ArtProfile
+import com.android.tools.profgen.ArtProfileSerializer
+import com.android.tools.profgen.HumanReadableProfile
+import com.android.tools.profgen.ObfuscationMap
+import com.android.tools.profgen.parseDexFiles
 import java.util.UUID
 
 plugins {
@@ -99,9 +104,27 @@ abstract class MappingId : DefaultTask() {
         folder.get().file("sentry-debug-meta.properties").asFile.writeText("io.sentry.ProguardUuids=$id\n")
     }
 }
+
+/** Has Android 15 and later compile the whole app when it is installed. They read this file then. The one that the
+ *  Android plugin writes, assets/dexopt/baseline.prof, is only read at the first start, and used some night. */
+abstract class InstallProfile : DefaultTask() {
+    @get:InputFiles abstract val dex: ConfigurableFileCollection
+    @get:OutputDirectory abstract val folder: DirectoryProperty
+
+    @TaskAction
+    fun write() {
+        val everything = HumanReadableProfile("HSPL**->**(**)**\nL**;".byteInputStream().reader()) { _, _, problem -> error(problem) }!!
+        val files = dex.asFileTree.matching { include("*.dex") }.files.sortedWith(compareBy({ it.name.length }, { it.name }))
+        val code = files.flatMapIndexed { i, file -> file.inputStream().use { parseDexFiles(it, i) } }
+        val profile = ArtProfile(everything, ObfuscationMap.Empty, code, "")!!
+        folder.get().file("art-profile/baseline.prof").asFile.apply { parentFile.mkdirs() }.outputStream().use { profile.save(it, ArtProfileSerializer.V0_1_5_S) }
+    }
+}
 androidComponents.onVariants(androidComponents.selector().withBuildType("release")) { variant ->
     val id = tasks.register<MappingId>("mappingId") { mapping = variant.artifacts.get(com.android.build.api.artifact.SingleArtifact.OBFUSCATION_MAPPING_FILE) }
     variant.sources.assets?.addGeneratedSourceDirectory(id, MappingId::folder)
+    val profile = tasks.register<InstallProfile>("installProfile") { dex.from(tasks.named("minifyReleaseWithR8").map { layout.buildDirectory.dir("intermediates/dex/release/minifyReleaseWithR8") }) }
+    variant.sources.assets?.addGeneratedSourceDirectory(profile, InstallProfile::folder)
 }
 
 dependencies {
