@@ -702,6 +702,10 @@ internal object Native {
      * - `number`: the phone's number for text messages from the other phones here, 6 digits. It stays the same, also
      *   for a phone that comes from a file, unless another one here has it. The phone cannot show it. Nemu has 6368.
      *   Nothing else can be reached, and nothing leaves this device.
+     * - `realOutgoing`, `realIncoming`: off at first. With `realOutgoing`, texts from this phone to numbers of the
+     *   real world wait for the app, see [realTexts], to go out through the real SIM of this device; with
+     *   `realIncoming` the app can put real texts into the phone, see [realTextCame]. Emergency and other short
+     *   numbers are never sent out.
      * - `adapter`: the `id` of the USB adapter that is the phone's Bluetooth, see [adapters], or "" for none.
      * - `card`: the memory card is in the phone. If that did not work, [CARD] is not set and there is a
      *   `cardError`.
@@ -758,6 +762,8 @@ internal object Native {
      * Change what [fields] names, a JSON object with some of `name`, `skin`, `fakeSim`, `fakeNetwork`, `internet`, `httpsProxy`, `imei`, `bluetooth`,
      * `serial`, `longSerial`, `card`, `cardFile`, `adapter`, and those below. `fakeSim`, `fakeNetwork`, `internet`, `httpsProxy`, `adapter` and the identifiers count from the phone's next start,
      * see [NEEDS_RESTART]. Slow.
+     *
+     * `realOutgoing` and `realIncoming` see [realTexts] and [realTextCame]: they count at once, without a start.
      *
      * The card goes in or out at once, as with a real phone: what the phone is writing then is lost. If
      * the phone has no card of its own, it gets an empty one with 1 GB, which takes only as much space as is
@@ -825,6 +831,41 @@ internal object Native {
     /** Send a ringing tone in the text form RTTTL, `name:d=4,o=5,b=63:8a,c#6.,p`. Only one voice, about 250 notes. */
     @Throws(IOException::class)
     external fun sendTune(phone: String, tune: String)
+
+    /**
+     * The texts waiting to go out through the real SIM of this device, oldest first, one JSON list:
+     * ```
+     * [{"id": "…", "phone": "…", "from": "482913", "to": "+49…", "report": null, "protocol": 0,
+     *   "coding": 0, "header": false, "length": 5, "data": "48656c6c6f", "port": null}, …]
+     * ```
+     * - `id`: the name of this text, which [realTextTake] claims.
+     * - `phone`: the id of the phone that sent it; `port` is set when it goes to a Nokia program.
+     *
+     * Call [realTextTake] right before `SmsManager` sends it: with the claim the phone hears at once
+     * that it went out, without it the phone hears that it failed and the text is gone. When the
+     * device then cannot send it after all, use [realTextFailed]: the phone gets a message from 6368
+     * that says it. Ask the user first; this costs real money. No more than 25 an hour leave the
+     * phones, and 20 can wait per phone.
+     */
+    @Throws(IOException::class)
+    external fun realTexts(): String
+
+    /** Claim one of [realTexts], right before it is sent. Fails if it is gone. The phone then hears "sent". */
+    @Throws(IOException::class)
+    external fun realTextTake(id: String)
+
+    /** The app could not send a claimed text after all: the phone hears it from 6368. */
+    @Throws(IOException::class)
+    external fun realTextFailed(phone: String, to: String)
+
+    /**
+     * A text that came in through the real SIM, to the phone `phone`. `from` is the real number or a name like
+     * "Vodafone", `at` the time in seconds, `zone` the UTC offset in minutes; `data` is what the phone is to get,
+     * hexadecimal. Refused unless the phone takes real texts, and when its box is full: the text stays in the
+     * device's own messages then, so leave it alone. Slow.
+     */
+    @Throws(IOException::class)
+    external fun realTextCame(phone: String, from: String, at: Long, zone: Int, protocol: Int, coding: Int, header: Boolean, length: Int, data: String)
 
     /** Send a picture message, at most 128 x 128; phones with a small display take 72 x 28. [dots] as in [message]. */
     @Throws(IOException::class)

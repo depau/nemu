@@ -78,7 +78,7 @@ fn number(d: &Description, key: &str) -> u64 {
 }
 
 /// The names in the file, by those in [`Phones::list`] and [`Phones::change`].
-const FIELDS: [(&str, &str); 19] = [
+const FIELDS: [(&str, &str); 21] = [
     ("name", "name"),
     ("skin", "skin"),
     ("fakeSim", "fake_sim"),
@@ -98,6 +98,9 @@ const FIELDS: [(&str, &str); 19] = [
     ("charger", "charger"),
     ("signal", "signal"),
     ("signalLevel", "signal_level"),
+    // Sending through the real SIM of the device, and taking what comes in, see `mail.rs`.
+    ("realOutgoing", "real_outgoing"),
+    ("realIncoming", "real_incoming"),
 ];
 
 /// The phone's date is still that of the factory: see [`Owner::needs_date`].
@@ -110,7 +113,7 @@ const CHOICES: [(&str, i64, i64); 5] =
 /// Can this field have this value?
 fn fits(name: &str, value: &Value) -> bool {
     match name {
-        "fakeSim" | "fakeNetwork" | "internet" | "httpsProxy" | "card" => value.is_boolean(),
+        "fakeSim" | "fakeNetwork" | "internet" | "httpsProxy" | "card" | "realOutgoing" | "realIncoming" => value.is_boolean(),
         "charger" => value.is_boolean() || value.is_null(),
         _ => match CHOICES.iter().find(|c| c.0 == name) {
             Some(&(_, least, most)) => value.is_null() || value.as_i64().is_some_and(|n| (least..=most).contains(&n)),
@@ -758,6 +761,8 @@ impl Phones {
             shown["internet"] = flag(&d, "internet").into();
             shown["adapter"] = text(&d, "adapter").into();
             shown["httpsProxy"] = flag(&d, "https_proxy").into();
+            shown["realOutgoing"] = flag(&d, "real_outgoing").into();
+            shown["realIncoming"] = flag(&d, "real_incoming").into();
             let (inside, file) = card(&dir, &d);
             shown["card"] = inside.into();
             shown["cardFile"] = file.as_deref().unwrap_or(Path::new("")).to_string_lossy().into();
@@ -882,8 +887,9 @@ impl Phones {
                 }
             }
             delete_all(&dir.join(mail::BOX)).map_err(failed)?;
+            delete_all(&dir.join(mail::REALBOX)).map_err(failed)?;
             self.folder.edit(id, |d| {
-                for key in ["packed", "sim_used", "failed", "moving"] {
+                for key in ["packed", "sim_used", "failed", "moving", "real_outgoing", "real_incoming"] {
                     d.insert(key.into(), false.into());
                 }
                 d.insert(NEEDS_DATE.into(), true.into());
@@ -1063,6 +1069,9 @@ impl Folder {
         d.remove("card");
         d.remove("card_file");
         d.remove("adapter"); // it serves one phone
+        // its texts through the real SIM do not go with the copy: they are money, not memory
+        d.remove("real_outgoing");
+        d.remove("real_incoming");
         for key in ["sim_used", "packed"] {
             d.insert(key.into(), flag(&old, key).into());
         }

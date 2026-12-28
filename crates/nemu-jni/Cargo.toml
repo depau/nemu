@@ -11,6 +11,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 nemu-host = { path = "../nemu-host" }
+nemu-gsm = { path = "../nemu-gsm" }
 jni = "0.21"
 serde_json = "1"
 

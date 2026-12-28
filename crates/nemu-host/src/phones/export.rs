@@ -728,15 +728,53 @@ mod tests {
     fn a_phone_from_anybody_has_no_internet() {
         let temp = Temp::new("offline");
         let (phones, file) = (phones(&temp), temp.0.join("x.nemu"));
-        let json = json!({"nemu": 1, "model": "RM-561", "fakeSim": true, "fakeNetwork": true, "internet": true, "httpsProxy": true, "offered": true});
+        let json = json!({"nemu": 1, "model": "RM-561", "fakeSim": true, "fakeNetwork": true, "internet": true, "httpsProxy": true, "offered": true,
+            "realOutgoing": true, "realIncoming": true});
         write_zip(&file, &[
             (JSON, json.to_string().as_bytes()), (CLOCK, &[0; 8]), (FLASH, &vec![0; 64 << 20]),
             (storage::OFFERED, b""), ("phone.txt", b"fake-sim = yes\ninternet = yes\n"),
         ]);
         let id = phones.import(&file, "x", false, None, false, &Progress::default()).unwrap();
         let shown = &phones.list()[0];
-        assert_eq!((&shown["fakeSim"], &shown["internet"], &shown["httpsProxy"]), (&json!(true), &json!(false), &json!(false)));
+        assert_eq!(
+            (&shown["fakeSim"], &shown["internet"], &shown["httpsProxy"], &shown["realOutgoing"], &shown["realIncoming"]),
+            (&json!(true), &json!(false), &json!(false), &json!(false), &json!(false)),
+            "no phone sends through the real SIM by mistake",
+        );
         assert!(!dir(&temp, &id).join(storage::OFFERED).exists() && !dir(&temp, &id).join("phone.txt").exists());
+    }
+
+    /// Texts through the real SIM are money, not memory: they do not go out of this Nemu by file,
+    /// nor into a copy of a phone.
+    #[test]
+    fn real_texts_do_not_travel() {
+        for what in ["exported", "copied"] {
+            let temp = Temp::new("real-travel");
+            let phones = phones(&temp);
+            let id = phone(&phones, &temp);
+            phones.change(&id, json!({"realOutgoing": true, "realIncoming": true}).as_object().unwrap()).unwrap();
+            let folder = dir(&temp, &id).join(mail::REALBOX);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("0123456789abcdef0123456789abcdef.json"), b"{}").unwrap();
+            let (other, list, home) = match what {
+                "exported" => {
+                    let file = temp.0.join("x.nemu");
+                    phones.export(&id, &file, true, &Progress::default()).unwrap();
+                    let to = Temp::new("real-travel-to");
+                    let there = Phones::new(&to.0.join("data"), Some(&to.0.join("data/cache")), None, Legacy::default()).unwrap();
+                    let other = there.import(&file, "x", false, None, false, &Progress::default()).unwrap();
+                    (other, there.list(), to)
+                }
+                _ => (phones.duplicate(&id, "A copy").unwrap().0, phones.list(), temp),
+            };
+            let shown = &list.as_array().unwrap().iter().find(|p| p["id"] == other).unwrap();
+            assert_eq!(
+                (&shown["realOutgoing"], &shown["realIncoming"]),
+                (&json!(false), &json!(false)),
+                "nothing of the real SIM goes with a {what} phone",
+            );
+            assert!(!dir(&home, &other).join(mail::REALBOX).exists(), "no real box goes with a {what} phone");
+        }
     }
 
     #[test]
