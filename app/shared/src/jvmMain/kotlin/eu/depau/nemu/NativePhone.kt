@@ -127,7 +127,7 @@ class NativePhone internal constructor(
             state, numbers[Native.SPEED], numbers[Native.CLOCK], numbers[Native.TARGET], numbers[Native.MEGAHERTZ],
             pictures, flags and Native.LIT != 0, flags and Native.LIGHT != 0,
             if (state == PhoneState.PAUSED) status.unlit else state == PhoneState.SLEEPING && flags and Native.LIT == 0,
-            flags and Native.WANTS_CAMERA != 0,
+            flags and Native.WANTS_CAMERA != 0, flags and Native.WANTS_MICROPHONE != 0,
             flags and Native.SOUNDS != 0, flags and Native.RESTS != 0, flags and Native.PAUSED_BY_USER != 0, rings,
             flags and Native.REFUSES_IMEI != 0, flags and Native.NEEDS_RESTART != 0,
             startError, error, numbers[Native.NOT_SAVED], Cable.entries[numbers[Native.CABLE]], lent, cableError, flags and Native.CARD != 0,
@@ -213,6 +213,9 @@ class NativePhone internal constructor(
     fun tell(text: String) {
         notices.trySend(text)
     }
+
+    /** See [Native.hear]. */
+    fun hear(samples: ShortArray, count: Int) = Native.hear(handle, samples, count)
 
     /** Before the app may be ended. A failure shows in [status]. */
     fun save() {

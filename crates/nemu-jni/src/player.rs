@@ -1,4 +1,4 @@
-//! Plays the sound of open phones on a computer.
+//! Plays the sound of open phones on a computer, and lets them hear its microphone.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -7,6 +7,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use nemu_host::{Phone, State};
+
+use crate::microphone::Microphone;
 
 // It moves here when nemu-desktop goes.
 #[path = "../../nemu-desktop/src/sound.rs"]
@@ -50,7 +52,9 @@ pub fn silent(handle: i64) -> bool {
     PLAYERS.lock().unwrap().get(&handle).is_some_and(|p| p.silent.load(Ordering::Relaxed))
 }
 
-fn run(player: &Player, phone: &Phone) {
+fn run(player: &Player, phone: &Arc<Phone>) {
+    // It has failed since the phone began to listen.
+    let (mut microphone, mut deaf) = (None::<Microphone>, false);
     let (mut output, mut again, mut seen) = (None::<sound::Sound>, Instant::now(), 0);
     while !player.stop.load(Ordering::Relaxed) {
         if output.as_ref().is_none_or(|o| o.lost()) && Instant::now() >= again {
@@ -62,6 +66,16 @@ fn run(player: &Player, phone: &Phone) {
         }
         if let Some(output) = &mut output {
             output.play(phone.with_status(|s| s.state.awake() || s.state == State::Starting));
+        }
+        // Only while the phone listens: the system shows its user that somebody does.
+        let listens = phone.with_status(|s| s.wants_microphone);
+        deaf &= listens;
+        if !listens || microphone.as_ref().is_some_and(Microphone::lost) {
+            deaf |= listens;
+            microphone = None;
+        } else if microphone.is_none() && !deaf {
+            microphone = Microphone::new(phone.clone()).inspect_err(|e| eprintln!("microphone: {e}")).ok();
+            deaf = microphone.is_none();
         }
         match phone.wait_for_change(seen, Duration::from_secs(1)) {
             Some(count) => seen = count,

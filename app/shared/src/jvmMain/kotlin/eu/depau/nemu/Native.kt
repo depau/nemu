@@ -172,6 +172,11 @@ internal object Native {
     const val RESTS = 4096
     /** It is [PAUSED] by its user, see [pause]. It may rest, too. */
     const val PAUSED_BY_USER = 8192
+    /**
+     * The phone listens to its microphone: give it what the one of this device hears, with [hear]. Not while it is paused.
+     * On a computer Nemu does that by itself while [playSound] is on.
+     */
+    const val WANTS_MICROPHONE = 16384
 
     /**
      * Rare things, as JSON. Only the keys that there is something to say about:
@@ -242,6 +247,13 @@ internal object Native {
      * On Android it does nothing.
      */
     external fun playSound(phone: Long, on: Boolean)
+
+    /**
+     * What the microphone has heard since the last call, while [WANTS_MICROPHONE]: the first [count] of [samples], 8000 in a
+     * second, one channel, some 20 ms at a time, from whatever thread this is. Until the first call, or if there never is one,
+     * the phone hears silence, and its recorder goes on.
+     */
+    external fun hear(phone: Long, samples: ShortArray, count: Int)
 
     /**
      * Boot the phone from its storage, or as a new one. After a crash it goes on from its last save.

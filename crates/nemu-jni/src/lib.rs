@@ -3,6 +3,8 @@
 //! No panic crosses the border: [`guard`] turns each failure into an exception.
 
 #[cfg(not(target_os = "android"))]
+mod microphone;
+#[cfg(not(target_os = "android"))]
 mod player;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -180,6 +182,7 @@ const LIGHT: jint = 1024;
 const WANTS_CAMERA: jint = 2048;
 const RESTS: jint = 4096;
 const PAUSED_BY_USER: jint = 8192;
+const WANTS_MICROPHONE: jint = 16384;
 
 /// Those bits of `bits` that are true.
 fn flags(bits: &[(bool, jint)]) -> jint {
@@ -279,6 +282,7 @@ fn status(env, phone: jlong, out: JIntArray<'l>) -> () {
             (s.lit, LIT),
             (s.light, LIGHT),
             (s.wants_camera, WANTS_CAMERA),
+            (s.wants_microphone, WANTS_MICROPHONE),
             (s.rests, RESTS),
             (s.paused_by_user, PAUSED_BY_USER),
         ]);
@@ -401,6 +405,19 @@ fn cameraFrame(
     } else {
         Err(Fault::Caller("the planes do not fit the size of the picture"))
     }
+}
+
+fn hear(env, phone: jlong, samples: JShortArray<'l>, count: jint) -> () {
+    // As with the camera, it comes from a thread of its own.
+    let Some(phone) = list()?.phone(phone) else { return Ok(()) };
+    let mut heard = [0; 800];
+    let length = env.get_array_length(&samples)?.min(count);
+    for start in (0..length).step_by(heard.len()) {
+        let part = &mut heard[..(length - start).min(800) as usize];
+        env.get_short_array_region(&samples, start as jsize, part)?;
+        phone.hear(part);
+    }
+    Ok(())
 }
 
 fn sound(env, phone: jlong, out: JShortArray<'l>) -> jint {

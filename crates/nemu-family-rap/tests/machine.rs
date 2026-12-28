@@ -1084,19 +1084,26 @@ fn dsp_gives_the_host_each_sample_once_and_ahead_of_time() {
 }
 
 #[test]
-fn dsp_records_silence_at_the_rate_of_the_microphone() {
+fn dsp_records_the_microphone_at_its_rate() {
     let mut m = dsp_machine();
     dsp_send(&mut m, 0, 0, &DSP_HELLO);
     m.run(3 * MS).unwrap();
     audio_ask(&mut m, 1, &[0, 0x30, 0, 0]);
+    m.hear(&[7; 100]);
+    assert!(!m.wants_microphone());
     audio_ask(&mut m, 2, &[0, 0x32, 0, 3, 0, 1, 0, 1, 0, 3, 2, 0, 0, 0]);
+    assert!(m.wants_microphone());
     // 8 blocks of 20 ms, nothing read yet (0xF0121A6A)
     audio_ask(&mut m, 3, &[0, 0x36, 0, 3, 0, 0, 0, 0, 0, 8]);
     let sent = m.cpu.bus_mut().read32(FROM_DSP).unwrap() & 0x1F;
+    m.hear(&(1..=1180).collect::<Vec<_>>());
     m.run(155 * MS).unwrap();
     assert_eq!(m.cpu.bus_mut().read32(FROM_DSP).unwrap() & 0x1F, sent);
     m.run(5 * MS).unwrap();
     assert_eq!(audio_answer(&mut m), (sent + 1, vec![0, 0x37, 0, 3, 0, 0, 0x0A, 0]));
+    // 100 samples were missing; the second block begins with number 61
+    let mut sample = |n: u32| m.cpu.bus_mut().read16(0x19F0_E000 + 2 * n).unwrap();
+    assert_eq!([0, 99, 100, 160, 1279, 1280].map(&mut sample), [0, 0, 1, 61, 1180, 0]);
 }
 
 /// The messages the phone got from the DSP since the last call, without header.

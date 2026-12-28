@@ -55,6 +55,7 @@ pub mod identity;
 pub mod intc;
 pub mod keypad;
 pub mod lcd;
+mod microphone;
 pub mod mmc;
 pub mod nor;
 mod radio;
@@ -1412,6 +1413,21 @@ impl RapMachine {
     pub fn set_camera_frame(&mut self, frame: &mut CameraFrame) {
         if let Some(camera) = &self.camera {
             camera.lock().unwrap().set_frame(frame);
+        }
+    }
+
+    /// Does the phone listen to its microphone now?
+    pub fn wants_microphone(&self) -> bool {
+        self.dsp.lock().unwrap().listens()
+    }
+
+    /// What the host's microphone has heard since the last call: 8000 samples in a second of the phone's time, one channel.
+    /// Ignored unless [`RapMachine::wants_microphone`]. The phone hears silence where there is nothing. An input like a
+    /// key press.
+    pub fn hear(&mut self, samples: &[i16]) {
+        let mut dsp = self.dsp.lock().unwrap();
+        if dsp.listens() {
+            dsp.microphone.hear(samples);
         }
     }
 

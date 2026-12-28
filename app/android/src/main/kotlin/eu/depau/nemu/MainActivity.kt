@@ -168,30 +168,42 @@ class MainActivity : ComponentActivity() {
     private var allowed = CompletableDeferred<Boolean>()
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowed.complete(it) }
 
-    /** The user was asked since the phone's camera went on, and has said no. */
-    private var refused = false
+    /** What the user was asked for since the phone began to want it, and has refused. */
+    private val refused = mutableSetOf<String>()
+
+    /** May Nemu do this? Asks the user if that is not clear. A no is told as [refusal], once. */
+    private suspend fun may(what: String, refusal: String): Boolean {
+        if (checkSelfPermission(what) == PackageManager.PERMISSION_GRANTED) return true
+        if (what in refused) return false
+        allowed.cancel()
+        allowed = CompletableDeferred()
+        permission.launch(what)
+        if (allowed.await()) return true
+        refused += what
+        val answer = screen?.snackbar?.showSnackbar(refusal, "Settings", duration = SnackbarDuration.Long)
+        if (answer == SnackbarResult.ActionPerformed)
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+        return false
+    }
 
     /** Give the phone the camera of this device while its own is on, and only while Nemu is on the screen. */
     private suspend fun film() = snapshotFlow { app.current?.phone?.takeIf { it.status.wantsCamera } }.collectLatest { phone ->
         if (phone == null) {
-            refused = false
-            return@collectLatest
+            refused -= Manifest.permission.CAMERA
+        } else if (may(Manifest.permission.CAMERA, "Nemu may not use the camera.")) {
+            film(this, phone)
+            phone.tell("The camera of this device cannot be used now.")
         }
-        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-            if (refused) return@collectLatest
-            allowed.cancel()
-            allowed = CompletableDeferred()
-            permission.launch(Manifest.permission.CAMERA)
-            refused = !allowed.await()
-            if (refused) {
-                val answer = screen?.snackbar?.showSnackbar("Nemu may not use the camera.", "Settings", duration = SnackbarDuration.Long)
-                if (answer == SnackbarResult.ActionPerformed)
-                    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
-                return@collectLatest
-            }
+    }
+
+    /** The same with the microphone. A phone that hears nothing goes on, too. */
+    private suspend fun listen() = snapshotFlow { app.current?.phone?.takeIf { it.status.wantsMicrophone } }.collectLatest { phone ->
+        if (phone == null) {
+            refused -= Manifest.permission.RECORD_AUDIO
+        } else if (may(Manifest.permission.RECORD_AUDIO, "Nemu may not use the microphone. The phone hears silence.")) {
+            listen(phone)
+            phone.tell("The microphone of this device cannot be used now.")
         }
-        film(this, phone)
-        phone.tell("The camera of this device cannot be used now.")
     }
 
     /** Android shows only the display of the phone, in a small window. */
@@ -273,7 +285,12 @@ class MainActivity : ComponentActivity() {
             screen?.keypad?.releaseAll()
         }
         if (savedInstanceState == null) obey(intent)
-        lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) { film() } }
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch { film() }
+                launch { listen() }
+            }
+        }
         val clear = SystemBarStyle.dark(Color.Transparent.toArgb())
         enableEdgeToEdge(clear, clear)
         volumeControlStream = AudioManager.STREAM_MUSIC // also while the phone is quiet

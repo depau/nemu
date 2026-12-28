@@ -410,13 +410,6 @@ bus behind the accessor before boot work, not after).
 Wishes of the user in his own words, in no order. What is open, and what comes
 first: [roadmap.md](roadmap.md).
 
-- **Microphone** (2026-12-27): "at some point in the backlog can you add
-  microphone support?" A probe has shown that it works: a test tone went
-  through the voice recorder into an AMR file. What is needed is in the
-  [feature report](research/2026-12-27-rm561-feature-inventory.md), section
-  3.4: samples as an input of the machine, answer 0x37 to the DSP's client,
-  and Android's microphone permission, asked for when the phone first wants
-  samples. Refused = silence.
 - **Website** with a catalog of the phones, made from the profiles (decision
   14). Needs a place first.
 - **Optional proxy for https** (decision 10), after the internet connection.

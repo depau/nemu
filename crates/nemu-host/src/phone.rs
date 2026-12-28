@@ -114,6 +114,8 @@ pub struct Status {
     pub bluetooth: bool,
     /// The phone wants to know what the camera of this device sees, see [`Phone::camera_frame`].
     pub wants_camera: bool,
+    /// The phone wants to know what the microphone of this device hears, see [`Phone::hear`].
+    pub wants_microphone: bool,
     /// The other phones in Bluetooth range.
     pub in_range: Arc<[InRange]>,
     /// It is [`State::Paused`] because of this phone, not because the user paused it.
@@ -285,6 +287,8 @@ struct Shared {
     mixer: Arc<Mutex<Mixer>>,
     /// What the camera sees, if the phone has not taken it yet.
     camera: Mutex<CameraFrame>,
+    /// The same for the microphone.
+    heard: Mutex<Vec<i16>>,
     /// See [`Phone::choose`].
     chosen: Mutex<Chosen>,
     /// Is a card wanted in the phone, and the file that it is in, if not the phone's own.
@@ -338,6 +342,7 @@ impl Shared {
             s.light &= state.awake();
             s.vibrating &= state.awake();
             s.wants_camera &= state.awake();
+            s.wants_microphone &= state.awake();
             if !state.awake() {
                 (s.vibra, s.sounds, s.music) = (0, false, false);
             }
@@ -434,6 +439,7 @@ impl Phone {
             cable: Cable::Unplugged,
             bluetooth: false,
             wants_camera: false,
+            wants_microphone: false,
             in_range: Arc::new([]),
             waiting: None,
             range_problem: None,
@@ -468,6 +474,7 @@ impl Phone {
             frame: Mutex::new(Frame { size: [width, height], pixels: vec![0; width * height * 3], serial: 0 }),
             mixer: Arc::new(Mutex::new(Mixer::new())),
             camera: Mutex::default(),
+            heard: Mutex::default(),
             chosen: Mutex::default(),
             card: Mutex::new((card, files.card)),
             results: Mutex::default(),
@@ -662,6 +669,14 @@ impl Phone {
     /// second; until the first picture it sees only darkness. False if the planes do not fit the size.
     pub fn camera_frame(&self, size: [usize; 2], rotation: u32, planes: [Plane; 3]) -> bool {
         !self.with_status(|s| s.wants_camera) || self.shared.camera.lock().unwrap().fill(size, rotation, planes)
+    }
+
+    /// What the microphone of this device has heard since the last call, while [`Status::wants_microphone`]: 8000 samples a
+    /// second, one channel, some 20 ms at a time. Where nothing comes, the phone hears silence.
+    pub fn hear(&self, samples: &[i16]) {
+        if self.with_status(|s| s.wants_microphone) {
+            self.shared.heard.lock().unwrap().extend_from_slice(samples);
+        }
     }
 
     /// Let it show another battery, charger or signal than the device has. At once.
@@ -1481,6 +1496,14 @@ impl Runner {
                 sees.clear();
             }
 
+            let mut heard_now = self.shared.heard.lock().unwrap();
+            if let Some(machine) = phone.machine.rap_mut().filter(|_| !heard_now.is_empty()) {
+                machine.hear(&heard_now);
+            }
+            heard_now.clear();
+            drop(heard_now);
+            let listens = phone.machine.rap().is_some_and(RapMachine::wants_microphone);
+
             let outputs = phone.machine.take_outputs();
             let mut mixer = self.shared.mixer.lock().unwrap();
             mixer.push(model.hz.samples(guest), outputs);
@@ -1548,7 +1571,7 @@ impl Runner {
                 s.state = state;
                 (s.vibra, s.sounds, s.music) = (vibra, sounds, music);
                 (s.lit, s.light, s.vibrating, s.pictures) = (phone.lit(), phone.light(), vibra > 0, pictures);
-                (s.cable, s.wants_camera) = (end, looks);
+                (s.cable, s.wants_camera, s.wants_microphone) = (end, looks, listens);
                 if progress.map(|p| p.0) != s.progress.map(|p| p.0) || told.elapsed() > PROGRESS {
                     (s.progress, told) = (progress, now);
                 }

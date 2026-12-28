@@ -52,7 +52,7 @@ Cost is relative: **S** a few registers or host code only, **M** one device mode
 | Battery level from the host | follows the host, or by hand | - | - | none | done |
 | Charging | follows the host, or by hand | - | a calibration that the factory writes | none | done, see 3.9 |
 | Headset | no | AVILMA status bit 7 and interrupt bit 7 | sound, to be useful | none | **S** |
-| Voice recorder | opens, stays at 00:00 | DSP answer 0x37 and a sample buffer | sound | microphone | **S** |
+| Voice recorder | records the host's microphone | - | sound | microphone | done, see 3.4 |
 | FM radio | "Select" does nothing | tuner at I2C 0x22, headset | headset; a source of sound | none; internet for web radio | S to M |
 | Contacts and calendar to the host | no | nothing more | card, or USB, or Bluetooth | none for files; contacts or calendar for a direct link | S |
 | Contacts and calendar from the host | no | backup trailer, or USB or Bluetooth | as above | as above | M |
@@ -60,7 +60,7 @@ Cost is relative: **S** a few registers or host code only, **M** one device mode
 | SMS | writes, cannot send | SMS over the cell | cell | none inside nemu; internet between phones | L after the cell |
 | Calls | flight mode | call control and a speech channel over the cell | cell, sound, microphone | microphone, internet | L after the cell |
 | MMS | composes, cannot send | packet data and a message centre | cell, packet data, SMS | internet between phones | L after SMS |
-| Camera, video recorder | photos and silent videos work, see 3.13; was: "Camera on standby" | sensor, camera interface, **tuning record** | a record from a real phone | camera | **L, uncertain** |
+| Camera, video recorder | photos and videos with sound work, see 3.13; was: "Camera on standby" | sensor, camera interface, **tuning record** | a record from a real phone | camera | done |
 
 Not listed because they are only software and already open: calculator, stopwatch, countdown timer, notes, to-do list, calendar, profiles, equaliser, themes \[H for the menus; not all were used\]. Vibration is already decoded in `dsp.rs`; only the Android side is left.
 
@@ -121,9 +121,11 @@ A JAR on the card shows its own name and icon in Gallery, and "Open" starts it. 
 ### 3.4 Voice recorder and microphone
 
 - The firmware asks with 0x36 for buffer 3 and encodes AMR itself. One block is 20 ms: 160 samples, 16 bit, 8 kHz, one channel \[H, probe\].
-- Without an answer it waits at 00:00, which is what nemu shows today \[H\].
+- Without an answer it waits at 00:00, as nemu did at first \[H\].
+- **Built 2026-12-28:** `RapMachine::wants_microphone` and `RapMachine::hear`, 8 kHz and one channel. A tone of 440 Hz into the recorder is 439.9 Hz when the phone plays its file, which has frames of 12.2 kbit/s \[H\]. The phone listens only while it records, not while the recorder is open or paused.
+- On a computer nemu uses the default microphone in that time. Sound that comes late makes one gap and is late by that from then on.
 - **Host:** `RECORD_AUDIO`, asked for only when the phone first wants samples. If refused, give silence, so the recorder still runs. Android allows the microphone only while the app is in use, or in a foreground service of type `microphone`.
-- Video recording would need it too, but has the camera's problems.
+- Video recording uses it, too, see [rm561-camera.md](2026-12-27-rm561-camera.md).
 
 ### 3.5 Headset
 

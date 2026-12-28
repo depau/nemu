@@ -13,7 +13,7 @@
 //! 0x1D has the sound (0xF024AEAC): number of the message from 0 on, unknown, count of frames, then for each 36 bytes: one
 //! unknown, 32 as in an AMR file with 12.2 kbit/s, padding. There are 4 frames of 20 ms in each message, or 1 if the flag is 1.
 //!
-//! nemu has no microphone yet, so all of them are silence.
+//! The sound is that of the microphone, see [`crate::microphone`].
 //!
 //! | Message | Meaning | Answer (0xF029B6E4) |
 //! |---|---|---|
@@ -23,15 +23,26 @@
 //! | 0x28 | pause (0xF029B360) | 0x29 |
 //! | 0x2A | stop (0xF029AB64) | 0x2B |
 //!
-//! ponytail: the frames are not decoded, so such a video plays without its sound. That needs a decoder for AMR.
+//! The codec is the crate `amr-nb` (Apache-2.0), a port of opencore-amr. It gives the same bits on every computer, so a
+//! recording stays an input that can be repeated.
+
+use amr_nb::{
+    rfc4867::{read_storage, write_storage, STORAGE_MAGIC},
+    Decoder, Dtx, Encoder, Mode,
+};
+use nemu_core::{Event, Output};
+
+use crate::microphone::Microphone;
 
 /// Resource of the encoder.
 pub(crate) const RESOURCE: u8 = 0xE8;
 const AMR_122: u16 = 10;
 /// Samples of the clock ([`crate::Hz::samples`]) in a frame of 20 ms.
 const FRAME: u64 = nemu_core::SAMPLE_RATE / 50;
-/// What an encoder makes of silence.
-const SILENCE: [u8; 32] = *b"\x3C\x54\xFD\x1F\xB6\x66\x79\xE1\xE0\x01\xE7\xCF\xF0\0\0\0\x80\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
+/// The bytes of a frame in a message.
+const PACKED: usize = 36;
+/// The player is asked for more so long before it has nothing left, or there would be a gap each time \[I\].
+const AHEAD: u64 = 2 * FRAME;
 
 /// Who gets an answer, and from whom: devices, then objects.
 type Address = [u8; 4];
@@ -42,13 +53,22 @@ pub(crate) struct Speech {
     frames: u64,
     /// When it began, and how many messages are out; `None` = there is none.
     recording: Option<(Address, u64, u64)>,
-    /// When the player has heard what it gave last.
-    playing: Option<(Address, u64)>,
+    encoder: Option<Box<Encoder>>,
+    /// Who wants to know that there is room for more, and when.
+    more: Option<(Address, u64)>,
+    /// When all that it got is played.
+    end: u64,
+    decoder: Option<Box<Decoder>>,
 }
 
 impl Speech {
-    /// The answer to a message.
-    pub fn hear(&mut self, clock: u64, who: Address, body: &[u8]) -> Option<Vec<u8>> {
+    pub fn records(&self) -> bool {
+        self.recording.is_some()
+    }
+
+    /// The answer to a message, and what there is to hear.
+    pub fn hear(&mut self, clock: u64, who: Address, body: &[u8]) -> (Option<Vec<u8>>, Option<Event>) {
+        let mut heard = None;
         let id = match *body {
             [_, 0x19, _, _, high, low, _, flag, ..] => {
                 self.frames = if flag == 1 { 1 } else { 4 };
@@ -56,30 +76,36 @@ impl Speech {
             }
             [_, 0x1C, ..] => {
                 self.recording = Some((who, clock, 0));
-                return None;
+                self.encoder = Some(Box::new(Encoder::new(Dtx::Off)));
+                return (None, None);
             }
             [_, 0x1E, ..] => {
-                self.recording = None;
+                (self.recording, self.encoder) = (None, None);
                 0x1F
             }
-            [_, 0x26, _, _, high, low, ..] => {
-                let count = u64::from(u16::from_be_bytes([high, low]));
-                self.playing = Some((who, clock + count * FRAME));
-                return None;
+            [_, 0x26, _, _, high, low, ref frames @ ..] => {
+                let count = usize::from(u16::from_be_bytes([high, low]));
+                let decoder = self.decoder.get_or_insert_with(|| Box::new(Decoder::new()));
+                let samples = frames.chunks_exact(PACKED).take(count).flat_map(|frame| decode(decoder, &frame[1..])).collect();
+                let at = self.end.max(clock);
+                self.end = at + count as u64 * FRAME;
+                self.more = Some((who, self.end - AHEAD.min(self.end - at)));
+                return (None, Some(Event { at, output: Output::Samples { voice: true, samples } }));
             }
             [_, id @ (0x20 | 0x23), ..] => id + 1,
             [_, id @ (0x28 | 0x2A), ..] => {
-                self.playing = None;
+                (self.more, self.decoder, self.end) = (None, None, 0);
+                heard = Some(Event { at: clock, output: Output::Cut { voice: true } });
                 id + 1
             }
-            _ => return None,
+            _ => return (None, None),
         };
-        Some(vec![0, id, 0, 0])
+        (Some(vec![0, id, 0, 0]), heard)
     }
 
     /// The next message that is due without a question.
-    pub fn due(&mut self, clock: u64) -> Option<(Address, Vec<u8>)> {
-        if let Some((who, _)) = self.playing.take_if(|p| p.1 <= clock) {
+    pub fn due(&mut self, clock: u64, microphone: &mut Microphone) -> Option<(Address, Vec<u8>)> {
+        if let Some((who, _)) = self.more.take_if(|p| p.1 <= clock) {
             return Some((who, vec![0, 0x27, 0, 0]));
         }
         let (who, began, sent) = self.recording.as_mut()?;
@@ -89,13 +115,29 @@ impl Speech {
         let [high, low] = (*sent as u16).to_be_bytes();
         *sent += 1;
         let mut body = vec![0, 0x1D, high, low, 0, 0, 0, self.frames as u8];
-        for _ in 0..self.frames {
+        let encoder = self.encoder.as_mut()?;
+        let mut samples = [[0; 160]; 4];
+        let samples = &mut samples[..self.frames as usize];
+        microphone.record(samples.as_flattened_mut());
+        for samples in samples {
+            let file = write_storage(&[encoder.encode(Mode::MR122, samples)]).expect("there is a mode for it in a file");
+            let end = body.len() + PACKED;
             body.push(0);
-            body.extend(SILENCE);
-            body.extend([0; 3]);
+            body.extend(&file[STORAGE_MAGIC.len()..]);
+            body.resize(end, 0);
         }
         Some((*who, body))
     }
+}
+
+/// A frame as in an AMR file, with what fills it up. One that is damaged is silent.
+fn decode(decoder: &mut Decoder, frame: &[u8]) -> [i16; 160] {
+    let mut samples = [0; 160];
+    let file = [STORAGE_MAGIC, frame].concat();
+    if let Some(Ok(frame)) = read_storage(&file).ok().and_then(|mut frames| frames.next()) {
+        decoder.decode(frame.frame_type, frame.mode, &frame.bits, &mut samples);
+    }
+    samples
 }
 
 #[cfg(test)]
@@ -103,37 +145,58 @@ mod tests {
     use super::*;
 
     const WHO: Address = [1, 2, 3, 4];
+    const BLOCK: u64 = 4 * FRAME;
 
-    #[test]
-    fn a_recording_has_as_many_frames_as_time_goes_by() {
-        let mut speech = Speech::default();
-        assert_eq!(speech.hear(0, WHO, &[0, 0x19, 0, 1, 0, 9, 0, 0]).unwrap()[1], 0x1B, "a slower format");
-        assert_eq!(speech.hear(0, WHO, &[0, 0x19, 0, 1, 0, 10, 0, 0]).unwrap()[1], 0x1A);
-        assert_eq!(speech.due(1_000_000), None, "only ready");
-        assert_eq!(speech.hear(5000, WHO, &[0, 0x1C, 0, 10]), None);
-        assert_eq!(speech.due(5000 + 4 * FRAME - 1), None);
-        let clock = 5000 + 48_000;
-        let sent: Vec<_> = std::iter::from_fn(|| speech.due(clock)).collect();
-        assert_eq!(sent.len(), 12, "of 80 ms each");
-        for (n, (who, body)) in sent.iter().enumerate() {
-            assert_eq!(*who, WHO);
-            assert_eq!((body[..8].to_vec(), body.len()), (vec![0, 0x1D, 0, n as u8, 0, 0, 0, 4], 8 + 4 * 36));
-            assert!((0..4).all(|i| body[9 + 36 * i..][..32] == SILENCE));
-        }
-        assert_eq!(speech.hear(clock, WHO, &[0, 0x1E]).unwrap()[1], 0x1F);
-        assert_eq!(speech.due(u64::MAX), None);
+    /// How often it goes up through 0 in a second of 8000 samples.
+    fn pitch(samples: &[i16]) -> f64 {
+        samples.windows(2).filter(|w| w[0] < 0 && w[1] >= 0).count() as f64 * 8000.0 / samples.len() as f64
     }
 
     #[test]
-    fn the_player_gets_time_to_play_what_it_gave() {
-        let mut speech = Speech::default();
-        assert_eq!(speech.hear(0, WHO, &[0, 0x20, 0, 2, 0, 10]).unwrap()[1], 0x21);
-        assert_eq!(speech.hear(0, WHO, &[0, 0x26, 0xFF, 0xFF, 0, 8]), None);
-        assert_eq!(speech.due(8 * FRAME - 1), None);
-        assert_eq!(speech.due(8 * FRAME), Some((WHO, vec![0, 0x27, 0, 0])));
-        assert_eq!(speech.due(u64::MAX), None, "once");
-        speech.hear(0, WHO, &[0, 0x26, 0xFF, 0xFF, 0, 8]);
-        assert_eq!(speech.hear(0, WHO, &[0, 0x2A]).unwrap()[1], 0x2B);
-        assert_eq!(speech.due(u64::MAX), None, "it has stopped");
+    fn a_tone_goes_into_a_video_and_comes_out_of_it() {
+        let (mut speech, mut microphone) = (Speech::default(), Microphone::default());
+        assert_eq!(speech.hear(0, WHO, &[0, 0x19, 0, 1, 0, 9, 0, 0]).0.unwrap()[1], 0x1B, "a slower format");
+        assert_eq!(speech.hear(0, WHO, &[0, 0x19, 0, 1, 0, 10, 0, 0]).0.unwrap()[1], 0x1A);
+        assert_eq!(speech.due(1_000_000, &mut microphone), None, "only ready");
+        assert!(!speech.records());
+        assert_eq!(speech.hear(5000, WHO, &[0, 0x1C, 0, 10]), (None, None));
+        assert!(speech.records());
+        assert_eq!(speech.due(5000 + BLOCK - 1, &mut microphone), None);
+        let mut frames = Vec::new();
+        for n in 1..=12 {
+            let tone = |i: u64| (8000.0 * (i as f64 * 440.0 * std::f64::consts::TAU / 8000.0).sin()) as i16;
+            microphone.hear(&((n - 1) * 640..n * 640).map(tone).collect::<Vec<_>>());
+            let (who, body) = speech.due(5000 + n * BLOCK, &mut microphone).unwrap();
+            assert_eq!((who, &body[..8], body.len()), (WHO, &[0, 0x1D, 0, n as u8 - 1, 0, 0, 0, 4][..], 8 + 4 * PACKED));
+            assert!((0..4).all(|i| body[9 + PACKED * i] == 0x3C), "as in a file, 12.2 kbit/s");
+            frames.extend_from_slice(&body[8..]);
+            assert_eq!(speech.due(5000 + n * BLOCK, &mut microphone), None);
+        }
+        assert_eq!(speech.hear(60_000, WHO, &[0, 0x1E]).0.unwrap()[1], 0x1F);
+        assert_eq!(speech.due(u64::MAX, &mut microphone), None);
+
+        let play = [&[0, 0x26, 0xFF, 0xFF, 0, 48][..], &frames].concat();
+        let Some(Event { at: 70_000, output: Output::Samples { voice: true, samples } }) = speech.hear(70_000, WHO, &play).1 else { panic!() };
+        assert_eq!(samples.len(), 48 * 160);
+        assert!((pitch(&samples[800..]) - 440.0).abs() < 3.0, "{}", pitch(&samples[800..]));
+        assert!(samples[800..].iter().any(|&s| s > 5000));
+    }
+
+    #[test]
+    fn the_player_is_asked_for_more_before_there_is_a_gap() {
+        let (mut speech, mut microphone) = (Speech::default(), Microphone::default());
+        let mut due = |speech: &mut Speech, clock| speech.due(clock, &mut microphone);
+        assert_eq!(speech.hear(0, WHO, &[0, 0x20, 0, 2, 0, 10]).0.unwrap()[1], 0x21);
+        // damaged ones are silent, and too few do not matter
+        let message = [&[0, 0x26, 0xFF, 0xFF, 0, 8][..], &[0xFF; 8 * PACKED - 1]].concat();
+        let at = |heard: (Option<Vec<u8>>, Option<Event>)| heard.1.unwrap().at;
+        assert_eq!(at(speech.hear(1000, WHO, &message)), 1000);
+        assert_eq!(due(&mut speech, 1000 + 6 * FRAME - 1), None);
+        assert_eq!(due(&mut speech, 1000 + 6 * FRAME), Some((WHO, vec![0, 0x27, 0, 0])));
+        assert_eq!(due(&mut speech, u64::MAX), None, "once");
+        assert_eq!(at(speech.hear(1000 + 7 * FRAME, WHO, &message)), 1000 + 8 * FRAME, "right after the ones before");
+        let (answer, heard) = speech.hear(20_000, WHO, &[0, 0x2A]);
+        assert_eq!((answer.unwrap()[1], heard), (0x2B, Some(Event { at: 20_000, output: Output::Cut { voice: true } })));
+        assert_eq!(due(&mut speech, u64::MAX), None, "it has stopped");
     }
 }

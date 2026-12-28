@@ -103,6 +103,8 @@ data class PhoneStatus(
     val unlit: Boolean = false,
     /** Its camera is on. */
     val wantsCamera: Boolean = false,
+    /** It listens to its microphone. */
+    val wantsMicrophone: Boolean = false,
     /** It makes a sound. */
     val sounds: Boolean = false,
     /** It stands still and is saved, because nobody needs it now. */

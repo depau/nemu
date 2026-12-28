@@ -60,8 +60,8 @@
 //! | 0x3F, 0x51 | routing, effects | a status |
 //!
 //! Music is 48 kHz stereo: blocks of 240 samples left, then 240 right, 24 bits in 32.
-//! The microphone gives silence: nothing writes to its buffers. The table at the start of
-//! the IRAM says how far each stream has got (0xF011E30C) \[M\], in milliseconds \[H\].
+//! The microphone is that of the host, see [`crate::RapMachine::hear`]: 8 kHz, one channel, 16 bits, in blocks of
+//! 160 samples in the last buffer. The firmware was never seen to use the other one. The table at the start of the IRAM says how far each stream has got (0xF011E30C) \[M\], in milliseconds \[H\].
 //!
 //! # The radio
 //!
@@ -80,7 +80,7 @@ use std::sync::{Arc, Mutex};
 
 use nemu_core::{Component, Event, Output, Width, SAMPLE_RATE};
 
-use crate::{intc::IntcState, note, radio::Radio, requests::Requests, speech::{self, Speech}, Board, Hz, MmioLog, PhysBus, TimersState};
+use crate::{intc::IntcState, microphone::Microphone, note, radio::Radio, requests::Requests, speech::{self, Speech}, Board, Hz, MmioLog, PhysBus, TimersState};
 
 pub(crate) const START: u32 = 0x2003_2D18;
 /// Base of the doorbell block.
@@ -129,6 +129,7 @@ pub(crate) const DELAY: u64 = 1;
 const BLOCK: [(u32, u64); 4] = [(0x780, 240), (0x3C0, 240), (0x140, 960), (0x140, 960)];
 const MUSIC: usize = 0;
 const VOICE: usize = 2;
+const VOICE_IN: usize = 3;
 /// Blocks in each buffer \[I\]. The mixer hands over half a buffer at a time (0xF01215EE)
 /// \[M\], so this is also the delay of the sound: 80 ms for music.
 const BLOCKS: u32 = 16;
@@ -264,6 +265,8 @@ struct Stream {
     ahead: u64,
     /// Everything it was asked for since the buffer was opened.
     total: u64,
+    /// The blocks before `place` that it was asked for last.
+    blocks: u32,
     /// The answer to send at `end`.
     answer: Option<Vec<u8>>,
     /// The position in the table, in milliseconds.
@@ -283,6 +286,7 @@ pub struct DspState {
     /// What nemu asks of the phone.
     pub(crate) requests: Requests,
     speech: Speech,
+    pub(crate) microphone: Microphone,
     /// The radio, if there is a network.
     pub(crate) radio: Option<Radio>,
     /// When line 23 goes up next.
@@ -316,6 +320,25 @@ impl DspState {
             events.pop_front();
         }
         events.push_back(Event { at, output });
+    }
+
+    /// Does the phone listen to its microphone?
+    pub(crate) fn listens(&self) -> bool {
+        self.streams[VOICE_IN].open || self.speech.records()
+    }
+
+    /// Put what the microphone heard into the blocks that the CPU gets back now.
+    fn record(&mut self, bus: &mut PhysBus) {
+        let s = &self.streams[VOICE_IN];
+        let (bytes, _) = BLOCK[VOICE_IN];
+        let (size, base) = (bytes * BLOCKS, (self.shared + BUFFER_AT[VOICE_IN]).wrapping_add(DSP_OFFSET));
+        let blocks = s.blocks.min(BLOCKS);
+        let mut samples = vec![0; (blocks * bytes / 2) as usize];
+        self.microphone.record(&mut samples);
+        for (n, block) in (0..blocks).zip(samples.chunks(bytes as usize / 2)) {
+            let block: Vec<u8> = block.iter().flat_map(|s| s.to_le_bytes()).collect();
+            bus.store_ram_block(base + (s.place + size - (blocks - n) * bytes) % size, &block);
+        }
     }
 
     fn update_irq(&self, intc: &mut IntcState) {
@@ -364,6 +387,9 @@ impl DspState {
                     self.send(now + self.hz.millis(DELAY), &last);
                 }
                 if open != 0 {
+                    if n == VOICE_IN {
+                        self.microphone.clear();
+                    }
                     self.streams[n] = Stream { open: true, ..Stream::default() };
                 } else {
                     let s = &mut self.streams[n];
@@ -387,6 +413,7 @@ impl DspState {
                 s.end = start + u64::from(blocks) * time;
                 s.total += u64::from(blocks) * time;
                 s.place = (s.place + blocks * bytes) % size;
+                s.blocks = blocks;
                 s.ahead = u64::from(cpu.wrapping_add(size - s.place) % size / bytes) * time;
                 let place = s.place.to_be_bytes();
                 // The blocks the CPU has added since the last time. The DSP gets to them at
@@ -479,9 +506,14 @@ impl DspState {
         }
         if let [MEDIUM, DEVICE, from, speech::RESOURCE, _, _, to, object, body @ ..] = &bytes[..] {
             let who = [*from, DEVICE, *object, *to];
-            if let Some(body) = self.speech.hear(self.hz.samples(now), who, body) {
+            if !self.listens() {
+                self.microphone.clear();
+            }
+            let (answer, outputs) = self.speech.hear(self.hz.samples(now), who, body);
+            if let Some(body) = answer {
                 self.speak(now + self.hz.millis(DELAY), who, &body);
             }
+            outputs.into_iter().for_each(|event| self.emit(event.at, event.output));
         }
         if let Some(output) = self.outputs.as_ref().and_then(|_| output(&bytes)) {
             self.emit(self.hz.samples(now), output);
@@ -525,10 +557,13 @@ impl DspState {
             }
             if s.answer.is_some() && s.end <= clock {
                 let answer = s.answer.take().unwrap();
+                if n == VOICE_IN {
+                    self.record(bus);
+                }
                 self.send(now, &answer);
             }
         }
-        while let Some((who, body)) = self.speech.due(clock) {
+        while let Some((who, body)) = self.speech.due(clock, &mut self.microphone) {
             self.speak(now, who, &body);
         }
         while self.outbox.front().is_some_and(|o| o.0 <= now) {
