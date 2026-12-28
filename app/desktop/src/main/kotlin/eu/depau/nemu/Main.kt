@@ -2,8 +2,6 @@ package eu.depau.nemu
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.draganddrop.dragAndDropTarget
-import androidx.compose.foundation.focusable
-import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarResult
@@ -24,8 +22,6 @@ import androidx.compose.ui.draganddrop.DragAndDropEvent
 import androidx.compose.ui.draganddrop.DragAndDropTarget
 import androidx.compose.ui.draganddrop.DragData
 import androidx.compose.ui.draganddrop.dragData
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
@@ -33,9 +29,6 @@ import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.PointerEventType
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.FrameWindowScope
@@ -198,6 +191,9 @@ private class Desk(private val data: File) {
         phones.quickStart(start.quickStart || preferences.boolean(QUICK_START, false))
         follow(start)
         isOpen.complete(Unit)
+        scope.launch {
+            for (state in padStates()) windows.forEach { it.pad(state) }
+        }
     }
 
     /** Nemu was started again while it runs. Returns what went wrong. */
@@ -350,6 +346,7 @@ private fun FrameWindowScope.Nemu(window: Front, desk: Desk, content: @Composabl
     CompositionLocalProvider(LocalShortcuts provides COMMAND) { NemuTheme { WithApp(desk.about, desk.preferences, content) } }
 }
 
+private val KeyEvent.back get() = type == KeyEventType.KeyDown && key == Key.Escape
 private val KeyEvent.command get() = if (mac) isMetaPressed else isCtrlPressed
 
 @Composable
@@ -359,7 +356,7 @@ private fun NemuWindow(window: NemuWindow, desk: Desk) {
         val quit = it.command && it.key == Key.Q
         if (it.type == KeyEventType.KeyDown) if (quit) desk.closeAll() else if (it.key == Key.F1) showKeys = true
         quit || it.key == Key.F1
-    }) {
+    }, onKeyEvent = { it.back && window.pages.back() }) {
         Nemu(window, desk) {
             val ways = remember { desk.ways(window.pages) }
             PagesScreen(window.pages, desk.phones, ways, null, Modifier.takesModelFiles(window.pages, desk.phones, ways)) {}
@@ -388,11 +385,10 @@ private fun Modifier.takesModelFiles(pages: Pages, phones: Phones, ways: Ways): 
 private class PhoneWindow(val phone: NativePhone, desk: Desk) : Front() {
     val screen = PhoneScreenState(phone, desk.preferences, Haptics.None)
     val pages = Pages(Page.Running, desk.scope)
-    val keyboard = Keyboard(screen.keypad)
+    val controls = Controls(screen, pages)
 
     /** Why it could not be saved then. */
     var error by mutableStateOf<String?>(null)
-    var showKeys by mutableStateOf(false)
 
     /** The user wants to close it while files are being copied. */
     var stops by mutableStateOf(false)
@@ -401,47 +397,22 @@ private class PhoneWindow(val phone: NativePhone, desk: Desk) : Front() {
         if (phone.files.copying) stops = true else screen.closing = true
     }
 
-    /** Tab has led from the phone into the panel. */
-    var inPanel = false
-    val focus = FocusRequester()
-
     /** Everything that is not for a dialog, a text field or the panel. */
     fun key(event: KeyEvent, closeAll: () -> Unit): Boolean {
-        val pressed = event.type == KeyEventType.KeyDown
-        if (pressed && (showKeys || error != null || stops || screen.asks || (pages.browser?.holds ?: 0) > 0)) return false
-        val state = phone.status.state
-        if (event.command) {
-            if (pressed) when (event.key) {
-                Key.P -> if (state.awake || state == PhoneState.PAUSED) screen.pauseOrResume()
-                Key.R -> if (state.on && state != PhoneState.SAVING) screen.question = Question.RESTART
-                Key.T -> if (state.on && state != PhoneState.SAVING) screen.question = Question.TURN_OFF
-                Key.Q -> closeAll()
-                Key.One, Key.Two, Key.Three, Key.Four -> phone.setTarget(SPEEDS[(event.key.keyCode - Key.One.keyCode).toInt()])
-                else -> return false
+        if (event.type == KeyEventType.KeyDown) {
+            if (error != null || stops) return false
+            if (event.command && event.key == Key.Q) {
+                closeAll()
+                return true
             }
-            return true
         }
-        if (event.key == Key.F1) {
-            if (pressed) showKeys = true
-            return true
-        }
-        // Letting go is always for the phone, wherever the focus went meanwhile.
-        if (!pressed) return keyboard.handle(event)
-        if (screen.covered || pages.page != Page.Running) return false
-        if (event.key == Key.Tab) {
-            inPanel = true
-            return false
-        }
-        if (inPanel) {
-            if (event.key == Key.Escape) toPhone()
-            return event.key == Key.Escape
-        }
-        return keyboard.handle(event)
+        return controls.key(event, event.command)
     }
 
-    fun toPhone() {
-        inPanel = false
-        focus.requestFocus()
+    /** The game controllers, which all windows hear. */
+    fun pad(state: Long) {
+        val here = awt?.isFocused == true && error == null && !stops && controls.reachPhone
+        if (here) controls.pad.update(state) else controls.pad.releaseAll()
     }
 }
 
@@ -455,6 +426,7 @@ private fun PhoneWindow(window: PhoneWindow, desk: Desk) {
     val state = rememberSize(preferences, phone.id)
     Window(
         window::close, state, title = "${phone.name} – Nemu", onPreviewKeyEvent = { window.key(it, desk::closeAll) },
+        onKeyEvent = { it.back && window.pages.page != Page.Running && window.pages.back() },
     ) {
         Nemu(window, desk) {
             val pages = window.pages
@@ -463,18 +435,7 @@ private fun PhoneWindow(window: PhoneWindow, desk: Desk) {
                 ways.copy(home = { pages.go(Page.Running); ways.home() })
             }
             PagesScreen(pages, phones, ways, phone) {
-                Box(
-                    Modifier.pointerInput(Unit) {
-                        // A click on the phone, before anyone else takes it.
-                        awaitPointerEventScope {
-                            while (true) {
-                                val event = awaitPointerEvent(PointerEventPass.Initial)
-                                val x = event.changes[0].position.x
-                                if (event.type == PointerEventType.Press && x < size.width - screen.taken) window.toPhone()
-                            }
-                        }
-                    }.focusRequester(window.focus).focusable(),
-                ) {
+                WithControls(window.controls, screen) {
                     PhoneScreen(
                         screen, phones.skins(phone.model), { it.width >= 720.dp }, desk::home, { pages.go(Page.PhoneSettings(phone.id)) },
                         { pages.skins(phone::wear) }, { pages.browse(phone, ways, it) }, pages.browser, ways.save,
@@ -482,16 +443,15 @@ private fun PhoneWindow(window: PhoneWindow, desk: Desk) {
                 }
                 val running = phone.status.state == PhoneState.RUNNING
                 LaunchedEffect(running) {
-                    window.toPhone()
                     if (!running || preferences.boolean(KEYBOARD_KNOWN, false)) return@LaunchedEffect
                     preferences.set(KEYBOARD_KNOWN, true)
                     val answer = screen.snackbar.showSnackbar(
                         "Your keyboard works as the phone's keys.", "Show keys", duration = SnackbarDuration.Long,
                     )
-                    if (answer == SnackbarResult.ActionPerformed) window.showKeys = true
+                    if (answer == SnackbarResult.ActionPerformed) window.controls.showKeys = true
                 }
             }
-            if (window.showKeys) KeyboardDialog(listOf(phone.model)) { window.showKeys = false }
+            if (window.controls.showKeys) KeyboardDialog(listOf(phone.model)) { window.controls.showKeys = false }
 
             if (window.stops) Ask("Close Nemu?", "Copying stops.", "Close", { window.stops = false }) { screen.closing = true }
             window.error?.let { error ->
@@ -516,7 +476,7 @@ private fun PhoneWindow(window: PhoneWindow, desk: Desk) {
         }
         LaunchedEffect(screen.closing) {
             if (!screen.closing) return@LaunchedEffect
-            window.keyboard.releaseAll()
+            window.controls.releaseAll()
             window.pages.go(Page.Running)
             try {
                 phones.close(phone)

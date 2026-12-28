@@ -5,6 +5,8 @@
 #[cfg(not(target_os = "android"))]
 mod microphone;
 #[cfg(not(target_os = "android"))]
+mod pads;
+#[cfg(not(target_os = "android"))]
 mod player;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -224,6 +226,13 @@ fn waitForFault(env) -> JString<'l> {
     let next = faults.pop_front().unwrap_or_default();
     drop(faults);
     Ok(env.new_string(next)?)
+}
+
+fn waitForPads(env, seen: jlong) -> jlong {
+    #[cfg(target_os = "android")]
+    return Ok(-1);
+    #[cfg(not(target_os = "android"))]
+    Ok(pads::wait(seen))
 }
 
 fn setJit(env, on: jboolean) -> () {

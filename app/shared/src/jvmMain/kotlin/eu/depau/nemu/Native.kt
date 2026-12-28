@@ -49,6 +49,14 @@ internal object Native {
     external fun waitForFault(): String
 
     /**
+     * Wait until a game controller is not as in [seen] any more, and return how all of them are together: a bit for
+     * each button, in the order of [PadButton], then 8 bits each for the left stick to the right and down, and the
+     * same for the right one, from -127 to 127. 0 at first. -1 if there never will be any: on Android the app hears
+     * of them itself. For a thread of its own.
+     */
+    external fun waitForPads(seen: Long): Long
+
+    /**
      * Translate the phones' code into the computer's own, which makes them faster. It counts from the next
      * start of each phone. On at first; where the computer cannot do it, this changes nothing. For a
      * switch in the settings, in case a phone misbehaves.

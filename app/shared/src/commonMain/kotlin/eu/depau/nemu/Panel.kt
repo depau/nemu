@@ -139,16 +139,15 @@ private fun Way(icon: ImageVector, label: String, go: () -> Unit) = TextButton(g
 @Composable
 fun Condition(state: PhoneState, modifier: Modifier = Modifier) {
     val scheme = MaterialTheme.colorScheme
-    val (icon, colour, text) = when (state) {
-        PhoneState.RUNNING -> Triple(Icons.Dot, scheme.primary, "Running")
-        PhoneState.SLEEPING -> Triple(Icons.Moon, scheme.onSurfaceVariant, "Sleeping")
-        PhoneState.PAUSED -> Triple(Icons.Pause, scheme.onSurfaceVariant, "Paused")
-        PhoneState.STARTING -> Triple(null, scheme.primary, "Starting…")
-        PhoneState.SAVING -> Triple(null, scheme.primary, "Saving…")
-        PhoneState.OFF -> Triple(Icons.Power, scheme.onSurfaceVariant, "Off")
-        PhoneState.CRASHED -> Triple(Icons.Error, scheme.error, "Crashed")
+    val (icon, colour) = when (state) {
+        PhoneState.RUNNING -> Icons.Dot to scheme.primary
+        PhoneState.SLEEPING -> Icons.Moon to scheme.onSurfaceVariant
+        PhoneState.PAUSED -> Icons.Pause to scheme.onSurfaceVariant
+        PhoneState.STARTING, PhoneState.SAVING -> null to scheme.primary
+        PhoneState.OFF -> Icons.Power to scheme.onSurfaceVariant
+        PhoneState.CRASHED -> Icons.Error to scheme.error
     }
-    SignLine(icon, colour, AnnotatedString(text), MaterialTheme.typography.labelLarge, modifier)
+    SignLine(icon, colour, AnnotatedString(state.word), MaterialTheme.typography.labelLarge, modifier)
 }
 
 /** Without an icon it turns. Both grow with the text. */

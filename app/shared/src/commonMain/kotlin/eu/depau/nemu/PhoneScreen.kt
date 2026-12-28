@@ -10,6 +10,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.AnchoredDraggableDefaults
 import androidx.compose.foundation.gestures.AnchoredDraggableState
 import androidx.compose.foundation.gestures.DraggableAnchors
@@ -19,6 +20,7 @@ import androidx.compose.foundation.gestures.animateTo
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.snapTo
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -60,6 +62,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -69,8 +73,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
@@ -124,6 +130,9 @@ class PhoneScreenState(val phone: Phone, val preferences: Preferences, haptics: 
     var overlay by mutableStateOf(preferences.boolean(OVERLAY, false))
         private set
     val snackbar = SnackbarHostState()
+
+    /** The button over the display that lets the phone go on. */
+    internal val start = FocusRequester()
 
     /** The skin is on the screen. */
     var drawn by mutableStateOf(false)
@@ -284,7 +293,10 @@ internal fun Face(screen: PhoneScreenState, skins: Skins) {
     Crossfade(face, animationSpec = tween(300, easing = Motion.Standard)) { shown ->
         if (shown == null) return@Crossfade
         val loaded = shown.second
-        val sign: @Composable BoxScope.() -> Unit = { Sign(phone) }
+        val sign: @Composable BoxScope.() -> Unit = {
+            Spoken(phone)
+            Sign(phone, Modifier.focusRequester(screen.start))
+        }
         if (loaded == null) LargeKeys(phone, screen.keypad, {}, sign = sign)
         else SkinFace(loaded, phone, screen.keypad, {}, sign = sign)
     }
@@ -292,24 +304,41 @@ internal fun Face(screen: PhoneScreenState, skins: Skins) {
 
 private fun yourFile(model: Model) = if (model.file.isEmpty()) "" else "\nIt uses your file ${model.file}."
 
-/** What stands on the display when it does not simply show the phone. */
+/** What a screen reader says about the display: each new state, and what it cannot do. */
 @Composable
-private fun BoxScope.Sign(phone: Phone) {
+private fun BoxScope.Spoken(phone: Phone) {
+    val state = phone.status.said.word.removeSuffix("…").lowercase()
+    Spacer(
+        Modifier.matchParentSize().semantics {
+            contentDescription = "Phone's display, $state"
+            liveRegion = LiveRegionMode.Polite
+        },
+    )
+    // It leaves a part of the other one free, or that would not be there for screen readers.
+    Spacer(
+        Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(0.3f)
+            .semantics { contentDescription = "What the phone shows is a picture, which screen readers cannot read." },
+    )
+}
+
+/** What stands on the display when it does not simply show the phone. [first] is for its first button. */
+@Composable
+private fun BoxScope.Sign(phone: Phone, first: Modifier) {
     val fade = tween<Float>(150, easing = LinearEasing)
     // Nothing covers a picture, for example the hands of the start.
     val state = phone.status.state.takeUnless { phone.status.shows }
     AnimatedContent(state, Modifier.align(Alignment.Center), { fadeIn(fade) togetherWith fadeOut(fade) }, Alignment.Center) { state ->
         when (state) {
             PhoneState.STARTING, PhoneState.SAVING, PhoneState.SLEEPING -> Chip(state)
-            PhoneState.PAUSED -> BigButton(Icons.Play, "Resume") { phone.pause(false) }
+            PhoneState.PAUSED -> BigButton(Icons.Play, "Resume", first) { phone.pause(false) }
             PhoneState.OFF -> if (phone.status.refusesImei) Notice(
                 Icons.Power, MaterialTheme.colorScheme.onSurface, "The phone switched itself off.", "It does not accept its IMEI.",
             ) {
-                Button(phone::resetImeiAndStart, Modifier.fillMaxWidth()) { Text("Reset IMEI and start") }
+                Button(phone::resetImeiAndStart, first.fillMaxWidth()) { Text("Reset IMEI and start") }
                 FilledTonalButton(phone::start, Modifier.fillMaxWidth()) { Text("Start") }
-            } else BigButton(Icons.Power, "Start", phone::start)
+            } else BigButton(Icons.Power, "Start", first, phone::start)
             PhoneState.CRASHED -> Notice(Icons.Error, MaterialTheme.colorScheme.error, "The phone crashed", phone.lost() + yourFile(phone.model)) {
-                Button(phone::start, Modifier.fillMaxWidth()) { Text("Start") }
+                Button(phone::start, first.fillMaxWidth()) { Text("Start") }
                 ReportButton()
             }
             PhoneState.RUNNING, null -> Unit
@@ -329,8 +358,8 @@ private fun Chip(state: PhoneState) {
 }
 
 @Composable
-private fun BigButton(icon: ImageVector, label: String, onClick: () -> Unit) =
-    Button(onClick, contentPadding = ButtonDefaults.ButtonWithIconContentPadding) {
+private fun BigButton(icon: ImageVector, label: String, modifier: Modifier, onClick: () -> Unit) =
+    Button(onClick, modifier, contentPadding = ButtonDefaults.ButtonWithIconContentPadding) {
         Icon(icon, null, Modifier.size(18.dp))
         Spacer(Modifier.width(8.dp))
         Text(label)
@@ -373,10 +402,13 @@ private fun BoxScope.PanelLayer(
 
     // Over the phone, a swipe anywhere closes it; docked, only one on the panel.
     if (visible && !docked) Box(
-        Modifier.matchParentSize().then(drag).clickable(null, null) { open(false) }
+        Modifier.matchParentSize().then(drag).pointerInput(Unit) { detectTapGestures { open(false) } }
             .drawBehind { drawRect(Color.Black, alpha = 0.5f * (1 - panel.requireOffset() / width)) },
     )
-    val place = Modifier.align(Alignment.CenterEnd).fillMaxHeight().graphicsLayer { translationX = panel.requireOffset() }.then(drag)
+    // Whoever opens it with keys goes on in it.
+    val focus = remember { FocusRequester() }
+    if (visible && !docked) LaunchedEffect(Unit) { focus.requestFocus() }
+    val place = Modifier.focusRequester(focus).focusGroup().align(Alignment.CenterEnd).fillMaxHeight().graphicsLayer { translationX = panel.requireOffset() }.then(drag)
     if (visible && browser != null) Surface(place.width(pane), color = MaterialTheme.colorScheme.surfaceContainerLow) {
         Files(browser) { browser.leave() }
     } else if (visible) Panel(
@@ -404,20 +436,22 @@ private fun BoxScope.PanelLayer(
 private fun Handle(open: Boolean, toggle: () -> Unit, modifier: Modifier) {
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
+    val focused by source.collectIsFocusedAsState()
+    val thick = pressed || focused
     val scheme = MaterialTheme.colorScheme
     Box(
         modifier.size(48.dp).excludeSystemGestures().clickable(source, null, role = Role.Button, onClick = toggle)
             .semantics { contentDescription = if (open) "Close panel" else "Open panel" }
             .drawBehind {
                 val x = size.width - 10.dp.toPx()
-                val half = (if (pressed) 6 else 2).dp.toPx()
-                val top = if (pressed) -2.dp.toPx() else 0f
+                val half = (if (thick) 6 else 2).dp.toPx()
+                val top = if (thick) -2.dp.toPx() else 0f
                 fun capsule(more: Float, colour: Color) = drawRoundRect(
                     colour, Offset(x - half - more, top - more), Size(2 * (half + more), size.height - 2 * (top - more)),
                     CornerRadius(half + more),
                 )
                 capsule(2.dp.toPx(), Color.Black) // so that it shows on a bright display too
-                capsule(0f, if (pressed) scheme.onSurface else scheme.outline)
+                capsule(0f, if (thick) scheme.onSurface else scheme.outline)
             },
     )
 }

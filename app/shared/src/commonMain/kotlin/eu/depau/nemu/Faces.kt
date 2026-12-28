@@ -20,6 +20,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,6 +47,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
@@ -62,6 +64,8 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sign
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** The shape of the phone's display. */
 
@@ -129,12 +133,28 @@ private fun Modifier.wheel(keypad: Keypad) = pointerInput(keypad) {
     }
 }
 
-/** For screen readers, which press and release in one. */
-private fun Modifier.keySemantics(key: Key, keypad: Keypad) = semantics {
-    contentDescription = key.label
-    role = Role.Button
-    onClick {
-        keypad.press(key).also { if (it) keypad.release(key) }
+/** For screen readers, which press and release in one, or hold. */
+@Composable
+private fun Modifier.keySemantics(key: Key, keypad: Keypad): Modifier {
+    val scope = rememberCoroutineScope()
+    return semantics {
+        contentDescription = key.label
+        role = Role.Button
+        onClick {
+            keypad.press(key).also { if (it) keypad.release(key) }
+        }
+        // Long enough for the end key to switch the phone off.
+        onLongClick("hold the key") {
+            keypad.press(key).also {
+                if (it) scope.launch {
+                    try {
+                        delay(4000)
+                    } finally {
+                        keypad.release(key)
+                    }
+                }
+            }
+        }
     }
 }
 

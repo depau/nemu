@@ -10,6 +10,7 @@ import android.content.Intent
 import android.location.LocationManager
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.hardware.input.InputManager
 import android.media.AudioManager
 import android.graphics.Rect
 import android.net.Uri
@@ -19,6 +20,8 @@ import android.provider.DocumentsContract
 import android.provider.Settings
 import android.util.Log
 import android.util.Rational
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.WindowManager
 import android.webkit.MimeTypeMap
 import android.graphics.drawable.Icon as AndroidIcon
@@ -81,6 +84,11 @@ class MainActivity : ComponentActivity() {
 
     private val app get() = application as NemuApp
     private var screen: PhoneScreenState? = null
+    private var controls: Controls? = null
+    private val controllers by lazy { Controllers(getSystemService(InputManager::class.java), onBackPressedDispatcher::onBackPressed) { controls?.takeUnless { small || app.away.overLock } } }
+
+    override fun dispatchKeyEvent(event: KeyEvent) = controllers.key(event) || super.dispatchKeyEvent(event)
+    override fun dispatchGenericMotionEvent(event: MotionEvent) = controllers.move(event) || super.dispatchGenericMotionEvent(event)
 
     /** What waits for the files that the user chooses. */
     private var picked = CompletableDeferred<List<Uri>>()
@@ -298,6 +306,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         app.away.activity = this
         app.away.showOverLock(this)
+        controllers.listen(true)
         addOnPictureInPictureModeChangedListener {
             small = it.isInPictureInPictureMode
             screen?.keypad?.releaseAll()
@@ -319,7 +328,10 @@ class MainActivity : ComponentActivity() {
             NemuTheme {
                 val current = app.current
                 val screen = remember(current) {
-                    current?.let { PhoneScreenState(it.phone, app.preferences, app.haptics) }.also { screen = it }
+                    current?.let { PhoneScreenState(it.phone, app.preferences, app.haptics) }.also {
+                        screen = it
+                        controls = it?.let { Controls(it, app.pages) }
+                    }
                 }
                 WithApp(app.about, app.preferences) {
                     CompositionLocalProvider(LocalDisplayAt provides { displayAt = it }) {
@@ -412,12 +424,15 @@ class MainActivity : ComponentActivity() {
         PagesScreen(pages, app.phones, ways, screen?.phone, Modifier.background(ground).safeDrawingPadding()) {
             if (screen == null) return@PagesScreen
             ReportDrawnWhen { screen.drawn } // so that Android learns what to prepare for a start
-            PhoneScreen(
-                screen, app.phones.skins(screen.phone.model), { docks }, ways.home,
-                { pages.go(Page.PhoneSettings(app.current!!.phone.id)) }, { pages.skins(screen.phone::wear) },
-                { pages.browse(screen.phone, ways, it) }, pages.browser, ::save,
-            )
+            WithControls(controls!!, screen) {
+                PhoneScreen(
+                    screen, app.phones.skins(screen.phone.model), { docks }, ways.home,
+                    { pages.go(Page.PhoneSettings(app.current!!.phone.id)) }, { pages.skins(screen.phone::wear) },
+                    { pages.browse(screen.phone, ways, it) }, pages.browser, ::save,
+                )
+            }
         }
+        controls?.takeIf { it.showKeys }?.let { KeyboardDialog(listOf(screen!!.phone.model)) { it.showKeys = false } }
         asked?.let { entry ->
             Ask(
                 "Start ${entry.name}?", "Only one phone runs at a time, so ${screen?.phone?.name} is turned off. " +
@@ -462,6 +477,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        controllers.listen(false)
         if (app.away.activity === this) app.away.activity = null
         // Swiped away. In the background the phone goes on.
         if (isFinishing && !app.away.background) app.scope.launch {

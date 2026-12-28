@@ -5,21 +5,21 @@ import androidx.compose.runtime.mutableStateSetOf
 import androidx.compose.ui.graphics.ImageBitmap
 import kotlinx.coroutines.flow.Flow
 
-/** What the phone does. The order is the one of the native side. */
-enum class PhoneState {
-    OFF,
+/** What the phone does, with a word for the user. The order is the one of the native side. */
+enum class PhoneState(val word: String) {
+    OFF("Off"),
 
     /** Until the home screen comes. */
-    STARTING,
-    RUNNING,
+    STARTING("Starting…"),
+    RUNNING("Running"),
 
     /** The firmware has switched the display off. */
-    SLEEPING,
-    PAUSED,
+    SLEEPING("Sleeping"),
+    PAUSED("Paused"),
 
     /** During a restart or turning off. */
-    SAVING,
-    CRASHED;
+    SAVING("Saving…"),
+    CRASHED("Crashed");
 
     val on get() = this != OFF && this != CRASHED
 

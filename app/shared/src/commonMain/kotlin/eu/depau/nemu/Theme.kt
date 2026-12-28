@@ -2,9 +2,12 @@ package eu.depau.nemu
 
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RippleDefaults
 import androidx.compose.material3.Typography
+import androidx.compose.material3.LocalRippleThemeConfiguration
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -71,8 +74,10 @@ fun NemuTheme(content: @Composable () -> Unit) {
             labelMedium = base.labelMedium.copy(fontFamily = fira),
             labelSmall = base.labelSmall.copy(fontFamily = fira),
         ),
-        content = content,
-    )
+    ) {
+        // A ring around the button that has the focus: a tint is not enough for who has only keys.
+        CompositionLocalProvider(LocalRippleThemeConfiguration provides RippleDefaults.InsetFocusRingThemeConfiguration, content)
+    }
 }
 
 /** Material's curves. Compose shortens all animations by itself when the system removes them. */

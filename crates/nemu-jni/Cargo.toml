@@ -17,3 +17,5 @@ serde_json = "1"
 # On Android the app plays the sound, because Android tells it when others want to.
 [target.'cfg(not(target_os = "android"))'.dependencies]
 cpal = "0.18"
+# The same buttons for all game controllers. Android tells the app about them itself.
+gilrs = "0.11"

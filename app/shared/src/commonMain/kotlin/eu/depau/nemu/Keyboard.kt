@@ -1,13 +1,16 @@
 package eu.depau.nemu
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -24,41 +27,54 @@ import androidx.compose.material3.TooltipBox
 import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.utf16CodePoint
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.ui.input.key.Key as Button
 
-/** On a computer: the name of the key that goes with Nemu's own shortcuts, "Ctrl" or "⌘". Null on Android. */
+/** On a computer: the name of the key that goes with Nemu's own shortcuts, "Ctrl" or "⌘". Null on Android, where the
+ *  same ones work with Ctrl if there is a keyboard. */
 val LocalShortcuts = staticCompositionLocalOf<String?> { null }
 
-/** A computer's keyboard as the keys of the phone. */
-class Keyboard(private val keypad: Keypad) {
+/** Which of a device's buttons hold which keys of the phone. */
+internal class Pressed<B>(private val keypad: Keypad) {
     /** What each button has pressed: letting go of shift may turn it into another one. */
-    private val down = mutableMapOf<Button, Key>()
+    private val down = mutableMapOf<B, Key>()
 
-    /** False when the phone has no use for this event. */
-    fun handle(event: KeyEvent): Boolean {
-        if (event.type == KeyEventType.KeyUp) {
-            val key = down.remove(event.key) ?: return false
-            if (key !in down.values) keypad.release(key)
-            return true
-        }
-        // A letter also comes a second time, as text.
-        if (event.type != KeyEventType.KeyDown) return false
-        val key = phoneKey(event)?.let { if (it in keypad.keys) it else INSTEAD[it] } ?: return false
+    fun down(button: B, key: Key) {
         // A key that is held repeats itself.
-        if (event.key !in down && keypad.press(key)) down[event.key] = key
+        if (button !in down && keypad.press(key)) down[button] = key
+    }
+
+    /** False if this button holds nothing. */
+    fun up(button: B): Boolean {
+        val key = down.remove(button) ?: return false
+        if (key !in down.values) keypad.release(key)
         return true
     }
 
@@ -68,15 +84,34 @@ class Keyboard(private val keypad: Keypad) {
     }
 }
 
+/** A computer's keyboard as the keys of the phone. */
+class Keyboard(private val keypad: Keypad) {
+    private val pressed = Pressed<Button>(keypad)
+
+    /** False when the phone has no use for this event. */
+    fun handle(event: KeyEvent): Boolean {
+        if (event.type == KeyEventType.KeyUp) return pressed.up(event.key)
+        // A letter also comes a second time, as text.
+        if (event.type != KeyEventType.KeyDown) return false
+        pressed.down(event.key, phoneKey(event)?.let(keypad::instead) ?: return false)
+        return true
+    }
+
+    fun releaseAll() = pressed.releaseAll()
+}
+
 /** On a phone without selection keys and centre key. */
 private val INSTEAD = mapOf(Key.CENTRE to Key.MENU, Key.SOFT_LEFT to Key.MENU, Key.SOFT_RIGHT to Key.CLEAR)
+
+/** This key, or the one that does the same on this phone, or null. */
+internal fun Keypad.instead(key: Key) = if (key in keys) key else INSTEAD[key]?.takeIf { it in keys }
 
 private fun phoneKey(event: KeyEvent): Key? = when (event.key) {
     Button.DirectionUp -> Key.UP
     Button.DirectionDown -> Key.DOWN
     Button.DirectionLeft -> Key.LEFT
     Button.DirectionRight -> Key.RIGHT
-    Button.Enter, Button.NumPadEnter -> Key.CENTRE
+    Button.Enter, Button.NumPadEnter, Button.DirectionCenter -> Key.CENTRE
     Button.Backspace -> Key.SOFT_RIGHT
     Button.Escape -> Key.END
     // By what they write, so that they are right in every layout.
@@ -91,6 +126,118 @@ private fun phoneKey(event: KeyEvent): Key? = when (event.key) {
     }
 }
 
+private val SPEED_KEYS = listOf(Button.One, Button.Two, Button.Three, Button.Four)
+
+/** What keyboard and game controller do in the window that shows [screen]. */
+@Stable
+class Controls(private val screen: PhoneScreenState, private val pages: Pages) {
+    private val keyboard = Keyboard(screen.keypad)
+    val pad = Pad(screen.keypad)
+
+    /** The list of the keys is on the screen. */
+    var showKeys by mutableStateOf(false)
+    internal val focus = FocusRequester()
+
+    /** Of the composition: it knows the time for the animation of the panel. */
+    internal var scope: CoroutineScope? = null
+
+    /** Tab has led from the phone into the panel. */
+    private var inPanel = false
+
+    /** There is something that needs the keys itself. */
+    private val busy get() = showKeys || screen.asks || (pages.browser?.holds ?: 0) > 0
+
+    /** Whether the phone gets the keys now: not while something lies over it, or it is not on the screen. One that takes
+     *  none leaves them to the buttons over its display. */
+    val reachPhone get() = !busy && pages.page == Page.Running && !screen.covered && !inPanel && screen.phone.status.state.awake
+
+    /** Everything that is not for a dialog, a text field or the panel. [command] is held for a shortcut of Nemu's. */
+    fun key(event: KeyEvent, command: Boolean): Boolean {
+        // Letting go is always for the phone, wherever the focus went meanwhile.
+        if (event.type != KeyEventType.KeyDown) return keyboard.handle(event)
+        if (busy) return false
+        val state = screen.phone.status.state
+        if (command) {
+            when (event.key) {
+                Button.P -> if (state.awake || state == PhoneState.PAUSED) screen.pauseOrResume()
+                Button.R -> if (state.on && state != PhoneState.SAVING) screen.question = Question.RESTART
+                Button.T -> if (state.on && state != PhoneState.SAVING) screen.question = Question.TURN_OFF
+                in SPEED_KEYS -> screen.phone.setTarget(SPEEDS[SPEED_KEYS.indexOf(event.key)])
+                else -> return false
+            }
+            return true
+        }
+        if (event.key == Button.F1) {
+            showKeys = true
+            return true
+        }
+        if (pages.page != Page.Running) return false
+        if (event.key == Button.Escape && (screen.covered || inPanel)) {
+            if (screen.covered) openPanel(false)
+            toPhone()
+            return true
+        }
+        if (event.key == Button.Tab) inPanel = true
+        return reachPhone && keyboard.handle(event)
+    }
+
+    /** For a controller, which has no Tab. */
+    fun togglePanel() {
+        if (!busy && pages.page == Page.Running) openPanel(!screen.panel.targetValue)
+    }
+
+    private fun openPanel(open: Boolean) {
+        scope?.launch { screen.openPanel(open) }
+    }
+
+    /** The phone is in another state, or the panel has gone. */
+    internal suspend fun follow(state: PhoneState) {
+        if (screen.covered) return
+        if (state.awake) {
+            if (!inPanel) toPhone()
+        } else if (state != PhoneState.STARTING && state != PhoneState.SAVING && !inPanel) {
+            withFrameNanos {} // until the button is there
+            screen.start.requestFocus()
+        }
+    }
+
+    fun toPhone() {
+        inPanel = false
+        focus.requestFocus()
+    }
+
+    fun releaseAll() {
+        keyboard.releaseAll()
+        pad.releaseAll()
+    }
+}
+
+/** Around the phone: a click or touch on it brings the keyboard back to it. */
+@Composable
+fun WithControls(controls: Controls, screen: PhoneScreenState, content: @Composable () -> Unit) = Box(
+    Modifier.pointerInput(controls) {
+        // Before anyone else takes it.
+        awaitPointerEventScope {
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                val x = event.changes[0].position.x
+                if (event.type == PointerEventType.Press && x < size.width - screen.taken) controls.toPhone()
+            }
+        }
+    },
+) {
+    controls.scope = rememberCoroutineScope()
+    // This has the focus while the phone gets the keys, so that no button does. It is no container of theirs, or the
+    // arrow keys would not lead from it to them. Screen readers do not see it.
+    Box(Modifier.clearAndSetSemantics {}) { Spacer(Modifier.size(1.dp).focusRequester(controls.focus).focusable()) }
+    content()
+    val state = screen.phone.status.state
+    LaunchedEffect(state, screen.covered) { controls.follow(state) }
+    // Keys that go up while another window or app has the keyboard are never seen here.
+    val focused = LocalWindowInfo.current.isWindowFocused
+    LaunchedEffect(focused) { if (!focused) controls.releaseAll() }
+}
+
 /** What the keys do on phones of these models. */
 @Composable
 fun KeyboardDialog(models: List<Model>, close: () -> Unit) {
@@ -98,7 +245,7 @@ fun KeyboardDialog(models: List<Model>, close: () -> Unit) {
     AlertDialog(
         close,
         confirmButton = { TextButton(close) { Text("Close") } },
-        title = { Text("Keyboard") },
+        title = { Text("Keyboard and game controller") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(12.dp)) {
                 for (model in models) {
@@ -117,12 +264,25 @@ fun KeyboardDialog(models: List<Model>, close: () -> Unit) {
                     }
                     HorizontalDivider()
                 }
+                Section("Game controller")
+                val large = models.any { Key.CENTRE in it.keys }
+                Keys("Scroll key", "_D-pad _or _left _stick")
+                Keys("Centre or menu key", "A", "The lowest of the four buttons.")
+                if (large) Keys("Left selection key", "X")
+                Keys("Right selection key or C", "B")
+                if (large) Keys("Call key", "Start")
+                Keys("End or power key", "Select")
+                Keys("2, 4, 6, 8, and 5", "_right _stick, _and _press _it", "What most games are played with.")
+                Keys("1, 3, 7, 9", "L1 R1 L2 R2")
+                Keys("*", "Y")
+                if (!onComputer) Keys("Open and close the panel", "_press _the _left _stick")
+                HorizontalDivider()
                 Section("Nemu")
                 Keys("Pause or resume", "$command _+ P")
                 Keys("Restart", "$command _+ R")
                 Keys("Turn off", "$command _+ T")
                 Keys("Speed: half, normal, double, highest", "$command _+ 1 _to 4")
-                Keys("Close Nemu", "$command _+ Q")
+                if (LocalShortcuts.current != null) Keys("Close Nemu", "$command _+ Q")
                 Keys("This list", "F1")
             }
         },

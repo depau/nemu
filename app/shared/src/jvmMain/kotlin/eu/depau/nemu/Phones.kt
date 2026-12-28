@@ -605,6 +605,9 @@ internal fun changes(name: String, wait: (Long) -> Long): ReceiveChannel<Long> {
     return channel
 }
 
+/** For [Pad]: how all game controllers of a computer are, whenever that changes. */
+fun padStates(): ReceiveChannel<Long> = changes("nemu-pads", Native::waitForPads)
+
 internal fun JsonObject.textOrNull(name: String) = (this[name] as? JsonPrimitive)?.contentOrNull
 internal fun JsonObject.text(name: String) = textOrNull(name).orEmpty()
 internal fun JsonObject.long(name: String) = (this[name] as? JsonPrimitive)?.longOrNull ?: 0
