@@ -30,6 +30,7 @@ use crate::phones::Mail;
 use crate::model::{self, Model};
 use crate::phones::described;
 use crate::range::{InRange, RangeProblem, Range, View, Waiting, FOLLOW};
+use crate::serial;
 use crate::saver::Saver;
 use crate::sharing::{Membership, Sharing};
 use crate::speed::{Governor, STARTING};
@@ -154,6 +155,11 @@ pub struct Status {
     /// Why there is no card or no cable, until the user tries again.
     pub card_error: Option<String>,
     pub cable_error: Option<String>,
+    /// The phone's serial port is on, and where its cable ends on this computer. Only a DCT3
+    /// phone has one; a RAP phone answers with `serialError`.
+    pub serial: Option<String>,
+    /// Why there is no serial port, until the user tries again.
+    pub serial_error: Option<String>,
     /// When it was saved, in milliseconds since 1970; 0 = never by Nemu.
     pub saved_at: u64,
     /// The serial of the frame.
@@ -176,7 +182,15 @@ impl Status {
             Cable::Waiting(ports) | Cable::NoNetwork(ports) => Some((ports, None)),
             Cable::Connected(ports, computer) => Some((ports, Some(computer))),
         };
-        let errors = (&self.start_error, &self.save_error, &self.crash, &self.card_error, &self.cable_error);
+        let errors = (
+            &self.start_error,
+            &self.save_error,
+            &self.crash,
+            &self.card_error,
+            &self.cable_error,
+            &self.serial,
+            &self.serial_error,
+        );
         let range = (self.bluetooth, &self.in_range, &self.waiting, &self.range_problem, &self.adapter);
         (&self.error, &self.notice, errors, self.saved_at, ports, range, self.alarm)
     }
@@ -355,6 +369,8 @@ enum Order {
     /// See [`Shared::card`].
     Card,
     Cable(End),
+    /// Switch the serial port on or off, see [`Status::serial`].
+    Serial(bool),
     Request(Job),
     Cancel(u64),
     Key(Key, bool),
@@ -461,6 +477,8 @@ impl Phone {
             crash: None,
             card_error: None,
             cable_error: None,
+            serial: None,
+            serial_error: None,
             saved_at: storage.saved_at(),
             pictures: 0,
             texts: 0,
@@ -491,6 +509,8 @@ impl Phone {
             storage: storage.clone(),
             inbox,
             end: Cell::new(End::Nothing),
+            carries: Cell::new(false),
+            serial: RefCell::new(None),
             jobs: RefCell::default(),
             restarted: Cell::new(false),
             rest: Cell::new(false),
@@ -711,6 +731,13 @@ impl Phone {
         self.order(Order::Cable(end));
     }
 
+    /// Switch the serial port on or off, only when the user asks for it. It stays on during a
+    /// restart. [`Status::serial`] says where its cable ends, `serialError` in [`Phone::status`]
+    /// if that did not work.
+    pub fn switch_serial(&self, on: bool) {
+        self.order(Order::Serial(on));
+    }
+
     fn send(&self, request: Request, part: Option<Part>, id: u64) -> u64 {
         self.order(Order::Request(Job { id, request, part, private: None }));
         id
@@ -845,6 +872,10 @@ struct Runner {
     inbox: Receiver<Order>,
     /// Where the user has plugged in the cable.
     end: Cell<End>,
+    /// Whether the user has switched the serial port on, as at the last start.
+    carries: Cell<bool>,
+    /// The serial port of the phone, on its cable to this computer.
+    serial: RefCell<Option<serial::Serial>>,
     /// What Nemu is doing at the other end.
     jobs: RefCell<Jobs>,
     /// The phone started last because it restarted itself.
@@ -867,6 +898,14 @@ impl Runner {
                 }
                 Order::Rest(on) => {
                     self.rest.set(on);
+                    continue;
+                }
+                // The serial port stays switched as the user left it; a start takes it again.
+                Order::Serial(on) => {
+                    self.carries.set(on);
+                    if !on {
+                        self.shared.update(|s| (s.serial, s.serial_error) = (None, None));
+                    }
                     continue;
                 }
                 Order::Request(Job { id, request, part, private }) => {
@@ -925,6 +964,37 @@ impl Runner {
                 return;
             }
         }
+    }
+
+    /// Switch the phone's serial port on or off, as the user wants at this start. A phone
+    /// without one says so; the terminal of one that has it stays, on its path, until the user
+    /// switches it off.
+    fn take_serial(&self, phone: &mut Machine, on: bool) {
+        let change = if !on {
+            phone.set_serial(false);
+            *self.serial.borrow_mut() = None;
+            (None, None)
+        } else if phone.machine.rap().is_some() {
+            (None, Some(format!("a {} has no serial port", self.model.borrow().name)))
+        } else {
+            // The terminal stays on its path from one start to the next, like a cable left in.
+            let mut carried = self.serial.borrow_mut();
+            if carried.is_none() {
+                match serial::Serial::new() {
+                    Ok(serial) => *carried = Some(serial),
+                    Err(e) => {
+                        drop(carried);
+                        return self.shared.update(|s| {
+                            (s.serial, s.serial_error) = (None, Some(format!("no serial port: {e}")))
+                        });
+                    }
+                }
+            }
+            let serial = carried.as_ref().unwrap();
+            phone.set_serial(true);
+            (Some(serial.place()), None)
+        };
+        self.shared.update(|s| (s.serial, s.serial_error) = change);
     }
 
     fn boot(&self) -> Result<Ended, String> {
@@ -1166,6 +1236,7 @@ impl Runner {
         let mut card_at = None;
         let mut cable = None;
         self.cable(&mut phone, &mut cable, self.end.get()); // as before a restart
+        self.take_serial(&mut phone, self.carries.get()); // as the user left it
         let mut told = Instant::now();
         let mut saver = Saver::new(self.storage.clone());
         // The phone ran last at `seen`. Its clock is `behind` by so many seconds, since a pause
@@ -1301,6 +1372,12 @@ impl Runner {
                     Ok(Order::Cable(end)) => {
                         if end != self.end.get() || cable.is_none() {
                             self.cable(&mut phone, &mut cable, end);
+                        }
+                    }
+                    Ok(Order::Serial(on)) => {
+                        if on != self.carries.get() {
+                            self.carries.set(on);
+                            self.take_serial(&mut phone, on);
                         }
                     }
                     Ok(Order::Request(Job { id, request, part, private })) => match cable.as_ref().and_then(Plugged::computer) {
@@ -1454,6 +1531,11 @@ impl Runner {
                 continue;
             }
             phone.exchange_packets();
+            // What its serial tool has said and what the phone has put on its wire, at the speed
+            // of the wire.
+            if let Some(serial) = self.serial.borrow_mut().as_mut() {
+                phone.exchange_serial(serial);
+            }
             phone.machine.with_cell(|cell| match &mut mail {
                 Some(mail) => mail.step(cell),
                 None if cell.take_sent().is_some() => cell.answer_sent(false),

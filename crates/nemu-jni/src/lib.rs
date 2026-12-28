@@ -311,6 +311,7 @@ fn texts(env, phone: jlong) -> JString<'l> {
             ("saveError", &s.save_error),
             ("cardError", &s.card_error),
             ("cableError", &s.cable_error),
+            ("serialError", &s.serial_error),
             ("crash", &s.crash),
             ("notice", &s.notice),
         ];
@@ -318,6 +319,9 @@ fn texts(env, phone: jlong) -> JString<'l> {
         let mut texts: Map<String, Value> = said.collect();
         if s.saved_at != 0 {
             texts.insert("savedAt".into(), s.saved_at.into());
+        }
+        if let Some(serial) = &s.serial {
+            texts.insert("serial".into(), serial.clone().into());
         }
         if let Some(rings) = s.alarm {
             texts.insert("rings".into(), rings.into());
@@ -483,6 +487,11 @@ fn setTarget(env, phone: jlong, percent: jint) -> () {
 fn key(env, phone: jlong, key: jint, down: jboolean) -> () {
     let key = usize::try_from(key).ok().and_then(|i| Key::ALL.get(i)).ok_or(Fault::Caller("there is no such key"))?;
     open(phone)?.key(*key, down != 0);
+    Ok(())
+}
+
+fn switchSerial(env, phone: jlong, on: jboolean) -> () {
+    open(phone)?.switch_serial(on != 0);
     Ok(())
 }
 

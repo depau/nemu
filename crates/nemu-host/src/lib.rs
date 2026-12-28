@@ -33,6 +33,12 @@ mod phones;
 mod range;
 mod saver;
 mod sharing;
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+mod no_serial;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod serial;
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+use no_serial as serial;
 mod sound;
 mod speed;
 mod storage;

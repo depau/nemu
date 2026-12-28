@@ -320,6 +320,14 @@ internal object Native {
      */
     external fun plugCable(phone: Long, end: Int, address: String?)
 
+    /**
+     * Switch the serial port of a phone on or off, only when the user asks for it. It stays on during a
+     * restart. With it on, `serial` in [texts] says where its cable ends on this computer: a terminal that
+     * only this user may open, for a service tool such as Gammu over FBUS. `serialError` in [texts] says
+     * why there is none.
+     */
+    external fun switchSerial(phone: Long, on: Boolean)
+
     const val END_NOTHING = 0
     const val END_COMPUTER = 1
     const val END_NEMU = 2
@@ -912,7 +920,7 @@ internal object Native {
      * [{"model": "RM-561", "name": "Nokia 2700 classic", "width": 240, "height": 320, "pixelShape": [1, 1],
      *   "keys": {"0": 0, …, "9": 9, "star": 10, "hash": 11, "up": 12, "down": 13, "left": 14, "right": 15,
      *            "centre": 16, "soft_left": 17, "soft_right": 18, "call": 19, "end": 20},
-     *   "can": ["card", "cable", "bluetooth", "camera", "fakeSim", "fakeNetwork", "internet", "charger"],
+     *   "can": ["card", "cable", "bluetooth", "camera", "fakeSim", "fakeNetwork", "internet", "charger", "serial"],
      *   "identifiers": ["imei", "bluetooth", "serial", "longSerial"],
      *   "firmwares": [{"id": "5f0c13aa", "version": "9.98", "date": "2010-09-06", "languages": "MH",
      *                  "content": "mh_black", "products": ["0579811"], "bundled": true, "phones": ["…"]}, …],

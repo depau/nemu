@@ -204,10 +204,11 @@ impl Fbus {
         self.came.push_back((end, record));
     }
 
-    /// The records of the frames that are whole on the wire by now.
-    pub(crate) fn records(&mut self, now: u64) -> Vec<Vec<u16>> {
+    /// The records of the frames that are whole on the wire by now, at most `room` of them: the
+    /// rest wait, for a firmware that did not read.
+    pub(crate) fn records(&mut self, now: u64, room: usize) -> Vec<Vec<u16>> {
         let mut came = Vec::new();
-        while self.came.front().is_some_and(|(at, _)| *at <= now) {
+        while came.len() < room && self.came.front().is_some_and(|(at, _)| *at <= now) {
             came.push(self.came.pop_front().unwrap().1);
         }
         came
@@ -279,8 +280,10 @@ mod tests {
         fbus.feed(&[ACK, &[0xCF, 0x71]].concat(), 1000);
         let end = 1000 + (ACK.len() + 2) as u64 * BYTE_TICKS; // the frame, its pad and checksum
         assert_eq!(fbus.next(), Some(end));
-        assert_eq!(fbus.records(end - 1).len(), 0);
-        assert_eq!(fbus.records(end), vec![vec![head(8, 0x8E), 0x1E0C, 0x007F, 0x0002, 0xD100]]);
+        assert_eq!(fbus.records(end - 1, 16).len(), 0);
+        // what the ring has no room for waits on the wire
+        assert_eq!(fbus.records(end, 0).len(), 0);
+        assert_eq!(fbus.records(end, 16), vec![vec![head(8, 0x8E), 0x1E0C, 0x007F, 0x0002, 0xD100]]);
     }
 
     #[test]
@@ -290,7 +293,7 @@ mod tests {
         let mut frame = [ACK, &[0xCF, 0x71]].concat();
         frame[7] ^= 1;
         fbus.feed(&frame, 0);
-        assert_eq!(fbus.records(u64::MAX), vec![vec![head(1, 0x8D), 0x0100]]);
+        assert_eq!(fbus.records(u64::MAX, 16), vec![vec![head(1, 0x8D), 0x0100]]);
     }
 
     #[test]
@@ -325,7 +328,7 @@ mod tests {
         fbus.transmit(POWER_ON, 0);
         fbus.feed(&ACK[..4], 0);
         fbus.feed(&[ACK, &[0xCF, 0x71]].concat(), 2 * GAP); // the first part is dropped
-        assert_eq!(fbus.records(u64::MAX).len(), 1);
+        assert_eq!(fbus.records(u64::MAX, 16).len(), 1);
     }
 
     #[test]

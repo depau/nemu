@@ -17,6 +17,7 @@ use nemu_gsm::Cell;
 use crate::code;
 use crate::internet::Internet;
 use crate::model::{Board, Model};
+use crate::serial;
 use crate::storage::{Rest, Saved, Settings};
 use crate::{Key, State};
 
@@ -258,6 +259,32 @@ fn network_time() -> (u64, i8) {
 }
 
 impl Machine {
+    /// The FBUS serial wire of a DCT3 phone on, or off; a RAP phone has none that runs.
+    pub fn set_serial(&mut self, on: bool) {
+        if let Dct3(machine) = &mut self.machine {
+            if on {
+                machine.plug_serial();
+            } else {
+                machine.unplug_serial();
+            }
+        }
+    }
+
+    /// On the FBUS serial wire, both ways, over `port`: what the tool at its other end has
+    /// written, and what the phone has put on it by now, at the speed of the wire. Only a
+    /// DCT3 phone has one.
+    pub fn exchange_serial(&mut self, port: &mut serial::Serial) {
+        let Dct3(machine) = &mut self.machine else { return };
+        let now = machine.guest_time();
+        if let Some(came) = port.read() {
+            machine.serial_in(&came, now);
+        }
+        let said = machine.serial_out(now);
+        if !said.is_empty() {
+            port.write(&said, now);
+        }
+    }
+
     /// The seconds until its alarm clock rings, as of the last question; `None` = there is no answer yet, or its
     /// clock is still to be set.
     pub fn next_alarm(&self) -> Option<Option<u64>> {

@@ -166,8 +166,10 @@ impl Dsp {
             let words = packet[1..].chunks(2).map(|two| u16::from_be_bytes([two[0], two.get(1).copied().unwrap_or(0)]));
             self.waiting.push_back([u16::from_be_bytes(start)].into_iter().chain(words).collect());
         }
-        // the frames that the serial port has taken whole go to the firmware as they come
-        let came = self.fbus.as_mut().map_or(Vec::new(), |fbus| fbus.records(now));
+        // the frames that the serial port has taken whole go to the firmware as they come; what
+        // its ring cannot take now waits on the wire
+        let room = WAITING.saturating_sub(self.waiting.len());
+        let came = self.fbus.as_mut().map_or(Vec::new(), |fbus| fbus.records(now, room));
         for record in came {
             self.waiting.push_back(record);
             self.due = self.due.min(now + DELAY);
