@@ -1,0 +1,3 @@
+# The same on Windows: tests compare text with files of the repository.
+* text=auto eol=lf
+*.bat text eol=crlf
