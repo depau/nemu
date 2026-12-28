@@ -170,10 +170,22 @@ impl Device for Wire {
 enum Peer {
     /// Nemu itself; the request so far.
     Page(Vec<u8>),
+    ProxyRequest { request: Vec<u8>, to: SocketAddrV4, allowed: fn(Ipv4Addr) -> bool, threads: Arc<()> },
+    ProxyWaiting(ProxyJob),
+    ProxyAnswer(Vec<u8>, usize),
     Calling(Receiver<Option<TcpStream>>),
     Open(TcpStream),
     /// Nobody any more. What is on its way to the phone still goes there.
     Gone,
+}
+
+struct ProxyJob {
+    answer: Receiver<Vec<u8>>,
+    cancel: Arc<crate::https::Cancel>,
+}
+
+impl Drop for ProxyJob {
+    fn drop(&mut self) { self.cancel.stop(); }
 }
 
 struct Call {
@@ -193,6 +205,8 @@ struct Talk {
 
 pub(crate) struct Internet {
     on: bool,
+    /// The port on which [`https`](crate::https) follows redirects, if it may.
+    proxy: Option<u16>,
     wire: Wire,
     stack: Interface,
     sockets: SocketSet<'static>,
@@ -211,6 +225,10 @@ pub(crate) struct Internet {
 impl Internet {
     /// `on`: the phone's user wants the internet. Otherwise there is only the page.
     pub fn new(on: bool) -> Self {
+        Self::with_proxy(on, false)
+    }
+
+    pub fn with_proxy(on: bool, proxy: bool) -> Self {
         let mut wire = Wire::default();
         let mut stack = Interface::new(Config::new(HardwareAddress::Ip), &mut wire, Instant::ZERO);
         stack.update_ip_addrs(|addresses| addresses.push(IpCidr::new(IpAddress::Ipv4(NEMU), 24)).unwrap());
@@ -219,6 +237,7 @@ impl Internet {
         stack.routes_mut().add_default_ipv4_route(NEMU).unwrap();
         Internet {
             on,
+            proxy: proxy.then_some(HTTP),
             wire,
             stack,
             sockets: SocketSet::new(vec![]),
@@ -234,7 +253,7 @@ impl Internet {
     /// The phone's connection has ended: hang up everywhere.
     pub fn reset(&mut self) {
         if self.asked || !self.calls.is_empty() || !self.talks.is_empty() || !self.wire.to_phone.is_empty() {
-            *self = Internet { threads: self.threads.clone(), allowed: self.allowed, ..Internet::new(self.on) };
+            *self = Internet { threads: self.threads.clone(), allowed: self.allowed, proxy: self.proxy, ..Internet::new(self.on) };
         }
     }
 
@@ -336,6 +355,8 @@ impl Internet {
         // Without the internet, the page is everywhere and says so.
         let peer = if to.port() == HTTP && (*to.ip() == NEMU || !self.on) {
             Peer::Page(vec![])
+        } else if self.on && self.proxy == Some(to.port()) && (self.allowed)(*to.ip()) {
+            Peer::ProxyRequest { request: vec![], to, allowed: self.allowed, threads: self.threads.clone() }
         } else if self.on && Arc::strong_count(&self.threads) <= THREADS && (self.allowed)(*to.ip()) {
             let Some(permit) = Worker::take() else { return };
             let (sender, receiver) = channel();
@@ -446,6 +467,50 @@ impl Peer {
                     *self = Peer::Gone;
                 } else if request.len() > REQUEST || !socket.may_recv() && socket.may_send() {
                     socket.abort();
+                }
+            }
+            Peer::ProxyRequest { request, to, allowed, threads } => {
+                while socket.can_recv() {
+                    let _ = socket.recv(|data| (data.len(), request.extend_from_slice(data)));
+                }
+                match crate::https::request(request) {
+                    Ok(Some(parsed)) if Arc::strong_count(threads) <= THREADS => {
+                          let Some(permit) = Worker::take() else {
+                              *self = Peer::ProxyAnswer(b"HTTP/1.0 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_vec(), 0);
+                              return;
+                          };
+                        let (sender, receiver) = channel();
+                        let (to, allowed, thread) = (*to, *allowed, threads.clone());
+                        let cancel = Arc::new(crate::https::Cancel::default());
+                        let worker_cancel = cancel.clone();
+                        if thread::Builder::new().name("nemu-https".into()).spawn(move || {
+                              let (_thread, _permit) = (thread, permit);
+                              let _ = sender.send(crate::https::fetch(parsed, to, allowed, &worker_cancel));
+                        }).is_ok() {
+                            *self = Peer::ProxyWaiting(ProxyJob { answer: receiver, cancel });
+                        } else {
+                            socket.abort();
+                        }
+                    }
+                    Ok(Some(_)) | Err(_) => {
+                        *self = Peer::ProxyAnswer(b"HTTP/1.0 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_vec(), 0);
+                    }
+                    Ok(None) if request.len() > crate::https::LONGEST || !socket.may_recv() && socket.may_send() => socket.abort(),
+                    Ok(None) => {}
+                }
+            }
+            Peer::ProxyWaiting(result) => match result.answer.try_recv() {
+                Ok(answer) => *self = Peer::ProxyAnswer(answer, 0),
+                Err(TryRecvError::Disconnected) => socket.abort(),
+                Err(TryRecvError::Empty) => {}
+            },
+            Peer::ProxyAnswer(answer, sent) => {
+                if socket.can_send() {
+                    if let Ok(n) = socket.send_slice(&answer[*sent..]) { *sent += n; }
+                }
+                if *sent == answer.len() {
+                    socket.close();
+                    *self = Peer::Gone;
                 }
             }
             Peer::Calling(result) => match result.try_recv() {
@@ -866,6 +931,42 @@ mod tests {
         phone.now += TALK_ENDS;
         phone.step();
         assert!(phone.internet.talks.is_empty());
+    }
+
+    #[test]
+    fn proxy_serves_a_phone_request() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let to = at([127, 0, 0, 1], server.local_addr().unwrap().port());
+        let worker = thread::spawn(move || {
+            let (mut stream, _) = server.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+            stream.set_write_timeout(Some(Duration::from_secs(30))).unwrap();
+            let mut request = Vec::new();
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") && request.len() < 4096 {
+                let mut part = [0; 512];
+                match stream.read(&mut part) { Ok(0) | Err(_) => break, Ok(n) => request.extend_from_slice(&part[..n]) }
+            }
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Type: text/plain\r\n\r\nhello");
+            let _ = stream.shutdown(Shutdown::Write);
+            let mut left = [0; 512];
+            while stream.read(&mut left).is_ok_and(|n| n > 0) {}
+        });
+        let mut phone = Phone::new(true);
+        phone.internet.allowed = |_| true;
+        phone.internet.proxy = Some(to.port());
+        // Other tests can hold all worker slots for a while; then the answer is "busy" and
+        // no connection is made. Wait for a free slot and ask again.
+        let mut answer = Vec::new();
+        for _ in 0..5 {
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while WORKERS.load(Ordering::Relaxed) >= THREADS && std::time::Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(10));
+            }
+            answer = phone.talk(to, b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+            if !answer.starts_with(b"HTTP/1.0 503") { break; }
+        }
+        assert!(answer.ends_with(b"\r\n\r\nhello"), "{answer:?}");
+        worker.join().unwrap();
     }
 
     #[test]

@@ -728,14 +728,14 @@ mod tests {
     fn a_phone_from_anybody_has_no_internet() {
         let temp = Temp::new("offline");
         let (phones, file) = (phones(&temp), temp.0.join("x.nemu"));
-        let json = json!({"nemu": 1, "model": "RM-561", "fakeSim": true, "fakeNetwork": true, "internet": true, "offered": true});
+        let json = json!({"nemu": 1, "model": "RM-561", "fakeSim": true, "fakeNetwork": true, "internet": true, "httpsProxy": true, "offered": true});
         write_zip(&file, &[
             (JSON, json.to_string().as_bytes()), (CLOCK, &[0; 8]), (FLASH, &vec![0; 64 << 20]),
             (storage::OFFERED, b""), ("phone.txt", b"fake-sim = yes\ninternet = yes\n"),
         ]);
         let id = phones.import(&file, "x", false, None, false, &Progress::default()).unwrap();
         let shown = &phones.list()[0];
-        assert_eq!((&shown["fakeSim"], &shown["internet"]), (&json!(true), &json!(false)));
+        assert_eq!((&shown["fakeSim"], &shown["internet"], &shown["httpsProxy"]), (&json!(true), &json!(false), &json!(false)));
         assert!(!dir(&temp, &id).join(storage::OFFERED).exists() && !dir(&temp, &id).join("phone.txt").exists());
     }
 

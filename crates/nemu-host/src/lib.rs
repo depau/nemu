@@ -24,6 +24,7 @@ mod package;
 mod catalog;
 mod firmware;
 mod internet;
+mod https;
 #[cfg(test)]
 mod fuzz;
 mod machine;

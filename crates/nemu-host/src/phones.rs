@@ -76,12 +76,13 @@ fn number(d: &Description, key: &str) -> u64 {
 }
 
 /// The names in the file, by those in [`Phones::list`] and [`Phones::change`].
-const FIELDS: [(&str, &str); 18] = [
+const FIELDS: [(&str, &str); 19] = [
     ("name", "name"),
     ("skin", "skin"),
     ("fakeSim", "fake_sim"),
     ("fakeNetwork", "fake_network"),
     ("internet", "internet"),
+    ("httpsProxy", "https_proxy"),
     ("imei", "imei"),
     ("bluetooth", "bluetooth"),
     ("serial", "serial"),
@@ -107,7 +108,7 @@ const CHOICES: [(&str, i64, i64); 5] =
 /// Can this field have this value?
 fn fits(name: &str, value: &Value) -> bool {
     match name {
-        "fakeSim" | "fakeNetwork" | "internet" | "card" => value.is_boolean(),
+        "fakeSim" | "fakeNetwork" | "internet" | "httpsProxy" | "card" => value.is_boolean(),
         "charger" => value.is_boolean() || value.is_null(),
         _ => match CHOICES.iter().find(|c| c.0 == name) {
             Some(&(_, least, most)) => value.is_null() || value.as_i64().is_some_and(|n| (least..=most).contains(&n)),
@@ -157,6 +158,7 @@ fn describe(model: &str, name: &str, skin: &str, settings: &Settings) -> Descrip
     d.insert("fake_sim".into(), settings.fake_sim.into());
     d.insert("fake_network".into(), settings.fake_network.into());
     d.insert("internet".into(), settings.internet.into());
+    d.insert("https_proxy".into(), settings.https_proxy.into());
     for key in ["sim_used", "packed", "failed", "moving"] {
         d.insert(key.into(), false.into());
     }
@@ -186,7 +188,7 @@ fn settings(d: &Description) -> Settings {
     };
     // It needs the SIM. Without one, changing it changes nothing for the phone.
     let fake_sim = flag(d, "fake_sim");
-    Settings { identity, fake_sim, fake_network: fake_sim && network(d), internet: flag(d, "internet"), adapter: adapter(d) }
+    Settings { identity, fake_sim, fake_network: fake_sim && network(d), internet: flag(d, "internet"), adapter: adapter(d), https_proxy: flag(d, "https_proxy") }
 }
 
 fn read(dir: &Path) -> Option<Description> {
@@ -596,7 +598,7 @@ impl Phones {
         }
         folder.take_app_state(legacy)?;
         if first && folder.dirs().is_empty() && folder.bundled_state().is_some() {
-            let mut d = describe(&model::first().model, &model::first().name, BUILT_IN, &Settings { identity: new_identity()?, fake_sim: true, fake_network: true, internet: false, adapter: None });
+            let mut d = describe(&model::first().model, &model::first().name, BUILT_IN, &Settings { identity: new_identity()?, fake_sim: true, fake_network: true, internet: false, adapter: None, https_proxy: false });
             d.insert(NEEDS_DATE.into(), true.into());
             d.insert("packed".into(), true.into());
             folder.create(&d)?;
@@ -745,6 +747,7 @@ impl Phones {
             shown["number"] = text(&d, "number").into();
             shown["internet"] = flag(&d, "internet").into();
             shown["adapter"] = text(&d, "adapter").into();
+            shown["httpsProxy"] = flag(&d, "https_proxy").into();
             let (inside, file) = card(&dir, &d);
             shown["card"] = inside.into();
             shown["cardFile"] = file.as_deref().unwrap_or(Path::new("")).to_string_lossy().into();
@@ -765,7 +768,7 @@ impl Phones {
             hardware => hardware.map(Into::into),
         }.unwrap_or_default();
         let model = self.folder.hardware(model, &hardware)?;
-        let mut d = describe(&model.model, name, skin, &Settings { identity: new_identity()?, fake_sim: true, fake_network: true, internet: false, adapter: None });
+        let mut d = describe(&model.model, name, skin, &Settings { identity: new_identity()?, fake_sim: true, fake_network: true, internet: false, adapter: None, https_proxy: false });
         d.insert(NEEDS_DATE.into(), true.into());
         d.insert("hardware".into(), hardware.into());
         let sets = self.folder.store().list(&model.model);
@@ -1044,7 +1047,7 @@ impl Folder {
     /// A copy of the phone in `from`, whose storage nobody writes now.
     fn copy(&self, from: &Path, name: &str) -> Result<String, String> {
         let old = read(from).ok_or("its description is damaged")?;
-        let settings = Settings { identity: new_identity()?, fake_sim: flag(&old, "fake_sim"), fake_network: network(&old), internet: flag(&old, "internet"), adapter: None };
+        let settings = Settings { identity: new_identity()?, fake_sim: flag(&old, "fake_sim"), fake_network: network(&old), internet: flag(&old, "internet"), adapter: None, https_proxy: flag(&old, "https_proxy") };
         let mut d = old.clone();
         d.extend(describe(&code(&old), name, text(&old, "skin"), &settings));
         d.remove("card");
@@ -1103,7 +1106,7 @@ impl Folder {
         }
         let settings = match desktop {
             Some(settings) => settings,
-            None => Settings { identity: new_identity()?, fake_sim: false, fake_network: true, internet: false, adapter: None },
+            None => Settings { identity: new_identity()?, fake_sim: false, fake_network: true, internet: false, adapter: None, https_proxy: false },
         };
         self.adopt(dir, &model::first().name, &settings)
     }
@@ -1163,7 +1166,7 @@ impl Folder {
             Some(begun) => begun,
             None => {
                 let skin = legacy.skin.as_deref().unwrap_or(BUILT_IN);
-                let mut d = describe(&model::first().model, &model::first().name, skin, &Settings { identity: new_identity()?, fake_sim: false, fake_network: true, internet: false, adapter: None });
+                let mut d = describe(&model::first().model, &model::first().name, skin, &Settings { identity: new_identity()?, fake_sim: false, fake_network: true, internet: false, adapter: None, https_proxy: false });
                 let started = if legacy.started { now() } else { 0 };
                 d.insert("started".into(), started.into());
                 d.insert("failed".into(), legacy.failed.into());
@@ -1224,9 +1227,10 @@ mod tests {
         d.insert("from_the_future".into(), json!([1]));
         write(&dir(&temp, &id), &d).unwrap();
         let fields = |v: Value| v.as_object().unwrap().clone();
-        phones.change(&id, &fields(json!({"name": "Snake", "fakeSim": false, "imei": "0044"}))).unwrap();
+        assert_eq!(phones.list()[0]["httpsProxy"], json!(false));
+        phones.change(&id, &fields(json!({"name": "Snake", "fakeSim": false, "imei": "0044", "httpsProxy": true}))).unwrap();
         let shown = &phones.list()[0];
-        assert_eq!((&shown["name"], &shown["fakeSim"], &shown["imei"]), (&json!("Snake"), &json!(false), &json!("0044")));
+        assert_eq!((&shown["name"], &shown["fakeSim"], &shown["imei"], &shown["httpsProxy"]), (&json!("Snake"), &json!(false), &json!("0044"), &json!(true)));
         assert!(fs::read_to_string(&file).unwrap().contains("from_the_future"));
         phones.change(&id, &fields(json!({"batteryLevel": 7, "batteryTemperature": -5, "charger": true, "signal": 0}))).unwrap();
         phones.change(&id, &fields(json!({"batteryLevel": null, "batteryVoltage": 3200}))).unwrap();

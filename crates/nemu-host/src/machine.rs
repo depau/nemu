@@ -388,7 +388,7 @@ impl Machine {
                 }
             }
         }
-        Ok(Self { machine: Rap(Box::new(machine)), internet: Internet::new(settings.internet), started: false, received: 0 })
+        Ok(Self { machine: Rap(Box::new(machine)), internet: Internet::with_proxy(settings.internet, settings.https_proxy), started: false, received: 0 })
     }
 
     /// Until the next start, the phone's data connection leads only to Nemu's page.

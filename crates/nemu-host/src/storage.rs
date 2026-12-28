@@ -61,6 +61,7 @@ pub(crate) struct Settings {
     pub internet: bool,
     /// The USB adapter that is the phone's Bluetooth, see [`crate::adapters`].
     pub adapter: Option<String>,
+    pub https_proxy: bool,
 }
 
 const SETTINGS: &str = "phone.txt";
@@ -94,11 +95,12 @@ impl Settings {
         line("fake-network", Some(if self.fake_network { "yes" } else { "no" }.into()));
         line("internet", Some(if self.internet { "yes" } else { "no" }.into()));
         line("adapter", self.adapter.clone());
+        line("https-proxy", Some(if self.https_proxy { "yes" } else { "no" }.into()));
         text
     }
 
     fn from_text(text: &str) -> Result<Self, String> {
-        let mut settings = Settings { identity: Identity::default(), fake_sim: false, fake_network: true, internet: false, adapter: None };
+        let mut settings = Settings { identity: Identity::default(), fake_sim: false, fake_network: true, internet: false, adapter: None, https_proxy: false };
         for line in text.lines().filter(|l| !l.is_empty()) {
             let (name, value) = line.split_once(" = ").ok_or_else(|| format!("not \"name = value\": {line}"))?;
             let unfit = |e: identity::Unfit| format!("{line}: {e}");
@@ -114,6 +116,8 @@ impl Settings {
                 ("internet", "yes") => settings.internet = true,
                 ("internet", "no") => settings.internet = false,
                 ("adapter", v) => settings.adapter = Some(v.into()),
+                ("https-proxy", "yes") => settings.https_proxy = true,
+                ("https-proxy", "no") => settings.https_proxy = false,
                 _ => return Err(format!("unknown: {line}")),
             }
         }
@@ -227,7 +231,7 @@ impl Storage {
         if let Some(settings) = Settings::read(&self.folder)? {
             return Ok(settings);
         }
-        let settings = Settings { identity: new_identity()?, fake_sim: self.is_new(), fake_network: true, internet: false, adapter: None };
+        let settings = Settings { identity: new_identity()?, fake_sim: self.is_new(), fake_network: true, internet: false, adapter: None, https_proxy: false };
         let path = self.folder.join(SETTINGS);
         replace(&path, settings.to_text().as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
         Ok(settings)

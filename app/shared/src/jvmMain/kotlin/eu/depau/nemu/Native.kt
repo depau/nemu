@@ -663,7 +663,7 @@ internal object Native {
      *  "hardware": "", "hardwareMissing": false,
      *  "open": true, "handle": 3, "used": 1798…, "started": 1798…, "savedAt": 1798…, "failed": false,
      *  "hasStorage": true, "canStart": true, "fakeSim": true, "simUsed": true,
-     *  "fakeNetwork": true, "internet": false, "adapter": "", "number": "482913",
+     *  "fakeNetwork": true, "internet": false, "httpsProxy": false, "adapter": "", "number": "482913",
      *  "imei": "…", "bluetooth": "…", "serial": "…", "longSerial": "…",
      *  "card": true, "cardFile": "", "ownCard": true, "cardSize": 125829120,
      *  "batteryLevel": null, "batteryVoltage": 3200, "batteryTemperature": null, "charger": true, "signal": null, "signalLevel": null}
@@ -684,6 +684,8 @@ internal object Native {
      *   from a file. At the first start with it, the phone gets a message with the settings, and its user has to
      *   save them ("Show", "Save"); to get it again, start the phone once without it. Programs on the phone reach
      *   public addresses only, not the user's own network.
+      * - `httpsProxy`: off by default. Nemu reads pages and passwords while opening secure connections for
+      *   the phone; the phone's padlock does not verify the site. Needs internet and takes effect at the next start.
      * - `number`: the phone's number for text messages from the other phones here, 6 digits. It stays the same, also
      *   for a phone that comes from a file, unless another one here has it. The phone cannot show it. Nemu has 6368.
      *   Nothing else can be reached, and nothing leaves this device.
@@ -727,8 +729,8 @@ internal object Native {
     external fun setFirmware(id: String, firmware: String)
 
     /**
-     * Change what [fields] names, a JSON object with some of `name`, `skin`, `fakeSim`, `fakeNetwork`, `internet`, `imei`, `bluetooth`,
-     * `serial`, `longSerial`, `card`, `cardFile`, `adapter`, and those below. `fakeSim`, `fakeNetwork`, `internet`, `adapter` and the identifiers count from the phone's next start,
+     * Change what [fields] names, a JSON object with some of `name`, `skin`, `fakeSim`, `fakeNetwork`, `internet`, `httpsProxy`, `imei`, `bluetooth`,
+     * `serial`, `longSerial`, `card`, `cardFile`, `adapter`, and those below. `fakeSim`, `fakeNetwork`, `internet`, `httpsProxy`, `adapter` and the identifiers count from the phone's next start,
      * see [NEEDS_RESTART]. Slow.
      *
      * The card goes in or out at once, as with a real phone: what the phone is writing then is lost. If
@@ -920,7 +922,7 @@ internal object Native {
      * [{"model": "RM-561", "name": "Nokia 2700 classic", "width": 240, "height": 320, "pixelShape": [1, 1],
      *   "keys": {"0": 0, …, "9": 9, "star": 10, "hash": 11, "up": 12, "down": 13, "left": 14, "right": 15,
      *            "centre": 16, "soft_left": 17, "soft_right": 18, "call": 19, "end": 20},
-     *   "can": ["card", "cable", "bluetooth", "camera", "fakeSim", "fakeNetwork", "internet", "charger", "serial"],
+     *   "can": ["card", "cable", "bluetooth", "camera", "fakeSim", "fakeNetwork", "internet", "httpsProxy", "charger", "serial"],
      *   "identifiers": ["imei", "bluetooth", "serial", "longSerial"],
      *   "firmwares": [{"id": "5f0c13aa", "version": "9.98", "date": "2010-09-06", "languages": "MH",
      *                  "content": "mh_black", "products": ["0579811"], "bundled": true, "phones": ["…"]}, …],
