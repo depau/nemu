@@ -147,9 +147,10 @@ impl AnyMachine {
         }
     }
 
-    pub fn set_signal(&mut self, bars: u8) {
-        if let Rap(m) = self {
-            m.set_signal(bars);
+    pub fn set_battery_voltage(&mut self, millivolts: u16) {
+        match self {
+            Rap(m) => m.set_battery_voltage(millivolts),
+            Dct3(m) => m.set_battery_voltage(millivolts),
         }
     }
 
@@ -342,6 +343,7 @@ impl Machine {
         let _ = (jit, learned, code);
         machine.set_outputs(true);
         machine.set_identity(settings.identity.clone());
+        machine.calibrate();
         let mut seed = [0; 32];
         getrandom::fill(&mut seed).map_err(|e| format!("random numbers: {e}"))?;
         machine.set_random_seed(seed);

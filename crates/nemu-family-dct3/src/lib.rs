@@ -443,6 +443,12 @@ impl Dct3Machine {
         self.hardware.borrow_mut().mad2.ccont.set_battery(percent);
     }
 
+    /// The voltage of the battery in mV instead, from 138 to 6531, whatever the phone does then. 6.39 says "Battery low" after ten
+    /// minutes at 3.2 V, and switches itself off after eight at 3.1 V. Below about 3.3 V it does not start \[M, run\].
+    pub fn set_battery_voltage(&mut self, millivolts: u16) {
+        self.hardware.borrow_mut().mad2.ccont.set_battery_voltage(millivolts);
+    }
+
     /// Let the CPU run this many percent of its normal instructions in the same time of the
     /// phone. 100 in a new machine.
     pub fn set_cpu_speed(&mut self, percent: u32) {

@@ -65,11 +65,12 @@ internal object Native {
      * Let all phones show how this device is: its battery in percent, and its signal from 0 to 4 bars, as
      * `SignalStrength.getLevel` counts. -1 = not known, which shows full. Phones always get at least one bar of
      * each, so that they do not warn, switch off or lose their network. They show a new signal after some
-     * seconds, a new battery within 3 minutes.
+     * seconds, a new battery within 3 minutes. [charger]: this device is plugged in, so a phone with "charger" in `can`
+     * says "Charging", and with 100 percent "Battery full" after a minute. A phone whose user has chosen something else, see [change], shows that.
      *
      * Only for Android, whenever something changes. On a computer Nemu looks for a battery by itself.
      */
-    external fun setDevice(battery: Int, signal: Int)
+    external fun setDevice(battery: Int, signal: Int, charger: Boolean)
 
     // ---- An open phone. `phone` is its handle. ----
 
@@ -644,7 +645,8 @@ internal object Native {
      *  "hasStorage": true, "canStart": true, "fakeSim": true, "simUsed": true,
      *  "fakeNetwork": true, "internet": false, "adapter": "", "number": "482913",
      *  "imei": "…", "bluetooth": "…", "serial": "…", "longSerial": "…",
-     *  "card": true, "cardFile": "", "ownCard": true, "cardSize": 125829120}
+     *  "card": true, "cardFile": "", "ownCard": true, "cardSize": 125829120,
+     *  "batteryLevel": null, "batteryVoltage": 3200, "batteryTemperature": null, "charger": true, "signal": null, "signalLevel": null}
      * ```
      * - `handle`: 0 if it is not open in this process. With `open` it is in another one then.
      * - Times are milliseconds since 1970, 0 = never.
@@ -671,6 +673,8 @@ internal object Native {
      * - `cardFile`: the image that the user has chosen as the card, or "" for the phone's own.
      * - `cardSize`: the bytes that the card, that file or its own, really takes on this disk, 0 without one: about
      *   what it adds to [exportPhone]. On Windows the size of the whole card.
+     * - `batteryLevel`, `batteryVoltage`, `batteryTemperature`, `charger`, `signal`, `signalLevel`: what its user has chosen
+     *   for it, or null = as this device, see [change].
      * - `ownCard`: there is a card that is kept with the phone, and deleted with it. Name it in the question
      *   before [delete].
      *
@@ -704,7 +708,7 @@ internal object Native {
 
     /**
      * Change what [fields] names, a JSON object with some of `name`, `skin`, `fakeSim`, `fakeNetwork`, `internet`, `imei`, `bluetooth`,
-     * `serial`, `longSerial`, `card`, `cardFile`, `adapter`. `fakeSim`, `fakeNetwork`, `internet`, `adapter` and the identifiers count from the phone's next start,
+     * `serial`, `longSerial`, `card`, `cardFile`, `adapter`, and those below. `fakeSim`, `fakeNetwork`, `internet`, `adapter` and the identifiers count from the phone's next start,
      * see [NEEDS_RESTART]. Slow.
      *
      * The card goes in or out at once, as with a real phone: what the phone is writing then is lost. If
@@ -712,6 +716,21 @@ internal object Native {
      * written. `cardFile` is the path of a raw image, which the phone writes to; a new one is made if there
      * is no such file. The phone needs about a second to see a new card; until then, and after it was
      * taken out, listing its files ends with `noCard` or `refused`. Two phones cannot have the same file at the same time.
+     *
+     * For tinkering, a phone can show something else than this device has. It counts at once, stays with the phone, and does
+     * not go into its export. Each can be null = follow this device:
+     * - `batteryLevel`: 0 to 100 percent, within what the phone shows without a warning.
+     * - `batteryVoltage`: in mV, 0 to 6500, instead of that. The 2700 can measure 2581 to 5249, and shows 1 bar up to 3.73 V, then
+     *   2, 3 from 3.79, 4 from 3.84. It gives no warning, and switches itself off below 3.3 V within half a minute; then it does not
+     *   start any more, until this is changed. The 3310 says "Battery low" at 3.2 V after ten minutes, and is off after eight at 3.1.
+     *   Nothing that is saved is lost by that.
+     * - `batteryTemperature`: in degrees, -40 to 120; null = 25. Only seen while charging: below 0 and above 60 the
+     *   2700 waits with it.
+     * - `charger`: true = in, false = out.
+     * - `signal`: 0 to 4 bars. With 0 the phone loses its network, and finds it again later.
+     * - `signalLevel`: in dBm, -120 to -40, instead of that. -110 is still one bar, -113 none.
+     *
+     * The last four do nothing without "charger" in `can`.
      */
     @Throws(IOException::class)
     external fun change(id: String, fields: String)
@@ -881,7 +900,7 @@ internal object Native {
      * [{"model": "RM-561", "name": "Nokia 2700 classic", "width": 240, "height": 320, "pixelShape": [1, 1],
      *   "keys": {"0": 0, …, "9": 9, "star": 10, "hash": 11, "up": 12, "down": 13, "left": 14, "right": 15,
      *            "centre": 16, "soft_left": 17, "soft_right": 18, "call": 19, "end": 20},
-     *   "can": ["card", "cable", "bluetooth", "camera", "fakeSim", "fakeNetwork", "internet"],
+     *   "can": ["card", "cable", "bluetooth", "camera", "fakeSim", "fakeNetwork", "internet", "charger"],
      *   "identifiers": ["imei", "bluetooth", "serial", "longSerial"],
      *   "firmwares": [{"id": "5f0c13aa", "version": "9.98", "date": "2010-09-06", "languages": "MH",
      *                  "content": "mh_black", "products": ["0579811"], "bundled": true, "phones": ["…"]}, …],

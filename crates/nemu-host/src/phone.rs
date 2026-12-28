@@ -22,7 +22,7 @@ use crate::adapter::{AdapterState, Radio};
 use crate::code;
 use crate::cable::{Cable, End, Plugged};
 use crate::complain::complain;
-use crate::device;
+use crate::device::{Chosen, Shown};
 use crate::files::{answer, Job, Jobs, Part};
 use crate::firmware::newest_in;
 use crate::machine::{local_time, Machine};
@@ -285,6 +285,8 @@ struct Shared {
     mixer: Arc<Mutex<Mixer>>,
     /// What the camera sees, if the phone has not taken it yet.
     camera: Mutex<CameraFrame>,
+    /// See [`Phone::choose`].
+    chosen: Mutex<Chosen>,
     /// Is a card wanted in the phone, and the file that it is in, if not the phone's own.
     card: Mutex<(bool, Option<PathBuf>)>,
     /// The results of requests that nobody has taken yet.
@@ -466,6 +468,7 @@ impl Phone {
             frame: Mutex::new(Frame { size: [width, height], pixels: vec![0; width * height * 3], serial: 0 }),
             mixer: Arc::new(Mutex::new(Mixer::new())),
             camera: Mutex::default(),
+            chosen: Mutex::default(),
             card: Mutex::new((card, files.card)),
             results: Mutex::default(),
             booted: Mutex::new(None),
@@ -659,6 +662,11 @@ impl Phone {
     /// second; until the first picture it sees only darkness. False if the planes do not fit the size.
     pub fn camera_frame(&self, size: [usize; 2], rotation: u32, planes: [Plane; 3]) -> bool {
         !self.with_status(|s| s.wants_camera) || self.shared.camera.lock().unwrap().fill(size, rotation, planes)
+    }
+
+    /// Let it show another battery, charger or signal than the device has. At once.
+    pub(crate) fn choose(&self, chosen: Chosen) {
+        *self.shared.chosen.lock().unwrap() = chosen;
     }
 
     /// Put the memory card in, or take it out. As with a real phone, what it is writing then
@@ -1134,8 +1142,10 @@ impl Runner {
         let mut held: Vec<Key> = Vec::new();
         let mut pressed: Vec<(Key, u64)> = Vec::new();
         let mut governor = Governor::new(model.hz);
-        // The battery and the signal that the phone has been told.
-        let mut shown = device::FULL;
+        // The battery, the charger and the signal that the phone has been told.
+        let mut shown = Shown::NEW;
+        // Whether the user has been told that the phone does not know chargers yet.
+        let mut told_charger = false;
         self.card(&mut phone);
         // The phone's time when a card goes in after another one.
         let mut card_at = None;
@@ -1369,11 +1379,14 @@ impl Runner {
                 }
             }
             let machine = &mut phone.machine;
-            let device = device::levels();
+            let device = Shown::now(&self.shared.chosen.lock().unwrap());
             if device != shown {
                 shown = device;
-                machine.set_battery(device.0);
-                machine.set_signal(device.1);
+                shown.tell(machine);
+            }
+            if shown.charger && started && !told_charger && machine.rap().is_some_and(|m| !m.can_charge()) {
+                told_charger = true;
+                self.shared.update(|s| s.notice = Some("The phone knows chargers from its next start on.".into()));
             }
             let (icount, skipped) = (machine.icount(), machine.skipped());
             let count = model.hz.micros(SLICE) * u64::from(governor.percent) / 100;

@@ -83,13 +83,14 @@ class NemuApp : Application() {
         phones.last?.let { start(it, away.ended) }
     }
 
-    /** The phones show the battery and the signal of this device. */
+    /** The phones show the battery, the charger and the signal of this device. */
     private suspend fun followDevice() {
-        val battery = MutableStateFlow(-1)
+        val battery = MutableStateFlow(-1 to false)
         registerReceiver(object : BroadcastReceiver() {
             override fun onReceive(c: Context, i: Intent) {
                 val scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, 0)
-                battery.value = if (scale > 0) i.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) * 100 / scale else -1
+                val level = if (scale > 0) i.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) * 100 / scale else -1
+                battery.value = level to (i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0)
             }
         }, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         val radio = getSystemService(TelephonyManager::class.java)
@@ -100,7 +101,7 @@ class NemuApp : Application() {
                 -1 // a tablet
             }
             // Until the battery changes, or for a minute.
-            withTimeoutOrNull(60_000) { battery.collect { phones.setDevice(it, signal) } }
+            withTimeoutOrNull(60_000) { battery.collect { (level, charger) -> phones.setDevice(level, signal, charger) } }
             snapshotFlow { current?.phone?.status?.state?.on }.first { it == true }
         }
     }

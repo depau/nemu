@@ -1,7 +1,7 @@
 //! Messages from nemu to servers of the phone.
 //!
 //! The link to the DSP ([`crate::dsp`]) reaches every server of the firmware, so nemu uses it
-//! for five settings that a phone gets in the factory \[H\], and for the clock. The settings go
+//! for six settings that a phone gets in the factory \[H\], and for the clock. The settings go
 //! out at every start, and nothing before the phone asks for the transmitter. A server that
 //! does not run yet answers `F0 14`, and is asked again.
 //!
@@ -23,6 +23,10 @@
 //!
 //! **Without a version, the phone restarts itself when a computer starts a synchronisation**
 //! (0xF0845B4E) \[H\]. PC Suite does that some seconds after the cable is in.
+//!
+//! **Without the calibration of its measurements it does not charge**: "Charger not supported" (0xF01623C0) \[M\]. It looks at the
+//! start for item 0 of group 7, offset and factor of the ADC (0xF0165C3C) \[M\]. nemu saves what the program takes without
+//! one, so only the next start charges, and nothing else changes.
 
 use crate::camera;
 use crate::clock::{Clock, ASK_TIME};
@@ -38,6 +42,9 @@ const INFORMATION: (u8, u8) = (0x1B, 0x39);
 const SETTINGS: (u8, u8) = (0x23, 0);
 /// Where the tuning of the camera is: group and item, then 0.
 const TUNING: [u8; 6] = [0x01, 0x63, 0, 1, 0, 0];
+/// Where the calibration of the ADC is, and what the program takes by itself: 0 and 1.3196 (0xF0E17084) \[M\].
+const CALIBRATION: [u8; 6] = [0, 7, 0, 0, 0, 0];
+const FACTORS: [u8; 4] = [0, 0, 0x33, 0x8C];
 /// The same for the time server (0xF0E1741C) \[M\].
 const TIME: (u8, u8) = (0x19, 0x33);
 /// The same for the server for text messages. It takes any object.
@@ -84,6 +91,10 @@ pub(crate) struct Requests {
     hardware: Vec<u8>,
     /// The phone has a camera, which needs a tuning record.
     camera: bool,
+    /// There was a calibration when the phone started.
+    pub calibrated: bool,
+    /// A charger is plugged in. The phone hears of it only if it is calibrated.
+    pub charger: bool,
     pub clock: Clock,
     /// The phone has asked for the transmitter.
     up: bool,
@@ -124,9 +135,13 @@ impl Requests {
         }
         if self.camera {
             // from the start, as much as shows that it is there
-            let read = [&[0x04], &TUNING[..], &[0, 0, 0, 0, 0, 0, 0, 0x28]].concat();
-            self.open.push(Request::new(SETTINGS, &read, State::Waiting));
+            self.open.push(read(TUNING, 0x28));
         }
+    }
+
+    /// See [`crate::RapMachine::calibrate`].
+    pub fn calibrate(&mut self) {
+        self.open.push(read(CALIBRATION, FACTORS.len() as u8));
     }
 
     /// Ask for the phone's time at `at`, or as soon as it has started. [`Clock`] does the rest.
@@ -157,7 +172,7 @@ impl Requests {
             self.open[i].state = State::At(now + self.clock.hz.millis(RETRY));
             return;
         }
-        self.open.remove(i);
+        let request = self.open.remove(i);
         if *resource == TIME.0 {
             let next = self.clock.hear(now, body);
             self.open.extend(next.map(|(at, body)| Request::new(TIME, &body, State::At(at))));
@@ -181,19 +196,29 @@ impl Requests {
             self.open.push(Request::new(INFORMATION, &save, State::At(now + self.clock.hz.millis(DELAY))));
         }
         // One that is there stays, even if it is for the module of a real phone, which nemu's camera is not.
+        let item = request.message.get(10..16);
+        self.calibrated |= *resource == SETTINGS.0 && item == Some(&CALIBRATION) && body.starts_with(&[0x05, 0]);
         if *resource == SETTINGS.0 && body.starts_with(&[0x05, 0x11]) {
-            let record = camera::record();
-            let save = [&[0x02], &TUNING[..], &(record.len() as u32).to_be_bytes(), &record].concat();
+            let (item, record) = if item == Some(&TUNING) { (TUNING, camera::record()) } else { (CALIBRATION, FACTORS.to_vec()) };
+            let save = [&[0x02], &item[..], &(record.len() as u32).to_be_bytes(), &record].concat();
             self.open.push(Request::new(SETTINGS, &save, State::At(now + self.clock.hz.millis(DELAY))));
         }
     }
 
     /// The next message to send by now.
     pub fn due(&mut self, now: u64) -> Option<Vec<u8>> {
-        let r = self.open.iter_mut().find(|r| matches!(r.state, State::At(t) if t <= now))?;
+        // the answers do not say which item they are about
+        let busy = self.open.iter().any(|r| r.message[3] == SETTINGS.0 && r.state == State::Sent);
+        let free = |r: &Request| !busy || r.message[3] != SETTINGS.0;
+        let r = self.open.iter_mut().find(|r| matches!(r.state, State::At(t) if t <= now) && free(r))?;
         r.state = State::Sent;
         Some(r.message.clone())
     }
+}
+
+/// Read the first bytes of a permanent setting.
+fn read(item: [u8; 6], length: u8) -> Request {
+    Request::new(SETTINGS, &[&[0x04], &item[..], &[0, 0, 0, 0, 0, 0, 0, length]].concat(), State::Waiting)
 }
 
 /// A serial number as the information server takes it.
@@ -281,6 +306,29 @@ mod tests {
         assert_eq!(save[9..], *b"\x09\0\x01\x49\x0C\0\x051000\0\0\0\0");
         requests.hear(0, &from_phone(0x1B, &[0x0A, 0]));
         assert_eq!(requests.due(u64::MAX), None);
+    }
+
+    /// The server gets one question at a time, because its answers do not say which one they are about.
+    #[test]
+    fn a_phone_charges_from_the_start_after_the_one_that_calibrates_it() {
+        let mut requests = Requests::new(HZ, "", true);
+        for start in 0..2 {
+            requests.set_identity(&Identity::default());
+            requests.calibrate();
+            requests.hear(0, &from_phone(MODE, &[0xF0, 0x15, 1]));
+            assert_eq!(requests.due(DELAY_INSNS).unwrap()[10..12], TUNING[..2]);
+            assert_eq!(requests.due(DELAY_INSNS), None);
+            requests.hear(0, &from_phone(0x23, &[0x05, 0, 0]));
+            assert_eq!(requests.due(DELAY_INSNS).unwrap()[9..], [4, 0, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4]);
+            if start == 0 {
+                requests.hear(0, &from_phone(0x23, &[0x05, 0x11]));
+                assert_eq!(requests.due(DELAY_INSNS).unwrap()[9..], [2, 0, 7, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0x33, 0x8C]);
+                requests.hear(0, &from_phone(0x23, &[0x03, 0]));
+            } else {
+                requests.hear(0, &from_phone(0x23, &[0x05, 0, 0]));
+            }
+            assert_eq!((requests.calibrated, requests.due(u64::MAX)), (start == 1, None));
+        }
     }
 
     /// The record of a real module must stay: it cannot be made again.

@@ -518,6 +518,13 @@ What MADos (LGPL-2.1, github.com/g3gg0/mados) says about the hardware \[M\]:
 - Without the power key held at the start, it switches off after 0.1 s, unless there is a charger.
 - It loses a key that comes in the moment in which it switches interrupts on. A real contact bounces.
 
+**Charger**, tried and not built (6.39, 2026-12-28) \[M, run\]. Bit 3 of CCONT's status with a voltage at input 5 of the ADC (300, 500 and 700 all do) gives "Charging",
+with a tone and the running battery. The firmware then writes 1 to register 1 for the pulses, 0x20 and 0 to register 4, and reads input 7, the current,
+20 times. 4 s after the start it says "Not charging". Values of up to 900 at input 7 did not change that, nor did having them only while register 1 is not
+0; from 950 on it says nothing more, but switches the pulses off as well. A calibration from the factory may be missing, as in the 2700.
+
+**Voltage** (6.39) \[M, run\]: at 3.2 V "Battery low" after ten minutes, at 3.1 V "Battery empty" and off after eight. At 3.2 V and below it does not start.
+
 Its sources need two repairs for a compiler of today, both in our `firmware/nhm5/custom/MADos/build.sh`: alignment of
 the address of the interrupt stack and of the memory for `malloc`.
 

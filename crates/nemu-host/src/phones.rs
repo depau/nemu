@@ -25,6 +25,7 @@ use std::time::{Duration, Instant, SystemTime};
 use nemu_firmware::colour;
 use serde_json::{json, Map, Value};
 
+use crate::device::Chosen;
 use crate::downloads;
 use crate::sharing::{Membership, Sharing};
 use crate::code;
@@ -75,7 +76,7 @@ fn number(d: &Description, key: &str) -> u64 {
 }
 
 /// The names in the file, by those in [`Phones::list`] and [`Phones::change`].
-const FIELDS: [(&str, &str); 12] = [
+const FIELDS: [(&str, &str); 18] = [
     ("name", "name"),
     ("skin", "skin"),
     ("fakeSim", "fake_sim"),
@@ -88,10 +89,47 @@ const FIELDS: [(&str, &str); 12] = [
     ("card", "card"),
     ("cardFile", "card_file"),
     ("adapter", "adapter"),
+    ("batteryLevel", "battery_level"),
+    ("batteryVoltage", "battery_voltage"),
+    ("batteryTemperature", "battery_temperature"),
+    ("charger", "charger"),
+    ("signal", "signal"),
+    ("signalLevel", "signal_level"),
 ];
 
 /// The phone's date is still that of the factory: see [`Owner::needs_date`].
 const NEEDS_DATE: &str = "needs_date";
+
+/// Those that can be null, and from where to where the numbers go.
+const CHOICES: [(&str, i64, i64); 5] =
+    [("batteryLevel", 0, 100), ("batteryVoltage", 0, 6500), ("batteryTemperature", -40, 120), ("signal", 0, 4), ("signalLevel", -120, -40)];
+
+/// Can this field have this value?
+fn fits(name: &str, value: &Value) -> bool {
+    match name {
+        "fakeSim" | "fakeNetwork" | "internet" | "card" => value.is_boolean(),
+        "charger" => value.is_boolean() || value.is_null(),
+        _ => match CHOICES.iter().find(|c| c.0 == name) {
+            Some(&(_, least, most)) => value.is_null() || value.as_i64().is_some_and(|n| (least..=most).contains(&n)),
+            None => value.is_string(),
+        },
+    }
+}
+
+/// What the user has chosen for its battery, its charger and its signal.
+fn chosen(d: &Description) -> Chosen {
+    fn number<T: TryFrom<i64>>(d: &Description, key: &str) -> Option<T> {
+        d.get(key)?.as_i64()?.try_into().ok()
+    }
+    Chosen {
+        percent: number(d, "battery_level"),
+        millivolts: number(d, "battery_voltage"),
+        celsius: number(d, "battery_temperature"),
+        charger: d.get("charger").and_then(Value::as_bool),
+        bars: number(d, "signal"),
+        dbm: number(d, "signal_level"),
+    }
+}
 
 fn set_identity(d: &mut Description, settings: &Settings) {
     let mut set = |key: &str, value: Option<String>| d.insert(key.into(), value.unwrap_or_default().into());
@@ -611,6 +649,7 @@ impl Phones {
         let phone = Arc::new(Phone::of(model, storage, Files::default(), Box::new(keeper))?);
         let (inside, file) = card(&dir, &read(&dir).unwrap_or_default());
         phone.set_card(inside, file);
+        phone.choose(chosen(&d));
         let mut open = self.open.lock().unwrap();
         open.last += 1;
         let handle = open.last;
@@ -673,6 +712,7 @@ impl Phones {
                 phone.compare(&settings(&d), self.folder.model(&d).ok().as_deref());
                 let (inside, file) = card(&dir, &d);
                 phone.set_card(inside, file);
+                phone.choose(chosen(&d));
             }
         }
     }
@@ -744,8 +784,7 @@ impl Phones {
     /// `fields` has some of the names in [`FIELDS`].
     pub fn change(&self, id: &str, fields: &Map<String, Value>) -> Result<(), String> {
         for (name, value) in fields {
-            let fits = if ["fakeSim", "fakeNetwork", "internet", "card"].contains(&&name[..]) { value.is_boolean() } else { value.is_string() };
-            if !fits || !FIELDS.iter().any(|f| f.0 == name) {
+            if !fits(name, value) || !FIELDS.iter().any(|f| f.0 == name) {
                 return Err(format!("{name} cannot be {value}"));
             }
         }
@@ -1189,7 +1228,13 @@ mod tests {
         let shown = &phones.list()[0];
         assert_eq!((&shown["name"], &shown["fakeSim"], &shown["imei"]), (&json!("Snake"), &json!(false), &json!("0044")));
         assert!(fs::read_to_string(&file).unwrap().contains("from_the_future"));
-        for bad in [json!({"name": 1}), json!({"used": 5}), json!({"fakeSim": "no"})] {
+        phones.change(&id, &fields(json!({"batteryLevel": 7, "batteryTemperature": -5, "charger": true, "signal": 0}))).unwrap();
+        phones.change(&id, &fields(json!({"batteryLevel": null, "batteryVoltage": 3200}))).unwrap();
+        assert_eq!((&all(&phones, "batteryLevel")[0], &all(&phones, "batteryVoltage")[0]), (&Value::Null, &json!(3200)));
+        let d = read(&phones.folder.dir(&id).unwrap()).unwrap();
+        assert_eq!(chosen(&d), Chosen { millivolts: Some(3200), celsius: Some(-5), charger: Some(true), bars: Some(0), ..Chosen::default() });
+        let bad = [json!({"name": 1}), json!({"used": 5}), json!({"fakeSim": "no"}), json!({"batteryLevel": 101}), json!({"charger": 1}), json!({"signalLevel": -40.5})];
+        for bad in bad {
             assert!(phones.change(&id, &fields(bad)).is_err());
         }
     }

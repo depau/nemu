@@ -99,7 +99,11 @@ impl Radio {
 
     /// See [`crate::RapMachine::set_signal`].
     pub fn set_signal(&mut self, bars: u8) {
-        let level = BARS[usize::from(bars.clamp(1, 4)) - 1];
+        self.set_level(BARS[usize::from(bars.clamp(1, 4)) - 1]);
+    }
+
+    /// See [`crate::RapMachine::set_signal_level`].
+    pub fn set_level(&mut self, level: i8) {
         if level != self.level {
             self.level = level;
             if let Some((left, _)) = &mut self.reports {

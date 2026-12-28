@@ -67,9 +67,10 @@ const POWER_ON_HOLD: u64 = 1;
 ///   into the capacity. From 1413 up (0x585) there is no battery.
 /// * Temperature: an NTC with B = 4000; the boot compares with 333 K (0xF015F850).
 ///
-/// Other channels read 0: no charger voltage or current \[I\].
-fn adc([kind, temperature, voltage]: [u16; 3], channel: u16) -> u16 {
+/// Channel 3 is the voltage of the charger, `12.98 * input - 90` mV \[M\]. The others read 0 \[I\].
+fn adc([kind, temperature]: [u16; 2], voltage: u16, charger: u16, channel: u16) -> u16 {
     match channel {
+        3 => charger,
         8 => voltage,
         1 => kind,
         2 => temperature,
@@ -77,8 +78,40 @@ fn adc([kind, temperature, voltage]: [u16; 3], channel: u16) -> u16 {
     }
 }
 
+/// The result for a voltage of the battery in mV, see [`adc`]. It can be from 2.58 to 5.25 V.
+fn voltage_adc(millivolts: u16) -> u16 {
+    ((f64::from(millivolts) - 2581.0) / 1.9767 / 1.3196).round().clamp(0.0, 1023.0) as u16
+}
+
+/// The result for a temperature of the battery.
+fn temperature_adc(celsius: i8) -> u16 {
+    let resistance = (4000.0 / (273.0 + f64::from(celsius)) - 4000.0 / 298.0).exp();
+    (1023.0 * resistance / (2.127 + resistance)).round() as u16
+}
+
 /// The USB cable came or went \[H\], as in Linux's driver for Tahvo.
 const CABLE: u16 = 1 << 0;
+/// A charger came or went (0xF01649F8) \[M\].
+const CHARGER: u16 = 1 << 1;
+/// AVILMA status: there is a charger (0xF016552A) \[M\].
+const CHARGER_IN: u16 = 1 << 12;
+/// BETTY has measured the current of the battery (0xF0165814) \[M\].
+const CURRENT: u16 = 1 << 7;
+/// BETTY register 8: it measures the current \[M\].
+const MEASURES: u16 = 1 << 6;
+/// The same: begin now \[M\].
+const BEGIN: u16 = 1 << 7;
+/// The voltage of a charger, 5.7 V, as an ADC result. The firmware takes 5.25 to 9.55 V without much ripple as a charger of
+/// its maker (0xF016248C); below 4.6 V there is none, up to 5.25 V it is taken for USB, and all else is "not supported"
+/// (0xF0162832) \[M\].
+const CHARGER_VOLTAGE: u16 = 338;
+/// What the charger gives, in mA: at first as much as the one that came with the phone can, and little when the battery is
+/// full. Below 102 mA for 12 s, a tenth of its capacity, the firmware takes it as full (0xF0163980) \[M\].
+const CHARGER_CURRENT: [i32; 2] = [350, 50];
+/// A battery that is charged up, in mV. From 4.1 V on it takes little. Below 4.05 V the firmware charges it again
+/// (0xF0163828) \[M\].
+const CHARGED: u16 = 4150;
+const NEARLY_CHARGED: u16 = 4100;
 /// The power key went down or up (0xF0177728) \[M\]. The firmware needs only the press;
 /// that the chip reports both is \[I\], from Linux's driver for Retu.
 const POWER_KEY: u16 = 1 << 0;
@@ -128,6 +161,14 @@ pub struct CbusState {
     betty_interrupts: u16,
     /// A USB cable is in, with a computer that gives power.
     pub(crate) usb_power: bool,
+    /// The battery is full, or was while the charger has been in.
+    full: bool,
+    /// The voltage of the battery in mV, if it does not follow from how full it is.
+    millivolts: Option<u16>,
+    /// A charger is in.
+    charger: bool,
+    /// When BETTY will have measured the current.
+    measured_at: Option<u64>,
     /// The power key, down at the start: it switched the phone on.
     power_key_up: bool,
     /// [`CbusState::set_power_key`] was used, so the key no longer goes up by itself.
@@ -148,10 +189,31 @@ impl CbusState {
         let levels = &self.chips.battery_levels;
         let level = (usize::from(percent.min(100)) * levels.len()).div_ceil(100).max(1) - 1;
         self.chips.battery[2] = levels[level];
+        // A device that stays plugged in lets its battery sink a little now and then. The phone would charge again each time.
+        self.full = percent >= 100 || self.full && self.charger && percent >= 95;
+        self.millivolts = None;
+    }
+
+    /// See [`crate::RapMachine::set_battery_voltage`].
+    pub(crate) fn set_battery_voltage(&mut self, millivolts: u16) {
+        self.millivolts = Some(millivolts);
+    }
+
+    /// See [`crate::RapMachine::set_battery_temperature`].
+    pub(crate) fn set_battery_temperature(&mut self, celsius: i8) {
+        self.chips.battery[1] = temperature_adc(celsius);
+    }
+
+    fn voltage(&self) -> u16 {
+        match self.millivolts {
+            Some(millivolts) => voltage_adc(millivolts),
+            None if self.charger && self.full => voltage_adc(CHARGED),
+            None => self.chips.battery[2],
+        }
     }
 
     pub(crate) fn new(board: &Board) -> Self {
-        CbusState { hz: board.hz, chips: board.power.clone(), ..Default::default() }
+        CbusState { hz: board.hz, chips: board.power.clone(), full: true, ..Default::default() }
     }
 
     /// What a read of this register returns.
@@ -166,9 +228,15 @@ impl CbusState {
             (BETTY, 2) => stored & !CABLE | if self.usb_power { CABLE } else { 0 },
             (AVILMA, 3) => clock_registers(seconds)[0],
             (AVILMA, 4) => clock_registers(seconds)[1],
-            (AVILMA, 8) => stored & !0x3FF | adc(self.chips.battery, stored >> 10 & 0xF),
-            (AVILMA, 0x16) if self.power_key_up => AVILMA_STATUS | POWER_KEY_UP,
-            (AVILMA, 0x16) => AVILMA_STATUS,
+            (AVILMA, 8) => {
+                let [kind, temperature, _] = self.chips.battery;
+                let charger = if self.charger { CHARGER_VOLTAGE } else { 0 };
+                stored & !0x3FF | adc([kind, temperature], self.voltage(), charger, stored >> 10 & 0xF)
+            }
+            (AVILMA, 0x16) => {
+                AVILMA_STATUS | if self.power_key_up { POWER_KEY_UP } else { 0 } | if self.charger { CHARGER_IN } else { 0 }
+            }
+            (BETTY, 0xD) => self.current(),
             _ => stored,
         }
     }
@@ -283,6 +351,33 @@ impl CbusState {
         }
     }
 
+    /// Plug a charger in or pull it out.
+    pub(crate) fn set_charger(&mut self, on: bool, intc: &mut IntcState) {
+        if self.charger != on {
+            self.charger = on;
+            self.interrupts |= CHARGER;
+            self.measure();
+            self.update_irq(intc);
+        }
+    }
+
+    fn betty(&self, register: u32) -> u16 {
+        self.regs.get(&(BETTY, register)).copied().unwrap_or(0)
+    }
+
+    /// Quarters of a second in which BETTY measures the current.
+    fn quarters(&self) -> u16 {
+        (self.betty(0xC) & 0xFF).max(1)
+    }
+
+    /// Into the battery: steps of 0.803 mA for each quarter (0xF01659D0) \[M\]. The charger gives as much as the pulses in register 4
+    /// let through.
+    fn current(&self) -> u16 {
+        let most = CHARGER_CURRENT[usize::from(self.voltage() >= voltage_adc(NEARLY_CHARGED))];
+        let flows = if self.charger { most * i32::from(self.betty(4) & 0xFF) / 0xFF } else { 0 };
+        (flows * i32::from(self.quarters()) * 1000 / 803) as i16 as u16
+    }
+
     fn update_irq(&self, intc: &mut IntcState) {
         intc.set_line(self.chips.irqs[0], self.interrupts & !self.chip_read(AVILMA, 2) != 0);
         intc.set_line(self.chips.irqs[1], self.betty_interrupts & !self.chip_read(BETTY, 3) != 0);
@@ -299,10 +394,20 @@ impl CbusState {
             let alarm = self.regs.get(&(AVILMA, 5)).is_some_and(|v| v & 0x9F3F == self.chip_read(AVILMA, 4));
             self.interrupts |= if alarm { ALARM } else { 0 };
         }
+        if self.measured_at.take_if(|at| *at <= now).is_some() {
+            self.betty_interrupts |= CURRENT;
+            self.measure();
+        }
         if !self.power_key_used && now >= self.hz.seconds(POWER_ON_HOLD) {
             self.set_power_key(false, intc);
         }
         self.update_irq(intc);
+    }
+
+    /// Begin to measure the current, if that is on. Only with a charger: without one the real chip does so, too, but the firmware
+    /// does not wait for it.
+    fn measure(&mut self) {
+        self.measured_at = (self.charger && self.betty(8) & MEASURES != 0).then(|| self.now + self.hz.millis(250) * u64::from(self.quarters()));
     }
 
     /// Run the transaction that a write to `+0x18` or `+0x1C` starts.
@@ -316,7 +421,10 @@ impl CbusState {
             if device == AVILMA && [3, 5, 6].contains(&register) {
                 self.unsettle();
             }
-            self.regs.insert((device, register), self.data as u16);
+            let before = self.regs.insert((device, register), self.data as u16).unwrap_or(0);
+            if (device, register) == (BETTY, 8) && (self.data as u16 & BEGIN != 0 || (before ^ self.data as u16) & MEASURES != 0) {
+                self.measure();
+            }
             if (device, register) == (AVILMA, 3) {
                 self.set_day(self.data as u16);
             }
@@ -441,6 +549,44 @@ mod tests {
             assert!((last / 1.3196 - adc).abs() < 0.1, "{percent} %: {last}");
         }
         assert_eq!(last, full, "as in a new machine");
+    }
+
+    /// The formulas are those of the firmware, at 0xF0166280 and 0xF01659D0.
+    #[test]
+    fn a_charger_gives_a_current_that_the_firmware_can_measure() {
+        let mut c = Cbus { state: state(), timers: Default::default(), intc: Default::default(), log: Default::default() };
+        let (state, timers, intc) = (c.state.clone(), c.timers.clone(), c.intc.clone());
+        let volts = |c: &mut Cbus, channel, factor, offset| (offset + factor * convert(c, channel)) / 1000.0;
+        assert!(volts(&mut c, 3, 12.98, -90.0) < 0.0);
+        state.lock().unwrap().set_battery(60);
+        state.lock().unwrap().set_charger(true, &mut intc.lock().unwrap());
+        assert_eq!((read(&mut c, AVILMA, 0x16) & 0x1000, read(&mut c, AVILMA, 1) & 2), (0x1000, 2));
+        assert!((5.25..9.55).contains(&volts(&mut c, 3, 12.98, -90.0)));
+
+        // over a second, with the pulses all on, then half on
+        for (register, value) in [(3, 0), (0xC, 4), (4, 0xFF), (8, 0x40)] {
+            write(&mut c, BETTY, register, value);
+        }
+        let milliamperes = |c: &mut Cbus| f64::from(read(c, BETTY, 0xD) as i16) / 4.0 * 0.803;
+        assert_eq!(read(&mut c, BETTY, 1), 0);
+        timers.lock().unwrap().now = HZ;
+        assert_eq!(read(&mut c, BETTY, 1), 0x80);
+        assert!((milliamperes(&mut c) - 350.0).abs() < 1.0);
+        write(&mut c, BETTY, 4, 0x80);
+        assert!((milliamperes(&mut c) - 175.0).abs() < 2.0);
+
+        // full: little current, and it stays full when the host's battery sinks a bit
+        write(&mut c, BETTY, 4, 0xFF);
+        for (percent, full) in [(100, true), (97, true), (94, false)] {
+            state.lock().unwrap().set_battery(percent);
+            assert_eq!((volts(&mut c, 8, 1.9767, 2581.0) > 4.1, milliamperes(&mut c) < 102.0), (full, full), "{percent}");
+        }
+        state.lock().unwrap().set_battery_voltage(3200);
+        assert!((volts(&mut c, 8, 1.9767, 2581.0) - 3.2).abs() < 0.002);
+        state.lock().unwrap().set_battery_temperature(60);
+        let v = convert(&mut c, 2);
+        let kelvin = 1.0 / ((2.127 * v / (1.3196 * 1023.0 - v)).ln() / 4000.0 + 1.0 / 298.0);
+        assert!((kelvin - 333.0).abs() < 1.0, "{kelvin}");
     }
 
     #[test]

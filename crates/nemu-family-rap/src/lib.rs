@@ -1071,6 +1071,7 @@ impl RapMachine {
         // Devices act and interrupts are checked once per counter tick. Register accesses in
         // between get the time from `Bus::set_time`.
         let (speed, stops) = (pace.clone(), reset.clone());
+        let charging = Cell::new(false);
         let (hz, tick) = (board.hz, board.hz.counter_tick());
         let poll = Rc::new(move |cpu: &mut Cpu<'static>| {
             cpu.poll_at = cpu.icount + speed.get().instructions(tick);
@@ -1122,7 +1123,11 @@ impl RapMachine {
             dsp.requests.clock.register = alarm;
             dsp.poll(now, &mut memory.borrow_mut(), &mut lines.lock().unwrap());
             let paid = dsp.requests.clock.take_paid();
+            let charger = dsp.requests.calibrated && dsp.requests.charger;
             drop(dsp);
+            if charging.replace(charger) != charger {
+                power.lock().unwrap().set_charger(charger, &mut lines.lock().unwrap());
+            }
             if paid > 0 {
                 power.lock().unwrap().paid(paid);
             }
@@ -1271,11 +1276,47 @@ impl RapMachine {
         self.cbus.lock().unwrap().set_battery(percent);
     }
 
+    /// The voltage of the battery in mV instead, from 2581 to 5249, whatever the phone does then. Until the next
+    /// [`RapMachine::set_battery`].
+    pub fn set_battery_voltage(&mut self, millivolts: u16) {
+        self.cbus.lock().unwrap().set_battery_voltage(millivolts);
+    }
+
+    /// How warm the battery is, in degrees Celsius; 25 in a new machine. An input like a key press.
+    pub fn set_battery_temperature(&mut self, celsius: i8) {
+        self.cbus.lock().unwrap().set_battery_temperature(celsius);
+    }
+
+    /// Have the phone save the calibration of its measurements that it gets in the factory, if it has none. Without one it
+    /// does not charge. Before the first [`RapMachine::run`]. It counts from the next start on, see
+    /// [`RapMachine::can_charge`].
+    pub fn calibrate(&mut self) {
+        self.dsp.lock().unwrap().requests.calibrate();
+    }
+
+    /// Does this phone know since its start how to charge? It says so only some seconds after that.
+    pub fn can_charge(&self) -> bool {
+        self.dsp.lock().unwrap().requests.calibrated
+    }
+
+    /// Plug a charger in or pull it out. The phone hears of it only if it can charge, or it would say "Charger not
+    /// supported". An input like a key press.
+    pub fn set_charger(&mut self, on: bool) {
+        self.dsp.lock().unwrap().requests.charger = on;
+    }
+
     /// How well the phone receives its network, 0 to 4 bars; 4 in a new machine. It gets at least
     /// one, so that it stays in the network. Ignored without a network. An input like a key press.
     pub fn set_signal(&mut self, bars: u8) {
         if let Some(radio) = &mut self.dsp.lock().unwrap().radio {
             radio.set_signal(bars);
+        }
+    }
+
+    /// The same in dBm, whatever the phone does then. A good one has -60, and below -110 there is hardly any.
+    pub fn set_signal_level(&mut self, dbm: i8) {
+        if let Some(radio) = &mut self.dsp.lock().unwrap().radio {
+            radio.set_level(dbm);
         }
     }
 

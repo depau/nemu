@@ -233,8 +233,8 @@ fn setQuickStart(env, on: jboolean) -> () {
     Ok(())
 }
 
-fn setDevice(env, battery: jint, signal: jint) -> () {
-    nemu_host::set_device(battery, signal);
+fn setDevice(env, battery: jint, signal: jint, charger: jboolean) -> () {
+    nemu_host::set_device(battery, signal, charger != 0);
     Ok(())
 }
 

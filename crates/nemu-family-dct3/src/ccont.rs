@@ -4,7 +4,7 @@
 //! read it (bit 2); to write, the value follows \[M: MAME, MADos\]. What the registers do is
 //! mostly from bitplane's ccont_subsystem.md \[M\].
 //!
-//! Not modelled: the charger, and what a write to the seconds does: MADos takes it for setting
+//! Not modelled: the charger (see the research of 2026-12-27, "Charger"), and what a write to the seconds does: MADos takes it for setting
 //! the clock, bitplane saw that Nokia's firmware does something else with it.
 
 use crate::{board::Board, mad2::CLOCK};
@@ -86,6 +86,10 @@ impl Ccont {
     pub(crate) fn set_battery(&mut self, percent: u8) {
         // 3.5 V to 4.1 V as MADos counts, (value + 22) * 6.25 mV: 5.79 shows 1 to 4 bars [M]
         self.inputs[self.voltage] = 538 + 96 * u16::from(percent.min(100)) / 100;
+    }
+
+    pub(crate) fn set_battery_voltage(&mut self, millivolts: u16) {
+        self.inputs[self.voltage] = (f64::from(millivolts) / 6.25 - 22.0).round().clamp(0.0, 1023.0) as u16;
     }
 
     /// The clock in seconds, from the start of its day 0.

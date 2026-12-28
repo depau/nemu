@@ -49,8 +49,8 @@ Cost is relative: **S** a few registers or host code only, **M** one device mode
 | Alarm while nemu is closed | no | normal start shortly before | alarm, clock, test SIM | exact alarm, notifications | M |
 | Date and time from the host | stands still while closed | nothing: AVILMA registers 3 and 4 | - | none | **S** |
 | Screenshots | no | nothing | - | none | **S** |
-| Battery level from the host | fixed, full | ADC channel 8 | - | none | **S** |
-| Charging | no | status bit and interrupt, **plus an unknown measurement** | - | none | S to M |
+| Battery level from the host | follows the host, or by hand | - | - | none | done |
+| Charging | follows the host, or by hand | - | a calibration that the factory writes | none | done, see 3.9 |
 | Headset | no | AVILMA status bit 7 and interrupt bit 7 | sound, to be useful | none | **S** |
 | Voice recorder | opens, stays at 00:00 | DSP answer 0x37 and a sample buffer | sound | microphone | **S** |
 | FM radio | "Select" does nothing | tuner at I2C 0x22, headset | headset; a source of sound | none; internet for web radio | S to M |
@@ -171,7 +171,36 @@ A JAR on the card shows its own name and icon in Gallery, and "Open" starts it. 
 - **Built 2026-12-27** as `RapMachine::set_battery`. Exact steps when the phone starts with that value \[H\]: 1 bar up to 442, 2 from 444, 3 from 462, 4 from 482. A change shows after 2 to 3 minutes, down as well as up. In 15 minutes at 441, and also at 370, the phone neither warned nor made a sound.
 - Below 3.3 V the phone switches off ([profile](../../models/rm561.kdl)). Keep the host's level inside 440 to 506.
 
-**Charger:** status bit 12 with interrupt bit 1 (0xF01649FA) makes the phone say **"Charger not supported"** \[H, probe\]. It measures something nemu does not model. Changing BETTY's register 0x0D, ADC channels 0 and 3, or the battery voltage made no difference. If the bit is set before the start, there is no message and no charging picture either.
+**Charger, built 2026-12-28** as `RapMachine::set_charger` \[H\]: "Charging", then the bars in the status line run; with a full battery, after a
+minute, "Battery full. Save energy and remove charger from wall socket."; without the charger the bars stand still again. In steps \[M\]:
+
+| Step | What the firmware looks at |
+|---|---|
+| plugged in | AVILMA status bit 12, interrupt bit 1 (0xF01649F8) |
+| may it charge? | **was there a calibration at the start** (0xF01623C0, flag at 0xD803BA00). If not: "Charger not supported". This was the unknown measurement |
+| temperature | charges from 0 to 60 degrees, waits outside of that (0xF0163664) |
+| kind of charger | ADC channel 3, `12.98 * input - 90` mV: up to 4.6 V none, up to 5.25 V USB, up to 9.55 V without much ripple one of Nokia's, else "not supported" (0xF0162832, 0xF01621CE) |
+| what it can give | BETTY measures the current of the battery, with the pulses in register 4 on and off: register 8 bit 6 = on, bit 7 = begin, register 0x0C = quarters of a second, register 0x0D = the result in steps of 0.803 mA for each quarter, into the battery = positive, interrupt bit 7 = done (0xF01659D0) |
+| full | above 4 V, less than 102 mA for 12 s, a tenth of the battery's capacity (0xF016396C) |
+| charge again | below 4.05 V (0xF0163828) |
+
+- **The calibration** is item 0 of group 7 in the permanent settings, 4 bytes: offset and factor of the ADC (0xF0165C3C). The factory writes it. nemu
+  saves the firmware's own default, `00 00 33 8C`, so nothing else changes. The firmware reads it early in the start, before nemu can write it,
+  so **a phone charges from the start after that**. Until then nemu does not tell it about a charger, and tells the user.
+- nemu's charger has 5.7 V and 350 mA, 50 mA from 4.1 V on \[chosen\]. With one, a full battery has 4.15 V. It counts as full until the host's battery is below
+  95 percent, or the phone would charge again and again.
+- With the charger in before the start, the phone starts as usual and then says "Charging". A picture of a phone that is off while it charges does not exist, because nemu starts it with the power key.
+
+**By hand**, for tinkering \[H\]. Set while the phone runs, unless it says otherwise:
+
+| What | What the phone does |
+|---|---|
+| 3.3 to 3.73 V | 1 red bar, no warning in 15 minutes |
+| below 3.3 V | switches itself off within 20 s; does not start, but does with a higher voltage. What is saved stays |
+| 5.2 V | 4 bars |
+| -40 to 100 degrees | nothing, without a charger; it also starts |
+| signal of -110 dBm | 1 bar |
+| -113 dBm | no network; it comes back within 20 s after the signal |
 
 **Host:** Android reports level and charging without a permission.
 
@@ -322,7 +351,7 @@ Steps 1 to 5 need nothing from the internet, Bluetooth or USB work. Core stays f
 
 **Later, or only if you miss it**
 
-13. Charging picture: first find what the phone measures
+13. Charging picture (done)
 14. Contacts from the host: easier over USB or Bluetooth, unless the backup's checksum is found
 15. MMS: large, and only between nemu phones
 
@@ -337,7 +366,6 @@ Steps 1 to 5 need nothing from the internet, Bluetooth or USB work. Core stays f
 
 | Question | Cheapest probe |
 |---|---|
-| What does the charger check measure? | read 0xF016324C and 0xF0162148, which run between the interrupt and the message; then give that register a value |
 | How is the backup's checksum made? | find the code that writes the 110 bytes; its start contains the text "Nokia 2700 classic" |
 | Does a restore replace contacts? | two contacts, restore a file with one, look |
 | Do FAT32 and cards over 2 GB work? | another image; CMD8 is already sent |
@@ -370,7 +398,7 @@ New addresses for `rm561.kdl`, if the steps are approved:
 | Card detect | GPIO bank 1, pin 0x2E, high = card | \[H, probe\] |
 | FM tuner | I2C 0x22, interrupt pin 0x3D, active low | \[H, probe\] |
 | Headset, its button | AVILMA 0x16 bits 7 and 6, interrupts 7 and 6 | bit 7 \[H, probe\], bit 6 \[M\] |
-| Charger | AVILMA 0x16 bit 12, interrupt 1 | \[H, probe\] |
+| Charger | AVILMA 0x16 bit 12, interrupt 1, and a calibration, see 3.9 | \[H\] |
 | Interrupt clear of GPIO bank 1 | PA 0x20031DA0 | \[H, probe\] |
 | Buffers of the DSP | its 1 MB at PA 0x19F00000, which the DSP addresses as 0x09F00000 | \[H, probe\] |
 | Camera sensor | I2C 0x10, SMIA, 16-bit registers | \[H, probe\] |

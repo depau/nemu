@@ -153,7 +153,7 @@ class Phones(private val scope: CoroutineScope) : Store {
     fun quickStart(on: Boolean) = Native.setQuickStart(on)
 
     /** What the phones show as their battery, in percent, and as their signal, from 0 to 4; -1 = not known. */
-    fun setDevice(battery: Int, signal: Int) = Native.setDevice(battery, signal)
+    fun setDevice(battery: Int, signal: Int, charger: Boolean) = Native.setDevice(battery, signal, charger)
 
     private suspend fun read() {
         val (models, phones) = slowly { Native.models() to Native.phones() }
