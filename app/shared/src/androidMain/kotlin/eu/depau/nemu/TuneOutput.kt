@@ -3,6 +3,7 @@ package eu.depau.nemu
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -36,6 +37,7 @@ actual suspend fun playTune(notes: List<TuneNote>) = withContext(Dispatchers.IO)
         }
         // Blocking writes leave a small tail in AudioTrack's buffer.
         while (track.playbackHeadPosition < total) { currentCoroutineContext().ensureActive(); kotlinx.coroutines.delay(20) }
-    } catch (e: IllegalStateException) { throw Refused(e.message ?: "no sound output") }
+    } catch (e: CancellationException) { throw e } // it is an IllegalStateException, too
+    catch (e: IllegalStateException) { throw Refused(e.message ?: "no sound output") }
     finally { track.pause(); track.flush(); track.release() }
 }
