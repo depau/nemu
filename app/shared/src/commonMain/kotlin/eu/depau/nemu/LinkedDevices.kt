@@ -28,7 +28,7 @@ import kotlinx.coroutines.launch
 private fun kind(kind: String) = when (kind) {
     "wifi" -> "Wi-Fi"
     "ethernet" -> "Ethernet"
-    "sharing" -> "Hotspot of this device"
+    "sharing" -> "Hotspot"
     else -> "VPN"
 }
 
@@ -124,7 +124,7 @@ fun LinkedDevices(pages: Pages, store: Store, ways: Ways) {
                 Section("Link a device", Modifier.padding(16.dp, 16.dp, 16.dp, 4.dp))
                 if (set.shared && set.on && set.networks.isNotEmpty() && set.networks.none { it.allowed == true })
                     Dim("This device is not in a network that Nemu may use. See Networks.", Modifier.padding(horizontal = 16.dp))
-                else Dim("Both devices have to be in the same network: the same Wi-Fi, or your own VPN. Linking allows that network.", Modifier.padding(horizontal = 16.dp))
+                else Dim("Both devices have to be in the same network: the same Wi-Fi, the hotspot of one of them, or your own VPN. Linking allows that network.", Modifier.padding(horizontal = 16.dp))
                 if (nameless == null || set.networks.isNotEmpty()) Row(Modifier.padding(16.dp, 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilledTonalButton({
                         pages.go(Page.LinkDevice)
@@ -147,7 +147,7 @@ fun LinkedDevices(pages: Pages, store: Store, ways: Ways) {
     }
     question?.let { net ->
         Ask("Connect with linked devices in this network?", null, "Allow", { question = null }, content = {
-            Text("${net.name} · ${kind(net.kind)}", style = MaterialTheme.typography.titleMedium)
+            Text(if (net.kind == "sharing") net.name else "${net.name} · ${kind(net.kind)}", style = MaterialTheme.typography.titleMedium)
             Text(
                 if (net.kind == "vpn")
                     "Everybody in this VPN can see that Nemu runs here, but cannot reach the phones. Allow only a VPN of your own, not one of a company that sells access."

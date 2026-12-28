@@ -82,6 +82,7 @@ class NemuApp : Application() {
     private fun followNetworks() {
         val networks = Networks(this, ::location)
         this.networks = networks
+        networks.followHotspots()
         networks.tell()
         val manager = getSystemService(ConnectivityManager::class.java)
         val changes = object : ConnectivityManager.NetworkCallback() {

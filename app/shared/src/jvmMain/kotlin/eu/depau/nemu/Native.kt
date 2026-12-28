@@ -519,7 +519,7 @@ internal object Native {
 
     /**
      * The networks that this device is in, for Android, which tells only the app the name of a Wi-Fi. Without
-     * this call Nemu uses none there but its own hotspot. Again after each change, all of them each time; an empty
+     * this call Nemu uses none there but its own hotspot, if its interface has the name of one. Again after each change, all of them each time; an empty
      * list when the permission is gone. JSON: `[{"id": "wifi:Home", "name": "Home", "kind": "wifi", "address": "192.168.1.20"}]`,
      * with the IPv4 address of this device. `id` has to be the same for the same network at another time, and another
      * one for every other: for Wi-Fi made from the SSID, for a VPN from the interface and this device's address in it,

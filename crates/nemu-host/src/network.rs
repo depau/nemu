@@ -170,7 +170,7 @@ pub(crate) struct Finder {
 
 impl Finder {
     /// The frontend knows the networks: their id, name, kind and address. Android tells them only to
-    /// an app with a permission. Of what this device shares itself, Nemu knows without it.
+    /// an app with a permission. Of what this device shares itself, Nemu often knows by the name of the interface.
     pub fn give(&mut self, given: Vec<(String, String, String, Ipv4Addr)>) {
         let nets = given.into_iter().filter_map(|(id, name, kind, address)| {
             let found = usable().into_iter().find(|u| u.2.address == address)?;
@@ -185,8 +185,10 @@ impl Finder {
         if cfg!(target_os = "android") || self.given.is_some() {
             let there = |n: &&Net| usable.iter().any(|u| u.2.address == n.network.address);
             let given = self.given.iter().flatten().filter(there).cloned();
-            let shared = usable.iter().filter(|u| u.1 == "sharing").map(|u| describe(&u.0, u.1, u.2, None));
-            return given.chain(shared).collect();
+            let mut all: Vec<Net> = given.collect();
+            let told = |network: Network| self.given.iter().flatten().any(|n| n.network == network);
+            all.extend(usable.iter().filter(|u| u.1 == "sharing" && !told(u.2)).map(|u| describe(&u.0, u.1, u.2, None)));
+            return all;
         }
         let before = std::mem::take(&mut self.known);
         for (interface, kind, network) in usable {
