@@ -175,9 +175,9 @@ internal object Native {
     /** The light of the display and the keys is on. A display like that of the 3310 can be read without it, too. */
     const val LIGHT = 1024
     /**
-     * The phone's camera is on: give it what the camera of this device sees, with [cameraFrame]. It goes off about a second
-     * after the phone has switched the camera off, and while the phone is paused. Never without "camera" in `can`,
-     * see [models].
+     * The phone's camera is on: give it what the camera sees, with [cameraFrame] on Android, while on a computer
+     * [lookThroughCamera] does that by itself. It goes off about a second after the phone has switched the camera off,
+     * and while the phone is paused. Never without "camera" in `can`, see [models].
      */
     const val WANTS_CAMERA = 2048
     /** It is [PAUSED] because of [rest], and saved, so that this device may sleep now. */
@@ -239,7 +239,7 @@ internal object Native {
      * [rotation] is how far to turn the picture clockwise so that it stands upright, 0, 90, 180 or 270, and [width] and
      * [height] are those before that. The phone takes the middle in its own shape, 3 to 4 upright. Its photos have
      * 1200 x 1600 pixels and it looks 15 times a second, so more than that is of no use. Until the first call
-     * it shows a dark picture, also if there never is one; on a computer a test picture.
+     * it shows a dark picture, also if there never is one.
      *
      * Ignored if the phone wants none, or is closed.
      */
@@ -259,6 +259,19 @@ internal object Native {
      * On Android it does nothing.
      */
     external fun playSound(phone: Long, on: Boolean)
+
+    /**
+     * Only on a computer: film the camera there for this phone while it looks, or stop that. Then nobody may call
+     * [cameraFrame]. It is of no use while the phone does not want a camera, and the camera is closed within about
+     * a second after it stops looking. On Android it does nothing.
+     */
+    external fun lookThroughCamera(phone: Long, on: Boolean)
+
+    /**
+     * Only on a computer: why the camera of this computer cannot be filmed, each sentence once, or null. On
+     * Android it is always null.
+     */
+    external fun cameraNotice(phone: Long): String?
 
     /**
      * What the microphone has heard since the last call, while [WANTS_MICROPHONE]: the first [count] of [samples], 8000 in a

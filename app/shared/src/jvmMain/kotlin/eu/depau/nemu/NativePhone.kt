@@ -144,6 +144,8 @@ class NativePhone internal constructor(
                 Native.dismissNotice(handle)
             }
         }
+        // The camera of a computer says its own sentences, without anything else changing.
+        Native.cameraNotice(handle)?.let(notices::trySend)
         if (state != status.state) crumb("phone", "${model.id} $state")
         status = PhoneStatus(
             state, numbers[Native.SPEED], numbers[Native.CLOCK], numbers[Native.TARGET], numbers[Native.MEGAHERTZ],

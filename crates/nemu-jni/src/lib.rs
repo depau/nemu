@@ -3,6 +3,8 @@
 //! No panic crosses the border: [`guard`] turns each failure into an exception.
 
 #[cfg(not(target_os = "android"))]
+mod camera;
+#[cfg(not(target_os = "android"))]
 mod microphone;
 #[cfg(not(target_os = "android"))]
 mod pads;
@@ -459,6 +461,26 @@ fn playSound(env, phone: jlong, on: jboolean) -> () {
     #[cfg(not(target_os = "android"))]
     player::play(phone, _its, _on);
     Ok(())
+}
+
+fn lookThroughCamera(env, phone: jlong, on: jboolean) -> () {
+    let (its, on) = (open(phone)?, on != 0);
+    #[cfg(not(target_os = "android"))]
+    camera::look(phone, its, on);
+    #[cfg(target_os = "android")]
+    let _ = (phone, its, on);
+    Ok(())
+}
+
+fn cameraNotice(env, phone: jlong) -> JString<'l> {
+    // Why the camera cannot be used, when nothing else has changed: `waitForChange` wakes for it,
+    // and this says each sentence once. On a computer the app asks this while the phone looks.
+    let _ = open(phone)?;
+    #[cfg(not(target_os = "android"))]
+    if let Some(said) = camera::said(phone) {
+        return Ok(env.new_string(said)?);
+    }
+    Ok(JString::from(JObject::null()))
 }
 
 fn start(env, phone: jlong) -> () {

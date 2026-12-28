@@ -1593,7 +1593,8 @@ impl Runner {
             let looked = std::mem::replace(&mut looks, phone.machine.rap().is_some_and(RapMachine::wants_camera));
             if looks || looked {
                 let mut sees = self.shared.camera.lock().unwrap();
-                // Android has a camera. ponytail: elsewhere a test picture, until there is code for webcams.
+                // Android has a camera. On a computer this stands until the webcam's first frame
+                // arrives, and whenever the camera of the computer cannot be used.
                 if looks && !looked && cfg!(not(target_os = "android")) {
                     *sees = CameraFrame::test_picture();
                 }
