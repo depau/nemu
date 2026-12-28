@@ -11,6 +11,8 @@ const STORED: usize = 100;
 const STORED_FROM_ONE: usize = 25;
 const RATE: usize = 10;
 const WINDOW: Duration = Duration::from_secs(600);
+/// Of a picture from the user, which leaves room for its text.
+const PICTURE: u64 = 280 * 1024;
 const FILE_SIZE: u64 = (mms::MAX_SIZE * 2 + 4096) as u64;
 
 pub(crate) struct Centre {
@@ -215,19 +217,29 @@ pub(super) fn delete(folder: &Folder, id: &str) -> Option<Result<(), String>> {
 }
 pub(super) fn forward(folder: &Folder, id: &str, phone: &str) -> Option<Result<(), String>> {
     let _lock = lock(folder)?;
-    let (_, mut message) = find(&folder.data.join(BOX), id)?;
-    Some((|| {
-        let dir = folder.dir(phone)?;
-        let d = read(&dir).ok_or("its description is damaged")?;
-        if code(&d) != "RM-561" { return Err("this phone cannot receive MMS".into()); }
-        if !room(&dir.join(BOX), NEMU, false) { return Err("too many multimedia messages wait for this phone".into()); }
-        message.id = random_id()?;
-        message.from = NEMU.into();
-        message.to = text(&d, "number").into();
-        message.at = time().0;
-        message.data = Pdu::read(&message.data).and_then(|p| p.retrieve(&message.id, NEMU, &message.to, message.at)).ok_or("this message is damaged")?;
-        message.write(&dir.join(BOX).join(format!("{}-{NEMU}.json", message.id))).map_err(failed)
-    })())
+    let (_, message) = find(&folder.data.join(BOX), id)?;
+    Some(give(folder, phone, |id, to, at| Pdu::read(&message.data).and_then(|p| p.retrieve(id, NEMU, to, at)).ok_or("this message is damaged".into())))
+}
+
+/// Send a picture with a text to a phone, from Nemu's number.
+pub(super) fn send_photo(folder: &Folder, phone: &str, from: &Path, text: &str) -> Result<(), String> {
+    use std::io::Read;
+    let mut picture = Vec::new();
+    File::open(from).and_then(|f| f.take(PICTURE + 1).read_to_end(&mut picture)).map_err(failed)?;
+    if picture.len() as u64 > PICTURE { return Err("The picture is larger than 280 KB.".into()); }
+    let _lock = lock(folder).ok_or("the messages are in use")?;
+    give(folder, phone, |id, to, at| mms::picture(&picture, text, id, [NEMU, to], at).ok_or("This is not a JPEG, PNG or GIF picture, or its text is too long.".into()))
+}
+
+/// Put a message into the box of a phone. `write` gets its id, the phone's number, and the time.
+fn give(folder: &Folder, phone: &str, write: impl FnOnce(&str, &str, u64) -> Result<Vec<u8>, String>) -> Result<(), String> {
+    let dir = folder.dir(phone)?;
+    let d = read(&dir).ok_or("its description is damaged")?;
+    if code(&d) != "RM-561" { return Err("this phone cannot receive MMS".into()); }
+    if !room(&dir.join(BOX), NEMU, false) { return Err("too many multimedia messages wait for this phone".into()); }
+    let (id, to, at) = (random_id()?, text(&d, "number").to_owned(), time().0);
+    let message = Multimedia { data: write(&id, &to, at)?, id, from: NEMU.into(), to, at };
+    message.write(&dir.join(BOX).join(format!("{}-{NEMU}.json", message.id))).map_err(failed)
 }
 
 #[cfg(test)]

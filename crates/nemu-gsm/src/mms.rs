@@ -263,6 +263,58 @@ fn sender(out: &mut Vec<u8>, from: &str) {
     field_text(out, 0x80, &address);
 }
 
+/// A received message with one picture, a JPEG, PNG or GIF, and a text below it. `None`: it is something else, or too
+/// large.
+pub fn picture(picture: &[u8], text: &str, id: &str, [from, to]: [&str; 2], at: u64) -> Option<Vec<u8>> {
+    let (kind, name) = match picture {
+        [0xFF, 0xD8, 0xFF, ..] => (0x9e, "picture.jpg"),
+        [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1A, b'\n', ..] => (0xa0, "picture.png"),
+        [b'G', b'I', b'F', b'8', ..] => (0x9d, "picture.gif"),
+        _ => return None,
+    };
+    let mut out = prefix(0x84, id, 0x92);
+    field_text(&mut out, 0x8b, id);
+    out.push(0x85);
+    integer(&mut out, at);
+    sender(&mut out, from);
+    field_text(&mut out, 0x97, &format!("{to}/TYPE=PLMN"));
+    // personal, and the parts belong together: the one named <show> says how
+    out.extend([0x8a, 0x80, 0x84]);
+    let mut related = vec![0xb3];
+    field_text(&mut related, 0x8a, "<show>");
+    field_text(&mut related, 0x89, "application/smil");
+    length(&mut out, related.len());
+    out.extend(related);
+
+    let mut add = |kind: &[u8], name: &str, id: &str, data: &[u8]| {
+        let mut about = kind.to_vec();
+        field_text(&mut about, 0x85, name);
+        let mut head = Vec::new();
+        length(&mut head, about.len());
+        head.extend(about);
+        field_text(&mut head, 0xc0, &format!("\"<{id}>"));
+        field_text(&mut head, 0x8e, name);
+        uint(&mut out, head.len());
+        uint(&mut out, data.len());
+        out.extend(head);
+        out.extend(data);
+    };
+    let below = if text.is_empty() { "" } else { r#"<text src="text.txt" region="Text"/>"# };
+    let show = format!(
+        r#"<smil><head><layout><root-layout/><region id="Image" top="0" left="0" height="70%" width="100%" fit="meet"/><region id="Text" top="70%" left="0" height="30%" width="100%" fit="scroll"/></layout></head><body><par dur="10000ms"><img src="{name}" region="Image"/>{below}</par></body></smil>"#
+    );
+    add(b"application/smil\0", "show.smil", "show", show.as_bytes());
+    add(&[kind], name, "picture", picture);
+    if !text.is_empty() {
+        // in UTF-8
+        add(&[0x83, 0x81, 0xea], "text.txt", "text", text.as_bytes());
+    }
+    // the count of parts goes before them
+    let body = Pdu::read(&out)?.body.len();
+    out.insert(out.len() - body, if text.is_empty() { 2 } else { 3 });
+    (out.len() <= MAX_SIZE).then_some(out)
+}
+
 pub fn confirmation(transaction: &str, version: u8, result: Result<&str, u8>) -> Vec<u8> {
     let mut out = prefix(0x81, transaction, version);
     out.extend([0x92, result.err().unwrap_or(0x80)]);
@@ -327,6 +379,21 @@ mod tests {
         assert!(texts.iter().all(|t| t.fits() && t.read_header().port == Some(2948)));
         let push: Vec<_> = texts.iter().flat_map(|t| t.content()).copied().collect();
         assert_eq!(Pdu::read(&push[6..]).unwrap().kind(), Some(0x82));
+    }
+
+    #[test]
+    fn a_picture_is_read_as_it_was_written() {
+        let jpeg = [&[0xFF, 0xD8, 0xFF][..], &[7; 70_000]].concat();
+        for text in ["", "Gr\u{fc}\u{df}e \u{1F600}"] {
+            let data = picture(&jpeg, text, "abc", ["6368", "234567"], 1790000000).unwrap();
+            let pdu = Pdu::read(&data).unwrap();
+            let parts = pdu.parts().unwrap();
+            assert_eq!((pdu.kind(), pdu.recipients().unwrap().concat()), (Some(0x84), "234567".into()));
+            assert_eq!((parts[0].kind.as_str(), parts[1].kind.as_str(), parts[1].name.as_str(), parts[1].data), ("application/smil", "image/jpeg", "picture.jpg", &jpeg[..]));
+            assert_eq!(parts.get(2).and_then(|p| p.text.as_deref()).unwrap_or(""), text);
+        }
+        assert!(picture(b"hello", "", "abc", ["6368", "234567"], 1).is_none());
+        assert!(picture(&[&jpeg[..], &vec![0; MAX_SIZE]].concat(), "", "abc", ["6368", "234567"], 1).is_none());
     }
 
     #[test]

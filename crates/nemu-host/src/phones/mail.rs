@@ -843,6 +843,11 @@ impl Phones {
         self.folder.send(phone, Text::write(text, part_number()))
     }
 
+    /// Send a picture in a file, JPEG, PNG or GIF, with a text, as a multimedia message.
+    pub fn send_photo(&self, phone: &str, from: &Path, text: &str) -> Result<(), String> {
+        multimedia::send_photo(&self.folder, phone, from, text)
+    }
+
     /// Send a tune, in the text form RTTTL.
     pub fn send_tune(&self, phone: &str, tune: &str) -> Result<(), String> {
         let data = smart::tune_from_text(tune).ok_or("this is not a tune")?;

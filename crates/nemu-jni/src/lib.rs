@@ -1071,6 +1071,11 @@ fn sendFile(env, phone: JString<'l>, from: JString<'l>, name: JString<'l>, kind:
     begin(move |progress| work(progress).map(|()| String::new()))
 }
 
+fn sendPhoto(env, phone: JString<'l>, from: JString<'l>, content: JString<'l>) -> () {
+    let [phone, from, content] = [text(env, &phone)?, text(env, &from)?, text(env, &content)?];
+    Ok(list()?.send_photo(&phone, Path::new(&from), &content)?)
+}
+
 fn sendText(env, phone: JString<'l>, content: JString<'l>) -> () {
     let (phone, content) = (text(env, &phone)?, text(env, &content)?);
     Ok(list()?.send_text(&phone, &content)?)
