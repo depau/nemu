@@ -327,11 +327,19 @@ private abstract class Front {
 
 private class NemuWindow(val pages: Pages) : Front()
 
+private val SMALLEST = Dimension(360, 560)
+
 /** Its size, as it was left. */
 @Composable
 private fun rememberSize(preferences: Preferences, name: String): WindowState {
     val state = rememberWindowState(
-        size = remember { DpSize(preferences.float("width_$name", 1280f).dp, preferences.float("height_$name", 800f).dp) },
+        // A tiling desktop can make a window smaller than it may be.
+        size = remember {
+            DpSize(
+                preferences.float("width_$name", 1280f).coerceAtLeast(SMALLEST.width.toFloat()).dp,
+                preferences.float("height_$name", 800f).coerceAtLeast(SMALLEST.height.toFloat()).dp,
+            )
+        },
     )
     LaunchedEffect(state.size) {
         delay(300) // until the edge stands still
@@ -346,7 +354,7 @@ private fun rememberSize(preferences: Preferences, name: String): WindowState {
 private fun FrameWindowScope.Nemu(window: Front, desk: Desk, content: @Composable () -> Unit) {
     LaunchedEffect(Unit) {
         window.awt = this@Nemu.window
-        this@Nemu.window.minimumSize = Dimension(360, 560)
+        this@Nemu.window.minimumSize = SMALLEST
     }
     CompositionLocalProvider(LocalShortcuts provides COMMAND) { NemuTheme { WithApp(desk.about, desk.preferences, content) } }
 }
@@ -370,17 +378,18 @@ private fun NemuWindow(window: NemuWindow, desk: Desk) {
     }
 }
 
-/** What another program drops: a model file on the pages about models, a file to send on the Hub. */
+/** What another program drops: a model file on the pages about models, files to send on the Hub. */
 @OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
 @Composable
 private fun Modifier.takesDroppedFiles(pages: Pages, phones: Phones, ways: Ways): Modifier {
     val target = remember {
         object : DragAndDropTarget {
             override fun onDrop(event: DragAndDropEvent): Boolean {
-                val file = (event.dragData() as? DragData.FilesList)?.readFiles()?.firstOrNull() ?: return false
-                val path = File(URI(file)).path
-                if (pages.page == Page.Messages) pages.shared = Shared("", listOf(FileChosen(path)))
-                else pages.dropModelFile(path, phones, ways)
+                val dropped = (event.dragData() as? DragData.FilesList)?.readFiles()?.map { File(URI(it)) } ?: return false
+                val files = dropped.filter { it.isFile }
+                if (files.isEmpty()) pages.say("Folders cannot be dropped here")
+                else if (pages.page == Page.Messages) pages.shared = Shared("", files.map { FileChosen(it.path) })
+                else pages.dropModelFile(files.first().path, phones, ways)
                 return true
             }
         }

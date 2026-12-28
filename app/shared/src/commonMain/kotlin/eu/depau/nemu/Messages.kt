@@ -227,7 +227,7 @@ fun Messages(pages: Pages, store: Store, ways: Ways) {
         { forwarding = null }, confirmButton = { TextButton({ forwarding = null }) { Text("Cancel") } },
         title = { Text("Forward to") }, text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                if (store.all.isEmpty()) Text("There are no phones here. Add a phone on Home first.")
+                if (store.all.isEmpty()) Text("Add a phone first.")
                 for (entry in store.all) Column(Modifier.fillMaxWidth().clickable(role = Role.Button) {
                     forwarding = null
                     pages.work(null, "The message was not forwarded") {
@@ -489,7 +489,7 @@ private fun SendSheet(pages: Pages, store: Store, ways: Ways, shared: Shared?, c
         AlertDialog(close, confirmButton = { TextButton(close) { Text("Cancel") } }, title = { Text("Send to") }, text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 if (shared != null) Dim(if (onlyFiles) shared.files.joinToString { partName(it.name) } else shared.text.take(150))
-                if (store.all.isEmpty()) Text("There are no phones here. Add a phone on Home first.")
+                if (store.all.isEmpty()) Text("Add a phone first.")
                 for (one in store.all) {
                     val files = "bluetooth" in one.model.can
                     val on = store.running(one.id)?.status?.state?.on == true
