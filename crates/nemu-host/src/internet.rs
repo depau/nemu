@@ -1022,7 +1022,8 @@ mod tests {
         let mut phone = Phone::new(true);
         phone.internet.allowed = |_| true;
         let handle = phone.call(to);
-        while !matches!(phone.internet.calls[..], [Call { peer: Peer::Open(_), .. }]) {
+        // The server may pick up before the phone has heard so.
+        while !matches!(phone.internet.calls[..], [Call { peer: Peer::Open(_), .. }]) || !phone.sockets.get::<Socket>(handle).may_send() {
             phone.step();
         }
         let (mut stream, _) = server.accept().unwrap();
@@ -1063,9 +1064,16 @@ mod tests {
             phone.call(to);
             phone.step();
         }
+        // Other tests may have the workers, and then the phone asks again.
+        for _ in 0..5000 {
+            if phone.internet.calls.len() == CALLS { break; }
+            phone.step();
+            thread::sleep(Duration::from_micros(200));
+        }
         assert_eq!(phone.internet.calls.len(), CALLS);
         for i in 0..TALKS + 5 {
-            phone.send(at([127, 0, 0, 1], 40_000 + i as u16), b"x");
+            // No system gives these ports to the sockets of other tests.
+            phone.send(at([127, 0, 0, 1], 20_000 + i as u16), b"x");
         }
         assert!(phone.internet.talks.len() <= TALKS);
         for _ in 0..1000 {
