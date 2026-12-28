@@ -9,6 +9,9 @@ expect fun Modifier.excludeSystemGestures(): Modifier
 
 expect fun clipOf(text: String): ClipEntry
 
+/** What is in a clipboard entry, as plain text. */
+expect fun textOf(entry: ClipEntry): String
+
 /** Or throw [Refused]. */
 expect fun writeFile(path: String, bytes: ByteArray)
 

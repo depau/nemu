@@ -18,6 +18,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
@@ -118,6 +119,7 @@ class NativePhone internal constructor(
         var startError = status.startError
         var (lent, cableError) = status.lent to status.cableError
         var rings = status.rings
+        var inRange = status.inRange
         if (numbers[Native.TEXTS] != texts) {
             texts = numbers[Native.TEXTS]
             val new = Json.parseToJsonElement(Native.texts(handle)).jsonObject
@@ -130,6 +132,10 @@ class NativePhone internal constructor(
             val why = new.textOrNull("crash")
             if (why != crash && why != null) Faults.crashed(model.id, why)
             crash = why
+            inRange = (new["inRange"] as? JsonArray).orEmpty().map { other ->
+                val it = other.jsonObject
+                Reachable(it.text("id"), it.text("phone"), it.text("model"), it.text("device"), it.boolean("here"), it.boolean("paused"), it.boolean("connected"))
+            }
             new.textOrNull("notice")?.let {
                 if (!device.notice(it)) notices.trySend(it)
                 Native.dismissNotice(handle)
@@ -143,7 +149,7 @@ class NativePhone internal constructor(
             flags and Native.WANTS_CAMERA != 0, flags and Native.WANTS_MICROPHONE != 0,
             flags and Native.SOUNDS != 0, flags and Native.RESTS != 0, flags and Native.PAUSED_BY_USER != 0, rings,
             flags and Native.REFUSES_IMEI != 0, flags and Native.NEEDS_RESTART != 0,
-            startError, error, numbers[Native.NOT_SAVED], Cable.entries[numbers[Native.CABLE]], lent, cableError, flags and Native.CARD != 0,
+            startError, error, numbers[Native.NOT_SAVED], Cable.entries[numbers[Native.CABLE]], lent, cableError, flags and Native.CARD != 0, inRange,
         )
     }
 

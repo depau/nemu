@@ -67,6 +67,7 @@ fun Settings(pages: Pages, store: Store, ways: Ways) = SettingsPage("Settings", 
         ways.quickStart(it)
     }
     ways.leaving?.let { LeavingSettings(it) }
+    LinkedDevicesRow(pages, store)
     if (LocalShortcuts.current != null) Leads("Keyboard") { showKeys = true }
     Column(Modifier.fillMaxWidth().clickable(role = Role.Button) { pages.go(Page.Messages) }.padding(16.dp, 12.dp)) {
         Text("Messages to 6368", style = MaterialTheme.typography.bodyLarge)

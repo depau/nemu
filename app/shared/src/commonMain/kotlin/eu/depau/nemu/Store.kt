@@ -191,6 +191,64 @@ data class Entry(
     val card: Boolean = false,
     val cardFile: String = "",
     val number: String = "",
+    /** The USB Bluetooth adapter that it uses, "" for none. */
+    val adapter: String = "",
+)
+
+/** One network of this device, and whether phones may use it. */
+@Immutable
+data class Net(
+    /** "" when Nemu cannot recognise it again later and asks each time. */
+    val id: String = "",
+    val name: String,
+    /** "wifi", "ethernet", "sharing" or "vpn". */
+    val kind: String,
+    val address: String = "",
+    /** The user was not asked yet. */
+    val allowed: Boolean? = null,
+)
+
+/** What is set up about linked devices. */
+@Immutable
+class Linked(
+    /** The name that others see, "" for that of the system. */
+    val name: String,
+    /** Another device was added. */
+    val shared: Boolean,
+    val on: Boolean,
+    /** The networks that this device is in now. */
+    val networks: List<Net>,
+    /** All that the user has answered about. */
+    val known: List<Net>,
+)
+
+/** How showing or using a code goes on, "" when there is nothing. */
+@Immutable
+class Exchange(
+    /** `waiting`, `met`, `agreed`, `leave`, or one of the endings. */
+    val state: String,
+    val device: String = "",
+    val number: String = "",
+    /** Also the text for the QR code, on the side that shows. */
+    val link: String = "",
+    val secondsLeft: Int = 0,
+    val byUser: Boolean = false,
+    val network: String = "",
+)
+
+/** A USB Bluetooth adapter that is plugged in. */
+@Immutable
+class UsbAdapter(
+    val id: String,
+    val name: String,
+    /** This computer uses it for its own Bluetooth. */
+    val system: Boolean,
+    /** The ids of the phones that are to use it. */
+    val phones: List<String>,
+    /** Why it cannot be used: the kind and a sentence. */
+    val problem: Pair<String, String>? = null,
+    /** On Linux, a command for the terminal that helps. */
+    val line: String? = null,
 )
 
 /** Something that could not be done, with the reason in words for the user. [error] is a word for the app, if it makes a difference there. */
@@ -201,6 +259,8 @@ interface Store {
     /** Those that are on come first, then the one used last. */
     val all: List<Entry>
     val models: List<Model>
+    /** What is set up about linked devices, as far as Nemu knows it now. */
+    val linked: Linked?
     val messages: List<Message>
     val newMessages: Set<String>
     val messageError: String?
@@ -208,6 +268,27 @@ interface Store {
     suspend fun sawMessages()
     suspend fun deleteMessage(id: String)
     suspend fun forwardMessage(id: String, phone: String)
+
+    /** Read again what the host says about linked devices. */
+    suspend fun refreshLinked()
+
+    /** How showing or using a code goes on, or null. Quick; ask some times a second while a page is open. */
+    fun exchange(): Exchange?
+    suspend fun allowNetwork(net: Net, yes: Boolean)
+    suspend fun forgetNetwork(net: Net)
+    suspend fun setDeviceName(name: String)
+    suspend fun setRangeOn(on: Boolean)
+    suspend fun leaveRange()
+
+    /** Look for a device of the range at this address, too, for networks that keep devices apart. */
+    suspend fun enterAddress(address: String)
+    suspend fun showCode()
+    suspend fun useCode(link: String): Boolean
+    fun answerExchange(yes: Boolean)
+
+    /** What is not finished of a code ends. */
+    fun endExchange()
+    suspend fun adapters(): List<UsbAdapter>
 
     /** The phone if it is open, so that it can be on. */
     fun running(id: String): Phone?

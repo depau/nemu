@@ -12,6 +12,9 @@ import java.io.ByteArrayOutputStream
 
 actual fun Modifier.excludeSystemGestures() = systemGestureExclusion()
 actual fun clipOf(text: String) = ClipEntry(ClipData.newPlainText("", text))
+
+actual fun textOf(entry: ClipEntry): String =
+    entry.clipData.getItemAt(0)?.coerceToText(null)?.toString().orEmpty()
 actual fun ImageBitmap.png(): ByteArray =
     ByteArrayOutputStream().also { asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
 actual val onComputer = false

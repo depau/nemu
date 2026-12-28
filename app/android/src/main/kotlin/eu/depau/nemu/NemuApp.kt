@@ -68,7 +68,7 @@ class NemuApp : Application() {
         if (isSetUp) return
         isSetUp = true
         val bundled = withContext(Dispatchers.IO) { bundled() }
-        phones.setUp(dataDir, codeCacheDir, bundled, File(filesDir, "skins"), null)
+        phones.setUp(dataDir, codeCacheDir, bundled, File(filesDir, "skins"), Build.MODEL, null)
         // The firmware is in the phones' own folder now. The storage of the phone is taken at its first start.
         withContext(Dispatchers.IO) { bundled?.listFiles(File::isFile)?.forEach(File::delete) }
         settings.edit().putLong(BUNDLED, installed).apply()

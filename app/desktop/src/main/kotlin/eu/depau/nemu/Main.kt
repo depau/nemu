@@ -188,7 +188,12 @@ private class Desk(private val data: File) {
 
     /** Set up the phones, and open the first window. */
     suspend fun open(bundled: File?, start: Start) {
-        phones.setUp(data, cacheFolder(), bundled, File(data, "skins"), null)
+        val computer = try {
+            java.net.InetAddress.getLocalHost().hostName ?: ""
+        } catch (_: java.net.UnknownHostException) {
+            ""
+        }
+        phones.setUp(data, cacheFolder(), bundled, File(data, "skins"), computer, null)
         phones.translate(!start.noJit)
         phones.quickStart(start.quickStart || preferences.boolean(QUICK_START, false))
         follow(start)

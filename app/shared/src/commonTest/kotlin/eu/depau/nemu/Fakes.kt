@@ -132,6 +132,22 @@ class FakeStore(vararg entries: Entry) : Store {
     val on = mutableStateMapOf<String, FakePhone>()
     override var all by mutableStateOf(entries.toList())
     override var models by mutableStateOf(entries.map { it.model }.distinct().ifEmpty { listOf(RM561) })
+    override var linked by mutableStateOf<Linked?>(null)
+    var toAsk: Net? = null
+    override suspend fun refreshLinked() {}
+    override fun exchange(): Exchange? = null
+    override suspend fun allowNetwork(net: Net, yes: Boolean) = work("allow ${net.name} $yes")
+    override suspend fun forgetNetwork(net: Net) = work("forget ${net.name}")
+    override suspend fun setDeviceName(name: String) = work("device $name")
+    override suspend fun setRangeOn(on: Boolean) = work("range $on")
+    override suspend fun leaveRange() = work("leave")
+    override suspend fun enterAddress(address: String) = work("address $address")
+    override suspend fun showCode() = work("show")
+    override suspend fun useCode(link: String): Boolean { work("use $link"); return true }
+    override fun answerExchange(yes: Boolean) { log += "answer $yes" }
+    override fun endExchange() { log += "end" }
+    override suspend fun adapters() = allAdapters
+    var allAdapters by mutableStateOf(emptyList<UsbAdapter>())
     override var messages by mutableStateOf(emptyList<Message>())
     override var newMessages by mutableStateOf(emptySet<String>())
     override val messageError: String? = null

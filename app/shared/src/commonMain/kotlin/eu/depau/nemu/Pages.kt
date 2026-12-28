@@ -61,6 +61,11 @@ sealed interface Page {
     data object Skins : Page
     data object Settings : Page
     data object Messages : Page
+    data object LinkedDevices : Page
+    data object LinkDevice : Page
+
+    /** Which USB Bluetooth adapter a phone uses. */
+    data class Bluetooth(val id: String) : Page
     data object Models : Page
     data class OneModel(val id: String) : Page
     data class AddFirmware(val model: String) : Page
@@ -261,6 +266,25 @@ data class Ways(
     val quickStart: (Boolean) -> Unit,
     /** Null on a computer. */
     val leaving: Leaving? = null,
+
+    /** Only on Android: the precise location, for the name of a Wi-Fi. */
+    val location: LocationWays? = null,
+
+    /** Only on Android: its settings for Wi-Fi. */
+    val wifiSettings: (() -> Unit)? = null,
+
+    /** Only on Android: let the user allow a USB Bluetooth adapter. */
+    val askAdapter: (suspend (String) -> Boolean)? = null,
+)
+
+/** What Android alone can do about the location. */
+class LocationWays(
+    /** The question of Nemu, then Android's own; waits for the answer. */
+    val ask: suspend () -> Unit,
+    /** Whether the precise location is there now. */
+    val precise: () -> Boolean,
+    val appSettings: () -> Unit,
+    val locationSettings: () -> Unit,
 )
 
 /** The page of a window. [running] draws the phone; [phone] is the one to which a small window or a bar leads
@@ -308,6 +332,9 @@ fun PagesScreen(pages: Pages, store: Store, ways: Ways, phone: Phone?, modifier:
                         Page.Models -> Models(pages, store, ways)
                         is Page.OneModel -> model(page.id)?.let { OneModel(it, pages, store, ways) }
                         Page.Messages -> Messages(pages, store)
+                        Page.LinkedDevices -> LinkedDevices(pages, store, ways)
+                        Page.LinkDevice -> LinkDevice(pages, store)
+                        is Page.Bluetooth -> store.all.find { it.id == page.id }?.let { Bluetooth(it, pages, store, ways) }
                         is Page.AddFirmware -> model(page.model)?.let { AddFirmware(it, pages, store, ways) }
                         is Page.AllVersions -> model(page.model)?.let { AllVersions(it, pages, store) }
                         is Page.Installers -> model(page.model)?.let { Installers(it, pages, store) }

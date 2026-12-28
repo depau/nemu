@@ -85,6 +85,21 @@ class Model(
     val shape = width * pixel / height
 }
 
+/** Another phone that a running phone can reach over Bluetooth. */
+@Immutable
+data class Reachable(
+    /** Tells phones with the same names apart, and is another one after each start. */
+    val id: String,
+    val phone: String,
+    val model: String,
+    /** On this device, or the name of another one. */
+    val device: String,
+    val here: Boolean,
+    val paused: Boolean,
+    /** Their Bluetooth has a connection with this phone's. */
+    val connected: Boolean,
+)
+
 /** No limit: as fast as the device can. */
 const val NO_LIMIT = 1000
 
@@ -138,6 +153,8 @@ data class PhoneStatus(
     val cableError: String? = null,
     /** The memory card is in the phone. */
     val card: Boolean = false,
+    /** The other phones in Bluetooth range of this one, those of this device first. */
+    val inRange: List<Reachable> = emptyList(),
 ) {
     /** The display shows the picture. One without a light of its own does so also while the phone sleeps. */
     val shows get() = state == PhoneState.RUNNING || lit && (state == PhoneState.STARTING || state == PhoneState.SLEEPING)

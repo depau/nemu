@@ -116,6 +116,30 @@ private fun entry(json: JsonObject, models: List<Model>) = Entry(
     Identity(json.text("imei"), json.text("bluetooth"), json.text("serial"), json.text("longSerial")),
     card = json.boolean("card"), cardFile = json.text("cardFile"),
     number = json.text("number"),
+    json.text("number"), json.text("adapter"),
+)
+
+private fun net(json: JsonObject) = Net(
+    json.text("id"), json.text("name"), json.text("kind"), json.text("address"),
+    (json["allowed"] as? JsonPrimitive)?.let { it.booleanOrNull },
+)
+
+private fun linked(json: JsonObject) = Linked(
+    json.text("device"), json.boolean("shared"), json.boolean("on"),
+    json.list("networks").map { net(it.jsonObject) }, json.list("known").map { net(it.jsonObject) },
+)
+
+private fun exchange(json: JsonObject) = Exchange(
+    json.text("state"), json.text("device"), json.text("number"), json.text("link"),
+    json.long("secondsLeft").toInt(), json.boolean("byUser"), json.text("network"),
+)
+
+private fun adapter(json: JsonObject) = UsbAdapter(
+    json.text("id"), json.text("name"), json.boolean("system"),
+    json.texts("phones"), (json["problem"] as? JsonObject)?.let {
+        it.text("kind") to it.textOrNull("text").orEmpty()
+    },
+    (json["problem"] as? JsonObject)?.textOrNull("line"),
 )
 
 /** Wait for a job of the native side and return its result. If this is cancelled, so is the job. */
@@ -168,6 +192,8 @@ class Phones(private val scope: CoroutineScope) : Store {
         private set
     override var messageError by mutableStateOf<String?>(null)
         private set
+    override var linked by mutableStateOf<Linked?>(null)
+        private set
     private var mailJson = ""
 
     private suspend fun readMessages() {
@@ -201,9 +227,34 @@ class Phones(private val scope: CoroutineScope) : Store {
 
     override suspend fun forwardMessage(id: String, phone: String) = slowly { Native.forwardMessage(id, phone) }
 
+    override suspend fun refreshLinked() {
+        linked = linked(Json.parseToJsonElement(slowly { Native.range() }).jsonObject)
+    }
+
+    override fun exchange(): Exchange? {
+        val text = Native.exchange()
+        if (text.isEmpty()) return null
+        return exchange(Json.parseToJsonElement(text).jsonObject)
+    }
+
+    override suspend fun allowNetwork(net: Net, yes: Boolean) =
+        slowly { Native.allowNetwork(if (net.address.isNotEmpty()) net.address else net.id, yes) }
+
+    override suspend fun forgetNetwork(net: Net) = slowly { Native.forgetNetwork(net.id) }
+    override suspend fun setDeviceName(name: String) = slowly { Native.setDeviceName(name) }
+    override suspend fun setRangeOn(on: Boolean) = slowly { Native.setRangeOn(on) }
+    override suspend fun leaveRange() = slowly { Native.leaveRange() }
+    override suspend fun enterAddress(address: String) = slowly { Native.enterAddress(address) }
+    override suspend fun showCode() = slowly { Native.showCode() }
+    override suspend fun useCode(link: String) = slowly { Native.useCode(link) }
+    override fun answerExchange(yes: Boolean) = Native.answerExchange(yes)
+    override fun endExchange() = Native.endExchange()
+    override suspend fun adapters() =
+        Json.parseToJsonElement(slowly { Native.adapters() }).jsonArray.map { adapter(it.jsonObject) }
+
     override val all get() = entries.sortedBy { open[it.id]?.status?.state?.on != true }
 
-    suspend fun setUp(data: File, cache: File?, bundled: File?, addedSkins: File, legacy: String?) {
+    suspend fun setUp(data: File, cache: File?, bundled: File?, addedSkins: File, name: String, legacy: String?) {
         this.addedSkins = addedSkins
         slowly { Native.setUp(data.path, cache?.path, bundled?.path, legacy) }
         Faults.follow()
@@ -211,6 +262,7 @@ class Phones(private val scope: CoroutineScope) : Store {
         seenMessages = File(data, "messages-seen")
         seen = slowly { if (seenMessages.exists()) seenMessages.readLines().toSet() else emptySet() }
         readMessages()
+        Native.deviceName(name)
         scope.launch {
             for (change in changes("nemu-phones") { Native.waitForPhones(it, 60_000) }) read()
         }
@@ -387,6 +439,7 @@ class Phones(private val scope: CoroutineScope) : Store {
             if (new.bluetooth != old.bluetooth) put("bluetooth", new.bluetooth)
             if (new.serial != old.serial) put("serial", new.serial)
             if (new.longSerial != old.longSerial) put("longSerial", new.longSerial)
+            if (entry.adapter != before.adapter) put("adapter", entry.adapter)
         }
         if (fields.isEmpty()) return
         entries = entries.map { if (it.id == entry.id) entry else it } // at once on the screen
