@@ -31,7 +31,7 @@ The app for Android and computers is in `app/`; [app/README.md](app/README.md) s
 cd app && ./gradlew :desktop:run
 ```
 
-On Linux, building needs JDK 21, Rust, the headers of ALSA and udev (`alsa-lib` and `systemd-libs` on Arch, `libasound2-dev` and `libudev-dev` on Debian and Ubuntu), `rsvg-convert` and `resvg`.
+On Linux, building needs JDK 21, the Android SDK, Rust, the headers of ALSA and udev (`alsa-lib` and `systemd-libs` on Arch, `libasound2-dev` and `libudev-dev` on Debian and Ubuntu), `rsvg-convert` and `resvg`.
 
 - **Firmware:** the app asks for it. For the 2700 classic it needs three files of the same version: the program (`.mcusw`), the languages (`.ppm_…`) and the content (`.image_…`). Tested with 9.95, 9.97 and 9.98.
 - **Keys:** digits, arrows, Enter for the centre key, Q and E for the selection keys, C to call, Esc for the end key. F1 shows them all.

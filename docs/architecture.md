@@ -308,10 +308,9 @@ Other documents refer to these numbers.
       the flash (so the firmware, contacts and messages, too), the clock, and the card if
       wanted. A phone of a model that this Nemu does not know is refused by the model's name.
 15. **2026-12-27, user — in which networks phones find each other.** Nemu opens
-    itself only in networks that the author has allowed, not in every Wi-Fi;
-    the location permission is needed for that on Android, unless Wi-Fi Direct
-    is used instead, and a VPN is to be thought about.
-    - Nemu uses a network only if the author has allowed it. The one in which a
+    itself only in networks that its user has allowed, not in every Wi-Fi. On
+    Android this needs the permission for the location.
+    - Nemu uses a network only if its user has allowed it. The one in which a
       device is added counts as allowed; about any other he is asked once, and
       there is a list to remove from. Before the answer nothing listens there.
     - On Android a Wi-Fi is recognised by its name, which needs the permission
@@ -321,7 +320,7 @@ Other documents refer to these numbers.
     - On a computer: a Wi-Fi by its name from NetworkManager, others by the
       hardware address of the router. What cannot be recognised is asked about
       after each change.
-    - A VPN counts as a network that the author is asked about, with the hint
+    - A VPN counts as a network that the user is asked about, with the hint
       that others in it can see that Nemu runs.
     - No Wi-Fi Direct: in practice only between Android devices, with another
       permission, and it does not reach a computer.
