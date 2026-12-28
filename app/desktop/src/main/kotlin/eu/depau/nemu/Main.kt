@@ -364,27 +364,32 @@ private fun NemuWindow(window: NemuWindow, desk: Desk) {
     }, onKeyEvent = { it.back && window.pages.back() }) {
         Nemu(window, desk) {
             val ways = remember { desk.ways(window.pages) }
-            PagesScreen(window.pages, desk.phones, ways, null, Modifier.takesModelFiles(window.pages, desk.phones, ways)) {}
+            PagesScreen(window.pages, desk.phones, ways, null, Modifier.takesDroppedFiles(window.pages, desk.phones, ways)) {}
             if (showKeys) KeyboardDialog(desk.phones.models) { showKeys = false }
         }
     }
 }
 
-/** A model file can be dropped on the pages about models. */
+/** Any page takes what another program drops: a model file on the pages about models, any other file to send from the Hub. */
 @OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
 @Composable
-private fun Modifier.takesModelFiles(pages: Pages, phones: Phones, ways: Ways): Modifier {
+private fun Modifier.takesDroppedFiles(pages: Pages, phones: Phones, ways: Ways): Modifier {
     val target = remember {
         object : DragAndDropTarget {
             override fun onDrop(event: DragAndDropEvent): Boolean {
                 val file = (event.dragData() as? DragData.FilesList)?.readFiles()?.firstOrNull() ?: return false
-                pages.dropModelFile(File(URI(file)).path, phones, ways)
+                val path = File(URI(file)).path
+                if (phones.isModelFile(path)) pages.dropModelFile(path, phones, ways)
+                else pages.shared = Shared("", listOf(FileChosen(path)))
                 return true
             }
         }
     }
-    return dragAndDropTarget({ pages.page == Page.Models || pages.page is Page.OneModel }, target)
+    return dragAndDropTarget({ true }, target)
 }
+
+/** Whether this file is a model file of the user's own, which is added instead of sent. */
+private fun Phones.isModelFile(path: String) = models.any { model -> model.files.any { it.name == File(path).name } }
 
 /** The window of one phone. */
 private class PhoneWindow(val phone: NativePhone, desk: Desk) : Front() {
