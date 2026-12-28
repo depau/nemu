@@ -32,6 +32,8 @@ mod catalog;
 mod firmware;
 mod internet;
 mod https;
+mod simple;
+mod web;
 #[cfg(test)]
 mod fuzz;
 mod machine;

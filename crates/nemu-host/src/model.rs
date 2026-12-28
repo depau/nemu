@@ -177,6 +177,7 @@ pub(crate) fn can(model: &Model) -> Vec<&'static str> {
         ("serial", matches!(model.board, Board::Dct3(_))), // its service cable, over FBUS
         ("composer", matches!(model.board, Board::Dct3(_))),
         ("httpsProxy", model.fake_sim && matches!(model.board, Board::Rap(_))),
+        ("simplifyPages", model.fake_sim && matches!(model.board, Board::Rap(_))),
     ];
     can.into_iter().filter(|c| c.1).map(|c| c.0).collect()
 }

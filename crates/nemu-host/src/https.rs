@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use url::Url;
 
+use crate::web::Cookies;
+
 const HEADER: usize = 16 * 1024;
 const BODY: usize = 4 * 1024 * 1024;
 /// A request with both.
@@ -82,11 +84,13 @@ fn chunks(data: &[u8]) -> io::Result<Option<(usize, Vec<u8>)>> {
     }
 }
 
+pub(crate) type Headers = Vec<(String, Vec<u8>)>;
+
 pub(crate) struct Request {
-    method: String,
-    url: Url,
-    headers: Vec<(String, Vec<u8>)>,
-    body: Vec<u8>,
+    pub method: String,
+    pub url: Url,
+    pub headers: Headers,
+    pub body: Vec<u8>,
 }
 
 /// Parse one complete request. Do not retain bytes after its end.
@@ -162,13 +166,22 @@ fn connect(url: &Url, first: Option<SocketAddrV4>, allowed: fn(Ipv4Addr) -> bool
 
 // ring needs no C compiler for each target, as aws-lc does. It lacks only key exchanges against quantum computers.
 #[allow(deprecated)]
-fn roots() -> Arc<ClientConfig> {
+pub(crate) fn roots() -> Arc<ClientConfig> {
     let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     Arc::new(ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
         .with_safe_default_protocol_versions().expect("TLS versions").with_root_certificates(roots).with_no_client_auth())
 }
 
-fn read_response(stream: &mut dyn Stream, method: &str) -> io::Result<(u16, Vec<(String, Vec<u8>)>, Vec<u8>)> {
+/// An answer whose body is still to come.
+pub(crate) struct Opened {
+    code: u16,
+    headers: Headers,
+    /// The beginning of the body.
+    data: Vec<u8>,
+    stream: Box<dyn Stream>,
+}
+
+fn read_head(mut stream: Box<dyn Stream>) -> io::Result<Opened> {
     let start = Instant::now();
     let mut data = Vec::new();
     let mut buffer = [0; 8192];
@@ -197,31 +210,56 @@ fn read_response(stream: &mut dyn Stream, method: &str) -> io::Result<(u16, Vec<
         if n == 0 { return Err(bad()); }
         data.extend_from_slice(&buffer[..n]);
     };
-    let length: Vec<_> = headers.iter().filter(|(n, _)| n.eq_ignore_ascii_case("content-length")).collect();
-    let transfer: Vec<_> = headers.iter().filter(|(n, _)| n.eq_ignore_ascii_case("transfer-encoding")).collect();
-    if length.len() > 1 || transfer.len() > 1 || !length.is_empty() && !transfer.is_empty() { return Err(bad()); }
-    let chunked = transfer.first().is_some_and(|(_, v)| v.eq_ignore_ascii_case(b"chunked"));
-    if !transfer.is_empty() && !chunked { return Err(bad()); }
-    let wanted = match length.first() {
-        Some((_, v)) => Some(std::str::from_utf8(v).map_err(|_| bad())?.trim().parse::<usize>().map_err(|_| bad())?),
-        None => None,
-    };
-    if wanted.is_some_and(|n| n > BODY) { return Err(bad()); }
-    if headers.iter().any(|(n, v)| n.eq_ignore_ascii_case("content-encoding") && !v.eq_ignore_ascii_case(b"identity")) { return Err(bad()); }
-    if method == "HEAD" || code == 204 || code == 304 { return Ok((code, headers, vec![])); }
-    let mut data = data.split_off(end);
-    loop {
-        if chunked {
-            if let Some((_, body)) = chunks(&data)? { return Ok((code, headers, body)); }
-        } else if let Some(wanted) = wanted {
-            if data.len() >= wanted { data.truncate(wanted); return Ok((code, headers, data)); }
+    Ok(Opened { code, headers, data: data.split_off(end), stream })
+}
+
+impl Opened {
+    /// Empty if there is none.
+    pub(crate) fn header(&self, name: &str) -> &str {
+        self.headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).and_then(|(_, v)| std::str::from_utf8(v).ok()).unwrap_or_default()
+    }
+
+    /// The body as it comes, however long it is, while `to` takes it.
+    pub(crate) fn pass_on(mut self, mut to: impl FnMut(Vec<u8>) -> bool) {
+        let mut left = self.header("content-length").trim().parse::<u64>().unwrap_or(u64::MAX).saturating_sub(self.data.len() as u64);
+        let mut piece = [head(self.code, self.headers, None), self.data].concat();
+        while to(piece) && left > 0 {
+            piece = vec![0; 16 * 1024];
+            let Ok(n @ 1..) = self.stream.read(&mut piece) else { return };
+            piece.truncate(n);
+            left = left.saturating_sub(n as u64);
         }
-        if data.len() > BODY + HEADER || start.elapsed() >= TIME { return Err(bad()); }
-        let n = stream.read(&mut buffer)?;
-        if n == 0 {
-            return if wanted.is_none() && !chunked && data.len() <= BODY { Ok((code, headers, data)) } else { Err(bad()) };
+    }
+
+    pub(crate) fn whole(self, method: &str) -> io::Result<(u16, Headers, Vec<u8>)> {
+        let Opened { code, headers, mut data, mut stream } = self;
+        let start = Instant::now();
+        let mut buffer = [0; 8192];
+        let length: Vec<_> = headers.iter().filter(|(n, _)| n.eq_ignore_ascii_case("content-length")).collect();
+        let transfer: Vec<_> = headers.iter().filter(|(n, _)| n.eq_ignore_ascii_case("transfer-encoding")).collect();
+        if length.len() > 1 || transfer.len() > 1 || !length.is_empty() && !transfer.is_empty() { return Err(bad()); }
+        let chunked = transfer.first().is_some_and(|(_, v)| v.eq_ignore_ascii_case(b"chunked"));
+        if !transfer.is_empty() && !chunked { return Err(bad()); }
+        let wanted = match length.first() {
+            Some((_, v)) => Some(std::str::from_utf8(v).map_err(|_| bad())?.trim().parse::<usize>().map_err(|_| bad())?),
+            None => None,
+        };
+        if wanted.is_some_and(|n| n > BODY) { return Err(bad()); }
+        if headers.iter().any(|(n, v)| n.eq_ignore_ascii_case("content-encoding") && !v.eq_ignore_ascii_case(b"identity")) { return Err(bad()); }
+        if method == "HEAD" || code == 204 || code == 304 { return Ok((code, headers, vec![])); }
+        loop {
+            if chunked {
+                if let Some((_, body)) = chunks(&data)? { return Ok((code, headers, body)); }
+            } else if let Some(wanted) = wanted {
+                if data.len() >= wanted { data.truncate(wanted); return Ok((code, headers, data)); }
+            }
+            if data.len() > BODY + HEADER || start.elapsed() >= TIME { return Err(bad()); }
+            let n = stream.read(&mut buffer)?;
+            if n == 0 {
+                return if wanted.is_none() && !chunked && data.len() <= BODY { Ok((code, headers, data)) } else { Err(bad()) };
+            }
+            data.extend_from_slice(&buffer[..n]);
         }
-        data.extend_from_slice(&buffer[..n]);
     }
 }
 
@@ -283,16 +321,24 @@ pub(crate) fn fetch(mut request: Request, first: SocketAddrV4, allowed: fn(Ipv4A
 }
 
 fn fetch_with_roots(request: &mut Request, first: SocketAddrV4, allowed: fn(Ipv4Addr) -> bool, roots: Arc<ClientConfig>, cancel: &Cancel) -> io::Result<Vec<u8>> {
-    for hop in 0..=REDIRECTS {
-        let mut stream = connect(&request.url, (hop == 0).then_some(first), allowed, roots.clone(), cancel)?;
+    let (code, headers, body) = open(request, Some(first), allowed, roots, cancel, None)?.whole(&request.method)?;
+    Ok(answer(&request.method, code, headers, body))
+}
+
+/// Send `request` to `first`, or to where its address is, and follow redirects. `cookies`: the phone does not keep its own.
+pub(crate) fn open(request: &mut Request, mut first: Option<SocketAddrV4>, allowed: fn(Ipv4Addr) -> bool, roots: Arc<ClientConfig>, cancel: &Cancel, cookies: Option<&Mutex<Cookies>>) -> io::Result<Opened> {
+    for _ in 0..=REDIRECTS {
+        if let Some(cookies) = cookies { cookies.lock().unwrap().give(request); }
+        let mut stream = connect(&request.url, first.take(), allowed, roots.clone(), cancel)?;
         send(request, &mut *stream)?;
-        let (code, headers, body) = read_response(&mut *stream, &request.method)?;
-        if matches!(code, 301 | 302 | 303 | 307 | 308) {
-            let location = headers.iter().find(|(n, _)| n.eq_ignore_ascii_case("location")).ok_or_else(bad)?;
+        let mut opened = read_head(stream)?;
+        if let Some(cookies) = cookies { cookies.lock().unwrap().take(&request.url, &mut opened.headers); }
+        if matches!(opened.code, 301 | 302 | 303 | 307 | 308) {
+            let location = opened.headers.iter().find(|(n, _)| n.eq_ignore_ascii_case("location")).ok_or_else(bad)?;
             let next = request.url.join(std::str::from_utf8(&location.1).map_err(|_| bad())?).map_err(|_| bad())?;
             if !["http", "https"].contains(&next.scheme()) || !next.username().is_empty() || next.password().is_some() || request.url.scheme() == "https" && next.scheme() == "http" { return Err(bad()); }
             if request.url.origin() != next.origin() { request.headers.retain(|(n, _)| !n.eq_ignore_ascii_case("authorization") && !n.eq_ignore_ascii_case("cookie")); }
-            if code == 303 || matches!(code, 301 | 302) && request.method == "POST" {
+            if opened.code == 303 || matches!(opened.code, 301 | 302) && request.method == "POST" {
                 request.method = "GET".into();
                 request.body.clear();
                 request.headers.retain(|(n, _)| !n.eq_ignore_ascii_case("content-type") && !n.eq_ignore_ascii_case("content-encoding"));
@@ -300,20 +346,33 @@ fn fetch_with_roots(request: &mut Request, first: SocketAddrV4, allowed: fn(Ipv4
             request.url = next;
             continue;
         }
-        let length = if request.method == "HEAD" {
-            headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-                .and_then(|(_, value)| std::str::from_utf8(value).ok()).and_then(|s| s.trim().parse::<usize>().ok()).unwrap_or(0)
-        } else { body.len() };
-        let mut out = format!("HTTP/1.0 {code} Response\r\nContent-Length: {length}\r\nConnection: close\r\n").into_bytes();
-        for (name, value) in headers {
-            if ["connection", "transfer-encoding", "content-length", "strict-transport-security"].iter().any(|n| name.eq_ignore_ascii_case(n)) { continue; }
-            if name.eq_ignore_ascii_case("set-cookie") && value.split(|b| *b == b';').skip(1).any(|p| p.trim_ascii().eq_ignore_ascii_case(b"secure")) { continue; }
-            out.extend_from_slice(name.as_bytes()); out.extend_from_slice(b": "); out.extend_from_slice(&value); out.extend_from_slice(b"\r\n");
-        }
-        out.extend_from_slice(b"\r\n"); out.extend_from_slice(&body);
-        return Ok(out);
+        return Ok(opened);
     }
     Err(bad())
+}
+
+/// `length`: of a body that is here as a whole, and so not in chunks any more.
+fn head(code: u16, headers: Headers, length: Option<usize>) -> Vec<u8> {
+    let mut out = match length {
+        Some(length) => format!("HTTP/1.0 {code} Response\r\nContent-Length: {length}\r\nConnection: close\r\n"),
+        None => format!("HTTP/1.1 {code} Response\r\nConnection: close\r\n"),
+    }.into_bytes();
+    for (name, value) in headers {
+        if ["connection", "strict-transport-security"].iter().any(|n| name.eq_ignore_ascii_case(n)) { continue; }
+        if length.is_some() && ["transfer-encoding", "content-length"].iter().any(|n| name.eq_ignore_ascii_case(n)) { continue; }
+        if name.eq_ignore_ascii_case("set-cookie") && value.split(|b| *b == b';').skip(1).any(|p| p.trim_ascii().eq_ignore_ascii_case(b"secure")) { continue; }
+        out.extend_from_slice(name.as_bytes()); out.extend_from_slice(b": "); out.extend_from_slice(&value); out.extend_from_slice(b"\r\n");
+    }
+    out.extend_from_slice(b"\r\n");
+    out
+}
+
+pub(crate) fn answer(method: &str, code: u16, headers: Headers, body: Vec<u8>) -> Vec<u8> {
+    let length = if method == "HEAD" {
+        headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+            .and_then(|(_, value)| std::str::from_utf8(value).ok()).and_then(|s| s.trim().parse::<usize>().ok()).unwrap_or(0)
+    } else { body.len() };
+    [head(code, headers, Some(length)), body].concat()
 }
 
 #[cfg(test)]
@@ -433,8 +492,8 @@ mod tests {
 
     #[test]
     fn informational_response_precedes_final_response() {
-        let mut input = io::Cursor::new(b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec());
-        let (code, _, body) = read_response(&mut input, "GET").unwrap();
+        let input = io::Cursor::new(b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec());
+        let (code, _, body) = read_head(Box::new(input)).unwrap().whole("GET").unwrap();
         assert_eq!((code, body.as_slice()), (200, &b"ok"[..]));
     }
 
@@ -444,8 +503,8 @@ mod tests {
             &b"HTTP/1.1 200 OK\r\nContent-Length: 4194305\r\n\r\n"[..],
             &b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 0\r\n\r\n"[..],
         ] {
-            let mut input = io::Cursor::new(response.to_vec());
-            assert!(read_response(&mut input, "GET").is_err());
+            let input = io::Cursor::new(response.to_vec());
+            assert!(read_head(Box::new(input)).unwrap().whole("GET").is_err());
         }
     }
 

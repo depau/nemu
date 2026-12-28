@@ -204,6 +204,12 @@ No code of these projects is in Nemu. What it knows from them is named where it 
 - Licence: named for each picture in `docs/design/nhm5.md`
 - What: Smial, Michael Brandtner, Beamish4, Asimzb, Multicherry, Rtz and BosnaIHercegovinaYT photographed the 3310. The skin was measured on their pictures
 
+### LegacyProxy
+
+- Link: https://github.com/zenwheel/legacyproxy
+- Licence: MIT
+- What: inspiration for the optional page simplifier for old phone browsers. No code was copied
+
 ## Libraries
 
 The Rust crates and their licences are in the metadata of Cargo: `cargo metadata --locked`. The app also uses

@@ -13,7 +13,7 @@
 use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpStream, ToSocketAddrs, UdpSocket};
-use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, TryRecvError};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -25,6 +25,8 @@ use smoltcp::phy::{Checksum, ChecksumCapabilities, Device, DeviceCapabilities, M
 use smoltcp::socket::tcp::{self, Socket, SocketBuffer};
 use smoltcp::time::Instant;
 use smoltcp::wire::{HardwareAddress, IpAddress, IpCidr, IpListenEndpoint, IpProtocol, Ipv4Packet, Ipv4Repr, TcpPacket, UdpPacket, UdpRepr};
+
+use crate::web::{Session, Way};
 
 /// Connections that the phone can have at once: a browser of its time opens 2 to 4 for a page.
 const CALLS: usize = 32;
@@ -171,8 +173,9 @@ impl Device for Wire {
 enum Peer {
     /// Nemu itself; the request so far.
     Page(local::Local),
-    ProxyRequest { request: Vec<u8>, to: SocketAddrV4, allowed: fn(Ipv4Addr) -> bool, threads: Arc<()> },
-    ProxyWaiting(ProxyJob),
+    ProxyRequest { request: Vec<u8>, to: SocketAddrV4, allowed: fn(Ipv4Addr) -> bool, threads: Arc<()>, web: Option<Arc<Session>> },
+    /// And what goes to the phone now, and how much of it is there.
+    ProxyWaiting(ProxyJob, Vec<u8>, usize),
     ProxyAnswer(Vec<u8>, usize),
     Calling(Receiver<Option<TcpStream>>),
     Open(TcpStream),
@@ -208,6 +211,8 @@ pub(crate) struct Internet {
     on: bool,
     /// The port on which [`https`](crate::https) follows redirects, if it may.
     proxy: Option<u16>,
+    /// The pages, if they are made simple.
+    web: Option<Arc<Session>>,
     centre: Option<Centre>,
     wire: Wire,
     stack: Interface,
@@ -227,10 +232,10 @@ pub(crate) struct Internet {
 impl Internet {
     /// `on`: the phone's user wants the internet. Otherwise there is only the page.
     pub fn new(on: bool) -> Self {
-        Self::with_proxy(on, false)
+        Self::with_proxy(on, false, false)
     }
 
-    pub fn with_proxy(on: bool, proxy: bool) -> Self {
+    pub fn with_proxy(on: bool, proxy: bool, simplify: bool) -> Self {
         let mut wire = Wire::default();
         let mut stack = Interface::new(Config::new(HardwareAddress::Ip), &mut wire, Instant::ZERO);
         stack.update_ip_addrs(|addresses| addresses.push(IpCidr::new(IpAddress::Ipv4(NEMU), 24)).unwrap());
@@ -239,7 +244,8 @@ impl Internet {
         stack.routes_mut().add_default_ipv4_route(NEMU).unwrap();
         Internet {
             on,
-            proxy: proxy.then_some(HTTP),
+            proxy: (proxy || simplify).then_some(HTTP),
+            web: (on && simplify).then(Arc::default),
             centre: None,
             wire,
             stack,
@@ -260,7 +266,7 @@ impl Internet {
     /// The phone's connection has ended: hang up everywhere.
     pub fn reset(&mut self) {
         if self.asked || !self.calls.is_empty() || !self.talks.is_empty() || !self.wire.to_phone.is_empty() {
-            *self = Internet { centre: self.centre.take(), threads: self.threads.clone(), allowed: self.allowed, proxy: self.proxy, ..Internet::new(self.on) };
+            *self = Internet { centre: self.centre.take(), threads: self.threads.clone(), allowed: self.allowed, proxy: self.proxy, web: self.web.clone(), ..Internet::new(self.on) };
         }
     }
 
@@ -366,8 +372,8 @@ impl Internet {
         // Without the internet, the page is everywhere and says so.
         let peer = if to.port() == HTTP && (*to.ip() == NEMU || !self.on) {
             Peer::Page(local::Local::new(*to.ip() == NEMU))
-        } else if self.on && self.proxy == Some(to.port()) && (self.allowed)(*to.ip()) {
-            Peer::ProxyRequest { request: vec![], to, allowed: self.allowed, threads: self.threads.clone() }
+        } else if self.on && self.proxy == Some(to.port()) && (self.allowed)(*to.ip()) || self.web.is_some() && *to.ip() == NEMU && to.port() == crate::web::PORT {
+            Peer::ProxyRequest { request: vec![], to, allowed: self.allowed, threads: self.threads.clone(), web: self.web.clone() }
         } else if self.on && Arc::strong_count(&self.threads) <= THREADS && (self.allowed)(*to.ip()) {
             let Some(permit) = Worker::take() else { return };
             let (sender, receiver) = channel();
@@ -435,7 +441,7 @@ impl Internet {
     fn question(&mut self, port: u16, query: &[u8]) {
         let Some(question) = Question::read(query) else { return };
         let from = SocketAddrV4::new(NEMU, DNS);
-        let own = question.name.eq_ignore_ascii_case("nemu") || !self.on;
+        let own = question.name.eq_ignore_ascii_case("nemu") || !self.on || self.web.is_some() && question.name.to_ascii_lowercase().ends_with(crate::web::SUFFIX);
         if own || !question.wants_address {
             let answer = question.answer(Some(if own { vec![NEMU] } else { vec![] }));
             return self.wire.to_phone.push_back(datagram(from, port, &answer));
@@ -471,7 +477,7 @@ impl Peer {
             Peer::Page(request) => {
                 if !request.poll(socket, on, centre) { *self = Peer::Gone; }
             }
-            Peer::ProxyRequest { request, to, allowed, threads } => {
+            Peer::ProxyRequest { request, to, allowed, threads, web } => {
                 while socket.can_recv() {
                     let _ = socket.recv(|data| (data.len(), request.extend_from_slice(data)));
                 }
@@ -481,15 +487,19 @@ impl Peer {
                               *self = Peer::ProxyAnswer(b"HTTP/1.0 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_vec(), 0);
                               return;
                           };
-                        let (sender, receiver) = channel();
-                        let (to, allowed, thread) = (*to, *allowed, threads.clone());
+                        // a download waits for the phone
+                        let (sender, receiver) = sync_channel(2);
+                        let (to, allowed, thread, web) = (*to, *allowed, threads.clone(), web.clone());
                         let cancel = Arc::new(crate::https::Cancel::default());
                         let worker_cancel = cancel.clone();
                         if thread::Builder::new().name("nemu-https".into()).spawn(move || {
                               let (_thread, _permit) = (thread, permit);
-                              let _ = sender.send(crate::https::fetch(parsed, to, allowed, &worker_cancel));
+                              match web {
+                                  Some(web) => web.fetch(parsed, &Way { first: to, allowed, cancel: &worker_cancel }, &sender),
+                                  None => { let _ = sender.send(crate::https::fetch(parsed, to, allowed, &worker_cancel)); }
+                              }
                         }).is_ok() {
-                            *self = Peer::ProxyWaiting(ProxyJob { answer: receiver, cancel });
+                            *self = Peer::ProxyWaiting(ProxyJob { answer: receiver, cancel }, vec![], 0);
                         } else {
                             socket.abort();
                         }
@@ -501,11 +511,22 @@ impl Peer {
                     Ok(None) => {}
                 }
             }
-            Peer::ProxyWaiting(result) => match result.answer.try_recv() {
-                Ok(answer) => *self = Peer::ProxyAnswer(answer, 0),
-                Err(TryRecvError::Disconnected) => socket.abort(),
-                Err(TryRecvError::Empty) => {}
-            },
+            Peer::ProxyWaiting(result, piece, sent) => {
+                if *sent == piece.len() {
+                    match result.answer.try_recv() {
+                        Ok(next) => (*piece, *sent) = (next, 0),
+                        Err(TryRecvError::Disconnected) => {
+                            socket.close();
+                            *self = Peer::Gone;
+                            return;
+                        }
+                        Err(TryRecvError::Empty) => {}
+                    }
+                }
+                if socket.can_send() {
+                    if let Ok(n) = socket.send_slice(&piece[*sent..]) { *sent += n; }
+                }
+            }
             Peer::ProxyAnswer(answer, sent) => {
                 if socket.can_send() {
                     if let Ok(n) = socket.send_slice(&answer[*sent..]) { *sent += n; }
@@ -933,6 +954,24 @@ mod tests {
         phone.now += TALK_ENDS;
         phone.step();
         assert!(phone.internet.talks.is_empty());
+    }
+
+    #[test]
+    fn simple_pages_come_from_nemu_only_when_wanted() {
+        let own = SocketAddrV4::new(NEMU, crate::web::PORT);
+        let ask = b"GET /part/0/0 HTTP/1.1\r\nHost: nemu:81\r\nAccept: text/html\r\n\r\n";
+        let mut phone = Phone::new(true);
+        assert!(phone.internet.proxy.is_none() && phone.internet.web.is_none());
+        phone.internet = Internet::with_proxy(true, false, true);
+        assert!(phone.internet.proxy == Some(HTTP));
+        let answer = phone.talk(own, ask);
+        assert!(String::from_utf8_lossy(&answer).contains("does not have this page any more"), "{answer:?}");
+        let web = phone.internet.web.clone().unwrap();
+        phone.internet.reset();
+        assert!(Arc::ptr_eq(&web, phone.internet.web.as_ref().unwrap()), "the next connection finds the other parts");
+        phone.internet.switch_off();
+        assert!(phone.internet.web.is_none());
+        assert!(Internet::with_proxy(false, false, true).web.is_none());
     }
 
     #[test]

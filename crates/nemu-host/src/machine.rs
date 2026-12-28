@@ -465,7 +465,7 @@ impl Machine {
                 }
             }
         }
-        Ok(Self { machine: Rap(Box::new(machine)), internet: Internet::with_proxy(settings.internet, settings.https_proxy), started: false, received: 0, lag })
+        Ok(Self { machine: Rap(Box::new(machine)), internet: Internet::with_proxy(settings.internet, settings.https_proxy, settings.simplify_pages), started: false, received: 0, lag })
     }
 
     pub fn set_message_centre(&mut self, centre: Option<crate::phones::Centre>) {
