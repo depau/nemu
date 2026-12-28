@@ -582,6 +582,31 @@ class Phones(private val scope: CoroutineScope) : Store {
         DevicePower(battery.takeIf { it >= 0 }, bars.takeIf { it >= 0 }, charger != 0, headset.takeIf { it >= 0 }?.let { it != 0 })
     }
 
+    override suspend fun stations(): RadioStations {
+        val json = Json.parseToJsonElement(slowly { Native.stationsList() }).jsonObject
+        val stations = json.list("stations").map {
+            val station = it.jsonObject
+            RadioStation(station.double("mhz"), station.text("name"), station.text("stream"))
+        }
+        return RadioStations(stations, json.boolean("own"))
+    }
+
+    override suspend fun putStations(stations: List<RadioStation>) {
+        slowly { Native.stationsPut(buildJsonObject {
+            put("format", 1)
+            put("stations", JsonArray(stations.map { buildJsonObject {
+                put("mhz", it.mhz); put("name", it.name); put("stream", it.stream)
+            } }))
+        }.toString()) }
+    }
+
+    override suspend fun ownStations() = slowly { Native.stationsOwn() }
+
+    override suspend fun tryStation(stream: String): String = slowly { Native.tryStation(stream) }
+
+    /** The frequency of a station, as the native side writes it: 90.6, not "90.6". */
+    private fun JsonObject.double(name: String) = (this[name] as? JsonPrimitive)?.content?.toDoubleOrNull() ?: 0.0
+
     override fun oddities(identity: Identity): Oddities {
         val odd = Native.oddities(identity.imei, identity.bluetooth, identity.serial, identity.longSerial)
         return Oddities(odd and Numbers.IMEI_LOCKS != 0, odd and Numbers.IMEI_ODD != 0, odd and Numbers.BLUETOOTH_ODD != 0)

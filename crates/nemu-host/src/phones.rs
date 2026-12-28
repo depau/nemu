@@ -840,6 +840,41 @@ impl Phones {
         Ok(id)
     }
 
+    /// What the FM radio plays, and whether a list of the user's own is there: as JSON,
+    /// `{"own": false, "stations": [{"mhz": 90.6, "name": "RAI 1", "stream": "…"}, …]}`. What a phone
+    /// hears is `crate::radio::stations`; `own` is true whenever there is such a file, also one
+    /// that is damaged, so that the user can go back to Nemu's own.
+    pub fn stations(&self) -> Value {
+        let stations = crate::radio::stations(&self.folder.data);
+        let own = self.folder.data.join("stations.json").exists();
+        crate::radio::shown(&stations, own)
+    }
+
+    /// The new list, as `stations.json` in form. A wrong entry is a reason for the user; only then
+    /// is the whole of it taken, at once, and a phone hears it from its next start.
+    pub fn set_stations(&self, json: &str) -> Result<(), String> {
+        let stations = crate::radio::checked(json)?;
+        let bytes = crate::radio::saved(&stations).to_string();
+        let _lock = self.folder.lock()?;
+        storage::replace(&self.folder.data.join("stations.json"), bytes.as_bytes()).map_err(failed)
+    }
+
+    /// Back to the stations of Nemu itself: the user's file is deleted. A phone hears it from its
+    /// next start.
+    pub fn own_stations(&self) -> Result<(), String> {
+        let _lock = self.folder.lock()?;
+        let file = self.folder.data.join("stations.json");
+        match fs::remove_file(&file) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            other => other.map_err(failed),
+        }
+    }
+
+    /// Whether this stream can be heard: a sentence. Waits for at most a few seconds.
+    pub fn try_station(&self, stream: &str) -> String {
+        crate::radio::try_address(stream)
+    }
+
     /// `fields` has some of the names in [`FIELDS`].
     pub fn change(&self, id: &str, fields: &Map<String, Value>) -> Result<(), String> {
         for (name, value) in fields {
@@ -1280,6 +1315,37 @@ mod tests {
         let mut byte = [0];
         io::Read::read_exact(&mut File::open(state.join("nor.bin")).unwrap(), &mut byte).unwrap();
         byte[0]
+    }
+
+    /// The list of the radio, written and taken back.
+    #[test]
+    fn stations_can_be_changed_and_brought_back() {
+        let temp = Temp::new("stations");
+        let phones = phones(&temp);
+        let first = phones.stations();
+        assert_eq!(first["own"], json!(false));
+        assert_eq!(first["stations"].as_array().unwrap().len(), 7);
+
+        // a wrong one is refused, and nothing is written
+        let wrong = r#"{"format": 1, "stations": [{"mhz": 98.0, "name": "A", "stream": "https://a/"}]}"#;
+        assert!(phones.set_stations(r#"{"stations": []}"#).is_err());
+        assert!(phones.set_stations(r#"{"format": 1, "stations": [{"mhz": 150.0, "name": "A", "stream": "https://a/"}]}"#).is_err());
+        assert!(!temp.0.join("stations.json").exists());
+
+        // the whole list at once, and the phone hears it from its next start
+        phones.set_stations(wrong).unwrap();
+        assert_eq!(phones.stations()["own"], json!(true));
+        let second = phones.stations();
+        assert_eq!(second["stations"].as_array().unwrap().len(), 1);
+        assert_eq!(second["stations"][0]["name"], json!("A"));
+        assert!(fs::read_to_string(temp.0.join("stations.json")).unwrap().contains("98.0"));
+
+        // back to Nemu's own, written file deleted
+        phones.own_stations().unwrap();
+        let third = phones.stations();
+        assert_eq!(third["own"], json!(false));
+        assert_eq!(third["stations"], first["stations"]);
+        phones.own_stations().unwrap(); // there is nothing to delete, and that is all right
     }
 
     #[test]

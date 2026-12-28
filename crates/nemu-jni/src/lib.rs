@@ -1055,6 +1055,24 @@ fn messages(env) -> JString<'l> {
     Ok(env.new_string(list()?.messages().to_string())?)
 }
 
+fn stationsList(env) -> JString<'l> {
+    Ok(env.new_string(list()?.stations().to_string())?)
+}
+
+fn stationsPut(env, stations: JString<'l>) -> () {
+    let stations = text(env, &stations)?;
+    Ok(list()?.set_stations(&stations)?)
+}
+
+fn stationsOwn(env) -> () {
+    Ok(list()?.own_stations()?)
+}
+
+fn tryStation(env, stream: JString<'l>) -> JString<'l> {
+    let stream = text(env, &stream)?;
+    Ok(env.new_string(list()?.try_station(&stream))?)
+}
+
 fn message(env, id: JString<'l>) -> JString<'l> {
     let id = text(env, &id)?;
     Ok(env.new_string(list()?.message(&id)?.to_string())?)

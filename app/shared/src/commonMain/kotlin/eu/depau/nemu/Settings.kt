@@ -84,7 +84,9 @@ fun Settings(pages: Pages, store: Store, ways: Ways) = SettingsPage("Settings", 
             }
         }
     }
+
     PageGroup(null) { Leads("About Nemu", "Version, licences and problem reports") { pages.go(Page.About) } }
+
     if (showKeys) KeyboardDialog(store.models) { showKeys = false }
 }
 

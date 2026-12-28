@@ -276,6 +276,25 @@ class RealText(
     val part: List<Int>?,
 )
 
+/** What the FM radio of a phone plays. */
+@Immutable
+data class RadioStation(
+    /** 87.5 to 108. */
+    val mhz: Double,
+    /** Up to 8 plain letters, shown on the phone with RDS on. */
+    val name: String,
+    /** The address of an MP3 stream, `http://` or `https://`. */
+    val stream: String,
+)
+
+/** The stations of the radio, and whether they are the user's own or Nemu's. */
+@Immutable
+class RadioStations(
+    val stations: List<RadioStation>,
+    /** There is a file of the user's own, so that "Back to Nemu's own stations" is there. */
+    val own: Boolean,
+)
+
 /** Something that could not be done, with the reason in words for the user. [error] is a word for the app, if it makes a difference there. */
 class Refused(val reason: String, val error: String = "") : Exception(reason)
 
@@ -406,4 +425,17 @@ interface Store {
 
     /** What phones that follow this device show. */
     fun device(): DevicePower
+
+    /** What the FM radio of a phone plays, and whether the list is the user's own. Slow. */
+    suspend fun stations(): RadioStations
+
+    /** Take a whole new list of stations. Throws [Refused] with the reason when one of them is not
+     *  right, and then nothing is changed. Slow. */
+    suspend fun putStations(stations: List<RadioStation>)
+
+    /** Back to Nemu's own stations, from the next start of a phone. Slow. */
+    suspend fun ownStations()
+
+    /** Whether this stream can be heard, as a sentence for the user. Wait for a few seconds. Slow. */
+    suspend fun tryStation(stream: String): String
 }

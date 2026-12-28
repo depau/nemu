@@ -17,6 +17,17 @@ val RM561 = Model("RM-561", "Nokia 2700 classic", 240, 320, (Key.entries - Key.M
 val NHM5 = Model("NHM-5", "Nokia 3310", 84, 48, (Key.entries - setOf(Key.LEFT, Key.RIGHT, Key.CENTRE, Key.SOFT_LEFT, Key.SOFT_RIGHT, Key.CALL)).associateWith { it.ordinal },
     can = setOf("serial"), battery = BatteryLimits(140..6500, 3100, 3200, 480))
 
+/** Nemu's own stations, as the host knows them. */
+val nemuStations = listOf(
+    RadioStation(88.7, "BBC WS", "http://stream.live.vc.bbcmedia.co.uk/bbc_world_service"),
+    RadioStation(90.6, "RAI 1", "https://icestreaming.rai.it/1.mp3"),
+    RadioStation(93.7, "PARADISE", "http://stream.radioparadise.com/mp3-128"),
+    RadioStation(96.5, "CLASSIC", "https://stream.srg-ssr.ch/m/rsc_de/mp3_128"),
+    RadioStation(99.4, "RAI 3", "https://icestreaming.rai.it/3.mp3"),
+    RadioStation(101.7, "JAZZ", "https://stream.srg-ssr.ch/m/rsj/mp3_128"),
+    RadioStation(105.1, "FIP", "https://icecast.radiofrance.fr/fip-midfi.mp3"),
+)
+
 /** A phone without the native side. What it is told to do is in [log]. */
 class FakePhone(state: PhoneState = PhoneState.RUNNING, override val model: Model = RM561) : Phone {
     val log = mutableListOf<String>()
@@ -288,6 +299,25 @@ class FakeStore(vararg entries: Entry) : Store {
         work("delete ${entry.id}")
         all -= entry
     }
+    /** What the FM radio plays. */
+    var radioStations by mutableStateOf(RadioStations(nemuStations, own = false))
+    override suspend fun stations() = radioStations
+    override suspend fun putStations(stations: List<RadioStation>) {
+        work("stations ${stations.joinToString { "${it.mhz} ${it.name}" }}")
+        radioStations = RadioStations(stations, own = true)
+    }
+    override suspend fun ownStations() {
+        work("stations own")
+        radioStations = RadioStations(nemuStations, own = false)
+    }
+
+    /** What the next try of a stream answers. */
+    var triedStream: String = "It answers with an MP3 stream."
+    override suspend fun tryStation(stream: String): String {
+        work("try $stream")
+        return triedStream
+    }
+
     override suspend fun freeName(wanted: String) = "$wanted 2"
     override suspend fun newIdentity(model: Model) = Identity("004400001234564", "02:11:22:AA:BB:CC", "NEM000001", "NEMU00000000001")
     var devicePower by mutableStateOf(DevicePower(82, 3, false))

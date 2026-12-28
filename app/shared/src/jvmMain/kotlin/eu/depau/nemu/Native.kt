@@ -763,6 +763,36 @@ internal object Native {
     external fun messages(): String
 
     /**
+     * What the FM radio of a phone plays, and whether the list is the user's own, as JSON:
+     * ```
+     * {"own": false, "stations": [{"mhz": 90.6, "name": "RAI 1", "stream": "https://…"}, …]}
+     * ```
+     * The stations of Nemu's own are there until a file of the user's takes their place, from the
+     * next start of a phone. Slow.
+     */
+    @Throws(IOException::class)
+    external fun stationsList(): String
+
+    /**
+     * Take a whole new list of stations, written over what there was. The same form as the file
+     * `stations.json`: `{"format": 1, "stations": [{"mhz": 90.6, "name": "RAI 1", "stream": …}, …]}`.
+     * Throws if an entry is not right; nothing is changed then. Slow.
+     */
+    @Throws(IOException::class)
+    external fun stationsPut(stations: String)
+
+    /** Delete the user's list of stations, so that the phones play Nemu's own again from their next start. Slow. */
+    @Throws(IOException::class)
+    external fun stationsOwn()
+
+    /**
+     * Whether this stream can be heard: a sentence about what it answered, such as
+     * "It answers with an MP3 stream.". Waits for at most a few seconds. Slow.
+     */
+    @Throws(IOException::class)
+    external fun tryStation(stream: String): String
+
+    /**
      * One of [messages], with what is needed to show it. A tune has `"notes": [[523.25, 281], [0, 19], …]`, the
      * frequency in Hz, 0 for a pause, and milliseconds, and `rtttl`, the same as a text for a file. A picture has `width`, `height` and `dots`, hexadecimal
      * digits with one bit for each dark dot, the highest bit first; each row begins with a new octet.

@@ -9,6 +9,7 @@ use std::collections::VecDeque;
 use std::io::{self, Read};
 use std::net::Ipv4Addr;
 use std::path::Path;
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -16,7 +17,7 @@ use std::time::Duration;
 use nanomp3_core::{Decoder, MAX_SAMPLES_PER_FRAME};
 use nemu_core::{Event, Output, SAMPLE_RATE};
 use nemu_family_rap::tuner;
-use serde_json::Value;
+use serde_json::{json, Value};
 use url::Url;
 
 use crate::https::{self, Cancel};
@@ -26,6 +27,13 @@ pub(crate) struct Station {
     khz: u32,
     name: String,
     stream: Url,
+}
+
+impl Station {
+    /// As it is shown: 90.6 for 90_600 kHz.
+    pub(crate) fn mhz(&self) -> f64 {
+        self.khz as f64 / 1000.0
+    }
 }
 
 /// Stations nearer than this, in kHz, are the same.
@@ -55,6 +63,92 @@ fn parse(text: &str) -> Option<Vec<Station>> {
         Some(Station { khz, name: entry["name"].as_str()?.into(), stream })
     };
     Some(json["stations"].as_array().filter(|_| json["format"] == 1)?.iter().filter_map(station).collect())
+}
+
+/// The whole list, in the form of `stations.json`.
+pub(crate) fn saved(stations: &[Station]) -> Value {
+    json!({"format": 1, "stations": stations.iter().map(|s| json!({"mhz": s.mhz(), "name": s.name, "stream": s.stream.as_str()})).collect::<Vec<_>>()})
+}
+
+/// The whole list as JSON strings, for an app that shows it. `own`: there is a file of the user's own.
+pub(crate) fn shown(stations: &[Station], own: bool) -> Value {
+    json!({"own": own, "stations": stations.iter().map(|s| json!({"mhz": s.mhz(), "name": s.name, "stream": s.stream.as_str()})).collect::<Vec<_>>()})
+}
+
+/// Like [`parse`], but a wrong entry is a reason for the user, not one that is left out. A frequency
+/// that is not at least 0.1 MHz from an earlier one makes the later entry wrong, as in `models/README.md`.
+pub(crate) fn checked(text: &str) -> Result<Vec<Station>, String> {
+    let json: Value = serde_json::from_str(text).map_err(|_| "not in the format of stations.json".to_string())?;
+    let stations = json["stations"].as_array().filter(|_| json["format"] == 1).ok_or("not in the format of stations.json")?;
+    let mut good = Vec::new();
+    for entry in stations {
+        let mhz = entry["mhz"].as_f64().ok_or("a station has no frequency")?;
+        let name = entry["name"].as_str().ok_or("a station has no name")?;
+        let stream = entry["stream"].as_str().ok_or("a station has no address")?;
+        good.push(check(mhz, name, stream, &good)?);
+    }
+    Ok(good)
+}
+
+/// Whether a station is right, by `models/README.md`.
+pub(crate) fn check(mhz: f64, name: &str, stream: &str, others: &[Station]) -> Result<Station, String> {
+    let khz = (mhz * 1000.0).round() as u32;
+    if !(87_500..=108_000).contains(&khz) {
+        return Err("on FM, a frequency is between 87.5 and 108 MHz".into());
+    }
+    if let Some(other) = others.iter().find(|s| s.khz.abs_diff(khz) < 100) {
+        return Err(format!("another station is already at {:.1} MHz", other.khz as f64 / 1000.0));
+    }
+    if name.is_empty() || name.len() > 8 || name.bytes().any(|b| !(0x20..0x7F).contains(&b)) {
+        return Err("the name is up to 8 plain letters; the phone shows it with RDS on".into());
+    }
+    let stream = Url::parse(stream).map_err(|_| "the address is not in order")?;
+    if !["http", "https"].contains(&stream.scheme()) {
+        return Err("the address of the stream begins with http:// or https://".into());
+    }
+    Ok(Station { khz, name: name.into(), stream })
+}
+
+/// Does this address answer with an MP3 stream? What it answers is a sentence for the user. The
+/// address is called only for this; the waiting ends on its own.
+pub(crate) fn try_address(stream: &str) -> String {
+    /// How long to wait for an answer, and how much of it to read at the most.
+    const WAIT: Duration = Duration::from_secs(8);
+    const READ: usize = 64 * 1024;
+    let Ok(url) = Url::parse(stream) else { return "That is not the address of a stream.".into() };
+    if !["http", "https"].contains(&url.scheme()) {
+        return "That is not the address of a stream.".into();
+    }
+    let (told, answer) = mpsc::channel();
+    let closing = Cancel::default();
+    let cancel = Arc::new(closing);
+    let its = cancel.clone();
+    thread::spawn(move || {
+        let _ = told.send(https::stream(url, crate::internet::is_public, &its).and_then(|mut stream| {
+            let (mut decoder, mut pcm, mut data, mut buffer) = (Decoder::new(), [0i16; MAX_SAMPLES_PER_FRAME], Vec::new(), [0; 4096]);
+            while data.len() < READ {
+                match stream.read(&mut buffer) {
+                    Ok(0) => return Ok(false),
+                    Ok(n) => data.extend(&buffer[..n]),
+                    Err(e) => return Err(e),
+                }
+                while data.len() >= AHEAD {
+                    let (used, frame) = decoder.decode(&data, &mut pcm);
+                    data.drain(..used);
+                    if frame.is_ok() { return Ok(true); }
+                }
+            }
+            Ok(false)
+        }));
+    });
+    match answer.recv_timeout(WAIT) {
+        Ok(Ok(true)) => "It answers with an MP3 stream.".into(),
+        Ok(Ok(false)) => "It answered, but not with an MP3 stream.".into(),
+        _ => {
+            cancel.stop();
+            "It does not answer.".into()
+        }
+    }
 }
 
 /// Left and right, at [`SAMPLE_RATE`].
@@ -198,6 +292,46 @@ mod tests {
             {"mhz": 101.25, "name": "B", "stream": "https://b/"}]}"#;
         assert_eq!(parse(text).unwrap(), [Station { khz: 101_250, name: "B".into(), stream: Url::parse("https://b/").unwrap() }]);
         assert_eq!((parse("{"), parse(r#"{"format": 2, "stations": []}"#)), (None, None));
+    }
+
+    /// What the app checks before it saves the list: the rules of `models/README.md`, with reasons.
+    #[test]
+    fn the_checked_list_tells_why_not() {
+        let good = checked(r#"{"format": 1, "stations": [
+            {"mhz": 90.6, "name": "RAI 1", "stream": "https://e/1.mp3"},
+            {"mhz": 90.8, "name": "B", "stream": "http://b/"}]}"#).unwrap();
+        assert_eq!(good.len(), 2);
+        assert_eq!(good[1].khz, 90_800);
+        for (text, why) in [
+            (r#"{"stations": []}"#, "not in the format of stations.json"),
+            (r#"{"format": 1, "stations": [{"stream": "https://e/"}]}"#, "a station has no frequency"),
+        ] {
+            assert_eq!(checked(text).unwrap_err(), why);
+        }
+        let wrong = [
+            ((87.0, "A", "https://a/"), "on FM, a frequency is between 87.5 and 108 MHz"),
+            ((108.5, "A", "https://a/"), "on FM, a frequency is between 87.5 and 108 MHz"),
+            ((90.6, "A", "https://a/"), "another station is already at 90.6 MHz"),
+            ((91.0, "", "https://a/"), "the name is up to 8 plain letters; the phone shows it with RDS on"),
+            ((91.0, "TOO LONG!", "https://a/"), "the name is up to 8 plain letters; the phone shows it with RDS on"),
+            ((91.0, "Ràdio", "https://a/"), "the name is up to 8 plain letters; the phone shows it with RDS on"),
+            ((91.0, "A", "ftp://a/"), "the address of the stream begins with http:// or https://"),
+            ((91.0, "A", "no address"), "the address is not in order"),
+        ];
+        for ((mhz, name, stream), why) in wrong {
+            assert_eq!(check(mhz, name, stream, &good).unwrap_err(), why, "{name}");
+        }
+        // what a right one looks like when it is saved or shown
+        assert_eq!(saved(&good).to_string(), r#"{"format":1,"stations":[{"mhz":90.6,"name":"RAI 1","stream":"https://e/1.mp3"},{"mhz":90.8,"name":"B","stream":"http://b/"}]}"#);
+        assert_eq!(shown(&good, true)["own"], json!(true));
+    }
+
+    /// A try ends with a sentence, also where nothing answers and in the wrong shape.
+    #[test]
+    fn a_try_is_answered_quickly() {
+        assert_eq!(try_address("file:///etc/passwd"), "That is not the address of a stream.");
+        // like the test below: this address is refused at once
+        assert_eq!(try_address("http://127.0.0.1:9/"), "It does not answer.");
     }
 
     /// Stations are called only when they are to be heard; the address here refuses to be.

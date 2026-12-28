@@ -80,6 +80,8 @@ sealed interface Page {
     data object Settings : Tab
     data object Messages : Tab
     data object LinkedDevices : Tab
+    data object Stations : Page
+
     data object LinkDevice : Page
 
     /** Which USB Bluetooth adapter a phone uses. */
@@ -420,6 +422,7 @@ fun PagesScreen(pages: Pages, store: Store, ways: Ways, phone: Phone?, modifier:
                         is Page.OneModel -> model(page.id)?.let { OneModel(it, pages, store, ways) }
                         Page.Messages -> Messages(pages, store, ways)
                         Page.LinkedDevices -> LinkedDevices(pages, store, ways)
+                        Page.Stations -> Stations(pages, store, ways)
                         Page.LinkDevice -> LinkDevice(pages, store)
                         is Page.Bluetooth -> store.all.find { it.id == page.id }?.let { Bluetooth(it, pages, store, ways) }
                         is Page.AddFirmware -> model(page.model)?.let { AddFirmware(it, pages, store, ways) }
