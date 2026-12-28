@@ -135,7 +135,7 @@ fun PhoneSettings(entry: Entry, pages: Pages, store: Store, ways: Ways) {
         Over.IMEI -> ImeiDialog(entry.identity, store::oddities, random, pages::say, close, ::identity)
         Over.BLUETOOTH -> BluetoothDialog(entry.identity, store::oddities, random, pages::say, close, ::identity)
         Over.SERIAL -> SerialDialog(entry.identity, random, pages::say, close, ::identity)
-        Over.RESET -> Ask("Reset the identifiers?", "Bluetooth pairings are lost.", "Reset", close) {
+        Over.RESET -> Ask("Reset the identifiers?", "Bluetooth pairings are lost.", "Reset", close, warn = true) {
             pages.work(null, FAILED) { store.change(entry.copy(identity = store.newIdentity(entry.model))) }
         }
         Over.DUPLICATE -> {

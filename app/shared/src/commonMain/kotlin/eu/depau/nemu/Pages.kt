@@ -52,6 +52,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.contentDescription
@@ -554,20 +556,28 @@ private fun PhoneBar(phone: Phone, store: Store, open: () -> Unit) = Surface(ope
 @Composable
 fun Ask(
     title: String, text: String?, verb: String, cancel: () -> Unit, warn: Boolean = false, enabled: Boolean = true,
-    content: @Composable () -> Unit = {}, yes: () -> Unit,
+    content: (@Composable () -> Unit)? = null, yes: () -> Unit,
 ) = AlertDialog(
     cancel,
     confirmButton = {
-        TextButton({ cancel(); yes() }, enabled = enabled) {
+        TextButton({ cancel(); yes() }, if (content == null && !warn) startsHere() else Modifier, enabled) {
             Text(verb, color = if (warn && enabled) MaterialTheme.colorScheme.error else Color.Unspecified)
         }
     },
-    dismissButton = { TextButton(cancel) { Text("Cancel") } },
+    dismissButton = { TextButton(cancel, if (content == null && warn) startsHere() else Modifier) { Text("Cancel") } },
     title = { Text(title) },
     text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (text != null) Text(text)
-            content()
+            content?.invoke()
         }
     },
 )
+
+/** The keyboard is on this button when it appears. */
+@Composable
+private fun startsHere(): Modifier {
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    return Modifier.focusRequester(focus)
+}
