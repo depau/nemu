@@ -1,13 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.VIBRATE" />
-    <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.CAMERA" />
-    <!-- For a computer that takes the phone over USB. Nothing listens before the user plugs the cable in there.
-         And for problem reports and feedback. -->
+    <!-- For the internet and the linked devices of a phone, and for a computer that takes it over USB: nothing listens
+         before the user switches these on. And for problem reports and feedback. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Only for the name of the Wi-Fi that the phones of linked devices use. Asked for when a device is added. -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-feature android:name="android.hardware.location" android:required="false" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />

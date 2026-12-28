@@ -69,7 +69,13 @@ fun LinkedDevices(pages: Pages, store: Store, ways: Ways) {
     var unlinking by remember { mutableStateOf(false) }
     var entering by remember { mutableStateOf(false) }
     var using by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(Unit) { store.refreshLinked() }
+    // Networks, the permission and the location change behind this page.
+    LaunchedEffect(Unit) {
+        while (true) {
+            store.refreshLinked()
+            delay(2000)
+        }
+    }
     val linked = store.linked
 
     fun work(failure: String, what: String? = null, after: suspend () -> Unit = {}) = pages.work(what, failure) {
@@ -94,9 +100,9 @@ fun LinkedDevices(pages: Pages, store: Store, ways: Ways) {
                     }
                     Line()
                     Section("This device", Modifier.padding(16.dp, 16.dp, 16.dp, 4.dp))
-                    Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = "Rename") {}.padding(16.dp, 4.dp, 16.dp, 0.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().padding(16.dp, 4.dp, 16.dp, 0.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(set.name.ifEmpty { "…" }, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-                        var name by remember(set) { mutableStateOf<String?>(null) }
+                        var name by remember { mutableStateOf<String?>(null) }
                         if (name == null) Sign(Icons.Edit, "Rename") { name = set.name }
                         name?.let { first ->
                             NameDialog("Name of this device", "Save", first, "Linked devices show this name.", { name = null }) { chosen ->
@@ -109,38 +115,16 @@ fun LinkedDevices(pages: Pages, store: Store, ways: Ways) {
                     Phones(store, ways) { entering = true }
                     Line()
                 }
-                Networks(pages, store, set)
+                val nameless = ways.location?.takeIf { it.onWifi() && (!it.precise() || it.switchedOff()) }
+                Networks(pages, store, set, nameless == null)
+                nameless?.let { WifiName(it, pages, store) }
                 Line()
 
                 Section("Link a device", Modifier.padding(16.dp, 16.dp, 16.dp, 4.dp))
                 if (set.shared && set.on && set.networks.isNotEmpty() && set.networks.none { it.allowed == true })
                     Dim("This device is not in a network that Nemu may use. See Networks.", Modifier.padding(horizontal = 16.dp))
                 else Dim("Both devices have to be in the same network: the same Wi-Fi, or your own VPN. Linking allows that network.", Modifier.padding(horizontal = 16.dp))
-                // Android tells the name of a Wi-Fi only with the precise location.
-                val location = ways.location?.takeIf { set.networks.any { net -> net.kind == "wifi" } }
-                var asked by remember { mutableStateOf(false) }
-                if (location != null && !location.precise()) {
-                    Dim(
-                        when {
-                            location.switchedOff() -> "Location is switched off on this device, so Android does not tell the name of the Wi-Fi."
-                            else -> "Nemu cannot recognise the Wi-Fi without the precise location, so the phones here cannot be reached. Phones on this device still see each other."
-                        },
-                        Modifier.padding(horizontal = 16.dp),
-                    )
-                    Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        when {
-                            location.switchedOff() -> TextButton({ location.locationSettings() }) { Text("Location settings") }
-                            asked -> TextButton({ location.appSettings() }) { Text("App settings") }
-                            else -> TextButton({
-                                asked = true
-                                pages.work(null, "That did not work") {
-                                    location.ask()
-                                    store.refreshLinked()
-                                }
-                            }) { Text("Allow") }
-                        }
-                    }
-                } else Row(Modifier.padding(16.dp, 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (nameless == null || set.networks.isNotEmpty()) Row(Modifier.padding(16.dp, 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilledTonalButton({
                         pages.go(Page.LinkDevice)
                         pages.work(null, "No code could be shown") { store.showCode() }
@@ -225,6 +209,37 @@ fun LinkedDevices(pages: Pages, store: Store, ways: Ways) {
     }
 }
 
+/** Android tells the name of a Wi-Fi only with the precise location, and Nemu recognises the allowed ones by it. */
+@Composable
+private fun WifiName(location: LocationWays, pages: Pages, store: Store) {
+    var asking by remember { mutableStateOf(false) }
+    var asked by remember { mutableStateOf(false) }
+    val off = location.precise()
+    Dim(
+        (if (off) "Location is switched off on this device, so Android does not tell the name of the Wi-Fi."
+        else "Nemu cannot recognise the Wi-Fi without the precise location.") +
+            " Until then the phones here cannot be reached in it. Phones on this device still see each other.",
+        Modifier.padding(horizontal = 16.dp),
+    )
+    TextButton(
+        { if (off) location.locationSettings() else if (asked) location.appSettings() else asking = true },
+        Modifier.padding(horizontal = 4.dp),
+    ) { Text(if (off) "Location settings" else if (asked) "App settings" else "Allow") }
+    if (asking) Ask(
+        "Nemu needs the precise location",
+        "Android tells the name of the Wi-Fi only with it. Nemu recognises your allowed networks by the name. " +
+            "It uses the location for nothing else and stores no position.",
+        "Continue", { asking = false },
+    ) {
+        asking = false
+        asked = true
+        pages.work(null, "That did not work") {
+            location.ask()
+            store.refreshLinked()
+        }
+    }
+}
+
 /** The rows of the running phones, those of this device first. */
 @Composable
 private fun Phones(store: Store, ways: Ways, enter: () -> Unit) {
@@ -265,7 +280,7 @@ private fun Phones(store: Store, ways: Ways, enter: () -> Unit) {
     if (others.isEmpty()) {
         val set = store.linked
         val address = set?.networks?.firstOrNull { it.allowed == true }?.address ?: set?.networks?.firstOrNull()?.address
-        if (set != null && set.networks.isEmpty() && ways.wifiSettings != null) {
+        if (set != null && set.networks.isEmpty() && ways.wifiSettings != null && ways.location?.onWifi() != true) {
             Dim("This device is not on a Wi-Fi network.", Modifier.padding(horizontal = 16.dp))
             TextButton({ ways.wifiSettings?.invoke() }) { Text("Wi-Fi settings") }
         } else {
@@ -280,9 +295,9 @@ private fun Phones(store: Store, ways: Ways, enter: () -> Unit) {
     }
 }
 
-/** The networks of this device, with a switch each. */
+/** The networks of this device, with a switch each. [all]: Nemu knows of every one. */
 @Composable
-private fun Networks(pages: Pages, store: Store, linked: Linked) {
+private fun Networks(pages: Pages, store: Store, linked: Linked, all: Boolean) {
     Section("Networks", Modifier.padding(16.dp, 16.dp, 16.dp, 4.dp))
     val rows = if (linked.shared)
         linked.networks + linked.known.filter { known -> known.id.isNotEmpty() && linked.networks.none { it.id == known.id } }
@@ -313,7 +328,7 @@ private fun Networks(pages: Pages, store: Store, linked: Linked) {
             Switch(net.allowed == true, { on -> pages.work(null, "That did not work") { store.allowNetwork(net, on) } })
         }
     }
-    if (rows.isEmpty()) Dim("This device is in no network that Nemu can use.", Modifier.padding(horizontal = 16.dp))
+    if (rows.isEmpty() && all) Dim("This device is in no network that Nemu can use.", Modifier.padding(horizontal = 16.dp))
 }
 
 /** The page with the code: the device that shows it, and the one that uses it. */

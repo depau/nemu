@@ -69,11 +69,14 @@ class NemuApp : Application() {
 
     /** Whether the app may know the name of a Wi-Fi. */
     private fun location() = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-    private lateinit var networks: Networks
+
+    /** Null until the phones are set up. */
+    private var networks: Networks? = null
 
     /** Tell the native side which networks this device is in, and again after each change. */
     private fun followNetworks() {
-        networks = Networks(this, ::location)
+        val networks = Networks(this, ::location)
+        this.networks = networks
         networks.tell()
         val manager = getSystemService(ConnectivityManager::class.java)
         val changes = object : ConnectivityManager.NetworkCallback() {
@@ -84,6 +87,14 @@ class NemuApp : Application() {
         for (transport in listOf(NetworkCapabilities.TRANSPORT_WIFI, NetworkCapabilities.TRANSPORT_ETHERNET, NetworkCapabilities.TRANSPORT_VPN))
             manager.registerNetworkCallback(NetworkRequest.Builder().addTransportType(transport).build(), changes)
     }
+
+    /** The location may have been allowed or switched on, and a Wi-Fi has a name then. */
+    fun toldLocation() {
+        networks?.tell()
+    }
+
+    fun onWifi() = networks?.onWifi() == true
+
     override fun onCreate() {
         super.onCreate()
         about = describeApp(this, preferences)
@@ -114,9 +125,6 @@ class NemuApp : Application() {
     }
 
     /** The phones show the battery, the charger and the signal of this device. */
-    /** After the location was asked for, the Wi-Fi has a name. */
-    fun toldLocation() = networks.tell()
-
     private suspend fun followDevice() {
         val battery = MutableStateFlow(-1 to false)
         registerReceiver(object : BroadcastReceiver() {

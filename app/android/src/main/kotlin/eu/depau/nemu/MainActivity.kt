@@ -176,6 +176,9 @@ class MainActivity : ComponentActivity() {
     private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { app.away.look() }
     private var allowed = CompletableDeferred<Boolean>()
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowed.complete(it) }
+    private val location = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        allowed.complete(it[Manifest.permission.ACCESS_FINE_LOCATION] == true)
+    }
 
     /** What the user was asked for since the phone began to want it, and has refused. */
     private val refused = mutableSetOf<String>()
@@ -199,11 +202,13 @@ class MainActivity : ComponentActivity() {
     private suspend fun askLocation() {
         allowed.cancel()
         allowed = CompletableDeferred()
-        permission.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+        // Android 12 ignores a question for the precise one alone.
+        location.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
         if (allowed.await()) app.toldLocation()
     }
 
     private fun locationWays() = LocationWays(
+        onWifi = app::onWifi,
         ask = ::askLocation,
         precise = { checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED },
         switchedOff = { !getSystemService(LocationManager::class.java).isLocationEnabled },
@@ -460,6 +465,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         app.away.look()
+        app.toldLocation()
     }
 
     /** A nemu://join/… link, from a QR reader or a chat app. */

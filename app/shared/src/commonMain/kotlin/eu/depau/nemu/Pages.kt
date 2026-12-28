@@ -283,7 +283,9 @@ data class Ways(
 
 /** What Android alone can do about the location. */
 class LocationWays(
-    /** The question of Nemu, then Android's own; waits for the answer. */
+    /** This device is in a Wi-Fi, perhaps without knowing its name. */
+    val onWifi: () -> Boolean,
+    /** Android's question; waits for the answer. */
     val ask: suspend () -> Unit,
     /** Whether the precise location is there now. */
     val precise: () -> Boolean,
