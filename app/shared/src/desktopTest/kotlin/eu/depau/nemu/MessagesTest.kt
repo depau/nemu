@@ -1,5 +1,6 @@
 package eu.depau.nemu
 
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.v2.runComposeUiTest
 import java.io.File
@@ -55,6 +56,62 @@ class MessagesTest {
         onAllNodesWithContentDescription("Options for message from Snake phone").onFirst().performClick()
         onNodeWithText("Forward").assertIsDisplayed()
         onNodeWithText("Save").assertDoesNotExist()
+    }
+
+    /** A multimedia message with every kind of part, as the list shows it: without parts. */
+    private fun multimediaInList() = Message(
+        "m", "512345", "Snake phone", "14:23", "multimedia", "Hello, and bye.", subject = "Holiday",
+    )
+
+    /** What the host answers when the message is asked for alone. */
+    private fun multimediaAlone() = multimediaInList().copy(
+        attachments = listOf(
+            Attachment.Picture("picture.png", ImageBitmap(256, 4)),
+            Attachment.Other("notes.txt", "application/octet-stream", 6),
+            Attachment.Other("../../evil\u0000.txt", "application/smil", 400_000),
+        ),
+    )
+
+    @Test fun aMultimediaMessageShowsSubjectTextsAndParts() = show {
+        store.messages = listOf(multimediaInList())
+        store.details["m"] = multimediaAlone()
+        waitForIdle()
+        onNodeWithText("Holiday").assertIsDisplayed()
+        onNodeWithText("Hello, and bye.").assertIsDisplayed()
+        onNodeWithContentDescription("Picture picture.png").assertIsDisplayed()
+        onNodeWithText("notes.txt · 6 B").assertIsDisplayed()
+        onNodeWithText("evil.txt · 400 kB").assertIsDisplayed()
+    }
+
+    @Test fun everyPartCanBeSavedUnderASafeName() = show {
+        val data = "a file".encodeToByteArray()
+        for (name in listOf("picture.png", "notes.txt", "evil.txt")) store.parts[name] = data
+        store.messages = listOf(multimediaInList())
+        store.details["m"] = multimediaAlone()
+        waitForIdle()
+        for (name in listOf("picture.png", "notes.txt", "evil.txt")) {
+            onAllNodesWithContentDescription("Options for message from Snake phone").onLast().performClick()
+            onNodeWithText("Save $name").performClick()
+            waitForIdle()
+        }
+        // a name from a stranger cannot reach outside the folder
+        assertEquals(
+            mapOf("picture.png" to data, "notes.txt" to data, "evil.txt" to data).mapValues { String(it.value) },
+            saved.listFiles()!!.associate { it.name to it.readText() },
+        )
+        saved.deleteRecursively()
+        assertEquals(listOf("part m picture.png", "part m notes.txt", "part m evil.txt"), store.log.takeLast(3))
+    }
+
+    @Test fun aDamagedPictureIsOneLine() = show {
+        val list = Message("m", "512345", "Snake phone", "14:24", "multimedia", "", subject = "")
+        store.messages = listOf(list)
+        store.details["m"] = list.copy(
+            attachments = listOf(Attachment.Damaged("broken.jpg"), Attachment.Other("page.smil", "application/octet-stream", 400_000)),
+        )
+        waitForIdle()
+        onNodeWithText("broken.jpg · this picture cannot be shown.").assertIsDisplayed()
+        onNodeWithText("page.smil · 400 kB").assertIsDisplayed()
     }
 
     @Test fun deleteAllAsksAndDoesNotDeleteAnythingOnCancel() = show {

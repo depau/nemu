@@ -177,7 +177,17 @@ class FakeStore(vararg entries: Entry) : Store {
     override var messages by mutableStateOf(emptyList<Message>())
     override var newMessages by mutableStateOf(emptySet<String>())
     override val messageError: String? = null
-    override suspend fun message(id: String) = messages.first { it.id == id }
+
+    /** The bytes of parts of multimedia messages, by their names for saving. */
+    val parts = mutableMapOf<String, ByteArray>()
+
+    /** The whole of a message, as the host gives it only on request: the list above never has parts. */
+    val details = mutableMapOf<String, Message>()
+    override suspend fun message(id: String) = details[id] ?: messages.first { it.id == id }
+    override suspend fun part(id: String, name: String): ByteArray {
+        work("part $id $name")
+        return parts.getValue(name)
+    }
     override suspend fun sawMessages() { newMessages = emptySet() }
     override suspend fun deleteMessage(id: String) {
         work("delete message $id")

@@ -1,6 +1,7 @@
 package eu.depau.nemu
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -14,11 +15,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import java.io.File
 import kotlin.math.min
 
 /** Messages stay in Rust; these are plain text and decoded previews, never executable content. */
@@ -28,9 +32,38 @@ data class Message(
     val notes: List<TuneNote> = emptyList(), val width: Int = 0, val height: Int = 0, val dots: String = "",
     /** A tune in the text form RTTTL, which other programs read. */
     val rtttl: String = "",
-)
+    /** Of a multimedia message: its subject. */
+    val subject: String = "",
+    /** Of a multimedia message: its parts, pictures decoded, others not. */
+    val attachments: List<Attachment> = emptyList(),
+) {
+}
 
 data class TuneNote(val hz: Double, val millis: Int)
+
+/** One part of a multimedia message. Its name comes from a stranger: what it shows is safe, only the
+ *  last path part, without control characters. */
+sealed interface Attachment {
+    val shown: String
+
+    /** A picture, never decoded to more than 4096 pixels a side. */
+    class Picture(name: String, val image: ImageBitmap) : Attachment {
+        override val shown = partName(name)
+    }
+
+    /** A picture that cannot be shown, damaged or too large. */
+    class Damaged(name: String) : Attachment {
+        override val shown = partName(name)
+    }
+
+    /** Anything else: one line with its name and size. [textShown] when its text is already in the message. */
+    class Other(name: String, val kind: String, val size: Long, val textShown: Boolean = false) : Attachment {
+        override val shown = partName(name)
+    }
+}
+
+/** A part name from a stranger: only the last path part, without control characters, or "attachment". */
+fun partName(name: String) = File(name).name.filterNot(Char::isISOControl).ifEmpty { "attachment" }
 
 /** A bounded block of a received tune. No tune is built into Nemu. */
 class TunePcm(private val notes: List<TuneNote>, private val rate: Int = 24_000) {
@@ -97,6 +130,11 @@ fun Messages(pages: Pages, store: Store, ways: Ways) {
                 }
                 items(store.messages, key = { it.id }) { message ->
                     var menu by remember { mutableStateOf(false) }
+                    // The host tells the parts of a multimedia message only when asked for it alone.
+                    var parts by remember(message) { mutableStateOf<List<Attachment>?>(null) }
+                    if (message.kind == "multimedia") LaunchedEffect(message) {
+                        pages.work(null, "The parts of the message could not be read") { parts = store.message(message.id).attachments }
+                    }
                     Column(Modifier.padding(horizontal = 16.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f).padding(top = 12.dp)) {
@@ -115,6 +153,15 @@ fun Messages(pages: Pages, store: Store, ways: Ways) {
                                             if (ways.save(name) { writeFile(it, text.encodeToByteArray()) }) pages.say("$name saved")
                                         }
                                     })
+                                    if (message.kind == "multimedia") parts?.forEach { part ->
+                                        DropdownMenuItem({ Text("Save ${part.shown}") }, {
+                                            menu = false
+                                            pages.work(null, "${part.shown} was not saved") {
+                                                val bytes = store.part(message.id, part.shown)
+                                                if (ways.save(part.shown) { writeFile(it, bytes) }) pages.say("${part.shown} saved")
+                                            }
+                                        })
+                                    }
                                     DropdownMenuItem({ Text("Delete") }, { menu = false; deleting = message })
                                 }
                             }
@@ -135,6 +182,7 @@ fun Messages(pages: Pages, store: Store, ways: Ways) {
                                 picture?.let { MessagePicture(it) }
                                 if (message.text.isNotEmpty()) Text(message.text, Modifier.padding(vertical = 8.dp))
                             }
+                            "multimedia" -> Multimedia(message, parts)
                             else -> Dim("A message that Nemu cannot show", Modifier.padding(vertical = 8.dp))
                         }
                         if (!message.complete) Dim("A part of this message is missing.", Modifier.padding(bottom = 8.dp))
@@ -181,6 +229,23 @@ fun Messages(pages: Pages, store: Store, ways: Ways) {
             }
         },
     ) }
+}
+
+/** A multimedia message: subject and texts, then each part. A picture that cannot be decoded is a line instead. */
+@Composable
+private fun Multimedia(message: Message, parts: List<Attachment>?) {
+    if (message.subject.isNotEmpty()) Text(message.subject, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleSmall)
+    if (message.text.isNotEmpty()) Text(message.text, Modifier.padding(vertical = 8.dp))
+    parts?.forEach { part ->
+        when (part) {
+            is Attachment.Picture -> Image(
+                part.image, contentDescription = "Picture ${part.shown}",
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp), contentScale = ContentScale.FillWidth,
+            )
+            is Attachment.Damaged -> Dim("${part.shown} · this picture cannot be shown.", Modifier.padding(top = 8.dp))
+            is Attachment.Other -> Dim("${part.shown} · ${amount(part.size)}", Modifier.padding(top = 8.dp))
+        }
+    }
 }
 
 @Composable

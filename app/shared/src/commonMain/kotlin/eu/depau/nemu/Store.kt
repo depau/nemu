@@ -284,7 +284,13 @@ interface Store {
     val messages: List<Message>
     val newMessages: Set<String>
     val messageError: String?
+
+    /** One of [messages] with the rest: what cannot be shown in the list, such as the parts of a multimedia
+     *  message, with its pictures decoded. Slow. */
     suspend fun message(id: String): Message
+
+    /** The bytes of a part of a multimedia message, by its name in [Message.attachmentNames]. Slow. */
+    suspend fun part(id: String, name: String): ByteArray
     suspend fun sawMessages()
     suspend fun deleteMessage(id: String)
     suspend fun forwardMessage(id: String, phone: String)

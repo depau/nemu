@@ -214,7 +214,13 @@ class Phones(private val scope: CoroutineScope) : Store {
         messageError = null
     }
 
-    override suspend fun message(id: String) = receivedMessage(Json.parseToJsonElement(slowly { Native.message(id) }).jsonObject)
+    override suspend fun message(id: String) = multimediaMessage(Json.parseToJsonElement(slowly { Native.message(id) }).jsonObject)
+
+    override suspend fun part(id: String, name: String): ByteArray = withContext(Dispatchers.IO) {
+        val parts = (Json.parseToJsonElement(slowly { Native.message(id) }).jsonObject)["parts"] as? JsonArray ?: emptyList()
+        partBytes(parts.map { it.jsonObject }.firstOrNull { partName(it.textOrNull("name").orEmpty()) == name }
+            ?: throw Refused("the message has no part called \"$name\""))
+    }
 
     override suspend fun sawMessages() {
         val ids = messages.map { it.id }.toSet()
