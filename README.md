@@ -19,7 +19,7 @@ Put a firmware package of the RM-561 anywhere under `firmware/` in this folder. 
 cargo run --release -p nemu-desktop
 ```
 
-On Linux, building needs the ALSA headers (`alsa-lib` on Arch, `libasound2-dev` on Debian and Ubuntu).
+On Linux, building needs the headers of ALSA and udev (`alsa-lib` and `systemd-libs` on Arch, `libasound2-dev` and `libudev-dev` on Debian and Ubuntu).
 
 - **Keys:** digits, arrows, Enter for the centre key, Q and E for the selection keys, C to call, Esc for the end key. F1 shows them all.
 - **Saving:** the phone saves itself some seconds after each change, and when it is restarted, turned off or the window closes. If Nemu is killed, open apps and the last seconds are lost.

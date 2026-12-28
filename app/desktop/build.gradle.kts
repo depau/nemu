@@ -44,16 +44,35 @@ compose.desktop {
         // It starts faster and takes 100 MB less than with the defaults, which are for servers.
         jvmArgs("-XX:+UseSerialGC", "-Xms32m", "-Xmx256m", "-XX:TieredStopAtLevel=1")
         nativeDistributions {
-            targetFormats(TargetFormat.Deb, TargetFormat.Rpm)
+            // For Linux there is packaging/linux/package.sh.
+            targetFormats(TargetFormat.Msi, TargetFormat.Dmg)
             appResourcesRootDir = native
             // For the memory of the computer in problem reports.
             modules("java.management", "jdk.management")
             packageName = "nemu"
-            packageVersion = "0.1.0"
-            // The firmware is not ours to give away.
-            if (providers.gradleProperty("nemu.firmware").isPresent) linux {
-                debPackageVersion = "0.1.0-private"
-                rpmPackageVersion = "0.1.0.private"
+            packageVersion = Regex("versionName = \"(.*)\"").find(file("../android/build.gradle.kts").readText())!!.groupValues[1]
+            description = "Emulator of old Nokia phones"
+            vendor = "Davide Depau"
+            licenseFile = file("../../LICENSE")
+            windows {
+                iconFile = file("../../packaging/nemu.ico")
+                menu = true
+                perUserInstall = true
+                upgradeUuid = "0b39bf87-f290-4423-9f83-dd9fe78d4df0"
+            }
+            macOS {
+                iconFile = file("../../packaging/nemu.icns")
+                bundleID = "eu.depau.nemu"
+                // Apple wants no version below 1.
+                packageVersion = "1" + this@nativeDistributions.packageVersion!!.removePrefix("0")
+                infoPlist {
+                    extraKeysRawXml = """
+                        <key>NSCameraUsageDescription</key>
+                        <string>A phone in Nemu sees what the camera sees.</string>
+                        <key>NSMicrophoneUsageDescription</key>
+                        <string>A phone in Nemu hears what the microphone hears.</string>
+                    """
+                }
             }
         }
     }
@@ -91,8 +110,5 @@ if (System.getProperty("os.name") == "Linux") {
     }
     tasks.named { it == "createDistributable" || it == "createReleaseDistributable" }.configureEach {
         finalizedBy(linuxLauncher)
-    }
-    tasks.named { it.startsWith("package") && !it.contains("Uber") && !it.contains("Distribution") }.configureEach {
-        dependsOn(linuxLauncher)
     }
 }

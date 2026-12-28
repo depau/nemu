@@ -21,8 +21,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
-      # libasound2-dev: cpal's ALSA backend; rsvg-convert and resvg: the app's skins
-      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev librsvg2-bin && cargo install --locked resvg
+      # for sound, for game controllers, and to draw the skins
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev librsvg2-bin && cargo install --locked resvg
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test --release --workspace --all-features
       - run: cargo clippy --workspace --all-features --all-targets

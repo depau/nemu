@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Nemu
+Comment=Emulator of old Nokia phones
+Exec=nemu
+Icon=nemu
+Categories=Game;Emulator;
+StartupWMClass=eu-depau-nemu-MainKt
