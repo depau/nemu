@@ -283,13 +283,20 @@ impl Cell {
     pub fn access(&mut self, now: Time, reference: u8) -> u32 {
         let frame = frame_number(now);
         if self.tuned == Tuned::Common && self.assignments.len() < ASSIGNMENTS {
-            // one of the 8 references for a flow of packets, on 8 bits (TS 44.018 9.1.8)
-            let assignment = if reference >> 3 == 0b01111 {
-                self.packets.open_up();
-                self.asked = frames(now);
-                messages::packet_assignment(reference, frame)
-            } else {
-                messages::assignment(reference, frame)
+            // Of the references on 8 bits (TS 44.018 9.1.8), 8 are for a flow of packets, and 8 for one block.
+            let assignment = match reference >> 3 {
+                0b01110 | 0b01111 if self.packets.calls() => return frame,
+                0b01110 => {
+                    self.packets.ask();
+                    self.asked = frames(now);
+                    return frame;
+                }
+                0b01111 => {
+                    self.packets.open_up();
+                    self.asked = frames(now);
+                    messages::packet_assignment(reference, frame)
+                }
+                _ => messages::assignment(reference, frame),
             };
             // its first burst comes after the phone's
             self.assignments.push_back((frames(now) + 5, assignment));

@@ -135,9 +135,9 @@ fn packet_information() -> Block {
     let fields = Writer::<20>::new().high(true).put(3, 0).put(4, 0).put(1, 0).put(1, 0);
     // the routing area, no other paging, access for everyone, no reports from the phone
     let fields = fields.put(8, ROUTING.into()).put(1, 0).put(3, 6).put(2, 0);
-    // Calls and packets are paged apart; a phone waits 0.5 s for a flow and stays 0.5 s on the
-    // channel after one; it listens all the time. Short bursts, answers as blocks.
-    let fields = fields.put(2, 1).put(3, 0).put(3, 0).put(3, 7).put(1, 0).put(1, 1);
+    // Calls and packets are paged apart; a phone waits 0.5 s for a flow and leaves the channel at once
+    // after one, as only then it can ask for the next; it listens all the time. Short bursts, answers as blocks.
+    let fields = fields.put(2, 1).put(3, 0).put(3, 3).put(3, 7).put(1, 0).put(1, 1);
     // the countdown starts one block before the end; no more options
     let fields = fields.put(4, 1).put(1, 0).put(1, 0);
     // the phone's power does not matter

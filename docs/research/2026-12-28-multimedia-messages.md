@@ -28,18 +28,39 @@ Not tried: sounds and videos in messages, several recipients, delivery reports, 
 
 ## 3. Why uploads stopped after 4 KB
 
-It concerned everything that the phone uploads: pictures, forms of the browser, Java programs. The phone's answers to the
-network showed the cause \[H\]:
+It concerned everything that the phone uploads: pictures, forms of the browser, Java programs. A phone that receives can
+only say in its answers about that flow that it wants to send, and **how much**. The amount decides what it does \[H\]:
 
-1. A phone that wants to send **while it receives** can say so only in its answers about the flow it receives. The answer to
-   the last block of a flow has no place for that. The network ended the flow with the last data, so the phone kept its wish
-   and waited for ever. Acknowledgements arrive exactly while there is more to send.
-2. A flow to the phone that starts while it sends is accepted and ignored: what was in it was lost.
-3. In one visit to the channel the phone takes one flow for sending from the network. It accepts a second one and never uses it.
+| The phone's wish | What it does after it left the channel | If it gets a flow on the channel at once |
+|---|---|---|
+| a few octets (9 to 729 were seen) | asks with a burst 0x78 to 0x7F: one-phase access | sends, and **never uses another flow**, not even after it left: "Link not available" |
+| 0, which stands for "many" | asks with 0x70 to 0x77: two-phase access, room for one block first (TS 44.018 9.1.8) | sends all it has; a second flow in the same visit is taken and not used |
 
-So the network now does what real ones do: a flow goes on for 0.3 s after the last frame, with empty frames and questions
-("delayed release"); the first wish is granted at once with an assignment on the channel; at the second one the flow ends, the
-phone leaves, and is called again. Nothing starts for the phone while it sends.
+1. Nemu took 0x70 to 0x77 for the wish to make a telephone call, and nothing came. That was the end of uploads after 4 KB.
+2. A question to the phone is lost while it changes its channels, some 0.1 s after a flow to it starts. Its wish was not heard then.
+3. A flow to the phone that starts while it sends is accepted and ignored: what was in it was lost.
+
+So the network does this now:
+
+- A flow to the phone goes on for 0.3 s after the last frame, with empty frames and questions ("delayed release"), and only
+  ends when the phone has answered. A question without an answer is asked again.
+- A wish to send a lot is granted at once on the channel, once in each visit. For a small one the flow ends, and the phone asks
+  with a burst. It has 0.1 s for that before it is called: a call and a burst at the same time cost 5 s.
+- The answer to 0x70 to 0x77 is a call, in which the phone tells its wish again. The phone also accepted the right answer, an
+  assignment of one block, but then waited for a signal of the DSP that is not known.
+- The phone leaves the channel at once after a flow (T3192 = 0), not after 0.5 s.
+
+Measured with one 2700 (09.98) and a server on the same computer, in the phone's time, 2026-12-28. "Before" is `11f6564`, the
+last version without uploads by MMS; `cb79bb8` had the first attempt, which granted every wish.
+
+| | Before | `cb79bb8` | Now |
+|---|---|---|---|
+| Links, pauses of 0 to 3 s: failed | 0 of 60 | 7 of 20 | 0 of 60 |
+| the same, median and slowest | 2.5 s, 3.6 s | 6.4 s, 44.5 s | 1.4 s, 1.9 s |
+| Links after 20 s of rest, median | 2.6 s | | 1.5 s |
+| A page of 60 KB, median | 19.1 s | | 11.6 s |
+| A form of 20 KB with its answer: failed, median | 0 of 12, 19.1 s | 5 of 5 | 0 of 12, 13.0 s |
+| A photo of 51 KB to 6368, only the upload | stops after 4 KB | 24 s | 22 s |
 
 ## 4. Files
 

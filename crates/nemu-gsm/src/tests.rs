@@ -383,7 +383,7 @@ fn a_phone_that_does_not_come_is_left_alone() {
 }
 
 #[test]
-fn a_phone_that_wants_to_send_can_do_it_once_in_each_visit() {
+fn a_phone_that_wants_to_send_a_lot_can_do_it_once_in_each_visit() {
     // it names itself, and sends all it has
     let sends = |packets: &mut packet::Packets| {
         packets.turn();
@@ -392,8 +392,7 @@ fn a_phone_that_wants_to_send_can_do_it_once_in_each_visit() {
         while packets.to_phone().is_none_or(|b| b[..2] != [0x48, 0x24]) {}
         packets.from_phone(&[0x41, 0x07, 0]);
     };
-    // downlink ack/nack with a wish for a flow
-    let wish = [&[0x41, 0x08][..], &[0; 9], &[0x10], &[0; 11]].concat();
+    let wish = wish(0);
     for length in 90..200 {
         let mut packets = packet::Packets::default();
         // no length in a block looks like these
@@ -423,11 +422,72 @@ fn a_phone_that_wants_to_send_can_do_it_once_in_each_visit() {
         assert_eq!(packets.to_phone(), None);
         packets.leave();
         packets.queue.clear();
-        assert!(packets.open_down().is_some(), "it is called because of its wish");
+        packets.ask();
+        assert!(packets.open_down().is_some(), "it is called to tell its wish again");
         packets.open_up();
         packets.leave();
-        assert!(packets.open_down().is_none(), "that was all");
+        assert!((0..100).all(|_| packets.open_down().is_none()), "that was all");
     }
+}
+
+/// Downlink ack/nack with the wish for a flow for so many octets.
+fn wish(octets: u8) -> Vec<u8> {
+    [&[0x41, 0x08][..], &[0; 9], &[0x10, 0, octets >> 4, octets << 4], &[0; 8]].concat()
+}
+
+#[test]
+fn a_phone_that_wants_to_send_a_little_leaves_first() {
+    let mut packets = packet::Packets::default();
+    packets.open_up();
+    packets.turn();
+    packets.turn();
+    packets.from_phone(&[&[0, 3, 0, 45 << 2 | 1, 0x80, 0, 0, 1], &[9; 45][..]].concat());
+    packets.queue.extend([vec![4; 120], vec![8; 120]]);
+    while packets.to_phone().is_none_or(|b| b[..2] != [0x48, 0x24]) {}
+    packets.from_phone(&[0x41, 0x07, 0]);
+    packets.to_phone().unwrap();
+    packets.from_phone(&wish(51));
+    let blocks: Vec<_> = std::iter::from_fn(|| packets.to_phone()).collect();
+    assert!(blocks.iter().all(|b| b[..2] != [0x40, 0x28]), "no flow here: it would never send again");
+    assert_eq!(blocks.last().unwrap()[1], 3, "the flow ends");
+    packets.from_phone(&[0x41, 0x07, 0]);
+    packets.leave();
+    assert_eq!(packets.queue.len(), 1);
+    assert!((0..5).all(|_| packets.open_down().is_none()), "it may ask before it is called");
+    assert!((0..100).any(|_| packets.open_down().is_some()), "but it does not have to");
+}
+
+#[test]
+fn a_question_that_the_phone_misses_is_asked_again() {
+    let mut packets = packet::Packets::default();
+    packets.open_up();
+    packets.turn();
+    packets.turn();
+    packets.from_phone(&[&[0, 3, 0, 45 << 2 | 1, 0x80, 0, 0, 1], &[9; 45][..]].concat());
+    packets.queue.push_back(vec![4; 20]);
+    while packets.to_phone().is_none_or(|b| b[..2] != [0x48, 0x24]) {}
+    packets.from_phone(&[0x41, 0x07, 0]);
+    let mut asked = 0;
+    for _ in 0..40 {
+        if let Some(block) = packets.to_phone() {
+            assert_eq!(block[1] & 1, 0, "the flow does not end without an answer");
+            asked += block[0] >> 3 & 1;
+        }
+    }
+    assert!(asked > 4);
+    packets.from_phone(&wish(0));
+    assert_eq!(packets.to_phone().unwrap()[..2], [0x40, 0x28]);
+}
+
+#[test]
+fn a_phone_that_asks_for_one_block_is_called() {
+    let mut d = Data::new();
+    d.connect();
+    d.p.listen(500);
+    d.p.cell.access(d.p.now, 0x72);
+    let heard = d.p.listen(100);
+    assert_eq!(heard.len(), 1);
+    assert!(d.p.cell.packets.calls());
 }
 
 #[test]

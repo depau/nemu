@@ -27,10 +27,14 @@ const ASK: u8 = 12;
 /// 12 blocks.
 const PATIENCE: u8 = 24;
 /// Blocks for which a flow to the phone goes on after the last frame. The phone can only say that it wants to send
-/// while it lasts: the answer to its last block has no place for that, and then the phone waits for ever \[H\].
+/// while it lasts: the answer to its last block has no place for that.
 const LINGER: u8 = 16;
+/// Blocks until such a flow asks again. The phone misses a question while it changes its channels \[H\].
+const AGAIN: u8 = 4;
 /// Blocks after which a flow without frames needs a sign of life. The phone gives it up after 5 s.
 const ALIVE: u8 = 50;
+/// Frames until a phone that left with a wish is called. It asks after 1 or 2 by itself, and a call would win.
+const COURTESY: u8 = 20;
 /// A phone that has been called so often is not there.
 const CALLS: u8 = 5;
 /// The longest frame there can be.
@@ -104,10 +108,15 @@ pub(crate) struct Packets {
     called: u8,
     /// The phone wants to send, and has no flow for it.
     wants_up: bool,
-    /// It got one during this visit. It accepts a second one, but never uses it \[H\]: it has to leave the channel first.
+    /// It wants to send a lot, and gets a flow at once. For a few octets it has to leave the channel and ask with a
+    /// burst: if it gets a flow for those here, it never uses another one, not even after it left \[H\].
+    much: bool,
+    /// It got one during this visit. It accepts a second one, but never uses it \[H\]: it has to leave first.
     granted: bool,
-    /// It left with that wish. It does not say so by itself, and has to be called \[H\].
-    owed: bool,
+    /// Frames left until it may be called.
+    courtesy: u8,
+    /// It has to be called even if there is nothing for it.
+    curious: bool,
     /// The last flow has ended, and the phone is about to leave.
     ended: bool,
 }
@@ -116,26 +125,44 @@ impl Packets {
     /// The phone has left the channel. A frame that was begun starts again.
     pub fn leave(&mut self) {
         let queue = std::mem::take(&mut self.queue);
-        *self = Packets { queue, phone: self.phone, called: self.called, owed: self.wants_up, ..Default::default() };
+        let courtesy = if self.wants_up { COURTESY } else { self.courtesy };
+        *self = Packets { queue, phone: self.phone, called: self.called, courtesy, ..Default::default() };
     }
 
     /// The phone asked for a flow with a burst, and is told of it.
     pub fn open_up(&mut self) {
         self.leave();
-        self.owed = false;
+        self.courtesy = 0;
         self.up = Some(Up::default());
     }
 
-    /// Open a flow to a phone that is not on the channel, if there is something to send.
+    /// The phone asked for room for one block, in which it would say what it needs. It does that if it left with the
+    /// wish to send a lot \[H\]. It tells it as well in the flow of a call, which needs no more messages.
+    pub fn ask(&mut self) {
+        self.leave();
+        (self.curious, self.courtesy) = (true, 0);
+    }
+
+    /// The phone is called. It takes that call, also if it has sent a burst.
+    pub fn calls(&self) -> bool {
+        self.down.is_some()
+    }
+
+    /// Open a flow to a phone that is not on the channel, if there is something to send. To be asked in every frame.
     /// Returns the message for it.
     pub fn open_down(&mut self) -> Option<Block> {
-        let phone = self.phone.filter(|_| self.up.is_none() && self.down.is_none() && (self.owed || !self.queue.is_empty()))?;
+        let phone = self.phone.filter(|_| self.up.is_none() && self.down.is_none() && (self.curious || !self.queue.is_empty()))?;
+        if self.courtesy > 0 {
+            self.courtesy -= 1;
+            return None;
+        }
         if self.called == CALLS {
             self.queue.clear();
-            self.owed = false;
+            self.curious = false;
             return None;
         }
         self.called += 1;
+        self.curious = false;
         self.down = Some(Down::default());
         Some(call(phone))
     }
@@ -195,7 +222,7 @@ impl Packets {
                     return Some(self.data());
                 }
                 if self.wants_up {
-                    if self.granted {
+                    if !self.much || self.granted {
                         return Some(down.nothing(true));
                     }
                     (self.wants_up, self.granted) = (false, true);
@@ -208,8 +235,9 @@ impl Packets {
                     return (down.open >= ALIVE).then(|| down.nothing(false));
                 }
                 down.idle += 1;
-                let last = down.idle == LINGER;
-                (last || down.asked == 0).then(|| down.nothing(last))
+                // It ends when the phone has answered that it wants nothing, or does not answer at all.
+                let last = down.idle >= LINGER && down.asked == 0 || down.idle == 4 * LINGER;
+                (last || down.asked == 0 || down.idle % AGAIN == 0).then(|| down.nothing(last))
             }
         }
     }
@@ -277,7 +305,10 @@ impl Packets {
                     0x01 => self.ended |= down.take().is_some_and(|down| !down.complete),
                     // Packet downlink ack/nack, perhaps with a wish for a flow
                     0x02 => {
-                        self.wants_up |= up.is_none() && read(block, 91, 1) != 0;
+                        if up.is_none() && read(block, 91, 1) != 0 {
+                            // how many octets; 0 stands for "many" \[H\]
+                            (self.wants_up, self.much) = (true, read(block, 100, 16) == 0);
+                        }
                         if let Some(d) = down {
                             d.asked = 0;
                             if d.complete {
