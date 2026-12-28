@@ -34,8 +34,12 @@ sevenz-rust2 = { version = "0.30", default-features = false }
 rustix = { version = "1", features = ["fs", "net", "process", "pty", "termios"] }
 libc = "0.2"
 
-# Elsewhere the phones run in the interpreter.
-[target.'cfg(all(any(target_os = "linux", target_os = "android"), any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+
+# Elsewhere the phones run in the interpreter. The same condition as `nemu_jit_host`,
+# which `build.rs` sets.
+[target.'cfg(all(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "windows"), any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
 nemu-jit = { path = "../nemu-jit", features = ["cranelift"] }
 
 [dev-dependencies]

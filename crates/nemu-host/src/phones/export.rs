@@ -139,8 +139,17 @@ fn pieces(file: &mut File, size: u64) -> io::Result<Vec<u32>> {
 pub(super) fn room(folder: &Path) -> Option<u64> {
     #[cfg(unix)]
     return rustix::fs::statvfs(folder).ok().map(|s| s.f_bavail * s.f_frsize);
-    #[cfg(not(unix))]
-    return { let _ = folder; None };
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let name: Vec<u16> = folder.as_os_str().encode_wide().chain([0]).collect();
+        let mut bytes = 0;
+        // SAFETY: the name ends with 0, and the others may be null
+        let known = unsafe {
+            windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(name.as_ptr(), &mut bytes, std::ptr::null_mut(), std::ptr::null_mut())
+        };
+        (known != 0).then_some(bytes)
+    }
 }
 
 /// The new file. It goes when it is not finished.

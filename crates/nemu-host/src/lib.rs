@@ -10,11 +10,11 @@ mod adapter;
 mod apps;
 mod cable;
 mod complain;
-#[cfg(all(any(target_os = "linux", target_os = "android"), any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(all(nemu_jit_host, unix))]
 mod code;
-#[cfg(not(all(any(target_os = "linux", target_os = "android"), any(target_arch = "x86_64", target_arch = "aarch64"))))]
+#[cfg(not(all(nemu_jit_host, unix)))]
 mod no_code;
-#[cfg(not(all(any(target_os = "linux", target_os = "android"), any(target_arch = "x86_64", target_arch = "aarch64"))))]
+#[cfg(not(all(nemu_jit_host, unix)))]
 use no_code as code;
 mod device;
 mod files;

@@ -798,6 +798,8 @@ Further rules:
 | Host | How |
 |---|---|
 | Linux, Android | write, then switch to executable, in batches. `cranelift-jit` does this. The memfd double mapping is the fallback if an Android version refuses it |
+| Windows | the same with `VirtualAlloc`, `VirtualProtect` and `FlushInstructionCache`. Tried under Wine: all tests pass, and the state hash of the 2700 at its home screen is that of Linux |
+| macOS | a `MAP_JIT` mapping. On ARM it is always writable and executable, and a switch of each thread (`pthread_jit_write_protect_np`) allows one of the two; on Intel as on Linux. **Only compiled so far:** a Mac has to run `exact.rs` first |
 | Browsers | `WebAssembly.Module`, instantiated on the emulator's own memory and called through its function table |
 | Neither available | the JIT turns itself off at start-up, after a test function fails |
 

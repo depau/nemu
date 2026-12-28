@@ -2,7 +2,7 @@
 
 use cranelift_codegen::control::ControlPlane;
 use cranelift_codegen::ir::{condcodes::IntCC, types::*, *};
-use cranelift_codegen::isa::{CallConv, OwnedTargetIsa, TargetIsa};
+use cranelift_codegen::isa::{OwnedTargetIsa, TargetIsa};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_codegen::Context;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch, Variable};
@@ -14,6 +14,7 @@ use std::time::Duration;
 pub use std::time::Instant;
 
 use crate::lift::{Bin, Cc, Emit, VARIABLES};
+use crate::pages;
 
 /// What the interpreter needs for an instruction more than compiled code, in ns, with
 /// following the functions and the short runs between compiled code. Chosen by measuring.
@@ -107,6 +108,12 @@ impl Compiler {
     pub fn new() -> Option<Self> {
         let mut flags = settings::builder();
         let checks = if cfg!(debug_assertions) { "true" } else { "false" };
+        // Windows grows a stack only page by page
+        for (name, value) in [("enable_probestack", "true"), ("probestack_strategy", "inline")] {
+            if cfg!(windows) {
+                flags.set(name, value).ok()?;
+            }
+        }
         // tail calls need the frame pointer
         for (name, value) in [("opt_level", "speed"), ("preserve_frame_pointers", "true"), ("enable_verifier", checks)] {
             flags.set(name, value).ok()?;
@@ -190,7 +197,8 @@ impl Compiler {
 
     /// The function that `build` emits.
     pub fn build(&mut self, build: impl FnOnce(Clif) -> Clif) -> Function {
-        let mut signature = Signature::new(CallConv::SystemV);
+        // that of the calls from Rust and back
+        let mut signature = Signature::new(self.isa.default_call_conv());
         signature.params = vec![AbiParam::new(I64), AbiParam::new(I32)];
         signature.returns = vec![AbiParam::new(I32)];
         let mut function = Function::new();
@@ -490,7 +498,8 @@ impl Emit for Clif<'_> {
     }
 }
 
-/// Memory for code, used from the start on.
+/// Memory for code, used from the start on. What can run cannot be written, but for the moment in
+/// which [`Arena::add`] copies.
 struct Arena {
     base: *mut u8,
     used: usize,
@@ -501,17 +510,7 @@ const ARENA: usize = 64 << 20;
 
 impl Arena {
     fn new() -> Option<Self> {
-        let known = cfg!(any(target_arch = "x86_64", target_arch = "aarch64"))
-            && cfg!(any(target_os = "linux", target_os = "android"));
-        if !known {
-            return None; // not tried there
-        }
-        let (rights, kind) = (libc::PROT_READ | libc::PROT_EXEC, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS);
-        // SAFETY: a new mapping
-        let base = unsafe { libc::mmap(std::ptr::null_mut(), ARENA, rights, kind, -1, 0) };
-        // SAFETY: no memory is involved. Android has pages of 4 or 16 KB.
-        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
-        (base != libc::MAP_FAILED).then_some(Arena { base: base.cast(), used: 0, page })
+        pages::map(ARENA).map(|base| Arena { base, used: 0, page: pages::page_size() })
     }
 
     /// Copy a function here. Compiled code may be on the stack, but it does not run now.
@@ -522,54 +521,25 @@ impl Arena {
             return None;
         }
         let first = at & !(self.page - 1);
-        let protect = |rights| {
-            // SAFETY: pages of this arena
-            unsafe { libc::mprotect(self.base.add(first).cast(), (end - first).next_multiple_of(self.page), rights) == 0 }
-        };
-        if !protect(libc::PROT_READ | libc::PROT_WRITE) {
+        // SAFETY: pages of this arena, whose code does not run now
+        let protect = |writable| unsafe { pages::protect(self.base.add(first), (end - first).next_multiple_of(self.page), writable) };
+        if !protect(true) {
             return None;
         }
         // SAFETY: inside the mapping, which is writable now
         unsafe { self.base.add(at).copy_from_nonoverlapping(code.as_ptr(), code.len()) };
+        assert!(protect(false), "code must become executable again");
         // SAFETY: the bytes just written
-        unsafe { flush_instructions(self.base.add(at), code.len()) };
-        assert!(protect(libc::PROT_READ | libc::PROT_EXEC), "code must become executable again");
+        unsafe { pages::flush(self.base.add(at), code.len()) };
         self.used = end;
         // SAFETY: inside the mapping
         Some(unsafe { self.base.add(at) })
     }
 }
 
-/// Make the instruction cache see new code. x86-64 does that by itself.
-///
-/// Only this thread runs the code. If the system moves it to another core, that core starts
-/// with a clean pipeline.
-///
-/// # Safety
-/// The memory must be mapped.
-unsafe fn flush_instructions(_start: *const u8, _size: usize) {
-    #[cfg(target_arch = "aarch64")]
-    {
-        use std::arch::asm;
-        let (from, to) = (_start as usize, _start as usize + _size);
-        let types: usize;
-        asm!("mrs {}, ctr_el0", out(reg) types, options(nomem, nostack, preserves_flags));
-        // log2 of the words in the smallest line of each cache
-        let line = |shift: usize| 4usize << (types >> shift & 15);
-        for at in (from & !(line(16) - 1)..to).step_by(line(16)) {
-            asm!("dc cvau, {}", in(reg) at, options(nostack, preserves_flags));
-        }
-        asm!("dsb ish", options(nostack, preserves_flags));
-        for at in (from & !(line(0) - 1)..to).step_by(line(0)) {
-            asm!("ic ivau, {}", in(reg) at, options(nostack, preserves_flags));
-        }
-        asm!("dsb ish", "isb", options(nostack, preserves_flags));
-    }
-}
-
 impl Drop for Arena {
     fn drop(&mut self) {
         // SAFETY: mapped in `new`; code is only used through its compiler's owner
-        unsafe { libc::munmap(self.base.cast(), ARENA) };
+        unsafe { pages::unmap(self.base, ARENA) };
     }
 }

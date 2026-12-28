@@ -355,7 +355,7 @@ impl Machine {
         // The boot needs a DRM key; this is Nemu's own (docs/architecture.md, decision 5).
         machine.synthetic_drm_key = true;
         machine.cpu.idle_skip = true;
-        #[cfg(all(any(target_os = "linux", target_os = "android"), any(target_arch = "x86_64", target_arch = "aarch64")))]
+        #[cfg(nemu_jit_host)]
         if jit {
             machine.cpu.jit = nemu_jit::Translator::new().map(|mut translator| {
                 // If it is of no use, the phone learns again.
@@ -366,7 +366,7 @@ impl Machine {
                 Box::new(translator) as _
             });
         }
-        #[cfg(not(all(any(target_os = "linux", target_os = "android"), any(target_arch = "x86_64", target_arch = "aarch64"))))]
+        #[cfg(not(nemu_jit_host))]
         let _ = (jit, learned, code);
         machine.set_outputs(true);
         machine.set_identity(settings.identity.clone());

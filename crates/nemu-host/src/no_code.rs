@@ -1,4 +1,5 @@
-//! There is no JIT here, and so no compiled code to keep.
+//! Without compiled code of earlier sessions. Who can change that file can run code in Nemu, and only
+//! on Unix does Nemu know how to see whose file it is. The phone learns again at each start.
 
 use std::path::Path;
 use std::sync::Arc;

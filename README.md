@@ -30,9 +30,9 @@ On Linux, building needs the ALSA headers (`alsa-lib` on Arch, `libasound2-dev` 
 - **Two phones with Bluetooth:** open a second window with `--phone <another folder>`. The phones in all windows of one user can reach each other over Bluetooth, so they can send files and play games for two, such as Snake III. Nothing outside this computer can reach them: this window has no page for linking other devices, only the new app will have one. At most eight phones on one computer can be reached; the line below the display says when a phone cannot. Phones that are connected stop together: if one is paused, the other one waits and offers to continue alone.
 - **From the Android app:** give `--phone` a copy of the app's folder with `nor.bin` and `rtc.bin`. Nemu reads those two and saves to `state` beside them. To go back, copy the two files out of `state`.
 
-On x86-64 Linux, Nemu translates the phone's code while it runs, which makes games about twice as fast. If a phone misbehaves, try `--no-jit`.
+On x86-64 and ARM64, Nemu translates the phone's code while it runs, which makes games about twice as fast. If a phone misbehaves, try `--no-jit`.
 
-`nemu --help` has the rest. Tested on Linux; the window and sound libraries also support Windows and macOS.
+`nemu --help` has the rest. Tested on Linux. Windows was only tried with Wine, and macOS never.
 
 ## Docs
 

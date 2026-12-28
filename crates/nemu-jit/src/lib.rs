@@ -21,6 +21,8 @@ mod facts;
 mod function;
 #[cfg(any(feature = "cranelift", feature = "wasm"))]
 mod lift;
+#[cfg(all(feature = "cranelift", not(target_arch = "wasm32")))]
+mod pages;
 mod profile;
 #[cfg(any(feature = "cranelift", feature = "wasm"))]
 mod stored;

@@ -764,6 +764,16 @@ fn main() -> ExitCode {
         }
     }
     m.cpu.idle_skip = std::env::var_os("NEMU_NO_IDLE_SKIP").is_none();
+    // NEMU_JIT runs the phone's hot code as host code, on the hosts that can (docs/jit.md).
+    // The state hash must stay the same as without it.
+    match (std::env::var_os("NEMU_JIT"), nemu_jit::Translator::new()) {
+        (Some(_), Some(translator)) => {
+            m.cpu.jit = Some(Box::new(translator));
+            println!("with compiled host code");
+        }
+        (Some(_), None) => eprintln!("warning: this host runs no generated code; keeping the interpreter"),
+        _ => {}
+    }
     println!("{}, entry 0x{:08X}", m.board().name, m.pc());
 
     let mut played = Played::default();
