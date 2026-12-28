@@ -93,9 +93,9 @@ impl Shown {
             Battery::Percent(percent) => machine.set_battery(percent),
             Battery::Millivolts(millivolts) => machine.set_battery_voltage(millivolts),
         }
+        machine.set_charger(self.charger);
         let Some(machine) = machine.rap_mut() else { return };
         machine.set_battery_temperature(self.celsius);
-        machine.set_charger(self.charger);
         match self.signal {
             Signal::Bars(bars) => machine.set_signal(bars),
             Signal::Dbm(dbm) => machine.set_signal_level(dbm),

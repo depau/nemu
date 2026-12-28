@@ -1,15 +1,16 @@
-//! CCONT, the power chip: ADC, clock, watchdog and the switch that turns the phone off.
+//! CCONT, the power chip: ADC, clock, watchdog, charger and the switch that turns the phone off.
 //!
 //! It hangs on a serial line. The first byte says which register (bits 3 to 7) and whether to
 //! read it (bit 2); to write, the value follows \[M: MAME, MADos\]. What the registers do is
 //! mostly from bitplane's ccont_subsystem.md \[M\].
 //!
-//! Not modelled: the charger (see the research of 2026-12-27, "Charger"), and what a write to the seconds does: MADos takes it for setting
-//! the clock, bitplane saw that Nokia's firmware does something else with it.
+//! Not modelled: what a write to the seconds does. MADos takes it for setting the clock, bitplane saw that Nokia's firmware does something else with it.
 
 use crate::{board::Board, mad2::CLOCK};
 
 const ADC: u8 = 0x0;
+/// How long the charger's current flows of each period, in 256ths.
+const PULSES: u8 = 0x1;
 const ADC_LOW: u8 = 0x2;
 const ADC_HIGH: u8 = 0x3;
 const WATCHDOG: u8 = 0x5;
@@ -27,6 +28,8 @@ const NOTE: u8 = 0xD;
 /// Writing a 1 clears any but the first.
 const STATUS: u8 = 0xE;
 const MASK: u8 = 0xF;
+/// A charger was put in or taken out.
+const CHARGER: u8 = 1 << 3;
 const EVERY_SECOND: u8 = 1 << 4;
 const EVERY_MINUTE: u8 = 1 << 5;
 const ALARM: u8 = 1 << 7;
@@ -35,6 +38,17 @@ const ALARM: u8 = 1 << 7;
 /// compares at the start; if one differs, the chip was without power, and the clock "needs to be set
 /// first" \[H, 5.79: 0x2CB8BC\].
 const KEPT: [u8; 4] = [ALARM_MINUTES, ALARM_HOURS, NOTE, MASK];
+
+/// Inputs of the ADC: the voltage of the charger, and its current. For the current bitplane has
+/// another one, but the firmware reads this while it charges \[M\].
+const CHARGER_VOLTAGE: usize = 5;
+const CHARGER_CURRENT: usize = 7;
+/// 8.4 V, bitplane's value for the 5510 \[M\], and 350 mA as an ACP-7 gives, in the scale of the
+/// firmware's own calibration \[I\].
+const ACP_7: [u16; 2] = [521, 212];
+/// By how much this current raises the voltage of the battery, 90 mV: the firmware reckons with
+/// 0.3 Ohm and takes it off again for the bars \[H, 5.79: 0x2A17AC\].
+const RISE: u16 = 14;
 
 const DAY: u64 = 86_400;
 
@@ -92,6 +106,13 @@ impl Ccont {
         self.inputs[self.voltage] = (f64::from(millivolts) / 6.25 - 22.0).round().clamp(0.0, 1023.0) as u16;
     }
 
+    pub(crate) fn set_charger(&mut self, on: bool) {
+        let voltage = if on { ACP_7[0] } else { 0 };
+        if std::mem::replace(&mut self.inputs[CHARGER_VOLTAGE], voltage) != voltage {
+            self.status |= CHARGER;
+        }
+    }
+
     /// The clock in seconds, from the start of its day 0.
     pub(crate) fn time(&self) -> u64 {
         self.seconds(self.now)
@@ -128,7 +149,12 @@ impl Ccont {
     }
 
     fn get(&self, register: u8) -> u8 {
-        let input = self.inputs[usize::from(self.regs[usize::from(ADC)] >> 4 & 7)];
+        let charges = self.inputs[CHARGER_VOLTAGE] > 0 && self.regs[usize::from(PULSES)] > 0;
+        let input = match usize::from(self.regs[usize::from(ADC)] >> 4 & 7) {
+            CHARGER_CURRENT if charges => ACP_7[1],
+            input if charges && input == self.voltage => (self.inputs[input] + RISE).min(0x3FF),
+            input => self.inputs[input],
+        };
         let time = self.seconds(self.now);
         match register {
             ADC_LOW => input as u8,

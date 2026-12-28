@@ -11,7 +11,7 @@ import kotlinx.coroutines.flow.emptyFlow
 
 val RM561 = Model("RM-561", "Nokia 2700 classic", 240, 320, (Key.entries - Key.MENU - Key.CLEAR).associateWith { it.ordinal },
     listOf(Firmware("a", "9.98", "mh_black")), setOf("imei", "bluetooth", "serial", "longSerial"),
-    listOf(Part("Program", ".mcusw"), Part("Content", ".image_…")), listOf(Link("Firmware collection", "archive.org", "https://archive.org/x")), can = setOf("card", "cable", "bluetooth", "fakeSim", "fakeNetwork", "internet", "charger"),
+    listOf(Part("Program", ".mcusw"), Part("Content", ".image_…")), listOf(Link("Firmware collection", "archive.org", "https://archive.org/x")), can = setOf("card", "cable", "bluetooth", "fakeSim", "fakeNetwork", "internet", "charger", "signal"),
     battery = BatteryLimits(2580..5250, 3299, 3299, 30))
 
 val NHM5 = Model("NHM-5", "Nokia 3310", 84, 48, (Key.entries - setOf(Key.LEFT, Key.RIGHT, Key.CENTRE, Key.SOFT_LEFT, Key.SOFT_RIGHT, Key.CALL)).associateWith { it.ordinal },

@@ -797,7 +797,7 @@ internal object Native {
      * - `signal`: 0 to 4 bars. With 0 the phone loses its network, and finds it again later.
      * - `signalLevel`: in dBm, -120 to -40, instead of that. -110 is still one bar, -113 none.
      *
-     * The last four do nothing without "charger" in `can`.
+     * `charger` does nothing without "charger" in `can`, and the temperature and the last two not without "signal".
      */
     @Throws(IOException::class)
     external fun change(id: String, fields: String)
@@ -1000,7 +1000,7 @@ internal object Native {
      * [{"model": "RM-561", "name": "Nokia 2700 classic", "width": 240, "height": 320, "pixelShape": [1, 1],
      *   "keys": {"0": 0, …, "9": 9, "star": 10, "hash": 11, "up": 12, "down": 13, "left": 14, "right": 15,
      *            "centre": 16, "soft_left": 17, "soft_right": 18, "call": 19, "end": 20},
-     *   "can": ["card", "cable", "bluetooth", "camera", "fakeSim", "fakeNetwork", "internet", "httpsProxy", "charger", "serial"],
+     *   "can": ["card", "cable", "bluetooth", "camera", "fakeSim", "fakeNetwork", "internet", "httpsProxy", "charger", "signal", "serial"],
      *   "battery": {"least": 2580, "most": 5250, "off": 3299, "noStart": 3299, "offAfter": 30},
      *   "identifiers": ["imei", "bluetooth", "serial", "longSerial"],
      *   "firmwares": [{"id": "5f0c13aa", "version": "9.98", "date": "2010-09-06", "languages": "MH",

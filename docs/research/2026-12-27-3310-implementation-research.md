@@ -503,7 +503,7 @@ date is at 0x498, in seconds before the year 2050, for day 0 of the chip. A new 
 Whenever the clock is set, the standby shows it. "Auto update of date and time" is off; when on, the phone takes both from
 the network.
 
-The host runs it, saves it (flash, clock, SIM card) and imports its firmware. Not there yet: an IMEI, speech, the charger, the serial port, and the settings of the user's own phone.
+The host runs it, saves it (flash, clock, SIM card) and imports its firmware. Not there yet: an IMEI, speech, and the settings of the user's own phone.
 
 What Nokia's firmware 5.79 says about the hardware \[M\]: it switches off at the start if the ADC reads the battery's
 type as something other than 0 to 140, 205 to 292 or 490 to 999 (0x2E0B26). A resistor of 75 kOhm falls in there only with
@@ -518,10 +518,20 @@ What MADos (LGPL-2.1, github.com/g3gg0/mados) says about the hardware \[M\]:
 - Without the power key held at the start, it switches off after 0.1 s, unless there is a charger.
 - It loses a key that comes in the moment in which it switches interrupts on. A real contact bounces.
 
-**Charger**, tried and not built (6.39, 2026-12-28) \[M, run\]. Bit 3 of CCONT's status with a voltage at input 5 of the ADC (300, 500 and 700 all do) gives "Charging",
-with a tone and the running battery. The firmware then writes 1 to register 1 for the pulses, 0x20 and 0 to register 4, and reads input 7, the current,
-20 times. 4 s after the start it says "Not charging". Values of up to 900 at input 7 did not change that, nor did having them only while register 1 is not
-0; from 950 on it says nothing more, but switches the pulses off as well. A calibration from the factory may be missing, as in the 2700.
+**Charger** \[H, 5.79 and 6.39\]. Putting one in or taking it out sets bit 3 of CCONT's status; input 5 of the ADC is its
+voltage (present from 100 on), input 7 its current, register 1 the width of the pulses. The code has names for its states,
+from 0x22A586 on in 5.79. It says "Charging", tries the current with 1 and without pulses (above 1500 mA it stops), and then
+charges with 0xFF. For all of this it needs two parts of the factory's settings, which four and three real phones have alike:
+
+- 0x264, 0x266 and 0x268: 634, 649 and 30. If one of the first two is 0 or erased, it takes every charger for a wrong one
+  (0x22A054) and says "Not charging" after 4 s. The values at 0x258 to 0x263 have defaults in the firmware.
+- 0x354 to 0x3A6: the current that each activity takes. The firmware has the same table for service shops (0x32E2A0). From it
+  the phone reckons its own load every 31 s, and from load, charging current and 0.3 Ohm what the battery has without them.
+  With erased memory that was 45 A; the bars could then only rise, and did, to four, with the first charge.
+
+Bars before and after charging for 3 s to 10 min are the same now, from 0 to 100 percent. When full, after some 3 minutes at
+4.1 V, the bars stand still; no message was seen. Phones that Nemu made before 2026-12-28 lack both parts and are not told of
+a charger.
 
 **Voltage** (6.39) \[M, run\]: at 3.2 V "Battery low" after ten minutes, at 3.1 V "Battery empty" and off after eight. At 3.2 V and below it does not start.
 

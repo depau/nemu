@@ -278,6 +278,7 @@ pub struct Dct3Machine {
     pub cpu: Cpu<'static, Arm7tdmiBe>,
     hardware: Rc<RefCell<Hardware>>,
     board: Board,
+    can_charge: bool,
 }
 
 impl Dct3Machine {
@@ -291,6 +292,7 @@ impl Dct3Machine {
             let journal = settings::new_phone(board.settings.size, &flash);
             flash[board.settings.journal..][..journal.len()].copy_from_slice(&journal);
         }
+        let can_charge = settings::can_charge(&flash[board.settings.start..]);
         for word in flash.chunks_exact_mut(4) {
             word.reverse();
         }
@@ -334,7 +336,7 @@ impl Dct3Machine {
         })
         .unwrap();
         cpu.set_pc(ENTRY).unwrap();
-        Dct3Machine { cpu, hardware, board }
+        Dct3Machine { cpu, hardware, board, can_charge }
     }
 
     pub fn board(&self) -> &Board {
@@ -456,6 +458,13 @@ impl Dct3Machine {
     /// minutes at 3.2 V, and switches itself off after eight at 3.1 V. Below about 3.3 V it does not start \[M, run\].
     pub fn set_battery_voltage(&mut self, millivolts: u16) {
         self.hardware.borrow_mut().mad2.ccont.set_battery_voltage(millivolts);
+    }
+
+    /// Put a charger in, or take it out. The phone says "Charging", and its battery bars run until
+    /// it is full. One without a calibration from the factory, as Nemu made them at first, is not
+    /// told: it would take the charger for a wrong one.
+    pub fn set_charger(&mut self, on: bool) {
+        self.hardware.borrow_mut().mad2.ccont.set_charger(on && self.can_charge);
     }
 
     /// Let the CPU run this many percent of its normal instructions in the same time of the

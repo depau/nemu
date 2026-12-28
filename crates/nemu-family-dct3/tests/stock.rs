@@ -142,6 +142,49 @@ fn a_tune_goes_through_the_network() {
     }
 }
 
+/// The bars of the battery run while it charges, for good, and stand still without a charger.
+#[test]
+fn a_new_phone_charges_and_one_without_a_calibration_hears_nothing() {
+    // how many different pictures there are in 5 s
+    let pictures = |phone: &mut Dct3Machine| {
+        let pictures = (0..25).map(|_| {
+            phone.run(200 * MS).unwrap();
+            phone.lcd().to_string()
+        });
+        pictures.collect::<std::collections::HashSet<_>>().len()
+    };
+    for firmware in [V5_79, V6_39] {
+        let Some(mut phone) = phone_with(firmware, true) else { return };
+        phone.insert_fake_sim(None);
+        phone.set_battery(50);
+        // from before: the same phone with the place of the calibration erased
+        let mut flash = phone.flash();
+        let (check, place) = (0x1E_0021, 0x1E_0026 + 0x264);
+        let sum = flash[place..][..6].iter().fold(0u8, |sum, b| sum.wrapping_add(0xFF - b));
+        flash[place..][..6].fill(0xFF);
+        flash[check] = flash[check].wrapping_add(sum);
+
+        phone.run(14_000 * MS).unwrap();
+        let standby = phone.lcd().to_string();
+        assert_eq!(pictures(&mut phone), 1, "{firmware}");
+        phone.set_charger(true);
+        phone.run(1500 * MS).unwrap();
+        assert_ne!(phone.lcd().to_string(), standby, "{firmware}: Charging");
+        phone.run(60_000 * MS).unwrap();
+        assert!(pictures(&mut phone) >= 4, "{firmware}");
+        phone.set_charger(false);
+        phone.run(30_000 * MS).unwrap(); // the level settles
+        assert_eq!((pictures(&mut phone), phone.lcd().to_string()), (1, standby), "{firmware}");
+
+        let mut phone = Dct3Machine::new(Board::nhm5(), &flash);
+        phone.insert_fake_sim(None);
+        phone.set_battery(50);
+        phone.run(14_000 * MS).unwrap();
+        phone.set_charger(true);
+        assert_eq!(pictures(&mut phone), 1, "{firmware}");
+    }
+}
+
 /// A phone without the logo gets it in a message, and then looks like a new one.
 #[test]
 fn the_logo_can_come_in_a_message() {

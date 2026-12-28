@@ -155,6 +155,13 @@ impl AnyMachine {
         }
     }
 
+    pub fn set_charger(&mut self, on: bool) {
+        match self {
+            Rap(m) => m.set_charger(on),
+            Dct3(m) => m.set_charger(on),
+        }
+    }
+
     pub fn set_cpu_speed(&mut self, percent: u32) {
         match self {
             Rap(m) => m.set_cpu_speed(percent),

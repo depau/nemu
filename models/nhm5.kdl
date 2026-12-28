@@ -71,13 +71,13 @@ model "NHM-5" format=1 family="dct3" name="Nokia 3310" {
     component "ccont" evidence="H" {
         // At its own input, and through a diode at the first column of the keypad.
         power-key "end"
-        // Inputs of the ADC. Blacksphere, bitplane and MADos agree on these. Not used yet: 5 is
-        // the voltage of the charger, 6 the temperature of the crystal.
+        // Inputs of the ADC. Blacksphere, bitplane and MADos agree on these. 5 is the
+        // voltage of the charger; 6, the temperature of the crystal, is not used yet.
         battery-voltage-channel 2
         battery-type-channel 3
         battery-temperature-channel 4
-        // Disputed, so not stated. Blacksphere: 0 = accessory, 1 = signal strength, 7 = charge
-        // current, which MADos also has. bitplane: 0 = signal strength, 1 = charge current,
+        // Disputed. Blacksphere: 0 = accessory, 1 = signal strength, 7 = charge current, which MADos
+        // also has, and which the firmware reads while it charges. bitplane: 0 = signal strength, 1 = charge current,
         // 7 = accessory. The firmware asks for 0 and 7, but not for 1, in a short boot (bitplane).
         //
         // The clock has no battery of its own: it stops when the battery is taken out
@@ -111,7 +111,6 @@ model "NHM-5" format=1 family="dct3" name="Nokia 3310" {
     // Every phone of the family has a buzzer and a vibration motor at the same registers.
     //
     // Not used yet:
-    // - Chargers ACP-7, ACP-8 and LCH-9. With one connected at power-on, the phone only charges.
     // - Pads under the battery. FBUS runs at 115200 baud 8N1, MBUS at 9600 baud 8O1.
     // - The buzzer's type is disputed: the 3210 has a dynamic one, bitplane cites a piezo for the
     //   3310. The motor is a KHN5NB1L (small print on the schematic).

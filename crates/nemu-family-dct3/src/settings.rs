@@ -71,6 +71,18 @@ fn place(firmware: &[u8], number: u16, size: u16, usual: usize) -> usize {
     found.map_or(usual, |e| u16::from_be_bytes([e[2], e[3]]).into())
 }
 
+/// Two values that the firmware needs to charge, neither 0 nor erased.
+const CHARGING: usize = 0x264;
+
+/// Do these settings, all of the flash after the firmware, know how to charge? Phones that Nemu made
+/// before 2026-12-28 do not, and say "Not charging" 4 s after "Charging".
+pub(crate) fn can_charge(settings: &[u8]) -> bool {
+    // the firmware begins a new journal elsewhere when one is full
+    let journals = (0..settings.len()).step_by(0x100).filter(|&at| settings[at..].get(6..12) == Some(&HEADER[6..12]));
+    let mut values = journals.filter_map(|at| settings.get(at + HEADER.len() + 6 + CHARGING..)?.first_chunk::<4>());
+    values.any(|v| ![[0; 2], [0xFF; 2]].iter().any(|none| v[..2] == *none || v[2..] == *none))
+}
+
 /// Write the date into what [`new_phone`] made, as the user does in "Date setting": the start of
 /// the day on which the power chip counted 0 days, in seconds before the year 2050. After it are the
 /// alarm (none), what the firmware expects in the power chip's registers 0xD and 0xF (its upper
@@ -96,6 +108,22 @@ pub(crate) fn new_phone(size: usize, firmware: &[u8]) -> Vec<u8> {
     let mut eeprom = vec![0xFF; size];
     // Net Monitor, a display for technicians, is off.
     eeprom[0x57C] = 0;
+    // The factory's calibration for charging, as in four real phones \[M\]. For the values before it the
+    // firmware has defaults, but without these it takes every charger for a wrong one \[H, 5.79: 0x22A054\].
+    for (at, value) in [(CHARGING, 634u16), (CHARGING + 2, 649), (CHARGING + 4, 30)] {
+        eeprom[at..at + 2].copy_from_slice(&value.to_be_bytes());
+    }
+    // How much current each activity takes, from which the phone reckons what the battery has left.
+    // The firmware has a table for service shops, and three real phones have the same \[H, 5.79:
+    // 0x32E2A0\]. With erased memory here a phone believes after 31 s that it takes 45 A, and has all
+    // bars after charging for a moment.
+    const STARTS: [[u8; 5]; 2] = [[100, 75, 100, 100, 100], [100, 94, 86, 82, 78]];
+    if let Some(table) = firmware.windows(0x52).step_by(4).find(|table| table.starts_with(&STARTS[0]) && table[8..].starts_with(&STARTS[1])) {
+        eeprom[0x354..0x35B].copy_from_slice(&table[..7]);
+        eeprom[0x35B..0x383].copy_from_slice(&table[8..0x30]);
+        eeprom[0x384..0x3A6].copy_from_slice(&table[0x30..]);
+        eeprom[0x3A6] = 100;
+    }
     // The volume of calls, 0 to 9, that of accessories, and more that three real phones have alike
     // \[M\]. With erased memory here the keys cannot turn it down.
     eeprom[0x48C..0x495].copy_from_slice(&[9, 5, 5, 5, 0, 0, 0, 0, 1]);

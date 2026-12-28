@@ -100,15 +100,15 @@ private const val GOOD_SIGNAL = -60
 
 private fun bars(count: Int) = if (count == 1) "1 bar" else "$count bars"
 
-/** The 3310 has no more than a battery. */
-fun powerTitle(model: Model) = if ("charger" in model.can) "Battery and signal" else "Battery"
+/** The 3310 has no more than a battery and a charger. */
+fun powerTitle(model: Model) = if ("signal" in model.can) "Battery and signal" else "Battery"
 
 /** Other values than this device has, for trying things out. */
 @Composable
 fun BatteryPage(entry: Entry, pages: Pages, store: Store) = Box(Modifier.fillMaxSize(), Alignment.TopCenter) {
     val power = entry.power
     val limits = entry.model.battery ?: return@Box
-    val more = "charger" in entry.model.can
+    val more = "signal" in entry.model.can
     val device by produceState(store.device()) {
         while (true) {
             delay(2000)
@@ -140,6 +140,8 @@ fun BatteryPage(entry: Entry, pages: Pages, store: Store) = Box(Modifier.fillMax
                     }) { set(power.copy(temperature = it ?: 25)) }
                 }
                 Line()
+            }
+            if ("charger" in entry.model.can) {
                 Group("Charger") {
                     val connected = "Connected"
                     val not = "Not connected"
@@ -149,6 +151,8 @@ fun BatteryPage(entry: Entry, pages: Pages, store: Store) = Box(Modifier.fillMax
                     Option(not, power.charger == false) { charger(false) }
                 }
                 Line()
+            }
+            if (more) {
                 Group("Signal") {
                     fun signal(bars: Int?, strength: Int?) = set(power.copy(bars = bars, strength = strength))
                     val none = "No network: no calls, messages or internet. It comes back within 20 seconds."

@@ -171,7 +171,8 @@ pub(crate) fn can(model: &Model) -> Vec<&'static str> {
         // a phone without a SIM does not look for one
         ("fakeNetwork", model.fake_sim),
         ("internet", model.fake_sim && matches!(model.board, Board::Rap(_))), // over that network
-        ("charger", matches!(model.board, Board::Rap(_))),
+        ("charger", true),
+        ("signal", matches!(model.board, Board::Rap(_))), // and the temperature of the battery
         ("serial", matches!(model.board, Board::Dct3(_))), // its service cable, over FBUS
         ("httpsProxy", model.fake_sim && matches!(model.board, Board::Rap(_))),
     ];
@@ -208,7 +209,7 @@ mod tests {
             assert_eq!(keys(model).count(), model.keys().count(), "{}", model.model);
         }
         let shows = can(&known("NHM-5").unwrap());
-        assert_eq!((&first().model[..], shows), ("RM-561", vec!["fakeSim", "fakeNetwork", "serial"]));
+        assert_eq!((&first().model[..], shows), ("RM-561", vec!["fakeSim", "fakeNetwork", "charger", "serial"]));
         assert!(can(&first()).contains(&"camera"));
         assert!(Key::ALL.iter().map(|k| k.name()).eq(nemu_profile::KEYS));
     }
