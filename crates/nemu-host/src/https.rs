@@ -385,6 +385,8 @@ mod tests {
 
     /// A socket that waits at most a little longer than the client's own timeouts.
     fn bounded(socket: &TcpStream) {
+        // Windows and macOS give it the mode of the listener.
+        socket.set_nonblocking(false).unwrap();
         socket.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
         socket.set_write_timeout(Some(Duration::from_secs(30))).unwrap();
     }

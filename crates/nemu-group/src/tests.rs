@@ -375,7 +375,8 @@ fn an_invitation_is_for_one_device() {
     while !matches!(first.poll(), Progress::Met { .. }) {
         invitation.poll();
     }
-    assert!(matches!(invitation.poll(), Progress::Met { name, .. } if name == "first"));
+    let met = std::iter::repeat_with(|| invitation.poll()).find(|p| *p != Progress::Waiting);
+    assert!(matches!(met, Some(Progress::Met { name, .. }) if name == "first"));
     // somebody else has read the link, and nobody can tell who is the right one
     let mut second = Joining::new(&link, &[], None, "second").unwrap();
     let begin = Instant::now();

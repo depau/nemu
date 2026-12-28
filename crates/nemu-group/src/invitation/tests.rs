@@ -483,12 +483,7 @@ fn no_order_of_answers_and_messages_gives_the_key_away() {
                 }
             }
             // and nothing more
-            while let Ok(heard) = other.poll(&mut Budget::new()) {
-                if heard.is_empty() {
-                    break;
-                }
-                panic!("sent without a reason: {heard:?}");
-            }
+            assert!(other.poll(&mut Budget::new()).is_ok_and(|heard| heard.is_empty()), "sent without a reason");
         }
     }
 }

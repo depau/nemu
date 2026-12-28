@@ -1102,9 +1102,9 @@ mod tests {
     #[test]
     fn a_call_cannot_send_a_phone_anywhere() {
         let mut a = Participant::new(Key::random(), Names::default());
-        let network = Network { address: [127, 0, 0, 2].into(), prefix: 24 };
+        let network = Network { address: [127, 0, 0, 10].into(), prefix: 24 };
         a.doors.push((Door::open(network, [0]).unwrap(), None));
-        for to in ["127.0.0.9:80", "127.0.0.9:28469", "127.0.0.9:28478", "127.0.1.9:28470", "127.0.0.2:28470"] {
+        for to in ["127.0.0.9:80", "127.0.0.9:28469", "127.0.0.9:28478", "127.0.1.9:28470", "127.0.0.10:28470"] {
             a.heard_of([1; 8], to.parse().unwrap());
             assert!(a.places.is_empty(), "{to}");
         }
