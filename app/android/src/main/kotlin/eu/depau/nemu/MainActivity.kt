@@ -7,6 +7,7 @@ import android.app.PictureInPictureParams
 import android.app.RemoteAction
 import android.content.Context
 import android.content.Intent
+import android.location.LocationManager
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.media.AudioManager
@@ -185,6 +186,22 @@ class MainActivity : ComponentActivity() {
             startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
         return false
     }
+    /** The precise location, for the name of a Wi-Fi. */
+    private suspend fun askLocation() {
+        allowed.cancel()
+        allowed = CompletableDeferred()
+        permission.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+        if (allowed.await()) app.toldLocation()
+    }
+
+    private fun locationWays() = LocationWays(
+        ask = ::askLocation,
+        precise = { checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED },
+        switchedOff = { !getSystemService(LocationManager::class.java).isLocationEnabled },
+        appSettings = { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))) },
+        locationSettings = { startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) },
+    )
+
 
     /** Give the phone the camera of this device while its own is on, and only while Nemu is on the screen. */
     private suspend fun film() = snapshotFlow { app.current?.phone?.takeIf { it.status.wantsCamera } }.collectLatest { phone ->
@@ -296,6 +313,7 @@ class MainActivity : ComponentActivity() {
         volumeControlStream = AudioManager.STREAM_MUSIC // also while the phone is quiet
         // For measurements: am start -S --ez jit false -n eu.depau.nemu.next/eu.depau.nemu.MainActivity
         app.scope.launch { app.setUp(intent.getBooleanExtra("jit", true)) }
+        linkOf(intent)
         setContent {
             NemuTheme {
                 val current = app.current
@@ -346,6 +364,9 @@ class MainActivity : ComponentActivity() {
             haptics = app.haptics,
             quickStart = app.phones::quickStart,
             leaving = app.away,
+            location = locationWays(),
+            wifiSettings = { startActivity(Intent(Settings.Panel.ACTION_WIFI)) },
+            askAdapter = app.adapters::ask,
         )
         val runs = pages.page == Page.Running
         // Before Android 12, leaving from Home would end the activity.
@@ -377,6 +398,16 @@ class MainActivity : ComponentActivity() {
         var docks by remember { mutableStateOf(width >= 600) }
         if (!small) docks = width >= 600
         val ground = if (runs) Color.Black else MaterialTheme.colorScheme.surface
+        app.link?.let { link ->
+            Ask("Link this device?", "The phones here and on the device that made this code can then find each other.", "Continue", { app.link = null }) {
+                val code = link
+                app.link = null
+                pages.work(null, "No code could be used") {
+                    if (!app.phones.useCode(code)) throw Refused("this is not a code from Nemu")
+                    pages.go(Page.LinkDevice)
+                }
+            }
+        }
         PagesScreen(pages, app.phones, ways, screen?.phone, Modifier.background(ground).safeDrawingPadding()) {
             if (screen == null) return@PagesScreen
             ReportDrawnWhen { screen.drawn } // so that Android learns what to prepare for a start
@@ -413,6 +444,17 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         app.away.look()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        linkOf(intent)
+    }
+
+    /** A nemu://join/… link, from a QR reader or a chat app. */
+    private fun linkOf(intent: Intent?) {
+        val data = intent?.data ?: return
+        if (data.scheme == "nemu" && data.host == "join") app.link = data.toString()
     }
 
     override fun onStop() {

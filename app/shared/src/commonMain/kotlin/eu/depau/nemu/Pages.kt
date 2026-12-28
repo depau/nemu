@@ -283,6 +283,8 @@ class LocationWays(
     val ask: suspend () -> Unit,
     /** Whether the precise location is there now. */
     val precise: () -> Boolean,
+    /** The location of the whole device is switched off. */
+    val switchedOff: () -> Boolean,
     val appSettings: () -> Unit,
     val locationSettings: () -> Unit,
 )

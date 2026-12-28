@@ -1,12 +1,19 @@
 package eu.depau.nemu
 
+import android.Manifest
 import android.app.Application
+import android.content.pm.PackageManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.AssetManager
 import android.os.BatteryManager
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Build
 import android.telephony.TelephonyManager
 import androidx.compose.runtime.getValue
@@ -55,6 +62,27 @@ class NemuApp : Application() {
     lateinit var about: App
         private set
 
+    /** The code of another device, opened as a link. Nemu asks before it contacts anything. */
+    var link by mutableStateOf<String?>(null)
+        internal set
+
+    /** Whether the app may know the name of a Wi-Fi. */
+    private fun location() = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    private lateinit var networks: Networks
+
+    /** Tell the native side which networks this device is in, and again after each change. */
+    private fun followNetworks() {
+        networks = Networks(this, ::location)
+        networks.tell()
+        val manager = getSystemService(ConnectivityManager::class.java)
+        val changes = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = networks.tell()
+            override fun onLost(network: Network) = networks.tell()
+            override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) = networks.tell()
+        }
+        for (transport in listOf(NetworkCapabilities.TRANSPORT_WIFI, NetworkCapabilities.TRANSPORT_ETHERNET, NetworkCapabilities.TRANSPORT_VPN))
+            manager.registerNetworkCallback(NetworkRequest.Builder().addTransportType(transport).build(), changes)
+    }
     override fun onCreate() {
         super.onCreate()
         about = describeApp(this, preferences)
@@ -81,9 +109,13 @@ class NemuApp : Application() {
         phones.quickStart(preferences.boolean(QUICK_START, false))
         away.begin()
         phones.last?.let { start(it, away.ended) }
+        followNetworks()
     }
 
     /** The phones show the battery, the charger and the signal of this device. */
+    /** After the location was asked for, the Wi-Fi has a name. */
+    fun toldLocation() = networks.tell()
+
     private suspend fun followDevice() {
         val battery = MutableStateFlow(-1 to false)
         registerReceiver(object : BroadcastReceiver() {

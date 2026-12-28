@@ -6,6 +6,9 @@
     <!-- For a computer that takes the phone over USB. Nothing listens before the user plugs the cable in there.
          And for problem reports and feedback. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Only for the name of the Wi-Fi that the phones of linked devices use. Asked for when a device is added. -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
@@ -33,6 +36,13 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- The code of another device, from a QR reader or a chat app. Nemu asks before it contacts anything. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="nemu" android:host="join" />
             </intent-filter>
         </activity>
         <!-- One file of a phone, for the app in which the user opens it. -->

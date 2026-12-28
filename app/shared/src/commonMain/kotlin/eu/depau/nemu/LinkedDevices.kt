@@ -116,7 +116,31 @@ fun LinkedDevices(pages: Pages, store: Store, ways: Ways) {
                 if (set.shared && set.on && set.networks.isNotEmpty() && set.networks.none { it.allowed == true })
                     Dim("This device is not in a network that Nemu may use. See Networks.", Modifier.padding(horizontal = 16.dp))
                 else Dim("Both devices have to be in the same network: the same Wi-Fi, or your own VPN. Linking allows that network.", Modifier.padding(horizontal = 16.dp))
-                Row(Modifier.padding(16.dp, 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                // Android tells the name of a Wi-Fi only with the precise location.
+                val location = ways.location?.takeIf { set.networks.any { net -> net.kind == "wifi" } }
+                var asked by remember { mutableStateOf(false) }
+                if (location != null && !location.precise()) {
+                    Dim(
+                        when {
+                            location.switchedOff() -> "Location is switched off on this device, so Android does not tell the name of the Wi-Fi."
+                            else -> "Nemu cannot recognise the Wi-Fi without the precise location, so the phones here cannot be reached. Phones on this device still see each other."
+                        },
+                        Modifier.padding(horizontal = 16.dp),
+                    )
+                    Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        when {
+                            location.switchedOff() -> TextButton({ location.locationSettings() }) { Text("Location settings") }
+                            asked -> TextButton({ location.appSettings() }) { Text("App settings") }
+                            else -> TextButton({
+                                asked = true
+                                pages.work(null, "That did not work") {
+                                    location.ask()
+                                    store.refreshLinked()
+                                }
+                            }) { Text("Allow") }
+                        }
+                    }
+                } else Row(Modifier.padding(16.dp, 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilledTonalButton({
                         pages.go(Page.LinkDevice)
                         pages.work(null, "No code could be shown") { store.showCode() }
