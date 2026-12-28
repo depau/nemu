@@ -1654,7 +1654,9 @@ impl Runner {
             let machine = &mut phone.machine;
             if offering && !machine.rap().is_some_and(|m| m.is_sending_settings()) {
                 offering = false;
-                self.storage.set_offered(true);
+                // Those that came for MMS, with the internet off, may be long dismissed when it is switched on.
+                let internet = self.shared.booted.lock().unwrap().as_ref().is_some_and(|b| b.0.internet);
+                self.storage.set_offered(internet);
                 self.storage.set_mms_offered();
             }
             if dating && !machine.rap().is_some_and(|m| m.is_correcting()) {

@@ -90,6 +90,7 @@ fun LinkedDevices(pages: Pages, store: Store, ways: Ways) {
                 Dim(
                     "Phones on linked devices can find each other over Bluetooth, as if they lay on one table. " +
                         "Pairing is done on the phones.",
+                    Modifier.padding(horizontal = 16.dp),
                 )
                 if (set.shared) {
                     if (!set.on) Dim("Phones on other devices cannot reach the phones here.", Modifier.padding(top = 8.dp))

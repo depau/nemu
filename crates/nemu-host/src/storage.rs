@@ -7,7 +7,7 @@
 //! | `state/nor.hashes` | tells the next save whether the flash has changed |
 //! | `state.before-charging` | a copy from before Nemu taught an old 3310 to charge |
 //! | `card.img` | the memory card, if the phone has one |
-//! | `offered` | the phone has got the settings for the internet; empty |
+//! | `internet-offered` | the phone has got its settings since the internet is on; empty |
 //! | `phone.txt` | the identity and the fake SIM, see [`Settings`] |
 //! | `lock` | locked while a Nemu uses the folder |
 //!
@@ -70,7 +70,7 @@ pub(crate) struct Settings {
 pub(crate) const BEFORE_CHARGING: &str = "state.before-charging";
 const SETTINGS: &str = "phone.txt";
 /// See [`Storage::was_offered`].
-pub(crate) const OFFERED: &str = "offered";
+pub(crate) const OFFERED: &str = "internet-offered";
 pub(crate) const MMS_OFFERED: &str = "multimedia-offered";
 
 impl Settings {
