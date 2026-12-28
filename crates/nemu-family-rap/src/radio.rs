@@ -34,6 +34,7 @@
 //! | 0x81 from the DSP | the phone's turn: 0x10 and the number of blocks, frame (3) (0xF059B07E) |
 //! | 0x82 from the DSP | byte 5 = timeslots that the phone gets blocks in |
 
+use std::collections::VecDeque;
 use nemu_gsm::{frame_number, next_frame, Cell, Channel, Event, Network, Time, Tuned, ARFCN, BLOCKS, BSIC, LEVEL, SLOT};
 
 use crate::dsp::{DELAY, DEVICE, MEDIUM};
@@ -76,11 +77,13 @@ pub(crate) struct Radio {
     /// When to tell the phone how many timeslots it gets blocks in. It waits for that before
     /// it takes any (0xF04EA5B0).
     slots: Option<u64>,
+    /// Failed synchronisations, one for each carrier in a search with no cell.
+    failed: VecDeque<(u64, u16)>,
 }
 
 impl Radio {
     pub fn new(network: Network, hz: Hz) -> Self {
-        Radio { cell: Cell::new(network), delay: hz.millis(DELAY), cycles: hz.micros(1), level: LEVEL, reports: None, slots: None }
+        Radio { cell: Cell::new(network), delay: hz.millis(DELAY), cycles: hz.micros(1), level: LEVEL, reports: None, slots: None, failed: VecDeque::new() }
     }
 
     fn micros(&self, now: u64) -> Time {
@@ -161,6 +164,7 @@ impl Radio {
         let (soon, time) = (now + self.delay, self.micros(now));
         match (number, body) {
             (0x55 | 0x57, [bands, ..]) => {
+                self.failed.clear();
                 self.cell.tune(time, Tuned::Nothing);
                 let [high, low] = ARFCN.to_be_bytes();
                 // the search takes a while on a real phone, but nothing waits for that
@@ -170,9 +174,18 @@ impl Radio {
                 Some((soon, to_phone(0x8B, &[&[0, bands << 4], found, &end].concat())))
             }
             (0x56, [_, _, channels @ ..]) => {
+                self.failed.clear();
                 self.cell.tune(time, Tuned::Nothing);
                 let here = channels.chunks(4).any(|c| c.starts_with(&ARFCN.to_be_bytes()));
-                here.then(|| {
+                if !here {
+                    let carriers = channels.chunks_exact(4).map(|c| u16::from_be_bytes([c[0], c[1]])).filter(|c| *c != u16::MAX);
+                    self.failed.extend(carriers.enumerate().map(|(i, c)| (soon + i as u64 * self.delay, c)));
+                    return Some(match self.failed.pop_front() {
+                        Some((at, carrier)) => (at, failed_sync(frame_number(time), carrier)),
+                        None => (soon, to_phone(0x8F, &[])), // search exhausted (F0558FC6..F0558FE4)
+                    });
+                }
+                Some({
                     // the next frame with such a burst: 1, 11, 21, 31 or 41 of 51
                     let mut at = next_frame(time);
                     while frame_number(at) % 51 % 10 != 1 {
@@ -183,6 +196,7 @@ impl Radio {
                 })
             }
             (0x02, [_, _, _, _, _, _, _, _, channel, _, _, _, toggle, ..]) => {
+                self.failed.clear();
                 self.cell.tune(time, match *channel {
                     BCCH => Tuned::Broadcast,
                     CCCH => Tuned::Common,
@@ -194,6 +208,7 @@ impl Radio {
                 Some((soon, to_phone(0x89, &[toggle >> 6 & 1])))
             }
             (0x03, _) => {
+                self.failed.clear();
                 self.cell.tune(time, Tuned::Nothing);
                 self.reports = None;
                 None
@@ -227,6 +242,10 @@ impl Radio {
 
     /// The next message for the phone, if one is due.
     pub fn due(&mut self, now: u64) -> Option<Vec<u8>> {
+        if self.failed.front().is_some_and(|(at, _)| *at <= now) {
+            let (_, carrier) = self.failed.pop_front().unwrap();
+            return Some(failed_sync(frame_number(self.micros(now)), carrier));
+        }
         if let Some((left @ 1.., at)) = &mut self.reports {
             if *at <= now {
                 (*left, *at) = (*left - 1, now + REPORT_EVERY * self.cycles);
@@ -285,6 +304,14 @@ fn received(kind: u8, frame: u32, data: &[u8]) -> Vec<u8> {
     to_phone(0x80, &[&[kind, BSIC, 0, a, b, c, high, low], data].concat())
 }
 
+/// A failed SCH still names the requested carrier (F0556896..F05568AA).
+/// Bit 0 of its flags takes the failure branch at F05568FC..F055691E.
+fn failed_sync(frame: u32, carrier: u16) -> Vec<u8> {
+    let [_, a, b, c] = frame.to_be_bytes();
+    let [high, low] = carrier.to_be_bytes();
+    to_phone(0x80, &[SCH, 0, 1, a, b, c, high, low, 0, 0, 0, 0, 0, 0])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -320,12 +347,24 @@ mod tests {
     }
 
     #[test]
+    fn every_absent_carrier_gets_a_failed_sync() {
+        let mut radio = Radio::new(Network::default(), HZ);
+        let (at, first) = radio.hear(0, &from_phone(0x56, &[1, 0, 0, 21, 0xFF, 0xFF, 0, 22, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF])).unwrap();
+        assert_eq!((first[12], &first[16..18]), (1, &[0, 21][..]));
+        assert_eq!(radio.due(at), None);
+        let next = radio.due(at + DELAY_INSNS).unwrap();
+        assert_eq!((next[12], &next[16..18]), (1, &[0, 22][..]));
+        assert_eq!(radio.due(at + 2 * DELAY_INSNS), None);
+    }
+
+    #[test]
     fn the_phone_finds_the_cell_and_knows_its_own_burst() {
         let mut radio = Radio::new(Network::default(), HZ);
         let mut say = |now, message: &[u8]| radio.hear(now, message).map(|(at, m)| (at, m[9..].to_vec()));
         assert_eq!(say(0, &from_phone(0x55, &[3, 0])), Some((DELAY_INSNS, vec![0x8B, 0, 0x30, 0, 20, 0, 0xC4, 0, 0, 0, 0x80])));
         assert_eq!(say(0, &from_phone(0x57, &[0xC, 0])).unwrap().1, [0x8B, 0, 0xC0, 0, 0, 0, 0x80], "none in America");
-        assert_eq!(say(0, &from_phone(0x56, &[1, 0, 0, 21, 0xFF, 0xFF])), None, "not this channel");
+        let (at, failed) = say(0, &from_phone(0x56, &[1, 0, 0, 21, 0xFF, 0xFF])).unwrap();
+        assert_eq!((at, failed[0], failed[1], failed[3], &failed[7..9]), (DELAY_INSNS, 0x80, SCH, 1, &[0, 21][..]));
         // the burst of frame 1 is over when frame 2 begins
         let frame = 60_000 / 13 * CYCLES;
         let (at, burst) = say(0, &from_phone(0x56, &[1, 0, 0, 20, 0xFF, 0xFF])).unwrap();
