@@ -186,6 +186,7 @@ class MainActivity : ComponentActivity() {
             startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
         return false
     }
+
     /** The precise location, for the name of a Wi-Fi. */
     private suspend fun askLocation() {
         allowed.cancel()
@@ -201,7 +202,6 @@ class MainActivity : ComponentActivity() {
         appSettings = { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))) },
         locationSettings = { startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) },
     )
-
 
     /** Give the phone the camera of this device while its own is on, and only while Nemu is on the screen. */
     private suspend fun film() = snapshotFlow { app.current?.phone?.takeIf { it.status.wantsCamera } }.collectLatest { phone ->
@@ -279,6 +279,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         obey(intent)
+        linkOf(intent)
     }
 
     /** What a notification asks for. */
@@ -444,11 +445,6 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         app.away.look()
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        linkOf(intent)
     }
 
     /** A nemu://join/… link, from a QR reader or a chat app. */

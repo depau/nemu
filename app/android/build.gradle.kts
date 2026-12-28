@@ -23,10 +23,12 @@ val cargo = tasks.register<Exec>("cargo") {
     workingDir = root
     commandLine("cargo", "build", "--release", "--locked", "-p", "nemu-jni", "--target", target)
     doFirst {
-        environment(
-            "CARGO_TARGET_${target.uppercase().replace('-', '_')}_LINKER",
-            ndk.get().file("toolchains/llvm/prebuilt/linux-x86_64/bin/${target}29-clang").asFile.path,
-        )
+        val tools = ndk.get().dir("toolchains/llvm/prebuilt/linux-x86_64/bin")
+        val clang = tools.file("${target}29-clang").asFile.path
+        environment("CARGO_TARGET_${target.uppercase().replace('-', '_')}_LINKER", clang)
+        // For the C and assembly in ring.
+        environment("CC_${target.replace('-', '_')}", clang)
+        environment("AR_${target.replace('-', '_')}", tools.file("llvm-ar").asFile.path)
     }
     doLast { library.copyTo(copy.get(), overwrite = true) }
 }

@@ -115,8 +115,7 @@ private fun entry(json: JsonObject, models: List<Model>) = Entry(
     json.boolean("ownCard"), json.long("cardSize"),
     Identity(json.text("imei"), json.text("bluetooth"), json.text("serial"), json.text("longSerial")),
     card = json.boolean("card"), cardFile = json.text("cardFile"),
-    number = json.text("number"),
-    json.text("number"), json.text("adapter"),
+    number = json.text("number"), adapter = json.text("adapter"),
 )
 
 private fun net(json: JsonObject) = Net(
