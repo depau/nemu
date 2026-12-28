@@ -30,7 +30,7 @@ const CLEAR: u64 = CLOCK;
 /// own (TIOCEXCL), and that mark outlives the tool. Without this, the next tool could not
 /// open it.
 fn alone_again(slave: &File) {
-    let not_exclusive = unsafe { libc::ioctl(slave.as_raw_fd(), libc::TIOCNXCL) };
+    let not_exclusive = unsafe { libc::ioctl(slave.as_raw_fd(), libc::TIOCNXCL as _) };
     let _ = not_exclusive;
 }
 
