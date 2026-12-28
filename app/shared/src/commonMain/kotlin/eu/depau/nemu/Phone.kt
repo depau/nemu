@@ -84,6 +84,10 @@ class Model(
 
     /** The shape of the display, width to height. */
     val shape = width * pixel / height
+
+    /** The key that chooses what stands on the display, such as a finger that only taps it: the centre key,
+     *  or the menu key where there is none. */
+    val select: Key? get() = Key.CENTRE.takeIf { it in keys } ?: Key.MENU.takeIf { it in keys }
 }
 
 /** Another phone that a running phone can reach over Bluetooth. */
@@ -298,6 +302,13 @@ class Keypad(private val phone: Phone, private val haptics: Haptics, private val
         haptics.tick()
         phone.key(to, true)
         return to
+    }
+
+    /** A finger that only tapped the display chooses, as a key that went down and up. The phone holds every
+     *  press long enough, as with the drawn keys. */
+    fun tap() {
+        val key = phone.model.select ?: return
+        if (press(key)) release(key)
     }
 
     fun releaseAll() = down.toList().forEach(::release)

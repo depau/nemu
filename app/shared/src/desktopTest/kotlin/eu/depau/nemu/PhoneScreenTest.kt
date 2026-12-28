@@ -49,10 +49,22 @@ class PhoneScreenTest {
 
     private fun ComposeUiTest.display() = onNodeWithTag("display")
 
-    @Test fun aFingerOnTheDisplayIsTheScrollKey() = show {
-        val step = with(density) { 20.dp.toPx() }
+    @Test fun aTapIsTheKeyThatSelects() = show {
         display().performTouchInput { down(center); up() }
-        assertEquals(emptyList(), phone.log) // a tap does nothing
+        assertEquals(listOf("+centre", "-centre"), phone.log)
+    }
+
+    @Test fun aTapOnA3310SelectsWithTheMenuKey() = runComposeUiTest {
+        val phone = FakePhone(model = NHM5)
+        screen = PhoneScreenState(phone, preferences, Haptics.None)
+        setContent { NemuTheme { PhoneScreen(screen, NoSkins, { false }, {}, {}, {}, {}, null, { _, _ -> true }) } }
+        waitForIdle()
+        display().performTouchInput { down(center); up() }
+        assertEquals(listOf("+menu", "-menu"), phone.log)
+    }
+
+    @Test fun aSwipeDoesNotSelect() = show {
+        val step = with(density) { 20.dp.toPx() }
         display().performTouchInput { down(center); moveBy(Offset(step / 2, -step)) }
         assertEquals(listOf("+up"), phone.log)
         display().performTouchInput { moveBy(Offset(step / 2, 0f)) } // a diagonal is not another direction yet
@@ -90,6 +102,7 @@ class PhoneScreenTest {
     @Test fun swipingCanBeSwitchedOff() = show {
         preferences.set(SWIPE, false)
         val step = with(density) { 20.dp.toPx() }
+        display().performTouchInput { down(center); up() }
         display().performTouchInput { down(center); moveBy(Offset(0f, step)); up() }
         assertEquals(emptyList(), phone.log)
     }

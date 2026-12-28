@@ -61,7 +61,7 @@ internal class Joystick(density: Density, private val keys: Set<Key>, var middle
 }
 
 /** A finger or the mouse on the phone's display is its scroll key: a quick swipe is one press, and one that stays
- *  holds the key. A tap does nothing. */
+ *  holds the key. A tap, which holds none of them, is the key that selects. */
 internal fun Modifier.swipe(keypad: Keypad) = composed {
     /** The middle of the ring, and the direction that is down. */
     var ring by remember { mutableStateOf<Pair<Offset, Key?>?>(null) }
@@ -72,13 +72,19 @@ internal fun Modifier.swipe(keypad: Keypad) = composed {
             down.consume()
             val stick = Joystick(this, keypad.keys, down.position)
             var held: Key? = null
+            var swiped = false
             ring = stick.middle to null
             try {
                 while (true) {
                     val change = awaitPointerEvent().changes.find { it.id == down.id } ?: break
-                    if (!change.pressed) break
+                    if (!change.pressed) {
+                        // A swipe, also one that comes back to the middle, never selects.
+                        if (!swiped) keypad.tap()
+                        break
+                    }
                     change.consume()
                     held = keypad.steer(held, stick.move(change.position, held))
+                    if (held != null) swiped = true
                     ring = stick.middle to held
                 }
             } finally {

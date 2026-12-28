@@ -57,7 +57,7 @@ fun Settings(pages: Pages, store: Store, ways: Ways) = SettingsPage("Settings", 
                 }
             }
         }
-        Toggle("Swipe on the display", "Works like the scroll key. Hold to repeat.", swipe) {
+        Toggle("Swipe on the display", "Works like the scroll key, and a tap selects. Hold to repeat.", swipe) {
             swipe = it
             preferences.set(SWIPE, it)
         }

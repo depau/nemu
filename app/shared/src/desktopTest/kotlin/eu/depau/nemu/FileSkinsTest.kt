@@ -163,7 +163,8 @@ class FileSkinsTest {
             val phone = FakePhone(model = model)
             setContent {
                 LaunchedEffect(Unit) { loaded = FileSkins(folder, model).load(BUILT_IN_SKINS.getValue(model.id)) }
-                loaded?.let { Box(Modifier.testTag("face")) { SkinFace(it, phone, Keypad(phone, Haptics.None), {}) {} } }
+                // Only the key areas count here, not a tap on the display.
+                loaded?.let { Box(Modifier.testTag("face")) { SkinFace(it, phone, Keypad(phone, Haptics.None) { false }, {}) {} } }
             }
             waitUntil(timeoutMillis = 10_000) { loaded != null }
             val skin = loaded!!.skin
