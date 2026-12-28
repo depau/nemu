@@ -22,12 +22,12 @@ class SerialCardTest {
     @Test fun theServiceCableIsSwitchedOnWhereAProgramFindsIt() = show {
         onNodeWithText("Service cable").assertIsDisplayed()
         assertEquals(null, phone.status.serial)
-        onNodeWithText("Connect to a program of this computer").performClick()
+        onNodeWithText("Service cable").performClick()
         assertEquals(listOf("serial true"), phone.log)
         onNodeWithText("/dev/pts/3").assertIsDisplayed()
         onNodeWithText("device = /dev/pts/3", substring = true).assertIsDisplayed()
         onNodeWithText("connection = fbus", substring = true).assertIsDisplayed()
-        onNodeWithText("Connect to a program of this computer").performClick()
+        onNodeWithText("Service cable").performClick()
         assertEquals(listOf("serial true", "serial false"), phone.log)
         onNodeWithText("/dev/pts/3", substring = true).assertDoesNotExist()
     }

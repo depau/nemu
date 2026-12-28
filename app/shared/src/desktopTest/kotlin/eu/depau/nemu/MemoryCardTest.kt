@@ -45,7 +45,7 @@ class MemoryCardTest {
         store.all = listOf(snake.copy(internet = true))
         page {
             onNodeWithText("Internet").performScrollTo().assertIsOn()
-            onNodeWithText("Programs on it do not reach your own network, except what your router shows on its public address.", substring = true).performScrollTo().assertIsDisplayed()
+            onNodeWithText("After the next start, save the settings message on the phone.").performScrollTo().assertIsDisplayed()
         }
     }
 
@@ -90,7 +90,6 @@ class MemoryCardTest {
     @Test fun aTakenOutCardCanBeSaved() {
         store.all = listOf(snake.copy(ownCard = true))
         page {
-            onNodeWithText("Taken out. Its files are kept.").performScrollTo().assertIsDisplayed()
             onNodeWithContentDescription("Card image options").performScrollTo().performClick()
             onNodeWithText("Save as a file…").performClick()
             waitForIdle()

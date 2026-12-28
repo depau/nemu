@@ -68,7 +68,7 @@ fun PhoneNumber(entry: Entry, pages: Pages) {
 
 /** A row that does something. */
 @Composable
-fun Act(icon: ImageVector, label: String, about: String, enabled: Boolean = true, warn: Boolean = false, act: () -> Unit) {
+fun Act(icon: ImageVector, label: String, about: String?, enabled: Boolean = true, warn: Boolean = false, act: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val colour = if (!enabled) scheme.outline else if (warn) scheme.error else scheme.onSurface
     Row(
@@ -78,7 +78,7 @@ fun Act(icon: ImageVector, label: String, about: String, enabled: Boolean = true
         Icon(icon, null, tint = colour)
         Column(Modifier.weight(1f)) {
             Text(label, color = colour, style = MaterialTheme.typography.bodyLarge)
-            Dim(about)
+            if (about != null) Dim(about)
         }
     }
 }

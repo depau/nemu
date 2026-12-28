@@ -139,11 +139,11 @@ class CableState(private val phone: Phone) {
 private const val LOCALHOST = "127.0.0.1"
 
 @Composable
-fun CableCard(cable: CableState, files: () -> Unit) = PanelCard(0.dp) {
+fun CableCard(cable: CableState, files: () -> Unit) = Column {
     val status = cable.status
     val error = status.cableError
     Unfolding(Modifier.padding(16.dp), {
-        PanelTitle("USB cable")
+        Text("USB cable", style = MaterialTheme.typography.bodyLarge)
         Text(
             if (error != null) "Could not plug in: $error." else cable.said, Modifier.padding(top = 4.dp),
             if (error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
@@ -171,15 +171,10 @@ private fun CableButton(label: String, onClick: () -> Unit) =
 
 /** The service cable of a DCT3 phone: its serial port, for a program of this computer such as Gammu. */
 @Composable
-fun SerialCard(phone: Phone) = PanelCard(0.dp) {
+fun SerialCard(phone: Phone) = Column {
     val status = phone.status
     val path = status.serial
-    PanelTitle("Service cable", Modifier.padding(16.dp, 16.dp, 16.dp, 4.dp))
-    Toggle(
-        "Connect to a program of this computer",
-        "A service tool such as Gammu reaches the phone through it.",
-        path != null, set = phone::switchSerial,
-    )
+    Toggle("Service cable", null, path != null, set = phone::switchSerial)
     if (path != null) Column(Modifier.padding(top = 8.dp, bottom = 12.dp)) {
         Dim("Programs such as Gammu find the phone at:", Modifier.padding(horizontal = 16.dp))
         ToCopy(null, path)

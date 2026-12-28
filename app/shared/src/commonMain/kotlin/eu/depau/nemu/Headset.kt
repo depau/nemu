@@ -2,6 +2,7 @@ package eu.depau.nemu
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
@@ -20,7 +21,7 @@ import kotlinx.coroutines.delay
 
 /** A headset can follow this device, or be plugged in and out independently. */
 @Composable
-fun HeadsetSwitch(entry: Entry, pages: Pages, store: Store) {
+fun HeadsetSwitch(entry: Entry, pages: Pages, store: Store, radio: Boolean = true) {
     val device by produceState(store.device().headset, store) {
         while (true) {
             delay(1000)
@@ -28,7 +29,10 @@ fun HeadsetSwitch(entry: Entry, pages: Pages, store: Store) {
         }
     }
     Column(Modifier.fillMaxWidth().padding(16.dp, 8.dp), Arrangement.spacedBy(8.dp)) {
-        Text("Headset", style = MaterialTheme.typography.bodyLarge)
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("Headset", style = MaterialTheme.typography.bodyLarge)
+            Dim(if ((entry.headset ?: device) == true) "Connected" else "Not connected")
+        }
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
             val choices = listOf(null, true, false)
             for ((i, choice) in choices.withIndex()) SegmentedButton(
@@ -40,15 +44,6 @@ fun HeadsetSwitch(entry: Entry, pages: Pages, store: Store) {
                 },
             ) { Text(when (choice) { null -> "Auto"; true -> "In"; false -> "Out" }) }
         }
-        Dim(when (entry.headset) {
-            true -> "Connected to the phone, even when this device uses speakers."
-            false -> "Not connected to the phone."
-            null -> when (device) {
-                true -> "Follows this device: headphones are connected."
-                false -> "Follows this device: nothing is plugged in."
-                null -> "This device cannot report headphones. Auto counts as not connected."
-            }
-        })
-        Dim("The FM radio needs a headset as its aerial.")
+        if (radio && (entry.headset ?: device) != true) Dim("The FM radio needs a headset.")
     }
 }

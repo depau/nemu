@@ -108,7 +108,7 @@ class PagesTest {
         store.all = listOf(snake.copy(fakeSim = false))
         settings {
             onNodeWithText("Phone network").assertIsNotEnabled().assertIsOff()
-            onNodeWithText("SIM card").performClick()
+            onNodeWithText("SIM card").performScrollTo().performClick()
             assertEquals(emptyList(), store.log)
             onNodeWithText("Put in").performClick()
             waitForIdle()

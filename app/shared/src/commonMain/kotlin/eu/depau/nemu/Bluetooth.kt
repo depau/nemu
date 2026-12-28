@@ -3,11 +3,13 @@ package eu.depau.nemu
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -105,29 +107,43 @@ private fun bluetoothOf(entry: Entry, adapters: List<UsbAdapter>?): String {
 
 /** The same in the side panel, where it can be changed at once. */
 @Composable
-fun BluetoothCard(entry: Entry, status: PhoneStatus, pages: Pages, store: Store) = PanelCard(0.dp) {
+fun BluetoothCard(entry: Entry, status: PhoneStatus, pages: Pages, store: Store) = Column {
     val adapters = pluggedIn(store)
     Column(Modifier.padding(16.dp, 16.dp, 16.dp, 4.dp), Arrangement.spacedBy(12.dp)) {
-        PanelTitle("Bluetooth")
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-            val usesAdapter = entry.adapter.isNotEmpty()
-            SegmentedButton(!usesAdapter, {
-                if (usesAdapter) pages.work(null, FAILED) { store.change(entry.copy(adapter = "")) }
-            }, SegmentedButtonDefaults.itemShape(0, 2)) { Text("Nemu") }
-            SegmentedButton(usesAdapter, {
-                // With none there, or several, the page explains and lets him choose.
-                val only = adapters?.singleOrNull()?.takeIf { it.problem == null }
-                if (!usesAdapter && only != null) pages.work(null, FAILED) { store.change(entry.copy(adapter = only.id)) }
-                else pages.go(Page.Bluetooth(entry.id))
-            }, SegmentedButtonDefaults.itemShape(1, 2)) { Text("USB adapter") }
-        }
-        Dim(bluetoothOf(entry, adapters))
         val reach = status.inRange
-        if (entry.adapter.isEmpty() && status.state.on) Dim(when {
-            status.bluetoothName == null -> "It is switched off on the phone."
-            reach.isEmpty() -> "No other phone is in reach."
+        val state = when {
+            entry.adapter.isNotEmpty() -> bluetoothOf(entry, adapters)
+            !status.state.on || status.bluetoothName == null -> "Off on phone"
+            reach.isEmpty() -> "No phone in reach"
             else -> "In reach: ${reach.joinToString { it.phone }}"
-        })
+        }
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("Bluetooth", style = MaterialTheme.typography.bodyLarge)
+            Dim(state)
+        }
+        val usesAdapter = entry.adapter.isNotEmpty()
+        val useNemu = {
+            if (usesAdapter) pages.work(null, FAILED) { store.change(entry.copy(adapter = "")) }
+            Unit
+        }
+        val useAdapter = {
+            val only = adapters?.singleOrNull()?.takeIf { it.problem == null }
+            if (!usesAdapter && only != null) pages.work(null, FAILED) { store.change(entry.copy(adapter = only.id)) }
+            else pages.go(Page.Bluetooth(entry.id))
+            Unit
+        }
+        if (LocalDensity.current.fontScale > 1.3f) {
+            Column(Modifier.selectableGroup()) {
+                for ((label, selected, action) in listOf(Triple("Nemu", !usesAdapter, useNemu), Triple("USB adapter", usesAdapter, useAdapter))) {
+                    Row(Modifier.fillMaxWidth().selectable(selected, role = Role.RadioButton, onClick = action).heightIn(min = 48.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                        RadioButton(selected, null)
+                        Text(label)
+                    }
+                }
+            }
+        } else SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+            SegmentedButton(!usesAdapter, useNemu, SegmentedButtonDefaults.itemShape(0, 2)) { Text("Nemu") }
+            SegmentedButton(usesAdapter, useAdapter, SegmentedButtonDefaults.itemShape(1, 2)) { Text("USB adapter") }
+        }
     }
-    TextButton({ pages.go(Page.Bluetooth(entry.id)) }, Modifier.padding(4.dp, 0.dp, 4.dp, 4.dp)) { Text("More about Bluetooth") }
 }

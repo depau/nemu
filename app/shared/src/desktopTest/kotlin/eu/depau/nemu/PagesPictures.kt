@@ -29,15 +29,16 @@ class PagesPictures {
         Message("b", "345678", "Nokia 3310", "28 Dec · 09:02", "tune", "Ode to Joy"),
     )
 
-    private fun draw(name: String, page: Page, width: Int, height: Int, text: Float = 1f, setup: (FakeStore, Pages) -> Unit = { _, _ -> }, change: (FakeStore) -> Unit = {}, sent: Boolean = false, tap: String? = null) = runDesktopComposeUiTest(width, height) {
-        val store = FakeStore(snake, old)
-        val phone = FakePhone(model = model).apply {
-            this.name = snake.name
+    private fun draw(name: String, page: Page, width: Int, height: Int, text: Float = 1f, setup: (FakeStore, Pages) -> Unit = { _, _ -> }, change: (FakeStore) -> Unit = {}, sent: Boolean = false, tap: String? = null, oldPhone: Boolean = false) = runDesktopComposeUiTest(width, height) {
+        val store = if (oldPhone) FakeStore(old, snake) else FakeStore(snake, old)
+        val entry = if (oldPhone) old else snake
+        val phone = FakePhone(model = entry.model).apply {
+            this.name = entry.name
             status = status.copy(needsRestart = true, bluetoothName = "Nokia 2700 classic", inRange = listOf(
                 Reachable("1", "Work phone", "Nokia 2700 classic", "Galaxy Tab", here = false, paused = false, connected = true),
             ))
         }
-        store.on["snake"] = phone
+        store.on[entry.id] = phone
         store.linked = linked
         if (sent) { store.messages = messages; store.newMessages = setOf("a") }
         change(store)
@@ -48,7 +49,7 @@ class PagesPictures {
         setContent {
             CompositionLocalProvider(LocalDensity provides Density(1f, text)) {
                 NemuTheme { PagesScreen(pages, store, ways, null) {
-                    PhoneScreen(PhoneScreenState(phone, preferences, Haptics.None), NoSkins, { true }, {}, {}, {}, {}, null, { _, _ -> true }, live = { LiveCards(store.all[0], phone, pages, store) })
+                    PhoneScreen(PhoneScreenState(phone, preferences, Haptics.None), NoSkins, { true }, {}, {}, {}, {}, null, { _, _ -> true }, live = { hardware -> LiveCards(store.all[0], phone, pages, store, hardware) })
                 } }
             }
         }
@@ -63,6 +64,9 @@ class PagesPictures {
         draw("panel", Page.Running, 760, 1500)
         for ((kind, width, text) in listOf(Triple("narrow", 411, 1f), Triple("wide", 1100, 1f), Triple("large", 411, 1.6f))) {
             val height = if (kind == "wide") 900 else 1500
+            draw("$kind-panel-2700", Page.Running, width, 1800, text)
+            draw("$kind-panel-3310", Page.Running, width, 1800, text, oldPhone = true)
+            draw("$kind-phone-3310", Page.PhoneSettings("old"), width, 1800, text, oldPhone = true)
             draw("$kind-phones", Page.Home, width, height, text)
             draw("$kind-phone", Page.PhoneSettings("snake"), width, height * 5 / 4, text)
             draw("$kind-linked", Page.LinkedDevices, width, height, text)

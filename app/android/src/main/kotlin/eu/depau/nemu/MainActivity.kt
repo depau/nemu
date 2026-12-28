@@ -457,7 +457,7 @@ class MainActivity : ComponentActivity() {
                     screen, app.phones.skins(screen.phone.model), { docks }, ways.home,
                     { pages.go(Page.PhoneSettings(app.current!!.phone.id)) }, { pages.skins(screen.phone::wear) },
                     { pages.browse(screen.phone, ways, it) }, pages.browser, ::save, nemu = { pages.go(Page.Settings) },
-                    live = { app.phones.all.find { it.id == app.current?.phone?.id }?.let { LiveCards(it, screen.phone, pages, app.phones) } },
+                    live = { hardware -> app.phones.all.find { it.id == app.current?.phone?.id }?.let { LiveCards(it, screen.phone, pages, app.phones, hardware) } },
                 )
             }
         }

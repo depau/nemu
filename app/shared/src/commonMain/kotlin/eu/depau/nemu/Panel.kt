@@ -99,7 +99,7 @@ class PanelActions(
 )
 
 @Composable
-fun Panel(phone: Phone, cable: CableState, skins: List<Skin>, preview: suspend (Skin, Int) -> ImageBitmap, overlay: Boolean, actions: PanelActions, docked: Boolean, modifier: Modifier = Modifier, live: @Composable () -> Unit = {}) {
+fun Panel(phone: Phone, cable: CableState, skins: List<Skin>, preview: suspend (Skin, Int) -> ImageBitmap, overlay: Boolean, actions: PanelActions, docked: Boolean, modifier: Modifier = Modifier, live: @Composable (Boolean) -> Unit = {}) {
     val status = phone.status
     val left = 16.dp
     Surface(
@@ -116,10 +116,20 @@ fun Panel(phone: Phone, cable: CableState, skins: List<Skin>, preview: suspend (
                 PhoneCard(phone, status, actions)
                 if (status.state.on && status.needsRestart) RestartBanner(status.state != PhoneState.SAVING, restart = actions.restart)
                 SkinCard(phone, skins, preview, actions.library, actions.wear)
-                if ("cable" in phone.model.can && status.state.on) CableCard(cable, actions.files)
-                if (serialHere && "serial" in phone.model.can && status.state.on) SerialCard(phone)
-                live()
-                if (status.state.awake || status.state == PhoneState.STARTING) SpeedCard(phone, status, overlay, actions.overlay)
+                if (phone.model.can.any { it == "bluetooth" || it == "headset" || it == "card" } ||
+                    status.state.on && ("cable" in phone.model.can || serialHere && "serial" in phone.model.can)) {
+                    Section("Hardware", Modifier.padding(start = 16.dp, top = 8.dp))
+                    PanelCard(0.dp) {
+                        if ("cable" in phone.model.can && status.state.on) CableCard(cable, actions.files)
+                        if (serialHere && "serial" in phone.model.can && status.state.on) SerialCard(phone)
+                        live(true)
+                    }
+                }
+                live(false)
+                if (status.state.awake || status.state == PhoneState.STARTING) {
+                    Section("Speed", Modifier.padding(start = 16.dp, top = 8.dp))
+                    SpeedCard(phone, status, overlay, actions.overlay)
+                }
                 PanelCard(0.dp) { Leads("All phone settings…", open = actions.phoneSettings) }
             }
             HorizontalDivider()
@@ -278,16 +288,17 @@ private fun Control(icon: ImageVector, label: String, enabled: Boolean, modifier
 
 /** What the user may want to change while the phone is on. The rest is in the phone's settings. */
 @Composable
-fun LiveCards(entry: Entry, phone: Phone, pages: Pages, store: Store) {
+fun LiveCards(entry: Entry, phone: Phone, pages: Pages, store: Store, hardware: Boolean) {
     val can = entry.model.can
-    if ("bluetooth" in can) BluetoothCard(entry, phone.status, pages, store)
-    if ("headset" in can || "card" in can || "internet" in can || entry.model.battery != null) PanelCard(0.dp) {
-        Column(Modifier.padding(vertical = 8.dp)) {
-            if ("headset" in can) HeadsetSwitch(entry, pages, store)
-            if ("card" in can) CardSwitch(entry, pages, store, if (entry.card) "In the phone" else "Not in the phone")
-            if ("internet" in can) InternetSwitch(entry, pages, store)
-            if (entry.model.battery != null) Leads(powerTitle(entry.model), entry.power.said) { pages.go(Page.Battery(entry.id)) }
+    if (hardware) {
+        if ("bluetooth" in can) BluetoothCard(entry, phone.status, pages, store)
+        if ("headset" in can) HeadsetSwitch(entry, pages, store, radio = false)
+        if ("card" in can) CardSwitch(entry, pages, store, null)
+    } else if ("internet" in can || entry.fakeNetwork && entry.fakeSim && entry.number.isNotEmpty()) {
+        Section("Network", Modifier.padding(start = 16.dp, top = 8.dp))
+        PanelCard(0.dp) {
             if (entry.fakeNetwork && entry.fakeSim && entry.number.isNotEmpty()) PhoneNumber(entry, pages)
+            if ("internet" in can) InternetSwitch(entry, pages, store)
         }
     }
 }
@@ -299,7 +310,7 @@ private fun SkinCard(
     phone: Phone, skins: List<Skin>, preview: suspend (Skin, Int) -> ImageBitmap, library: () -> Unit, wear: (String) -> Unit,
 ) = PanelCard(0.dp) {
     Unfolding(Modifier.padding(16.dp), {
-        PanelTitle("Skin")
+        Text("Skin", style = MaterialTheme.typography.bodyLarge)
         Text(skinName(skins, phone.skin), Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodyMedium)
     }) { SkinChoice(phone.skin, skins, preview, library, choose = wear) }
 }
@@ -309,7 +320,6 @@ private fun SkinCard(
 @Composable
 private fun SpeedCard(phone: Phone, status: PhoneStatus, overlay: Boolean, switch: (Boolean) -> Unit) = PanelCard {
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
-    PanelTitle("Speed", Modifier.padding(bottom = 4.dp))
     val about = speedLine(if (status.state == PhoneState.STARTING) NO_LIMIT else status.target, status.speed, status.clock)
     Row(
         Modifier.fillMaxWidth().clearAndSetSemantics {

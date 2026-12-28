@@ -66,11 +66,7 @@ fun PhoneSettings(entry: Entry, pages: Pages, store: Store, ways: Ways) {
                 PageGroup("About this phone") {
                     Fact("Model", "${entry.model.name} (${entry.model.code})")
                     if (entry.firmware.isNotEmpty()) Fact("Firmware", entry.firmware)
-                    if (entry.fakeNetwork && entry.fakeSim && entry.number.isNotEmpty()) PhoneNumber(entry, pages)
-                    if ("bluetooth" in can) Fact(
-                        "Bluetooth name", status?.bluetoothName ?: "Shown here while its Bluetooth is on",
-                        "Other phones find it under this name. It is changed on the phone.",
-                    )
+                    if ("bluetooth" in can) Fact("Bluetooth name", status?.bluetoothName ?: "Shown while Bluetooth is on")
                     if (entry.model.identifiers.isNotEmpty()) Identifiers(entry) { over = it }
                 }
                 PageGroup("Appearance") {
@@ -83,49 +79,46 @@ fun PhoneSettings(entry: Entry, pages: Pages, store: Store, ways: Ways) {
                         change(entry.copy(skin = it))
                     } }
                 }
-                PageGroup("SIM card and network") {
-                    Toggle("SIM card", "Made by Nemu. The phone never places real calls, not even emergency calls.", entry.fakeSim) { on ->
+                val hardware = entry.model.files.isNotEmpty() || entry.fileMissing
+                if ("bluetooth" in can || "headset" in can || "card" in can || hardware || entry.model.battery != null) PageGroup("Hardware") {
+                    if ("bluetooth" in can) BluetoothRow(entry, pages, store)
+                    if ("headset" in can) HeadsetSwitch(entry, pages, store)
+                    if ("card" in can) MemoryCard(entry, pages, store, ways)
+                    if (entry.model.battery != null) Leads(powerTitle(entry.model), entry.power.said) { pages.go(Page.Battery(entry.id)) }
+                    if (hardware) PhoneHardware(entry, pages, store)
+                }
+                PageGroup("Network") {
+                    if (entry.fakeNetwork && entry.fakeSim && entry.number.isNotEmpty()) PhoneNumber(entry, pages)
+                    Toggle("SIM card", "No real calls, including emergency calls.", entry.fakeSim) { on ->
                         if (on && !entry.simUsed && entry.hasStorage) over = Over.SIM else change(entry.copy(fakeSim = on))
                     }
                     // It does nothing without the SIM card.
                     if ("fakeNetwork" in can) Toggle(
-                        "Phone network", "Messages and calls between the phones in Nemu.",
+                        "Phone network", null,
                         entry.fakeNetwork && entry.fakeSim, entry.fakeSim,
                     ) { change(entry.copy(fakeNetwork = it)) }
                     // It goes online through this device, but only into that network's tunnel.
                     if ("internet" in can) InternetSwitch(entry, pages, store)
                     val online = entry.internet && entry.fakeNetwork && entry.fakeSim
-                    if (online) GroupNote("After its next start the phone gets a message with the settings. Open it and choose Save. " +
-                        "Programs on it do not reach your own network, except what your router shows on its public address.")
-                    if (online && "httpsProxy" in can) Toggle(
-                        "Open secure pages through Nemu",
-                        "For sites that need newer encryption than the phone has. Nemu can then read these pages and what is typed there. Some sites still do not work.",
-                        entry.httpsProxy,
-                    ) { change(entry.copy(httpsProxy = it)) }
+                    if (online) GroupNote("After the next start, save the settings message on the phone.")
                     if (online && "simplifyPages" in can) Toggle(
                         "Simplify pages",
-                        "Makes pages smaller and splits long ones. Some pages lose their layout or do not work. Also opens secure pages through Nemu, which can read pages and passwords. Takes effect after the phone's next start.",
+                        "Nemu can read pages and passwords. Counts from the next start.",
                         entry.simplifyPages,
                     ) { change(entry.copy(simplifyPages = it)) }
+                    if (online && "httpsProxy" in can) Toggle(
+                        "Open secure pages through Nemu",
+                        "Nemu can read pages and passwords.",
+                        entry.httpsProxy,
+                    ) { change(entry.copy(httpsProxy = it)) }
                 }
                 if (ways.realTexts != null && entry.fakeNetwork && entry.fakeSim)
                     PageGroup("Texts of this device") { RealTexts(entry, pages, store, ways.realTexts, ways.preferences) }
-                if ("bluetooth" in can || "headset" in can) PageGroup("Connections") {
-                    if ("bluetooth" in can) BluetoothRow(entry, pages, store)
-                    if ("headset" in can) HeadsetSwitch(entry, pages, store)
-                }
-                if ("card" in can) PageGroup("Storage") { MemoryCard(entry, pages, store, ways) }
-                // The hardware only where there is a choice.
-                val hardware = entry.model.files.isNotEmpty() || entry.fileMissing
-                if (hardware || entry.model.battery != null) PageGroup("Hardware") {
-                    if (entry.model.battery != null) Leads(powerTitle(entry.model), entry.power.said) { pages.go(Page.Battery(entry.id)) }
-                    if (hardware) PhoneHardware(entry, pages, store)
-                }
                 PageGroup("Manage") {
-                    Act(Icons.Copy, "Duplicate", "Make a second phone with the same contents") { over = Over.DUPLICATE }
-                    Act(Icons.Out, "Export phone", "Save it with its contents in a file", entry.hasStorage) { over = Over.EXPORT }
-                    Act(Icons.Restart, "Erase", "Start again as a new phone", warn = true) { over = Over.ERASE }
-                    Act(Icons.Bin, "Delete", "Remove it from Nemu", warn = true) { over = Over.DELETE }
+                    Act(Icons.Copy, "Duplicate", null) { over = Over.DUPLICATE }
+                    Act(Icons.Out, "Export phone", null, entry.hasStorage) { over = Over.EXPORT }
+                    Act(Icons.Restart, "Erase", "Deletes the phone's contents.", warn = true) { over = Over.ERASE }
+                    Act(Icons.Bin, "Delete", "Deletes this phone and its contents.", warn = true) { over = Over.DELETE }
                 }
             }
         }
@@ -186,7 +179,7 @@ fun PhoneSettings(entry: Entry, pages: Pages, store: Store, ways: Ways) {
 @Composable
 fun InternetSwitch(entry: Entry, pages: Pages, store: Store) {
     val network = entry.fakeNetwork && entry.fakeSim
-    Toggle("Internet", "The phone goes online through this device.", entry.internet && network, network) {
+    Toggle("Internet", null, entry.internet && network, network) {
         pages.work(null, FAILED) { store.change(entry.copy(internet = it)) }
     }
 }
@@ -259,12 +252,12 @@ fun Line() = HorizontalDivider(Modifier.padding(16.dp, 12.dp, 16.dp, 0.dp))
 private fun RealTexts(entry: Entry, pages: Pages, store: Store, ways: RealTextsWays, preferences: Preferences) {
     Toggle(
         "Send texts to real numbers",
-        "Texts to numbers outside of Nemu go out through the SIM card of this device. They cost what your contract says.",
+        "Real texts cost money.",
         entry.realOutgoing,
     ) { pages.work(null, FAILED) { if (!it || ways.maySend()) store.change(entry.copy(realOutgoing = it)) } }
     if (entry.realOutgoing) {
         var ask by remember { mutableStateOf(preferences.boolean(ASK_TEXTS, true)) }
-        Toggle("Ask before each text", "Programs on the phone can send texts too.", ask) {
+        Toggle("Ask before each text", "Programs on the phone can send texts, too.", ask) {
             ask = it
             preferences.set(ASK_TEXTS, it)
         }
@@ -272,7 +265,7 @@ private fun RealTexts(entry: Entry, pages: Pages, store: Store, ways: RealTextsW
     val other = store.all.find { it.realIncoming && it.id != entry.id }
     Toggle(
         "Receive texts of this device",
-        "The phone gets a copy of each text that this device gets." + if (other == null) "" else " ${other.name} gets them now. Only one phone can.",
+        if (other == null) null else "${other.name} receives them now; only one phone can.",
         entry.realIncoming,
     ) {
         pages.work(null, FAILED) {

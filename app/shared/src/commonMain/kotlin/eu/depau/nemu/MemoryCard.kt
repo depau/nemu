@@ -64,8 +64,7 @@ fun MemoryCard(entry: Entry, pages: Pages, store: Store, ways: Ways, copies: Boo
     }
     val about = when {
         entry.card && status.first != null -> "The memory card is not in the phone: ${status.first}"
-        !entry.card && !entry.ownCard && entry.cardFile.isEmpty() -> "Puts in an empty card with 1 GB. It takes only as much space here as is written on it."
-        !entry.card -> "Taken out. Its files are kept."
+        !entry.card -> null
         space != null -> {
             val (capacity, free) = space!!
             if (free >= 0) "${cardSize(free)} of ${cardSize(capacity)} free" else cardSize(capacity)
@@ -73,7 +72,7 @@ fun MemoryCard(entry: Entry, pages: Pages, store: Store, ways: Ways, copies: Boo
         else -> null
     }
     CardSwitch(entry, pages, store, about)
-    if (entry.card) Dim("To put files on it, plug the USB cable into Nemu in the side panel.", Modifier.padding(16.dp, 4.dp))
+    if (entry.card) Dim("For its files, plug in the USB cable in the side panel.", Modifier.padding(16.dp, 4.dp))
     Row(Modifier.fillMaxWidth().padding(16.dp, 4.dp, 4.dp, 0.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
         Text("Card image", Modifier.weight(1f))
         if (!copies) Dim(entry.cardFile.substringAfterLast('/').substringAfterLast('\\').ifEmpty { "Nemu's own" })
@@ -106,7 +105,7 @@ fun MemoryCard(entry: Entry, pages: Pages, store: Store, ways: Ways, copies: Boo
             }
         }
     }
-    if (copies) Dim("Nemu copies the image. What the phone changes is only in the copy.", Modifier.padding(16.dp, 0.dp, 16.dp, 4.dp))
+    if (copies) Dim("Changes are only saved in Nemu's copy.", Modifier.padding(16.dp, 0.dp, 16.dp, 4.dp))
     else if (entry.cardFile.isNotEmpty()) Dim("The phone writes to this file.", Modifier.padding(16.dp, 0.dp, 16.dp, 4.dp))
     replace?.let { path ->
         val cancel = { replace = null; ways.forget() }

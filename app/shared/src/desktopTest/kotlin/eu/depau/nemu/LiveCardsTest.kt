@@ -29,7 +29,7 @@ class LiveCardsTest {
             NemuTheme {
                 PhoneScreen(
                     screen, NoSkins, { true }, {}, {}, {}, {}, null, { _, _ -> true },
-                    nemu = { pages.go(Page.Settings) }, live = { LiveCards(store.all[0], phone, pages, store) },
+                    nemu = { pages.go(Page.Settings) }, live = { hardware -> LiveCards(store.all[0], phone, pages, store, hardware) },
                 )
             }
         }

@@ -24,12 +24,12 @@ class HeadsetTest {
         store.devicePower = DevicePower(82, 3, false, false)
         setContent { NemuTheme { Box(Modifier.width(288.dp)) { HeadsetSwitch(store.all[0], pages, store) } } }
         onNodeWithContentDescription("Follow this device").assertIsSelected().assertIsDisplayed()
-        onNodeWithText("Follows this device: nothing is plugged in.").assertIsDisplayed()
+        onNodeWithText("The FM radio needs a headset.").assertIsDisplayed()
         onNodeWithContentDescription("Connected").assertIsDisplayed().performClick()
         waitForIdle()
         assertEquals(true, store.all[0].headset)
         onNodeWithContentDescription("Connected").assertIsSelected()
-        onNodeWithText("Connected to the phone, even when this device uses speakers.").assertIsDisplayed()
+        onNodeWithText("The FM radio needs a headset.").assertDoesNotExist()
         onNodeWithContentDescription("Not connected").assertIsDisplayed().performClick()
         waitForIdle()
         assertEquals(false, store.all[0].headset)
@@ -40,11 +40,10 @@ class HeadsetTest {
         store.devicePower = DevicePower(82, 3, false, true)
         mainClock.advanceTimeBy(1100)
         waitForIdle()
-        onNodeWithText("Follows this device: headphones are connected.").assertIsDisplayed()
+        onNodeWithText("The FM radio needs a headset.").assertDoesNotExist()
         store.devicePower = DevicePower(82, 3, false)
         mainClock.advanceTimeBy(1100)
         waitForIdle()
-        onNodeWithText("This device cannot report headphones. Auto counts as not connected.").assertIsDisplayed()
-        onNodeWithText("The FM radio needs a headset as its aerial.").assertIsDisplayed()
+        onNodeWithText("The FM radio needs a headset.").assertIsDisplayed()
     }
 }

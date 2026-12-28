@@ -176,7 +176,7 @@ fun PhoneScreen(
     /** To the settings of Nemu; [settings] are those of the phone. */
     nemu: () -> Unit = {},
     /** Cards of the panel for what can be changed while the phone is on. */
-    live: @Composable () -> Unit = {},
+    live: @Composable (Boolean) -> Unit = {},
 ) {
     val phone = screen.phone
     val preferences = screen.preferences
@@ -405,7 +405,7 @@ private fun Notice(icon: ImageVector, colour: Color, title: String, text: String
 @Composable
 private fun BoxScope.PanelLayer(
     screen: PhoneScreenState, all: List<Skin>, skins: Skins, browser: Browser?, pane: Dp, home: () -> Unit, settings: () -> Unit, nemu: () -> Unit, library: () -> Unit,
-    files: () -> Unit, picture: () -> Unit, record: () -> Unit, live: @Composable () -> Unit, launch: (suspend CoroutineScope.() -> Unit) -> Unit,
+    files: () -> Unit, picture: () -> Unit, record: () -> Unit, live: @Composable (Boolean) -> Unit, launch: (suspend CoroutineScope.() -> Unit) -> Unit,
 ) {
     val panel = screen.panel
     val phone = screen.phone
