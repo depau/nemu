@@ -49,15 +49,25 @@ const NAME: usize = 32;
 /// A file that no card has and no phone finds: the names that Nemu wrote last.
 const OWN: u16 = 0;
 
+/// The start and the end of a name with a line between, if it has more than `most` letters: phones of one model
+/// often differ only at the end.
+fn shortened<T: Copy>(name: Vec<T>, most: usize, line: T) -> Vec<T> {
+    if name.len() <= most {
+        return name;
+    }
+    let end = (most - 1) * 2 / 5 + 1;
+    [&name[..most - 1 - end], &[line], &name[name.len() - end..]].concat()
+}
+
 /// As the phone book has it: 18 bytes for the name, then the number.
 fn name((name, number): &(String, String)) -> [u8; NAME] {
     let mut record = [0xFF; NAME];
     // the letters that the phones' alphabet has in the same place as ASCII
     let plain = |c: char| c.is_ascii_alphanumeric() || " !\"#%&'()*+,-./:;<=>?".contains(c);
     let letters: Vec<u8> = if name.chars().all(plain) {
-        name.bytes().collect()
+        shortened(name.bytes().collect(), 18, b'-')
     } else {
-        std::iter::once(0x80).chain(name.encode_utf16().take(8).flat_map(u16::to_be_bytes)).collect()
+        std::iter::once(0x80).chain(shortened(name.encode_utf16().collect(), 8, '-' as u16).into_iter().flat_map(u16::to_be_bytes)).collect()
     };
     for (to, from) in record[..18].iter_mut().zip(letters) {
         *to = from;
@@ -392,8 +402,12 @@ mod tests {
         let record = *place(&mut card, 0);
         assert_eq!((&record[..5], &record[18..23]), (&b"Nemu\xFF"[..], &[3, 0x81, 0x36, 0x86, 0xFF][..]));
         let record = *place(&mut card, 1);
-        assert_eq!((&record[..18], &record[18..25]), (&b"Nokia 2700 classic"[..], &[5, 0x91, 0x21, 0x43, 0x65, 0xF7, 0xFF][..]));
+        assert_eq!((&record[..18], &record[18..25]), (&b"Nokia 2700-ng name"[..], &[5, 0x91, 0x21, 0x43, 0x65, 0xF7, 0xFF][..]));
         assert_eq!(place(&mut card, 2)[..10], [0x80, 0, b'C', 0, b'a', 0, b'f', 0, 0xE9, 0xFF]);
+        let short = |text: &str| name(&entry(text, "1"));
+        assert_eq!(&short("Nokia 2700 classic 9.98")[..18], b"Nokia 2700-ic 9.98");
+        assert_eq!(&short("Nokia 2700 classic")[..18], b"Nokia 2700 classic");
+        assert_eq!(short("Caf\u{e9} number 2")[..17], short("Caf\u{e9}-r 2")[..17]);
         let mut card = again(&card);
         card.update_names(&first);
         assert_eq!(card.changes, 0, "nothing to do");
