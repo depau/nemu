@@ -15,7 +15,7 @@ val RM561 = Model("RM-561", "Nokia 2700 classic", 240, 320, (Key.entries - Key.M
     battery = BatteryLimits(2580..5250, 3299, 3299, 30))
 
 val NHM5 = Model("NHM-5", "Nokia 3310", 84, 48, (Key.entries - setOf(Key.LEFT, Key.RIGHT, Key.CENTRE, Key.SOFT_LEFT, Key.SOFT_RIGHT, Key.CALL)).associateWith { it.ordinal },
-    battery = BatteryLimits(140..6500, 3100, 3200, 480))
+    can = setOf("serial"), battery = BatteryLimits(140..6500, 3100, 3200, 480))
 
 /** A phone without the native side. What it is told to do is in [log]. */
 class FakePhone(state: PhoneState = PhoneState.RUNNING, override val model: Model = RM561) : Phone {
@@ -46,6 +46,10 @@ class FakePhone(state: PhoneState = PhoneState.RUNNING, override val model: Mode
         log += "plug $end $address"
         val cable = listOf(Cable.OUT, Cable.WAITING, Cable.CONNECTING)[end.ordinal]
         status = status.copy(cable = cable, lent = address?.let { Lent(it, 3240, 4000, null) })
+    }
+    override fun switchSerial(on: Boolean) {
+        log += "serial $on"
+        status = status.copy(serial = if (on) "/dev/pts/3" else null)
     }
     override val files = FakeFiles()
     override fun wear(skin: String) {

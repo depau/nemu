@@ -106,6 +106,7 @@ fun Panel(phone: Phone, cable: CableState, skins: List<Skin>, preview: suspend (
                 PhoneCard(phone, status, actions)
                 SkinCard(phone, skins, preview, actions.library, actions.wear)
                 if ("cable" in phone.model.can && status.state.on) CableCard(cable, actions.files)
+                if (serialHere && "serial" in phone.model.can && status.state.on) SerialCard(phone)
                 if (status.state.awake || status.state == PhoneState.STARTING) SpeedCard(phone, status, overlay, actions.overlay)
             }
             HorizontalDivider()

@@ -23,6 +23,9 @@ expect fun ImageBitmap.png(): ByteArray
 /** Not Android. */
 expect val onComputer: Boolean
 
+/** The serial port of a phone can end on this device itself: a terminal such as /dev/pts/3. */
+expect val serialHere: Boolean
+
 /** The system itself says that something was copied. */
 expect val saysCopied: Boolean
 

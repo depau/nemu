@@ -18,5 +18,6 @@ actual fun textOf(entry: ClipEntry): String =
     ((entry.nativeClipEntry as? java.awt.datatransfer.Transferable)?.getTransferData(DataFlavor.stringFlavor) as? String).orEmpty()
 actual fun ImageBitmap.png(): ByteArray = Image.makeFromBitmap(asSkiaBitmap()).encodeToData()!!.bytes // PNG if nothing is said
 actual val onComputer = true
+actual val serialHere = System.getProperty("os.name")?.lowercase().let { it?.startsWith("linux") == true || it?.startsWith("mac") == true }
 actual val saysCopied = false
 actual val copiesCardImages = false

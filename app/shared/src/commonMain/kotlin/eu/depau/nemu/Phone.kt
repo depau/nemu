@@ -152,6 +152,10 @@ data class PhoneStatus(
     val lent: Lent? = null,
     /** Why the cable is not where the user wanted it. */
     val cableError: String? = null,
+    /** The service cable of the phone is switched on: where a program of this computer finds it, like "/dev/pts/3". */
+    val serial: String? = null,
+    /** Why the service cable is not on, until the user tries again. */
+    val serialError: String? = null,
     /** The memory card is in the phone. */
     val card: Boolean = false,
     /** The other phones in Bluetooth range of this one, those of this device first. */
@@ -212,6 +216,9 @@ interface Phone {
     /** Plug its cable into something else, as the user wants it. With an [address], **everybody who reaches that gets
      *  the phone.** */
     fun plug(end: End, address: String?)
+
+    /** Switch its service cable — its serial port — on or off, as the user wants it. It stays on during a restart. */
+    fun switchSerial(on: Boolean)
 
     /** They work while its cable is with Nemu. */
     val files: PhoneFiles

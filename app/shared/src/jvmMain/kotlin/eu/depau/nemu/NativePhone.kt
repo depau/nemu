@@ -121,6 +121,7 @@ class NativePhone internal constructor(
         var error = status.saveError
         var startError = status.startError
         var (lent, cableError) = status.lent to status.cableError
+        var (serial, serialError) = status.serial to status.serialError
         var rings = status.rings
         var inRange = status.inRange
         if (numbers[Native.TEXTS] != texts) {
@@ -132,6 +133,8 @@ class NativePhone internal constructor(
             startError = new.textOrNull("startError")?.also { notices.trySend("The phone could not start: $it.") }
             lent = (new["cable"] as? JsonObject)?.let { Lent(it.text("address"), it.long("usbip").toInt(), it.long("usbredir").toInt(), it.textOrNull("computer")) }
             cableError = new.textOrNull("cableError")
+            serial = new.textOrNull("serial")
+            serialError = new.textOrNull("serialError")
             val why = new.textOrNull("crash")
             if (why != crash && why != null) Faults.crashed(model.id, why)
             crash = why
@@ -154,7 +157,8 @@ class NativePhone internal constructor(
             flags and Native.WANTS_CAMERA != 0, flags and Native.WANTS_MICROPHONE != 0,
             flags and Native.SOUNDS != 0, flags and Native.RESTS != 0, flags and Native.PAUSED_BY_USER != 0, rings,
             flags and Native.REFUSES_IMEI != 0, flags and Native.NEEDS_RESTART != 0,
-            startError, error, numbers[Native.NOT_SAVED], Cable.entries[numbers[Native.CABLE]], lent, cableError, flags and Native.CARD != 0, inRange,
+            startError, error, numbers[Native.NOT_SAVED], Cable.entries[numbers[Native.CABLE]], lent, cableError, serial, serialError,
+            flags and Native.CARD != 0, inRange,
         )
     }
 
@@ -217,6 +221,8 @@ class NativePhone internal constructor(
     override fun addresses() = Json.parseToJsonElement(Native.addresses()).jsonArray.map { it.jsonObject }
         .map { Address(it.text("kind"), it.text("interface"), it.text("address")) }
     override fun plug(end: End, address: String?) = Native.plugCable(handle, end.ordinal, address)
+
+    override fun switchSerial(on: Boolean) = Native.switchSerial(handle, on)
 
     /** See [Native.cameraFrame]. */
     fun cameraFrame(
