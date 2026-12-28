@@ -116,6 +116,7 @@ private fun entry(json: JsonObject, models: List<Model>) = Entry(
     firmwareName(json.text("firmware"), json.text("content")), json.text("firmwareId"), json.long("savedAt"), json.long("started"),
     json.boolean("hasStorage"), json.boolean("canStart"), json.boolean("hardwareMissing"), json.boolean("failed"),
     json.boolean("fakeSim"), json.boolean("simUsed"), json.boolean("fakeNetwork"), json.boolean("internet"), json.boolean("httpsProxy"),
+    json.boolean("realOutgoing"), json.boolean("realIncoming"),
     json.boolean("ownCard"), json.long("cardSize"),
     Identity(json.text("imei"), json.text("bluetooth"), json.text("serial"), json.text("longSerial")),
     card = json.boolean("card"), cardFile = json.text("cardFile"),
@@ -279,6 +280,27 @@ class Phones(private val scope: CoroutineScope) : Store {
                 try { readMessages() } catch (e: Refused) { messageError = reason(e.reason) }
             }
         }
+    }
+
+    /** The texts that want to go out through the real SIM, see `Native.realTexts`. */
+    suspend fun realTexts() = Json.parseToJsonElement(slowly { Native.realTexts() }).jsonArray.map {
+        val text = it.jsonObject
+        RealText(
+            text.text("id"), text.text("phone"), text.text("to"), text.textOrNull("text"), text.intOrNull("port"),
+            text.text("data").hexToByteArray(), (text["part"] as? JsonArray)?.map { n -> n.jsonPrimitive.int },
+        )
+    }
+
+    /** Take one of [realTexts], to send it or not. False: it was too late. */
+    suspend fun realTextTake(text: RealText, send: Boolean) = slowly { runCatching { Native.realTextTake(text.id, send) }.isSuccess }
+
+    suspend fun realTextFailed(phone: String, to: String) = slowly { Native.realTextFailed(phone, to) }
+
+    /** A text from the network of this device, for the phone that takes them. Nothing if it cannot: the user has it
+     *  among the messages of the device. */
+    suspend fun realTextCame(pdu: ByteArray) {
+        val phone = all.find { it.realIncoming } ?: return
+        slowly { runCatching { Native.realTextCame(phone.id, pdu.toHexString()) } }
     }
 
     /** Translate the phones' code into the device's own. For phones that start afterwards. */
@@ -465,6 +487,8 @@ class Phones(private val scope: CoroutineScope) : Store {
             if (entry.fakeNetwork != before.fakeNetwork) put("fakeNetwork", entry.fakeNetwork)
             if (entry.internet != before.internet) put("internet", entry.internet)
             if (entry.httpsProxy != before.httpsProxy) put("httpsProxy", entry.httpsProxy)
+            if (entry.realOutgoing != before.realOutgoing) put("realOutgoing", entry.realOutgoing)
+            if (entry.realIncoming != before.realIncoming) put("realIncoming", entry.realIncoming)
             if (entry.card != before.card) put("card", entry.card)
             if (entry.cardFile != before.cardFile) put("cardFile", entry.cardFile)
             val (new, old) = entry.identity to before.identity

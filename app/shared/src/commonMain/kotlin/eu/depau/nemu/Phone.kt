@@ -242,6 +242,9 @@ const val VIBRATION = "key_vibration"
 const val STRENGTH = "key_strength"
 const val QUICK_START = "quick_start"
 
+/** The user is asked before a phone sends a text through the SIM card of this device. On at first. */
+const val ASK_TEXTS = "ask_texts"
+
 /** Other apps on Android see the phone's own files, too. */
 const val SYSTEM_FILES = "system_files_for_apps"
 

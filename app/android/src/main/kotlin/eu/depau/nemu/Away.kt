@@ -55,6 +55,7 @@ class Away(private val app: NemuApp, preferences: Preferences) : Leaving(prefere
 
     /** The activity, while there is one. */
     var activity: Activity? = null
+
     private var screenOn by mutableStateOf(power.isInteractive)
 
     private val alarm = Alarm()

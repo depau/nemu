@@ -848,37 +848,35 @@ internal object Native {
     /**
      * The texts waiting to go out through the real SIM of this device, oldest first, one JSON list:
      * ```
-     * [{"id": "…", "phone": "…", "from": "482913", "to": "+49…", "report": null, "protocol": 0,
-     *   "coding": 0, "header": false, "length": 5, "data": "48656c6c6f", "port": null}, …]
+     * [{"id": "…", "phone": "…", "to": "+49…", "text": "Hello", "part": [17, 3, 1], "port": null, "data": "c8329bfd06"}, …]
      * ```
-     * - `id`: the name of this text, which [realTextTake] claims.
-     * - `phone`: the id of the phone that sent it; `port` is set when it goes to a Nokia program.
+     * - `text`: null for one that goes to a program of the other phone: `port`, with the `data`, hexadecimal.
+     * - `part`: this is the first of 3 parts of the longer text number 17, or null. The phone sends the next one when it
+     *   has heard that the last one went out.
      *
-     * Call [realTextTake] right before `SmsManager` sends it: with the claim the phone hears at once
-     * that it went out, without it the phone hears that it failed and the text is gone. When the
-     * device then cannot send it after all, use [realTextFailed]: the phone gets a message from 6368
-     * that says it. Ask the user first; this costs real money. No more than 25 an hour leave the
-     * phones, and 20 can wait per phone.
+     * Each costs money: ask the user, then call [realTextTake] and send it. After 25 s without that the phone hears that
+     * it failed. No more than 25 an hour leave a phone, none to numbers of less than 6 digits.
      */
     @Throws(IOException::class)
     external fun realTexts(): String
 
-    /** Claim one of [realTexts], right before it is sent. Fails if it is gone. The phone then hears "sent". */
+    /**
+     * Take one of [realTexts]: the phone hears that it went out, or without [send] that it did not. Only after this it may
+     * be sent, and not if this fails: it was too late.
+     */
     @Throws(IOException::class)
-    external fun realTextTake(id: String)
+    external fun realTextTake(id: String, send: Boolean)
 
-    /** The app could not send a claimed text after all: the phone hears it from 6368. */
+    /** One that was taken could not be sent after all: the phone gets a message from 6368 that says so. */
     @Throws(IOException::class)
     external fun realTextFailed(phone: String, to: String)
 
     /**
-     * A text that came in through the real SIM, to the phone `phone`. `from` is the real number or a name like
-     * "Vodafone", `at` the time in seconds, `zone` the UTC offset in minutes; `data` is what the phone is to get,
-     * hexadecimal. Refused unless the phone takes real texts, and when its box is full: the text stays in the
-     * device's own messages then, so leave it alone. Slow.
+     * A text that came in through the real SIM, for the phone `phone`, which may be off: `pdu` as `SmsMessage.getPdu` has
+     * it, hexadecimal. Refused unless the phone takes real texts, and when too many wait for it. Slow.
      */
     @Throws(IOException::class)
-    external fun realTextCame(phone: String, from: String, at: Long, zone: Int, protocol: Int, coding: Int, header: Boolean, length: Int, data: String)
+    external fun realTextCame(phone: String, pdu: String)
 
     /** Send a picture message, at most 128 x 128; phones with a small display take 72 x 28. [dots] as in [message]. */
     @Throws(IOException::class)

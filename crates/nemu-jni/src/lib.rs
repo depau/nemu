@@ -26,7 +26,6 @@ use nemu_host::{
     contact_request, contacts, copy_apps, known_firmware, list_apps, new_identity, reason, Cable, End, Identity, Key, Legacy,
     Oddity, Offer, Phone, Phones, Place, Plane, Progress, RangeProblem, Request, State, Stopped, Store,
 };
-use nemu_gsm::text::Text;
 use serde_json::{json, Map, Value};
 
 /// Why a call failed.
@@ -953,9 +952,9 @@ fn realTexts(env) -> JString<'l> {
     Ok(env.new_string(list()?.real_send_list().to_string())?)
 }
 
-fn realTextTake(env, id: JString<'l>) -> () {
+fn realTextTake(env, id: JString<'l>, send: jboolean) -> () {
     let id = text(env, &id)?;
-    Ok(list()?.real_take(&id)?)
+    Ok(list()?.real_take(&id, send != 0)?)
 }
 
 fn realTextFailed(env, phone: JString<'l>, to: JString<'l>) -> () {
@@ -963,20 +962,9 @@ fn realTextFailed(env, phone: JString<'l>, to: JString<'l>) -> () {
     Ok(list()?.real_failed(&phone, &to)?)
 }
 
-fn realTextCame(env, phone: JString<'l>, from: JString<'l>, at: jlong, zone: jint, protocol: jint, coding: jint, header: jboolean, length: jint, data: JString<'l>) -> () {
-    let (phone, from, data) = (text(env, &phone)?, text(env, &from)?, text(env, &data)?);
-    fn byte(n: i32) -> Result<u8, Fault> {
-        u8::try_from(n).map_err(|_| Fault::Caller("this is no text"))
-    }
-    let mut bytes = Vec::with_capacity(data.len() / 2);
-    for p in 0..data.len() / 2 {
-        let on = data[2 * p..2 * p + 2].as_bytes();
-        let on = std::str::from_utf8(on).map_err(|_| Fault::Caller("this is no text"))?;
-        bytes.push(u8::from_str_radix(on, 16).map_err(|_| Fault::Caller("this is no text"))?);
-    }
-    let text = Text { protocol: byte(protocol)?, coding: byte(coding)?, header: header != 0, length: byte(length)?, data: bytes };
-    let zone = i8::try_from(zone / 4).map_err(|_| Fault::Caller("this is no time"))?;
-    Ok(list()?.real_receive(&phone, &from, (at.max(0) as u64, zone), text)?)
+fn realTextCame(env, phone: JString<'l>, pdu: JString<'l>) -> () {
+    let (phone, pdu) = (text(env, &phone)?, text(env, &pdu)?);
+    Ok(list()?.real_receive(&phone, &pdu)?)
 }
 
 fn sendPicture(env, phone: JString<'l>, width: jint, height: jint, dots: JString<'l>, content: JString<'l>) -> () {

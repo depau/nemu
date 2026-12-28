@@ -94,6 +94,7 @@ fun PhoneSettings(entry: Entry, pages: Pages, store: Store, ways: Ways) {
                     entry.httpsProxy,
                 ) { change(entry.copy(httpsProxy = it)) }
                 if (entry.fakeNetwork && entry.fakeSim && entry.number.isNotEmpty()) PhoneNumber(entry, pages)
+                if (ways.realTexts != null && entry.fakeNetwork && entry.fakeSim) RealTexts(entry, pages, store, ways.realTexts, ways.preferences)
                 Line()
 
                 if ("card" in entry.model.can) {
@@ -260,6 +261,37 @@ fun Dim(text: String, modifier: Modifier = Modifier) =
 
 @Composable
 fun Line() = HorizontalDivider(Modifier.padding(16.dp, 12.dp, 16.dp, 0.dp))
+
+/** The texts of this device's own SIM card. */
+@Composable
+private fun RealTexts(entry: Entry, pages: Pages, store: Store, ways: RealTextsWays, preferences: Preferences) {
+    Section("Texts of this device", Modifier.padding(16.dp, 16.dp, 16.dp, 4.dp))
+    Toggle(
+        "Send texts to real numbers",
+        "Texts to numbers outside of Nemu go out through the SIM card of this device. They cost what your contract says.",
+        entry.realOutgoing,
+    ) { pages.work(null, FAILED) { if (!it || ways.maySend()) store.change(entry.copy(realOutgoing = it)) } }
+    if (entry.realOutgoing) {
+        var ask by remember { mutableStateOf(preferences.boolean(ASK_TEXTS, true)) }
+        Toggle("Ask before each text", "Programs on the phone can send texts too.", ask) {
+            ask = it
+            preferences.set(ASK_TEXTS, it)
+        }
+    }
+    val other = store.all.find { it.realIncoming && it.id != entry.id }
+    Toggle(
+        "Receive texts of this device",
+        "The phone gets a copy of each text that this device gets." + if (other == null) "" else " ${other.name} gets them now. Only one phone can.",
+        entry.realIncoming,
+    ) {
+        pages.work(null, FAILED) {
+            if (!it || ways.mayReceive()) {
+                if (it && other != null) store.change(other.copy(realIncoming = false))
+                store.change(entry.copy(realIncoming = it))
+            }
+        }
+    }
+}
 
 /** A switch with what it does below it. All of it is one button. */
 @Composable

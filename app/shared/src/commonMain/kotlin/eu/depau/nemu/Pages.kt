@@ -276,10 +276,15 @@ data class Ways(
 
     /** Only on Android: let the user allow a USB Bluetooth adapter. */
     val askAdapter: (suspend (String) -> Boolean)? = null,
+    /** Only on Android with a SIM card. */
+    val realTexts: RealTextsWays? = null,
 
     /** Null where only one phone can be on. */
     val apps: AppCopier? = null,
 )
+
+/** Ask Android's permission for the texts of this device. False, and the user knows why, if it is not given. */
+class RealTextsWays(val maySend: suspend () -> Boolean, val mayReceive: suspend () -> Boolean)
 
 /** What Android alone can do about the location. */
 class LocationWays(

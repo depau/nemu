@@ -25,9 +25,10 @@ use super::*;
 /// Nemu's own number: its name on the keys.
 const NEMU: &str = "6368";
 pub(super) const BOX: &str = "mail";
-/// Texts on their way through the real SIM of the device, kept as one JSON file each until the
-/// app says what became of them.
+/// Texts on their way through the real SIM of the device, one JSON file each. The app gives a file one of these endings.
 pub(super) const REALBOX: &str = "realbox";
+const TAKEN: &str = "taken";
+const REFUSED: &str = "refused";
 const STORE: &str = "messages";
 const OUTBOX: &str = "outbox";
 /// A remote message waits this long for its device. One packet is small JSON.
@@ -84,14 +85,13 @@ fn looks_real(number: &str) -> bool {
     rest.len() >= 6 && rest.bytes().all(|c| c.is_ascii_digit())
 }
 
-/// A name instead of a number, as the real network writes senders like "Vodafone": written with
-/// the GSM alphabet, at most 11 letters, and never only digits. [`nemu_gsm`] delivers any other
-/// such sender as `0`, which `looks_real` accepts, so the two together cover the real ones.
-fn is_name(number: &str) -> bool {
-    !number.is_empty()
-        && number.len() <= 11
-        && number.bytes().any(|c| !c.is_ascii_digit() && c != b'+')
-        && number.bytes().all(|c| c.is_ascii_graphic() && !c.is_ascii_whitespace())
+/// Can a text from the real network come from there? A number, also a short one, or a name like "Vodafone".
+fn is_sender(from: &str) -> bool {
+    let digits = from.strip_prefix('+').unwrap_or(from);
+    if digits.bytes().all(|c| c.is_ascii_digit()) {
+        return (3..=20).contains(&digits.len());
+    }
+    !from.contains(char::is_control) && nemu_gsm::text::letters(from).is_some_and(|name| name.len() <= 11)
 }
 
 impl Folder {
@@ -268,9 +268,7 @@ impl Message {
             None => None,
         };
         let from = text(d, "from");
-        // also a number of the real world, and a name like "Vodafone": the one a text through
-        // the real SIM comes with
-        if from != NEMU && !is_number(from) && !looks_real(from) && !is_name(from) {
+        if !is_sender(from) {
             return None;
         }
         Some(Message { from: from.into(), at: time("at", "zone")?, content, remote })
@@ -387,21 +385,14 @@ struct Leaving {
 }
 
 impl Leaving {
-    fn json(&self) -> Value {
-        let header = self.text.read_header();
-        json!({
+    fn write(&self) -> Vec<u8> {
+        let json = json!({
             "id": hex(&self.id), "from": self.from, "to": self.to, "report": self.report,
             "protocol": self.text.protocol, "coding": self.text.coding, "header": self.text.header,
-            "length": self.text.length, "data": hex(&self.text.data), "port": header.port,
-        })
+            "length": self.text.length, "data": hex(&self.text.data),
+        });
+        json.to_string().into_bytes()
     }
-
-    fn write(&self) -> Vec<u8> {
-        self.json().to_string().into_bytes()
-    }
-
-    /// A text as one JSON object. It comes from a program on a phone, so only what is said here
-    /// about it can be relied on.
     fn from_json(d: &Description) -> Option<Self> {
         let id = id_bytes(value(d, "id"))?;
         let message = Text {
@@ -414,7 +405,7 @@ impl Leaving {
         message.fits().then_some(())?;
         let (from, to) = (value(d, "from"), value(d, "to"));
         let short = |name: &str| !name.is_empty() && name.bytes().count() <= 20;
-        if !short(from) || !short(to) || !is_number(from) && from != NEMU && !looks_real(from) && !is_name(from) {
+        if !short(from) || !short(to) {
             return None;
         }
         let report = d.get("report").and_then(Value::as_u64).and_then(|n| u8::try_from(n).ok());
@@ -587,26 +578,29 @@ impl Mail {
         written.inspect_err(|e| complain(format_args!("a text for the real SIM was not kept: {e}"))).is_ok()
     }
 
-    /// What became of the texts in the real box: the app claimed a file, which the phone then
-    /// hears was sent. Without a claim by [`REAL_WAIT`] the phone hears that it did not go out.
-    /// On the claim path nothing is awaited: sending it is the app's business from then on.
+    /// Tell the phone what became of its texts: the app has taken one, or it did not come in time.
     fn real_back(&mut self, cell: &mut Cell) {
         let folder = self.dir.join(REALBOX);
         self.leaving.retain(|(id, until)| {
             let file = folder.join(format!("{}.json", hex(id)));
-            // An unclaimed file after its time answers `false`; with the claim comes the
-            // answer `true` at once. Either way the file is gone, so nothing goes out behind
-            // the phone's back.
-            let taken = !file.exists();
-            if taken || *until <= Instant::now() {
-                if !taken {
-                    let _ = fs::remove_file(&file);
+            let gone = |ending| fs::remove_file(file.with_extension(ending)).is_ok();
+            let answer = if gone(TAKEN) {
+                Some(true)
+            } else if gone(REFUSED) {
+                Some(false)
+            } else if *until <= Instant::now() {
+                // If it can be removed, the app cannot take it any more.
+                Some(!gone("json") && gone(TAKEN))
+            } else {
+                None
+            };
+            if let Some(sent) = answer {
+                if sent {
+                    self.real_sent.push_back(Instant::now());
                 }
-                self.real_sent.push_back(Instant::now());
-                cell.answer_sent(taken);
-                return false;
+                cell.answer_sent(sent);
             }
-            true
+            answer.is_none()
         });
     }
 
@@ -830,22 +824,24 @@ impl Phones {
     pub fn real_send_list(&self) -> Value {
         let dirs = self.folder.dirs().into_iter().filter(|(_, dir)| is_phone(dir));
         let all = dirs.flat_map(|(id, dir)| files(&dir.join(REALBOX)).into_iter().filter_map(move |f| Some((id.clone(), Leaving::read(&f)?))));
-        all.map(|(phone, l)| { let mut v = l.json(); v["phone"] = phone.into(); v }).collect()
+        let shown = |(phone, l): (String, Leaving)| {
+            let header = l.text.read_header();
+            let text = if header.port.is_none() { l.text.read() } else { None };
+            json!({"id": hex(&l.id), "phone": phone, "to": l.to, "text": text, "port": header.port, "data": hex(l.text.content()),
+                "part": header.part.map(|(number, count, part)| [number, count.into(), part.into()])})
+        };
+        all.map(shown).collect()
     }
 
-    /// The app takes one of [Self::real_send_list], right before it sends it through the real
-    /// SIM: the file is renamed away, so it can be taken only once. The phone then hears that
-    /// its text was sent; sending it is the app's business from now on, see [`Phones::real_failed`].
-    pub fn real_take(&self, id: &str) -> Result<(), String> {
+    /// The app takes one of [`Self::real_send_list`] right before it sends it through the real SIM, or without `send`
+    /// because the user does not want it to go. The phone hears that. The file is renamed, so it can be taken only once.
+    /// Sending it is the app's business from then on, see [`Phones::real_failed`].
+    pub fn real_take(&self, id: &str, send: bool) -> Result<(), String> {
         let id = id_bytes(id).ok_or("this is no text")?;
         let boxes: Vec<_> = self.folder.dirs().iter().filter(|(_, dir)| is_phone(dir)).map(|(_, dir)| dir.join(REALBOX)).collect();
         let file = boxes.iter().flat_map(|b| files(b)).find(|f| Leaving::read(f).is_some_and(|l| l.id == id));
         let file = file.ok_or("this text is not waiting any more")?;
-        let name = file.file_name().ok_or("this text is not waiting any more")?.to_owned();
-        // The rename says the app has it; the same file cannot be taken twice, and the phone
-        // hears "sent" as soon as this lands in `Mail::real_back`.
-        let name = name.to_string_lossy().into_owned();
-        fs::rename(&file, file.with_file_name(format!("{name}.taken"))).map_err(failed)
+        fs::rename(&file, file.with_extension(if send { TAKEN } else { REFUSED })).map_err(failed)
     }
 
     /// What the app then could not send after all: the phone hears it from the message centre.
@@ -857,20 +853,17 @@ impl Phones {
         put(&dir.join(BOX), &message, (WAITING, FROM_ONE)).then_some(()).ok_or_else(|| "too many messages wait for this phone".to_string())
     }
 
-    /// A text that came in through the real SIM of this device, to the phone of the user's choice
-    /// with `phone`, as it would have come from a network: only what is in it is looked at, never
-    /// trusted, see `Message::from_json`. It waits in the phone's box until the phone can take it,
-    /// and is refused when that is full: the text stays in the device's own messages then.
-    pub fn real_receive(&self, phone: &str, from: &str, at: (u64, i8), text: Text) -> Result<(), String> {
+    /// A text that came in through the real SIM of this device, for the phone of the user's choice: `pdu` as the network
+    /// brought it, hexadecimal. It waits until the phone can take it, and is refused when too many do: the user has it
+    /// among the messages of the device.
+    pub fn real_receive(&self, phone: &str, pdu: &str) -> Result<(), String> {
         let dir = self.folder.dir(phone)?;
         if !read(&dir).is_some_and(|d| flag(&d, "real_incoming")) {
             return Err("this phone does not take real texts".into());
         }
-        // a number of the real world, or a name like "Vodafone" that only fits the GSM alphabet
-        if !text.fits() || !looks_real(from) && !is_name(from) {
-            return Err("this is no text message".into());
-        }
-        let message = Message { from: from.into(), at, content: Content::Text(text, None), remote: None };
+        let text = unhex(pdu).and_then(|pdu| nemu_gsm::text::received(&pdu)).filter(|(from, ..)| is_sender(from));
+        let (from, at, text) = text.ok_or("this is no text message")?;
+        let message = Message { from, at, content: Content::Text(text, None), remote: None };
         if !put(&dir.join(BOX), &message, (WAITING, FROM_ONE)) {
             return Err("too many messages wait for this phone".into());
         }
@@ -1099,18 +1092,24 @@ mod tests {
         assert_eq!(of_a.accept(sent("+491701234567", "x", None).remove(0)), None);
         let list = phones.real_send_list();
         let one = list.as_array().unwrap();
-        assert_eq!(one[0]["to"], "+491701234567");
-        assert_eq!(one[0]["phone"], json!(a));
+        assert_eq!([&one[0]["to"], &one[0]["phone"], &one[0]["text"]], ["+491701234567", &a[..], "x"]);
         let id = one[0]["id"].as_str().unwrap().to_owned();
         assert_eq!(one.len(), 1);
 
         // the app claims it: the phone hears it went out right away, and the box is empty
-        phones.real_take(&id).unwrap();
+        phones.real_take(&id, true).unwrap();
         of_a.real_back(&mut cell);
         assert_eq!(phones.real_send_list().as_array().unwrap().len(), 0);
         assert_eq!(of_a.real_sent.len(), 1);
         // the same text cannot be claimed twice
-        assert!(phones.real_take(&id).is_err());
+        assert!(phones.real_take(&id, true).is_err());
+
+        // the user says no: it is gone, and does not count
+        assert_eq!(of_a.accept(sent("+491701234567", "x", None).remove(0)), None);
+        let id = phones.real_send_list()[0]["id"].as_str().unwrap().to_owned();
+        phones.real_take(&id, false).unwrap();
+        of_a.real_back(&mut cell);
+        assert_eq!((phones.real_send_list(), of_a.real_sent.len(), of_a.leaving.len()), (json!([]), 1, 0));
 
         // what nobody has: an emergency number never goes out
         for to in ["112", "911", "999"] {
@@ -1124,7 +1123,7 @@ mod tests {
         assert_eq!(of_b.accept(sent("+441234567890", "x", None).remove(0)), Some(false), "its box is full");
         // what the app claimed still counts against the hour
         for f in files(&dir(&temp, &b).join(REALBOX)) {
-            phones.real_take(f.file_stem().unwrap().to_str().unwrap()).unwrap();
+            phones.real_take(f.file_stem().unwrap().to_str().unwrap(), true).unwrap();
         }
         of_b.real_back(&mut cell);
         assert_eq!(of_b.real_sent.len(), WAITING_APP);
@@ -1135,16 +1134,18 @@ mod tests {
 
         // a text that comes in through the real SIM waits in the box of the phone that takes it
         phones.change(&b, json!({"realIncoming": true}).as_object().unwrap()).unwrap();
-        assert!(phones.real_receive(&b, "+491701234567", (5, 1), Text::write("hello", 1).unwrap().remove(0)).is_ok());
+        let pdu = |from, text| hex(&[&[0][..], &Text::write(text, 1).unwrap()[0].deliver(from, (1_800_000_000, 4))].concat());
+        assert_eq!(phones.real_receive(&b, &pdu("+491701234567", "hello")), Ok(()));
         // also from a sender that is a name, as the real network writes them
-        assert!(phones.real_receive(&b, "Vodafone", (5, 1), Text::write("free", 1).unwrap().remove(0)).is_ok());
+        assert_eq!(phones.real_receive(&b, &pdu("Vodafone", "free")), Ok(()));
+        assert!(phones.real_receive(&b, "00").is_err() && phones.real_receive(&b, "xyz").is_err());
         let there = waiting(&phones, &temp, &b);
         assert_eq!(there.len(), 2, "A's texts went out, not into any phone");
         assert_eq!(match &there[0].content { Content::Text(t, _) => t.read().unwrap(), other => panic!("{other:?}") }, "hello");
-        assert_eq!(there[0].from, "+491701234567");
+        assert_eq!((&there[0].from[..], there[0].at), ("+491701234567", (1_800_000_000, 4)));
         assert_eq!(there[1].from, "Vodafone");
         // a phone without the switch for real texts must refuse it
-        assert!(phones.real_receive(&a, "+491701234567", (5, 1), Text::write("no", 1).unwrap().remove(0)).is_err(), "the switch is per phone");
+        assert!(phones.real_receive(&a, &pdu("+491701234567", "no")).is_err(), "the switch is per phone");
     }
 
     /// Silence from the app is an answer too: after the wait the phone hears the text did not
@@ -1164,13 +1165,12 @@ mod tests {
         of_a.leaving[0].1 = Instant::now();
         of_a.real_back(&mut cell);
         assert!(of_a.leaving.is_empty());
-        let gone = !dir(&temp, &a).join(REALBOX).join(format!("{}.json", hex(&id))).exists() && !dir(&temp, &a).join(REALBOX).join(format!("{}.json.taken", hex(&id))).exists();
-        assert!(gone, "the file went away");
+        assert!(phones.real_take(&hex(&id), true).is_err(), "it cannot go out any more");
 
         // what the app claimed but could not send: the phone hears it from Nemu
         assert_eq!(of_a.accept(sent("+491701234567", "x", None).remove(0)), None);
         let id = of_a.leaving[0].0;
-        phones.real_take(&hex(&id)).unwrap();
+        phones.real_take(&hex(&id), true).unwrap();
         phones.real_failed(&a, "+491701234567").unwrap();
         let there = waiting(&phones, &temp, &a);
         let told: Vec<_> = there.iter().map(|m| match &m.content { Content::Text(t, _) => t.read().unwrap(), _ => panic!() }).collect();

@@ -185,6 +185,10 @@ data class Entry(
     val internet: Boolean = false,
     /** Nemu fetches https pages for it, see `Native.change`. */
     val httpsProxy: Boolean = false,
+    /** Its texts go out through the real SIM of this device, see `Native.realTexts`. */
+    val realOutgoing: Boolean = false,
+    /** The real texts that this device gets come to it, see `Native.realTextCame`. */
+    val realIncoming: Boolean = false,
     /** A memory card that is deleted with it. */
     val ownCard: Boolean = false,
     /** What the card would take in a file, in bytes. 0 without one. */
@@ -252,6 +256,19 @@ class UsbAdapter(
     val problem: Pair<String, String>? = null,
     /** On Linux, a command for the terminal that helps. */
     val line: String? = null,
+)
+
+/** A text from a phone to a real number. */
+class RealText(
+    val id: String,
+    val phone: String,
+    val to: String,
+    /** Null for one that goes to a program of the other phone, at [port] with [data]. */
+    val text: String?,
+    val port: Int?,
+    val data: ByteArray,
+    /** Number of the longer text, how many parts it has, which one this is. */
+    val part: List<Int>?,
 )
 
 /** Something that could not be done, with the reason in words for the user. [error] is a word for the app, if it makes a difference there. */

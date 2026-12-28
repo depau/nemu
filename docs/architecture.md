@@ -432,13 +432,16 @@ first: [roadmap.md](roadmap.md).
   those of linked devices. Each phone has an inbox and history of its own; the
   messages to 6368 do not go onto the SIM card ("i'd prefer each phone to have
   its own inbox/history").
-  **Real messages of the device's SIM, decided 2026-12-27, for later:** they come
+  **Real messages of the device's SIM, decided 2026-12-27:** they come
   in and go out by themselves, "with toggles for allowing it in the settings,
   maybe an optional confirmation message before actually allowing anything
   through. android does ask for confirmation for expensive SMSs anyway". Known
   to him: they cost money, Java programs on the phone can send them, and Nemu
   then sees all of the user's messages, codes of banks too. So it is off by
   default, and incoming and outgoing are two switches.
+  Built 2026-12-28 for Android: Nemu asks before each text at first, 25 an hour at
+  most, none to numbers of less than 6 digits. The phone hears "sent" only when the
+  app has taken the text; one that waits for more than 25 s never goes out.
 
 ## Deferred, not current decisions
 

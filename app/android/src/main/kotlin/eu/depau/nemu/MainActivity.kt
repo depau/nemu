@@ -33,11 +33,16 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -178,6 +183,14 @@ class MainActivity : ComponentActivity() {
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowed.complete(it) }
     private val location = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         allowed.complete(it[Manifest.permission.ACCESS_FINE_LOCATION] == true)
+    }
+
+    /** Ask Android for a permission. False also if it does not even ask the user. */
+    suspend fun ask(what: String): Boolean {
+        allowed.cancel()
+        allowed = CompletableDeferred()
+        permission.launch(what)
+        return allowed.await()
     }
 
     /** What the user was asked for since the phone began to want it, and has refused. */
@@ -385,6 +398,7 @@ class MainActivity : ComponentActivity() {
             location = locationWays(),
             wifiSettings = { startActivity(Intent(Settings.Panel.ACTION_WIFI)) },
             askAdapter = app.adapters::ask,
+            realTexts = app.realTexts.ways,
         )
         val runs = pages.page == Page.Running
         // Before Android 12, leaving from Home would end the activity.
@@ -443,6 +457,16 @@ class MainActivity : ComponentActivity() {
                 "Start ${entry.name}?", "Only one phone runs at a time, so ${screen?.phone?.name} is turned off. " +
                     "Open apps and unfinished text there are lost.", "Start", { asked = null },
             ) { start(entry) }
+        }
+
+        app.realTexts.question?.let { (to, text) ->
+            AlertDialog(
+                { app.realTexts.answer(false) },
+                confirmButton = { TextButton({ app.realTexts.answer(true) }) { Text("Send") } },
+                dismissButton = { TextButton({ app.realTexts.answer(false) }) { Text("Do not send") } },
+                title = { Text("Send this text to $to?") },
+                text = { Text(text, Modifier.verticalScroll(rememberScrollState())) },
+            )
         }
 
         // Android slows an app down behind a dark screen. Paused, there is nothing to slow, and a sleeping phone

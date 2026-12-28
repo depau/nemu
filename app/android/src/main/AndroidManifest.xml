@@ -24,6 +24,10 @@
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <!-- For a phone that the user lets use the SIM card of this device. Asked for then. -->
+    <uses-permission android:name="android.permission.SEND_SMS" />
+    <uses-permission android:name="android.permission.RECEIVE_SMS" />
+    <uses-feature android:name="android.hardware.telephony" android:required="false" />
 
     <application
         android:name=".NemuApp"
@@ -70,5 +74,26 @@
         </service>
         <receiver android:name=".Actions" android:exported="false" />
         <receiver android:name=".AlarmReceiver" android:exported="false" />
+        <!-- Enabled only while a phone takes the texts of this device. -->
+        <receiver android:name=".RealTextReceiver" android:exported="true" android:enabled="false" android:permission="android.permission.BROADCAST_SMS">
+            <intent-filter>
+                <action android:name="android.provider.Telephony.SMS_RECEIVED" />
+            </intent-filter>
+            <!-- Those that phones of Nokia take: tunes, logos, visiting cards, dates, pictures, settings. -->
+            <intent-filter>
+                <action android:name="android.provider.Telephony.DATA_SMS_RECEIVED" />
+                <data android:scheme="sms" />
+                <data android:host="localhost" android:port="5505" />
+                <data android:host="localhost" android:port="5506" />
+                <data android:host="localhost" android:port="5507" />
+                <data android:host="localhost" android:port="5581" />
+                <data android:host="localhost" android:port="5582" />
+                <data android:host="localhost" android:port="5583" />
+                <data android:host="localhost" android:port="5601" />
+                <data android:host="localhost" android:port="9204" />
+                <data android:host="localhost" android:port="9205" />
+            </intent-filter>
+        </receiver>
+        <receiver android:name=".RealTextReport" android:exported="false" />
     </application>
 </manifest>

@@ -63,16 +63,21 @@ impl Text {
 
     /// SMS-DELIVER: the message as another phone gets it. `at` is when it was sent, in seconds
     /// since 1970 in UTC, with the time zone in quarters of an hour east of it.
-    pub fn deliver(&self, from: &str, (utc, zone): (u64, i8)) -> Vec<u8> {
+    pub fn deliver(&self, from: &str, at: (u64, i8)) -> Vec<u8> {
         // no more messages wait
         let first = 0x04 | u8::from(self.header) << 6;
-        [&[first][..], &address(from), &[self.protocol, self.coding], &date(utc, zone), &[self.length], &self.data].concat()
+        [&[first][..], &address(from), &[self.protocol, self.coding], &stamp(at), &[self.length], &self.data].concat()
     }
+}
+
+/// When something happened, by the clock of that place, unlike in the message about the network (TS 23.040 9.2.3.11).
+fn stamp((utc, zone): (u64, i8)) -> [u8; 7] {
+    date(utc.saturating_add_signed(900 * i64::from(zone)), zone)
 }
 
 /// SMS-STATUS-REPORT: the message with this number, sent to `to`, has arrived.
 pub fn report(number: u8, to: &str, sent: (u64, i8), arrived: (u64, i8)) -> Vec<u8> {
-    [&[0x06, number][..], &address(to), &date(sent.0, sent.1), &date(arrived.0, arrived.1), &[0]].concat()
+    [&[0x06, number][..], &address(to), &stamp(sent), &stamp(arrived), &[0]].concat()
 }
 
 /// A number as [`Text`] has it, or a name of at most 11 letters.
@@ -85,7 +90,7 @@ fn address(number: &str) -> Vec<u8> {
             [digits.len() as u8, kind].into_iter().chain(pairs).collect()
         }
         None => {
-            let name = pack(&number.bytes().take(11).collect::<Vec<_>>());
+            let name = pack(&letters(number).unwrap_or_default().into_iter().take(11).collect::<Vec<_>>());
             [&[name.len() as u8 * 2, 0xD0], &name[..]].concat()
         }
     }
@@ -254,9 +259,7 @@ fn submitted(message: &[u8]) -> Option<Sent> {
     if first & 3 != 1 || count > DIGITS || kind >> 4 & 7 == 5 {
         return None;
     }
-    let signs = to.iter().flat_map(|pair| [pair & 0xF, pair >> 4]).take(count);
-    let signs: Option<String> = signs.map(|s| SIGNS.get(usize::from(s)).map(|&c| char::from(c))).collect();
-    let to = format!("{}{}", if kind >> 4 & 7 == 1 { "+" } else { "" }, signs?);
+    let to = number_of(kind, count, to)?;
     let [protocol, coding, rest @ ..] = rest else { return None };
     // how long the network should keep it, in three forms
     let validity = match first >> 3 & 3 {
@@ -267,6 +270,45 @@ fn submitted(message: &[u8]) -> Option<Sent> {
     let [length, data @ ..] = rest.get(validity..)? else { return None };
     let text = Text { protocol: *protocol, coding: *coding, header: first & 0x40 != 0, length: *length, data: data.into() };
     text.fits().then(|| Sent { to, report: (first & 0x20 != 0).then_some(number), text })
+}
+
+/// The number with so many digits in these octets.
+fn number_of(kind: u8, count: usize, octets: &[u8]) -> Option<String> {
+    let signs = octets.iter().flat_map(|pair| [pair & 0xF, pair >> 4]).take(count);
+    let signs: Option<String> = signs.map(|s| SIGNS.get(usize::from(s)).map(|&c| char::from(c))).collect();
+    Some(format!("{}{}", if kind >> 4 & 7 == 1 { "+" } else { "" }, signs?))
+}
+
+/// A message as a real network brings it to a phone: SMS-DELIVER behind the number of its centre. Returns who sent it,
+/// when, as [`Text::deliver`] takes both, and the message.
+pub fn received(pdu: &[u8]) -> Option<(String, (u64, i8), Text)> {
+    let [first, count, kind, ref rest @ ..] = *pdu.get(1 + usize::from(*pdu.first()?)..)? else { return None };
+    let count = usize::from(count);
+    let (address, rest) = rest.split_at_checked(count.div_ceil(2))?;
+    if first & 3 != 0 {
+        return None;
+    }
+    let from = if kind >> 4 & 7 == 5 {
+        // a name of 7 letters fills its octets like one of 8, of which the last is number 0
+        let name = Text { length: (count * 4 / 7) as u8, data: address.into(), ..Text::default() }.read()?;
+        name.trim_end_matches('@').to_owned()
+    } else {
+        number_of(kind, count, address)?
+    };
+    let [protocol, coding, year, month, day, hour, minute, second, zone, length, ref data @ ..] = *rest else { return None };
+    let two = |octet: u8| u64::from(octet & 0xF) * 10 + u64::from(octet >> 4);
+    let quarters = two(zone & !8) as i8 * if zone & 8 == 0 { 1 } else { -1 };
+    // the inverse of `date`: a year begins with March there
+    let (month, day) = (two(month), two(day));
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let (year, month) = if month > 2 { (2000 + two(year), month - 3) } else { (1999 + two(year), month + 9) };
+    let days = 365 * year + year / 4 - year / 100 + year / 400 + (153 * month + 2) / 5 + day - 1 - 719_468;
+    let local = days * 86_400 + two(hour) * 3600 + two(minute) * 60 + two(second);
+    let octets = if has_letters(coding) { (usize::from(length) * 7).div_ceil(8) } else { length.into() };
+    let text = Text { protocol, coding, header: first & 0x40 != 0, length, data: data.get(..octets)?.into() };
+    text.fits().then(|| (from, (local.saturating_add_signed(-900 * i64::from(quarters)), quarters), text))
 }
 
 /// What the phone and the network have to say about messages on a connection.
@@ -446,8 +488,16 @@ mod tests {
         }
         assert_eq!(submitted(&[&message[..], &[1]].concat()), None, "too long");
         let sent = (1_784_104_198, 8);
-        let to_phone = [&[0x44, 4, 0x81, 0x36, 0x86, 0, 4][..], &date(sent.0, sent.1), &[4, 9, 8, 7, 6]].concat();
+        let to_phone = [&[0x44, 4, 0x81, 0x36, 0x86, 0, 4][..], &stamp(sent), &[4, 9, 8, 7, 6]].concat();
         assert_eq!(text.deliver("6368", sent), to_phone);
+        assert_eq!(stamp((951_827_696, 4)), [0x00, 0x20, 0x92, 0x31, 0x43, 0x65, 0x40], "13:34:56 in Rome");
+        for (from, zone) in [("6368", 8), ("+393331234567", -14), ("Vodafone", 0), ("Bank Città", 4), ("Seven77", 4), ("Eleven11111", 4)] {
+            let pdu = [&[7, 0x91, 0x93, 0x33, 0, 0, 0, 0xF0][..], &text.deliver(from, (951_827_696, zone))].concat();
+            assert_eq!(received(&pdu), Some((from.into(), (951_827_696, zone), text.clone())));
+            for end in 0..pdu.len() {
+                assert_eq!(received(&pdu[..end]), None, "cut after {end}");
+            }
+        }
         // 160 letters fit, 161 do not
         let long = |n: u8| Text { length: n, data: vec![0; (usize::from(n) * 7).div_ceil(8)], ..Text::default() }.fits();
         assert!(long(160) && !long(161));

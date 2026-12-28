@@ -27,6 +27,8 @@ import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -48,6 +50,9 @@ class NemuApp : Application() {
     /** When this version of the app was installed. */
     private val installed get() = packageManager.getPackageInfo(packageName, 0).lastUpdateTime
     val adapters by lazy { UsbAdapters(this, scope) }
+
+    val realTexts by lazy { RealTexts(this) }
+
     val haptics by lazy { KeyHaptics(this, preferences) { current?.device?.vibrates == true } }
 
     /** What happens while the user is elsewhere. */
@@ -102,16 +107,26 @@ class NemuApp : Application() {
         away = Away(this, preferences)
     }
 
-    /** Show the phone that ran last, if nothing speaks against starting it, or else Home. Once in each
-     *  process. Without [jit] its code is not translated into the device's own. */
-    suspend fun setUp(jit: Boolean) {
-        if (isSetUp) return
-        isSetUp = true
+    private val preparing = Mutex()
+    private var isPrepared = false
+
+    /** Read the phones. Also when Android starts this process for a text, without a window. */
+    suspend fun prepare() = preparing.withLock {
+        if (isPrepared) return@withLock
         val bundled = withContext(Dispatchers.IO) { bundled() }
         phones.setUp(dataDir, codeCacheDir, bundled, File(filesDir, "skins"), Build.MODEL, null)
         // The firmware is in the phones' own folder now. The storage of the phone is taken at its first start.
         withContext(Dispatchers.IO) { bundled?.listFiles(File::isFile)?.forEach(File::delete) }
         settings.edit().putLong(BUNDLED, installed).apply()
+        isPrepared = true
+    }
+
+    /** Show the phone that ran last, if nothing speaks against starting it, or else Home. Once in each
+     *  process. Without [jit] its code is not translated into the device's own. */
+    suspend fun setUp(jit: Boolean) {
+        if (isSetUp) return
+        isSetUp = true
+        prepare()
         scope.launch { followDevice() }
         adapters.follow()
         // Where Android has to translate this app itself, on a computer with an x86 processor, code that is
@@ -122,6 +137,8 @@ class NemuApp : Application() {
         away.begin()
         phones.last?.let { start(it, away.ended) }
         followNetworks()
+        scope.launch { realTexts.follow() }
+        scope.launch { snapshotFlow { phones.all }.collect { realTexts.arrange() } }
     }
 
     /** The phones show the battery, the charger and the signal of this device. */
