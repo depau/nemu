@@ -64,6 +64,10 @@ class NativePhone internal constructor(
     private var second = TimeSource.Monotonic.markNow()
     private var then = 0
 
+    // Whoever writes the video looks at them from another thread.
+    internal var videoStopRequested by mutableStateOf(false)
+    internal var videoStarted by mutableStateOf(false)
+
     init {
         read()
         scope.launch {
@@ -236,10 +240,6 @@ class NativePhone internal constructor(
     private var videoJob: Job? = null
     private var videoError: String? = null
     private var pendingVideoNotice: String? = null
-
-    // Whoever writes the video looks at them from another thread.
-    internal var videoStopRequested by mutableStateOf(false)
-    internal var videoStarted by mutableStateOf(false)
 
     /** The button only requests a stop. The job owns draining, finalizing and saving. */
     internal fun recordOrSave(save: suspend (String, suspend (String) -> Unit) -> Boolean): Boolean {
