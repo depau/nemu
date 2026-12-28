@@ -1065,6 +1065,12 @@ fn forwardMessage(env, id: JString<'l>, phone: JString<'l>) -> () {
     Ok(list()?.forward_message(&id, &phone)?)
 }
 
+fn sendFile(env, phone: JString<'l>, from: JString<'l>, name: JString<'l>, kind: JString<'l>) -> jlong {
+    let [phone, from, name, kind] = [text(env, &phone)?, text(env, &from)?, text(env, &name)?, text(env, &kind)?];
+    let work = list()?.send_file(&phone, Path::new(&from), &name, &kind)?;
+    begin(move |progress| work(progress).map(|()| String::new()))
+}
+
 fn sendText(env, phone: JString<'l>, content: JString<'l>) -> () {
     let (phone, content) = (text(env, &phone)?, text(env, &content)?);
     Ok(list()?.send_text(&phone, &content)?)

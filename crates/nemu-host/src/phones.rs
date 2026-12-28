@@ -49,6 +49,7 @@ pub(crate) use export::stop;
 pub use packages::list_installers;
 pub(crate) use mail::Mail;
 pub(crate) use mail::multimedia::Centre;
+pub(crate) use mail::hub::{Hub, Sending};
 
 const FILE: &str = "phone.json";
 const DELETED: &str = "deleted";
@@ -557,6 +558,10 @@ impl Owner for Keeper {
 
     fn mail(&self) -> Option<Mail> {
         Mail::new(self.folder.clone(), &self.id)
+    }
+
+    fn hub(&self) -> Option<Hub> {
+        Hub::new(&self.folder, &self.id)
     }
 
     fn quick_start(&self) -> bool {

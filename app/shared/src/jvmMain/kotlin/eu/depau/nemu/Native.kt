@@ -862,6 +862,8 @@ internal object Native {
      * - `phone`, `name`: the id and the name of the phone that sent it, "" if it does not exist any more.
      * - `kind`: `text`; `tune`, with its name in `text`; `picture`, with the text below it; or `other`: something
      *   that Nemu cannot show, but can send on. `multimedia` has the joined plain texts in `text` and a `subject`.
+     *   `file`: a file that the phone sent by Bluetooth to the device "Nemu", with its name in `text`, `type`, such as
+     *   "image/jpeg" or "", and `size` in bytes. Name and type are what the phone says: decide by the content.
      * - `complete`: false while parts of a long message are missing.
      *
      * There are at most 1000 parts of messages, and 250 from one phone; then the phone cannot send any more until
@@ -878,6 +880,9 @@ internal object Native {
      * `data` is hexadecimal, unchanged; `text` is decoded plain text or null. Names and types are untrusted:
      * do not use names as file paths, run attachments, or render SMIL/HTML. Images and sounds need bounded decoders.
      * MMS has a separate store limit of 100 messages, 25 from one number, each at most 300 KiB. Slow.
+     *
+     * A file has its absolute `path`. Only read it; [deleteMessage] deletes it too. There is room for 20 MB each,
+     * 200 MB and 500 files in all; then the phone hears that there is none.
      */
     @Throws(IOException::class)
     external fun message(id: String): String
@@ -885,7 +890,7 @@ internal object Native {
     @Throws(IOException::class)
     external fun deleteMessage(id: String)
 
-    /** Send one of [messages] on to a phone, as it is. The phone sees 6368 as the sender. Slow. */
+    /** Send one of [messages] on to a phone, as it is, but not a file: see [sendFile]. The phone sees 6368 as the sender. Slow. */
     @Throws(IOException::class)
     external fun forwardMessage(id: String, phone: String)
 
@@ -932,6 +937,18 @@ internal object Native {
      */
     @Throws(IOException::class)
     external fun realTextCame(phone: String, pdu: String)
+
+    /**
+     * Begin to send a file to a phone by Bluetooth, from the device "Nemu": the file at the path [from], which has to
+     * stay there until the end, under [name], with a [type] such as "image/jpeg" or "". Returns the number of a [job].
+     * Its total is 0 until the phone has answered; then nothing is done until its user says yes, for which the phone
+     * gives 40 s; then it counts bytes. While the phone is paused it waits. Several to one phone go one after the other.
+     *
+     * Fails at once for a phone without Bluetooth, a file over 20 MB, and one that cannot be read. [jobResult] fails if
+     * the phone or its Bluetooth is off, if it uses an adapter, and if the file was not accepted.
+     */
+    @Throws(IOException::class)
+    external fun sendFile(phone: String, from: String, name: String, type: String): Long
 
     /** Send a picture message, at most 128 x 128; phones with a small display take 72 x 28. [dots] as in [message]. */
     @Throws(IOException::class)

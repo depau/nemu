@@ -25,6 +25,8 @@ use super::*;
 
 #[path = "multimedia.rs"]
 pub(super) mod multimedia;
+#[path = "hub.rs"]
+pub(super) mod hub;
 
 /// Nemu's own number: its name on the keys.
 const NEMU: &str = "6368";
@@ -804,6 +806,7 @@ impl Phones {
     pub fn messages(&self) -> Value {
         let mut messages: Vec<_> = Whole::all(&self.folder.mail_store()).iter().rev().map(|w| w.show(&self.folder, false)).collect();
         messages.extend(multimedia::list(&self.folder));
+        messages.extend(hub::list(&self.folder));
         messages.sort_by_key(|m| std::cmp::Reverse(m["at"].as_u64().unwrap_or(0)));
         messages.into()
     }
@@ -815,12 +818,12 @@ impl Phones {
 
     /// One of them, with the notes of a tune or the dots of a picture.
     pub fn message(&self, id: &str) -> Result<Value, String> {
-        if let Some(message) = multimedia::show(&self.folder, id) { return Ok(message); }
+        if let Some(message) = multimedia::show(&self.folder, id).or_else(|| hub::show(&self.folder, id)) { return Ok(message); }
         Ok(self.message_with(id)?.show(&self.folder, true))
     }
 
     pub fn delete_message(&self, id: &str) -> Result<(), String> {
-        if let Some(result) = multimedia::delete(&self.folder, id) { return result; }
+        if let Some(result) = multimedia::delete(&self.folder, id).or_else(|| hub::delete(&self.folder, id)) { return result; }
         self.message_with(id)?.parts.iter().try_for_each(|p| fs::remove_file(&p.1)).map_err(failed)
     }
 
@@ -828,6 +831,9 @@ impl Phones {
     pub fn forward_message(&self, id: &str, phone: &str) -> Result<(), String> {
         if let Some(result) = multimedia::forward(&self.folder, id, phone) {
             return result;
+        }
+        if hub::show(&self.folder, id).is_some() {
+            return Err("a file goes to a phone by Bluetooth".into());
         }
         self.folder.send(phone, Some(self.message_with(id)?.parts.into_iter().map(|p| p.2).collect()))
     }

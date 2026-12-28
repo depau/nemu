@@ -27,7 +27,7 @@ use crate::device::{Chosen, Shown};
 use crate::files::{answer, Job, Jobs, Part};
 use crate::firmware::newest_in;
 use crate::machine::{local_time, Machine};
-use crate::phones::Mail;
+use crate::phones::{Hub, Mail, Sending};
 use crate::model::{self, Board, Model};
 use crate::phones::described;
 use crate::radio::{self, Station};
@@ -251,6 +251,10 @@ pub(crate) trait Owner: Send + Sync {
     fn mail(&self) -> Option<Mail> {
         None
     }
+    /// The device "Nemu" beside it. `None`: there is none.
+    fn hub(&self) -> Option<Hub> {
+        None
+    }
     /// Whose Bluetooth range is it in, and under which name? `None`: nobody's. Asked every second.
     fn range(&self) -> Option<(Membership, String)> {
         None
@@ -327,6 +331,8 @@ struct Shared {
     heard: Mutex<Vec<i16>>,
     /// See [`Phone::choose`].
     chosen: Mutex<Chosen>,
+    /// Files for the phone, which its [`Hub`] takes.
+    files: Mutex<VecDeque<Sending>>,
     /// Is a card wanted in the phone, and the file that it is in, if not the phone's own.
     card: Mutex<(bool, Option<PathBuf>)>,
     /// The results of requests that nobody has taken yet.
@@ -520,6 +526,7 @@ impl Phone {
             camera: Mutex::default(),
             heard: Mutex::default(),
             chosen: Mutex::default(),
+            files: Mutex::default(),
             card: Mutex::new((card, files.card)),
             results: Mutex::default(),
             booted: Mutex::new(None),
@@ -833,6 +840,11 @@ impl Phone {
     /// Do not wait any more for the phone in [`Status::waiting`]: end the Bluetooth connection.
     pub fn continue_alone(&self) {
         self.order(Order::ContinueAlone);
+    }
+
+    /// Give it a file by Bluetooth, once the others before it are through and it runs.
+    pub(crate) fn give(&self, file: Sending) {
+        self.shared.files.lock().unwrap().push_back(file);
     }
 
     /// The user has seen [`Status::notice`].
@@ -1341,6 +1353,7 @@ impl Runner {
         let mut ear = 0;
         let mut showed = true;
         let mut mail = self.shared.owner.mail();
+        let mut hub = self.shared.owner.hub();
         phone.set_message_centre(mail.as_ref().map(Mail::centre));
         let mut fm = radio::Radio::new(self.shared.owner.stations());
         if let Some(machine) = phone.machine.rap_mut() {
@@ -1356,7 +1369,7 @@ impl Runner {
                 let now = phone.machine.guest_time();
                 // Not only for a moment, see `range`.
                 let still = paused || self.shared.status.lock().unwrap().waiting.is_some();
-                let talks = mail.as_ref().is_some_and(Mail::in_call);
+                let talks = mail.as_ref().is_some_and(Mail::in_call) || hub.as_ref().is_some_and(Hub::is_busy);
                 if self.rest.get() && !resting && (still || !talks && self.may_rest(&mut phone, &mut times, behind)) {
                     (paused, resting) = (true, true);
                     behind += passed(&mut seen);
@@ -1651,6 +1664,9 @@ impl Runner {
                 None if cell.take_sent().is_some() => cell.answer_sent(false),
                 None => {}
             });
+            if let (Some(hub), Some(machine)) = (&mut hub, phone.machine.rap()) {
+                hub.step(machine, &self.shared.files);
+            }
             let machine = &mut phone.machine;
             if offering && !machine.rap().is_some_and(|m| m.is_sending_settings()) {
                 offering = false;
