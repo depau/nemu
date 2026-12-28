@@ -21,7 +21,7 @@ val cargo = tasks.register<Exec>("cargo") {
     outputs.file(copy)
     val ndk = androidComponents.sdkComponents.ndkDirectory
     workingDir = root
-    commandLine("cargo", "build", "--release", "--locked", "-p", "nemu-jni", "--target", target)
+    commandLine("cargo", "build", "--release", "--locked", "-p", "nemu-jni", "--target", target, "--target-dir", "target")
     doFirst {
         val tools = ndk.get().dir("toolchains/llvm/prebuilt/linux-x86_64/bin")
         val clang = tools.file("${target}29-clang").asFile.path

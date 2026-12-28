@@ -22,7 +22,7 @@ val cargo = tasks.register<Exec>("cargo") {
     inputs.files(fileTree(root) { include("crates/**/*.rs", "crates/**/*.toml", "models/**", "Cargo.*") })
     outputs.file(copy)
     workingDir = root
-    commandLine("cargo", "build", "--release", "--locked", "-p", "nemu-jni")
+    commandLine("cargo", "build", "--release", "--locked", "-p", "nemu-jni", "--target-dir", "target")
     doLast { library.copyTo(copy.get(), overwrite = true) }
 }
 /** See nemu.firmware in gradle.properties. */
@@ -42,7 +42,7 @@ compose.desktop {
     application {
         mainClass = "eu.depau.nemu.MainKt"
         // It starts faster and takes 100 MB less than with the defaults, which are for servers.
-        jvmArgs("-XX:+UseSerialGC", "-Xmx256m", "-XX:TieredStopAtLevel=1")
+        jvmArgs("-XX:+UseSerialGC", "-Xms32m", "-Xmx256m", "-XX:TieredStopAtLevel=1")
         nativeDistributions {
             targetFormats(TargetFormat.Deb, TargetFormat.Rpm)
             appResourcesRootDir = native
@@ -79,10 +79,11 @@ if (System.getProperty("os.name") == "Linux") {
             File(app, "lib/runtime").deleteRecursively()
             ProcessBuilder(
                 "$javaHome/bin/jlink", "--add-modules", launcherModules.joinToString(","),
-                "--output", File(app, "lib/runtime").path, "--strip-debug", "--no-header-files", "--no-man-pages",
+                "--output", File(app, "lib/runtime").path, "--strip-debug", "--no-header-files", "--no-man-pages", "--generate-cds-archive",
             ).redirectErrorStream(true).inheritIO().start().waitFor().let {
                 check(it == 0) { "jlink failed ($it)" }
             }
+            File(app, "lib/runtime/lib/server/classes_nocoops.jsa").delete() // for a heap of more than 32 GB
             launcherScript.copyTo(File(app, "bin/nemu"), overwrite = true)
             File(app, "lib/libapplauncher.so").delete()
             File(app, "bin/nemu").setExecutable(true, false)
