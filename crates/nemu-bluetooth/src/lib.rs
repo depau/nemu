@@ -16,6 +16,7 @@
 //! (docs/research/2026-12-27-rm561-bluetooth.md, 4.1).
 
 mod adapter;
+pub mod peer;
 
 pub use adapter::{Adapter, Parts};
 
@@ -329,6 +330,14 @@ impl Controller {
     /// The next message for another phone.
     pub fn to_air(&mut self) -> Option<(Address, Air)> {
         self.air.pop_front()
+    }
+
+    /// The messages for this one, before [`Controller::to_air`] gives them to somebody else.
+    pub fn to_peer(&mut self, peer: Address) -> Vec<Air> {
+        let (its, others) = self.air.drain(..).partition(|(to, _)| *to == peer);
+        self.air = others;
+        let its: VecDeque<_> = its;
+        its.into_iter().map(|(_, message)| message).collect()
     }
 
     /// A message from another phone.
