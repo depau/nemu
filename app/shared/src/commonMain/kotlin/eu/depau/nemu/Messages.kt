@@ -135,7 +135,10 @@ fun Messages(pages: Pages, store: Store, ways: Ways) {
     /** A received file that is to go to a phone, with the path that the host gives on request. */
     var oneway by remember { mutableStateOf<Message?>(null) }
     var more by remember { mutableStateOf(false) }
+    var tuneHelp by remember { mutableStateOf(false) }
     var playing by remember { mutableStateOf<Message?>(null) }
+    // Only phones with a composer can write a tune.
+    val composer = store.all.any { "composer" in it.model.can }
     // Capture the dots before marking the page read; arrivals while it is open need no dot.
     val unread = remember { store.newMessages }
     LaunchedEffect(store.messages) { pages.work(null, "The messages could not be marked as read") { store.sawMessages() } }
@@ -151,15 +154,22 @@ fun Messages(pages: Pages, store: Store, ways: Ways) {
                 Box {
                     Sign(Icons.More, "More") { more = true }
                     DropdownMenu(more, { more = false }) {
+                        if (composer) DropdownMenuItem({ Text("How to write a tune") }, { more = false; tuneHelp = true })
                         DropdownMenuItem({ Text("Delete all") }, { more = false; deleteAll = true }, enabled = store.messages.isNotEmpty())
                     }
                 }
             }
             store.messageError?.let { Dim(it, Modifier.padding(16.dp)) }
             // What goes to a phone by Bluetooth: cards here, so that the list gives them no room.
-            for (card in pages.sending) SendingCard(card)
+            for (card in pages.sending) {
+                val phone = store.running(card.entry)
+                SendingCard(card, phone?.status?.state == PhoneState.PAUSED) {
+                    phone?.pause(false)
+                    phone?.rest(false)
+                }
+            }
             LazyColumn(Modifier.fillMaxWidth().weight(1f), state = pages.messagesList, contentPadding = PaddingValues(16.dp, 0.dp, 16.dp, 88.dp + LocalBelow.current), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (store.messages.isEmpty()) item { EmptyHub() }
+                if (store.messages.isEmpty()) item { EmptyHub(composer) }
                 else item { Dim("Phones send here by text to $NEMU, or by Bluetooth to “Nemu”.", Modifier.padding(16.dp, 0.dp, 16.dp, 8.dp)) }
                 items(store.messages, key = { it.id }) { message ->
                     val shown = message.id in unread
@@ -192,6 +202,7 @@ fun Messages(pages: Pages, store: Store, ways: Ways) {
             pages.work("Deleting…", "The messages were not deleted") { for (id in ids) store.deleteMessage(id) }
         }
     }
+    if (tuneHelp) TuneHelp { tuneHelp = false }
     // A received file that goes to a phone: the chooser lists what can get it.
     oneway?.let { message ->
         AlertDialog(
@@ -313,15 +324,31 @@ private fun MessageCard(
 /** Nemu's own number, which spells its name on the keys. */
 private const val NEMU = "6368"
 
+/** How a tune is written in the composer of a phone that has one. */
+private val TUNE_HELP = listOf(
+    "On phones with a composer, such as the 3310: Menu > Tones (5) > Composer (4), then choose a place.",
+    "1 to 7: c d e f g a b. 0: a pause.",
+    "After a note, 8 halves its length and 9 doubles it; the notes that follow keep it. # makes it sharp, * changes the octave.",
+    "Hold a digit for a dotted note. C deletes.",
+    "Options > Send asks for a name, then the number: $NEMU is Nemu.",
+)
+
+@Composable
+private fun TuneHelp(close: () -> Unit) = AlertDialog(
+    close, confirmButton = { TextButton(close) { Text("Close") } }, title = { Text("Write a tune") },
+    text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { for (line in TUNE_HELP) Text(line) } },
+)
+
 /** What the Hub is for, and how something gets there. */
 @Composable
-private fun EmptyHub() = Column {
+private fun EmptyHub(composer: Boolean) = Column {
     Empty(Icons.Chat, "Send something from a phone", "Messages and files that your phones send to Nemu arrive here. You can keep them, share them, or pass them on to another phone.")
     Surface(
         Modifier.fillMaxWidth().padding(top = 24.dp), RoundedCornerShape(16.dp), MaterialTheme.colorScheme.surfaceContainer, MaterialTheme.colorScheme.onSurface,
     ) {
         Column(Modifier.padding(vertical = 6.dp)) {
             HowTo(Icons.Chat, "A message", "Write a text, picture message or tune on the phone and send it to $NEMU. That spells NEMU on its keys.")
+            if (composer) HowTo(Icons.Chat, "A tune, on phones with a composer", TUNE_HELP.joinToString(" "))
             HowTo(Icons.Bluetooth, "A file, on phones with Bluetooth", "Switch Bluetooth on. In the Gallery choose a file, then Options, Send, Via Bluetooth, and the device “Nemu”.")
             HowTo(Icons.Out, "The other way", if (onComputer) "The button Send brings a text, a picture or a file to a phone." else "The button Send, or Share in any other app, brings a text, a picture or a file to a phone.")
         }
@@ -348,14 +375,15 @@ private fun Store.show(entry: Entry, ways: Ways) {
 
 /** The card at the top of the Hub while a file goes: Connecting, the question on the phone, or how far. */
 @Composable
-internal fun SendingCard(card: Sending) {
+internal fun SendingCard(card: Sending, paused: Boolean = false, resume: () -> Unit = {}) {
     val far = card.howFar
     Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
         Row(Modifier.padding(start = 16.dp, top = 8.dp, end = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("${card.name} → ${card.phone}", style = MaterialTheme.typography.titleSmall)
                 when {
-                    // there is no limit on how long it waits while the phone rests
+                    // there is no limit on how long it waits while the phone rests or is paused
+                    paused -> Text("The phone is paused.")
                     far == null || far.second == 0L -> Text("Connecting…")
                     far.first == 0L -> Text("Accept it on ${card.phone}")
                     else -> Text("${(far.first * 100 / far.second).toInt()} % · ${amount(far.second)}")
@@ -364,6 +392,7 @@ internal fun SendingCard(card: Sending) {
                     { far.first.toFloat() / far.second }, Modifier.fillMaxWidth().padding(top = 8.dp),
                 )
             }
+            if (paused) FilledTonalButton(resume) { Text("Resume") }
             TextButton({ card.stop?.invoke() }) { Text("Cancel") }
         }
     }

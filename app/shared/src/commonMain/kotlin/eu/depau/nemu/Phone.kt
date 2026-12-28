@@ -69,7 +69,7 @@ class Model(
     val links: List<Link> = emptyList(),
     /** The shape of one pixel, width to height. */
     val pixel: Float = 1f,
-    /** What else it has: "card", "cable", "bluetooth", "fakeSim", "fakeNetwork". */
+    /** What else it has: "card", "cable", "bluetooth", "composer", "fakeSim", "fakeNetwork". */
     val can: Set<String> = emptySet(),
     /** Nemu has a model file for it. If not, it is there because of the user's. */
     val builtIn: Boolean = true,
@@ -209,6 +209,9 @@ interface Phone {
     fun start()
     fun resetImeiAndStart()
     fun pause(paused: Boolean)
+
+    /** Let it stand still while nobody needs it, or let it go on. */
+    fun rest(on: Boolean)
     fun restart()
     fun turnOff()
 

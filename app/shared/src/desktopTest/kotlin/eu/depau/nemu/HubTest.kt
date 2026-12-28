@@ -219,6 +219,28 @@ class HubTest {
         assertFalse(pictureTooLarge(320, 240, PHOTO_BYTES.toLong())) // a small one goes as it is
     }
 
+    /** A file to a paused phone says what it waits for, and continues when the user resumes it. */
+    @Test fun theCardOfAPausedPhoneOffersToResume() = runComposeUiTest {
+        val paused = FakePhone(PhoneState.PAUSED)
+        val store = FakeStore(snake).apply {
+            on["snake"] = paused
+            gate = CompletableDeferred()
+        }
+        val pages = Pages(Page.Messages, CoroutineScope(Dispatchers.Unconfined))
+        setContent { NemuTheme { Messages(pages, store, plain) } }
+        waitForIdle()
+        pages.sendFile(Sending("snake", "Snake phone", "photo.jpg"), {}) { progress ->
+            store.sendFile("snake", "/photo.jpg", "photo.jpg", "", progress)
+        }
+        waitForIdle()
+        onNodeWithText("The phone is paused.").assertIsDisplayed()
+        onNodeWithText("Resume").performClick()
+        waitForIdle()
+        assertEquals(listOf("pause false", "rest false"), paused.log.takeLast(2))
+        onNodeWithText("Connecting…").assertIsDisplayed()
+        store.gate.complete(Unit)
+    }
+
     /** The middle of a transfer, told apart from connecting and from being over. */
     @Test fun theCardTellsAskingAndHowFar() = runComposeUiTest {
         val card = Sending("work", "Work phone", "photo.jpg")

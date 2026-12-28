@@ -11,6 +11,7 @@ import java.io.File
 import kotlin.test.Test
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 
 /** Writes a picture of each page to `build/pictures`, to look at. */
 @OptIn(ExperimentalTestApi::class)
@@ -25,10 +26,10 @@ class PagesPictures {
     private val linked = Linked("Pixel 9 Pro", true, true, listOf(Net("a", "Home", "wifi", "192.168.1.20", true), Net("b", "wg0", "vpn", "10.0.0.2", false)), emptyList())
     private val messages = listOf(
         Message("a", "866968", "Nokia 2700 classic 9.98", "28 Dec · 10:07", "text", "Hello Nemu! See you at eight?"),
-        Message("b", "345678", "Nokia 3310", "28 Dec · 09:02", "tune", "Popcorn"),
+        Message("b", "345678", "Nokia 3310", "28 Dec · 09:02", "tune", "Ode to Joy"),
     )
 
-    private fun draw(name: String, page: Page, width: Int, height: Int, text: Float = 1f, change: (FakeStore) -> Unit = {}, sent: Boolean = false, tap: String? = null) = runDesktopComposeUiTest(width, height) {
+    private fun draw(name: String, page: Page, width: Int, height: Int, text: Float = 1f, setup: (FakeStore, Pages) -> Unit = { _, _ -> }, change: (FakeStore) -> Unit = {}, sent: Boolean = false, tap: String? = null) = runDesktopComposeUiTest(width, height) {
         val store = FakeStore(snake, old)
         val phone = FakePhone(model = model).apply {
             this.name = snake.name
@@ -43,6 +44,7 @@ class PagesPictures {
         val preferences = FakePreferences("panel_docked" to true, "panel_known" to true)
         val ways = Ways({}, {}, {}, {}, { emptyList() }, { emptyList() }, {}, { _, _ -> false }, { _, _ -> }, preferences, Haptics.None, {})
         val pages = Pages(page, CoroutineScope(Dispatchers.Unconfined))
+        setup(store, pages)
         setContent {
             CompositionLocalProvider(LocalDensity provides Density(1f, text)) {
                 NemuTheme { PagesScreen(pages, store, ways, null) {
@@ -64,12 +66,18 @@ class PagesPictures {
             draw("$kind-phones", Page.Home, width, height, text)
             draw("$kind-phone", Page.PhoneSettings("snake"), width, height * 5 / 4, text)
             draw("$kind-linked", Page.LinkedDevices, width, height, text)
-            draw("$kind-alone", Page.LinkedDevices, width, height, text, alone)
+            draw("$kind-alone", Page.LinkedDevices, width, height, text, change = alone)
             draw("$kind-hub", Page.Messages, width, height, text, sent = true)
             draw("$kind-empty", Page.Messages, width, height, text)
+            for ((name, state) in listOf("paused" to PhoneState.PAUSED, "resumed" to PhoneState.RUNNING)) {
+                draw("$kind-$name", Page.Messages, width, height, text, setup = { store, pages ->
+                    store.on["snake"]!!.status = store.on["snake"]!!.status.copy(state = state)
+                    pages.sendFile(Sending("snake", snake.name, "photo.jpg"), {}) { awaitCancellation() }
+                }, change = { it.messages = messages })
+            }
             draw("$kind-settings", Page.Settings, width, height, text)
             draw("$kind-battery", Page.Battery("snake"), width, height, text)
-            draw("$kind-bluetooth", Page.Bluetooth("snake"), width, height, text, { it.allAdapters = listOf(UsbAdapter("x", "Broadcom BCM20702A0", false, emptyList(), "permission" to "")) })
+            draw("$kind-bluetooth", Page.Bluetooth("snake"), width, height, text, change = { it.allAdapters = listOf(UsbAdapter("x", "Broadcom BCM20702A0", false, emptyList(), "permission" to "")) })
             draw("$kind-models", Page.Models, width, height, text)
             draw("$kind-model", Page.OneModel("RM-561"), width, height, text)
             draw("$kind-skins", Page.Skins, width, height, text)

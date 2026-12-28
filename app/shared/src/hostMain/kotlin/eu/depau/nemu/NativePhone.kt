@@ -230,7 +230,7 @@ class NativePhone internal constructor(
         }
 
     /** Let it stand still while nobody needs it, or let it go on. See [Native.rest]. */
-    fun rest(on: Boolean) = Native.rest(handle, on)
+    override fun rest(on: Boolean) = Native.rest(handle, on)
 
     /** Show this once. */
     fun tell(text: String) {

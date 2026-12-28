@@ -175,6 +175,7 @@ pub(crate) fn can(model: &Model) -> Vec<&'static str> {
         ("headset", matches!(&model.board, Board::Rap(b) if b.headset)),
         ("signal", matches!(model.board, Board::Rap(_))), // and the temperature of the battery
         ("serial", matches!(model.board, Board::Dct3(_))), // its service cable, over FBUS
+        ("composer", matches!(model.board, Board::Dct3(_))),
         ("httpsProxy", model.fake_sim && matches!(model.board, Board::Rap(_))),
     ];
     can.into_iter().filter(|c| c.1).map(|c| c.0).collect()
@@ -210,7 +211,7 @@ mod tests {
             assert_eq!(keys(model).count(), model.keys().count(), "{}", model.model);
         }
         let shows = can(&known("NHM-5").unwrap());
-        assert_eq!((&first().model[..], shows), ("RM-561", vec!["fakeSim", "fakeNetwork", "charger", "serial"]));
+        assert_eq!((&first().model[..], shows), ("RM-561", vec!["fakeSim", "fakeNetwork", "charger", "serial", "composer"]));
         assert!(can(&first()).contains(&"camera"));
         assert!(Key::ALL.iter().map(|k| k.name()).eq(nemu_profile::KEYS));
     }
