@@ -1,0 +1,195 @@
+# Credits
+
+Nemu would have been much harder to make without the work of others. This page names the open source
+projects that it took code from, and those whose documents, sources or measurements it learned from.
+
+Nemu itself is GPL-3.0-or-later, its documents are CC-BY-SA-4.0.
+
+## Code and artwork
+
+Parts of these projects are in Nemu. Their licences ask to be named.
+
+### c3emu
+
+- Link: https://github.com/androettop/c3emu
+- Licence: GPL-3.0-or-later
+- Copyright: Pablo Androetto (androettop) and the contributors of c3emu
+- What: the interpreter of the ARM926EJ-S, changed since: `crates/nemu-cpu-arm926`, files `arm.rs`, `thumb.rs`, `block.rs`, `bus.rs` and `lib.rs`, from commit 9b0d3ae2da326e109428f64d8760ea823ee1b648
+
+### nokia-series40-emulator
+
+- Link: https://github.com/lori47/nokia-series40-emulator
+- Licence: GPL-3.0-or-later
+- Copyright: Aleph Yod (lori47), and Pablo Androetto for c3emu, of which it is a fork
+- What: the flush of the TLB by a generation number, in `crates/nemu-cpu-arm926/src/lib.rs`
+
+### Gammu
+
+- Link: https://github.com/gammu/gammu
+- Licence: GPL-2.0-or-later
+- Copyright: the authors of Gammu
+- What: the layout of the message that saves a message centre, in `crates/nemu-family-rap/src/requests.rs`
+
+### Fira Sans
+
+- Link: https://github.com/mozilla/Fira
+- Licence: OFL-1.1
+- Copyright: Copyright (c) 2012-2015, The Mozilla Foundation and Telefonica S.A.
+- What: the font of the app. The text of the licence is in `app/shared/src/commonMain/composeResources/files/fira_sans_ofl.txt`
+
+### Liberation Fonts
+
+- Link: https://github.com/liberationfonts/liberation-fonts
+- Licence: OFL-1.1
+- Copyright: Digitized data copyright (c) 2010 Google Corporation, with Reserved Font Arimo, Tinos and Cousine. Copyright (c) 2012 Red Hat, Inc., with Reserved Font Name Liberation.
+- What: outlines of letters and digits on the keys of the 3310, stretched: `android/design/nhm5.svg`
+
+## Thanks
+
+No code of these projects is in Nemu. What it knows from them is named where it is used.
+
+### nokia-dct3-re
+
+- Link: https://github.com/bitplane/nokia-dct3-re
+- Licence: BSD-3-Clause
+- What: its documents on the 3310's family: DSP, radio, CCONT, SIM card reader, settings in the flash
+
+### nokia-dct3-emulator
+
+- Link: https://github.com/djr-747/nokia-dct3-emulator
+- Licence: GPL-2.0-only
+- What: its documents and measurements on real phones, such as the exact speed of the 3310's timer. Its code was not read
+
+### Taurus
+
+- Link: https://github.com/thorstenduval/Taurus
+- Licence: GPL-3.0-or-later
+- What: how a Nokia X3-00 works, and with it much of the 2700 classic: start, secure ROM calls, interrupts, sound messages
+
+### ngfxe
+
+- Link: https://github.com/defteame/ngfxe
+- Licence: MPL-2.0
+- What: phones described as data with evidence for each fact, facts on firmware files and on the 3310, and the design of its translator
+
+### MAME
+
+- Link: https://github.com/mamedev/mame
+- Licence: BSD-3-Clause (the driver `nokia_3310.cpp`)
+- What: registers, keys and clocks of the 3310
+
+### MADos
+
+- Link: https://github.com/g3gg0/mados
+- Licence: LGPL-2.1
+- What: a free operating system for the 3310: the first program that ran on Nemu's 3310, and facts on lights, buzzer and battery
+
+### Project Blacksphere
+
+- Link: https://web.archive.org/web/20160119id_/http://nokix.sourceforge.net/help/blacksphere/sub_050main.htm
+- Licence: none stated
+- What: maps of the 3310's memory and registers
+
+### nokia-3310-emulator
+
+- Link: https://github.com/bialasik/nokia-3310-emulator
+- Licence: none stated
+- What: an earlier emulator of the 3310 in Rust, read about at the beginning
+
+### Noks
+
+- Link: https://github.com/jmacato/Noks
+- Licence: MIT
+- What: an earlier emulator of the 3310, read about at the beginning
+
+### OpenNokia3310
+
+- Link: https://github.com/LakoMoor/OpenNokia3310
+- Licence: GPL-3.0
+- What: the 3310 in an FPGA, read about at the beginning
+
+### nokia-dct3-esp32-service-tool
+
+- Link: https://github.com/djr-747/nokia-dct3-esp32-service-tool
+- Licence: GPL-2.0-only
+- What: reads the flash of a real 3310, and documents its check sums
+
+### qembian
+
+- Link: https://github.com/emgfc/qembian
+- Licence: MIT (its notes)
+- What: its notes on the messages between processor and DSP in Nokia's RAP chips
+
+### EKA2L1
+
+- Link: https://github.com/EKA2L1/EKA2L1
+- Licence: GPL-3.0-or-later
+- What: Nokia's firmware file format, and an example of how to support many phones
+
+### Linux
+
+- Link: https://github.com/torvalds/linux
+- Licence: GPL-2.0-only
+- What: names and meaning of registers: the power chips, Bluetooth, USB, memory card, radio
+
+### QEMU
+
+- Link: https://gitlab.com/qemu-project/qemu
+- Licence: GPL-2.0
+- What: models of older Nokia hardware to compare with, and virtual computers to try the USB cable
+
+### oFono
+
+- Link: https://github.com/DynamicDevices/ofono
+- Licence: GPL-2.0
+- What: names of the messages between the phone's servers
+
+### Osmocom
+
+- Link: https://osmocom.org
+- Licence: GPL-2.0-or-later and AGPL-3.0-or-later
+- What: how a GSM network behaves
+
+### Unicorn
+
+- Link: https://github.com/unicorn-engine/unicorn
+- Licence: GPL-2.0-only
+- What: the behaviour and the numbers of registers that c3emu's processor follows
+
+### Dolphin
+
+- Link: https://github.com/dolphin-emu/dolphin
+- Licence: GPL-2.0-or-later
+- What: how an emulator uses a real Bluetooth adapter, and how it vibrates a phone
+
+### BlueZ, Bumble and Rootcanal
+
+- Link: https://github.com/bluez/bluez
+- Link: https://github.com/google/bumble
+- Link: https://github.com/google/rootcanal
+- Licence: LGPL-2.1-or-later (BlueZ), Apache-2.0 (the others)
+- What: virtual Bluetooth controllers to read and to test with
+
+### SingleStepTests
+
+- Link: https://github.com/SingleStepTests/ARM7TDMI
+- Licence: MIT
+- What: tests for each instruction of the 3310's processor. They are not in the repository
+
+### simulans
+
+- Link: https://pitsidianak.is/blog/posts/2025-08-25_emulating_aarch64_in_software_using_JIT_compilation.html
+- Licence: EUPL-1.2
+- What: an example of an emulator that translates with Cranelift
+
+### Photographs on Wikimedia Commons
+
+- Link: https://commons.wikimedia.org
+- Licence: named for each picture in `android/design/nhm5.md`
+- What: Smial, Michael Brandtner, Beamish4, Asimzb, Multicherry, Rtz and BosnaIHercegovinaYT photographed the 3310. The skin was measured on their pictures
+
+## Libraries
+
+The Rust crates and their licences are in the metadata of Cargo: `cargo metadata --locked`. The app also uses
+Kotlin, Compose Multiplatform, kotlinx.serialization and AndroidX, all Apache-2.0. The Gradle wrapper
+in `app/gradle/wrapper` is Apache-2.0 as well.

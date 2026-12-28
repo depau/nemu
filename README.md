@@ -48,4 +48,4 @@ On x86-64 Linux, Nemu translates the phone's code while it runs, which makes gam
 
 ## License
 
-Code: GPL-3.0-or-later (embedded MPL-2.0 files attributed, e.g. the ngfxe-derived ARM7 core). Docs: CC-BY-SA-4.0. See docs/architecture.md for the reuse rules this implies (notably: djr's GPL-2-only emulator is documentation-only reference — no code copying).
+Code: GPL-3.0-or-later. What is from others, and thanks: docs/credits.md. Docs: CC-BY-SA-4.0. See docs/architecture.md for the reuse rules this implies (notably: djr's GPL-2-only emulator is documentation-only reference — no code copying).
