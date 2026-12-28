@@ -283,8 +283,8 @@ fn short(json: &Description, key: &str) -> String {
 }
 
 /// The settings in `phone.json`, by the names in [`Phones::list`].
-const KEPT: [&str; 11] =
-    ["skin", "fakeSim", "emulatedSim", "fakeNetwork", "imei", "bluetooth", "serial", "longSerial", "firmware", "languages", "number"];
+const KEPT: [&str; 10] =
+    ["skin", "fakeSim", "fakeNetwork", "imei", "bluetooth", "serial", "longSerial", "firmware", "languages", "number"];
 
 impl Phones {
     /// Write a phone to a file, with its memory card if there is one and `with_card`. The file is
@@ -624,7 +624,7 @@ mod tests {
             let list = phones.list();
             let find = |id: &str| list.as_array().unwrap().iter().find(|p| p["id"] == *id).unwrap().clone();
             let (old, new) = (find(&id), find(&copy));
-            for key in ["skin", "fakeSim", "emulatedSim", "fakeNetwork", "simUsed", "card"] {
+            for key in ["skin", "fakeSim", "fakeNetwork", "simUsed", "card"] {
                 assert_eq!(old[key], new[key], "{key}");
             }
             assert_eq!((&new["name"], &new["hasStorage"]), (&json!("Again"), &json!(true)));
