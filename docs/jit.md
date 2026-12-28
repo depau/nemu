@@ -970,6 +970,23 @@ interpreter and stayed far lower for the JIT. The current shows the difference. 
 with the JIT gave the same: 291 mA. Android counted no gaps in the sound, but the scripted
 snake soon dies and the sound stops there, so sound over a long game is still open.
 
+**Saved code on the Pixel** (2026-12-28, started from `adb shell`): the scripted session up to 14 G instructions, with
+Snake. The state is the same as with the interpreter at all 7 points, in every run.
+
+| | Time, two runs | Time of the other thread |
+|---|---|---|
+| Interpreter | 40.2 s, one run | |
+| JIT, nothing saved | 14.9 and 15.0 s | 12.4 and 12.3 s |
+| with what was learned | 12.2 and 12.7 s | 10.6 and 11.8 s |
+| with the saved code as well | 9.3 and 9.4 s | 3.8 and 4.7 s |
+
+Slices of more than 8 ms fell from about 370 to about 17. Reading 13 MB of code takes 12 ms.
+
+**Version 0.1.9 in the app** (2026-12-28, screen on, on battery, all at 100% speed): the whole Pixel draws 256 mA in
+Snake (60 s, median) and 294 mA in Rally 3D at 23 pictures a second (3 minutes). The screen stayed on for these 3
+minutes without a touch, with Android's limit at 15 s. Rally 3D has no sound in the race, so sound over a long game is
+still open.
+
 ### What is left in settled play
 
 After some 30 s of Snake 97.7% of the instructions run compiled, and a desktop plays about
