@@ -55,6 +55,8 @@ pub enum Event {
 pub enum Failure {
     /// The phone does not answer a call: its Bluetooth is off.
     Unreachable,
+    /// It is hidden, and then its firmware takes calls only from phones that it is paired with.
+    Hidden,
     /// It takes no files.
     NoService,
     /// Its user said no, or the phone did.

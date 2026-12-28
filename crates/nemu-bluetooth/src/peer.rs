@@ -13,7 +13,7 @@ use std::collections::VecDeque;
 
 pub use obex::{Event, Failure, File};
 
-use crate::{Address, Air, State, Time, ACL_SIZE, BEGINS, ENDED_HERE};
+use crate::{Address, Air, State, Time, ACL_SIZE, BEGINS, ENDED_HERE, UNACCEPTABLE_ADDRESS};
 use obex::{Giver, Taker};
 use rfcomm::Mux;
 
@@ -229,10 +229,10 @@ impl Peer {
                 self.air.push_back(Air::Answer { status: 0, secure: false });
             }
             Air::Answer { status: 0, .. } if self.line == Line::Calling => self.line = Line::Open { ours: true },
-            Air::Answer { .. } => {
+            Air::Answer { status, .. } => {
                 if self.line == Line::Calling {
                     self.line = Line::None;
-                    self.finish(Err(Failure::Unreachable));
+                    self.finish(Err(if status == UNACCEPTABLE_ADDRESS { Failure::Hidden } else { Failure::Unreachable }));
                 }
             }
             Air::Hangup { .. } => self.gone(),
@@ -692,6 +692,11 @@ mod tests {
         pair.a.send(0, B, File { name: "x".into(), kind: String::new(), size: 5, content: Box::new(&[7; 5][..]) });
         (0..700).for_each(|i| pair.a.poll(i * 10_000));
         assert_eq!((pair.a.take_event(), pair.a.sends()), (Some(Event::Sent(Err(Failure::Unreachable))), false));
+        // it is hidden
+        pair.a.send(0, B, File { name: "x".into(), kind: String::new(), size: 5, content: Box::new(&[7; 5][..]) });
+        pair.a.poll(0);
+        pair.a.from_air(0, B, Air::Answer { status: UNACCEPTABLE_ADDRESS, secure: false });
+        assert_eq!(pair.a.take_event(), Some(Event::Sent(Err(Failure::Hidden))));
     }
 
     /// Whatever a program on the phone sends: no panic, and no memory without end.

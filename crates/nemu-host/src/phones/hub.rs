@@ -202,7 +202,8 @@ impl Hub {
             Event::Sent(result) => {
                 let Some((.., done)) = self.sending.take() else { return };
                 let _ = done.send(result.map_err(|why| match why {
-                    Failure::Unreachable => "The phone does not answer. Is its Bluetooth on?",
+                    Failure::Unreachable => "The phone does not answer. Its Bluetooth may be off.",
+                    Failure::Hidden => "The phone is hidden, so it takes files only from paired devices. Change “My phone’s visibility” in its Bluetooth menu.",
                     Failure::NoService => "The phone takes no files now.",
                     Failure::Refused | Failure::NoAnswer => "The file was not accepted on the phone.",
                     Failure::Full => "The phone has no room for this file.",

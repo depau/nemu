@@ -46,6 +46,8 @@ const AUTHENTICATION_FAILED: u8 = 0x05;
 const KEY_MISSING: u8 = 0x06;
 const LINK_LOST: u8 = 0x08;
 const TOO_MANY_LINKS: u8 = 0x09;
+/// How a phone that is hidden refuses one that it is not paired with.
+const UNACCEPTABLE_ADDRESS: u8 = 0x0F;
 const NO_RESPONSE: u8 = 0x22;
 const LINK_EXISTS: u8 = 0x0B;
 const DISALLOWED: u8 = 0x0C;
