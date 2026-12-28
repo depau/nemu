@@ -8,6 +8,7 @@ plugins {
 
 dependencies {
     implementation(project(":shared"))
+    testImplementation(kotlin("test"))
 }
 
 val native = layout.buildDirectory.dir("native")

@@ -199,6 +199,16 @@ class Phones(private val scope: CoroutineScope) : Store {
         read()
     }
 
+    /** Give the phone a memory card that is a file of the user's. */
+    suspend fun putCard(entry: Entry, image: File) {
+        val fields = buildJsonObject {
+            put("card", true)
+            put("cardFile", image.path)
+        }
+        slowly { Native.change(entry.id, fields.toString()) }
+        read()
+    }
+
     override suspend fun addFirmware(paths: List<String>) = added(slowly { Native.addFirmware(paths.toTypedArray()) })
 
     private suspend fun added(result: String): AddedFirmware {

@@ -121,6 +121,7 @@ fun KeyboardDialog(models: List<Model>, close: () -> Unit) {
                 Keys("Pause or resume", "$command _+ P")
                 Keys("Restart", "$command _+ R")
                 Keys("Turn off", "$command _+ T")
+                Keys("Speed: half, normal, double, highest", "$command _+ 1 _to 4")
                 Keys("Close Nemu", "$command _+ Q")
                 Keys("This list", "F1")
             }

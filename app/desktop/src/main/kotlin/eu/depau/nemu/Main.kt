@@ -44,12 +44,15 @@ import java.io.File
 import java.io.IOException
 import java.net.StandardProtocolFamily
 import java.net.UnixDomainSocketAddress
+import java.nio.ByteBuffer
+import java.nio.channels.Channels
 import java.nio.channels.ServerSocketChannel
 import java.nio.channels.SocketChannel
 import java.nio.file.Files
 import javax.swing.JOptionPane
 import kotlin.concurrent.thread
 import kotlin.system.exitProcess
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -81,19 +84,25 @@ private fun cacheFolder(): File? {
     return File(base, "nemu")
 }
 
-/** The only argument is a folder with the firmware files, or one above it. */
 fun main(arguments: Array<String>) {
+    val start = try {
+        parse(arguments.toList(), File("").absoluteFile)
+    } catch (e: Refused) {
+        System.err.println("nemu: ${e.reason}")
+        exitProcess(2)
+    } ?: return println(HELP)
     val data = dataFolder().apply { mkdirs() }
     val desk = Desk(data)
-    if (!onlyOne(File(data, "nemu.socket")) { desk.scope.launch { desk.front() } }) return
+    if (!onlyOne(File(data, "nemu.socket"), arguments) { runBlocking(MainUIDispatcher) { desk.again(it) } }) return
 
     val resources = System.getProperty("compose.application.resources.dir")
     desk.about = describeApp(File(resources), desk.preferences)
     System.load(File(resources, System.mapLibraryName("nemu_jni")).path)
-    val bundled = arguments.firstOrNull()?.let(::File) ?: File(resources, "firmware").takeIf { it.exists() }
+    val bundled = File(resources, "firmware").takeIf { it.exists() }
     try {
-        runBlocking(MainUIDispatcher) { desk.open(bundled) }
+        runBlocking(MainUIDispatcher) { desk.open(bundled, start) }
     } catch (e: Refused) {
+        System.err.println("nemu: ${e.reason}")
         JOptionPane.showMessageDialog(null, "Nemu cannot start: ${e.reason}.", "Nemu", JOptionPane.ERROR_MESSAGE)
         exitProcess(1)
     }
@@ -106,11 +115,22 @@ fun main(arguments: Array<String>) {
     }
 }
 
-/** False if Nemu runs already: that one is told to come to the front. [again] is called when it is this one. */
-private fun onlyOne(socket: File, again: () -> Unit): Boolean {
+/**
+ * False if Nemu runs already: that one gets the [words] of the command line and does what they say.
+ * [again] is called when it is this one, on any thread, and returns what went wrong.
+ */
+private fun onlyOne(socket: File, words: Array<String>, again: (Start) -> String): Boolean {
     val address = UnixDomainSocketAddress.of(socket.path)
     try {
-        SocketChannel.open(address).close()
+        SocketChannel.open(address).use { channel ->
+            channel.write(ByteBuffer.wrap(listOf(File("").absolutePath, *words).joinToString("\u0000").toByteArray()))
+            channel.shutdownOutput()
+            val problem = Channels.newInputStream(channel).readBytes().decodeToString()
+            if (problem.isNotEmpty()) {
+                System.err.println("nemu: $problem")
+                exitProcess(1)
+            }
+        }
         return false
     } catch (_: IOException) {
         socket.delete() // of one that is gone
@@ -119,8 +139,22 @@ private fun onlyOne(socket: File, again: () -> Unit): Boolean {
         val server = ServerSocketChannel.open(StandardProtocolFamily.UNIX).bind(address)
         thread(isDaemon = true, name = "nemu-again") {
             while (true) {
-                server.accept().close()
-                again()
+                val channel = server.accept()
+                thread(isDaemon = true, name = "nemu-again") {
+                    try {
+                        channel.use {
+                            val given = Channels.newInputStream(it).readNBytes(1 shl 16).decodeToString().split('\u0000')
+                            val problem = try {
+                                again(parse(given.drop(1), File(given[0])) ?: Start())
+                            } catch (e: Refused) {
+                                e.reason
+                            }
+                            it.write(ByteBuffer.wrap(problem.toByteArray()))
+                        }
+                    } catch (_: IOException) {
+                        // the other one is gone
+                    }
+                }
             }
         }
     } catch (e: IOException) {
@@ -142,11 +176,50 @@ private class Desk(private val data: File) {
     /** The window with Home and the other pages, or null. */
     var nemu by mutableStateOf<NemuWindow?>(null)
 
-    /** Set up the phones, and open the window of the one that ran last, or Home. */
-    suspend fun open(bundled: File?) {
+    private val isOpen = CompletableDeferred<Unit>()
+
+    /** Set up the phones, and open the first window. */
+    suspend fun open(bundled: File?, start: Start) {
         phones.setUp(data, cacheFolder(), bundled, File(data, "skins"), null)
-        phones.quickStart(preferences.boolean(QUICK_START, false))
-        phones.last?.let { show(it, start = true) } ?: home()
+        phones.translate(!start.noJit)
+        phones.quickStart(start.quickStart || preferences.boolean(QUICK_START, false))
+        follow(start)
+        isOpen.complete(Unit)
+    }
+
+    /** Nemu was started again while it runs. Returns what went wrong. */
+    suspend fun again(start: Start): String {
+        isOpen.await()
+        if (start.noJit || start.quickStart) return "--no-jit and --quick-start only work when Nemu does not run yet"
+        try {
+            if (start == Start()) front() else follow(start)
+        } catch (e: Refused) {
+            return e.reason
+        }
+        return ""
+    }
+
+    /** Open the phone that is asked for, or the one that ran last, or Home. */
+    private suspend fun follow(start: Start) {
+        start.firmware?.let { from ->
+            val found = phones.addFirmware(listOf(from.path))
+            if (found.added.isEmpty() && found.known.isEmpty()) throw Refused("there is no complete firmware in $from")
+        }
+        val name = start.phone
+        if (name != null && phones.all.none { it.name == name }) {
+            val model = start.model?.let { code -> phones.models.find { it.id.equals(code, ignoreCase = true) } }
+            if (start.model != null && model == null) {
+                throw Refused("there is no model ${start.model}, only ${phones.models.joinToString { it.id }}")
+            }
+            phones.add(model ?: phones.models.first(), null, name, LARGE_KEYS)
+        }
+        val phone = if (name == null) phones.last else phones.all.first { it.name == name }
+        if (phone == null) {
+            if (start.card != null) throw Refused("there is no phone for the card; make one with --phone")
+            return home()
+        }
+        start.card?.let { phones.putCard(phone, it) }
+        show(phone, start = true)
     }
 
     fun home() {
@@ -312,6 +385,7 @@ private class PhoneWindow(val phone: NativePhone, desk: Desk) : Front() {
                 Key.R -> if (state.on && state != PhoneState.SAVING) screen.question = Question.RESTART
                 Key.T -> if (state.on && state != PhoneState.SAVING) screen.question = Question.TURN_OFF
                 Key.Q -> closeAll()
+                Key.One, Key.Two, Key.Three, Key.Four -> phone.setTarget(SPEEDS[(event.key.keyCode - Key.One.keyCode).toInt()])
                 else -> return false
             }
             return true
