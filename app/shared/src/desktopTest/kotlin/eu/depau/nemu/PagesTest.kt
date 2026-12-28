@@ -57,6 +57,24 @@ class PagesTest {
     private fun ComposeUiTest.answer(verb: String) = onNode(hasText(verb) and hasAnyAncestor(isDialog())).performClick()
     private fun settings(test: suspend ComposeUiTest.() -> Unit) = show(Page.PhoneSettings("snake"), test = test)
 
+    @Test fun pageSimplificationIsOptionalAndHiddenWithoutInternetSupport() {
+        val supported = Model(RM561.id, RM561.name, RM561.width, RM561.height, RM561.keys, can = RM561.can + "simplifyPages")
+        store.all = listOf(snake.copy(model = supported, internet = true))
+        settings {
+            onNodeWithText("Simplify pages").performScrollTo().assertIsDisplayed()
+            onNodeWithText("Simplify pages").performClick()
+            waitForIdle()
+            assertEquals(true, store.all.single().simplifyPages)
+            store.all = listOf(store.all.single().copy(internet = false))
+            waitForIdle()
+            onNodeWithText("Simplify pages").assertDoesNotExist()
+            val offlineModel = Model(RM561.id, RM561.name, RM561.width, RM561.height, RM561.keys)
+            store.all = listOf(store.all.single().copy(internet = true, model = offlineModel))
+            waitForIdle()
+            onNodeWithText("Simplify pages").assertDoesNotExist()
+        }
+    }
+
     @Test fun aPhoneThatIsOnIsOpenedAndNotStarted() {
         store.on["work"] = FakePhone()
         show(Page.Home) {

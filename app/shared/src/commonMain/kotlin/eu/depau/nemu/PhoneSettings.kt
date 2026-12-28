@@ -102,6 +102,11 @@ fun PhoneSettings(entry: Entry, pages: Pages, store: Store, ways: Ways) {
                         "For sites that need newer encryption than the phone has. Nemu can then read these pages and what is typed there. Some sites still do not work.",
                         entry.httpsProxy,
                     ) { change(entry.copy(httpsProxy = it)) }
+                    if (online && "simplifyPages" in can) Toggle(
+                        "Simplify pages",
+                        "Makes pages smaller and splits long ones. Some pages lose their layout or do not work. Also opens secure pages through Nemu, which can read pages and passwords. Takes effect after the phone's next start.",
+                        entry.simplifyPages,
+                    ) { change(entry.copy(simplifyPages = it)) }
                 }
                 if (ways.realTexts != null && entry.fakeNetwork && entry.fakeSim)
                     PageGroup("Texts of this device") { RealTexts(entry, pages, store, ways.realTexts, ways.preferences) }

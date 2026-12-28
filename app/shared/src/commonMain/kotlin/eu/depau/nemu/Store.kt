@@ -188,6 +188,8 @@ data class Entry(
     val internet: Boolean = false,
     /** Nemu fetches https pages for it, see `Native.change`. */
     val httpsProxy: Boolean = false,
+    /** Makes modern pages readable in the phone's browser. */
+    val simplifyPages: Boolean = false,
     /** Its texts go out through the real SIM of this device, see `Native.realTexts`. */
     val realOutgoing: Boolean = false,
     /** The real texts that this device gets come to it, see `Native.realTextCame`. */
