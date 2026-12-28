@@ -5,6 +5,7 @@
 //! be a phone that is not there.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io;
 use std::net::{Ipv4Addr, SocketAddrV4, TcpStream};
 use std::ops::RangeInclusive;
 use std::thread::JoinHandle;
@@ -23,8 +24,9 @@ pub const PORTS: RangeInclusive<u16> = 28470..=28477;
 
 /// Between two looks for others on this computer.
 const LOOK: Duration = Duration::from_secs(1);
-/// On the same computer, a port that nobody listens on refuses at once.
-const DIAL_HERE: Duration = Duration::from_millis(100);
+/// On the same computer a connection takes some microseconds, and a port that nobody listens on refuses as fast.
+/// Not on Android 17, which says nothing: the phone waits for so long then, for each port.
+const DIAL_HERE: Duration = Duration::from_millis(2);
 /// Two phones may connect to each other at the same instant. One connection is given up then, but
 /// only while the other one is younger than this.
 const SETTLED: Duration = Duration::from_millis(500);
@@ -214,6 +216,8 @@ pub struct Participant {
     places: HashMap<SocketAddrV4, Place>,
     dialling: Vec<(SocketAddrV4, JoinHandle<Option<TcpStream>>)>,
     looked: Option<Instant>,
+    /// Free ports did not refuse at the last look, so the next one is after [`CALL`].
+    silent: bool,
     called: Option<Instant>,
     paused: bool,
 }
@@ -236,6 +240,7 @@ impl Participant {
             places: HashMap::new(),
             dialling: Vec::new(),
             looked: None,
+            silent: false,
             called: None,
             paused: false,
         }
@@ -530,7 +535,8 @@ impl Participant {
         }
         heard.into_iter().for_each(|(id, at)| self.heard_of(id, at));
 
-        if self.looked.is_none_or(|t| t.elapsed() >= LOOK) {
+        let look = if self.silent { CALL } else { LOOK };
+        if self.looked.is_none_or(|t| t.elapsed() >= look) {
             self.looked = Some(Instant::now());
             self.look_here();
         }
@@ -553,9 +559,11 @@ impl Participant {
     fn look_here(&mut self) {
         let here = self.peers.iter().filter(|p| p.wire.remote().ip().is_loopback());
         let known: HashSet<u16> = here.filter_map(Peer::port).chain(self.port()).collect();
+        self.silent = false;
         for port in PORTS.filter(|p| !known.contains(p)) {
-            if let Ok(stream) = TcpStream::connect_timeout(&(Network::here().address, port).into(), DIAL_HERE) {
-                self.add(stream, true);
+            match TcpStream::connect_timeout(&(Network::here().address, port).into(), DIAL_HERE) {
+                Ok(stream) => self.add(stream, true),
+                Err(e) => self.silent |= e.kind() == io::ErrorKind::TimedOut,
             }
         }
     }
