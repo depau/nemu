@@ -535,7 +535,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        if (!isChangingConfigurations) app.away.visible = false
+        // One that another has replaced stops after that has started.
+        if (!isChangingConfigurations && app.away.activity === this) app.away.visible = false
         screen?.keypad?.releaseAll()
         if (!isChangingConfigurations && !isFinishing) app.current?.phone?.save()
     }
