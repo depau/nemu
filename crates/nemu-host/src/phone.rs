@@ -405,6 +405,8 @@ enum Order {
     Key(Key, bool),
     /// The user has switched the internet off.
     Offline,
+    /// Send the settings message again, see [`Phone::send_settings`].
+    SendSettings,
     Pause(bool),
     /// Begin or end a recording of the phone, see [`Phone::record`].
     Record(bool),
@@ -720,6 +722,15 @@ impl Phone {
     /// Save the phone, and boot it again. If it cannot be saved, it stays on.
     pub fn restart(&self) {
         self.order(Order::Restart);
+    }
+
+    /// Send the settings message again: at once if the phone is on, or at its next start.
+    pub fn send_settings(&self) {
+        if self.with_status(|s| s.state.on()) {
+            self.order(Order::SendSettings);
+        } else if let Some(storage) = &*self.storage.lock().unwrap() {
+            storage.send_settings();
+        }
     }
 
     /// Save the phone and end it. If it cannot be saved, it stays on.
@@ -1443,6 +1454,13 @@ impl Runner {
                         }
                     }
                     Ok(Order::Offline) => phone.switch_off_internet(),
+                    Ok(Order::SendSettings) => {
+                        if let Some(machine) = phone.machine.rap_mut() {
+                            machine.send_settings("http://nemu/");
+                            machine.take_texts();
+                            offering = machine.is_sending_settings();
+                        }
+                    }
                     Ok(Order::Pause(on)) => user = on && phone.state().awake(),
                     Ok(Order::Record(on)) => {
                         if on != self.shared.record.lock().unwrap().runs() {
@@ -1670,7 +1688,7 @@ impl Runner {
                 // Those that came for MMS, with the internet off, may be long dismissed when it is switched on.
                 let internet = self.shared.booted.lock().unwrap().as_ref().is_some_and(|b| b.0.internet);
                 self.storage.set_offered(internet);
-                self.storage.set_mms_offered();
+                self.storage.set_mms_offered(true);
             }
             if dating && !machine.rap().is_some_and(|m| m.is_correcting()) {
                 dating = false;

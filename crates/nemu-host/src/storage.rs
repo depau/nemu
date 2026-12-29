@@ -209,8 +209,17 @@ impl Storage {
         self.folder.join(MMS_OFFERED).exists()
     }
 
-    pub fn set_mms_offered(&self) {
-        let _ = fs::write(self.folder.join(MMS_OFFERED), []);
+    /// Send the settings message again at the next start.
+    pub fn send_settings(&self) {
+        self.set_offered(false);
+        self.set_mms_offered(false);
+    }
+
+    /// If this fails, the phone gets them once more, as the internet ones do: see
+    /// [`Storage::set_offered`].
+    pub fn set_mms_offered(&self, offered: bool) {
+        let path = self.folder.join(MMS_OFFERED);
+        let _ = if offered { fs::write(path, []) } else { fs::remove_file(path) };
     }
 
     pub fn is_new(&self) -> bool {

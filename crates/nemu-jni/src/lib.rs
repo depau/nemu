@@ -647,6 +647,11 @@ fn turnOff(env, phone: jlong) -> () {
     Ok(())
 }
 
+fn sendSettings(env, phone: JString<'l>) -> () {
+    let phone = text(env, &phone)?;
+    Ok(list()?.send_settings(&phone)?)
+}
+
 fn save(env, phone: jlong) -> () {
     Ok(open(phone)?.save()?)
 }

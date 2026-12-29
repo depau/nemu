@@ -100,6 +100,12 @@ fun PhoneSettings(entry: Entry, pages: Pages, store: Store, ways: Ways) {
                     // It goes online through this device, but only into that network's tunnel.
                     if ("internet" in can) InternetSwitch(entry, pages, store)
                     val online = entry.internet && entry.fakeNetwork && entry.fakeSim
+                    if (online) Act(Icons.Chat, "Send settings again", null) {
+                        pages.work(null, FAILED) {
+                            store.sendSettings(entry)
+                            if (status == null || !status.state.on) pages.say("They come at the next start.")
+                        }
+                    }
                     if (online) GroupNote("After the next start, save the settings message on the phone.")
                     if (online && "simplifyPages" in can) Toggle(
                         "Simplify pages",

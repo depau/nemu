@@ -112,9 +112,11 @@ impl Requests {
         self.open.push(Request::new(CARDS, &[0xBE, 0x25, 0, 2, 0], State::Waiting));
     }
 
-    /// See [`crate::RapMachine::take_texts`].
+    /// See [`crate::RapMachine::take_texts`]. While the phone is up already, the question goes out
+    /// at once instead of waiting for the next start.
     pub fn set_message_centre(&mut self) {
-        self.open.push(Request::new(TEXTS, &[0x14, 1, 0], State::Waiting));
+        let up = if self.up { State::At(0) } else { State::Waiting };
+        self.open.push(Request::new(TEXTS, &[0x14, 1, 0], up));
     }
 
     /// Was a fake SIM asked for? Only before the phone has agreed.

@@ -706,6 +706,18 @@ impl Phones {
         Ok(handle)
     }
 
+    /// Send the settings message again: a phone that is on gets it at once, one that is off at
+    /// its next start.
+    pub fn send_settings(&self, id: &str) -> Result<(), String> {
+        let handle = self.handle(id);
+        if let Some(phone) = self.phone(handle) {
+            phone.send_settings();
+            return Ok(());
+        }
+        Storage::open(&self.folder.dir(id)?)?.send_settings();
+        Ok(())
+    }
+
     /// `None` if it is closed or never was.
     pub fn phone(&self, handle: i64) -> Option<Arc<Phone>> {
         self.open.lock().unwrap().phones.get(&handle).map(|p| p.1.clone())
@@ -1311,6 +1323,24 @@ mod tests {
 
     pub fn dir(temp: &Temp, id: &str) -> PathBuf {
         temp.0.join("phones").join(id)
+    }
+
+    #[test]
+    fn a_phone_that_is_off_gets_the_settings_at_its_next_start() {
+        let temp = Temp::new("send-settings");
+        let phones = phones(&temp);
+        let id = phones.add(MODEL, None, None, NAME, BUILT_IN).unwrap();
+        for open in [false, true] {
+            let storage = Storage::open(&dir(&temp, &id)).unwrap();
+            storage.set_offered(true);
+            storage.set_mms_offered(true);
+            drop(storage);
+            if open { phones.open(&id).unwrap(); }
+            phones.send_settings(&id).unwrap();
+            if open { phones.close(phones.handle(&id), false).unwrap(); }
+            let storage = Storage::open(&dir(&temp, &id)).unwrap();
+            assert!(!storage.was_offered() && !storage.was_mms_offered(), "open: {open}");
+        }
     }
 
     fn first_byte(state: &Path) -> u8 {

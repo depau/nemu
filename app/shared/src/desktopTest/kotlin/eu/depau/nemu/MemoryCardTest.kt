@@ -49,6 +49,23 @@ class MemoryCardTest {
         }
     }
 
+    @Test fun theSettingsCanBeSentAgain() {
+        store.all = listOf(snake.copy(internet = true))
+        page {
+            onNodeWithText("Send settings again").performScrollTo().performClick()
+            waitForIdle()
+            assertEquals(listOf("settings to snake"), store.log)
+        }
+    }
+
+    @Test fun theSettingsAreNotSentWithoutTheInternet() {
+        store.all = listOf(snake)
+        page {
+            onNodeWithText("Send settings again").assertDoesNotExist()
+            assertEquals(emptyList(), store.log)
+        }
+    }
+
     @Test fun aFormattedCardIsCalledOneGB() {
         assertEquals("1 GB", cardSize(1018L shl 20))
         assertEquals("880 MB", cardSize(880L shl 20))

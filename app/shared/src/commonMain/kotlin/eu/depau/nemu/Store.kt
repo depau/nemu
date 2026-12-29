@@ -440,6 +440,10 @@ interface Store {
     /** Back to Nemu's own stations, from the next start of a phone. Slow. */
     suspend fun ownStations()
 
+    /** Send the settings message again. A phone that is on gets it at once, one that is off at
+     *  its next start. */
+    suspend fun sendSettings(entry: Entry)
+
     /** Whether this stream can be heard, as a sentence for the user. Wait for a few seconds. Slow. */
     suspend fun tryStation(stream: String): String
 }

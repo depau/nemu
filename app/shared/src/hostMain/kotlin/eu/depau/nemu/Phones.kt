@@ -603,6 +603,8 @@ class Phones(private val scope: CoroutineScope) : Store {
 
     override suspend fun ownStations() = slowly { Native.stationsOwn() }
 
+    override suspend fun sendSettings(entry: Entry) = slowly { Native.sendSettings(entry.id) }
+
     override suspend fun tryStation(stream: String): String = slowly { Native.tryStation(stream) }
 
     /** The frequency of a station, as the native side writes it: 90.6, not "90.6". */

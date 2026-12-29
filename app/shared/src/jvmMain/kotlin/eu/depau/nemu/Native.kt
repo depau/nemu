@@ -826,6 +826,10 @@ internal object Native {
     @Throws(IOException::class)
     external fun sendText(phone: String, text: String)
 
+    /** Send the settings message again: a phone that is on gets it at once, one that is off at its
+     *  next start. */
+    external fun sendSettings(phone: String)
+
     /** Send a ringing tone in the text form RTTTL, `name:d=4,o=5,b=63:8a,c#6.,p`. Only one voice, about 250 notes. */
     @Throws(IOException::class)
     external fun sendTune(phone: String, tune: String)
