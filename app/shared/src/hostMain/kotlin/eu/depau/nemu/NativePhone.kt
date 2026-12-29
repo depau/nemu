@@ -147,6 +147,7 @@ class NativePhone internal constructor(
             pictures, flags and Numbers.LIT != 0, flags and Numbers.LIGHT != 0,
             if (state == PhoneState.PAUSED) status.unlit else state == PhoneState.SLEEPING && flags and Numbers.LIT == 0,
             flags and Numbers.WANTS_CAMERA != 0, flags and Numbers.WANTS_MICROPHONE != 0,
+            flags and Numbers.COMPOSER != 0,
             flags and Numbers.SOUNDS != 0, flags and Numbers.RESTS != 0, flags and Numbers.PAUSED_BY_USER != 0, rings,
             flags and Numbers.REFUSES_IMEI != 0, flags and Numbers.NEEDS_RESTART != 0,
             startError, error, numbers[Numbers.NOT_SAVED], Cable.entries[numbers[Numbers.CABLE]], lent, cableError, serial, serialError,

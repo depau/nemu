@@ -64,6 +64,15 @@ impl Lcd {
                 _ => !set,
             }
     }
+
+    /// The three notes in the top left corner of the composer. Row `y`, bit `x`.
+    const NOTES: [u32; 7] = [0xC210, 0x14210, 0x4210, 0x739C, 0x7BD2, 0x318C, 0];
+
+    /// Does the 3310's composer edit a tune? Only then it shows its three notes, the same in every version and
+    /// language that was tried, changed firmware included.
+    pub fn composer(&self) -> bool {
+        (0..7).all(|y| (0..17).all(|x| self.dark(x, y) == (Self::NOTES[y] >> x & 1 != 0)))
+    }
 }
 
 /// The picture as text, two rows of pixels in a line.

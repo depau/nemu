@@ -554,6 +554,11 @@ impl Machine {
         }
     }
 
+    /// Does its composer edit a tune? Read from the picture.
+    pub fn composer(&self) -> bool {
+        matches!(&self.machine, Dct3(m) if m.lcd().composer())
+    }
+
     /// Is the display on? That of a DCT3 phone can be read without light, too.
     pub fn lit(&self) -> bool {
         self.machine.rap().is_none_or(|m| m.lcd.lock().unwrap().on)

@@ -169,6 +169,8 @@ pub struct Status {
     pub saved_at: u64,
     /// The serial of the frame.
     pub pictures: u64,
+    /// Its composer edits a tune.
+    pub composer: bool,
     /// How long the recording of the display and the sound has come, in milliseconds of the
     /// phone's time, see [`Phone::record`]. 0 while there is none.
     pub recording: u64,
@@ -515,6 +517,7 @@ impl Phone {
             serial_error: None,
             saved_at: storage.saved_at(),
             pictures: 0,
+            composer: false,
             texts: 0,
             failed_saves: 0,
             error: None,
@@ -1837,6 +1840,9 @@ impl Runner {
                 (s.vibra, s.sounds, s.music) = (vibra, sounds, music);
                 (s.lit, s.light, s.vibrating, s.pictures) = (phone.lit(), phone.light(), vibra > 0, pictures);
                 (s.cable, s.wants_camera, s.wants_microphone) = (end, looks, listens);
+                if new {
+                    s.composer = phone.composer();
+                }
                 let record = self.shared.record.lock().unwrap();
                 s.recording = if record.runs() { record.millis() } else { 0 };
                 if progress.map(|p| p.0) != s.progress.map(|p| p.0) || told.elapsed() > PROGRESS {

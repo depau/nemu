@@ -81,6 +81,8 @@ internal object Numbers {
      * On a computer Nemu does that by itself while [Native.playSound] is on.
      */
     const val WANTS_MICROPHONE = 16384
+    /** Its composer edits a tune. */
+    const val COMPOSER = 32768
 
     /** Bits of [Native.recordingState]. */
     const val REC_RUNS = 1 shl 15

@@ -213,6 +213,7 @@ const WANTS_CAMERA: jint = 2048;
 const RESTS: jint = 4096;
 const PAUSED_BY_USER: jint = 8192;
 const WANTS_MICROPHONE: jint = 16384;
+const COMPOSER: jint = 32768;
 /// Bits of `recordingState`: the recording runs, it is over with nothing more to take, and it
 /// ended without a video that could be saved. The last says why, in `recordingFailed`.
 const REC_RUNS: jint = 32768;
@@ -340,6 +341,7 @@ fn status(env, phone: jlong, out: JIntArray<'l>) -> () {
             (s.wants_microphone, WANTS_MICROPHONE),
             (s.rests, RESTS),
             (s.paused_by_user, PAUSED_BY_USER),
+            (s.composer, COMPOSER),
         ]);
         let cable = match s.cable {
             Cable::Unplugged => 0,

@@ -134,6 +134,8 @@ data class PhoneStatus(
     val wantsCamera: Boolean = false,
     /** It listens to its microphone. */
     val wantsMicrophone: Boolean = false,
+    /** Its composer edits a tune. */
+    val composer: Boolean = false,
     /** It makes a sound. */
     val sounds: Boolean = false,
     /** It stands still and is saved, because nobody needs it now. */
