@@ -102,56 +102,58 @@ class MainActivity : NemuActivity() {
         }
         setContent {
             NemuTheme {
-                val scope = rememberCoroutineScope()
-                var askStart by remember { mutableStateOf<Entry?>(null) }
-                val ways = Ways(
-                    start = { entry -> if (shortOfMemory()) askStart = entry else openPhone(entry, true) },
-                    open = { entry -> openPhone(entry) },
-                    home = { pages.go(Page.Home) },
-                    restart = { entry -> startActivity(PhoneActivity.intent(this, entry.id, PhoneActivity.RESTART)) },
-                    pick = ::pick,
-                    look = { look(true) },
-                    forget = { picked(this).deleteRecursively() },
-                    save = ::save,
-                    view = ::view,
-                    preferences = app.preferences,
-                    haptics = app.haptics,
-                    quickStart = app.phones::quickStart,
-                    leaving = app.away,
-                    location = locationWays(),
-                    wifiSettings = { startActivity(Intent(android.provider.Settings.Panel.ACTION_WIFI)) },
-                    askAdapter = app.adapters::ask,
-                    realTexts = app.realTexts.ways,
-                    apps = app.phones.apps,
-                )
-                val edges = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
-                val running = app.open.map { open ->
-                    RunningPhone(open.phone) { startActivity(PhoneActivity.intent(this@MainActivity, open.phone.id)) }
-                }
-                PagesScreen(
-                    pages, app.phones, ways, null,
-                    Modifier.background(MaterialTheme.colorScheme.surface).windowInsetsPadding(edges),
-                    phones = running,
-                ) {}
-                askStart?.let { entry ->
-                    Ask(
-                        "Start ${entry.name}?",
-                        "This device is short of memory. If Android stops Nemu, open apps and unfinished text on all phones are lost.",
-                        "Start", { askStart = null },
-                    ) { openPhone(entry, true) }
-                }
-                BackHandler(pages.page != Page.Home || Build.VERSION.SDK_INT < 31) { if (!pages.back()) moveTaskToBack(true) }
-                app.link?.let { link ->
-                    Ask("Link this device?", "The phones here and on the device that made this code can then find each other.", "Continue", { app.link = null }) {
-                        val code = link
-                        app.link = null
-                        pages.work(null, "No code could be used") {
-                            if (!app.phones.useCode(code)) throw Refused("this is not a code from Nemu")
-                            pages.go(Page.LinkDevice)
+                WithApp(app.about, app.preferences) {
+                    val scope = rememberCoroutineScope()
+                    var askStart by remember { mutableStateOf<Entry?>(null) }
+                    val ways = Ways(
+                        start = { entry -> if (shortOfMemory()) askStart = entry else openPhone(entry, true) },
+                        open = { entry -> openPhone(entry) },
+                        home = { pages.go(Page.Home) },
+                        restart = { entry -> startActivity(PhoneActivity.intent(this, entry.id, PhoneActivity.RESTART)) },
+                        pick = ::pick,
+                        look = { look(true) },
+                        forget = { picked(this).deleteRecursively() },
+                        save = ::save,
+                        view = ::view,
+                        preferences = app.preferences,
+                        haptics = app.haptics,
+                        quickStart = app.phones::quickStart,
+                        leaving = app.away,
+                        location = locationWays(),
+                        wifiSettings = { startActivity(Intent(android.provider.Settings.Panel.ACTION_WIFI)) },
+                        askAdapter = app.adapters::ask,
+                        realTexts = app.realTexts.ways,
+                        apps = app.phones.apps,
+                    )
+                    val edges = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+                    val running = app.open.map { open ->
+                        RunningPhone(open.phone) { startActivity(PhoneActivity.intent(this@MainActivity, open.phone.id)) }
+                    }
+                    PagesScreen(
+                        pages, app.phones, ways, null,
+                        Modifier.background(MaterialTheme.colorScheme.surface).windowInsetsPadding(edges),
+                        phones = running,
+                    ) {}
+                    askStart?.let { entry ->
+                        Ask(
+                            "Start ${entry.name}?",
+                            "This device is short of memory. If Android stops Nemu, open apps and unfinished text on all phones are lost.",
+                            "Start", { askStart = null },
+                        ) { openPhone(entry, true) }
+                    }
+                    BackHandler(pages.page != Page.Home || Build.VERSION.SDK_INT < 31) { if (!pages.back()) moveTaskToBack(true) }
+                    app.link?.let { link ->
+                        Ask("Link this device?", "The phones here and on the device that made this code can then find each other.", "Continue", { app.link = null }) {
+                            val code = link
+                            app.link = null
+                            pages.work(null, "No code could be used") {
+                                if (!app.phones.useCode(code)) throw Refused("this is not a code from Nemu")
+                                pages.go(Page.LinkDevice)
+                            }
                         }
                     }
+                    RealTextsQuestion()
                 }
-                RealTextsQuestion()
             }
         }
     }

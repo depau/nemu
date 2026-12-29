@@ -144,9 +144,17 @@ class PhoneActivity : NemuActivity() {
         if (start && (open == null || !open.phone.status.state.on)) try {
             app.start(entry)
         } catch (e: Refused) {
-            pages.fail("The phone was not started", reason(e.reason))
+            app.pages.fail("The phone was not started", reason(e.reason))
+            return backToHome()
         }
         if (!start && app.opened(phoneId) == null) finishAndRemoveTask()
+    }
+
+    /** The phone did not start. */
+    private fun backToHome() {
+        goesOn = true
+        openPages(MainActivity.intent(this, MainActivity.HOME))
+        finishAndRemoveTask()
     }
 
     /** Give the phone the camera of this device while its window is on, and only while Nemu is on the screen. */
@@ -450,6 +458,10 @@ class PhoneActivity : NemuActivity() {
         LaunchedEffect(phone, status.state) {
             if (status.state.on) hadPhone = true
             if (hadPhone && (phone == null || status.state == PhoneState.OFF)) finishAndRemoveTask()
+        }
+        // What went wrong stands on its card.
+        LaunchedEffect(status.startError) {
+            if (status.startError != null) backToHome()
         }
         LaunchedEffect(app.phones.find(phoneId)) {
             app.ready.await()
