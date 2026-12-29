@@ -272,6 +272,9 @@ class PhoneActivity : NemuActivity() {
 
     private var leavesToWindow = false
 
+    /** The window closes, but not because the user wants to be rid of the phone. */
+    private var goesOn = false
+
     override fun startActivityForResult(intent: Intent, requestCode: Int, options: Bundle?) {
         leavesToWindow = false
         known = null
@@ -364,7 +367,7 @@ class PhoneActivity : NemuActivity() {
                                     SmallDisplay(pip, Modifier.fillMaxSize())
                                     pipName?.let { name ->
                                         Text(
-                                            name, Modifier.align(Alignment.BottomCenter).padding(8.dp)
+                                            name, Modifier.align(Alignment.TopCenter).padding(8.dp)
                                                 .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
                                                 .padding(horizontal = 8.dp, vertical = 3.dp),
                                             color = Color.White, style = MaterialTheme.typography.labelMedium,
@@ -462,7 +465,10 @@ class PhoneActivity : NemuActivity() {
         }
         // While Nemu's own pages are on the screen, the small window is in their way; the strip on Home shows the phone.
         LaunchedEffect(small, app.away.activity) {
-            if (small && app.away.activity is MainActivity) finishAndRemoveTask()
+            if (small && app.away.activity is MainActivity) {
+                goesOn = true
+                finishAndRemoveTask()
+            }
         }
         val running = app.open.map { listOf(it.phone.id, it.phone.status.state, it.phone.status.pausedByUser) }
         LaunchedEffect(status.state, status.pausedByUser, app.away.floats, choosing, displayAt, small, pipPhoneId, running) {
@@ -539,7 +545,7 @@ class PhoneActivity : NemuActivity() {
         app.away.gone(this)
         if (app.away.pip == phoneId || app.away.pip == pipPhoneId) app.away.pip = null
         // Swiped away. In the background the phone goes on.
-        if (isFinishing && !app.away.background) app.scope.launch {
+        if (isFinishing && !goesOn && !app.away.background) app.scope.launch {
             val phone = app.opened(phoneId)?.phone ?: return@launch
             try {
                 app.close(phone)
