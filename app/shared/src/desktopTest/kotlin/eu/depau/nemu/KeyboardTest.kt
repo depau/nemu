@@ -22,6 +22,13 @@ class KeyboardTest {
         assertEquals(listOf("+soft_right", "-soft_right"), phone.log)
     }
 
+    @Test fun onAPhoneWithoutSelectionKeysTheyLieAsOnThePhone() {
+        val small = FakePhone(model = NHM5)
+        val keyboard = Keyboard(Keypad(small, Haptics.None))
+        for ((button, char) in listOf(Button.Q to 'q', Button.E to 'e')) keyboard.handle(KeyEvent(button, KeyEventType.KeyDown, char.code))
+        assertEquals(listOf("+clear", "+menu"), small.log)
+    }
+
     @Test fun twoButtonsForOneKeyHoldItUntilBothAreUp() {
         type(Button.E, 'e', KeyEventType.KeyDown)
         type(Button.Backspace, '\b', KeyEventType.KeyDown)

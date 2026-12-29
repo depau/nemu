@@ -93,7 +93,7 @@ class Keyboard(private val keypad: Keypad) {
         if (event.type == KeyEventType.KeyUp) return pressed.up(event.key)
         // A letter also comes a second time, as text.
         if (event.type != KeyEventType.KeyDown) return false
-        pressed.down(event.key, phoneKey(event)?.let(keypad::instead) ?: return false)
+        pressed.down(event.key, keypad.phoneKey(event)?.let(keypad::instead) ?: return false)
         return true
     }
 
@@ -106,7 +106,7 @@ private val INSTEAD = mapOf(Key.CENTRE to Key.MENU, Key.SOFT_LEFT to Key.MENU, K
 /** This key, or the one that does the same on this phone, or null. */
 internal fun Keypad.instead(key: Key) = if (key in keys) key else INSTEAD[key]?.takeIf { it in keys }
 
-private fun phoneKey(event: KeyEvent): Key? = when (event.key) {
+private fun Keypad.phoneKey(event: KeyEvent): Key? = when (event.key) {
     Button.DirectionUp -> Key.UP
     Button.DirectionDown -> Key.DOWN
     Button.DirectionLeft -> Key.LEFT
@@ -119,8 +119,9 @@ private fun phoneKey(event: KeyEvent): Key? = when (event.key) {
         in '0'..'9' -> Key.of(c.toString())
         '*' -> Key.STAR
         '#', '/' -> Key.HASH
-        'q' -> Key.SOFT_LEFT
-        'e' -> Key.SOFT_RIGHT
+        // As they lie on the phone: without selection keys, C is left of the menu key.
+        'q' -> if (Key.SOFT_LEFT in keys) Key.SOFT_LEFT else Key.CLEAR
+        'e' -> if (Key.SOFT_RIGHT in keys) Key.SOFT_RIGHT else Key.MENU
         'c' -> Key.CALL
         else -> null
     }
@@ -271,8 +272,8 @@ fun KeyboardDialog(models: List<Model>, close: () -> Unit) {
                         Keys("End. Hold to switch the phone off", "Esc")
                     } else {
                         Keys("Up and down", "↑ ↓")
-                        Keys("Menu key", "Enter _or Q")
-                        Keys("C", "Backspace _or E")
+                        Keys("Menu key", "Enter _or E")
+                        Keys("C", "Backspace _or Q")
                         Keys("Power key. Hold to switch the phone off", "Esc")
                     }
                     HorizontalDivider()
