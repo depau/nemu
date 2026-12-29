@@ -48,13 +48,13 @@ class Notifications(private val context: Context) {
 
     private fun time(at: Long) = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(at))
 
-    private fun about(channel: String, title: String, text: String, phone: String?) = Notification.Builder(context, channel)
+    private fun about(channel: String, title: String, text: String, phone: String) = Notification.Builder(context, channel)
         .setSmallIcon(R.drawable.ic_notification).setColor(COLOUR).setContentTitle(title).setContentText(text)
-        .setContentIntent(MainActivity.intent(context, MainActivity.OPEN, phone)).setAutoCancel(true)
+        .setContentIntent(PhoneActivity.pending(context, phone, PhoneActivity.OPEN)).setAutoCancel(true)
 
     /** The alarm clock of the phone rings. [full]: show the phone at once, over the lock screen. */
     fun alarm(phone: String, name: String, at: Long, full: Boolean) {
-        val open = MainActivity.intent(context, MainActivity.OPEN, phone)
+        val open = PhoneActivity.pending(context, phone, PhoneActivity.OPEN)
         val alarm = about(ALARMS, "Alarm on $name", time(at), phone).setCategory(Notification.CATEGORY_ALARM).setOngoing(true)
             .addAction(button("Open", open))
         if (full) alarm.setFullScreenIntent(open, true)
@@ -66,7 +66,7 @@ class Notifications(private val context: Context) {
     fun pausedAlarm(phone: String, name: String, at: Long) = manager.notify(
         noticeId(slot(phone)),
         about(PAUSED_ALARMS, "Alarm on $name", "${time(at)}. The phone is paused.", phone).setCategory(Notification.CATEGORY_ALARM)
-            .addAction(button("Resume", MainActivity.intent(context, MainActivity.RESUME, phone))).build(),
+            .addAction(button("Resume", PhoneActivity.pending(context, phone, PhoneActivity.RESUME))).build(),
     )
 
     fun notice(phone: String, name: String, text: String) = manager.notify(noticeId(slot(phone)), about(RUNNING, name, text, phone).build())
@@ -104,7 +104,10 @@ class PhoneService : Service() {
         super.onDestroy()
     }
 
-    private fun runningPhones() = app.open.filter { it.phone.status.state.on || it.phone.status.videoSaving }
+    /** The phones to tell about. The one in the small window is seen. */
+    private fun runningPhones() = app.open.filter {
+        it.phone.id != app.away.pip && (it.phone.status.state.on || it.phone.status.videoSaving)
+    }
 
     private fun said(phone: NativePhone): Triple<String, String, Boolean> {
         val paused = phone.status.pausedByUser == true
@@ -159,14 +162,14 @@ class PhoneService : Service() {
         val phone = open.phone
         val id = phone.id
         val (name, text, paused) = said(phone)
-        val openIntent = MainActivity.intent(this, MainActivity.OPEN, id)
+        val openIntent = PhoneActivity.pending(this, id, PhoneActivity.OPEN)
         val builder = Notification.Builder(this, RUNNING)
             .setSmallIcon(R.drawable.ic_notification).setColor(COLOUR).setContentTitle(name).setContentText(text)
             .setOngoing(true).setShowWhen(false).setContentIntent(openIntent)
             .setGroup(GROUP)
             .addAction(button("Open", openIntent))
             .addAction(button(if (paused) "Resume" else "Pause", Actions.intent(this, id, !paused)))
-            .addAction(button("Turn off", MainActivity.intent(this, MainActivity.TURN_OFF, id)))
+            .addAction(button("Turn off", PhoneActivity.pending(this, id, PhoneActivity.TURN_OFF)))
         if (Build.VERSION.SDK_INT >= 31) builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
         return builder.build()
     }

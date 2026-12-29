@@ -21,6 +21,7 @@ import android.os.Process
 import android.provider.Settings
 import android.util.Log
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -52,13 +53,24 @@ class Away(private val app: NemuApp, preferences: Preferences) : Leaving(prefere
     /** The same for the moment between Android's alarm and the phone. */
     private val waking = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "nemu:alarm").apply { setReferenceCounted(false) }
 
-    /** Nemu is on the screen, or its small window is. */
+    /** Nemu is on the screen, apart from a small window. */
     var visible by mutableStateOf(false)
         private set
-    private val started = mutableSetOf<Any>()
+
+    /** The phone in the small window, or null. */
+    var pip by mutableStateOf<String?>(null)
+
+    /** One window of Nemu. The small one shows no pages. */
+    private class Window(val phoneId: String?) {
+        var started by mutableStateOf(false)
+        var small by mutableStateOf(false)
+    }
+
+    private val windows = mutableStateMapOf<Any, Window>()
 
     /** The activity that was on the screen last. */
-    var activity: Activity? = null
+    var activity by mutableStateOf<Activity?>(null)
+        private set
 
     private var screenOn by mutableStateOf(power.isInteractive)
 
@@ -84,7 +96,7 @@ class Away(private val app: NemuApp, preferences: Preferences) : Leaving(prefere
     private val watches = mutableMapOf<String, Watch>()
 
     /** The phones that were on when the process last knew. */
-    private val wasRunning = settings.getStringSet(RUNNING, emptySet())?.toSet().orEmpty()
+    val wasRunning = settings.getStringSet(RUNNING, emptySet())?.toSet().orEmpty()
 
     /** Android ended Nemu while this phone was on. */
     fun ended(id: String) = id in wasRunning && !(!background && swipedAway())
@@ -95,11 +107,24 @@ class Away(private val app: NemuApp, preferences: Preferences) : Leaving(prefere
 
     override val hasWindow = app.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
 
-    /** An activity is on the screen, or it is not. */
-    fun started(who: Any, on: Boolean) {
-        if (on) started += who
-        else started -= who
-        val now = started.isNotEmpty()
+    /** A phone may be seen: its window is on the screen, or the small window shows it. */
+    fun onScreen(phoneId: String) = pip == phoneId ||
+        windows.any { (_, window) -> window.started && !window.small && window.phoneId == phoneId }
+
+    /** An activity is on the screen, or it is not. Its small window is not the screen. */
+    fun started(who: Any, on: Boolean, phoneId: String? = null) {
+        windows.getOrPut(who) { Window(phoneId) }.started = on
+        visibleAgain()
+    }
+
+    /** The window of [who] is small now, or it is not again. */
+    fun windowSmall(who: Any, on: Boolean) {
+        windows.getOrPut(who) { Window(null) }.small = on
+        visibleAgain()
+    }
+
+    private fun visibleAgain() {
+        val now = windows.any { (_, window) -> window.started && !window.small }
         if (now == visible) return
         visible = now
         // Android may end this process while the phones are in the background.
@@ -112,6 +137,8 @@ class Away(private val app: NemuApp, preferences: Preferences) : Leaving(prefere
 
     fun gone(who: Activity) {
         if (activity === who) activity = null
+        windows -= who
+        visibleAgain()
     }
 
     fun begin() {
@@ -135,10 +162,13 @@ class Away(private val app: NemuApp, preferences: Preferences) : Leaving(prefere
                     val state = listOf(status.state, status.sounds, status.rests, status.pausedByUser, status.rings, status.saveError,
                         status.recordingMs?.let { it > 0 }, status.videoSaving)
                     listOf(phone.id, phone, phone.name, state, phone.files.copying)
-                } + listOf(visible, background, screenOff, app.shown)
+                } + listOf(visible, background, screenOff, app.shown, pip, windowShapes())
             }.collect { arrange() }
         }
     }
+
+    /** What changes in the windows on the screen; [arrange] follows it. */
+    private fun windowShapes() = windows.values.map { listOf(it.started, it.small, it.phoneId) }
 
     /** What the user allows can change while Nemu is not there. */
     fun look() {
@@ -174,7 +204,7 @@ class Away(private val app: NemuApp, preferences: Preferences) : Leaving(prefere
             if (status.videoSaving) true
             else if (!status.state.on) false
             // Over the lock screen it is on the screen only for as long as it rings, and could not start again then.
-            else (!visible || keyguard.isKeyguardLocked) &&
+            else (!onScreen(phone.id) || keyguard.isKeyguardLocked) &&
                 (background || busy(phone, status) || System.currentTimeMillis() < (watches[phone.id]?.wokenUntil ?: 0L))
         }
 
@@ -201,9 +231,10 @@ class Away(private val app: NemuApp, preferences: Preferences) : Leaving(prefere
                 if (watch.told == true) phone.rest(false)
                 watch.told = null
             } else {
-                phone.seen = app.shown == phone.id
+                val seen = onScreen(phone.id)
+                phone.seen = seen
                 val rests = !phone.files.copying && !recording(status) && if (!screenOn) !background || !screenOff
-                    else !visible && !background && !busy(phone, status)
+                    else !seen && !background && !busy(phone, status)
                 if (watch.told != rests) {
                     watch.told = rests
                     Log.i("nemu", if (rests) "${phone.name} is to rest" else "${phone.name} is to go on")
@@ -288,21 +319,13 @@ class Away(private val app: NemuApp, preferences: Preferences) : Leaving(prefere
         Log.i("nemu", if (rings) "the alarm clock of ${phone.name} rings" else "the alarm clock of ${phone.name} is quiet")
         val locked = keyguard.isKeyguardLocked || !screenOn
         if (rings && locked) lockScreen(phone.id)
-        val seen = visible && app.shown == phone.id
-        if (rings && (!seen || locked)) notifications.alarm(phone.id, phone.name, watch.alarm.due, locked) else notifications.endAlarm(app.slot(phone.id))
+        if (rings && (!onScreen(phone.id) || locked)) notifications.alarm(phone.id, phone.name, watch.alarm.due, locked) else notifications.endAlarm(app.slot(phone.id))
         if (!rings && overLockPhone == phone.id) lockScreen(null)
     }
 
     /** Show the phone over Android's lock screen while it rings. */
     private fun lockScreen(phone: String?) {
         overLockPhone = phone
-        activity?.let(::showOverLock)
-    }
-
-    fun showOverLock(activity: Activity) {
-        val on = overLockPhone != null
-        activity.setShowWhenLocked(on)
-        activity.setTurnScreenOn(on)
     }
 
     /** Let the user unlock Android, to use the phone. */
@@ -315,7 +338,7 @@ class Away(private val app: NemuApp, preferences: Preferences) : Leaving(prefere
 
     /** The user is told something about the phone while it is not on the screen. */
     fun notice(id: String, text: String): Boolean {
-        if (visible && app.shown == id) return false
+        if (onScreen(id)) return false
         val phone = app.opened(id)?.phone ?: return false
         notifications.notice(id, phone.name, text)
         return true

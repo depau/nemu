@@ -59,7 +59,7 @@ class NemuApp : Application() {
 
     val realTexts by lazy { RealTexts(this) }
 
-    val haptics by lazy { KeyHaptics(this, preferences) { shown?.let { opened[it] }?.device?.vibrates == true } }
+    val haptics by lazy { KeyHaptics(this, preferences) { open.any { it.device.vibrates } } }
 
     /** What happens while the user is elsewhere. */
     lateinit var away: Away
@@ -75,10 +75,6 @@ class NemuApp : Application() {
 
     /** The phone whose window is on the screen. None if no phone is. */
     var shown by mutableStateOf<String?>(null)
-
-    /** The phone that the only window shows, until each phone has a window of its own. */
-    var selected by mutableStateOf<String?>(null)
-    val selectedPhone get() = selected?.let { opened(it) }?.takeIf { phones.running(it.phone.id) === it.phone }
 
     /** A small number for each phone, for its notification and its alarm. */
     private val slotOf = mutableMapOf<String, Int>()
@@ -164,7 +160,8 @@ class NemuApp : Application() {
         phones.quickStart(preferences.boolean(QUICK_START, false))
         away.begin()
         withContext(Dispatchers.IO) { picked(this@NemuApp).deleteRecursively() } // left over from the last time
-        phones.last?.let { start(it, away.ended(it.id)) }
+        val back = phones.all.filter { it.id in away.wasRunning && it.canStart && !it.failed }
+        back.forEach { start(it, away.ended(it.id)) }
         ready.complete(Unit)
         followNetworks()
         scope.launch { realTexts.follow() }
@@ -231,15 +228,12 @@ class NemuApp : Application() {
         // Before it is saved again.
         if (ended) open.phone.run { tell("Nemu was stopped while the phone was on. ${lost()}") }
         open.phone.start()
-        selected = entry.id
-        pages.go(Page.Running)
     }
 
     /** Save the phone and turn it off. */
     suspend fun close(phone: NativePhone) {
         phones.close(phone)
         opened -= phone.id
-        if (selected == phone.id) selected = open.lastOrNull()?.phone?.id
         if (shown == phone.id) shown = null
     }
 

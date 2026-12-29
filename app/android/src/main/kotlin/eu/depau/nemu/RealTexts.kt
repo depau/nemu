@@ -185,7 +185,7 @@ class RealTexts(private val app: NemuApp) {
         val note = Notification.Builder(app, CHANNEL).setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("Send a text to $to?").setContentText(said).setStyle(Notification.BigTextStyle().bigText(said))
             .setVisibility(Notification.VISIBILITY_PRIVATE)
-            .setContentIntent(MainActivity.intent(app, MainActivity.OPEN))
+            .setContentIntent(PendingIntent.getActivity(app, 0, Intent(app, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
             .addAction(action("Do not send", NO)).addAction(action("Send", YES))
         notes.notify(QUESTION, note.build())
     }

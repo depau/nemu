@@ -1,0 +1,469 @@
+package eu.depau.nemu
+
+import android.Manifest
+import android.app.ActivityManager
+import android.app.PendingIntent
+import android.app.PictureInPictureParams
+import android.app.RemoteAction
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Rect
+import android.graphics.drawable.Icon as AndroidIcon
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.util.Log
+import android.util.Rational
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.WindowManager
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.ReportDrawnWhen
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.compose.ui.geometry.Rect as ComposeRect
+import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+
+/** The window of one phone: its own task in Android's recent apps. */
+class PhoneActivity : NemuActivity() {
+    companion object {
+        /** What notifications ask for. */
+        const val OPEN = "eu.depau.nemu.OPEN"
+        const val RESUME = "eu.depau.nemu.RESUME_AND_OPEN"
+        const val TURN_OFF = "eu.depau.nemu.TURN_OFF"
+        const val RESTART = "eu.depau.nemu.RESTART_PHONE"
+
+        private const val PIP_ACTION = "eu.depau.nemu.PIP_ACTION"
+        private const val PIP_WHAT = "what"
+        private const val PIP_PAUSE = "pause"
+        private const val PIP_RESUME = "resume"
+
+        /** The window of this phone. It is brought to the front if it is there already. */
+        fun intent(c: Context, phone: String, action: String? = null): Intent {
+            val i = Intent(c, PhoneActivity::class.java)
+                .setData(Uri.parse("nemu://phone/$phone"))
+                .putExtra(PHONE, phone)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT)
+            if (action != null) i.action = action
+            return i
+        }
+
+        fun pending(c: Context, phone: String, action: String): PendingIntent =
+            PendingIntent.getActivity(c, 0, intent(c, phone, action), PendingIntent.FLAG_IMMUTABLE)
+    }
+
+    private val phoneId: String get() = intent.getStringExtra(PHONE) ?: intent.data?.lastPathSegment.orEmpty()
+    private val pages by lazy { Pages(Page.Running, app.scope) }
+    private val haptics by lazy { KeyHaptics(this, app.preferences) { app.opened(phoneId)?.device?.vibrates == true } }
+    private var screen: PhoneScreenState? = null
+    private var controls: Controls? = null
+    private val controllers by lazy { Controllers(getSystemService(android.hardware.input.InputManager::class.java), onBackPressedDispatcher::onBackPressed) { controls?.takeUnless { small || app.away.overLock } } }
+
+    override val snack get() = screen?.snackbar
+
+    override fun dispatchKeyEvent(event: KeyEvent) = controllers.key(event) || super.dispatchKeyEvent(event)
+    override fun dispatchGenericMotionEvent(event: MotionEvent) = controllers.move(event) || super.dispatchGenericMotionEvent(event)
+
+    /** The panel's Home, Settings and skins are in the window of Nemu's pages. */
+    private fun openPages(intent: Intent) = startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+
+    private fun pendingAction(intent: Intent?) = when (intent?.action) {
+        RESUME, TURN_OFF, RESTART -> intent.action
+        else -> null
+    }
+    private var action by mutableStateOf<String?>(null)
+
+    private fun obey(intent: Intent) {
+        pendingAction(intent)?.let { action = it }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        obey(intent)
+        app.scope.launch { ensure() }
+    }
+
+    /** The phone's window shows the phone, or nothing while it opens. */
+    private suspend fun ensure() {
+        app.setUp(intent.getBooleanExtra("jit", true))
+        val entry = app.phones.find(phoneId) ?: run {
+            finish()
+            return
+        }
+        val open = app.opened(phoneId)
+        if (open == null || !open.phone.status.state.on) try {
+            app.start(entry, app.away.ended(phoneId))
+        } catch (e: Refused) {
+            pages.fail("The phone was not started", reason(e.reason))
+        }
+    }
+
+    /** Give the phone the camera of this device while its window is on, and only while Nemu is on the screen. */
+    private suspend fun film() = snapshotFlow { app.opened(phoneId)?.phone?.takeIf { app.shown == phoneId && it.status.wantsCamera } }.collectLatest { phone ->
+        if (phone == null) {
+            refusedCamera()
+        } else if (may(Manifest.permission.CAMERA, "Nemu may not use the camera.")) {
+            film(this, phone)
+            phone.tell("The camera of this device cannot be used now.")
+        }
+    }
+
+    private fun refusedCamera() {
+        // A no is asked again when the phone asks again.
+        clearRefusal(Manifest.permission.CAMERA)
+    }
+
+    private suspend fun listen() = snapshotFlow { app.opened(phoneId)?.phone?.takeIf { app.shown == phoneId && it.status.wantsMicrophone } }.collectLatest { phone ->
+        if (phone == null) {
+            clearRefusal(Manifest.permission.RECORD_AUDIO)
+        } else if (may(Manifest.permission.RECORD_AUDIO, "Nemu may not use the microphone. The phone hears silence.")) {
+            listen(phone)
+            phone.tell("The microphone of this device cannot be used now.")
+        }
+    }
+
+    /** Android shows only the display of the phone, in a small window. */
+    private var small by mutableStateOf(false)
+
+    /** Where that display is on the screen now, so that the window grows out of it. */
+    private var displayAt by mutableStateOf(ComposeRect.Zero)
+
+    /** What Android knows about the small window. */
+    private var known: Any? = null
+
+    private val pipReceiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            if (!small || i.getStringExtra(PHONE) != phoneId) return
+            val shown = app.opened(phoneId)?.phone ?: return
+            when (i.getStringExtra(PIP_WHAT)) {
+                PIP_PAUSE -> shown.pause(true)
+                PIP_RESUME -> shown.pause(false)
+            }
+        }
+    }
+
+    private fun pipIntent(what: String) = PendingIntent.getBroadcast(
+        this, what.hashCode() + phoneId.hashCode(),
+        Intent(PIP_ACTION).setPackage(packageName).putExtra(PHONE, phoneId).putExtra(PIP_WHAT, what),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
+    /** Tell Android whether leaving Nemu now leads to the small window, and what it needs for that. */
+    private fun arrangeWindow() {
+        val phone = app.opened(phoneId)?.phone
+        val state = phone?.status?.state
+        if (!app.away.hasWindow) return
+        val wanted = app.away.floats && !choosing && (state?.awake == true || state == PhoneState.STARTING)
+        val paused = phone?.status?.pausedByUser == true
+        val from = displayAt.run { Rect(left.roundToInt(), top.roundToInt(), right.roundToInt(), bottom.roundToInt()) }
+        val running = app.open.map { Triple(it.phone.id, it.phone.status.state, it.phone.status.pausedByUser) }
+        val now = listOf(wanted, paused, from, phone?.model?.id, small, running)
+        if (now == known) return
+        known = now
+        try {
+            setPictureInPictureParams(params(wanted, paused, from, phone?.model?.shape ?: 1f))
+        } catch (e: IllegalStateException) { // a device that has none after all
+            Log.w("nemu", "no small window", e)
+        }
+    }
+
+    private fun params(wanted: Boolean, paused: Boolean, from: Rect, shape: Float): PictureInPictureParams {
+        val actions = mutableListOf<RemoteAction>()
+        val label = if (paused) "Resume" else "Pause"
+        val icon = AndroidIcon.createWithResource(this, if (paused) R.drawable.ic_play else R.drawable.ic_pause)
+        actions += RemoteAction(icon, label, label, pipIntent(if (paused) PIP_RESUME else PIP_PAUSE))
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(Rational((shape * 1000).roundToInt(), 1000))
+            .setSourceRectHint(from.takeUnless { it.isEmpty })
+            .setActions(actions)
+        // Entered by onUserLeaveHint only, so that moving to another window of Nemu does not make this phone small.
+        if (Build.VERSION.SDK_INT >= 31) builder.setAutoEnterEnabled(false).setSeamlessResizeEnabled(false)
+        leavesToWindow = wanted
+        return builder.build()
+    }
+
+    private var leavesToWindow = false
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (!leavesToWindow || small) return
+        val phone = app.opened(phoneId)?.phone ?: return
+        try {
+            enterPictureInPictureMode(params(true, false, displayAt.run { Rect(left.roundToInt(), top.roundToInt(), right.roundToInt(), bottom.roundToInt()) }, phone.model.shape))
+        } catch (e: IllegalStateException) {
+            Log.w("nemu", "no small window", e)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        app.away.resumed(this)
+        showOverLock()
+        controllers.listen(true)
+        val filter = IntentFilter(PIP_ACTION)
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(pipReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        else registerReceiver(pipReceiver, filter)
+        addOnPictureInPictureModeChangedListener { info ->
+            val was = small
+            small = info.isInPictureInPictureMode
+            app.away.windowSmall(this, small)
+            screen?.keypad?.releaseAll()
+            if (small) {
+                app.away.pip = phoneId
+                app.shown = phoneId
+                known = null
+            } else if (was) {
+                app.away.pip = null
+                app.shown = phoneId
+                known = null
+                arrangeWindow()
+            }
+        }
+        obey(intent)
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch { film() }
+                launch { listen() }
+            }
+        }
+        val clear = SystemBarStyle.dark(Color.Transparent.toArgb())
+        enableEdgeToEdge(clear, clear)
+        volumeControlStream = android.media.AudioManager.STREAM_MUSIC
+        app.scope.launch { ensure() }
+        setContent {
+            NemuTheme {
+                val open = app.opened(phoneId)
+                val phone = open?.phone
+                val screen = remember(phone) {
+                    phone?.let { PhoneScreenState(it, app.preferences, haptics) }.also {
+                        this@PhoneActivity.screen = it
+                        controls = it?.let { Controls(it, pages) }
+                    }
+                }
+                LaunchedEffect(phone?.name) {
+                    val label = phone?.name ?: "Nemu"
+                    setTaskDescription(
+                        if (Build.VERSION.SDK_INT >= 33) ActivityManager.TaskDescription.Builder().setLabel(label).build()
+                        else @Suppress("DEPRECATION") ActivityManager.TaskDescription(label),
+                    )
+                }
+                WithApp(app.about, app.preferences) {
+                    CompositionLocalProvider(LocalDisplayAt provides { displayAt = it }) {
+                        if (app.away.overLockPhone == phoneId && screen != null)
+                            RingingPhone(screen, app.phones.skins(screen.phone.model), app.away::unlock, Modifier.background(Color.Black).safeDrawingPadding())
+                        else {
+                            Box(Modifier.asBefore(small)) { Content(screen) }
+                            if (small && screen != null) Box(Modifier.fillMaxSize()) {
+                                SmallDisplay(screen.phone, Modifier.fillMaxSize())
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun Content(screen: PhoneScreenState?) {
+        val scope = rememberCoroutineScope()
+        val phone = screen?.phone
+        val status = phone?.status ?: PhoneStatus()
+        var askStart by remember { mutableStateOf<Entry?>(null) }
+        val ways = Ways(
+            start = { entry -> if (shortOfMemory()) askStart = entry else openPhone(entry) },
+            open = { entry -> openPhone(entry) },
+            home = { openPages(MainActivity.intent(this, MainActivity.HOME)) },
+            restart = { screen?.question = Question.RESTART },
+            pick = ::pick,
+            look = { look(true) },
+            forget = { picked(this).deleteRecursively() },
+            save = ::save,
+            view = ::view,
+            preferences = app.preferences,
+            haptics = haptics,
+            quickStart = app.phones::quickStart,
+            leaving = app.away,
+            location = locationWays(),
+            wifiSettings = { startActivity(Intent(android.provider.Settings.Panel.ACTION_WIFI)) },
+            askAdapter = app.adapters::ask,
+            realTexts = app.realTexts.ways,
+            apps = app.phones.apps,
+        )
+        val width = LocalConfiguration.current.smallestScreenWidthDp
+        var docks by remember { mutableStateOf(width >= 600) }
+        if (!small) docks = width >= 600
+        val edges = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+        PagesScreen(pages, app.phones, ways, phone, Modifier.background(Color.Black).windowInsetsPadding(edges)) {
+            if (screen == null) return@PagesScreen
+            ReportDrawnWhen { screen.drawn } // so that Android learns what to prepare for a start
+            WithControls(controls!!, screen) {
+                PhoneScreen(
+                    screen, app.phones.skins(screen.phone.model), { docks }, ways.home,
+                    { openPages(MainActivity.intent(this, MainActivity.PHONE_SETTINGS, phoneId)) },
+                    { openPages(MainActivity.intent(this, MainActivity.SKINS, phoneId)) },
+                    { pages.browse(screen.phone, ways, it) }, pages.browser, ::save,
+                    nemu = { openPages(MainActivity.intent(this, MainActivity.SETTINGS)) },
+                    live = { hardware -> app.phones.all.find { it.id == phoneId }?.let { LiveCards(it, screen.phone, pages, app.phones, hardware) } },
+                )
+            }
+        }
+        askStart?.let { entry ->
+            Ask(
+                "Start ${entry.name}?",
+                "This device is short of memory. If Android stops Nemu, open apps and unfinished text on all phones are lost.",
+                "Start", { askStart = null },
+            ) { openPhone(entry) }
+        }
+        controls?.takeIf { it.showKeys }?.let { KeyboardDialog(listOf(phone!!.model)) { it.showKeys = false } }
+        BackHandler(true) {
+            if (screen?.covered == true) scope.launch { screen.openPanel(false) } else moveTaskToBack(true)
+        }
+        LaunchedEffect(action, screen, status.state.on) {
+            val asked = action ?: return@LaunchedEffect
+            if (screen == null || !status.state.on) return@LaunchedEffect
+            when (asked) {
+                RESUME -> screen.phone.pause(false)
+                TURN_OFF -> screen.question = Question.TURN_OFF
+                RESTART -> screen.question = Question.RESTART
+            }
+            action = null
+        }
+        LaunchedEffect(small, status.state.on) { if (small && !status.state.on) finish() }
+        // The phone was deleted, in Nemu's window or another one.
+        LaunchedEffect(app.phones.find(phoneId)) { if (app.phones.find(phoneId) == null) finish() }
+        LaunchedEffect(status.state.on, app.away.background) {
+            if (status.state.on && app.away.background) askNotifications()
+        }
+        val running = app.open.map { listOf(it.phone.id, it.phone.status.state, it.phone.status.pausedByUser) }
+        LaunchedEffect(status.state, status.pausedByUser, app.away.floats, choosing, displayAt, small, running) {
+            delay(100) // until it stands still
+            arrangeWindow()
+        }
+        val on = status.state.on && status.state != PhoneState.PAUSED && status.state != PhoneState.SLEEPING
+        LaunchedEffect(on, small) {
+            val flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+            window.setFlags(if (on && !small) flag else 0, flag)
+        }
+        LaunchedEffect(app.away.overLockPhone) {
+            showOverLock()
+            volumeControlStream = if (app.away.overLockPhone == phoneId) android.media.AudioManager.STREAM_ALARM else android.media.AudioManager.STREAM_MUSIC
+        }
+        app.realTexts.question?.let { (to, text) ->
+            if (app.away.activity === this) AlertDialog(
+                { app.realTexts.answer(false) },
+                confirmButton = { TextButton({ app.realTexts.answer(true) }) { Text("Send") } },
+                dismissButton = { TextButton({ app.realTexts.answer(false) }) { Text("Do not send") } },
+                title = { Text("Send this text to $to?") },
+                text = { Text(text, Modifier.verticalScroll(rememberScrollState())) },
+            )
+        }
+    }
+
+    private fun openPhone(entry: Entry) {
+        startActivity(PhoneActivity.intent(this, entry.id))
+    }
+
+    /** Over Android's lock screen only while this phone rings. */
+    private fun showOverLock() {
+        val on = app.away.overLockPhone == phoneId
+        setShowWhenLocked(on)
+        setTurnScreenOn(on)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        app.away.started(this, true, phoneId)
+        app.shown = app.away.pip ?: phoneId
+    }
+
+    override fun onResume() {
+        super.onResume()
+        app.away.resumed(this)
+        app.away.look()
+        app.toldLocation()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        screen?.keypad?.releaseAll()
+        if (!isChangingConfigurations && !isFinishing) app.opened(phoneId)?.phone?.save()
+        if (!isChangingConfigurations) {
+            if (app.shown == phoneId) app.shown = null
+            app.away.started(this, false, phoneId)
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        controllers.listen(false)
+        try {
+            unregisterReceiver(pipReceiver)
+        } catch (_: IllegalArgumentException) {
+            // not registered
+        }
+        app.away.gone(this)
+        if (app.away.pip == phoneId) app.away.pip = null
+        // Swiped away. In the background the phone goes on.
+        if (isFinishing && !app.away.background) app.scope.launch {
+            val phone = app.opened(phoneId)?.phone ?: return@launch
+            try {
+                app.close(phone)
+            } catch (e: Refused) {
+                println("not saved: ${e.reason}") // it stays on, and says so when the user comes back
+            }
+        }
+    }
+}
+
+/** While [small], everything keeps the size that it had before, and is not drawn: then it need not be laid out for
+ *  the small window, and again for the large one. */
+private fun Modifier.asBefore(small: Boolean) = composed {
+    val size = remember { arrayOfNulls<Constraints>(1) }
+    layout { content, constraints ->
+        if (!small) size[0] = constraints
+        val placed = content.measure(size[0] ?: constraints)
+        if (small) layout(0, 0) {} else layout(placed.width, placed.height) { placed.place(0, 0) }
+    }
+}

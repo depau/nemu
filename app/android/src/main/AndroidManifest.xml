@@ -37,7 +37,6 @@
         <!-- The phone goes on when the activity is made again, but its picture flickers. -->
         <activity android:name=".MainActivity" android:exported="true"
             android:launchMode="singleTask"
-            android:supportsPictureInPicture="true"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode|keyboard|keyboardHidden|navigation">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -58,6 +57,12 @@
                 <data android:mimeType="*/*" />
             </intent-filter>
         </activity>
+        <!-- One window for each phone, in its own task in the recent apps. -->
+        <activity android:name=".PhoneActivity" android:exported="false"
+            android:documentLaunchMode="intoExisting"
+            android:taskAffinity=""
+            android:supportsPictureInPicture="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode|keyboard|keyboardHidden|navigation" />
         <!-- Android's file picker, which has this permission, is the only one that can ask for anything. It gives other
              apps what the user chooses there. -->
         <provider android:name=".PhoneDocuments" android:authorities="${applicationId}.documents"
