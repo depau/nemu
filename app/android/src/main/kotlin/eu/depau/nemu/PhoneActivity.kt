@@ -32,9 +32,11 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -48,6 +50,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.Color
@@ -76,6 +79,8 @@ class PhoneActivity : NemuActivity() {
 
         private const val PIP_ACTION = "eu.depau.nemu.PIP_ACTION"
         private const val PIP_WHAT = "what"
+        private const val PIP_NEXT = "next"
+        private const val PIP_PREVIOUS = "previous"
         private const val PIP_PAUSE = "pause"
         private const val PIP_RESUME = "resume"
 
@@ -173,11 +178,41 @@ class PhoneActivity : NemuActivity() {
     /** What Android knows about the small window. */
     private var known: Any? = null
 
+    /** The phone that the small window shows. It changes with its buttons. */
+    private var pipPhoneId by mutableStateOf<String?>(null)
+    private var pipName by mutableStateOf<String?>(null)
+
+    private fun pipPhone(): Phone? {
+        val id = pipPhoneId ?: phoneId
+        return (app.opened(id)?.phone?.takeIf { it.status.state.on } ?: app.opened(phoneId)?.phone)
+    }
+
+    private fun choices(): List<NativePhone> {
+        val running = app.open.map { it.phone }.filter { it.status.state.on }
+        return running.filter { !it.status.pausedByUser }.ifEmpty { running }
+    }
+
+    private fun changePip(step: Int) {
+        val choices = choices()
+        if (choices.size < 2) return
+        val current = pipPhoneId ?: phoneId
+        val at = choices.indexOfFirst { it.id == current }.takeIf { it >= 0 } ?: 0
+        val next = choices[(at + step + choices.size) % choices.size]
+        pipPhoneId = next.id
+        pipName = next.name
+        app.away.pip = next.id
+        app.shown = next.id
+        known = null
+        arrangeWindow()
+    }
+
     private val pipReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
             if (!small || i.getStringExtra(PHONE) != phoneId) return
-            val shown = app.opened(phoneId)?.phone ?: return
+            val shown = app.opened(pipPhoneId ?: phoneId)?.phone ?: return
             when (i.getStringExtra(PIP_WHAT)) {
+                PIP_NEXT -> changePip(1)
+                PIP_PREVIOUS -> changePip(-1)
                 PIP_PAUSE -> shown.pause(true)
                 PIP_RESUME -> shown.pause(false)
             }
@@ -192,14 +227,15 @@ class PhoneActivity : NemuActivity() {
 
     /** Tell Android whether leaving Nemu now leads to the small window, and what it needs for that. */
     private fun arrangeWindow() {
-        val phone = app.opened(phoneId)?.phone
+        val own = app.opened(phoneId)?.phone
+        val phone = if (small) pipPhone() else own
         val state = phone?.status?.state
         if (!app.away.hasWindow) return
         val wanted = app.away.floats && !choosing && (state?.awake == true || state == PhoneState.STARTING)
         val paused = phone?.status?.pausedByUser == true
         val from = displayAt.run { Rect(left.roundToInt(), top.roundToInt(), right.roundToInt(), bottom.roundToInt()) }
         val running = app.open.map { Triple(it.phone.id, it.phone.status.state, it.phone.status.pausedByUser) }
-        val now = listOf(wanted, paused, from, phone?.model?.id, small, running)
+        val now = listOf(wanted, paused, from, phone?.model?.id, small, pipName, running)
         if (now == known) return
         known = now
         try {
@@ -211,9 +247,16 @@ class PhoneActivity : NemuActivity() {
 
     private fun params(wanted: Boolean, paused: Boolean, from: Rect, shape: Float): PictureInPictureParams {
         val actions = mutableListOf<RemoteAction>()
+        val many = choices().size > 1
+        if (many) actions += RemoteAction(
+            AndroidIcon.createWithResource(this, R.drawable.ic_previous), "Previous phone", "Previous phone", pipIntent(PIP_PREVIOUS),
+        )
         val label = if (paused) "Resume" else "Pause"
         val icon = AndroidIcon.createWithResource(this, if (paused) R.drawable.ic_play else R.drawable.ic_pause)
         actions += RemoteAction(icon, label, label, pipIntent(if (paused) PIP_RESUME else PIP_PAUSE))
+        if (many) actions += RemoteAction(
+            AndroidIcon.createWithResource(this, R.drawable.ic_next), "Next phone", "Next phone", pipIntent(PIP_NEXT),
+        )
         val builder = PictureInPictureParams.Builder()
             .setAspectRatio(Rational((shape * 1000).roundToInt(), 1000))
             .setSourceRectHint(from.takeUnless { it.isEmpty })
@@ -251,13 +294,20 @@ class PhoneActivity : NemuActivity() {
             app.away.windowSmall(this, small)
             screen?.keypad?.releaseAll()
             if (small) {
+                pipPhoneId = phoneId
+                pipName = null
                 app.away.pip = phoneId
                 app.shown = phoneId
                 known = null
             } else if (was) {
+                // It showed another phone: open that phone's window.
+                val target = pipPhoneId
+                pipPhoneId = phoneId
+                pipName = null
                 app.away.pip = null
                 app.shown = phoneId
                 known = null
+                if (target != null && target != phoneId) openPages(PhoneActivity.intent(this, target))
                 arrangeWindow()
             }
         }
@@ -295,8 +345,19 @@ class PhoneActivity : NemuActivity() {
                             RingingPhone(screen, app.phones.skins(screen.phone.model), app.away::unlock, Modifier.background(Color.Black).safeDrawingPadding())
                         else {
                             Box(Modifier.asBefore(small)) { Content(screen) }
-                            if (small && screen != null) Box(Modifier.fillMaxSize()) {
-                                SmallDisplay(screen.phone, Modifier.fillMaxSize())
+                            if (small) {
+                                val pip = pipPhone()
+                                if (pip != null) Box(Modifier.fillMaxSize()) {
+                                    SmallDisplay(pip, Modifier.fillMaxSize())
+                                    pipName?.let { name ->
+                                        Text(
+                                            name, Modifier.align(Alignment.BottomCenter).padding(8.dp)
+                                                .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
+                                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                                            color = Color.White, style = MaterialTheme.typography.labelMedium,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -376,8 +437,13 @@ class PhoneActivity : NemuActivity() {
         LaunchedEffect(status.state.on, app.away.background) {
             if (status.state.on && app.away.background) askNotifications()
         }
+        LaunchedEffect(pipName) {
+            val name = pipName ?: return@LaunchedEffect
+            delay(2000)
+            if (pipName == name) pipName = null
+        }
         val running = app.open.map { listOf(it.phone.id, it.phone.status.state, it.phone.status.pausedByUser) }
-        LaunchedEffect(status.state, status.pausedByUser, app.away.floats, choosing, displayAt, small, running) {
+        LaunchedEffect(status.state, status.pausedByUser, app.away.floats, choosing, displayAt, small, pipPhoneId, running) {
             delay(100) // until it stands still
             arrangeWindow()
         }
@@ -430,7 +496,7 @@ class PhoneActivity : NemuActivity() {
         screen?.keypad?.releaseAll()
         if (!isChangingConfigurations && !isFinishing) app.opened(phoneId)?.phone?.save()
         if (!isChangingConfigurations) {
-            if (app.shown == phoneId) app.shown = null
+            if (app.shown == phoneId || app.shown == pipPhoneId) app.shown = null
             app.away.started(this, false, phoneId)
         }
     }
@@ -444,7 +510,7 @@ class PhoneActivity : NemuActivity() {
             // not registered
         }
         app.away.gone(this)
-        if (app.away.pip == phoneId) app.away.pip = null
+        if (app.away.pip == phoneId || app.away.pip == pipPhoneId) app.away.pip = null
         // Swiped away. In the background the phone goes on.
         if (isFinishing && !app.away.background) app.scope.launch {
             val phone = app.opened(phoneId)?.phone ?: return@launch
