@@ -124,6 +124,9 @@ class Away(private val app: NemuApp, preferences: Preferences) : Leaving(prefere
     }
 
     private fun visibleAgain() {
+        app.shown = windows[activity]?.takeIf { it.started && !it.small }?.phoneId
+            ?: windows.values.firstOrNull { it.started && !it.small && it.phoneId != null }?.phoneId
+            ?: pip
         val now = windows.any { (_, window) -> window.started && !window.small }
         if (now == visible) return
         visible = now
@@ -133,6 +136,7 @@ class Away(private val app: NemuApp, preferences: Preferences) : Leaving(prefere
 
     fun resumed(who: Activity) {
         activity = who
+        visibleAgain()
     }
 
     fun gone(who: Activity) {
@@ -234,10 +238,10 @@ class Away(private val app: NemuApp, preferences: Preferences) : Leaving(prefere
                 val seen = onScreen(phone.id)
                 phone.seen = seen
                 val rests = !phone.files.copying && !recording(status) && if (!screenOn) !background || !screenOff
-                    else !seen && !background && !busy(phone, status)
+                    else !visible && !seen && !background && !busy(phone, status)
                 if (watch.told != rests) {
                     watch.told = rests
-                    Log.i("nemu", if (rests) "${phone.name} is to rest" else "${phone.name} is to go on")
+                    Log.i("nemu", if (rests) "the phone is to rest" else "the phone is to go on")
                     phone.rest(rests)
                 }
                 // The device must not sleep before the phone is saved and stands still.
@@ -258,7 +262,7 @@ class Away(private val app: NemuApp, preferences: Preferences) : Leaving(prefere
     }
 
     private fun alarmIntent(id: String) = PendingIntent.getBroadcast(
-        app, app.slot(id),
+        app, 0,
         Intent(app, AlarmReceiver::class.java).putExtra(PHONE, id).setData(Uri.parse("nemu://phone/$id")),
         PendingIntent.FLAG_IMMUTABLE,
     )
@@ -267,7 +271,7 @@ class Away(private val app: NemuApp, preferences: Preferences) : Leaving(prefere
     private fun schedule(phone: NativePhone, watch: Watch) {
         val at = phone.status.run {
             // One that the user has paused is not woken. He is only told.
-            rings?.let { if (pausedByUser) it else if (rests) it - EARLY else 0L }
+            rings?.takeIf { state.on }?.let { if (pausedByUser) it else if (rests) it - EARLY else 0L }
         }?.takeIf { it > System.currentTimeMillis() } ?: 0L // one that is over is not told twice
         // The phone rounds.
         if (at == watch.set || watch.set != 0L && at != 0L && abs(at - watch.set) < 2000) return
@@ -276,7 +280,7 @@ class Away(private val app: NemuApp, preferences: Preferences) : Leaving(prefere
         if (at == 0L) return alarms.cancel(intent)
         try {
             alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, intent)
-            Log.i("nemu", "Android wakes Nemu for ${phone.name} in ${(at - System.currentTimeMillis()) / 1000} s")
+            Log.i("nemu", "Android wakes Nemu in ${(at - System.currentTimeMillis()) / 1000} s")
         } catch (e: SecurityException) { // the user can forbid it on Android 12
             Log.w("nemu", "no alarm", e)
         }
@@ -290,7 +294,7 @@ class Away(private val app: NemuApp, preferences: Preferences) : Leaving(prefere
         val status = phone.status
         val rings = status.rings ?: return
         if (status.pausedByUser) return notifications.pausedAlarm(id, phone.name, rings)
-        Log.i("nemu", "${phone.name} goes on for its alarm")
+        Log.i("nemu", "the phone goes on for its alarm")
         waking.acquire(10_000) // until the phone has said that it does not rest any more
         watch.wokenUntil = rings + 140_000
         // The phone itself sees how near the alarm is, and rests again when it is over.
@@ -316,7 +320,7 @@ class Away(private val app: NemuApp, preferences: Preferences) : Leaving(prefere
         }
         if (rings == watch.ringing) return
         watch.ringing = rings
-        Log.i("nemu", if (rings) "the alarm clock of ${phone.name} rings" else "the alarm clock of ${phone.name} is quiet")
+        Log.i("nemu", if (rings) "the alarm clock rings" else "the alarm clock is quiet")
         val locked = keyguard.isKeyguardLocked || !screenOn
         if (rings && locked) lockScreen(phone.id)
         if (rings && (!onScreen(phone.id) || locked)) notifications.alarm(phone.id, phone.name, watch.alarm.due, locked) else notifications.endAlarm(app.slot(phone.id))
@@ -354,8 +358,8 @@ class AlarmReceiver : BroadcastReceiver() {
         val app = c.applicationContext as NemuApp
         val id = i.getStringExtra(PHONE).orEmpty()
         app.scope.launch {
-            app.prepare()
-            if (app.opened(id) == null) app.phones.find(id)?.let { app.start(it) }
+            app.setUp(true)
+            app.ready.await()
             app.away.wake(id)
         }
     }
