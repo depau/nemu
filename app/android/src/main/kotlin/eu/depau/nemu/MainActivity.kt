@@ -125,9 +125,13 @@ class MainActivity : NemuActivity() {
                     apps = app.phones.apps,
                 )
                 val edges = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+                val running = app.open.map { open ->
+                    RunningPhone(open.phone) { startActivity(PhoneActivity.intent(this@MainActivity, open.phone.id)) }
+                }
                 PagesScreen(
                     pages, app.phones, ways, null,
                     Modifier.background(MaterialTheme.colorScheme.surface).windowInsetsPadding(edges),
+                    phones = running,
                 ) {}
                 askStart?.let { entry ->
                     Ask(

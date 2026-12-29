@@ -5,7 +5,10 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -396,7 +399,10 @@ class LocationWays(
 /** The page of a window. [running] draws the phone; [phone] is the one to which a small window or a bar leads
  *  back from all other pages, while it is on. */
 @Composable
-fun PagesScreen(pages: Pages, store: Store, ways: Ways, phone: Phone?, modifier: Modifier = Modifier, running: @Composable () -> Unit) {
+fun PagesScreen(
+    pages: Pages, store: Store, ways: Ways, phone: Phone?, modifier: Modifier = Modifier,
+    phones: List<RunningPhone> = emptyList(), running: @Composable () -> Unit,
+) {
     val reports = LocalApp.current.reports
     LaunchedEffect(pages.page) { reports?.saw(pages.page) }
     // One snackbar for each message, also while a phone runs behind it.
@@ -474,6 +480,10 @@ fun PagesScreen(pages: Pages, store: Store, ways: Ways, phone: Phone?, modifier:
                     if (beside) Tabs(pages, store, true)
                     Column(Modifier.weight(1f).then(if (under) Modifier else aboveEdge)) {
                         Box(Modifier.weight(1f)) { body() }
+                        if (page == Page.Home && phones.isNotEmpty()) {
+                            if (phones.size == 1) PhoneBar(phones[0].phone, store, phones[0].open)
+                            else PhoneStrip(phones, store)
+                        }
                         if (shown != null && !floats) PhoneBar(shown, store) { pages.go(Page.Running) }
                         if (under) Tabs(pages, store, false)
                     }
@@ -569,6 +579,43 @@ private fun PhoneBar(phone: Phone, store: Store, open: () -> Unit) = Surface(ope
                 Condition(phone.status.said)
             }
             FilledTonalButton(open) { Text("Open") }
+        }
+    }
+}
+
+/** A phone that runs, for the strip on Home. */
+@Stable
+data class RunningPhone(val phone: Phone, val open: () -> Unit)
+
+/** One entry for each running phone, for when there is more than one. Scrolls sideways; the next one shows a
+ *  little, so that one sees that there is more. */
+@Composable
+private fun PhoneStrip(phones: List<RunningPhone>, store: Store) = Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
+    Column {
+        HorizontalDivider()
+        LazyRow(
+            Modifier.fillMaxWidth().heightIn(min = 64.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            items(phones) { item ->
+                val phone = item.phone
+                val skins = store.skins(phone.model)
+                Surface(item.open, shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                    Row(
+                        Modifier.width(172.dp).padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(Modifier.size(20.dp, 48.dp), Alignment.Center) {
+                            SmallPhone(allSkins(skins).find { it.id == phone.skin }, skins::preview, 20.dp, phone)
+                        }
+                        Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                            Text(phone.name, overflow = TextOverflow.Ellipsis, maxLines = 3, style = MaterialTheme.typography.labelLarge)
+                            Condition(phone.status.said)
+                        }
+                    }
+                }
+            }
         }
     }
 }
