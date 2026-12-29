@@ -30,7 +30,7 @@ The phones stay in `~/.local/share/nemu` when a package is removed.
 
 ## Running it
 
-The app for Android and computers is in `app/`; [app/README.md](app/README.md) says how to build it. From this folder:
+The app for Android and computers is in [app/](app/); [app/README.md](app/README.md) says how to build it. From this folder:
 
 ```sh
 cd app && ./gradlew :desktop:run
@@ -49,21 +49,21 @@ On x86-64 and ARM64, Nemu translates the phone's code while it runs, which makes
 
 ## Docs
 
-- docs/scope.md — which phones are in (DCT3 → BB5/S40 → Asha), which are out (Symbian/S60 = EKA2L1's turf, Linux experiments, Android era) and why
-- docs/phones-as-data.md — a phone is a KDL file: how to write your own, and how to add a model
-- docs/findings.md — synthesis of the 2026-12-26 prior-art research
-- docs/architecture.md — architecture decisions
-- docs/android-haptics.md — haptics design (buttons + firmware vibra)
-- docs/firmware-sourcing.md — where firmware comes from, legally
-- docs/hardware-bringup.md — reviving your physical phones (batteries, cables, dumping)
-- docs/research/ — raw research reports, each with sources, confidence levels and blocked URLs
+- [docs/scope.md](docs/scope.md) — which phones are in (DCT3 → BB5/S40 → Asha), which are out (Symbian/S60 = EKA2L1's turf, Linux experiments, Android era) and why
+- [docs/phones-as-data.md](docs/phones-as-data.md) — a phone is a KDL file: how to write your own, and how to add a model
+- [docs/findings.md](docs/findings.md) — synthesis of the 2026-12-26 prior-art research
+- [docs/architecture.md](docs/architecture.md) — architecture decisions
+- [docs/android-haptics.md](docs/android-haptics.md) — haptics design (buttons + firmware vibra)
+- [docs/firmware-sourcing.md](docs/firmware-sourcing.md) — where firmware comes from, legally
+- [docs/hardware-bringup.md](docs/hardware-bringup.md) — reviving your physical phones (batteries, cables, dumping)
+- [docs/research/](docs/research/) — raw research reports, each with sources, confidence levels and blocked URLs
 
 ## CI
 
-`.github/workflows` is for GitHub Actions: tests for each change, on Linux, Windows, macOS and in Node, packages without firmware for each tag, the web version for each change, and by hand the release for Android. Tests that need firmware skip and say so.
+[.github/workflows](.github/workflows) is for GitHub Actions: tests for each change, on Linux, Windows, macOS and in Node, packages without firmware for each tag, the web version for each change, and by hand the release for Android. Tests that need firmware skip and say so.
 
 ## License
 
-Code: GPL-3.0-or-later. What is from others, and thanks: docs/credits.md. Docs: CC-BY-SA-4.0. See docs/architecture.md for the reuse rules this implies (notably: djr's GPL-2-only emulator is documentation-only reference — no code copying).
+Code: GPL-3.0-or-later. What is from others, and thanks: [docs/credits.md](docs/credits.md). Docs: CC-BY-SA-4.0. See [docs/architecture.md](docs/architecture.md) for the reuse rules this implies (notably: djr's GPL-2-only emulator is documentation-only reference — no code copying).
 
 Names, logos and pictures from the phones' software belong to Nokia and are not under Nemu's licences; that includes the logos on the drawn phones.
