@@ -95,12 +95,15 @@ pub(crate) fn way(to: Ipv4Addr) -> Option<Ipv4Addr> {
     Some(*v4(socket.local_addr().ok()?)?.ip())
 }
 
-/// Is `to` in one of these networks, and does the way there go through it? A VPN or a mobile network
-/// may have the same addresses.
+/// Can `to` be reached through one of these networks? A VPN may lead beyond its own block.
 pub(crate) fn leads(networks: impl IntoIterator<Item = Network>, to: Ipv4Addr) -> bool {
-    let mut near = networks.into_iter().filter(|n| n.contains(to)).peekable();
-    let way = near.peek().and_then(|_| way(to));
-    near.any(|n| to.is_loopback() || way == Some(n.address))
+    let mut near = networks.into_iter().filter(|n| n.may_send(to)).peekable();
+    let route = near.peek().and_then(|_| way(to));
+    near.any(|n| leads_via(n, to, route))
+}
+
+fn leads_via(network: Network, to: Ipv4Addr, route: Option<Ipv4Addr>) -> bool {
+    network.may_send(to) && (to.is_loopback() || route == Some(network.address))
 }
 
 pub(crate) fn v4(address: SocketAddr) -> Option<SocketAddrV4> {
@@ -211,6 +214,17 @@ mod tests {
         for (address, prefix) in [([8, 8, 8, 8], 24), ([100, 128, 0, 1], 10), ([192, 168, 1, 20], 32), ([10, 0, 0, 1], 0)] {
             assert!(!network(address, prefix).is_local(), "{address:?}/{prefix}");
         }
+    }
+
+    #[test]
+    fn a_vpn_can_lead_to_a_local_address_beyond_its_block() {
+        let vpn = Network { address: [10, 61, 0, 2].into(), prefix: 24, vpn: true };
+        let other = [192, 168, 3, 231].into();
+        assert!(leads_via(vpn, other, Some(vpn.address)));
+        assert!(!leads_via(Network { vpn: false, ..vpn }, other, Some(vpn.address)));
+        assert!(!leads_via(vpn, other, Some([10, 62, 0, 2].into())));
+        assert!(!leads_via(vpn, [8, 8, 8, 8].into(), Some(vpn.address)));
+        assert!(leads([Network { address: [127, 0, 0, 1].into(), prefix: 24, vpn: true }], [127, 1, 0, 1].into()));
     }
 
     #[test]

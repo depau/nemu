@@ -9,7 +9,8 @@ import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.hasToggleAction
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onLast
@@ -75,7 +76,7 @@ class PagesTest {
             pages.go(Page.LinkedDevices)
             waitForIdle()
             onNodeWithText("Connect with linked devices in this network?").assertDoesNotExist()
-            onAllNodes(hasToggleAction())[1].performClick()
+            onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.ToggleableState))[1].performClick()
             waitForIdle()
             assertEquals(listOf("allow Test network true"), store.log)
         }
