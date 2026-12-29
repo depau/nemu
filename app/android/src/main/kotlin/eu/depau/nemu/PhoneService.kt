@@ -128,6 +128,8 @@ class PhoneService : Service() {
     private fun show() {
         if (!app.away.needsService) {
             running = null
+            val manager = getSystemService(NotificationManager::class.java)
+            shown.keys.forEach { manager.cancel(runningId(app.slot(it))) }
             shown.clear()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -190,4 +192,3 @@ class PhoneService : Service() {
         }
     }
 }
-
