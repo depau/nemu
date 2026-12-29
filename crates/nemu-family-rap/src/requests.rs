@@ -181,8 +181,9 @@ impl Requests {
         if *resource == TEXTS.0 && body.starts_with(&[0x15, 0x0A]) {
             self.open.push(Request::new(TEXTS, &[0x14, 1, 0], State::At(now + self.clock.hz.millis(RETRY))));
         }
-        // The phone's user may have saved another one.
-        if *resource == TEXTS.0 && body.starts_with(&[0x15, 0]) && body.get(10) == Some(&0) {
+        // The phone has no centre when its record is not valid: an empty list answers 0, or
+        // 1 for a record that has no number. A valid one is 2, with the number behind it.
+        if *resource == TEXTS.0 && body.starts_with(&[0x15, 0]) && body.get(10).is_some_and(|c| *c != 2) {
             self.open.push(Request::new(TEXTS, &CENTRE, State::At(now + self.clock.hz.millis(DELAY))));
         }
         // up to the end of the text, the rest is padding
@@ -283,7 +284,15 @@ mod tests {
         requests.hear(0, &from_phone(2, &[0x15, 0x0A, 0, 0]));
         assert_eq!(requests.due(HZ.millis(RETRY)), Some(read.clone()));
         let empty = [0x15, 0, 1, 0x0B, 8, 1, 0xFF, 0xFF, 0, 0xFF, 0];
+        // the answer of a 2700 without a centre: a record that is not valid
+        let no_centre = [0x15, 0, 1, 0x0B, 0x10, 1, 0xFF, 0xFF, 0, 0xFF, 1, 0x81, 8, 2, 0, 0, 0, 0, 0];
         requests.hear(0, &from_phone(2, &empty));
+        assert_eq!(requests.due(DELAY_INSNS).unwrap()[9..], CENTRE);
+        // it comes without a centre as well
+        requests.set_message_centre();
+        requests.hear(0, &from_phone(MODE, &[0xF0, 0x15, 1]));
+        requests.due(DELAY_INSNS).unwrap();
+        requests.hear(0, &from_phone(2, &no_centre));
         assert_eq!(requests.due(DELAY_INSNS).unwrap()[9..], CENTRE);
         requests.hear(0, &from_phone(2, &[0x13, 0, 0]));
         assert_eq!(requests.due(u64::MAX), None);
