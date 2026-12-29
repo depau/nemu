@@ -13,8 +13,22 @@
 <body>
   <div id="nemu"></div>
   <div id="loading">Nemu is loading…</div>
+  <!-- The worker gives every file of this folder the headers that Nemu needs, on a host that cannot send them itself,
+       such as GitHub Pages. Until this document has them, the page loads itself once more, and only once. -->
+  <script>
+    let ready = Promise.resolve();
+    const once = "nemu headers";
+    if (crossOriginIsolated) sessionStorage.removeItem(once);
+    else if ("serviceWorker" in navigator)
+      ready = navigator.serviceWorker.register("nemu-sw.js").then(() => navigator.serviceWorker.ready).then(() => {
+        if (sessionStorage.getItem(once)) return;
+        sessionStorage.setItem(once, "1");
+        location.reload();
+        return new Promise(() => { });  // this page is on its way out
+      }).catch(() => { });
+  </script>
   <script type="module">
-    globalThis.nemuNative = async () => (await import("./native/nemu.js")).start(new URL("./native/", location));
+    globalThis.nemuNative = async () => { await ready; return (await import("./native/nemu.js")).start(new URL("./native/", location)); };
   </script>
   <script type="module" src="nemu-app.js"></script>
 </body>

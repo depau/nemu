@@ -1,0 +1,55 @@
+# The web version, published on GitHub Pages: the app in `app/`, and at the root a page that leads to it, so that
+# the root stays free for a later website. Never any firmware: the page asks the user for his own.
+name: pages
+
+on:
+  push:
+    branches: [main]
+    paths: ['app/**', 'crates/**', 'models/**', 'docs/design/**', 'docs/site/**', '.github/workflows/pages.yml', 'Cargo.*']
+  workflow_dispatch:
+
+# Least that the work needs: read the tree, write the deployment of Pages.
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: '0'
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}app/
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
+        with: { targets: wasm32-wasip1-threads }
+      # rsvg-convert and resvg: the skins that are drawn into the app
+      - run: sudo apt-get update && sudo apt-get install -y librsvg2-bin && cargo install --locked resvg
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with: { distribution: temurin, java-version: '21' }
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      - name: build
+        working-directory: app
+        run: ./gradlew :web:wasmJsBrowserDistribution -Pnemu.firmware=
+      - name: the site
+        run: |
+          mkdir site
+          mv app/web/build/dist/wasmJs/productionExecutable site/app
+          cp docs/site/index.html site/
+      # The build has no firmware to take. This stops it if one gets in all the same: only these kinds of files.
+      - name: check what would be published
+        run: "! find site -type f | grep -vE '\\.(html|js|json|map|png|svg|ttf|txt|wasm)$'"
+      - uses: actions/configure-pages@45bfe0192ca1b007a1b7cae5e4a7556786ff4b26 # v6.0.0
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with: { path: site }
+      - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        id: deploy

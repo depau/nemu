@@ -33,7 +33,7 @@ The app for Android and computers is in `app/`; [app/README.md](app/README.md) s
 cd app && ./gradlew :desktop:run
 ```
 
-It also runs in a browser: `./gradlew :web:wasmJsBrowserDistribution`, and [crates/nemu-jni/web/README.md](crates/nemu-jni/web/README.md) says how to serve it.
+It also runs in a browser: it is published at [depau.github.io/nemu/app](https://depau.github.io/nemu/app/). To build it yourself, `./gradlew :web:wasmJsBrowserDistribution` in `app`, and [crates/nemu-jni/web/README.md](crates/nemu-jni/web/README.md) says how to serve it.
 
 On Linux, building needs JDK 21, the Android SDK, Rust, the headers of ALSA and udev (`alsa-lib` and `systemd-libs` on Arch, `libasound2-dev` and `libudev-dev` on Debian and Ubuntu), `rsvg-convert` and `resvg`.
 
