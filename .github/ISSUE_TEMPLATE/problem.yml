@@ -1,0 +1,18 @@
+name: Something does not work
+description: A fault in Nemu, or in a phone that runs in it
+labels: [bug]
+body:
+  - type: textarea
+    attributes: { label: 'What happened?', description: 'What did you do, what did you expect, and what came instead?' }
+    validations: { required: true }
+  - type: dropdown
+    attributes: { label: Phone, options: [Nokia 3310, Nokia 2700 classic, Another one, It is not about a phone] }
+    validations: { required: true }
+  - type: input
+    attributes: { label: Version of the firmware, description: 'It is in the settings of the phone. Please do not attach firmware.' }
+  - type: input
+    attributes: { label: Version of Nemu, description: Settings > About Nemu }
+    validations: { required: true }
+  - type: input
+    attributes: { label: Your device, placeholder: 'Pixel 10 with Android 17, or Firefox on Windows' }
+    validations: { required: true }
