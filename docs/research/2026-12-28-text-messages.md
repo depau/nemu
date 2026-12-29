@@ -24,7 +24,7 @@ A part of a picture whose other parts had come before a restart was refused with
 
 ## 3. The 2700
 
-- **It does not send without a number for the message centre**, and a new phone has none. Nemu saves one through the phone's own server (resource 0x02, messages 0x12 and 0x14, layout from Gammu). It has to happen as soon as the server has read the SIM card, or the phone notices it only at the next start \[H\].
+- **It does not send without a number for the message centre.** Nemu puts 6368 on its SIM card before startup if the saved record is empty. The phone then chooses "SIM msg. centre 1" as "Msg. centre in use" at the first start \[H\]. Saving the centre later through the phone's server can leave that choice empty until the next start \[H\]. That request (resource 0x02, messages 0x12 and 0x14, layout from Gammu) remains for the built-in card and "Send settings again" on a running phone.
 - A phone that has just registered is still starting. If a message comes then, it confirms the first step and never says more \[H\]. So the cell waits 10 s, and it ends a conversation in which nothing comes for 30 s.
 - After a conversation it does not hear its calls for some seconds. So the cell calls for 30 s and then again after a minute, and it brings further messages before it ends the conversation.
 

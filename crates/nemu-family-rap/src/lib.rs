@@ -985,6 +985,15 @@ pub struct RapMachine {
     poll: Rc<dyn Fn(&mut Cpu<'static>)>,
 }
 
+/// Nemu's card, with the number for texts if the saved card has none.
+fn nemu_card(saved: Option<&[u8]>) -> nemu_sim::Card {
+    let mut card = nemu_sim::Card::new();
+    card.set_imsi([0x09, 0x10, 0x10, 0x10, 0x10, 0x03, 0x10, 0x93]);
+    card.restore(saved.unwrap_or_default());
+    card.set_message_centre();
+    card
+}
+
 impl RapMachine {
     /// The phone at reset, as its boot loader would leave it: with its RAM, the boot info, and
     /// r2 pointing to that. `nor` is what the flash holds, from [`nor_from_fpsx`] or
@@ -1262,13 +1271,11 @@ impl RapMachine {
     }
 
     /// Insert Nemu's card in the reader before the first run. Its subscriber identity matches
-    /// the firmware's built-in card. `saved` comes from [`RapMachine::sim`].
+    /// the firmware's built-in card, and it has a message centre for texts if the saved card
+    /// has none. `saved` comes from [`RapMachine::sim`].
     /// Existing phones must keep their selected card unless a change was approved.
     pub fn insert_sim(&mut self, saved: Option<&[u8]>) {
-        let mut card = nemu_sim::Card::new();
-        card.set_imsi([0x09, 0x10, 0x10, 0x10, 0x10, 0x03, 0x10, 0x93]);
-        card.restore(saved.unwrap_or_default());
-        self.sim.lock().unwrap().card = Some(card);
+        self.sim.lock().unwrap().card = Some(nemu_card(saved));
         self.cbus.lock().unwrap().sim_reader = true;
     }
 
@@ -1399,14 +1406,16 @@ impl RapMachine {
         self.dsp.lock().unwrap().radio.as_ref().is_some_and(|r| r.is_sending())
     }
 
-    /// Let the phone send text messages to the network, see [`nemu_gsm::Cell::take_texts`], and
-    /// have it save a number for the message centre if it has none: without one it does not send.
-    /// Before the first [`RapMachine::run`]. Ignored without a network.
+    /// Let the phone send text messages to the network, see [`nemu_gsm::Cell::take_texts`].
+    /// The built-in card needs a message centre saved through the phone. Nemu's card has one
+    /// before startup. Call again on a running phone to restore its centre if it has none.
+    /// Ignored without a network.
     pub fn take_texts(&mut self) {
+        let built_in_card = self.sim.lock().unwrap().card.is_none();
         let dsp = &mut *self.dsp.lock().unwrap();
         if let Some(radio) = &mut dsp.radio {
             radio.cell().take_texts();
-            dsp.requests.set_message_centre();
+            dsp.requests.set_message_centre(built_in_card);
         }
     }
 
@@ -1819,5 +1828,50 @@ impl RapMachine {
         let lr = self.pc().wrapping_add(4);
         enter(&mut self.cpu, 0x12, IRQ_VECTOR, lr);
         self.irq_count += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn centre_range(saved: &[u8]) -> std::ops::Range<usize> {
+        let mut at = 0;
+        while let Some(header) = saved.get(at..at + 6) {
+            let directory = u16::from_be_bytes([header[0], header[1]]);
+            let id = u16::from_be_bytes([header[2], header[3]]);
+            let length = usize::from(u16::from_be_bytes([header[4], header[5]]));
+            if (directory, id) == (0x7F10, 0x6F42) {
+                return at + 6..at + 6 + length;
+            }
+            at += 6 + length;
+        }
+        panic!("no message centre file");
+    }
+
+    #[test]
+    fn a_card_has_the_message_centre_before_the_first_run() {
+        const CENTRE: [u8; 4] = [3, 0x81, 0x36, 0x86];
+        let number = |card: &nemu_sim::Card| {
+            let saved = card.saved();
+            saved[centre_range(&saved)][25..29].to_vec()
+        };
+
+        // A new card has the centre 6368.
+        let new = nemu_card(None);
+        assert_eq!(number(&new), CENTRE);
+
+        // A restored card without one gets it.
+        let empty = nemu_sim::Card::new().saved();
+        assert_eq!(nemu_card(Some(&empty)).saved(), new.saved());
+
+        // A restored card whose record has another number keeps it, byte for byte.
+        let mut other = new.saved();
+        let file = centre_range(&other);
+        other[file][25..29].copy_from_slice(&[3, 0x81, 0x21, 0x43]);
+        assert_eq!(nemu_card(Some(&other)).saved(), other);
+
+        // A restored card that has 6368 already is not changed.
+        assert_eq!(nemu_card(Some(&new.saved())).saved(), new.saved());
     }
 }

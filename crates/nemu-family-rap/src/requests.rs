@@ -112,11 +112,13 @@ impl Requests {
         self.open.push(Request::new(CARDS, &[0xBE, 0x25, 0, 2, 0], State::Waiting));
     }
 
-    /// See [`crate::RapMachine::take_texts`]. While the phone is up already, the question goes out
-    /// at once instead of waiting for the next start.
-    pub fn set_message_centre(&mut self) {
-        let up = if self.up { State::At(0) } else { State::Waiting };
-        self.open.push(Request::new(TEXTS, &[0x14, 1, 0], up));
+    /// See [`crate::RapMachine::take_texts`]. Only the firmware's built-in card needs this at
+    /// startup. A running phone can need it again if its user removed the centre.
+    pub fn set_message_centre(&mut self, at_start: bool) {
+        if self.up || at_start {
+            let up = if self.up { State::At(0) } else { State::Waiting };
+            self.open.push(Request::new(TEXTS, &[0x14, 1, 0], up));
+        }
     }
 
     /// Was a fake SIM asked for? Only before the phone has agreed.
@@ -287,10 +289,24 @@ mod tests {
         requests.hear(0, &from_phone(0x1B, &[&[0x0C, 0, 2], &blocks[..]].concat()));
         assert_eq!(requests.due(u64::MAX), None);
     }
+
+    #[test]
+    fn nemus_card_needs_no_startup_question_but_can_be_repaired_while_running() {
+        let mut requests = Requests::new(HZ, "", false);
+        requests.set_message_centre(false);
+        requests.hear(0, &from_phone(MODE, &[0xF0, 0x15, 1]));
+        assert_eq!(requests.due(u64::MAX), None);
+
+        requests.set_message_centre(false);
+        assert_eq!(requests.due(0).unwrap()[9..], [0x14, 1, 0]);
+        requests.hear(0, &from_phone(2, &[0x15, 0, 1, 0x0B, 8, 1, 0xFF, 0xFF, 0, 0xFF, 0]));
+        assert_eq!(requests.due(DELAY_INSNS).unwrap()[9..], CENTRE);
+    }
+
     #[test]
     fn a_message_centre_is_saved_only_when_there_is_none() {
         let mut requests = Requests::new(HZ, "", false);
-        requests.set_message_centre();
+        requests.set_message_centre(true);
         requests.hear(0, &from_phone(MODE, &[0xF0, 0x15, 1]));
         let read = requests.due(DELAY_INSNS).unwrap();
         assert_eq!(read, [0x12, 0, 0x7C, 2, 0, 6, 0, 0, 1, 0x14, 1, 0]);
@@ -303,7 +319,7 @@ mod tests {
         requests.hear(0, &from_phone(2, &empty));
         assert_eq!(requests.due(DELAY_INSNS).unwrap()[9..], CENTRE);
         // it comes without a centre as well
-        requests.set_message_centre();
+        requests.set_message_centre(true);
         requests.hear(0, &from_phone(MODE, &[0xF0, 0x15, 1]));
         requests.due(DELAY_INSNS).unwrap();
         requests.hear(0, &from_phone(2, &no_centre));
@@ -311,7 +327,7 @@ mod tests {
         requests.hear(0, &from_phone(2, &[0x13, 0, 0]));
         assert_eq!(requests.due(u64::MAX), None);
 
-        requests.set_message_centre();
+        requests.set_message_centre(true);
         requests.hear(0, &from_phone(MODE, &[0xF0, 0x15, 1]));
         assert_eq!(requests.due(DELAY_INSNS), Some(read));
         // as a 2700 answers with one: its number, no default receiver, no name
