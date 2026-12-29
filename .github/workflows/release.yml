@@ -1,0 +1,77 @@
+# The app for Android as a release, which Obtainium and others follow. Started by hand on main, when `versionName` and
+# `versionCode` are raised and docs/releases/VERSION.md says what is new. It makes a draft; publish it when it was tried.
+name: release
+
+on:
+  workflow_dispatch:
+
+# Its environment has the key, and only for main.
+permissions:
+  contents: write
+
+concurrency: release
+
+jobs:
+  android:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: version
+        run: |
+          version=$(sed -n 's/^ *versionName = "\(.*\)"/\1/p' app/android/build.gradle.kts)
+          test -f "docs/releases/$version.md" || { echo "::error::docs/releases/$version.md is missing"; exit 1; }
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: key
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          umask 077
+          base64 -d <<< "$KEYSTORE" > "$RUNNER_TEMP/nemu.p12"
+          keytool -list -keystore "$RUNNER_TEMP/nemu.p12" -storepass:env PASSWORD -alias nemu > /dev/null ||
+            { echo "::error::ANDROID_KEYSTORE_PASSWORD in the environment \"release\" does not open the key"; exit 1; }
+          mkdir -p ~/.gradle
+          { echo "nemu.keystore=$RUNNER_TEMP/nemu.p12"; echo "nemu.keystorePassword=${PASSWORD//\\/\\\\}"; } >> ~/.gradle/gradle.properties
+      - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
+        with: { targets: aarch64-linux-android }
+      # rsvg-convert and resvg: the skins that are drawn into the APK
+      - run: sudo apt-get update && sudo apt-get install -y librsvg2-bin && cargo install --locked resvg
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with: { distribution: temurin, java-version: '21' }
+      # No cache: nothing that another run has left goes into a release.
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with: { cache-disabled: true }
+      - name: build
+        working-directory: app
+        env:
+          SENTRY_DSN: ${{ vars.SENTRY_DSN }}
+        run: ./gradlew --no-build-cache :android:assembleRelease "-Pnemu.sentryDsn=$SENTRY_DSN"
+      - name: check
+        run: |
+          apk=nemu-$VERSION.apk
+          mv app/android/build/outputs/apk/release/android-release.apk "$apk"
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          # Android takes updates only from this key.
+          "$tools/apksigner" verify --print-certs "$apk" | grep -q dd00bc087ecbc083011fa01eb575d599d114cf22f83e6c5359397f968874bf86
+          "$tools/aapt2" dump badging "$apk" | grep -q "versionName='$VERSION'"
+          # No firmware: it would be in assets/firmware.
+          if unzip -l "$apk" | grep -E 'assets/(firmware|bundled)|\.(mcusw|fls|image_|ppm_)'; then exit 1; fi
+          gzip -c app/android/build/outputs/mapping/release/mapping.txt > "mapping-$VERSION.txt.gz"
+      # What makes the traces in problem reports readable. Without a project at Sentry there are none.
+      - if: startsWith(vars.SENTRY_DSN, 'https://')
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ vars.SENTRY_ORG }}
+          SENTRY_PROJECT: ${{ vars.SENTRY_PROJECT }}
+        run: app/upload-mapping.sh "$PWD/nemu-$VERSION.apk"
+      - name: draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v$VERSION" "nemu-$VERSION.apk" "mapping-$VERSION.txt.gz" --draft --target "$GITHUB_SHA" \
+            --title "Nemu $VERSION" --notes-file "docs/releases/$VERSION.md"
+      - if: always()
+        run: rm -f "$RUNNER_TEMP/nemu.p12" ~/.gradle/gradle.properties

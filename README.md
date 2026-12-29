@@ -2,7 +2,7 @@
 
 nemu emulates classic Nokia mobile phones so their **real retail firmware** boots and runs unmodified. It exists for preservation and nostalgia. No firmware is or will be shipped with this project — supply your own dump, or follow a link that Nemu gives you to a place that has firmware (see docs/firmware-sourcing.md).
 
-Nemu is a work in progress without releases: it is published as code to read and build, not as a product to try. Things may change or break at any time.
+Nemu is an early test version. Things may change or break at any time.
 
 <img src="docs/pictures/2700-classic.png" alt="Nokia 2700 classic in Nemu" width="260"> <img src="docs/pictures/3310.png" alt="Nokia 3310 in Nemu" width="260">
 
@@ -17,7 +17,10 @@ Core idea: **one emulator, phones as data** (memory maps, LCD geometry, keypad m
 
 ## Install
 
-There is no release yet; build it yourself.
+- **Android** (10 or newer, 64-bit ARM): add `https://github.com/depau/nemu` in [Obtainium](https://obtainium.imranr.dev), or take the APK from the [releases](https://github.com/depau/nemu/releases). Obtainium also brings the updates.
+- **In a browser**, without installing anything: [depau.github.io/nemu/app](https://depau.github.io/nemu/app/)
+
+There are no packages for computers yet; build them yourself.
 
 - **Arch Linux:** `cd packaging/arch && makepkg -si`
 - **Debian, Ubuntu, Fedora:** the workflow `packages` makes a `.deb` and an `.rpm`, for systems with glibc 2.39 or newer. By hand: `./gradlew :desktop:createDistributable` in `app`, then `packaging/linux/package.sh deb .`
@@ -57,7 +60,7 @@ On x86-64 and ARM64, Nemu translates the phone's code while it runs, which makes
 
 ## CI
 
-`.github/workflows` is for GitHub Actions: tests for each change, on Linux, Windows, macOS and in Node, and packages without firmware for each tag. Tests that need firmware skip and say so.
+`.github/workflows` is for GitHub Actions: tests for each change, on Linux, Windows, macOS and in Node, packages without firmware for each tag, the web version for each change, and by hand the release for Android. Tests that need firmware skip and say so.
 
 ## License
 
