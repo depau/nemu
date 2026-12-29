@@ -19,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -175,17 +176,18 @@ fun Condition(state: PhoneState, modifier: Modifier = Modifier) {
         PhoneState.OFF -> Icons.Power to scheme.onSurfaceVariant
         PhoneState.CRASHED -> Icons.Error to scheme.error
     }
-    SignLine(icon, colour, AnnotatedString(state.word), MaterialTheme.typography.labelLarge, modifier)
+    SignLine(icon, colour, AnnotatedString(state.word), MaterialTheme.typography.labelLarge, modifier, oneLine = true)
 }
 
-/** Without an icon it turns. Both grow with the text. */
+/** Without an icon it turns. Both grow with the text. With [oneLine] it gets smaller where it does not fit. */
 @Composable
-fun SignLine(icon: ImageVector?, colour: Color, text: AnnotatedString, style: TextStyle, modifier: Modifier = Modifier) {
+fun SignLine(icon: ImageVector?, colour: Color, text: AnnotatedString, style: TextStyle, modifier: Modifier = Modifier, oneLine: Boolean = false) {
     val size = with(LocalDensity.current) { 18.sp.toDp() }
     Row(modifier, Arrangement.spacedBy(9.dp)) {
         if (icon != null) Icon(icon, null, Modifier.size(size), colour)
         else CircularProgressIndicator(Modifier.size(size), colour, strokeWidth = 2.dp)
-        Text(text, style = style)
+        if (oneLine) Text(text, style = style, maxLines = 1, softWrap = false, autoSize = TextAutoSize.StepBased(6.sp, style.fontSize))
+        else Text(text, style = style)
     }
 }
 

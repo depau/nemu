@@ -64,7 +64,9 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CoroutineScope
@@ -603,7 +605,7 @@ private fun PhoneStrip(phones: List<RunningPhone>, store: Store) = Surface(color
                 val skins = store.skins(phone.model)
                 Surface(item.open, shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
                     Row(
-                        Modifier.width(172.dp).padding(horizontal = 10.dp, vertical = 6.dp),
+                        Modifier.width(with(LocalDensity.current) { 172.sp.toDp() }).padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Box(Modifier.size(20.dp, 48.dp), Alignment.Center) {
