@@ -296,7 +296,7 @@ class PhoneActivity : NemuActivity() {
         app.away.resumed(this)
         showOverLock()
         controllers.listen(true)
-        val filter = IntentFilter(PIP_ACTION)
+        val filter = IntentFilter(PIP_ACTION).apply { addDataScheme("nemu") }
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(pipReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
         else registerReceiver(pipReceiver, filter)
         addOnPictureInPictureModeChangedListener { info ->
@@ -304,12 +304,12 @@ class PhoneActivity : NemuActivity() {
             small = info.isInPictureInPictureMode
             app.away.windowSmall(this, small)
             screen?.keypad?.releaseAll()
-            if (small) {
+            if (small && !was) {
                 pipPhoneId = phoneId
                 pipName = null
                 app.away.pip = phoneId
                 known = null
-            } else if (was) {
+            } else if (was && !small) {
                 // It showed another phone: open that phone's window.
                 val target = pipPhoneId
                 pipPhoneId = phoneId

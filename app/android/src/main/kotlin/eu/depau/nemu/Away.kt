@@ -124,7 +124,7 @@ class Away(private val app: NemuApp, preferences: Preferences) : Leaving(prefere
     }
 
     private fun visibleAgain() {
-        app.shown = windows[activity]?.takeIf { it.started && !it.small }?.phoneId
+        app.shown = activity?.let(windows::get)?.takeIf { it.started && !it.small }?.phoneId
             ?: windows.values.firstOrNull { it.started && !it.small && it.phoneId != null }?.phoneId
             ?: pip
         val now = windows.any { (_, window) -> window.started && !window.small }
