@@ -25,17 +25,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.core.content.edit
+import kotlin.math.abs
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** That a phone is on. Still so at the next start of the app if Android has ended it. */
-private const val RUNNING = "running"
+/** The phones that were on. Still so at the next start of the app if Android has ended it. */
+private const val RUNNING = "running_phones"
 
 /** So long before an alarm the phone goes on, to set its clock and to ring by itself. */
 private const val EARLY = 2 * 60_000L
 
-/** Decides whether the phone runs while the user is elsewhere, and what keeps this process and the device
+/** Decides whether each phone runs while the user is elsewhere, and what keeps this process and the device
  *  awake for that. Everything here is for the UI thread. */
 class Away(private val app: NemuApp, preferences: Preferences) : Leaving(preferences) {
     private val settings = app.getSharedPreferences("app", Context.MODE_PRIVATE)
@@ -44,48 +45,74 @@ class Away(private val app: NemuApp, preferences: Preferences) : Leaving(prefere
     private val alarms = app.getSystemService(AlarmManager::class.java)
     private val notifications = Notifications(app)
 
-    /** Keeps the processor awake until the phone stands still. */
+    /** Keeps the processor awake until the phones stand still. */
     private val awake = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "nemu:phone").apply { setReferenceCounted(false) }
+    private var holding = false
 
     /** The same for the moment between Android's alarm and the phone. */
     private val waking = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "nemu:alarm").apply { setReferenceCounted(false) }
 
     /** Nemu is on the screen, or its small window is. */
     var visible by mutableStateOf(false)
+        private set
+    private val started = mutableSetOf<Any>()
 
-    /** The activity, while there is one. */
+    /** The activity that was on the screen last. */
     var activity: Activity? = null
 
     private var screenOn by mutableStateOf(power.isInteractive)
 
-    private val alarm = Alarm()
-    private var ticking: Job? = null
-
-    /** The phone's alarm clock rings, and Android is locked: the phone is shown, but takes no keys. */
-    var overLock by mutableStateOf(false)
+    /** The phone whose alarm clock rings over the lock screen, or null. */
+    var overLockPhone by mutableStateOf<String?>(null)
         private set
-    private var ringing = false
+    val overLock get() = overLockPhone != null
 
-    /** The phone that was told whether to rest, and what. */
-    private var told: Pair<NativePhone, Boolean>? = null
+    /** What was told and scheduled for one phone. */
+    private class Watch(val alarm: Alarm = Alarm()) {
+        /** Whether the phone was told to rest, or null if it was not told yet. */
+        var told: Boolean? = null
+        var rested = false
 
-    private var rested = false
+        /** Until then the phone goes on for an alarm, whatever the settings say. */
+        var wokenUntil = 0L
 
-    /** Until then the phone goes on for an alarm, whatever the settings say. */
-    private var wokenUntil = 0L
+        /** When Android is to wake Nemu for its alarm, or 0. */
+        var set = 0L
+        var ringing = false
+        var tick: Job? = null
+    }
+    private val watches = mutableMapOf<String, Watch>()
 
-    /** When Android is to wake Nemu, or 0. */
-    private var set = 0L
+    /** The phones that were on when the process last knew. */
+    private val wasRunning = settings.getStringSet(RUNNING, emptySet())?.toSet().orEmpty()
 
-    /** Android ended Nemu while a phone was on. */
-    val ended = settings.getBoolean(RUNNING, false) && !(!background && swipedAway())
+    /** Android ended Nemu while this phone was on. */
+    fun ended(id: String) = id in wasRunning && !(!background && swipedAway())
 
     /** The user took Nemu out of the recent apps; without the background, that ends it at once. */
     private fun swipedAway() = Build.VERSION.SDK_INT >= 30 && app.getSystemService(ActivityManager::class.java)
         .getHistoricalProcessExitReasons(null, 0, 1).firstOrNull()?.reason == ApplicationExitInfo.REASON_USER_REQUESTED
 
-    private val phone get() = app.current?.phone
     override val hasWindow = app.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+
+    /** An activity is on the screen, or it is not. */
+    fun started(who: Any, on: Boolean) {
+        if (on) started += who
+        else started -= who
+        val now = started.isNotEmpty()
+        if (now == visible) return
+        visible = now
+        // Android may end this process while the phones are in the background.
+        if (!now) app.open.forEach { it.phone.save() }
+    }
+
+    fun resumed(who: Activity) {
+        activity = who
+    }
+
+    fun gone(who: Activity) {
+        if (activity === who) activity = null
+    }
 
     fun begin() {
         look()
@@ -101,12 +128,14 @@ class Away(private val app: NemuApp, preferences: Preferences) : Leaving(prefere
         }, filter)
         app.scope.launch {
             snapshotFlow {
-                val phone = phone
-                val status = phone?.status
-                // Without what changes all the time, such as the speed.
-                val state = listOf(status?.state, status?.sounds, status?.rests, status?.pausedByUser, status?.rings, status?.saveError,
-                    status?.recordingMs?.let { it > 0 }, status?.videoSaving)
-                listOf(phone, phone?.name, state, phone?.files?.copying, visible, background, screenOff)
+                app.open.map { open ->
+                    val phone = open.phone
+                    val status = phone.status
+                    // Without what changes all the time, such as the speed.
+                    val state = listOf(status.state, status.sounds, status.rests, status.pausedByUser, status.rings, status.saveError,
+                        status.recordingMs?.let { it > 0 }, status.videoSaving)
+                    listOf(phone.id, phone, phone.name, state, phone.files.copying)
+                } + listOf(visible, background, screenOff, app.shown)
             }.collect { arrange() }
         }
     }
@@ -132,152 +161,201 @@ class Away(private val app: NemuApp, preferences: Preferences) : Leaving(prefere
         }
     }
 
-    /** The phone with its state, if it is on. */
-    private fun on(): Pair<NativePhone, PhoneStatus>? = phone?.let { it to it.status }?.takeIf { it.second.state.on }
-
     /** Behind another app it finishes this first. */
     private fun recording(status: PhoneStatus) = status.recordingMs > 0 || status.videoSaving
 
     private fun busy(phone: NativePhone, status: PhoneStatus) = status.state == PhoneState.STARTING || phone.files.copying || recording(status)
 
-    /** While the user is elsewhere, a service keeps this process, and says that a phone is on. */
+    /** While the user is elsewhere, a service keeps this process, and says that the phones are on. */
     val needsService: Boolean
-        get() {
-            val phone = phone ?: return false
+        get() = app.open.any { open ->
+            val phone = open.phone
             val status = phone.status
-            if (status.videoSaving) return true
-            if (!status.state.on) return false
+            if (status.videoSaving) true
+            else if (!status.state.on) false
             // Over the lock screen it is on the screen only for as long as it rings, and could not start again then.
-            return (!visible || keyguard.isKeyguardLocked) && (background || busy(phone, status) || System.currentTimeMillis() < wokenUntil)
+            else (!visible || keyguard.isKeyguardLocked) &&
+                (background || busy(phone, status) || System.currentTimeMillis() < (watches[phone.id]?.wokenUntil ?: 0L))
         }
 
-    /** Do all that follows from where the user is, what the settings say, and what the phone does. */
+    /** Do all that follows from where the user is, what the settings say, and what each phone does. */
     private fun arrange() {
-        val current = on()
-        if (settings.getBoolean(RUNNING, false) != (current != null)) settings.edit { putBoolean(RUNNING, current != null) }
-        ring(current)
-        if (current == null) {
-            told?.let { (phone, rests) -> if (rests && phone === this.phone) phone.rest(false) }
-            told = null
-            awake.release()
-        } else {
-            val (phone, status) = current
-            phone.seen = visible
-            val rests = !phone.files.copying && !recording(status) && if (!screenOn) !background || !screenOff
-                else !visible && !background && !busy(phone, status)
-            if (told != phone to rests) {
-                told = phone to rests
-                Log.i("nemu", if (rests) "the phone is to rest" else "the phone is to go on")
-                phone.rest(rests)
-            }
-            // The device must not sleep before the phone is saved and stands still.
-            if (screenOn || status.rests) awake.release() else awake.acquire()
-            if (status.rests != rested) Log.i("nemu", if (status.rests) "it is saved and rests" else "it goes on")
-            rested = status.rests
+        val open = app.open
+        val ids = open.map { it.phone.id }.toSet()
+        for (id in watches.keys - ids) {
+            val watch = watches.remove(id) ?: continue
+            watch.tick?.cancel()
+            if (watch.set != 0L) alarms.cancel(alarmIntent(id))
+            notifications.endAlarm(app.slot(id))
+            if (overLockPhone == id) lockScreen(null)
         }
-        schedule(current)
+        val running = open.filter { it.phone.status.state.on }.map { it.phone.id }.toSet()
+        if (settings.getStringSet(RUNNING, emptySet()) != running) settings.edit { putStringSet(RUNNING, running) }
+        var needWake = false
+        for (entry in open) {
+            val phone = entry.phone
+            val status = phone.status
+            val watch = watches.getOrPut(phone.id) { Watch() }
+            ring(phone, watch)
+            if (!status.state.on) {
+                if (watch.told == true) phone.rest(false)
+                watch.told = null
+            } else {
+                phone.seen = app.shown == phone.id
+                val rests = !phone.files.copying && !recording(status) && if (!screenOn) !background || !screenOff
+                    else !visible && !background && !busy(phone, status)
+                if (watch.told != rests) {
+                    watch.told = rests
+                    Log.i("nemu", if (rests) "${phone.name} is to rest" else "${phone.name} is to go on")
+                    phone.rest(rests)
+                }
+                // The device must not sleep before the phone is saved and stands still.
+                if (!screenOn && !status.rests) needWake = true
+                if (status.rests != watch.rested) Log.i("nemu", if (status.rests) "it is saved and rests" else "it goes on")
+                watch.rested = status.rests
+            }
+            schedule(phone, watch)
+        }
+        if (needWake && !holding) {
+            awake.acquire()
+            holding = true
+        } else if (!needWake && holding) {
+            awake.release()
+            holding = false
+        }
         PhoneService.arrange(app)
     }
 
+    private fun alarmIntent(id: String) = PendingIntent.getBroadcast(
+        app, app.slot(id),
+        Intent(app, AlarmReceiver::class.java).putExtra(PHONE, id).setData(Uri.parse("nemu://phone/$id")),
+        PendingIntent.FLAG_IMMUTABLE,
+    )
+
     /** Let Android wake Nemu for the alarm clock of a phone that stands still. */
-    private fun schedule(current: Pair<NativePhone, PhoneStatus>?) {
-        val at = current?.second?.run {
+    private fun schedule(phone: NativePhone, watch: Watch) {
+        val at = phone.status.run {
             // One that the user has paused is not woken. He is only told.
             rings?.let { if (pausedByUser) it else if (rests) it - EARLY else 0L }
         }?.takeIf { it > System.currentTimeMillis() } ?: 0L // one that is over is not told twice
         // The phone rounds.
-        if (at == set || set != 0L && at != 0L && kotlin.math.abs(at - set) < 2000) return
-        set = at
-        val intent = PendingIntent.getBroadcast(app, 0, Intent(app, AlarmReceiver::class.java), PendingIntent.FLAG_IMMUTABLE)
+        if (at == watch.set || watch.set != 0L && at != 0L && abs(at - watch.set) < 2000) return
+        watch.set = at
+        val intent = alarmIntent(phone.id)
         if (at == 0L) return alarms.cancel(intent)
         try {
             alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, intent)
-            Log.i("nemu", "Android wakes Nemu in ${(at - System.currentTimeMillis()) / 1000} s")
+            Log.i("nemu", "Android wakes Nemu for ${phone.name} in ${(at - System.currentTimeMillis()) / 1000} s")
         } catch (e: SecurityException) { // the user can forbid it on Android 12
             Log.w("nemu", "no alarm", e)
         }
     }
 
-    /** Android has woken Nemu. */
-    fun wake() {
-        set = 0
-        val (phone, status) = on() ?: return
+    /** Android has woken Nemu for the alarm of one phone. */
+    fun wake(id: String) {
+        val phone = app.opened(id)?.phone ?: return
+        val watch = watches.getOrPut(id) { Watch() }
+        watch.set = 0
+        val status = phone.status
         val rings = status.rings ?: return
-        if (status.pausedByUser) return notifications.pausedAlarm(phone.name, rings)
-        Log.i("nemu", "the phone goes on for its alarm")
+        if (status.pausedByUser) return notifications.pausedAlarm(id, phone.name, rings)
+        Log.i("nemu", "${phone.name} goes on for its alarm")
         waking.acquire(10_000) // until the phone has said that it does not rest any more
-        wokenUntil = rings + 140_000
+        watch.wokenUntil = rings + 140_000
         // The phone itself sees how near the alarm is, and rests again when it is over.
         phone.rest(false)
-        phone.rest(told?.second == true)
+        phone.rest(watch.told == true)
         PhoneService.arrange(app)
     }
 
-    /** A sound that begins now is the alarm clock of the phone. */
-    val expectsAlarm get() = alarm.expected(System.currentTimeMillis())
+    /** A sound that begins now is the alarm clock of this phone. */
+    fun expectsAlarm(id: String) = watches.getOrPut(id) { Watch() }.alarm.expected(System.currentTimeMillis())
 
-    private fun ring(current: Pair<NativePhone, PhoneStatus>?) {
-        alarm.hear(current?.second?.rings, current?.second?.sounds == true, System.currentTimeMillis())
-        val rings = alarm.rings && current != null
-        if (rings && ticking?.isActive != true) ticking = app.scope.launch {
+    private fun ring(phone: NativePhone, watch: Watch) {
+        val status = phone.status
+        val now = System.currentTimeMillis()
+        watch.alarm.hear(status.rings, status.sounds, now)
+        val rings = watch.alarm.rings && status.state.on
+        if (rings && watch.tick?.isActive != true) watch.tick = app.scope.launch {
             // It is over when nothing happens any more.
-            while (ringing) {
+            while (watch.ringing) {
                 delay(500)
                 arrange()
             }
         }
-        if (rings == ringing) return
-        ringing = rings
-        Log.i("nemu", if (rings) "the alarm clock rings" else "the alarm clock is quiet")
+        if (rings == watch.ringing) return
+        watch.ringing = rings
+        Log.i("nemu", if (rings) "the alarm clock of ${phone.name} rings" else "the alarm clock of ${phone.name} is quiet")
         val locked = keyguard.isKeyguardLocked || !screenOn
-        if (rings && locked) lockScreen(true)
-        val seen = visible && app.pages.page == Page.Running
-        if (rings && (!seen || locked)) notifications.alarm(current.first.name, alarm.due, locked) else notifications.endAlarm()
-        if (!rings) lockScreen(false)
+        if (rings && locked) lockScreen(phone.id)
+        val seen = visible && app.shown == phone.id
+        if (rings && (!seen || locked)) notifications.alarm(phone.id, phone.name, watch.alarm.due, locked) else notifications.endAlarm(app.slot(phone.id))
+        if (!rings && overLockPhone == phone.id) lockScreen(null)
     }
 
     /** Show the phone over Android's lock screen while it rings. */
-    private fun lockScreen(on: Boolean) {
-        overLock = on
+    private fun lockScreen(phone: String?) {
+        overLockPhone = phone
         activity?.let(::showOverLock)
     }
 
     fun showOverLock(activity: Activity) {
-        activity.setShowWhenLocked(overLock)
-        activity.setTurnScreenOn(overLock)
+        val on = overLockPhone != null
+        activity.setShowWhenLocked(on)
+        activity.setTurnScreenOn(on)
     }
 
     /** Let the user unlock Android, to use the phone. */
     fun unlock() {
         val activity = activity ?: return
         keyguard.requestDismissKeyguard(activity, object : KeyguardManager.KeyguardDismissCallback() {
-            override fun onDismissSucceeded() = lockScreen(false)
+            override fun onDismissSucceeded() = lockScreen(null)
         })
     }
 
     /** The user is told something about the phone while it is not on the screen. */
-    fun notice(name: String, text: String): Boolean {
-        if (visible) return false
-        notifications.notice(name, text)
+    fun notice(id: String, text: String): Boolean {
+        if (visible && app.shown == id) return false
+        val phone = app.opened(id)?.phone ?: return false
+        notifications.notice(id, phone.name, text)
         return true
     }
 }
 
+/** The name of the phone in intents that belong to one. */
+internal const val PHONE = "phone"
+
 /** Android's alarm for the alarm clock of a phone. */
 class AlarmReceiver : BroadcastReceiver() {
-    override fun onReceive(c: Context, i: Intent) = (c.applicationContext as NemuApp).away.wake()
+    override fun onReceive(c: Context, i: Intent) {
+        val app = c.applicationContext as NemuApp
+        val id = i.getStringExtra(PHONE).orEmpty()
+        app.scope.launch {
+            app.prepare()
+            if (app.opened(id) == null) app.phones.find(id)?.let { app.start(it) }
+            app.away.wake(id)
+        }
+    }
 }
 
 /** The buttons of the notification and of the small window that work at once. */
 class Actions : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {
-        (c.applicationContext as NemuApp).current?.phone?.pause(i.action == PAUSE)
+        val app = c.applicationContext as NemuApp
+        val id = i.getStringExtra(PHONE)
+        val phone = if (id != null) app.opened(id)?.phone else app.open.firstOrNull()?.phone
+        phone?.pause(i.action == PAUSE)
     }
 
     companion object {
         private const val PAUSE = "eu.depau.nemu.PAUSE"
-        private const val RESUME = "eu.depau.nemu.RESUME"
-        fun intent(c: Context, pause: Boolean): PendingIntent =
-            PendingIntent.getBroadcast(c, 0, Intent(c, Actions::class.java).setAction(if (pause) PAUSE else RESUME), PendingIntent.FLAG_IMMUTABLE)
+        private const val RESUME = "eu.depau.nemu.RESUME_PHONE"
+        fun intent(c: Context, phone: String, pause: Boolean): PendingIntent =
+            PendingIntent.getBroadcast(
+                c, 0,
+                Intent(c, Actions::class.java).setAction(if (pause) PAUSE else RESUME)
+                    .setData(Uri.parse("nemu://phone/$phone")).putExtra(PHONE, phone),
+                PendingIntent.FLAG_IMMUTABLE,
+            )
     }
 }

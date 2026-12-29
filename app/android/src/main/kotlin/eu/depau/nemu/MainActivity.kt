@@ -89,8 +89,11 @@ class MainActivity : ComponentActivity() {
         const val RESUME = "eu.depau.nemu.RESUME_AND_OPEN"
         const val TURN_OFF = "eu.depau.nemu.TURN_OFF"
 
-        fun intent(c: Context, action: String): PendingIntent =
-            PendingIntent.getActivity(c, 0, Intent(c, MainActivity::class.java).setAction(action), PendingIntent.FLAG_IMMUTABLE)
+        fun intent(c: Context, action: String, phone: String? = null): PendingIntent {
+            val i = Intent(c, MainActivity::class.java).setAction(action)
+            if (phone != null) i.setData(Uri.parse("nemu://phone/$phone")).putExtra(PHONE, phone)
+            return PendingIntent.getActivity(c, 0, i, PendingIntent.FLAG_IMMUTABLE)
+        }
     }
 
     private val app get() = application as NemuApp
@@ -236,7 +239,7 @@ class MainActivity : ComponentActivity() {
     )
 
     /** Give the phone the camera of this device while its own is on, and only while Nemu is on the screen. */
-    private suspend fun film() = snapshotFlow { app.current?.phone?.takeIf { it.status.wantsCamera } }.collectLatest { phone ->
+    private suspend fun film() = snapshotFlow { app.selectedPhone?.phone?.takeIf { it.status.wantsCamera } }.collectLatest { phone ->
         if (phone == null) {
             refused -= Manifest.permission.CAMERA
         } else if (may(Manifest.permission.CAMERA, "Nemu may not use the camera.")) {
@@ -246,7 +249,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /** The same with the microphone. A phone that hears nothing goes on, too. */
-    private suspend fun listen() = snapshotFlow { app.current?.phone?.takeIf { it.status.wantsMicrophone } }.collectLatest { phone ->
+    private suspend fun listen() = snapshotFlow { app.selectedPhone?.phone?.takeIf { it.status.wantsMicrophone } }.collectLatest { phone ->
         if (phone == null) {
             refused -= Manifest.permission.RECORD_AUDIO
         } else if (may(Manifest.permission.RECORD_AUDIO, "Nemu may not use the microphone. The phone hears silence.")) {
@@ -266,7 +269,7 @@ class MainActivity : ComponentActivity() {
 
     /** Tell Android whether leaving Nemu now leads to the small window, and what it needs for that. */
     private fun arrangeWindow() {
-        val phone = app.current?.phone
+        val phone = app.selectedPhone?.phone
         val state = phone?.status?.state
         if (!app.away.hasWindow) return
         val wanted = app.away.floats && !choosing && (state?.awake == true || state == PhoneState.STARTING)
@@ -288,7 +291,7 @@ class MainActivity : ComponentActivity() {
         val builder = PictureInPictureParams.Builder()
             .setAspectRatio(Rational((shape * 1000).roundToInt(), 1000))
             .setSourceRectHint(from.takeUnless { it.isEmpty })
-            .setActions(listOf(RemoteAction(icon, label, label, Actions.intent(this, !paused))))
+            .setActions(listOf(RemoteAction(icon, label, label, Actions.intent(this, app.shown ?: app.selected.orEmpty(), !paused))))
         if (Build.VERSION.SDK_INT >= 31) builder.setAutoEnterEnabled(wanted).setSeamlessResizeEnabled(false)
         leavesToWindow = wanted
         return builder.build()
@@ -300,7 +303,7 @@ class MainActivity : ComponentActivity() {
         super.onUserLeaveHint()
         // From Android 12 on it does this itself.
         if (Build.VERSION.SDK_INT >= 31 || !leavesToWindow) return
-        val phone = app.current?.phone ?: return
+        val phone = app.selectedPhone?.phone ?: return
         try {
             enterPictureInPictureMode(params(true, false, displayAt.run { Rect(left.toInt(), top.toInt(), right.toInt(), bottom.toInt()) }, phone.model.shape))
         } catch (e: IllegalStateException) {
@@ -317,8 +320,10 @@ class MainActivity : ComponentActivity() {
 
     /** What a notification asks for. */
     private fun obey(intent: Intent) {
-        val phone = app.current?.phone?.takeIf { it.status.state.on } ?: return
         if (intent.action !in setOf(OPEN, RESUME, TURN_OFF)) return
+        val id = intent.getStringExtra(PHONE)
+        if (id != null) app.selected = id
+        val phone = (if (id != null) app.opened(id) else app.selectedPhone)?.phone?.takeIf { it.status.state.on } ?: return
         app.pages.go(Page.Running)
         if (intent.action == RESUME) phone.pause(false)
         if (intent.action == TURN_OFF) turnOff = true
@@ -352,7 +357,7 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) shareOf(intent)
         setContent {
             NemuTheme {
-                val current = app.current
+                val current = app.selectedPhone
                 val screen = remember(current) {
                     current?.let { PhoneScreenState(it.phone, app.preferences, app.haptics) }.also {
                         screen = it
@@ -378,21 +383,25 @@ class MainActivity : ComponentActivity() {
         val pages = app.pages
         val scope = rememberCoroutineScope()
         val status = screen?.phone?.status ?: PhoneStatus()
-        var asked by remember { mutableStateOf<Entry?>(null) }
-        fun start(entry: Entry) = pages.work(null, "The phone storage could not be saved") {
+        var restart by remember { mutableStateOf<String?>(null) }
+        fun start(entry: Entry) = pages.work(null, "The phone was not started") {
             try {
                 app.start(entry)
             } catch (e: Refused) {
-                throw Refused("${e.reason}. ${app.current?.phone?.name ?: "The phone"} stays on")
+                throw Refused("${e.reason}.")
             }
         }
         val ways = Ways(
-            start = { if (status.state.on && screen?.phone?.name != null && app.current?.phone?.id != it.id) asked = it else start(it) },
-            open = { pages.go(Page.Running) },
-            home = { pages.go(Page.Home) },
-            restart = {
+            start = { start(it) },
+            open = { entry ->
+                app.selected = entry.id
                 pages.go(Page.Running)
-                screen?.question = Question.RESTART
+            },
+            home = { pages.go(Page.Home) },
+            restart = { entry ->
+                app.selected = entry.id
+                pages.go(Page.Running)
+                restart = entry.id
             },
             pick = ::pick,
             look = { look(true) },
@@ -409,6 +418,9 @@ class MainActivity : ComponentActivity() {
             realTexts = app.realTexts.ways,
         )
         val runs = pages.page == Page.Running
+        LaunchedEffect(runs, app.away.visible, app.selected) {
+            app.shown = if (runs && app.away.visible) app.selected else null
+        }
         // Before Android 12, leaving from Home would end the activity.
         BackHandler(pages.page != Page.Home || Build.VERSION.SDK_INT < 31) {
             if (runs && screen?.covered == true) scope.launch { screen.openPanel(false) } else if (!pages.back()) moveTaskToBack(true)
@@ -416,6 +428,12 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(turnOff, screen) {
             if (turnOff && screen != null) screen.question = Question.TURN_OFF
             turnOff = false
+        }
+        LaunchedEffect(restart, screen) {
+            if (restart != null && app.selected == restart && screen != null) {
+                screen.question = Question.RESTART
+                restart = null
+            }
         }
         val state = status.state
         // Off or crashed, there is nothing to look at; the notice waits in the app.
@@ -455,20 +473,13 @@ class MainActivity : ComponentActivity() {
             WithControls(controls!!, screen) {
                 PhoneScreen(
                     screen, app.phones.skins(screen.phone.model), { docks }, ways.home,
-                    { pages.go(Page.PhoneSettings(app.current!!.phone.id)) }, { pages.skins(screen.phone::wear) },
+                    { pages.go(Page.PhoneSettings(app.selected.orEmpty())) }, { pages.skins(screen.phone::wear) },
                     { pages.browse(screen.phone, ways, it) }, pages.browser, ::save, nemu = { pages.go(Page.Settings) },
-                    live = { hardware -> app.phones.all.find { it.id == app.current?.phone?.id }?.let { LiveCards(it, screen.phone, pages, app.phones, hardware) } },
+                    live = { hardware -> app.phones.all.find { it.id == app.selected }?.let { LiveCards(it, screen.phone, pages, app.phones, hardware) } },
                 )
             }
         }
         controls?.takeIf { it.showKeys }?.let { KeyboardDialog(listOf(screen!!.phone.model)) { it.showKeys = false } }
-        asked?.let { entry ->
-            Ask(
-                "Start ${entry.name}?", "Only one phone runs at a time, so ${screen?.phone?.name} is turned off. " +
-                    "Open apps and unfinished text there are lost.", "Start", { asked = null },
-            ) { start(entry) }
-        }
-
         app.realTexts.question?.let { (to, text) ->
             AlertDialog(
                 { app.realTexts.answer(false) },
@@ -493,11 +504,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        app.away.visible = true
+        app.away.started(this, true)
     }
 
     override fun onResume() {
         super.onResume()
+        app.away.resumed(this)
         app.away.look()
         app.toldLocation()
     }
@@ -535,10 +547,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        // One that another has replaced stops after that has started.
-        if (!isChangingConfigurations && app.away.activity === this) app.away.visible = false
+        if (!isChangingConfigurations) {
+            if (!isFinishing) app.selectedPhone?.phone?.save()
+            app.away.started(this, false)
+        }
         screen?.keypad?.releaseAll()
-        if (!isChangingConfigurations && !isFinishing) app.current?.phone?.save()
     }
 
     override fun onDestroy() {
@@ -547,8 +560,9 @@ class MainActivity : ComponentActivity() {
         if (app.away.activity === this) app.away.activity = null
         // Swiped away. In the background the phone goes on.
         if (isFinishing && !app.away.background) app.scope.launch {
+            val phone = app.selectedPhone?.phone ?: return@launch
             try {
-                app.close()
+                app.close(phone)
             } catch (e: Refused) {
                 println("not saved: ${e.reason}") // it stays on, and says so when the user comes back
             }

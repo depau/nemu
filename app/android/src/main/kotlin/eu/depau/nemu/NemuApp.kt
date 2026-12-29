@@ -20,6 +20,7 @@ import android.net.NetworkRequest
 import android.os.Build
 import android.telephony.TelephonyManager
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -58,15 +59,32 @@ class NemuApp : Application() {
 
     val realTexts by lazy { RealTexts(this) }
 
-    val haptics by lazy { KeyHaptics(this, preferences) { current?.device?.vibrates == true } }
+    val haptics by lazy { KeyHaptics(this, preferences) { shown?.let { opened[it] }?.device?.vibrates == true } }
 
     /** What happens while the user is elsewhere. */
     lateinit var away: Away
         private set
-    private var opened by mutableStateOf<OpenPhone?>(null)
 
-    /** The only phone that can be on. None after it was deleted. */
-    val current get() = opened?.takeIf { phones.running(it.phone.id) === it.phone }
+    /** The phones that are open in this process. Several may run at once. */
+    val opened = mutableStateMapOf<String, OpenPhone>()
+
+    /** Those that are still there, in the order they were opened. */
+    val open: List<OpenPhone> get() = opened.values.filter { phones.running(it.phone.id) === it.phone }
+
+    fun opened(id: String): OpenPhone? = opened[id]?.takeIf { phones.running(it.phone.id) === it.phone }
+
+    /** The phone whose window is on the screen. None if no phone is. */
+    var shown by mutableStateOf<String?>(null)
+
+    /** The phone that the only window shows, until each phone has a window of its own. */
+    var selected by mutableStateOf<String?>(null)
+    val selectedPhone get() = selected?.let { opened(it) }?.takeIf { phones.running(it.phone.id) === it.phone }
+
+    /** A small number for each phone, for its notification and its alarm. */
+    private val slotOf = mutableMapOf<String, Int>()
+    private var nextSlot = 0
+    fun slot(id: String): Int = slotOf.getOrPut(id) { nextSlot++ }
+
     private var isSetUp = false
 
     /** What the page about Nemu shows, and where problems are reported. */
@@ -146,7 +164,7 @@ class NemuApp : Application() {
         phones.quickStart(preferences.boolean(QUICK_START, false))
         away.begin()
         withContext(Dispatchers.IO) { picked(this@NemuApp).deleteRecursively() } // left over from the last time
-        phones.last?.let { start(it, away.ended) }
+        phones.last?.let { start(it, away.ended(it.id)) }
         ready.complete(Unit)
         followNetworks()
         scope.launch { realTexts.follow() }
@@ -192,31 +210,37 @@ class NemuApp : Application() {
                     combine(battery, headset) { power, headphones -> Triple(power.first, power.second, headphones) }
                         .collect { (level, charger, headphones) -> phones.setDevice(level, signal, charger, headphones) }
                 }
-                snapshotFlow { current?.phone?.status?.state?.on }.first { it == true }
+                snapshotFlow { open.any { it.phone.status.state.on } }.first { it }
             }
         } finally {
             audio.unregisterAudioDeviceCallback(changes)
         }
     }
 
-    /** Start a phone and show it. Another one that is on is saved and turned off before; if that fails, it
-     *  stays on, and this throws. [ended]: Android has ended Nemu while it was on. */
+    /** Start a phone and show it, beside the others that are on. [ended]: Android has ended Nemu while it was on. */
     suspend fun start(entry: Entry, ended: Boolean = false) {
-        if (current?.phone?.id != entry.id) {
-            close()
+        var open = opened(entry.id)
+        if (open == null) {
             lateinit var device: AndroidDevice
-            val phone = phones.open(entry) { handle -> AndroidDevice(this, handle, { away.expectsAlarm }) { away.notice(entry.name, it) }.also { device = it } }
-            opened = OpenPhone(phone, device)
+            val phone = phones.open(entry) { handle ->
+                AndroidDevice(this, handle, { away.expectsAlarm(entry.id) }) { away.notice(entry.id, it) }.also { device = it }
+            }
+            open = OpenPhone(phone, device)
+            opened[entry.id] = open
         }
         // Before it is saved again.
-        if (ended) current!!.phone.run { tell("Nemu was stopped while the phone was on. ${lost()}") }
-        current!!.phone.start()
+        if (ended) open.phone.run { tell("Nemu was stopped while the phone was on. ${lost()}") }
+        open.phone.start()
+        selected = entry.id
         pages.go(Page.Running)
     }
 
     /** Save the phone and turn it off. */
-    suspend fun close() {
-        phones.close(current?.phone ?: return)
+    suspend fun close(phone: NativePhone) {
+        phones.close(phone)
+        opened -= phone.id
+        if (selected == phone.id) selected = open.lastOrNull()?.phone?.id
+        if (shown == phone.id) shown = null
     }
 
     /** The firmware that came with a private build, as files that the native side can read. */
