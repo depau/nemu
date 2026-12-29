@@ -29,7 +29,8 @@ abstract class Licences @Inject constructor(private val exec: ExecOperations) : 
 
     private val texts = LinkedHashMap<String, Int>()
     private fun text(text: String) = texts.getOrPut(text.replace("\r\n", "\n").trim('\n')) { texts.size }
-    private fun shared(name: String) = text(root.file("app/licences/$name.txt").get().asFile.readText())
+    private fun textOf(name: String) = root.file("app/licences/$name.txt").get().asFile.readText()
+    private fun shared(name: String) = text(textOf(name))
 
     private fun entry(name: String, licence: String, texts: List<Int>, what: String = "", links: List<String> = emptyList(), copyright: String = "") =
         mapOf("name" to name, "licence" to licence, "texts" to texts.distinct(), "what" to what, "links" to links, "copyright" to copyright)
@@ -86,14 +87,19 @@ abstract class Licences @Inject constructor(private val exec: ExecOperations) : 
             val name = "${crate["name"]} ${crate["version"]}"
             val licence = crate["license"]?.toString() ?: throw GradleException("$name does not say its licence")
             val folder = File(crate["manifest_path"].toString()).parentFile
-            val files = folder.walk().maxDepth(2).filter { it.isFile }.sortedBy { it.path }.toList()
+            val files = folder.walk().maxDepth(2).filter { it.isFile && it.extension != "rs" }.sortedBy { it.path }.toList()
             fun named(vararg starts: String) = files.filter { file -> starts.any { file.name.uppercase().startsWith(it) } }.map { text(it.readText()) }
             // Where there is a choice, the text that most have in common. Where some must be together, all.
             val chosen = if (" AND " in licence) licence else licence.replace(Regex("[()]"), "").split(Regex(" OR |/")).map { it.trim() }.sortedBy { !it.startsWith("Apache-2.0") }.first()
             val texts = when (chosen) {
                 "Apache-2.0" -> listOf(shared("Apache-2.0")) + named("NOTICE")
                 "Apache-2.0 WITH LLVM-exception" -> listOf(shared("Apache-2.0"), shared("LLVM-exception")) + named("NOTICE")
-                else -> named("LICENSE", "LICENCE", "COPYING", "NOTICE").ifEmpty { throw GradleException("$name ($licence) has no text of its licence") }
+                else -> named("LICENSE", "LICENCE", "COPYING", "NOTICE").ifEmpty {
+                    if (chosen != "MIT") throw GradleException("$name ($licence) has no text of its licence")
+                    // Some for macOS come without it. It is always the same but for the names.
+                    val who = (crate["authors"] as? List<*>)?.joinToString()?.ifEmpty { null } ?: "the authors of ${crate["name"]}"
+                    listOf(text("Copyright (c) $who\n" + textOf("MIT").substringAfter('\n')))
+                }
             }
             entry(name, licence, texts, "A library for Rust.", listOfNotNull(crate["repository"]?.toString()))
         } + entry("Rust", "MIT OR Apache-2.0", listOf(shared("Apache-2.0")), "The standard library of the language.", listOf("https://www.rust-lang.org"))
