@@ -1102,7 +1102,7 @@ mod tests {
     #[test]
     fn a_call_cannot_send_a_phone_anywhere() {
         let mut a = Participant::new(Key::random(), Names::default());
-        let network = Network { address: [127, 0, 0, 10].into(), prefix: 24 };
+        let network = Network { address: [127, 0, 0, 10].into(), prefix: 24, vpn: false };
         a.doors.push((Door::open(network, [0]).unwrap(), None));
         for to in ["127.0.0.9:80", "127.0.0.9:28469", "127.0.0.9:28478", "127.0.1.9:28470", "127.0.0.10:28470"] {
             a.heard_of([1; 8], to.parse().unwrap());
@@ -1208,7 +1208,7 @@ mod tests {
     /// Addresses where nobody is do not keep others from being tried.
     #[test]
     fn every_place_gets_its_turn() {
-        let network = Network { address: [127, 0, 0, 1].into(), prefix: 24 };
+        let network = Network { address: [127, 0, 0, 1].into(), prefix: 24, vpn: false };
         let mut a = Participant::new(Key::random(), Names::default());
         a.doors.push((Door::open(network, [0]).unwrap(), None));
         let places: Vec<_> = (10..18).flat_map(|n| PORTS.map(move |p| SocketAddrV4::new([127, 0, 0, n].into(), p))).collect();
@@ -1231,7 +1231,7 @@ mod tests {
     /// An address that the user has entered is for the networks that he has allowed.
     #[test]
     fn nothing_is_dialled_outside_the_networks() {
-        for (networks, dials) in [(vec![], false), (vec![Network { address: [127, 0, 0, 1].into(), prefix: 8 }], true)] {
+        for (networks, dials) in [(vec![], false), (vec![Network { address: [127, 0, 0, 1].into(), prefix: 8, vpn: false }], true)] {
             let mut a = Participant::new(Key::random(), Names::default());
             for network in networks {
                 a.doors.push((Door::open(network, [0]).unwrap(), None));

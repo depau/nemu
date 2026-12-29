@@ -23,7 +23,7 @@ fn main() {
             Some(address) => reach.addresses.push(address.parse().unwrap()),
             None => {
                 let (address, prefix) = arg.split_once('/').expect("address/prefix");
-                reach.networks.push(Network { address: address.parse().unwrap(), prefix: prefix.parse().unwrap() });
+                reach.networks.push(Network { address: address.parse().unwrap(), prefix: prefix.parse().unwrap(), vpn: false });
             }
         }
     }

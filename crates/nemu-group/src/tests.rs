@@ -424,14 +424,14 @@ fn a_key_file_is_private() {
 #[test]
 fn a_phone_is_open_only_where_it_should_be() {
     // stands for a real network, which a test should not open anything in
-    let network = Network { address: random_here(), prefix: 24 };
+    let network = Network { address: random_here(), prefix: 24, vpn: false };
     let mut a = phone(&Key::random(), "a", 1);
     let port = a.group.port().unwrap();
     let open = |address: Ipv4Addr| PORTS.filter(|p| TcpStream::connect((address, *p)).is_ok()).count();
     let here = || TcpStream::connect((Network::here().address, port)).is_ok();
     assert_eq!((here(), open(network.address)), (true, 0));
     // the Internet, or everything, is no local network
-    let bad = [Network { address: [8, 8, 8, 8].into(), prefix: 24 }, Network { address: Ipv4Addr::UNSPECIFIED, prefix: 0 }];
+    let bad = [Network { address: [8, 8, 8, 8].into(), prefix: 24, vpn: false }, Network { address: Ipv4Addr::UNSPECIFIED, prefix: 0, vpn: false }];
     a.group.set_reach(Reach { networks: bad.to_vec(), addresses: vec![] });
     a.group.step(&mut a.bluetooth, 0);
     assert_eq!(open(network.address), 0);

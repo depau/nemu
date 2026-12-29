@@ -11,6 +11,8 @@ pub struct Network {
     pub address: Ipv4Addr,
     /// How many leading bits the addresses in it share.
     pub prefix: u8,
+    /// The server of a VPN often stands for the others, with an address of the network behind it.
+    pub vpn: bool,
 }
 
 /// Connections from one address that have not proved yet that they know the secret, and from
@@ -38,7 +40,7 @@ impl Network {
         };
         #[cfg(all(test, not(target_os = "linux")))]
         let address = Ipv4Addr::new(127, 0, 0, 9);
-        Network { address, prefix: 8 }
+        Network { address, prefix: 8, vpn: false }
     }
 
     /// Only addresses that the Internet does not reach: private ones, and those that devices
@@ -53,6 +55,11 @@ impl Network {
 
     pub(crate) fn contains(&self, address: Ipv4Addr) -> bool {
         (address.to_bits() ^ self.address.to_bits()) & self.mask() == 0
+    }
+
+    /// Can a connection from this address have come through it?
+    pub(crate) fn may_send(&self, from: Ipv4Addr) -> bool {
+        self.contains(from) || self.vpn && local(from)
     }
 
     pub(crate) fn broadcast(&self) -> Ipv4Addr {
@@ -130,7 +137,7 @@ impl Door {
     pub fn accept(&self) -> impl Iterator<Item = (TcpStream, Ipv4Addr)> + '_ {
         let new = std::iter::from_fn(|| self.listener.accept().ok()).take(AT_ONCE);
         let new = new.filter_map(|(stream, from)| Some((stream, *v4(from)?.ip())));
-        new.filter(|(_, from)| self.network.contains(*from))
+        new.filter(|(_, from)| self.network.may_send(*from))
     }
 }
 
@@ -192,12 +199,15 @@ mod tests {
 
     #[test]
     fn a_network_knows_its_addresses() {
-        let network = |address: [u8; 4], prefix| Network { address: address.into(), prefix };
+        let network = |address: [u8; 4], prefix| Network { address: address.into(), prefix, vpn: false };
         let home = network([192, 168, 1, 20], 24);
         assert!(home.contains([192, 168, 1, 200].into()) && !home.contains([192, 168, 2, 20].into()));
         assert_eq!(home.broadcast(), Ipv4Addr::new(192, 168, 1, 255));
         assert_eq!(network([172, 16, 5, 9], 20).broadcast(), Ipv4Addr::new(172, 16, 15, 255));
         assert!(home.is_local() && network([169, 254, 1, 1], 16).is_local() && network([100, 127, 0, 1], 10).is_local());
+        let vpn = Network { vpn: true, ..network([10, 61, 0, 2], 8) };
+        assert!(vpn.may_send([192, 168, 3, 231].into()) && !vpn.may_send([8, 8, 8, 8].into()));
+        assert!(!home.may_send([192, 168, 3, 231].into()));
         for (address, prefix) in [([8, 8, 8, 8], 24), ([100, 128, 0, 1], 10), ([192, 168, 1, 20], 32), ([10, 0, 0, 1], 0)] {
             assert!(!network(address, prefix).is_local(), "{address:?}/{prefix}");
         }

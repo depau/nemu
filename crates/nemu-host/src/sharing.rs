@@ -385,7 +385,7 @@ impl Sharing {
     /// Look for other devices of the range at this address, too.
     pub fn enter(&self, address: &str) -> Result<(), String> {
         let address: Option<Ipv4Addr> = address.trim().parse().ok();
-        let vpn = |a: &Ipv4Addr| within(&Network { address: [100, 64, 0, 0].into(), prefix: 10 }, *a);
+        let vpn = |a: &Ipv4Addr| within(&Network { address: [100, 64, 0, 0].into(), prefix: 10, vpn: false }, *a);
         let local = address.filter(|a| a.is_private() || a.is_link_local() || vpn(a));
         let address = local.ok_or("This is not an address in a local network.")?;
         self.edit(None, |s| {
@@ -607,7 +607,7 @@ mod tests {
     }
 
     fn net(id: &str, kind: &str, address: [u8; 4], prefix: u8) -> Net {
-        let network = Network { address: address.into(), prefix };
+        let network = Network { address: address.into(), prefix, vpn: false };
         Net { id: id.into(), name: id.to_uppercase(), kind: kind.into(), network }
     }
 

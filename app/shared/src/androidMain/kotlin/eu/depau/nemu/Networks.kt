@@ -63,9 +63,10 @@ class Networks(private val context: Context, private val canAskLocation: () -> B
             val about = manager.getNetworkCapabilities(network) ?: continue
             val links = manager.getLinkProperties(network) ?: continue
             val kind = when {
+                // First: a VPN also has the kinds of the networks below it.
+                about.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "vpn"
                 about.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
                 about.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
-                about.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "vpn"
                 else -> continue
             }
             val inet = links.linkAddresses.firstNotNullOfOrNull { it.address as? Inet4Address } ?: continue

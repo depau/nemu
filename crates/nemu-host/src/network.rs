@@ -90,7 +90,7 @@ fn whole(address: Ipv4Addr, prefix: u8, kind: &str) -> Option<Network> {
         [172, ..] => 12,
         _ => 16,
     };
-    Some(Network { address, prefix })
+    Some(Network { address, prefix, vpn: kind == "vpn" })
 }
 
 /// Private addresses, and those of 100.64.0.0/10, which VPNs use. So do providers of mobile data,
