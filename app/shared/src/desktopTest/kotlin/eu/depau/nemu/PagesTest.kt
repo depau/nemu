@@ -9,6 +9,7 @@ import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasToggleAction
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onLast
@@ -56,6 +57,29 @@ class PagesTest {
 
     private fun ComposeUiTest.answer(verb: String) = onNode(hasText(verb) and hasAnyAncestor(isDialog())).performClick()
     private fun settings(test: suspend ComposeUiTest.() -> Unit) = show(Page.PhoneSettings("snake"), test = test)
+
+    @Test fun cancelledNetworkIsNotAskedAgainButCanBeAllowed() {
+        val first = Net("wifi:test-cancel", "Test network", "wifi", "192.168.3.2")
+        val second = Net("wifi:test-other", "Other network", "wifi", "192.168.4.2")
+        fun linked(networks: List<Net>) = Linked("Device", true, true, networks, emptyList())
+        store.linked = linked(listOf(first, second))
+        show(Page.LinkedDevices) {
+            onNodeWithText("Test network · Wi-Fi").assertIsDisplayed()
+            answer("Cancel")
+            onNodeWithText("Other network · Wi-Fi").assertIsDisplayed()
+            answer("Cancel")
+            store.linked = linked(listOf(first.copy(address = "192.168.3.3"), second))
+            waitForIdle()
+            onNodeWithText("Connect with linked devices in this network?").assertDoesNotExist()
+            pages.go(Page.Home)
+            pages.go(Page.LinkedDevices)
+            waitForIdle()
+            onNodeWithText("Connect with linked devices in this network?").assertDoesNotExist()
+            onAllNodes(hasToggleAction())[1].performClick()
+            waitForIdle()
+            assertEquals(listOf("allow Test network true"), store.log)
+        }
+    }
 
     @Test fun pageSimplificationIsOptionalAndHiddenWithoutInternetSupport() {
         val supported = Model(RM561.id, RM561.name, RM561.width, RM561.height, RM561.keys, can = RM561.can + "simplifyPages")

@@ -36,6 +36,11 @@ private fun kind(kind: String) = when (kind) {
 private fun running(store: Store) = store.all.mapNotNull { store.running(it.id)?.let { phone -> it to phone } }
     .filter { it.second.status.state.on }
 
+/** Networks dismissed until Nemu starts again. */
+private val dismissedNetworks = mutableStateListOf<String>()
+
+private fun Net.questionKey() = id.ifEmpty { "$kind:$address" }
+
 /** The page about linked devices. */
 @Composable
 fun LinkedDevices(pages: Pages, store: Store, ways: Ways) {
@@ -124,12 +129,16 @@ fun LinkedDevices(pages: Pages, store: Store, ways: Ways) {
     }
 
     // A network that the user was not asked about, while the range is on.
-    LaunchedEffect(linked) {
+    LaunchedEffect(linked, question, dismissedNetworks.size) {
         val set = linked ?: return@LaunchedEffect
-        if (set.shared && set.on) set.networks.firstOrNull { it.allowed == null }?.let { question = it }
+        if (question == null && set.shared && set.on)
+            question = set.networks.firstOrNull { it.allowed == null && it.questionKey() !in dismissedNetworks }
     }
     question?.let { net ->
-        Ask("Connect with linked devices in this network?", null, "Allow", { question = null }, content = {
+        Ask("Connect with linked devices in this network?", null, "Allow", {
+            dismissedNetworks.add(net.questionKey())
+            question = null
+        }, content = {
             Text(if (net.kind == "sharing") net.name else "${net.name} · ${kind(net.kind)}", style = MaterialTheme.typography.titleMedium)
             Text(
                 if (net.kind == "vpn")
@@ -138,6 +147,7 @@ fun LinkedDevices(pages: Pages, store: Store, ways: Ways) {
             )
         }) {
             val asked = net
+            dismissedNetworks.add(asked.questionKey())
             question = null
             work("That did not work") { store.allowNetwork(asked, true) }
         }
