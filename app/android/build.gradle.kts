@@ -65,8 +65,8 @@ android {
         applicationId = "eu.depau.nemu"
         minSdk = 29
         targetSdk = 36
-        versionCode = 19
-        versionName = "0.1.18"
+        versionCode = 21
+        versionName = "0.1.20"
         // The firmware is not ours to give away.
         if (providers.gradleProperty("nemu.firmware").isPresent) versionNameSuffix = "-private"
         ndk { abiFilters += abi }
