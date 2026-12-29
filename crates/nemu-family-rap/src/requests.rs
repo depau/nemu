@@ -179,14 +179,13 @@ impl Requests {
             let next = self.clock.hear(now, body);
             self.open.extend(next.map(|(at, body)| Request::new(TIME, &body, State::At(at))));
         }
-        // It has to read the card first.
-        if *resource == TEXTS.0 && body.starts_with(&[0x15, 0x0A]) {
-            self.open.push(Request::new(TEXTS, &[0x14, 1, 0], State::At(now + self.clock.hz.millis(RETRY))));
-        }
-        // The phone has no centre when its record is not valid: an empty list answers 0, or
-        // 1 for a record that has no number. A valid one is 2, with the number behind it.
-        if *resource == TEXTS.0 && body.starts_with(&[0x15, 0]) && body.get(10).is_some_and(|c| *c != 2) {
-            self.open.push(Request::new(TEXTS, &CENTRE, State::At(now + self.clock.hz.millis(DELAY))));
+        if *resource == TEXTS.0 && body.starts_with(&[0x15]) {
+            if body[1..].starts_with(&[0x0A]) {
+                // It has to read the card first.
+                self.open.push(Request::new(TEXTS, &[0x14, 1, 0], State::At(now + self.clock.hz.millis(RETRY))));
+            } else if matches!(body[1..], [0 | 2, ..]) && !has_centre(body) {
+                self.open.push(Request::new(TEXTS, &CENTRE, State::At(now + self.clock.hz.millis(DELAY))));
+            }
         }
         // up to the end of the text, the rest is padding
         let has = |b: &Vec<u8>| body.windows(usize::from(b[3]) + 4).any(|w| *w == b[..w.len()]);
@@ -217,6 +216,19 @@ impl Requests {
         r.state = State::Sent;
         Some(r.message.clone())
     }
+}
+
+/// Is there a number in this answer about a message centre? Its block is 0x82, length, 2, length of the number. One
+/// without a number has only a name, or no blocks at all.
+fn has_centre(body: &[u8]) -> bool {
+    let mut blocks = body.get(11..).unwrap_or_default();
+    while let [kind, size, rest @ ..] = blocks {
+        if *kind == 0x82 && matches!(rest, [2, length, ..] if *length > 0) {
+            return true;
+        }
+        blocks = blocks.get(usize::from(*size).max(2)..).unwrap_or_default();
+    }
+    false
 }
 
 /// Read the first bytes of a permanent setting.
@@ -302,7 +314,10 @@ mod tests {
         requests.set_message_centre();
         requests.hear(0, &from_phone(MODE, &[0xF0, 0x15, 1]));
         assert_eq!(requests.due(DELAY_INSNS), Some(read));
-        requests.hear(0, &from_phone(2, &[0x15, 0, 1, 0x0B, 0x18, 1, 0xE0, 0, 0, 0xFF, 2, 0x82, 8, 2, 4, 3, 0x81, 0x36, 0x86]));
+        // as a 2700 answers with one: its number, no default receiver, no name
+        let mut centre = [&[0x15, 0, 1, 0x0B, 0x20, 1, 0xE0, 0, 0, 0xFF, 3][..], &[0x82, 8, 2, 4, 3, 0x81, 0x36, 0x86]].concat();
+        centre.extend([0x82, 8, 1, 2, 0, 0xFF, 0, 0, 0x81, 8, 2, 0, 0, 0, 0, 0]);
+        requests.hear(0, &from_phone(2, &centre));
         assert_eq!(requests.due(u64::MAX), None);
     }
 
