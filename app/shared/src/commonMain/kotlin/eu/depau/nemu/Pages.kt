@@ -112,6 +112,18 @@ class Pages(first: Page, private val scope: CoroutineScope) {
     private val before = ArrayDeque<Page>()
     val snackbar = SnackbarHostState()
 
+    /** The browser owns its back and forward entries. Other platforms keep the stack above. */
+    internal var navigation: ((Page, Boolean) -> Unit)? = null
+    internal var navigateBack: (() -> Unit)? = null
+
+    internal fun restore(to: Page) {
+        leave()
+        before.clear()
+        if (to == Page.Running) windowGone = false
+        page = to
+        closeFiles()
+    }
+
     /** What takes a moment, "Erasing…". */
     internal var busy by mutableStateOf<String?>(null)
 
@@ -202,6 +214,7 @@ class Pages(first: Page, private val scope: CoroutineScope) {
         if (to is Page.Tab || to == Page.Running) before.clear() else before += page
         page = to
         closeFiles()
+        navigation?.invoke(to, false)
     }
 
     /** They stay as long as the user is on one of the pages for firmware. */
@@ -219,6 +232,7 @@ class Pages(first: Page, private val scope: CoroutineScope) {
         while (page is Page.Installers || page is Page.Variants || page is Page.AllVersions || all && page is Page.AddFirmware)
             page = before.removeLastOrNull() ?: Page.Home
         closeFiles()
+        navigation?.invoke(page, true)
     }
 
     private fun leave() {
@@ -230,17 +244,24 @@ class Pages(first: Page, private val scope: CoroutineScope) {
 
     /** False if there is nowhere to go back to. */
     fun back(): Boolean {
-        if (page == Page.Add && draft!!.back()) return true
+        if (backInside()) return true
+        navigateBack?.let { it(); return true }
+        leave()
+        page = before.removeLastOrNull() ?: if (page == Page.Home) return false else Page.Home
+        closeFiles()
+        return true
+    }
+
+    /** Back within a page, before leaving it. */
+    internal fun backInside(): Boolean {
+        if (page == Page.Add && draft?.back() == true) return true
         val files = browser?.takeIf { page == Page.Files || page == Page.Running && it.beside }
         if (files?.back() == true) return true
         if (files?.beside == true) {
             files.leave()
             return true
         }
-        leave()
-        page = before.removeLastOrNull() ?: if (page == Page.Home) return false else Page.Home
-        closeFiles()
-        return true
+        return false
     }
 
     fun say(text: String) {

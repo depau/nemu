@@ -70,6 +70,9 @@ kotlin {
             implementation(libs.sentry.android.ndk)
         }
         wasmJsMain.get().kotlin.srcDir("src/hostMain/kotlin")
+        wasmJsMain.get().dependencies {
+            implementation(libs.navigation.event)
+        }
         commonMain.get().kotlin.srcDir(buildInfo)
         getByName("desktopMain").dependsOn(jvmMain)
         getByName("androidDeviceTest").dependencies {

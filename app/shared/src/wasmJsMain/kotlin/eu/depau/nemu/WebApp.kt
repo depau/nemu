@@ -10,10 +10,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -163,6 +167,40 @@ private class WebApp(val scope: CoroutineScope) {
     var failure by mutableStateOf<String?>(null)
     var ready by mutableStateOf(false)
     private var offered = listOf<String>()
+    val history by lazy { WebHistory(::restoreAddress, pages::backInside) }
+
+    private fun restoreAddress(route: String) {
+        var to = pageAt(route) ?: Page.Home
+        val id = when (to) {
+            is Page.PhoneSettings -> to.id
+            is Page.Battery -> to.id
+            is Page.Bluetooth -> to.id
+            Page.Running, Page.Files -> phoneAt(route)
+            else -> null
+        }
+        val entry = id?.let { id -> phones.all.find { it.id == id } }
+        if (id != null && entry == null) to = Page.Home
+        val model = when (to) {
+            is Page.OneModel -> to.id
+            is Page.AddFirmware -> to.model
+            is Page.AllVersions -> to.model
+            is Page.Installers -> to.model
+            is Page.Variants -> to.model
+            else -> null
+        }
+        if (to is Page.Installers && pages.files.installers.isEmpty() || to is Page.Variants && pages.files.variants.isEmpty())
+            to = Page.AddFirmware(model!!)
+        if (model != null && phones.models.none { it.id == model }) to = Page.Models
+        if (to == Page.Add) pages.add(phones)
+        // Going back neither starts a phone nor turns off the one that is on.
+        if ((to == Page.Running || to == Page.Files) && current?.id != id) to = Page.Home
+        if (to == Page.Files) {
+            pages.browse(current!!, ways(::begin) { pages.go(Page.Running) }, beside = true)
+            pages.browser!!.beside = false
+        }
+        pages.restore(to)
+        history.replace(to, current?.id)
+    }
 
     suspend fun begin() {
         try {
@@ -187,6 +225,9 @@ private class WebApp(val scope: CoroutineScope) {
             vibration.visibility()
             if (!visible()) current?.takeIf { it.status.state.on }?.save()
         }) { current?.status?.state?.on == true }
+        pages.navigation = { page, replace -> history.go(page, current?.id, replace) }
+        pages.navigateBack = history::back
+        history.begin()
         ready = true
         if (!Native.page.lasts) pages.snackbar.showSnackbar("This browser does not let Nemu keep files. When you close the page, the phones are gone.", duration = SnackbarDuration.Indefinite, withDismissAction = true)
     }
@@ -274,6 +315,22 @@ private fun Content(app: WebApp) {
     val controls = remember(screen) { screen?.let { Controls(it, pages) } }
     var asked by remember { mutableStateOf<Entry?>(null) }
     val ways = remember(screen) { app.ways({ asked = it }) { pages.go(Page.Running); screen?.question = Question.RESTART } }
+    val dispatcher = LocalNavigationEventDispatcherOwner.current!!.navigationEventDispatcher
+    DisposableEffect(dispatcher) {
+        dispatcher.addInput(app.history)
+        onDispose { dispatcher.removeInput(app.history) }
+    }
+    val scope = rememberCoroutineScope()
+    val covered = screen?.covered == true
+    SideEffect {
+        app.history.panel = {
+            if (screen?.covered == true) {
+                scope.launch { screen.openPanel(false) }
+                true
+            } else false
+        }
+        app.history.panel(covered)
+    }
     // The browser has the shortcuts with Ctrl.
     Box(Modifier.fillMaxSize().onPreviewKeyEvent { controls?.key(it, it.isAltPressed) == true }.onKeyEvent {
         it.type == KeyEventType.KeyDown && it.key == Button.Escape && pages.page != Page.Running && pages.back()
