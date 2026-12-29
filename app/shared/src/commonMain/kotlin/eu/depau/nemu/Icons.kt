@@ -48,6 +48,7 @@ object Icons {
 
     val Devices = lines(1.8f, "M3 17.500h9M5 14.500v-8a1 1 0 0 1 1 -1h13M16.500 9h3.500a1 1 0 0 1 1 1v8.500a1 1 0 0 1 -1 1h-3.500a1 1 0 0 1 -1 -1V10a1 1 0 0 1 1 -1z")
     val Bluetooth = lines(1.8f, "M7 8l10 8l-5 4V4l5 4l-10 8")
+    val Note = lines(1.8f, "M9 18.5V5.5l10 -2v12.7M9 18.5a2.5 2.5 0 1 1 -5 0a2.5 2.5 0 1 1 5 0zM19 16.2a2.5 2.5 0 1 1 -5 0a2.5 2.5 0 1 1 5 0z")
     val Bin = lines(1.8f, "M5 7h14M9.500 7V4.500h5V7M7 7l0.800 12.500h8.400L17 7M10.500 10.500v5.500M13.500 10.500v5.500")
 
     private fun lines(width: Float, path: String) = icon(width, false, path)

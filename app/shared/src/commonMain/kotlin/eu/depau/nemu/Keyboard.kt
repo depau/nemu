@@ -144,6 +144,9 @@ class Controls(private val screen: PhoneScreenState, private val pages: Pages) {
     /** Tab has led from the phone into the panel. */
     private var inPanel = false
 
+    /** The letter keys that hold a note of the piano now, so that one that repeats itself does not play twice. */
+    private val notes = mutableSetOf<Button>()
+
     /** There is something that needs the keys itself. */
     private val busy get() = showKeys || screen.asks || (pages.browser?.holds ?: 0) > 0
 
@@ -154,7 +157,10 @@ class Controls(private val screen: PhoneScreenState, private val pages: Pages) {
     /** Everything that is not for a dialog, a text field or the panel. [command] is held for a shortcut of Nemu's. */
     fun key(event: KeyEvent, command: Boolean): Boolean {
         // Letting go is always for the phone, wherever the focus went meanwhile.
-        if (event.type != KeyEventType.KeyDown) return keyboard.handle(event)
+        if (event.type != KeyEventType.KeyDown) {
+            notes.remove(event.key)
+            return keyboard.handle(event)
+        }
         if (busy) return false
         val state = screen.phone.status.state
         if (command) {
@@ -178,6 +184,12 @@ class Controls(private val screen: PhoneScreenState, private val pages: Pages) {
             return true
         }
         if (event.key == Button.Tab) inPanel = true
+        // While the piano is on, the letters c d e f g a b are the notes of its octave.
+        val letter = event.utf16CodePoint.toChar().lowercaseChar()
+        if (screen.piano && state.awake && reachPhone && letter in "cdefgab") {
+            if (notes.add(event.key)) screen.pianoPad.play(letter.toString())
+            return true
+        }
         return reachPhone && keyboard.handle(event)
     }
 
@@ -207,6 +219,7 @@ class Controls(private val screen: PhoneScreenState, private val pages: Pages) {
     }
 
     fun releaseAll() {
+        notes.clear()
         keyboard.releaseAll()
         pad.releaseAll()
     }

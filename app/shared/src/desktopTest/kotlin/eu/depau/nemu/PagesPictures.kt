@@ -1,12 +1,15 @@
 package eu.depau.nemu
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.graphics.Canvas
+import androidx.compose.ui.graphics.skiaCanvas
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import java.io.File
 import kotlin.test.Test
 import kotlinx.coroutines.CoroutineScope
@@ -29,12 +32,24 @@ class PagesPictures {
         Message("b", "345678", "Nokia 3310", "28 Dec · 09:02", "tune", "Ode to Joy"),
     )
 
-    private fun draw(name: String, page: Page, width: Int, height: Int, text: Float = 1f, setup: (FakeStore, Pages) -> Unit = { _, _ -> }, change: (FakeStore) -> Unit = {}, sent: Boolean = false, tap: String? = null, oldPhone: Boolean = false) = runDesktopComposeUiTest(width, height) {
+    private fun draw(name: String, page: Page, width: Int, height: Int, text: Float = 1f, setup: (FakeStore, Pages) -> Unit = { _, _ -> }, change: (FakeStore) -> Unit = {}, sent: Boolean = false, tap: String? = null, oldPhone: Boolean = false, piano: Boolean = false) = runDesktopComposeUiTest(width, height) {
         val store = if (oldPhone) FakeStore(old, snake) else FakeStore(snake, old)
         val entry = if (oldPhone) old else snake
         val phone = FakePhone(model = entry.model).apply {
             this.name = entry.name
-            status = status.copy(needsRestart = true, bluetoothName = "Nokia 2700 classic", inRange = listOf(
+            if (piano) {
+                val canvas = Canvas(picture).skiaCanvas
+                canvas.clear(0xffabc438.toInt())
+                val paint = org.jetbrains.skia.Paint().apply { color = 0xff1d2b08.toInt() }
+                val font = org.jetbrains.skia.Font(org.jetbrains.skia.FontMgr.default.matchFamilyStyle("monospace", org.jetbrains.skia.FontStyle.NORMAL), 8f)
+                canvas.drawString("4c1 4#d1 4.e1", 2f, 16f, font, paint)
+                canvas.drawString("4-", 2f, 27f, font, paint)
+                canvas.drawString("46", 68f, 8f, font, paint)
+                canvas.drawString("Options", 27f, 45f, font, paint)
+                font.close()
+                paint.close()
+            }
+            status = status.copy(composer = piano, needsRestart = !piano, bluetoothName = "Nokia 2700 classic", inRange = listOf(
                 Reachable("1", "Work phone", "Nokia 2700 classic", "Galaxy Tab", here = false, paused = false, connected = true),
             ))
         }
@@ -43,13 +58,14 @@ class PagesPictures {
         if (sent) { store.messages = messages; store.newMessages = setOf("a") }
         change(store)
         val preferences = FakePreferences("panel_docked" to true, "panel_known" to true)
+        val screen = PhoneScreenState(phone, preferences, Haptics.None).apply { showPiano(piano) }
         val ways = Ways({}, {}, {}, {}, { emptyList() }, { emptyList() }, {}, { _, _ -> false }, { _, _ -> }, preferences, Haptics.None, {})
         val pages = Pages(page, CoroutineScope(Dispatchers.Unconfined))
         setup(store, pages)
         setContent {
             CompositionLocalProvider(LocalDensity provides Density(1f, text)) {
                 NemuTheme { PagesScreen(pages, store, ways, null) {
-                    PhoneScreen(PhoneScreenState(phone, preferences, Haptics.None), NoSkins, { true }, {}, {}, {}, {}, null, { _, _ -> true }, live = { hardware -> LiveCards(store.all[0], phone, pages, store, hardware) })
+                    PhoneScreen(screen, NoSkins, { !piano || it.width >= 800.dp }, {}, {}, {}, {}, null, { _, _ -> true }, live = { hardware -> LiveCards(store.all[0], phone, pages, store, hardware) })
                 } }
             }
         }
@@ -89,5 +105,11 @@ class PagesPictures {
             draw("$kind-stations", Page.Stations, width, height, text)
             draw("$kind-station", Page.Stations, width, height, text, tap = "Add a station")
         }
+    }
+
+    @Test fun piano() {
+        draw("narrow-piano", Page.Running, 411, 915, oldPhone = true, piano = true)
+        draw("wide-piano", Page.Running, 1280, 800, oldPhone = true, piano = true)
+        draw("large-piano", Page.Running, 411, 915, 1.6f, oldPhone = true, piano = true)
     }
 }

@@ -96,10 +96,11 @@ class PanelActions(
     val picture: () -> Unit,
     /** Record what the phone shows and plays, or save the video that ends. */
     val record: () -> Unit,
+    val piano: (Boolean) -> Unit,
 )
 
 @Composable
-fun Panel(phone: Phone, cable: CableState, skins: List<Skin>, preview: suspend (Skin, Int) -> ImageBitmap, overlay: Boolean, actions: PanelActions, docked: Boolean, modifier: Modifier = Modifier, live: @Composable (Boolean) -> Unit = {}) {
+fun Panel(phone: Phone, cable: CableState, skins: List<Skin>, preview: suspend (Skin, Int) -> ImageBitmap, overlay: Boolean, piano: Boolean, actions: PanelActions, docked: Boolean, modifier: Modifier = Modifier, live: @Composable (Boolean) -> Unit = {}) {
     val status = phone.status
     val left = 16.dp
     Surface(
@@ -116,6 +117,9 @@ fun Panel(phone: Phone, cable: CableState, skins: List<Skin>, preview: suspend (
                 PhoneCard(phone, status, actions)
                 if (status.state.on && status.needsRestart) RestartBanner(status.state != PhoneState.SAVING, restart = actions.restart)
                 SkinCard(phone, skins, preview, actions.library, actions.wear)
+                if ("composer" in phone.model.can) PanelCard(0.dp) {
+                    Toggle("Piano keys for the composer", null, piano, set = actions.piano)
+                }
                 if (phone.model.can.any { it == "bluetooth" || it == "headset" || it == "card" } ||
                     status.state.on && ("cable" in phone.model.can || serialHere && "serial" in phone.model.can)) {
                     Section("Hardware", Modifier.padding(start = 16.dp, top = 8.dp))

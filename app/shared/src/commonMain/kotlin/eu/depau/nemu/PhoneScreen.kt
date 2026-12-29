@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -59,6 +60,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -143,6 +145,18 @@ class PhoneScreenState(val phone: Phone, val preferences: Preferences, haptics: 
         internal set
     internal val panel = AnchoredDraggableState(false)
 
+    /** The piano keyboard of the composer is shown in place of the phone's own keys. */
+    var piano by mutableStateOf(false)
+        private set
+
+    /** What turns the piano's taps into the keys of the phone's own keyboard. */
+    internal val pianoPad = PianoPad(keypad)
+
+    fun showPiano(on: Boolean) {
+        piano = on
+        if (on) keypad.releaseAll()
+    }
+
     /** The pixels at the right that the panel covers or takes. */
     val taken get() = panel.anchors.positionOf(false) - panel.requireOffset()
 
@@ -217,8 +231,11 @@ fun PhoneScreen(
         // Docked, the phone gets the space that the panel leaves.
         val taken = if (docked) with(LocalDensity.current) { (width - screen.panel.requireOffset()).toDp() } else 0.dp
         Box(Modifier.fillMaxSize().padding(end = taken)) {
-            Face(screen, skins)
             val state = phone.status.state
+            if (screen.piano && state.awake) PianoScreen(phone, screen.pianoPad) { screen.showPiano(false) } else Face(screen, skins)
+            if (!screen.piano && state.awake && phone.status.composer) {
+                NoteButton(Modifier.align(Alignment.TopEnd)) { screen.showPiano(true) }
+            }
             if (screen.overlay && (state.awake || state == PhoneState.STARTING)) Overlay(phone.status, preferences)
         }
         val picture: () -> Unit = {
@@ -281,6 +298,20 @@ fun PhoneScreen(
     // Keys that go up while another window or app has the keyboard are never seen here.
     val focused = LocalWindowInfo.current.isWindowFocused
     LaunchedEffect(focused) { if (!focused) screen.keypad.releaseAll() }
+}
+
+/** The round button with a note, which opens the piano while the phone edits a tune. */
+@Composable
+private fun NoteButton(modifier: Modifier, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Box(
+        modifier.padding(12.dp).size(48.dp).clip(CircleShape).background(scheme.primaryContainer)
+            .clickable(role = Role.Button, onClickLabel = "Piano keys") { onClick() }
+            .semantics { contentDescription = "Piano keys" },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(Icons.Note, null, tint = scheme.onPrimaryContainer)
+    }
 }
 
 /** The skin of the phone, or the large keys. A new one fades in when its pictures are read. */
@@ -429,7 +460,7 @@ private fun BoxScope.PanelLayer(
     if (visible && browser != null) Surface(place.width(pane), color = MaterialTheme.colorScheme.surfaceContainerLow) {
         Files(browser) { browser.leave() }
     } else if (visible) Panel(
-        phone, screen.cable, all, skins::preview, screen.overlay,
+        phone, screen.cable, all, skins::preview, screen.overlay, screen.piano,
         remember(screen) {
             PanelActions(
                 screen::pauseOrResume, { screen.question = Question.RESTART }, { screen.question = Question.TURN_OFF },
@@ -438,6 +469,10 @@ private fun BoxScope.PanelLayer(
                     phone.start()
                 },
                 phone::wear, screen::showOverlay, home, settings, nemu, library, files, picture, record,
+                {
+                    screen.showPiano(it)
+                    if (!screen.docked) open(false)
+                },
             )
         },
         docked, place, live,
