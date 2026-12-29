@@ -197,6 +197,7 @@ struct Call {
     to: SocketAddrV4,
     handle: SocketHandle,
     peer: Peer,
+    app: App,
 }
 
 struct Talk {
@@ -349,7 +350,7 @@ impl Internet {
             return;
         }
         for call in &mut self.calls {
-            call.peer.poll(self.sockets.get_mut(call.handle), self.on, &mut self.centre);
+            call.peer.poll(self.sockets.get_mut(call.handle), self.on, &mut self.centre, &mut call.app);
         }
         self.stack.poll(now, &mut self.wire, &mut self.sockets);
         self.calls.retain(|call| {
@@ -401,7 +402,7 @@ impl Internet {
         socket.set_timeout(Some(SILENCE.into()));
         let endpoint = IpListenEndpoint { addr: Some(IpAddress::Ipv4(*to.ip())), port: to.port() };
         if socket.listen(endpoint).is_ok() {
-            self.calls.push(Call { port, to, handle: self.sockets.add(socket), peer });
+            self.calls.push(Call { port, to, handle: self.sockets.add(socket), peer, app: App::default() });
         }
     }
 
@@ -472,7 +473,7 @@ impl Internet {
 
 impl Peer {
     /// Move data between the phone's `socket` and the other side.
-    fn poll(&mut self, socket: &mut Socket<'_>, on: bool, centre: &mut Option<Centre>) {
+    fn poll(&mut self, socket: &mut Socket<'_>, on: bool, centre: &mut Option<Centre>, app: &mut App) {
         match self {
             Peer::Page(request) => {
                 if !request.poll(socket, on, centre) { *self = Peer::Gone; }
@@ -514,7 +515,10 @@ impl Peer {
             Peer::ProxyWaiting(result, piece, sent) => {
                 if *sent == piece.len() {
                     match result.answer.try_recv() {
-                        Ok(next) => (*piece, *sent) = (next, 0),
+                        Ok(mut next) => {
+                            app.unsign(&mut next);
+                            (*piece, *sent) = (next, 0);
+                        }
                         Err(TryRecvError::Disconnected) => {
                             socket.close();
                             *self = Peer::Gone;
@@ -545,7 +549,7 @@ impl Peer {
                 Err(TryRecvError::Empty) => {}
             },
             Peer::Open(stream) => {
-                if !pass_on(stream, socket) {
+                if !pass_on(stream, socket, app) {
                     *self = Peer::Gone;
                 }
             }
@@ -558,8 +562,40 @@ impl Peer {
     }
 }
 
+/// Finds the signature of a Java program in what comes for the phone, however it is cut.
+#[derive(Default)]
+struct App {
+    /// The description of a program has begun.
+    described: bool,
+    /// So much of the text that is looked for is there.
+    found: usize,
+}
+
+impl App {
+    /// The phone refuses a program whose signature it cannot check, and only asks about one without. The last of its
+    /// root certificates ended in February 2026, so it can check none. With another name, of the same length, the
+    /// signature is nothing to the phone.
+    fn unsign(&mut self, data: &mut [u8]) {
+        for byte in data {
+            let text: &[u8] = if self.described { b"MIDlet-Jar-RSA-SHA1" } else { b"text/vnd.sun.j2me.app-descriptor" };
+            if !byte.eq_ignore_ascii_case(&text[self.found]) {
+                self.found = 0;
+            }
+            if byte.eq_ignore_ascii_case(&text[self.found]) {
+                self.found += 1;
+            }
+            if self.found == text.len() {
+                if self.described {
+                    *byte = b'0';
+                }
+                (self.described, self.found) = (true, 0);
+            }
+        }
+    }
+}
+
 /// Move data between two connections. False if the other side has ended or failed.
-fn pass_on(stream: &mut TcpStream, socket: &mut Socket<'_>) -> bool {
+fn pass_on(stream: &mut TcpStream, socket: &mut Socket<'_>, app: &mut App) -> bool {
     let mut failed = false;
     let mut full = false;
     while !failed && !full && socket.can_recv() {
@@ -584,6 +620,7 @@ fn pass_on(stream: &mut TcpStream, socket: &mut Socket<'_>) -> bool {
     while !failed && !empty && !ended && socket.can_send() {
         let _ = socket.send(|room| match stream.read(room) {
             Ok(n) => {
+                app.unsign(&mut room[..n]);
                 ended = n == 0;
                 (n, ())
             }
@@ -977,6 +1014,24 @@ mod tests {
         phone.internet.switch_off();
         assert!(phone.internet.web.is_none());
         assert!(Internet::with_proxy(false, false, true).web.is_none());
+    }
+
+    #[test]
+    fn a_program_loses_its_signature_and_nothing_else() {
+        let page = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\nMIDlet-Jar-RSA-SHA1: a";
+        let mut same = *page;
+        App::default().unsign(&mut same);
+        assert_eq!(same, *page);
+        let program = b"Content-Type: text/vnd.sun.j2me.app-descriptor\r\n\r\nMIDlet-Jar-Size: 9\r\nMIDlet-Jar-RSA-SHA1: ab=\r\nMIDlet-Name: B";
+        let without = String::from_utf8_lossy(program).replace("SHA1", "SHA0");
+        for cut in 0..program.len() {
+            let mut data = *program;
+            let (first, second) = data.split_at_mut(cut);
+            let mut app = App::default();
+            app.unsign(first);
+            app.unsign(second);
+            assert_eq!(String::from_utf8_lossy(&data), without, "cut at {cut}");
+        }
     }
 
     #[test]
