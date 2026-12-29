@@ -25,8 +25,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SheetValue
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
@@ -61,6 +63,9 @@ import kotlinx.coroutines.launch
 
 /** The setting: whether crashes and errors are reported. */
 const val CRASH_REPORTS = "crash_reports"
+
+/** The user was told that there are reports. */
+private const val REPORTS_TOLD = "crash_reports_told"
 
 /** Whether shaking the device opens the form for feedback. */
 const val SHAKE = "shake_for_feedback"
@@ -170,6 +175,12 @@ fun WithApp(app: App, preferences: Preferences, content: @Composable () -> Unit)
     Box(Modifier.fillMaxSize()) {
         Box(form.taken) { CompositionLocalProvider(LocalFeedback provides form, content = content) }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).safeDrawingPadding().widthIn(max = 600.dp))
+    }
+    LaunchedEffect(reports) {
+        if (!reports.on || preferences.boolean(REPORTS_TOLD, false)) return@LaunchedEffect
+        val answer = snackbar.showSnackbar("Nemu sends crash reports to its developer.", "Turn off", duration = SnackbarDuration.Long)
+        preferences.set(REPORTS_TOLD, true)
+        if (answer == SnackbarResult.ActionPerformed) reports.on = false
     }
     if (reports.canShake) ShakeEffect { if (preferences.boolean(SHAKE, true)) form.open(shaken = true) }
     form.request?.let { request ->

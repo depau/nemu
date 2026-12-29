@@ -32,8 +32,7 @@ class AboutTest {
         override suspend fun send(feedback: Feedback) { sent += feedback }
     }
 
-    private fun show(reports: Reports?, test: ComposeUiTest.() -> Unit) = runComposeUiTest {
-        val preferences = FakePreferences()
+    private fun show(reports: Reports?, preferences: Preferences = FakePreferences(), test: ComposeUiTest.() -> Unit) = runComposeUiTest {
         setContent {
             NemuTheme { WithApp(App("0.1.5", reports), preferences) { About(Pages(Page.About, CoroutineScope(Dispatchers.Unconfined)), preferences) } }
         }
@@ -44,6 +43,20 @@ class AboutTest {
     @Test fun withoutADsnNothingIsOffered() = show(null) {
         onNodeWithText("Send crash reports").assertDoesNotExist()
         onNodeWithText("Send feedback").assertDoesNotExist()
+    }
+
+    @Test fun theUserIsToldOnceThatThereAreReports() {
+        val reports = FakeReports()
+        val preferences = FakePreferences()
+        val told = "Nemu sends crash reports to its developer."
+        show(reports, preferences) {
+            onNodeWithText(told).assertExists()
+            onNodeWithText("Turn off").performClick()
+            waitForIdle()
+            assertFalse(reports.on)
+        }
+        reports.on = true
+        show(reports, preferences) { onNodeWithText(told).assertDoesNotExist() }
     }
 
     @Test fun reportsCanBeSwitchedOffAndFeedbackStaysWithoutAPicture() {
