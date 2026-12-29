@@ -104,8 +104,9 @@ impl Phones {
         if inside && (phone.as_ref().is_some_and(|p| p.with_status(|s| s.state.on())) || phone.is_none() && is_open(&dir)) {
             return Err(stop("Take the card out first."));
         }
-        // Exclusive access also catches a card held by another process or another phone.
+        // Exclusive access also catches a card held by another process or another phone. In a page there is no other.
         let mut source = File::options().read(true).write(true).open(file.unwrap_or_else(|| own_card(&dir)))?;
+        #[cfg(not(target_family = "wasm"))]
         source.try_lock().map_err(|_| stop("Take the card out first."))?;
         let size = image(&mut source)?;
         let parent = to.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
