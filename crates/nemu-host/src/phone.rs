@@ -1058,6 +1058,8 @@ impl Runner {
     }
 
     fn boot(&self) -> Result<Ended, String> {
+        // `boots` changes the description, and it must not be compared with the start before.
+        *self.shared.booted.lock().unwrap() = None;
         self.shared.update(|s| {
             (s.error, s.start_error, s.save_error, s.crash) = (None, None, None, None);
             (s.off_by_itself, s.refuses_imei, s.needs_restart) = (false, false, false);
@@ -1493,9 +1495,12 @@ impl Runner {
                         behind += phone.late();
                         // What the phone cannot do any more is in the save.
                         phone.machine.advance_clock(std::mem::take(&mut behind));
+                        let mut needed = false;
+                        self.shared.update(|s| needed = std::mem::take(&mut s.needs_restart));
                         if self.save(&mut phone, &mut saver) {
                             return if matches!(order, Order::Restart) { Ended::Restart } else { Ended::Off };
                         }
+                        self.shared.update(|s| s.needs_restart = needed);
                         paced = false;
                     }
                     Ok(Order::Card) => {
