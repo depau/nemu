@@ -73,6 +73,7 @@ class PhoneActivity : NemuActivity() {
     companion object {
         /** What notifications ask for. */
         const val OPEN = "eu.depau.nemu.OPEN"
+        const val START = "eu.depau.nemu.START_PHONE"
         const val RESUME = "eu.depau.nemu.RESUME_AND_OPEN"
         const val TURN_OFF = "eu.depau.nemu.TURN_OFF"
         const val RESTART = "eu.depau.nemu.RESTART_PHONE"
@@ -102,6 +103,7 @@ class PhoneActivity : NemuActivity() {
     private val pages by lazy { Pages(Page.Running, app.scope) }
     private val haptics by lazy { KeyHaptics(this, app.preferences) { app.opened(phoneId)?.device?.vibrates == true } }
     private var screen: PhoneScreenState? = null
+    private var hadPhone = false
     private var controls: Controls? = null
     private val controllers by lazy { Controllers(getSystemService(android.hardware.input.InputManager::class.java), onBackPressedDispatcher::onBackPressed) { controls?.takeUnless { small || app.away.overLock } } }
 
@@ -127,22 +129,24 @@ class PhoneActivity : NemuActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         obey(intent)
-        app.scope.launch { ensure() }
+        app.scope.launch { ensure(intent.action == START) }
     }
 
-    /** The phone's window shows the phone, or nothing while it opens. */
-    private suspend fun ensure() {
+    /** Only an explicit Start may turn on a phone that is off. */
+    private suspend fun ensure(start: Boolean) {
         app.setUp(intent.getBooleanExtra("jit", true))
+        app.ready.await()
         val entry = app.phones.find(phoneId) ?: run {
             finish()
             return
         }
         val open = app.opened(phoneId)
-        if (open == null || !open.phone.status.state.on) try {
-            app.start(entry, app.away.ended(phoneId))
+        if (start && (open == null || !open.phone.status.state.on)) try {
+            app.start(entry)
         } catch (e: Refused) {
             pages.fail("The phone was not started", reason(e.reason))
         }
+        if (!start && app.opened(phoneId) == null) finishAndRemoveTask()
     }
 
     /** Give the phone the camera of this device while its window is on, and only while Nemu is on the screen. */
@@ -201,7 +205,6 @@ class PhoneActivity : NemuActivity() {
         pipPhoneId = next.id
         pipName = next.name
         app.away.pip = next.id
-        app.shown = next.id
         known = null
         arrangeWindow()
     }
@@ -220,8 +223,9 @@ class PhoneActivity : NemuActivity() {
     }
 
     private fun pipIntent(what: String) = PendingIntent.getBroadcast(
-        this, what.hashCode() + phoneId.hashCode(),
-        Intent(PIP_ACTION).setPackage(packageName).putExtra(PHONE, phoneId).putExtra(PIP_WHAT, what),
+        this, 0,
+        Intent(PIP_ACTION).setPackage(packageName).setData(Uri.parse("nemu://phone/$phoneId/pip/$what"))
+            .putExtra(PHONE, phoneId).putExtra(PIP_WHAT, what),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
 
@@ -261,17 +265,24 @@ class PhoneActivity : NemuActivity() {
             .setAspectRatio(Rational((shape * 1000).roundToInt(), 1000))
             .setSourceRectHint(from.takeUnless { it.isEmpty })
             .setActions(actions)
-        // Entered by onUserLeaveHint only, so that moving to another window of Nemu does not make this phone small.
-        if (Build.VERSION.SDK_INT >= 31) builder.setAutoEnterEnabled(false).setSeamlessResizeEnabled(false)
+        if (Build.VERSION.SDK_INT >= 31) builder.setAutoEnterEnabled(wanted).setSeamlessResizeEnabled(false)
         leavesToWindow = wanted
         return builder.build()
     }
 
     private var leavesToWindow = false
 
+    override fun startActivityForResult(intent: Intent, requestCode: Int, options: Bundle?) {
+        leavesToWindow = false
+        known = null
+        if (Build.VERSION.SDK_INT >= 31 && app.away.hasWindow)
+            setPictureInPictureParams(PictureInPictureParams.Builder().setAutoEnterEnabled(false).build())
+        super.startActivityForResult(intent, requestCode, options)
+    }
+
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (!leavesToWindow || small) return
+        if (Build.VERSION.SDK_INT >= 31 || !leavesToWindow || choosing || small) return
         val phone = app.opened(phoneId)?.phone ?: return
         try {
             enterPictureInPictureMode(params(true, false, displayAt.run { Rect(left.roundToInt(), top.roundToInt(), right.roundToInt(), bottom.roundToInt()) }, phone.model.shape))
@@ -297,7 +308,6 @@ class PhoneActivity : NemuActivity() {
                 pipPhoneId = phoneId
                 pipName = null
                 app.away.pip = phoneId
-                app.shown = phoneId
                 known = null
             } else if (was) {
                 // It showed another phone: open that phone's window.
@@ -305,9 +315,11 @@ class PhoneActivity : NemuActivity() {
                 pipPhoneId = phoneId
                 pipName = null
                 app.away.pip = null
-                app.shown = phoneId
                 known = null
-                if (target != null && target != phoneId) openPages(PhoneActivity.intent(this, target))
+                if (target != null && target != phoneId) {
+                    openPages(PhoneActivity.intent(this, target))
+                    moveTaskToBack(true)
+                }
                 arrangeWindow()
             }
         }
@@ -321,7 +333,8 @@ class PhoneActivity : NemuActivity() {
         val clear = SystemBarStyle.dark(Color.Transparent.toArgb())
         enableEdgeToEdge(clear, clear)
         volumeControlStream = android.media.AudioManager.STREAM_MUSIC
-        app.scope.launch { ensure() }
+        val start = savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0 && intent.action == START
+        app.scope.launch { ensure(start) }
         setContent {
             NemuTheme {
                 val open = app.opened(phoneId)
@@ -373,7 +386,7 @@ class PhoneActivity : NemuActivity() {
         val status = phone?.status ?: PhoneStatus()
         var askStart by remember { mutableStateOf<Entry?>(null) }
         val ways = Ways(
-            start = { entry -> if (shortOfMemory()) askStart = entry else openPhone(entry) },
+            start = { entry -> if (shortOfMemory()) askStart = entry else openPhone(entry, true) },
             open = { entry -> openPhone(entry) },
             home = { openPages(MainActivity.intent(this, MainActivity.HOME)) },
             restart = { screen?.question = Question.RESTART },
@@ -415,7 +428,7 @@ class PhoneActivity : NemuActivity() {
                 "Start ${entry.name}?",
                 "This device is short of memory. If Android stops Nemu, open apps and unfinished text on all phones are lost.",
                 "Start", { askStart = null },
-            ) { openPhone(entry) }
+            ) { openPhone(entry, true) }
         }
         controls?.takeIf { it.showKeys }?.let { KeyboardDialog(listOf(phone!!.model)) { it.showKeys = false } }
         BackHandler(true) {
@@ -431,9 +444,14 @@ class PhoneActivity : NemuActivity() {
             }
             action = null
         }
-        LaunchedEffect(small, status.state.on) { if (small && !status.state.on) finish() }
-        // The phone was deleted, in Nemu's window or another one.
-        LaunchedEffect(app.phones.find(phoneId)) { if (app.phones.find(phoneId) == null) finish() }
+        LaunchedEffect(phone, status.state) {
+            if (status.state.on) hadPhone = true
+            if (hadPhone && (phone == null || status.state == PhoneState.OFF)) finishAndRemoveTask()
+        }
+        LaunchedEffect(app.phones.find(phoneId)) {
+            app.ready.await()
+            if (app.phones.find(phoneId) == null) finishAndRemoveTask()
+        }
         LaunchedEffect(status.state.on, app.away.background) {
             if (status.state.on && app.away.background) askNotifications()
         }
@@ -467,8 +485,8 @@ class PhoneActivity : NemuActivity() {
         }
     }
 
-    private fun openPhone(entry: Entry) {
-        startActivity(PhoneActivity.intent(this, entry.id))
+    private fun openPhone(entry: Entry, start: Boolean = false) {
+        startActivity(PhoneActivity.intent(this, entry.id, if (start) START else null))
     }
 
     /** Over Android's lock screen only while this phone rings. */
@@ -481,7 +499,6 @@ class PhoneActivity : NemuActivity() {
     override fun onStart() {
         super.onStart()
         app.away.started(this, true, phoneId)
-        app.shown = app.away.pip ?: phoneId
     }
 
     override fun onResume() {
@@ -489,6 +506,13 @@ class PhoneActivity : NemuActivity() {
         app.away.resumed(this)
         app.away.look()
         app.toldLocation()
+        known = null
+        arrangeWindow()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) app.away.resumed(this)
     }
 
     override fun onStop() {
@@ -496,7 +520,6 @@ class PhoneActivity : NemuActivity() {
         screen?.keypad?.releaseAll()
         if (!isChangingConfigurations && !isFinishing) app.opened(phoneId)?.phone?.save()
         if (!isChangingConfigurations) {
-            if (app.shown == phoneId || app.shown == pipPhoneId) app.shown = null
             app.away.started(this, false, phoneId)
         }
     }

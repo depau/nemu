@@ -105,7 +105,7 @@ class MainActivity : NemuActivity() {
                 val scope = rememberCoroutineScope()
                 var askStart by remember { mutableStateOf<Entry?>(null) }
                 val ways = Ways(
-                    start = { entry -> if (shortOfMemory()) askStart = entry else openPhone(entry) },
+                    start = { entry -> if (shortOfMemory()) askStart = entry else openPhone(entry, true) },
                     open = { entry -> openPhone(entry) },
                     home = { pages.go(Page.Home) },
                     restart = { entry -> startActivity(PhoneActivity.intent(this, entry.id, PhoneActivity.RESTART)) },
@@ -138,7 +138,7 @@ class MainActivity : NemuActivity() {
                         "Start ${entry.name}?",
                         "This device is short of memory. If Android stops Nemu, open apps and unfinished text on all phones are lost.",
                         "Start", { askStart = null },
-                    ) { openPhone(entry) }
+                    ) { openPhone(entry, true) }
                 }
                 BackHandler(pages.page != Page.Home || Build.VERSION.SDK_INT < 31) { if (!pages.back()) moveTaskToBack(true) }
                 app.link?.let { link ->
@@ -170,8 +170,8 @@ class MainActivity : NemuActivity() {
         }
     }
 
-    private fun openPhone(entry: Entry) {
-        startActivity(PhoneActivity.intent(this, entry.id))
+    private fun openPhone(entry: Entry, start: Boolean = false) {
+        startActivity(PhoneActivity.intent(this, entry.id, if (start) PhoneActivity.START else null))
     }
 
     /** A nemu://join/… link, from a QR reader or a chat app. */
