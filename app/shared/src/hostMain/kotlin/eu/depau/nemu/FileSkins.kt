@@ -92,7 +92,7 @@ class FileSkins(private val added: String, private val model: Model) : Skins {
                         picture.decodeToImageBitmap()
                         writeInside(work, layer.file, picture)
                         false
-                    } catch (e: Exception) { // whatever a decoder makes of a stranger's file
+                    } catch (e: Throwable) { // whatever a decoder makes of a stranger's file; in a browser it need not be an Exception
                         println("skin ${skin.id}: ${layer.file}: $e")
                         true
                     }

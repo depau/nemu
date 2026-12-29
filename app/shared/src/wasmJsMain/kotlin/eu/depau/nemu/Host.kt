@@ -5,11 +5,13 @@ import androidx.compose.ui.graphics.asComposeImageBitmap
 import androidx.compose.ui.graphics.decodeToImageBitmap
 import kotlin.js.ExperimentalWasmJsInterop
 import kotlin.js.JsAny
+import kotlin.js.JsException
 import kotlin.js.JsNumber
 import kotlin.js.JsString
 import kotlin.js.Promise
 import kotlin.js.js
 import kotlin.time.Clock
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.await
@@ -126,8 +128,10 @@ private suspend fun <T> files(work: suspend () -> T): T = try {
     work()
 } catch (e: Refused) {
     throw e
-} catch (e: Exception) {
-    println("files: ${e.message}")
+} catch (e: CancellationException) {
+    throw e
+} catch (e: Throwable) { // what JavaScript throws is no Exception
+    println("files: ${(e as? JsException)?.thrownValue ?: e.message}")
     throw Refused("the browser cannot write or read the file")
 }
 

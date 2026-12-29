@@ -328,6 +328,11 @@ async function move(from, to) {
 
 // ---- What the page itself wants
 
+/** Without a node if it is not there, nor perhaps the folder that it would be in. */
+function look(path) {
+  try { return find(path, false); } catch (error) { if (error.number === NOENT) return {}; throw error; }
+}
+
 const page = {
   offer({ blob, name }) {
     const place = folder(), number = `${nextOffer++}`;
@@ -336,14 +341,14 @@ const page = {
     return `/offered/${number}/${name.replaceAll("/", "_")}`;
   },
   async forget({ path }) {
-    const { node, parent, name } = find(path, false);
+    const { node, parent, name } = look(path);
     if (!node) return;
     parent.names.delete(name);
     if (!node.names) await drop(node);
     if (path.startsWith("/offered/")) root.names.get("offered").names.delete(path.split("/")[2]);
   },
   async read({ path }) {
-    const { node } = find(path, false);
+    const { node } = look(path);
     if (!node) return null;
     if (node.blob) return node.blob;
     await use(node);
@@ -354,11 +359,11 @@ const page = {
   },
   /** The names of the folders in this one. */
   folders({ path }) {
-    const { node } = find(path, false);
+    const { node } = look(path);
     return [...node?.names ?? []].filter(([, of]) => of.names).map(([name]) => name);
   },
   async remove({ path }) {
-    const { node, parent, name } = find(path, false);
+    const { node, parent, name } = look(path);
     if (!node) return;
     parent.names.delete(name);
     changed(parent);
