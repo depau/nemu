@@ -36,7 +36,9 @@ import kotlin.js.js
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.await
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalWasmJsInterop::class)
@@ -65,12 +67,20 @@ private fun download(blob: JsAny, name: String) {
     }""")
 }
 @OptIn(ExperimentalWasmJsInterop::class)
-private fun onLeaving(hidden: () -> Unit, asks: () -> Boolean) {
+private fun onLeaving(visibility: () -> Unit, asks: () -> Boolean) {
     js("""{
-        document.addEventListener("visibilitychange", () => { if (document.hidden) hidden(); });
+        document.addEventListener("visibilitychange", () => visibility());
         addEventListener("beforeunload", (e) => { if (asks()) e.preventDefault(); });
     }""")
 }
+@OptIn(ExperimentalWasmJsInterop::class)
+private fun visible(): Boolean = js("!document.hidden")
+@OptIn(ExperimentalWasmJsInterop::class)
+private fun canVibrate(): Boolean = js("typeof navigator.vibrate === 'function'")
+@OptIn(ExperimentalWasmJsInterop::class)
+private fun coarsePointer(): Boolean = js("matchMedia('(pointer: coarse)').matches")
+@OptIn(ExperimentalWasmJsInterop::class)
+private fun vibrate(ms: Int) { js("navigator.vibrate?.(ms)") }
 @OptIn(ExperimentalWasmJsInterop::class)
 private fun stored(name: String): String? = js("localStorage.getItem('nemu.' + name)")
 @OptIn(ExperimentalWasmJsInterop::class)
@@ -104,11 +114,46 @@ private class WebChosen(private val file: JsAny) : Chosen {
 
 private const val KEYBOARD_KNOWN = "keyboard_known"
 
+private class WebVibration(private val scope: CoroutineScope) : Haptics {
+    private var phoneOn = false
+    private var job: Job? = null
+    override val there get() = canVibrate() && coarsePointer()
+
+    fun status(vibra: Int, paused: Boolean) {
+        phoneOn = vibra > 0 && !paused
+        visibility()
+    }
+
+    fun visibility() {
+        val on = phoneOn && visible() && canVibrate()
+        if (on && job == null) {
+            vibrate(5000)
+            job = scope.launch {
+                while (true) {
+                    delay(4000)
+                    vibrate(5000)
+                }
+            }
+        } else if (!on && job != null) {
+            job?.cancel()
+            job = null
+            vibrate(0)
+        }
+    }
+
+    override fun click() {
+        if (there && visible() && !phoneOn && WebPreferences.boolean(VIBRATION, true)) vibrate(15)
+    }
+
+    override fun tick() = Unit
+}
+
 /** Nemu in a page of a browser. Like on Android, one phone can be on. */
 @OptIn(ExperimentalWasmJsInterop::class)
 private class WebApp(val scope: CoroutineScope) {
     val phones = Phones(scope)
     val pages = Pages(Page.Home, scope)
+    val vibration = WebVibration(scope)
     var opened by mutableStateOf<NativePhone?>(null)
 
     /** The only phone that can be on. None after it was deleted. */
@@ -127,6 +172,7 @@ private class WebApp(val scope: CoroutineScope) {
             return
         }
         Native.page.ondied = { why ->
+            vibration.status(0, true)
             println("nemu: $why")
             failure = "Nemu has stopped because of a fault in it. Load this page again. Everything since your phone was saved last is lost."
         }
@@ -137,15 +183,21 @@ private class WebApp(val scope: CoroutineScope) {
             return
         }
         phones.quickStart(WebPreferences.boolean(QUICK_START, false))
-        onLeaving({ current?.takeIf { it.status.state.on }?.save() }) { current?.status?.state?.on == true }
+        onLeaving({
+            vibration.visibility()
+            if (!visible()) current?.takeIf { it.status.state.on }?.save()
+        }) { current?.status?.state?.on == true }
         ready = true
         if (!Native.page.lasts) pages.snackbar.showSnackbar("This browser does not let Nemu keep files. When you close the page, the phones are gone.", duration = SnackbarDuration.Indefinite, withDismissAction = true)
     }
 
     suspend fun start(entry: Entry) {
         if (current?.id != entry.id) {
-            current?.let { phones.close(it) }
-            opened = phones.open(entry) { handle -> WebDevice(handle) }
+            current?.let {
+                vibration.status(0, true)
+                phones.close(it)
+            }
+            opened = phones.open(entry) { handle -> WebDevice(handle, vibration) }
         }
         current!!.start()
         pages.go(Page.Running)
@@ -182,7 +234,7 @@ private class WebApp(val scope: CoroutineScope) {
         save = ::save,
         view = { name, write -> save(name, write) },
         preferences = WebPreferences,
-        haptics = Haptics.None,
+        haptics = vibration,
         quickStart = phones::quickStart,
     )
 
@@ -190,12 +242,12 @@ private class WebApp(val scope: CoroutineScope) {
 }
 
 @OptIn(ExperimentalWasmJsInterop::class)
-private class WebDevice(phone: Long) : PhoneDevice {
+private class WebDevice(phone: Long, private val vibration: WebVibration) : PhoneDevice {
     init {
         Native.page.sound(phone.toJsBigInt())
     }
 
-    override fun status(vibra: Int, sounds: Boolean, paused: Boolean) = Unit
+    override fun status(vibra: Int, sounds: Boolean, paused: Boolean) = vibration.status(vibra, paused)
 }
 
 @OptIn(ExperimentalWasmJsInterop::class)
@@ -218,7 +270,7 @@ private fun Content(app: WebApp) {
     if (!app.ready) return Surface(Modifier.fillMaxSize()) { }
     val pages = app.pages
     val phone = app.current
-    val screen = remember(phone) { phone?.let { PhoneScreenState(it, WebPreferences, Haptics.None) } }
+    val screen = remember(phone) { phone?.let { PhoneScreenState(it, WebPreferences, app.vibration) } }
     val controls = remember(screen) { screen?.let { Controls(it, pages) } }
     var asked by remember { mutableStateOf<Entry?>(null) }
     val ways = remember(screen) { app.ways({ asked = it }) { pages.go(Page.Running); screen?.question = Question.RESTART } }
