@@ -460,6 +460,10 @@ class PhoneActivity : NemuActivity() {
             delay(2000)
             if (pipName == name) pipName = null
         }
+        // While Nemu's own pages are on the screen, the small window is in their way; the strip on Home shows the phone.
+        LaunchedEffect(small, app.away.activity) {
+            if (small && app.away.activity is MainActivity) finishAndRemoveTask()
+        }
         val running = app.open.map { listOf(it.phone.id, it.phone.status.state, it.phone.status.pausedByUser) }
         LaunchedEffect(status.state, status.pausedByUser, app.away.floats, choosing, displayAt, small, pipPhoneId, running) {
             delay(100) // until it stands still
