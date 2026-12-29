@@ -329,6 +329,9 @@ interface Store {
     /** Send a photo as a multimedia message from 6368. Only a phone with Bluetooth and MMS, not a 3310. */
     suspend fun sendPhoto(phone: String, from: String, text: String)
 
+    /** Send a tune in the text form RTTTL from 6368. */
+    suspend fun sendTune(phone: String, tune: String)
+
     /** Send any file by Bluetooth as [name] of [type], which come from who or what knows it: a received
      *  file under the name the phone gave, a chosen one under the name the picker said. [from] is a local
      *  path. [progress] hears how many bytes have gone of how many: none while it connects, then all of

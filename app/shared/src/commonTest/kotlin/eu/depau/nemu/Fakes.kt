@@ -217,6 +217,7 @@ class FakeStore(vararg entries: Entry) : Store {
     }
     override suspend fun forwardMessage(id: String, phone: String) = work("forward $id to $phone")
     override suspend fun sendText(phone: String, text: String) = work("text to $phone: $text")
+    override suspend fun sendTune(phone: String, tune: String) = work("tune to $phone: $tune")
     override suspend fun sendSettings(entry: Entry) = work("settings to ${entry.id}")
     override suspend fun sendPhoto(phone: String, from: String, text: String) = work("photo to $phone from $from: $text")
 
