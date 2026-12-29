@@ -30,6 +30,7 @@ import androidx.compose.ui.window.ComposeViewport
 import kotlin.js.ExperimentalWasmJsInterop
 import kotlin.js.JsAny
 import kotlin.js.JsArray
+import kotlin.js.JsString
 import kotlin.js.Promise
 import kotlin.js.js
 import kotlinx.coroutines.CoroutineScope
@@ -197,12 +198,15 @@ private class WebDevice(phone: Long) : PhoneDevice {
     override fun status(vibra: Int, sounds: Boolean, paused: Boolean) = Unit
 }
 
-@OptIn(ExperimentalComposeUiApi::class)
+@OptIn(ExperimentalWasmJsInterop::class)
+private fun licences(): Promise<JsString> = js("fetch('licences.json').then((it) => it.text())")
+
+@OptIn(ExperimentalComposeUiApi::class, ExperimentalWasmJsInterop::class)
 fun nemuInBrowser() {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     val app = WebApp(scope)
     scope.launch { app.begin() }
-    ComposeViewport("nemu") { NemuTheme { WithApp(App("web"), WebPreferences) { CompositionLocalProvider(LocalShortcuts provides "Alt") { Content(app) } } } }
+    ComposeViewport("nemu") { NemuTheme { WithApp(App("web") { licences().await<JsString>().toString() }, WebPreferences) { CompositionLocalProvider(LocalShortcuts provides "Alt") { Content(app) } } } }
     loaded()
 }
 

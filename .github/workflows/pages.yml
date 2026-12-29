@@ -5,7 +5,7 @@ name: pages
 on:
   push:
     branches: [main]
-    paths: ['app/**', 'crates/**', 'models/**', 'docs/design/**', 'docs/site/**', '.github/workflows/pages.yml', 'Cargo.*']
+    paths: ['app/**', 'crates/**', 'models/**', 'docs/design/**', 'docs/site/**', 'docs/credits.md', '.github/workflows/pages.yml', 'Cargo.*']
   workflow_dispatch:
 
 # Least that the work needs: read the tree, write the deployment of Pages.
@@ -39,7 +39,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
       - name: build
         working-directory: app
-        run: ./gradlew :web:wasmJsBrowserDistribution -Pnemu.firmware=
+        run: ./gradlew :web:wasmJsBrowserDistribution
       - name: the site
         run: |
           mkdir site

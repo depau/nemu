@@ -121,10 +121,11 @@ abstract class Licences @Inject constructor(private val exec: ExecOperations) : 
             val what = libraries.groupBy { it.version }.map { (version, some) -> some.map { it.name }.sorted().joinToString() + " $version" }.joinToString("; ")
             entry(group, licence, texts, what, libraries.map { it.link }.filter { it.isNotEmpty() }.distinct().take(1))
         }
-        // A program for a computer brings what Android has already.
+        // A program for a computer and a page bring what Android has already.
         if (all.none { it.group == "org.jetbrains.skiko" }) return entries
-        return entries + entry("Skia", "BSD-3-Clause and others", listOf(shared("Skia")), "Draws the windows. With FreeType, HarfBuzz, ICU, libpng, libjpeg-turbo, libwebp, zlib and Expat.", listOf("https://skia.org")) +
-            entry("OpenJDK", "GPL-2.0-only WITH Classpath-exception-2.0", emptyList(), "The Java runtime. The texts of its licences are in the folder lib/runtime/legal of the program.", listOf("https://openjdk.org"))
+        val skia = entries + entry("Skia", "BSD-3-Clause and others", listOf(shared("Skia")), "Draws the windows. With FreeType, HarfBuzz, ICU, libpng, libjpeg-turbo, libwebp, zlib and Expat.", listOf("https://skia.org"))
+        if ("wasm" in target.get()) return skia + entry("wasi-libc", "MIT and others", listOf(shared("musl"), shared("Apache-2.0")), "The C library below that of Rust, made from musl.", listOf("https://github.com/WebAssembly/wasi-libc"))
+        return skia + entry("OpenJDK", "GPL-2.0-only WITH Classpath-exception-2.0", emptyList(), "The Java runtime. The texts of its licences are in the folder lib/runtime/legal of the program.", listOf("https://openjdk.org"))
     }
 }
 

@@ -23,7 +23,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
 /** What the platform knows about this app. [licences] reads the file that licences.gradle.kts has made. */
-class App(val version: String, val reports: Reports? = null, val licences: () -> String = { "" })
+class App(val version: String, val reports: Reports? = null, val licences: suspend () -> String = { "" })
 
 val LocalApp = staticCompositionLocalOf { App("") }
 

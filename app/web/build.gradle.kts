@@ -16,6 +16,12 @@ val cargo = tasks.register<Exec>("cargo") {
     commandLine(root.resolve("crates/nemu-jni/web/build.sh"), native.get().dir("native").asFile)
 }
 
+extra["licences.target"] = "wasm32-wasip1-threads"
+extra["licences.classpath"] = "wasmJsRuntimeClasspath"
+extra["licences.file"] = layout.buildDirectory.file("licences/licences.json").get().asFile
+apply(from = "../licences.gradle.kts")
+tasks.named("licences") { dependsOn(cargo) }
+
 kotlin {
     @OptIn(ExperimentalWasmDsl::class)
     wasmJs {
@@ -31,4 +37,4 @@ kotlin {
     }
 }
 
-tasks.named<Copy>("wasmJsProcessResources") { from("../../packaging/nemu.svg") }
+tasks.named<Copy>("wasmJsProcessResources") { from("../../packaging/nemu.svg", tasks.named("licences")) }
