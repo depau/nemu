@@ -439,7 +439,9 @@ pub(crate) struct Mail {
     sent: VecDeque<Instant>,
     /// When it last put texts into [`REALBOX`], and those that wait for what the app made of them.
     real_sent: VecDeque<Instant>,
-    leaving: Vec<([u8; 16], Instant)>,
+    leaving: Vec<([u8; 16], Instant, u64)>,
+    /// Real-SIM replies may finish outside Nemu, but cannot answer a restored guest request.
+    generation: u64,
     remote_sent: HashMap<String, VecDeque<Instant>>,
     /// The message that the phone is getting.
     coming: Option<(PathBuf, Message)>,
@@ -467,12 +469,25 @@ impl Mail {
             sent: VecDeque::new(),
             real_sent: VecDeque::new(),
             leaving: Vec::new(),
+            generation: 0,
             remote_sent: HashMap::new(),
             coming: None,
             look: Instant::now(),
             outbox_look: Instant::now(),
             resent: HashMap::new(),
         })
+    }
+
+    /// Keep delivery files, sent/outbox history and rate limits in the host's current time.
+    /// An unacknowledged incoming message stays in its file and may be delivered again.
+    pub fn disconnect(&mut self, number: Option<&str>) {
+        self.generation = self.generation.wrapping_add(1);
+        self.coming = None;
+        self.look = Instant::now();
+        self.calls.disconnect();
+        if let Some(number) = number {
+            self.number = number.into();
+        }
     }
 
     pub fn centre(&self) -> multimedia::Centre {
@@ -598,7 +613,7 @@ impl Mail {
         let folder = self.dir.join(REALBOX);
         let written = fs::create_dir_all(&folder).and_then(|()| storage::replace(&folder.join(name), &leaving.write()));
         if written.is_ok() {
-            self.leaving.push((id, Instant::now() + REAL_WAIT));
+            self.leaving.push((id, Instant::now() + REAL_WAIT, self.generation));
         }
         written.inspect_err(|e| complain(format_args!("a text for the real SIM was not kept: {e}"))).is_ok()
     }
@@ -606,7 +621,8 @@ impl Mail {
     /// Tell the phone what became of its texts: the app has taken one, or it did not come in time.
     fn real_back(&mut self, cell: &mut Cell) {
         let folder = self.dir.join(REALBOX);
-        self.leaving.retain(|(id, until)| {
+        let generation = self.generation;
+        self.leaving.retain(|(id, until, execution)| {
             let file = folder.join(format!("{}.json", hex(id)));
             let gone = |ending| fs::remove_file(file.with_extension(ending)).is_ok();
             let answer = if gone(TAKEN) {
@@ -623,7 +639,9 @@ impl Mail {
                 if sent {
                     self.real_sent.push_back(Instant::now());
                 }
-                cell.answer_sent(sent);
+                if *execution == generation {
+                    cell.answer_sent(sent);
+                }
             }
             answer.is_none()
         });
@@ -1033,6 +1051,47 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_disconnect_keeps_delivery_history_pending_mail_and_rate_limits_current() {
+        let temp = Temp::new("snapshot-mail");
+        let phones = phones(&temp);
+        let id = add(&phones, "A");
+        let mut centre = mail(&phones, &id);
+        let message = Message { from: String::from(NEMU), at: time(),
+            content: Content::Text(Text::write("After snapshot", 1).unwrap().remove(0), None), remote: None };
+        assert!(put(&centre.dir.join(BOX), &message, (WAITING, FROM_ONE)));
+        let delivered = files(&centre.dir.join(BOX)).remove(0);
+        // This is the same acknowledgement path the running phone uses after accepting SMS.
+        centre.arrived(Ok(()), &delivered, &message);
+        assert!(!delivered.exists());
+        let mut pending = message.clone();
+        pending.at.0 += 1;
+        assert!(put(&centre.dir.join(BOX), &pending, (WAITING, FROM_ONE)));
+        let file = files(&centre.dir.join(BOX)).remove(0);
+        centre.coming = Some((file.clone(), pending.clone()));
+        let now = Instant::now();
+        centre.sent.push_back(now);
+        centre.real_sent.push_back(now);
+        centre.remote_sent.insert("other".into(), VecDeque::from([now]));
+        let payload = Text::write("Outgoing", 1).unwrap().remove(0);
+        assert!(centre.real_queue(None, &payload, "+123456789"));
+        let (outgoing, _, generation) = centre.leaving[0];
+        centre.disconnect(Some("345678"));
+        assert!(!delivered.exists(), "completed delivery is not put back into the inbox");
+        assert_eq!(waiting(&phones, &temp, &id), [pending], "unacknowledged mail still waits");
+        assert!(centre.coming.is_none());
+        assert_eq!((centre.sent.len(), centre.real_sent.len(), centre.remote_sent["other"].len()), (1, 1, 1));
+        assert_eq!(centre.number, "345678");
+        assert_ne!(centre.generation, generation);
+        // Completion of a real-world send still counts against its original budget, but is
+        // tagged with the old execution and cannot answer a new guest transaction.
+        let file = centre.dir.join(REALBOX).join(format!("{}.json", hex(&outgoing)));
+        fs::rename(&file, file.with_extension(TAKEN)).unwrap();
+        centre.real_back(&mut Cell::new(Network::default()));
+        assert!(centre.leaving.is_empty());
+        assert_eq!(centre.real_sent.len(), 2);
+    }
+
+    #[test]
     fn numbers_stay_and_are_unlike_real_ones() {
         assert_eq!(numbers("a").take(2).collect::<Vec<_>>(), numbers("a").take(2).collect::<Vec<_>>());
         assert!(numbers("0123").take(1000).all(|n| is_number(&n)));
@@ -1203,7 +1262,7 @@ mod tests {
         assert!(of_a.accept(sent("+491701234567", "x", None).remove(0)).is_none());
         let mut cell = Cell::new(Network::default());
         // the wait is only there for the app to come and claim the text
-        let (id, _) = of_a.leaving[0];
+        let (id, _, _) = of_a.leaving[0];
         of_a.leaving[0].1 = Instant::now();
         of_a.real_back(&mut cell);
         assert!(of_a.leaving.is_empty());

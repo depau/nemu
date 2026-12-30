@@ -3,8 +3,8 @@
 //! This layer owns no disk files, audio device or live host connections. A host must finish
 //! its old saver, close connections and reject old replies, durably replace flash/SIM/clock,
 //! then install the checkpoint and reset its save baseline before allowing execution again.
-//! Calling `restore` alone does not roll back an application's files. No host API exposes it
-//! yet. Snapshot files and compatibility between emulator versions are deliberately absent.
+//! Calling `restore` alone does not roll back an application's files. Persistent phones use
+//! nemu-host's transactional restore. Snapshot files and cross-version compatibility are absent.
 
 use nemu_cpu_arm926::Arm7Snapshot;
 
@@ -51,7 +51,7 @@ impl Dct3Machine {
     /// Memory only: this does **not** roll back disk files or stop host workers. Do not expose
     /// it on a persistent phone until the host can join its old saver, durably commit restored
     /// flash/SIM/clock, close real links, reject old replies and reset its save baseline.
-    /// No host or app currently wires this API.
+    /// Persistent phones use `nemu_host::Phone::restore_snapshot`, not this method directly.
     #[must_use = "keep the returned snapshot to undo the restore"]
     pub fn restore(&mut self, snapshot: &Snapshot) -> Snapshot {
         let undo = self.snapshot();

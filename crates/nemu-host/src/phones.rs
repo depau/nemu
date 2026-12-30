@@ -486,6 +486,12 @@ struct Keeper {
 }
 
 impl Owner for Keeper {
+    fn settings(&self) -> Result<Settings, String> {
+        let dir = self.folder.dir(&self.id)?;
+        let description = read(&dir).ok_or("its description is damaged")?;
+        Ok(settings(&description))
+    }
+
     fn boots(&self) -> Result<Settings, String> {
         let dir = self.folder.dir(&self.id)?;
         self.folder.prepare(&dir)?;

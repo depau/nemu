@@ -308,6 +308,12 @@ fn clock(registers: [u16; 4]) -> u64 {
     registers.iter().rev().fold(0, |all, &part| all << 16 | u64::from(part))
 }
 
+/// Only guest-owned state. Host clocks and I/O are rebuilt at installation.
+pub(crate) struct Dct3Snapshot {
+    core: nemu_family_dct3::Snapshot,
+    started: bool,
+}
+
 pub(crate) struct Machine {
     pub machine: AnyMachine,
     /// What is behind its data connection.
@@ -326,6 +332,40 @@ fn network_time() -> (u64, i8) {
 }
 
 impl Machine {
+    pub fn snapshot(&self) -> Result<Dct3Snapshot, String> {
+        let Self { machine, started, received: _, lag: _, internet: _ } = self;
+        match machine {
+            Dct3(machine) => Ok(Dct3Snapshot { core: machine.snapshot(), started: *started }),
+            Rap(_) => Err("Snapshots are not supported for this phone.".into()),
+        }
+    }
+
+    /// Build a separate candidate. No live state or connection changes before the disk commit.
+    pub fn restored(&self, snapshot: &Dct3Snapshot) -> Result<Self, String> {
+        let Dct3(current) = &self.machine else {
+            return Err("Snapshots are not supported for this phone.".into());
+        };
+        let mut machine = Dct3Machine::new(current.board().clone(), &[]);
+        drop(machine.restore(&snapshot.core));
+        let (time, zone) = network_time();
+        machine.set_network_clock(time, zone);
+        let mut lag = Lag::new(self.lag.hz, None);
+        lag.guest = machine.guest_time();
+        Ok(Self {
+            machine: Dct3(Box::new(machine)),
+            internet: Internet::new(false),
+            started: snapshot.started,
+            received: u64::MAX,
+            lag,
+        })
+    }
+
+    /// The guest went back, but the host clock and its pacing anchor never do.
+    pub fn reanchor(&mut self) {
+        self.lag = Lag::new(self.lag.hz, None);
+        self.lag.guest = self.machine.guest_time();
+    }
+
     /// The FBUS serial wire of a DCT3 phone on, or off; a RAP phone has none that runs.
     pub fn set_serial(&mut self, on: bool) {
         if let Dct3(machine) = &mut self.machine {

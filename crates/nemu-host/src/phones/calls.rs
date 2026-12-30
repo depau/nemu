@@ -7,7 +7,7 @@
 //! network nor the phones' DSPs need channels and codecs for speech.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}};
 use std::time::{Duration, Instant};
 
 use nemu_gsm::{cause, CallEvent, Cell};
@@ -29,8 +29,9 @@ enum Signal {
 
 struct Line {
     seen: Instant,
-    /// From whom, and what.
-    inbox: VecDeque<(String, Signal)>,
+    generation: u64,
+    /// From whom, from which execution, and what.
+    inbox: VecDeque<(String, u64, Signal)>,
 }
 
 #[derive(Default)]
@@ -39,6 +40,7 @@ pub(super) struct Exchange(Mutex<HashMap<String, Line>>);
 /// The other phone of a call.
 struct Other {
     number: String,
+    generation: u64,
     since: Instant,
     /// This one has dialled.
     dials: bool,
@@ -49,6 +51,7 @@ struct Other {
 pub(crate) struct Calls {
     exchange: Arc<Exchange>,
     number: String,
+    generation: u64,
     other: Option<Other>,
     /// What the other phone has heard and this one has not played yet.
     ear: Vec<i16>,
@@ -56,7 +59,14 @@ pub(crate) struct Calls {
 
 impl Calls {
     pub(super) fn new(exchange: Arc<Exchange>) -> Self {
-        Calls { exchange, number: String::new(), other: None, ear: Vec::new() }
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Calls { exchange, number: String::new(), generation: NEXT.fetch_add(1, Ordering::Relaxed), other: None, ear: Vec::new() }
+    }
+
+    /// End the real exchange leg and discard its receive queue. Late signals still name the
+    /// old generation, so even another call to the same number cannot accept them.
+    pub fn disconnect(&mut self) {
+        *self = Self::new(self.exchange.clone());
     }
 
     /// Is there a call?
@@ -87,13 +97,16 @@ impl Calls {
 
     fn tell(&self, signal: Signal) {
         let Some(other) = &self.other else { return };
-        if let Some(line) = self.exchange.0.lock().unwrap().get_mut(&other.number) {
-            line.inbox.push_back((self.number.clone(), signal));
+        if let Some(line) = self.exchange.0.lock().unwrap().get_mut(&other.number)
+            .filter(|line| line.generation == other.generation)
+        {
+            line.inbox.push_back((self.number.clone(), self.generation, signal));
         }
     }
 
     fn begin(&mut self, number: String, dials: bool) {
-        self.other = Some(Other { number, since: Instant::now(), dials, answered: false });
+        let generation = self.exchange.0.lock().unwrap().get(&number).map_or(0, |line| line.generation);
+        self.other = Some(Other { number, generation, since: Instant::now(), dials, answered: false });
     }
 
     fn end(&mut self, cell: &mut Cell, cause: u8) {
@@ -109,11 +122,15 @@ impl Calls {
             lines.remove(&self.number);
             self.number = number.into();
         }
-        let line = lines.entry(number.into()).or_insert_with(|| Line { seen: Instant::now(), inbox: VecDeque::new() });
+        let line = lines.entry(number.into()).or_insert_with(|| Line {
+            seen: Instant::now(), generation: self.generation, inbox: VecDeque::new(),
+        });
         line.seen = Instant::now();
         let inbox = std::mem::take(&mut line.inbox);
         let is_there = |lines: &HashMap<String, Line>, number: &str| lines.get(number).is_some_and(|l| l.seen.elapsed() < DEAD);
-        let lost = self.other.as_ref().is_some_and(|other| !is_there(&lines, &other.number));
+        let lost = self.other.as_ref().is_some_and(|other| {
+            !is_there(&lines, &other.number) || lines.get(&other.number).is_some_and(|line| line.generation != other.generation)
+        });
         drop(lines);
 
         while let Some(event) = cell.take_call() {
@@ -138,8 +155,11 @@ impl Calls {
                 }
             }
         }
-        for (from, signal) in inbox {
-            let ours = self.other.as_ref().is_some_and(|other| other.number == from);
+        for (from, generation, signal) in inbox {
+            if !self.exchange.0.lock().unwrap().get(&from).is_some_and(|line| line.generation == generation) {
+                continue;
+            }
+            let ours = self.other.as_ref().is_some_and(|other| other.number == from && other.generation == generation);
             match signal {
                 Signal::Calls if self.other.is_none() && cell.can_call() => {
                     cell.call(&from);
@@ -148,7 +168,7 @@ impl Calls {
                 Signal::Calls => {
                     let cause = if cell.registered() { cause::BUSY } else { cause::AWAY };
                     if let Some(line) = self.exchange.0.lock().unwrap().get_mut(&from) {
-                        line.inbox.push_back((number.into(), Signal::Ends(cause)));
+                        line.inbox.push_back((number.into(), self.generation, Signal::Ends(cause)));
                     }
                 }
                 _ if !ours => {} // from a call that is over
@@ -182,6 +202,29 @@ impl Drop for Calls {
 mod tests {
     use super::*;
     use nemu_gsm::Network;
+
+    #[test]
+    fn snapshot_disconnect_rejects_late_answers_even_when_the_same_number_calls_again() {
+        let exchange: Arc<Exchange> = Arc::default();
+        let mut cell = Cell::new(Network::default());
+        let (mut first, mut second) = (Calls::new(exchange.clone()), Calls::new(exchange.clone()));
+        first.step(&mut cell, "222222", |_| true);
+        second.step(&mut cell, "333333", |_| true);
+        first.begin("333333".into(), true);
+        second.begin("222222".into(), false);
+        let old = first.generation;
+        first.disconnect();
+        first.step(&mut cell, "222222", |_| true);
+        first.begin("333333".into(), true);
+        // A worker still holding the old execution's reply cannot affect the new line.
+        exchange.0.lock().unwrap().get_mut("333333").unwrap().inbox.push_back(("222222".into(), old, Signal::Answers));
+        second.step(&mut cell, "333333", |_| true);
+        assert!(!second.talks(), "an old answer must not revive the discarded call");
+        second.begin("222222".into(), false);
+        second.tell(Signal::Answers);
+        first.step(&mut cell, "222222", |_| true);
+        assert!(first.talks(), "a new reply from the new call still works");
+    }
 
     /// The phones themselves are tried in `nemu-gsm`; here, one that never comes.
     #[test]

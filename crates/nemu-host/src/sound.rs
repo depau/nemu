@@ -130,6 +130,12 @@ impl Mixer {
         }
     }
 
+    /// These streams came from connections that do not return with a snapshot.
+    pub(crate) fn disconnect(&mut self) {
+        self.voice = Stream::new(6);
+        self.radio = Stream::new(1);
+    }
+
     pub(crate) fn recording() -> Self {
         Self { recording: true, ..Self::new() }
     }

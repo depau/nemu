@@ -38,6 +38,11 @@ use crate::speed::{Governor, STARTING};
 use crate::storage::{open_card, reason, Saved, Settings, Storage};
 use crate::{Key, Mixer, Recording};
 
+#[path = "snapshot.rs"]
+mod snapshot;
+pub use snapshot::Snapshot;
+use snapshot::Input;
+
 /// How long the phone runs at a time, in microseconds of its time.
 const SLICE: u64 = 3_300;
 /// So far behind, the lost time is given up instead of caught up with.
@@ -213,6 +218,8 @@ pub(crate) trait Owner: Send + Sync {
     fn changed(&self) {}
     /// The phone is about to boot: with what?
     fn boots(&self) -> Result<Settings, String>;
+    /// Current host settings without booting, saving or changing the phone's description.
+    fn settings(&self) -> Result<Settings, String>;
     /// The hardware of the phone, for this start.
     fn model(&self) -> Result<Arc<Model>, String>;
     /// It has no contents: the files of its firmware.
@@ -285,6 +292,10 @@ impl<F: Fn() + Send + Sync> Owner for Alone<F> {
     }
 
     fn boots(&self) -> Result<Settings, String> {
+        Ok(self.settings.clone())
+    }
+
+    fn settings(&self) -> Result<Settings, String> {
         Ok(self.settings.clone())
     }
 
@@ -410,6 +421,10 @@ enum Order {
     /// Send the settings message again, see [`Phone::send_settings`].
     SendSettings,
     Pause(bool),
+    Snapshot(Sender<Result<Snapshot, String>>),
+    Restore(Snapshot, Sender<Result<Snapshot, String>>),
+    #[cfg(test)]
+    Inspect(Box<dyn FnOnce(&mut Machine) + Send>),
     /// Begin or end a recording of the phone, see [`Phone::record`].
     Record(bool),
     /// See [`Phone::rest`].
@@ -697,6 +712,24 @@ impl Phone {
         self.order(Order::Start);
     }
 
+    /// Capture the running 3310, including queued input and local sound. Memory only.
+    pub fn take_snapshot(&self) -> Result<Snapshot, String> {
+        let (done, result) = mpsc::channel();
+        self.order(Order::Snapshot(done));
+        result.recv().unwrap_or_else(|_| Err("The phone is not running.".into()))
+    }
+
+    /// Restore a snapshot of this phone and return its previous state for undo. The restored
+    /// storage is durable before success is reported. Outside connections do not return.
+    /// Successful restore stops recording normally. Completed message deliveries are not
+    /// replayed, so newer messages disappear with the newer phone data.
+    /// Different SIM, network or hardware settings are refused before anything changes.
+    pub fn restore_snapshot(&self, snapshot: &Snapshot) -> Result<Snapshot, String> {
+        let (done, result) = mpsc::channel();
+        self.order(Order::Restore(snapshot.clone(), done));
+        result.recv().unwrap_or_else(|_| Err("The phone is not running.".into()))
+    }
+
     /// Freeze the phone, with its clock and its sound, or let it go on.
     pub fn pause(&self, paused: bool) {
         self.order(Order::Pause(paused));
@@ -971,6 +1004,15 @@ impl Runner {
                 Order::Request(Job { id, request, part, private }) => {
                     drop(request);
                     self.shared.answer(answer(id, part, private, Err(Error::Gone)).into_iter().collect());
+                    continue;
+                }
+                Order::Snapshot(done) | Order::Restore(_, done) => {
+                    let why = if matches!(self.model.borrow().board, Board::Rap(_)) {
+                        "Snapshots are not supported for this phone."
+                    } else {
+                        "The phone is not running."
+                    };
+                    let _ = done.send(Err(why.into()));
                     continue;
                 }
                 Order::Hold(ready, release) => {
@@ -1325,10 +1367,7 @@ impl Runner {
         self.shared.record.lock().unwrap().end(None);
         // Presses and releases that the phone has not seen yet. A release waits until the key
         // was down for KEY_HOLD, and what comes after it waits behind it.
-        let mut keys = VecDeque::new();
-        // The keys that are down, for the frontend; and when they went down, for the phone.
-        let mut held: Vec<Key> = Vec::new();
-        let mut pressed: Vec<(Key, u64)> = Vec::new();
+        let mut input = Input::default();
         let mut governor = Governor::new(model.hz);
         // The battery, the charger and the signal that the phone has been told.
         let mut shown = Shown::NEW;
@@ -1347,16 +1386,15 @@ impl Runner {
         let mut advance = phone.machine.clock_advance();
         // It stands still because the user paused it, or because it rests, see [`Phone::rest`].
         let (mut paused, mut user, mut resting) = (false, false, false);
+        // A failed commit may have selected a different disk generation. Only a new restore
+        // or an explicit restart can leave this pause, never a later queued save.
+        let mut restore_blocked = false;
         let mut times = Resting { due: u64::MAX, ..Resting::default() };
         // The save before it rests, and whether the answer about the next alarm is still to come.
         let (mut rest_saved, mut alarm_asked) = (None::<Receiver<Result<(), String>>>, false);
         let mut started = false;
         // One with an adapter meets those that the adapter reaches, and no others.
-        let place = self.shared.owner.range().filter(|_| radio.is_none());
-        let mut range = place.map(|(place, name)| {
-            let (local, _) = self.shared.owner.directory(&[]);
-            (Range::new(place, name, model.name.clone(), self.shared.owner.phone_id(), local), Instant::now())
-        });
+        let mut range = self.new_range(radio);
         // A phone that this one is connected with stands still, so this one does, too.
         let mut waits = false;
         // The phone's time at `wall` was `base`. Its clock runs like ours from there.
@@ -1410,7 +1448,9 @@ impl Runner {
                     }
                 }
                 let order = if listens {
-                    self.background_save(&mut saver, &mut phone);
+                    if !restore_blocked {
+                        self.background_save(&mut saver, &mut phone);
+                    }
                     match self.inbox.recv_timeout(LISTEN) {
                         Err(RecvTimeoutError::Timeout) => {
                             let waited = waits;
@@ -1430,7 +1470,7 @@ impl Runner {
                         }
                         order => order.map_err(|_| TryRecvError::Disconnected),
                     }
-                } else if paused && saver.busy(&phone.machine) {
+                } else if paused && !restore_blocked && saver.busy(&phone.machine) {
                     self.background_save(&mut saver, &mut phone);
                     // After a failed save it tries again once in a while.
                     let wait = Duration::from_millis(if resting && rest_saved.is_none() { 1000 } else { 20 });
@@ -1447,15 +1487,15 @@ impl Runner {
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => return Ended::Dropped,
                     Ok(Order::Key(key, true)) => {
-                        if !paused && !waits && phone.state().awake() && !held.contains(&key) {
-                            held.push(key);
-                            keys.push_back((key, true));
+                        if !paused && !waits && phone.state().awake() && !input.held.contains(&key) {
+                            input.held.push(key);
+                            input.keys.push_back((key, true));
                         }
                     }
                     Ok(Order::Key(key, false)) => {
-                        if let Some(i) = held.iter().position(|&k| k == key) {
-                            held.swap_remove(i);
-                            keys.push_back((key, false));
+                        if let Some(i) = input.held.iter().position(|&k| k == key) {
+                            input.held.swap_remove(i);
+                            input.keys.push_back((key, false));
                         }
                     }
                     Ok(Order::Offline) => phone.switch_off_internet(),
@@ -1467,6 +1507,83 @@ impl Runner {
                         }
                     }
                     Ok(Order::Pause(on)) => user = on && phone.state().awake(),
+                    #[cfg(test)]
+                    Ok(Order::Inspect(inspect)) => inspect(&mut phone),
+                    Ok(Order::Snapshot(done)) => {
+                        let _ = done.send(self.snapshot(&phone, &input, governor.percent));
+                    }
+                    Ok(Order::Restore(snapshot, done)) => {
+                        // Validation is read-only and happens before pausing even the mixer.
+                        let prepared = self.prepare_restore(&phone, &snapshot);
+                        match prepared {
+                            Err(error) => { let _ = done.send(Err(error)); }
+                            Ok(candidate) => {
+                                let undo = self.snapshot(&phone, &input, governor.percent).expect("a DCT3 candidate");
+                                self.shared.set(State::Paused);
+                                saver.quiesce();
+                                let (flash, rest) = candidate.machine.saved();
+                                let saved = self.storage.restore(&flash, &rest, SystemTime::now());
+                                drop(flash);
+                                match saved {
+                                    Ok(()) => {
+                                        self.disconnect(&mut phone, &mut cable, &mut range, radio, &mut mail);
+                                        // Exactly the normal Stop path. Keep all queued pictures and
+                                        // sound for the encoder, ending before guest time goes back.
+                                        self.shared.record.lock().unwrap().end(None);
+                                        phone = candidate;
+                                        phone.reanchor();
+                                        phone.set_message_centre(mail.as_ref().map(Mail::centre));
+                                        input = snapshot.input();
+                                        governor = Governor::new(model.hz);
+                                        governor.percent = snapshot.percent();
+                                        let mut mixer = snapshot.mixer();
+                                        mixer.still = user || resting;
+                                        *self.shared.mixer.lock().unwrap() = mixer;
+                                        saver.restored(phone.machine.changes());
+                                        restore_blocked = false;
+                                        waits = false;
+                                        (behind, resumed, paced) = (0, Instant::now(), false);
+                                        (wall, base) = (resumed, phone.machine.guest_time());
+                                        (second, time_then, work_then) = (wall, base, phone.machine.icount());
+                                        (ear, heard, showed) = (model.hz.samples(base), false, phone.lit());
+                                        (times, alarm_asked, rest_saved) = (Resting { due: u64::MAX, ..Resting::default() }, false, None);
+                                        shown = Shown::NEW;
+                                        advance = phone.machine.clock_advance();
+                                        started = phone.state().awake();
+                                        self.restored_picture(&mut phone);
+                                        self.shared.update(|s| {
+                                            (s.save_error, s.saved_at) = (None, milliseconds(SystemTime::now()));
+                                            s.recording = 0;
+                                            s.error.take_if(|e| e.starts_with("Could not go back:"));
+                                            s.notice = Some("The phone went back. Newer messages are gone.".into());
+                                        });
+                                        self.shared.set(if user || resting { State::Paused } else { phone.state() });
+                                        let _ = done.send(Ok(undo));
+                                    }
+                                    Err(error) => {
+                                        if error.pause {
+                                            self.disconnect(&mut phone, &mut cable, &mut range, radio, &mut mail);
+                                            range = None;
+                                            restore_blocked = true;
+                                        }
+                                        // No new state was installed. An unsafe failure stays frozen.
+                                        let why = if restore_blocked {
+                                            format!("Could not go back: {}. Restart to load the saved phone.", error.reason)
+                                        } else {
+                                            format!("Could not go back: {}.", error.reason)
+                                        };
+                                        self.shared.update(|s| {
+                                            s.error = Some(why.clone());
+                                            s.save_error = Some(error.reason);
+                                        });
+                                        paced = false;
+                                        self.shared.set(if restore_blocked || user || resting { State::Paused } else { phone.state() });
+                                        let _ = done.send(Err(why));
+                                    }
+                                }
+                            }
+                        }
+                    }
                     Ok(Order::Record(on)) => {
                         if on != self.shared.record.lock().unwrap().runs() {
                             let guest = phone.machine.guest_time();
@@ -1495,6 +1612,9 @@ impl Runner {
                         self.rest.set(on);
                     }
                     Ok(order @ (Order::Restart | Order::TurnOff)) => {
+                        if restore_blocked {
+                            return if matches!(order, Order::Restart) { Ended::Restart } else { Ended::Off };
+                        }
                         behind += phone.late();
                         // What the phone cannot do any more is in the save.
                         phone.machine.advance_clock(std::mem::take(&mut behind));
@@ -1544,6 +1664,10 @@ impl Runner {
                     }
                     Ok(Order::Discard(done)) => return Ended::Discarded(done),
                     Ok(Order::Save(done, code)) => {
+                        if restore_blocked {
+                            let _ = done.send(Err("Restart to load the saved phone.".into()));
+                            continue;
+                        }
                         if let Some((kept, place)) = code.zip(self.shared.owner.code()) {
                             let code = phone.machine.compiled_code();
                             thread::spawn(move || {
@@ -1557,6 +1681,10 @@ impl Runner {
                         saver.ask(done);
                     }
                     Ok(Order::Hold(ready, release)) => {
+                        if restore_blocked {
+                            let _ = ready.send(Err("Restart to load the saved phone.".into()));
+                            continue;
+                        }
                         behind += phone.late();
                         if self.save(&mut phone, &mut saver) {
                             let _ = ready.send(Ok(()));
@@ -1580,9 +1708,9 @@ impl Runner {
                 if paused && !user && !resting {
                     behind += phone.late();
                     (resumed, paced) = (Instant::now(), false);
-                    (second, time_then, work_then) = (resumed, now, phone.machine.icount());
+                    (second, time_then, work_then) = (resumed, phone.machine.guest_time(), phone.machine.icount());
                 }
-                paused = user || resting;
+                paused = user || resting || restore_blocked;
                 self.collect(&cable); // some need nothing of the phone
                 self.range(&mut range, &mut phone, paused);
                 self.shared.update(|s| s.paused_by_user = user);
@@ -1595,18 +1723,18 @@ impl Runner {
             if card_at.take_if(|at| *at <= before).is_some() {
                 self.card(&mut phone);
             }
-            while let Some(&(key, down)) = keys.front() {
+            while let Some(&(key, down)) = input.keys.front() {
                 if down {
-                    pressed.push((key, before));
+                    input.pressed.push((key, before));
                 } else {
-                    let i = pressed.iter().position(|p| p.0 == key).expect("it was pressed before");
-                    if before < pressed[i].1 + model.hz.millis(KEY_HOLD) {
+                    let i = input.pressed.iter().position(|p| p.0 == key).expect("it was pressed before");
+                    if before < input.pressed[i].1 + model.hz.millis(KEY_HOLD) {
                         break;
                     }
-                    pressed.swap_remove(i);
+                    input.pressed.swap_remove(i);
                 }
                 phone.set_key(key, down);
-                keys.pop_front();
+                input.keys.pop_front();
             }
 
             if before >= times.ask_at && phone.state().awake() {

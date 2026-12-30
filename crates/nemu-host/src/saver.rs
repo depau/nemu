@@ -102,12 +102,67 @@ impl Saver {
         self.thread = Some(thread::spawn(move || storage.save(&copy, &rest, at, &learned)));
     }
 
+    /// Join the old writer and cancel copies/requests belonging to the discarded timeline.
+    pub fn quiesce(&mut self) {
+        self.finish();
+        self.copy.clear();
+        self.saved = None;
+        for waiting in self.asked.drain(..) {
+            let _ = waiting.send(Err("cancelled by restoring the phone".into()));
+        }
+    }
+
+    /// The restored generation is already durable, including its guest clock.
+    pub fn restored(&mut self, changes: u64) {
+        self.saved = Some(changes);
+        self.changes = changes;
+        self.copy.clear();
+        self.wait = Instant::now();
+    }
+
     /// Wait until nothing is being written any more.
     pub fn finish(&mut self) {
         if let Some(thread) = self.thread.take() {
             let result = thread.join().unwrap_or_else(|_| Err("a fault in Nemu itself".into()));
             self.waiting.drain(..).for_each(|w| drop(w.send(result.clone())));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::testing::Temp;
+    use nemu_family_dct3::{Board, Dct3Machine};
+
+    #[test]
+    fn snapshot_commit_cannot_be_overwritten_by_an_old_writer_or_queued_copy() {
+        let temp = Temp::new("snapshot-saver");
+        let storage = Arc::new(Storage::open(&temp.0).unwrap());
+        let mut saver = Saver::new(storage.clone());
+        let (old_done, old_result) = std::sync::mpsc::channel();
+        saver.waiting.push(old_done);
+        saver.write(vec![1; 2 << 20], Rest { rtc: [1; 4], sim: Some(vec![1; 13]) }, Some(99), vec![], SystemTime::now());
+        let (queued, cancelled) = std::sync::mpsc::channel();
+        saver.ask(queued);
+        saver.copy = vec![1; PIECE];
+
+        let mut machine = AnyMachine::Dct3(Box::new(Dct3Machine::new(Board::nhm5(), &vec![2; 2 << 20])));
+        saver.quiesce();
+        assert!(old_result.recv().unwrap().is_ok(), "the old writer finishes before the restore");
+        assert!(cancelled.recv().unwrap().is_err(), "old queued saves are not acknowledged as restored data");
+        let (flash, rest) = machine.saved();
+        storage.restore(&flash, &rest, SystemTime::now()).unwrap();
+        drop(flash);
+        saver.restored(machine.changes());
+        let (done, saved) = std::sync::mpsc::channel();
+        saver.ask(done);
+        saver.step(&mut machine, SystemTime::now());
+        assert!(saved.recv().unwrap().is_ok());
+        saver.finish();
+        let actual = storage.load().unwrap().unwrap();
+        assert!(actual.flash == vec![2; 2 << 20], "no old queued bytes may overwrite the restored phone");
+        assert_eq!(actual.rest, rest);
     }
 }
 

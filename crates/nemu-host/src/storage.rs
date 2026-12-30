@@ -38,13 +38,14 @@ const BLOCK_SIZE: usize = 0x2_0000;
 const CARD_SIZE: u64 = 1 << 30;
 
 /// What a phone keeps besides its flash.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Rest {
     /// The registers of its clock, or whatever its family has in their place.
     pub rtc: [u16; 4],
     pub sim: Option<Vec<u8>>,
 }
 
+#[derive(PartialEq)]
 pub(crate) struct Saved {
     pub flash: Vec<u8>,
     pub rest: Rest,
@@ -135,6 +136,13 @@ impl Settings {
         }
         Ok(settings)
     }
+}
+
+/// A failed rollback is safe to resume only when recovery kept the previous complete save.
+#[derive(Debug)]
+pub(crate) struct RestoreError {
+    pub reason: String,
+    pub pause: bool,
 }
 
 pub(crate) struct Storage {
@@ -268,8 +276,25 @@ impl Storage {
     /// `at` is when the clock was read, and `learned` what the JIT says, or nothing.
     pub fn save(&self, flash: &[u8], rest: &Rest, at: SystemTime, learned: &[u8]) -> Result<(), String> {
         let _held = self.hold();
-        save(flash, rest, at, &self.folder.join("state")).map_err(|e| reason(&e))?;
+        save(flash, rest, at, &self.folder.join("state"), false).map_err(|e| reason(&e))?;
         keep_learned(&self.folder, learned);
+        Ok(())
+    }
+
+    /// Commit the restored storage before its machine can be installed. Use the same
+    /// directory transaction as ordinary saves, but never the clock-only shortcut.
+    pub fn restore(&self, flash: &[u8], rest: &Rest, at: SystemTime) -> Result<(), RestoreError> {
+        let _held = self.hold();
+        let before = self.load().map_err(|reason| RestoreError { reason, pause: false })?;
+        let state = self.folder.join("state");
+        if let Err(error) = save(flash, rest, at, &state, true) {
+            // A failed rename or sync may already have published the new generation.
+            // Recover while no saver can run, then resume only if the old save survived.
+            let recovered = recover(&state).and_then(|()| sync_folder(&self.folder));
+            let unchanged = recovered.is_ok() && self.load().is_ok_and(|after| after == before);
+            let why = recovered.err().map(|e| format!(". Recovery failed: {}", reason(&e))).unwrap_or_default();
+            return Err(RestoreError { reason: format!("{}{why}", reason(&error)), pause: !unchanged });
+        }
         Ok(())
     }
 
@@ -406,10 +431,12 @@ fn block_hashes(flash: &[u8]) -> Vec<u8> {
 /// place. Every step leaves one complete save; [`recover`] finishes what a kill interrupted.
 /// If flash and SIM card have not changed, only the clock is written, or the phone's clock would
 /// go back at the next start.
-fn save(flash: &[u8], rest: &Rest, at: SystemTime, dir: &Path) -> io::Result<()> {
+fn save(flash: &[u8], rest: &Rest, at: SystemTime, dir: &Path, whole: bool) -> io::Result<()> {
+    #[cfg(test)]
+    testing::checkpoint("before")?;
     let (mut hashes, rtc) = (block_hashes(flash), rest.rtc.map(u16::to_le_bytes));
     hashes.extend(rest.sim.iter().flat_map(|sim| block_hashes(sim)));
-    if fs::read(dir.join("nor.hashes")).is_ok_and(|saved| saved == hashes) {
+    if !whole && fs::read(dir.join("nor.hashes")).is_ok_and(|saved| saved == hashes) {
         let part = dir.join("rtc.part");
         write_as_of(&part, rtc.as_flattened(), at)?;
         fs::rename(part, dir.join("rtc.bin"))?;
@@ -431,17 +458,25 @@ fn save(flash: &[u8], rest: &Rest, at: SystemTime, dir: &Path) -> io::Result<()>
         let _ = fs::remove_dir_all(&new); // gives the space back
         return Err(e);
     }
+    #[cfg(test)]
+    testing::checkpoint("staged")?;
     if dir.exists() {
         let _ = fs::remove_dir_all(&old);
         fs::rename(dir, &old)?;
     }
+    #[cfg(test)]
+    testing::checkpoint("old-moved")?;
     if let Err(e) = fs::rename(&new, dir) {
         let _ = fs::rename(&old, dir);
         return Err(e);
     }
+    #[cfg(test)]
+    testing::checkpoint("new-moved")?;
     if let Some(parent) = dir.parent() {
         sync_folder(parent)?;
     }
+    #[cfg(test)]
+    testing::checkpoint("synced")?;
     let _ = fs::remove_dir_all(&old);
     Ok(())
 }
@@ -457,6 +492,7 @@ pub(crate) fn complete(dir: &Path) -> bool {
 /// Finish or undo a save that was killed while it swapped the directories.
 pub(crate) fn recover(dir: &Path) -> io::Result<()> {
     let (new, old) = (dir.with_extension("new"), dir.with_extension("old"));
+    let mut changed = false;
     if !complete(dir) {
         // The old one was moved away only after the new one was complete.
         if let Some(best) = [&new, &old].into_iter().find(|d| complete(d)) {
@@ -464,12 +500,17 @@ pub(crate) fn recover(dir: &Path) -> io::Result<()> {
                 fs::remove_dir_all(dir)?;
             }
             fs::rename(best, dir)?;
+            changed = true;
         }
     }
     for rest in [new, old] {
         if rest.exists() {
             fs::remove_dir_all(rest)?;
+            changed = true;
         }
+    }
+    if let Some(parent) = dir.parent().filter(|_| changed) {
+        sync_folder(parent)?;
     }
     Ok(())
 }
@@ -479,6 +520,26 @@ pub(crate) mod testing {
     use super::*;
 
     pub const FLASH: usize = 64 << 20;
+
+    thread_local! {
+        static FAIL: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+    }
+
+    pub fn fail_next(point: &'static str) {
+        FAIL.with(|fail| fail.set(Some(point)));
+    }
+
+    /// Fault injection is thread-local, except the subprocess-only crash switch.
+    /// Production builds contain neither state nor checkpoint calls.
+    pub fn checkpoint(point: &str) -> io::Result<()> {
+        if std::env::var("NEMU_STORAGE_CRASH").as_deref() == Ok(point) {
+            std::process::exit(86);
+        }
+        let fails = FAIL.with(|fail| {
+            if fail.get() == Some(point) { fail.set(None); true } else { false }
+        });
+        if fails { Err(io::Error::other(format!("injected at {point}"))) } else { Ok(()) }
+    }
 
     /// A folder that is deleted at the end.
     pub struct Temp(pub PathBuf);
@@ -524,32 +585,61 @@ mod tests {
         fs::write(dir.join("nor.bin"), b"from the app").unwrap();
         let mut flash = vec![0xFF; 2 * BLOCK_SIZE];
 
-        save(&flash, &rtc([1, 2, 3, 4]), SystemTime::now(), &dir).unwrap();
+        save(&flash, &rtc([1, 2, 3, 4]), SystemTime::now(), &dir, false).unwrap();
         assert_eq!(fs::read(dir.join("nor.bin")).unwrap(), flash);
         assert_eq!(fs::read(dir.join("rtc.bin")).unwrap(), [1, 0, 2, 0, 3, 0, 4, 0]);
 
         // The same flash: only the clock is written.
         fs::write(dir.join("nor.bin"), b"untouched").unwrap();
-        save(&flash, &rtc([9; 4]), SystemTime::now(), &dir).unwrap();
+        save(&flash, &rtc([9; 4]), SystemTime::now(), &dir, false).unwrap();
         assert_eq!(fs::read(dir.join("rtc.bin")).unwrap()[0], 9);
         assert_eq!(fs::read(dir.join("nor.bin")).unwrap(), b"untouched");
 
         // The new directory cannot be made: the old save stays.
         flash[BLOCK_SIZE] = 0;
         fs::write(dir.with_extension("new"), b"in the way").unwrap();
-        assert!(save(&flash, &rtc([9; 4]), SystemTime::now(), &dir).is_err());
+        assert!(save(&flash, &rtc([9; 4]), SystemTime::now(), &dir, false).is_err());
         assert_eq!(fs::read(dir.join("nor.bin")).unwrap(), b"untouched");
 
         fs::remove_file(dir.with_extension("new")).unwrap();
-        save(&flash, &rtc([9; 4]), SystemTime::now(), &dir).unwrap();
+        save(&flash, &rtc([9; 4]), SystemTime::now(), &dir, false).unwrap();
         assert_eq!(fs::read(dir.join("nor.bin")).unwrap()[BLOCK_SIZE], 0);
         assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 1, "a leftover");
 
         // The same flash, but another SIM card.
         for sim in [b"one", b"two"] {
-            save(&flash, &Rest { sim: Some(sim.into()), ..rtc([9; 4]) }, SystemTime::now(), &dir).unwrap();
+            save(&flash, &Rest { sim: Some(sim.into()), ..rtc([9; 4]) }, SystemTime::now(), &dir, false).unwrap();
             assert_eq!(fs::read(dir.join(SIM)).unwrap(), sim);
         }
+    }
+
+    #[test]
+    fn snapshot_storage_crashes_select_one_complete_generation() {
+        for point in ["before", "staged", "old-moved", "new-moved", "synced"] {
+            let temp = Temp::new(&format!("snapshot-crash-{point}"));
+            let storage = Storage::open(&temp.0).unwrap();
+            storage.save(&vec![1; 2 << 20], &Rest { rtc: [1; 4], sim: Some(vec![1; 13]) }, SystemTime::now(), &[]).unwrap();
+            drop(storage);
+            let exit = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "storage::tests::snapshot_storage_crash_child", "--nocapture"])
+                .env("NEMU_STORAGE_CRASH_DIR", &temp.0).env("NEMU_STORAGE_CRASH", point).status().unwrap();
+            assert_eq!(exit.code(), Some(86), "{point}");
+            let storage = Storage::open(&temp.0).unwrap();
+            let saved = storage.load().unwrap().unwrap();
+            let expected = if matches!(point, "before" | "staged") { 1 } else { 2 };
+            assert!(saved.flash == vec![expected; 2 << 20], "{point}: mixed flash");
+            assert_eq!(saved.rest.sim, Some(vec![expected; 13]), "{point}: mixed SIM");
+            assert_eq!(saved.rest.rtc, [u16::from(expected); 4], "{point}: mixed clock");
+            assert!(!temp.0.join("state.new").exists() && !temp.0.join("state.old").exists());
+        }
+    }
+
+    #[test]
+    fn snapshot_storage_crash_child() {
+        let Some(folder) = std::env::var_os("NEMU_STORAGE_CRASH_DIR") else { return };
+        let storage = Storage::open(Path::new(&folder)).unwrap();
+        storage.restore(&vec![2; 2 << 20], &Rest { rtc: [2; 4], sim: Some(vec![2; 13]) }, SystemTime::now()).unwrap();
+        panic!("the selected checkpoint must terminate the child");
     }
 
     #[test]

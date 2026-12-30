@@ -77,6 +77,7 @@ fn grow(from: &[u8], size: [usize; 2], by: [usize; 2]) -> Vec<u8> {
 /// A recording begins when the frontend asks for one and ends when it asks, when the phone asks,
 /// or when it becomes too long to be kept; until everything is taken; who asked that it end is
 /// in [`Recording::ended`].
+#[cfg_attr(test, derive(Clone))]
 pub struct Recording {
     /// The size of the display, and of one of its pixels, width to height.
     size: [usize; 2],
