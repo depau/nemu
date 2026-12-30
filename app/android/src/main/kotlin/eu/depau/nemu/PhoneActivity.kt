@@ -100,7 +100,7 @@ class PhoneActivity : NemuActivity() {
     }
 
     private val phoneId: String get() = intent.getStringExtra(PHONE) ?: intent.data?.lastPathSegment.orEmpty()
-    private val pages by lazy { Pages(Page.Running, app.scope) }
+    private val pages by lazy { Pages(Page.Running, app.scope, app.preferences) }
     private val haptics by lazy { KeyHaptics(this, app.preferences) { app.opened(phoneId)?.device?.vibrates == true } }
     private var screen: PhoneScreenState? = null
     private var hadPhone = false

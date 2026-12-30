@@ -78,7 +78,7 @@ class FileSkinsTest {
     }
 
     private fun show(test: suspend ComposeUiTest.() -> Unit) = runComposeUiTest {
-        val pages = Pages(Page.Skins, CoroutineScope(Dispatchers.Unconfined))
+        val pages = Pages(Page.Skins, CoroutineScope(Dispatchers.Unconfined), FakePreferences())
         val ways = Ways({}, {}, {}, {}, { listOf(File(folder, "blue.zip").path) }, { emptyList() }, {}, { _, _ -> true }, { _, _ -> }, FakePreferences(), Haptics.None, {})
         setContent { NemuTheme { PagesScreen(pages, store, ways, null) {} } }
         test()

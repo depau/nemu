@@ -232,7 +232,7 @@ private class Desk(private val data: File) {
     }
 
     fun home() {
-        nemu?.apply { pages.go(Page.Home) }?.front() ?: run { nemu = NemuWindow(Pages(Page.Home, scope)) }
+        nemu?.apply { pages.go(Page.Home) }?.front() ?: run { nemu = NemuWindow(Pages(Page.Home, scope, preferences)) }
     }
 
     fun settings() {
@@ -400,7 +400,7 @@ private fun Modifier.takesDroppedFiles(pages: Pages, phones: Phones, ways: Ways)
 /** The window of one phone. */
 private class PhoneWindow(val phone: NativePhone, desk: Desk) : Front() {
     val screen = PhoneScreenState(phone, desk.preferences, Haptics.None)
-    val pages = Pages(Page.Running, desk.scope)
+    val pages = Pages(Page.Running, desk.scope, desk.preferences)
     val controls = Controls(screen, pages)
 
     /** Why it could not be saved then. */

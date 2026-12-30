@@ -183,8 +183,8 @@ internal fun PianoScreen(phone: Phone, pad: PianoPad, gone: () -> Unit) {
 
 /** One octave. [sent] holds the notes being sent now. */
 @Composable
-fun Piano(label: String, sent: Set<String>, modifier: Modifier = Modifier, onNote: (String) -> Unit) {
-    BoxWithConstraints(modifier.semantics { contentDescription = label }) {
+fun Piano(label: String, sent: Set<String>, modifier: Modifier = Modifier, enabled: Boolean = true, onNote: (String) -> Unit) {
+    BoxWithConstraints(modifier.graphicsLayer { alpha = if (enabled) 1f else 0.38f }.semantics { contentDescription = label }) {
         val scheme = MaterialTheme.colorScheme
         Row(Modifier.fillMaxWidth().fillMaxHeight(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
             for (note in WHITE) {
@@ -192,7 +192,7 @@ fun Piano(label: String, sent: Set<String>, modifier: Modifier = Modifier, onNot
                 Box(
                     Modifier.weight(1f).fillMaxHeight().clip(white)
                         .background(if (note.name in sent) scheme.primary else scheme.inverseSurface)
-                        .clickable(role = Role.Button, onClickLabel = note.description) { onNote(note.name) }
+                        .clickable(enabled = enabled, role = Role.Button, onClickLabel = note.description) { onNote(note.name) }
                         .semantics { contentDescription = note.description },
                     contentAlignment = Alignment.BottomCenter,
                 ) {
@@ -212,7 +212,7 @@ fun Piano(label: String, sent: Set<String>, modifier: Modifier = Modifier, onNot
                     .width(maxWidth * 0.092f).height(maxHeight * 0.58f).clip(black)
                     .background(if (note.name in sent) scheme.primary else Color.Black)
                     .border(BorderStroke(1.dp, scheme.outline), black)
-                    .clickable(role = Role.Button, onClickLabel = note.description) { onNote(note.name) }
+                    .clickable(enabled = enabled, role = Role.Button, onClickLabel = note.description) { onNote(note.name) }
                     .semantics { contentDescription = note.description },
             )
         }
@@ -221,15 +221,15 @@ fun Piano(label: String, sent: Set<String>, modifier: Modifier = Modifier, onNot
 
 /** Phone keys are black. A line marks an armed key. */
 @Composable
-private fun PadKey(
+internal fun PadKey(
     label: String, sub: String?, phone: Boolean, modifier: Modifier = Modifier, on: Boolean = false,
-    icon: ImageVector? = null, up: Boolean = false, navi: Boolean = false, onClick: () -> Unit,
+    icon: ImageVector? = null, up: Boolean = false, navi: Boolean = false, enabled: Boolean = true, onClick: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
     Surface(
-        onClick, modifier.heightIn(min = 56.dp).semantics { contentDescription = label }, shape = RoundedCornerShape(12.dp),
+        onClick, modifier.heightIn(min = 56.dp).graphicsLayer { alpha = if (enabled) 1f else 0.38f }.semantics { contentDescription = label }, shape = RoundedCornerShape(12.dp),
         color = when {
             pressed -> scheme.primary
             phone -> Color.Black
@@ -242,13 +242,13 @@ private fun PadKey(
             else -> scheme.onSurface
         },
         border = if (phone) BorderStroke(1.dp, scheme.outline) else null,
-        interactionSource = source,
+        interactionSource = source, enabled = enabled,
     ) {
         Column(
-            Modifier.padding(6.dp, 8.dp).drawBehind {
+            Modifier.drawBehind {
                 // The line at its foot: not colour alone.
-                if (on) drawLine(scheme.primary, Offset(size.width * 0.25f, size.height - 2f), Offset(size.width * 0.75f, size.height - 2f), 6f)
-            },
+                if (on) drawLine(scheme.primary, Offset(size.width * 0.25f, size.height - 2.dp.toPx()), Offset(size.width * 0.75f, size.height - 2.dp.toPx()), 3.dp.toPx())
+            }.padding(6.dp, 8.dp),
             Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {

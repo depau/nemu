@@ -323,6 +323,8 @@ class Keypad(private val phone: Phone, private val haptics: Haptics, private val
 interface Preferences {
     fun boolean(name: String, default: Boolean): Boolean
     fun float(name: String, default: Float): Float
+    fun string(name: String, default: String): String
+    fun set(name: String, value: String)
     fun set(name: String, value: Boolean)
     fun set(name: String, value: Float)
 }

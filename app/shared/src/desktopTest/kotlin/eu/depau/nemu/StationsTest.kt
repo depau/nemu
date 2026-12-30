@@ -14,7 +14,7 @@ class StationsTest {
 
     private fun show(own: Boolean = false, test: suspend ComposeUiTest.() -> Unit) = runComposeUiTest {
         store.radioStations = RadioStations(store.radioStations.stations, own = own)
-        pages = Pages(Page.Stations, CoroutineScope(Dispatchers.Unconfined))
+        pages = Pages(Page.Stations, CoroutineScope(Dispatchers.Unconfined), FakePreferences())
         setContent { NemuTheme { Stations(pages, store, ways) } }
         waitForIdle()
         test()

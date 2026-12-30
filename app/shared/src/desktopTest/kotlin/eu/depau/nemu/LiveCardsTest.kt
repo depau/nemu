@@ -20,7 +20,7 @@ import kotlinx.coroutines.Dispatchers
 class LiveCardsTest {
     private val store = FakeStore(Entry("snake", "Snake phone", RM561, LARGE_KEYS, number = "866968"))
     private val phone = FakePhone()
-    private val pages = Pages(Page.Running, CoroutineScope(Dispatchers.Unconfined))
+    private val pages = Pages(Page.Running, CoroutineScope(Dispatchers.Unconfined), FakePreferences())
 
     private fun show(test: ComposeUiTest.() -> Unit) = runDesktopComposeUiTest(1000, 900) {
         store.on["snake"] = phone

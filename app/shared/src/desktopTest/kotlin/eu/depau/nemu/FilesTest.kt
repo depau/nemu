@@ -34,7 +34,7 @@ class FilesTest {
     private lateinit var pages: Pages
 
     private fun show(test: suspend ComposeUiTest.() -> Unit) = runComposeUiTest {
-        pages = Pages(Page.Running, CoroutineScope(Dispatchers.Unconfined))
+        pages = Pages(Page.Running, CoroutineScope(Dispatchers.Unconfined), FakePreferences())
         val ways = Ways({}, {}, {}, {}, { picked }, { emptyList() }, { log += "forget" }, { name, write -> write("/to/$name"); true },
             { name, write -> write("/view/$name") }, FakePreferences(), Haptics.None, {})
         setContent { NemuTheme { PagesScreen(pages, FakeStore(), ways, null) {} } }

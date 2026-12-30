@@ -22,7 +22,7 @@ class MessagesTest {
     private fun show(test: suspend ComposeUiTest.() -> Unit) = runComposeUiTest {
         store.messages = listOf(text, other)
         store.newMessages = setOf("a")
-        pages = Pages(Page.Messages, CoroutineScope(Dispatchers.Unconfined))
+        pages = Pages(Page.Messages, CoroutineScope(Dispatchers.Unconfined), ways.preferences)
         setContent { NemuTheme { Messages(pages, store, ways) } }
         waitForIdle()
         test()

@@ -237,6 +237,8 @@ private const val SHARED = 20L shl 20
 class AppPreferences(private val values: SharedPreferences) : Preferences {
     override fun boolean(name: String, default: Boolean) = values.getBoolean(name, default)
     override fun float(name: String, default: Float) = values.getFloat(name, default)
+    override fun string(name: String, default: String) = values.getString(name, default) ?: default
+    override fun set(name: String, value: String) = values.edit { putString(name, value) }
     override fun set(name: String, value: Boolean) = values.edit { putBoolean(name, value) }
     override fun set(name: String, value: Float) = values.edit { putFloat(name, value) }
 }

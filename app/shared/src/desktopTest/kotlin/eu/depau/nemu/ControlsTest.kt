@@ -24,7 +24,7 @@ import androidx.compose.ui.input.key.Key as Button
 class ControlsTest {
     private val phone = FakePhone()
     private val screen = PhoneScreenState(phone, FakePreferences("panel_known" to true), Haptics.None)
-    private val pages = Pages(Page.Running, CoroutineScope(Dispatchers.Unconfined))
+    private val pages = Pages(Page.Running, CoroutineScope(Dispatchers.Unconfined), FakePreferences())
     private val controls = Controls(screen, pages)
 
     private fun show(docked: Boolean = true, test: ComposeUiTest.() -> Unit) = runComposeUiTest {

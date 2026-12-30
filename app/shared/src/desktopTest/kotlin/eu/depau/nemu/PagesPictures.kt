@@ -60,7 +60,7 @@ class PagesPictures {
         val preferences = FakePreferences("panel_docked" to true, "panel_known" to true)
         val screen = PhoneScreenState(phone, preferences, Haptics.None).apply { showPiano(piano) }
         val ways = Ways({}, {}, {}, {}, { emptyList() }, { emptyList() }, {}, { _, _ -> false }, { _, _ -> }, preferences, Haptics.None, {})
-        val pages = Pages(page, CoroutineScope(Dispatchers.Unconfined))
+        val pages = Pages(page, CoroutineScope(Dispatchers.Unconfined), preferences)
         setup(store, pages)
         setContent {
             CompositionLocalProvider(LocalDensity provides Density(1f, text)) {
@@ -105,6 +105,19 @@ class PagesPictures {
             draw("$kind-stations", Page.Stations, width, height, text)
             draw("$kind-station", Page.Stations, width, height, text, tap = "Add a station")
         }
+    }
+
+    @Test fun tune() {
+        val notes = List(23) { i -> WrittenNote(listOf("c", "d#", "e", null)[i % 4], octave = 2,
+            length = if (i == 13) 8 else 4, dotted = i == 12) }
+        val setup: (FakeStore, Pages) -> Unit = { _, pages ->
+            pages.tune.load(WrittenTune("Practice", notes = notes))
+            pages.tune.select(13)
+        }
+        draw("tune-normal", Page.WriteTune, 411, 915, setup = setup)
+        draw("tune-wide", Page.WriteTune, 1280, 800, setup = setup)
+        draw("tune-large", Page.WriteTune, 411, 915, 1.6f, setup = setup)
+        draw("tune-empty-large", Page.WriteTune, 411, 915, 1.6f)
     }
 
     @Test fun piano() {

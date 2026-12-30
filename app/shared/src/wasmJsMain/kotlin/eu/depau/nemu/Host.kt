@@ -142,7 +142,7 @@ internal suspend fun blobAt(path: String): JsAny? = files { Native.page.read(pat
 @OptIn(ExperimentalWasmJsInterop::class)
 internal suspend fun sizeOf(path: String): Long = blobAt(path)?.let { sizeOfBlob(it).toDouble().toLong() } ?: 0
 @OptIn(ExperimentalWasmJsInterop::class)
-internal suspend fun readFile(path: String): ByteArray? = blobAt(path)?.let { blobBytes(it) }
+internal actual suspend fun readFile(path: String): ByteArray? = blobAt(path)?.let { blobBytes(it) }
 @OptIn(ExperimentalWasmJsInterop::class)
 internal suspend fun replaceFile(path: String, bytes: ByteArray) {
     files { Native.page.write(path, bytes.toJs()).await<JsAny?>() }

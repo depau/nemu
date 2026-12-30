@@ -135,10 +135,7 @@ fun Messages(pages: Pages, store: Store, ways: Ways) {
     /** A received file that is to go to a phone, with the path that the host gives on request. */
     var oneway by remember { mutableStateOf<Message?>(null) }
     var more by remember { mutableStateOf(false) }
-    var tuneHelp by remember { mutableStateOf(false) }
     var playing by remember { mutableStateOf<Message?>(null) }
-    // Only phones with a composer can write a tune.
-    val composer = store.all.any { "composer" in it.model.can }
     // Capture the dots before marking the page read; arrivals while it is open need no dot.
     val unread = remember { store.newMessages }
     LaunchedEffect(store.messages) { pages.work(null, "The messages could not be marked as read") { store.sawMessages() } }
@@ -154,7 +151,7 @@ fun Messages(pages: Pages, store: Store, ways: Ways) {
                 Box {
                     Sign(Icons.More, "More") { more = true }
                     DropdownMenu(more, { more = false }) {
-                        if (composer) DropdownMenuItem({ Text("How to write a tune") }, { more = false; tuneHelp = true })
+                        DropdownMenuItem({ Text("Write a tune") }, { more = false; pages.go(Page.WriteTune) })
                         DropdownMenuItem({ Text("Delete all") }, { more = false; deleteAll = true }, enabled = store.messages.isNotEmpty())
                     }
                 }
@@ -169,7 +166,7 @@ fun Messages(pages: Pages, store: Store, ways: Ways) {
                 }
             }
             LazyColumn(Modifier.fillMaxWidth().weight(1f), state = pages.messagesList, contentPadding = PaddingValues(16.dp, 0.dp, 16.dp, 88.dp + LocalBelow.current), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (store.messages.isEmpty()) item { EmptyHub(composer) }
+                if (store.messages.isEmpty()) item { EmptyHub() }
                 else item { Dim("Send messages to $NEMU or files by Bluetooth to “Nemu”.", Modifier.padding(16.dp, 0.dp, 16.dp, 8.dp)) }
                 items(store.messages, key = { it.id }) { message ->
                     val shown = message.id in unread
@@ -202,7 +199,6 @@ fun Messages(pages: Pages, store: Store, ways: Ways) {
             pages.work("Deleting…", "The messages were not deleted") { for (id in ids) store.deleteMessage(id) }
         }
     }
-    if (tuneHelp) TuneHelp { tuneHelp = false }
     // A received file that goes to a phone: the chooser lists what can get it.
     oneway?.let { message ->
         AlertDialog(
@@ -272,6 +268,14 @@ private fun MessageCard(
                 Sign(Icons.More, "Options for message from ${message.name.ifEmpty { "Deleted phone" }}") { menu = true }
                 DropdownMenu(menu, { menu = false }) {
                     if (message.kind != "file") DropdownMenuItem({ Text("Forward") }, { menu = false; forward(message) })
+                    if (message.kind == "tune") DropdownMenuItem({ Text("Edit") }, {
+                        menu = false
+                        pages.work(null, "The tune could not be opened") {
+                            val tune = writtenTune(store.message(message.id).rtttl)
+                            if (tune == null) pages.fail("Not a tune", "This message has no tune.")
+                            else pages.editTune(tune)
+                        }
+                    })
                     if (message.kind == "tune") DropdownMenuItem({ Text("Save") }, {
                         menu = false
                         pages.work(null, "The tune was not saved") {
@@ -324,31 +328,15 @@ private fun MessageCard(
 /** Nemu's own number, which spells its name on the keys. */
 private const val NEMU = "6368"
 
-/** How a tune is written in the composer of a phone that has one. */
-private val TUNE_HELP = listOf(
-    "On phones with a composer, such as the 3310: Menu > Tones (5) > Composer (4), then choose a place.",
-    "1 to 7: c d e f g a b. 0: a pause.",
-    "After a note, 8 halves its length and 9 doubles it. The notes that follow keep it. # makes it sharp, * changes the octave.",
-    "Hold a digit for a dotted note. C deletes.",
-    "Options > Send asks for a name, then the number: $NEMU is Nemu.",
-)
-
-@Composable
-private fun TuneHelp(close: () -> Unit) = AlertDialog(
-    close, confirmButton = { TextButton(close) { Text("Close") } }, title = { Text("Write a tune") },
-    text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { for (line in TUNE_HELP) Text(line) } },
-)
-
 /** What the Hub is for, and how something gets there. */
 @Composable
-private fun EmptyHub(composer: Boolean) = Column {
+private fun EmptyHub() = Column {
     Empty(Icons.Chat, "Send something from a phone", "Messages and files sent to Nemu arrive here.")
     Surface(
         Modifier.fillMaxWidth().padding(top = 24.dp), RoundedCornerShape(16.dp), MaterialTheme.colorScheme.surfaceContainer, MaterialTheme.colorScheme.onSurface,
     ) {
         Column(Modifier.padding(vertical = 6.dp)) {
             HowTo(Icons.Chat, "A message", "Send a text, picture message or tune to $NEMU.")
-            if (composer) HowTo(Icons.Chat, "A tune", "The menu says how to write one.")
             HowTo(Icons.Bluetooth, "A file", "Switch Bluetooth on, then send a file from Gallery to “Nemu”.")
             if (!onComputer) HowTo(Icons.Out, "From another app", "Use Share to send to a phone.")
         }

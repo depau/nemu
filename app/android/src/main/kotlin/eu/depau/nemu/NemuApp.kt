@@ -48,7 +48,7 @@ class OpenPhone(val phone: NativePhone, val device: AndroidDevice)
 class NemuApp : Application() {
     val scope: CoroutineScope = MainScope()
     val phones = Phones(scope)
-    val pages = Pages(Page.Home, scope)
+    val pages by lazy { Pages(Page.Home, scope, preferences) }
     /** Also of the files provider, which listens for the switch for system files. */
     val settings by lazy { getSharedPreferences("app", MODE_PRIVATE) }
     val preferences by lazy { AppPreferences(settings) }

@@ -22,7 +22,7 @@ class TabsTest {
     private lateinit var pages: Pages
 
     private fun show(first: Page, test: suspend ComposeUiTest.() -> Unit) = runComposeUiTest {
-        pages = Pages(first, CoroutineScope(Dispatchers.Unconfined))
+        pages = Pages(first, CoroutineScope(Dispatchers.Unconfined), FakePreferences())
         val ways = Ways({ log += "start ${it.id}" }, { log += "open ${it.id}" }, { pages.go(Page.Home) }, { log += "restart ${it.id}" },
             { listOf("/a.bin") }, { listOf<Chosen>(FakeChosen("a.bin")) }, { log += "forget" },
             { name, write -> write("/$name"); true }, { name, _ -> log += "view $name" }, FakePreferences(), Haptics.None, { log += "quick $it" })

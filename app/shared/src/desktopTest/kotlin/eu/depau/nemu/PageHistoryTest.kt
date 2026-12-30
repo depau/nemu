@@ -8,7 +8,7 @@ import kotlinx.coroutines.Dispatchers
 
 class PageHistoryTest {
     @Test fun browserBackDoesNotPushOrPopTheLocalStack() {
-        val pages = Pages(Page.Home, CoroutineScope(Dispatchers.Unconfined))
+        val pages = Pages(Page.Home, CoroutineScope(Dispatchers.Unconfined), FakePreferences())
         val visits = mutableListOf<Page>()
         var backs = 0
         pages.navigation = { page, _ -> visits += page }
@@ -28,7 +28,7 @@ class PageHistoryTest {
     }
 
     @Test fun aDraftGoesBackBeforeBrowserHistory() {
-        val pages = Pages(Page.Home, CoroutineScope(Dispatchers.Unconfined))
+        val pages = Pages(Page.Home, CoroutineScope(Dispatchers.Unconfined), FakePreferences())
         val store = FakeStore().also { it.models = listOf(RM561, NHM5) }
         pages.add(store)
         pages.draft!!.step = Step.NAME

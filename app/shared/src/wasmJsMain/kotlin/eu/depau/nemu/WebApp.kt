@@ -95,6 +95,8 @@ private fun loaded() { js("document.getElementById('loading')?.remove()") }
 private object WebPreferences : Preferences {
     override fun boolean(name: String, default: Boolean) = stored(name)?.toBooleanStrictOrNull() ?: default
     override fun float(name: String, default: Float) = stored(name)?.toFloatOrNull() ?: default
+    override fun string(name: String, default: String) = stored(name) ?: default
+    override fun set(name: String, value: String) = store(name, value)
     override fun set(name: String, value: Boolean) = store(name, value.toString())
     override fun set(name: String, value: Float) = store(name, value.toString())
 }
@@ -156,7 +158,7 @@ private class WebVibration(private val scope: CoroutineScope) : Haptics {
 @OptIn(ExperimentalWasmJsInterop::class)
 private class WebApp(val scope: CoroutineScope) {
     val phones = Phones(scope)
-    val pages = Pages(Page.Home, scope)
+    val pages = Pages(Page.Home, scope, WebPreferences)
     val vibration = WebVibration(scope)
     var opened by mutableStateOf<NativePhone?>(null)
 

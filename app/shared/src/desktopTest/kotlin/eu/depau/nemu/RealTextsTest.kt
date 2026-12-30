@@ -28,7 +28,7 @@ class RealTextsTest {
         { name, write -> write("/$name"); true }, { _, _ -> }, FakePreferences(), Haptics.None, {}, realTexts = texts)
 
     private fun page(test: suspend androidx.compose.ui.test.ComposeUiTest.() -> Unit) = runComposeUiTest {
-        val pages = Pages(Page.PhoneSettings("snake"), CoroutineScope(Dispatchers.Unconfined))
+        val pages = Pages(Page.PhoneSettings("snake"), CoroutineScope(Dispatchers.Unconfined), FakePreferences())
         setContent { NemuTheme { PagesScreen(pages, store, ways(), null) {} } }
         test()
     }

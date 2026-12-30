@@ -111,7 +111,10 @@ internal fun nameOf(path: String): String = File(path).name
 internal fun sizeOf(path: String) = File(path).length()
 
 /** Null if it is not there. */
-internal suspend fun readFile(path: String): ByteArray? = slowly { File(path).takeIf { it.exists() }?.readBytes() }
+internal actual suspend fun readFile(path: String): ByteArray? = slowly {
+    val file = File(if (path.startsWith("fd:")) "/proc/self/fd/${path.removePrefix("fd:")}" else path)
+    file.takeIf { it.exists() }?.readBytes()
+}
 
 /** At once: it is never half written. */
 internal suspend fun replaceFile(path: String, bytes: ByteArray) = slowly {

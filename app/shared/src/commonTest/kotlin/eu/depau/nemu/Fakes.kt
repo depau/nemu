@@ -154,6 +154,8 @@ class FakePreferences(vararg known: Pair<String, Any>) : Preferences {
     val values = mutableMapOf(*known)
     override fun boolean(name: String, default: Boolean) = values[name] as Boolean? ?: default
     override fun float(name: String, default: Float) = values[name] as Float? ?: default
+    override fun string(name: String, default: String) = values[name] as String? ?: default
+    override fun set(name: String, value: String) { values[name] = value }
     override fun set(name: String, value: Boolean) { values[name] = value }
     override fun set(name: String, value: Float) { values[name] = value }
 }

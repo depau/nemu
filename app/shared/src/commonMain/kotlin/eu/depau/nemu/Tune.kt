@@ -48,7 +48,6 @@ internal fun writtenTune(text: String): WrittenTune? {
             else -> WrittenNote(pitch, high, long, dotted)
         }
     }
-    if (notes.isEmpty()) return null
     val octaves = notes.filter { it.pitch != null }.map { it.octave }
     val move = if (octaves.isEmpty()) 0 else if (octaves.min() < 1) 1 - octaves.min() else minOf(0, maxOf(3 - octaves.max(), 1 - octaves.min()))
     return WrittenTune(

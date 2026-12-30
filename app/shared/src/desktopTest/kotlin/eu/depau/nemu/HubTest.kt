@@ -44,7 +44,7 @@ class HubTest {
 
     private fun show(store: FakeStore, ways: Ways = plain, test: suspend ComposeUiTest.(FakeStore) -> Unit) =
         runComposeUiTest {
-            val pages = Pages(Page.Messages, CoroutineScope(Dispatchers.Unconfined))
+            val pages = Pages(Page.Messages, CoroutineScope(Dispatchers.Unconfined), FakePreferences())
             setContent { NemuTheme { Messages(pages, store, ways) } }
             waitForIdle()
             test(store)
@@ -158,7 +158,7 @@ class HubTest {
     /** A second file to the same phone does not take the place of the first: they go one after the other. */
     @Test fun aSecondFileToTheSamePhoneWaitsForTheFirst() = runComposeUiTest {
         val store = FakeStore(snake, work).apply { gate = CompletableDeferred() }
-        val pages = Pages(Page.Messages, CoroutineScope(Dispatchers.Unconfined))
+        val pages = Pages(Page.Messages, CoroutineScope(Dispatchers.Unconfined), FakePreferences())
         setContent { NemuTheme { Messages(pages, store, plain) } }
         waitForIdle()
         val first = Sending("work", "Work phone", "one.jpg")
@@ -175,7 +175,7 @@ class HubTest {
 
     private fun share(what: Shared, test: androidx.compose.ui.test.ComposeUiTest.(FakeStore) -> Unit) = runComposeUiTest {
         val store = FakeStore(nokia, work)
-        val pages = Pages(Page.Messages, CoroutineScope(Dispatchers.Unconfined)).apply { shared = what }
+        val pages = Pages(Page.Messages, CoroutineScope(Dispatchers.Unconfined), FakePreferences()).apply { shared = what }
         setContent { NemuTheme { Messages(pages, store, plain) } }
         waitForIdle()
         test(store)
@@ -226,7 +226,7 @@ class HubTest {
             on["snake"] = paused
             gate = CompletableDeferred()
         }
-        val pages = Pages(Page.Messages, CoroutineScope(Dispatchers.Unconfined))
+        val pages = Pages(Page.Messages, CoroutineScope(Dispatchers.Unconfined), FakePreferences())
         setContent { NemuTheme { Messages(pages, store, plain) } }
         waitForIdle()
         pages.sendFile(Sending("snake", "Snake phone", "photo.jpg"), {}) { progress ->

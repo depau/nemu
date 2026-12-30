@@ -23,7 +23,7 @@ import kotlinx.coroutines.Dispatchers
 @OptIn(ExperimentalTestApi::class)
 class BatteryTest {
     private fun show(store: FakeStore, test: suspend ComposeUiTest.() -> Unit) = runComposeUiTest {
-        val pages = Pages(Page.Home, CoroutineScope(Dispatchers.Unconfined))
+        val pages = Pages(Page.Home, CoroutineScope(Dispatchers.Unconfined), FakePreferences())
         setContent { NemuTheme { BatteryPage(store.all[0], pages, store) } }
         waitForIdle()
         test()

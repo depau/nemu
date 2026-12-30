@@ -26,7 +26,7 @@ class CopyAppsTest {
     private val copier = FakeCopier().apply { apps[from] = listOf(locked, snake) }
 
     private fun show(copier: AppCopier? = this.copier, test: suspend ComposeUiTest.() -> Unit) = runComposeUiTest {
-        val pages = Pages(Page.Running, CoroutineScope(Dispatchers.Unconfined))
+        val pages = Pages(Page.Running, CoroutineScope(Dispatchers.Unconfined), FakePreferences())
         val ways = Ways({}, {}, {}, {}, { emptyList() }, { emptyList() }, {}, { _, _ -> true }, { _, _ -> }, FakePreferences(), Haptics.None, {}, apps = copier)
         setContent { NemuTheme { PagesScreen(pages, FakeStore(), ways, null) {} } }
         pages.browse(from, ways, beside = false)

@@ -7,6 +7,11 @@ import kotlin.test.assertNull
 class TuneTest {
     private fun octaves(text: String) = writtenTune(text)!!.notes.map { it.octave }
 
+    @Test fun anEmptyDraftKeepsItsNameAndTempo() {
+        val tune = WrittenTune("Quiet", 140)
+        assertEquals(tune, writtenTune(tune.text()))
+    }
+
     @Test fun aTuneIsWrittenAndReadAgain() {
         val tune = WrittenTune("Blues", 140, listOf(WrittenNote("c#", 1, 8), WrittenNote("e", 3, 2, true), WrittenNote(null, 1, 16)))
         assertEquals("Blues:d=4,o=5,b=140:8c#5,2e7.,16p", tune.text())
@@ -34,7 +39,7 @@ class TuneTest {
     @Test fun aLongTuneStaysWhole() = assertEquals(60, writtenTune("A:d=4,o=5,b=63:" + List(60) { "c" }.joinToString(","))!!.notes.size)
 
     @Test fun otherTextIsNoTune() {
-        for (text in listOf("", "no tune", "d=4,o=6,b=100", "A:d=x:c", "A:d=4:z", "A:d=4:c banana", "A:d=4:", "A:d=3:c", "A:d=4:5c", "A:d=4:p#"))
+        for (text in listOf("", "no tune", "d=4,o=6,b=100", "A:d=x:c", "A:d=4:z", "A:d=4:c banana", "A:d=3:c", "A:d=4:5c", "A:d=4:p#"))
             assertNull(writtenTune(text), text)
     }
 

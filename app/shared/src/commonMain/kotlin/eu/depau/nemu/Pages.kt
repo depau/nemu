@@ -88,6 +88,7 @@ sealed interface Page {
     data object Messages : Tab
     data object LinkedDevices : Tab
     data object Stations : Page
+    data object WriteTune : Page
 
     data object LinkDevice : Page
 
@@ -111,7 +112,21 @@ sealed interface Page {
 
 /** What a window shows, where Back leads, and what is asked or said over it. */
 @Stable
-class Pages(first: Page, private val scope: CoroutineScope) {
+class Pages(first: Page, private val scope: CoroutineScope, preferences: Preferences) {
+    internal val tune = TuneDraft(preferences)
+    internal var replacingTune by mutableStateOf<WrittenTune?>(null)
+
+    internal fun editTune(tune: WrittenTune) {
+        if (tune.notes.isEmpty()) {
+            fail("Not a tune", "Choose a tune with notes.")
+        } else if (tune.notes.size > MOST_NOTES) {
+            fail("Too many notes", "A tune can have up to 50 notes.")
+        } else if (this.tune.tune.notes.isNotEmpty()) replacingTune = tune
+        else {
+            this.tune.load(tune)
+            go(Page.WriteTune)
+        }
+    }
     var page by mutableStateOf(first)
         private set
     private val before = ArrayDeque<Page>()
@@ -452,6 +467,7 @@ fun PagesScreen(
                         Page.Models -> Models(pages, store, ways)
                         is Page.OneModel -> model(page.id)?.let { OneModel(it, pages, store, ways) }
                         Page.Messages -> Messages(pages, store, ways)
+                        Page.WriteTune -> TunePage(pages, store, ways)
                         Page.LinkedDevices -> LinkedDevices(pages, store, ways)
                         Page.Stations -> Stations(pages, store, ways)
                         Page.LinkDevice -> LinkDevice(pages, store)
@@ -476,7 +492,7 @@ fun PagesScreen(
                 }
 
                 // The tabs: at the left where there is room, else below everything, and into the edge of the screen.
-                val beside = page is Page.Tab && wide
+                val beside = (page is Page.Tab || page == Page.WriteTune) && wide
                 val under = page is Page.Tab && !wide
                 Row(Modifier.fillMaxSize()) {
                     if (beside) Tabs(pages, store, true)
@@ -491,6 +507,12 @@ fun PagesScreen(
                     }
                 }
             }
+        }
+    }
+    pages.replacingTune?.let { tune ->
+        Ask("Replace the tune you are writing?", null, "Replace", { pages.replacingTune = null }) {
+            pages.tune.load(tune)
+            pages.go(Page.WriteTune)
         }
     }
     pages.found?.let { ImportDialog(it, pages, store, ways) }
@@ -538,7 +560,7 @@ fun Sign(icon: ImageVector, label: String, onClick: () -> Unit) = IconButton(onC
 private fun Tabs(pages: Pages, store: Store, wide: Boolean) {
     val new = store.newMessages.size
     val said = if (new == 0) "" else ", $new new"
-    val at = pages.page
+    val at = if (pages.page == Page.WriteTune) Page.Messages else pages.page
 
     /** What one tab shows: its sign, and on the Hub the count of what is new. */
     @Composable fun tab(page: Page.Tab, label: String, icon: ImageVector, item: @Composable (Boolean, () -> Unit, @Composable () -> Unit, Modifier, @Composable () -> Unit) -> Unit) {

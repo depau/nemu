@@ -20,7 +20,7 @@ import kotlinx.coroutines.Dispatchers
 class HeadsetTest {
     @Test fun allThreeChoicesFitThePanelAndKeepTheirMeaning() = runComposeUiTest {
         val store = FakeStore(Entry("snake", "Snake", RM561, LARGE_KEYS))
-        val pages = Pages(Page.Home, CoroutineScope(Dispatchers.Unconfined))
+        val pages = Pages(Page.Home, CoroutineScope(Dispatchers.Unconfined), FakePreferences())
         store.devicePower = DevicePower(82, 3, false, false)
         setContent { NemuTheme { Box(Modifier.width(288.dp)) { HeadsetSwitch(store.all[0], pages, store) } } }
         onNodeWithContentDescription("Follow this device").assertIsSelected().assertIsDisplayed()

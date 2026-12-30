@@ -34,7 +34,7 @@ class AboutTest {
 
     private fun show(reports: Reports?, preferences: Preferences = FakePreferences(), test: ComposeUiTest.() -> Unit) = runComposeUiTest {
         setContent {
-            NemuTheme { WithApp(App("0.1.5", reports), preferences) { About(Pages(Page.About, CoroutineScope(Dispatchers.Unconfined)), preferences) } }
+            NemuTheme { WithApp(App("0.1.5", reports), preferences) { About(Pages(Page.About, CoroutineScope(Dispatchers.Unconfined), preferences), preferences) } }
         }
         waitForIdle()
         test()

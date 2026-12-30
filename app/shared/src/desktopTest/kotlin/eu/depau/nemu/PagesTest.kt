@@ -47,7 +47,7 @@ class PagesTest {
     }
 
     private fun show(first: Page, phone: Phone? = null, test: suspend ComposeUiTest.() -> Unit) = runComposeUiTest {
-        pages = Pages(first, CoroutineScope(Dispatchers.Unconfined))
+        pages = Pages(first, CoroutineScope(Dispatchers.Unconfined), preferences)
         val ways = Ways({ log += "start ${it.id}" }, { log += "open ${it.id}" }, { pages.go(Page.Home) }, { log += "restart ${it.id}" },
             { listOf("/a.bin") }, { chosen }, { log += "forget" },
             { name, write -> write("/$name"); true }, { name, _ -> log += "view $name" }, preferences, Haptics.None, { log += "quick $it" }, leaving)

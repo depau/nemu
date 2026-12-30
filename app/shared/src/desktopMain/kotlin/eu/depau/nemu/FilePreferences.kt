@@ -9,6 +9,8 @@ class FilePreferences(private val file: File) : Preferences {
 
     override fun boolean(name: String, default: Boolean) = values.getProperty(name)?.toBooleanStrictOrNull() ?: default
     override fun float(name: String, default: Float) = values.getProperty(name)?.toFloatOrNull() ?: default
+    override fun string(name: String, default: String) = values.getProperty(name) ?: default
+    override fun set(name: String, value: String) = keep(name, value)
     override fun set(name: String, value: Boolean) = keep(name, value)
     override fun set(name: String, value: Float) = keep(name, value)
 

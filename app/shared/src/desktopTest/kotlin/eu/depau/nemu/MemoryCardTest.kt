@@ -28,7 +28,7 @@ class MemoryCardTest {
         { name, write -> write("/$name"); true }, { _, _ -> }, FakePreferences(), Haptics.None, {})
 
     private fun page(test: suspend ComposeUiTest.() -> Unit) = runComposeUiTest {
-        pages = Pages(Page.PhoneSettings("snake"), CoroutineScope(Dispatchers.Unconfined))
+        pages = Pages(Page.PhoneSettings("snake"), CoroutineScope(Dispatchers.Unconfined), FakePreferences())
         setContent { NemuTheme { PagesScreen(pages, store, ways(), null) {} } }
         test()
     }
@@ -117,7 +117,7 @@ class MemoryCardTest {
 
     @Test fun androidImportsOnlyAfterReplacingWasConfirmed() = runComposeUiTest {
         store.all = listOf(snake.copy(ownCard = true))
-        pages = Pages(Page.Home, CoroutineScope(Dispatchers.Unconfined))
+        pages = Pages(Page.Home, CoroutineScope(Dispatchers.Unconfined), FakePreferences())
         setContent { NemuTheme { MemoryCard(store.all[0], pages, store, ways(), copies = true) } }
         onNodeWithContentDescription("Card image options").performClick()
         onNodeWithText("Import an image…").performClick()
