@@ -17,6 +17,25 @@ class TuneDraftTest {
         assertEquals(1, draft.current)
     }
 
+    @Test fun reopeningAnOlderDraftLoadsTheOtherWindowsTuneBeforeEditing() {
+        val other = TuneDraft(preferences)
+        draft.add("c")
+        other.refresh()
+        assertEquals(draft.tune, other.tune)
+        other.add("d#")
+        val own = draft.tune
+        draft.refresh()
+        assertEquals(other.tune, draft.tune)
+        draft.undo()
+        assertEquals(own, draft.tune)
+        other.refresh()
+        other.add("e")
+        draft.refresh()
+        draft.add(null)
+        assertEquals(listOf("c", "e", null), draft.tune.notes.map { it.pitch })
+        assertEquals(draft.tune, TuneDraft(preferences).tune)
+    }
+
     @Test fun noMoreThanFiftyNotesFit() {
         repeat(50) { draft.add("c") }
         val full = draft.tune

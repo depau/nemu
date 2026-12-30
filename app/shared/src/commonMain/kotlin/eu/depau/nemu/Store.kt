@@ -94,6 +94,9 @@ interface Chosen {
     /** Its path, or "fd:87" while [use] runs. */
     suspend fun <T> open(use: suspend (String) -> T): T
 
+    /** Plain text, without copying files owned by another app. Null if the file is gone. */
+    suspend fun readText(): String? = open { readFile(it)?.decodeToString() }
+
     /** The path of a real file with this name: a copy where there is none. It stays until [Ways.forget]. */
     suspend fun copy(): String
 }

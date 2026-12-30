@@ -36,6 +36,10 @@ class UriChosen(private val context: Context, private val uri: Uri, private val 
     override suspend fun <T> open(use: suspend (String) -> T): T = refusing { context.contentResolver.openFileDescriptor(uri, "r")!! }
         .use { use("fd:${it.fd}") }
 
+    override suspend fun readText(): String = refusing {
+        context.contentResolver.openInputStream(uri)!!.use { it.readBytes().decodeToString() }
+    }
+
     private var copy: File? = null
 
     override suspend fun copy(): String {

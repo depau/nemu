@@ -98,6 +98,26 @@ class TunePageTest {
         assertEquals(listOf("c", "e"), pages.tune.tune.notes.map { it.pitch })
     }
 
+    @Test fun aPickedTuneNeedsNoHostFilePath() = runDesktopComposeUiTest(411, 915) {
+        val chosen = object : Chosen {
+            override val name = "Picked.rtttl"
+            override val size = 0L
+            override suspend fun <T> open(use: suspend (String) -> T): T = throw Refused("not a host path")
+            override suspend fun copy(): String = throw Refused("not a host path")
+            override suspend fun readText() = "Picked:d=4,o=5,b=112:4c5,4d#5,4e5.,4p"
+        }
+        val ways = Ways({}, {}, {}, {}, { emptyList() }, { listOf(chosen) }, {}, { _, _ -> false }, { _, _ -> }, preferences, Haptics.None, {})
+        setContent { NemuTheme { PagesScreen(pages, store, ways, null) {} } }
+        waitForIdle()
+        onNodeWithText("Open a tune file").performClick()
+        waitUntil { pages.tune.tune.notes.isNotEmpty() || pages.failure != null }
+        onNodeWithText("Picked").assertIsDisplayed()
+        onNodeWithContentDescription("d sharp, octave 1, quarter").assertIsDisplayed()
+        onNodeWithContentDescription("e, octave 1, dotted quarter").assertIsDisplayed()
+        onNodeWithContentDescription("pause, quarter").assertIsDisplayed()
+        assertNull(pages.failure)
+    }
+
     @Test fun emptyFileIsRejectedAndSaveIsOffUntilThereAreNotes() = runDesktopComposeUiTest(411, 915) {
         val folder = createTempDirectory("tune").toFile()
         try {

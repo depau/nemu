@@ -34,6 +34,12 @@ internal class TuneDraft(private val preferences: Preferences) {
 
     private fun keep() = preferences.set("tune", tune.text())
 
+    /** Another window may have changed the tune while this page was closed. */
+    fun refresh() {
+        val text = preferences.string("tune", tune.text())
+        if (text != tune.text()) writtenTune(text)?.let(::load)
+    }
+
     fun select(index: Int) {
         val note = tune.notes.getOrNull(index) ?: return
         state = state.copy(current = index, length = if (note.pitch == null) state.length else note.length,

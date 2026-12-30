@@ -60,7 +60,10 @@ internal fun TunePage(pages: Pages, store: Store, ways: Ways) {
     var sounding by remember { mutableIntStateOf(-1) }
     val scope = rememberCoroutineScope()
     val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focus.requestFocus() }
+    LaunchedEffect(Unit) {
+        draft.refresh()
+        focus.requestFocus()
+    }
     LaunchedEffect(tune) { playing = false }
     LaunchedEffect(playing) {
         if (!playing) return@LaunchedEffect
@@ -84,7 +87,7 @@ internal fun TunePage(pages: Pages, store: Store, ways: Ways) {
 
     fun open() = pages.work(null, "The tune could not be opened") {
         val file = ways.look().firstOrNull() ?: return@work
-        val text = file.open { readFile(it)?.decodeToString() }
+        val text = file.readText()
         val found = text?.let(::writtenTune)
         if (found == null) pages.fail("Not a tune", "Choose an RTTTL tune file.")
         else pages.editTune(found)
