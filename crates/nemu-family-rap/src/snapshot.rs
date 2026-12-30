@@ -259,3 +259,5 @@ mod tests;
 mod tlb;
 #[cfg(test)]
 mod amr;
+#[cfg(test)]
+mod base;

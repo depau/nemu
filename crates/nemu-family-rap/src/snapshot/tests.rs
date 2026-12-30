@@ -6,7 +6,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 const OTHER_FILES: [&str; 2] = ["ppm_mh", "image_mh_blac"];
 
 /// Boot to the idle screen the way `nemu-boot-rm561` does, in a form usable from tests.
-fn booted() -> RapMachine {
+pub(crate) fn booted() -> RapMachine {
     let firmware = |name: &str| {
         std::fs::read(format!(
             "{}/../../firmware/rm561/files/Nokia 2700 (RM-561) 9.98/RM-561/rm561__09.98.{name}",
