@@ -255,3 +255,7 @@ impl Snapshot {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tlb;
+#[cfg(test)]
+mod amr;

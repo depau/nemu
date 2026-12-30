@@ -38,9 +38,9 @@ use crate::microphone::Microphone;
 pub(crate) const RESOURCE: u8 = 0xE8;
 const AMR_122: u16 = 10;
 /// Samples of the clock ([`crate::Hz::samples`]) in a frame of 20 ms.
-const FRAME: u64 = nemu_core::SAMPLE_RATE / 50;
+pub(crate) const FRAME: u64 = nemu_core::SAMPLE_RATE / 50;
 /// The bytes of a frame in a message.
-const PACKED: usize = 36;
+pub(crate) const PACKED: usize = 36;
 /// The player is asked for more so long before it has nothing left, or there would be a gap each time \[I\].
 const AHEAD: u64 = 2 * FRAME;
 
