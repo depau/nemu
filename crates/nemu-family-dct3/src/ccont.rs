@@ -52,7 +52,7 @@ const RISE: u16 = 14;
 
 const DAY: u64 = 86_400;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Ccont {
     regs: [u8; 0x10],
     /// The next byte is for this register.

@@ -608,6 +608,9 @@ mod tests {
         let id = phone(&phones, &temp);
         fs::write(dir(&temp, &id).join("state/sim.bin"), b"card contents").unwrap();
         fs::write(dir(&temp, &id).join(LEARNED), "a hint").unwrap();
+        fs::create_dir_all(dir(&temp, &id).join("snapshots")).unwrap();
+        fs::write(dir(&temp, &id).join("snapshots/manual.snap"), "a saved game").unwrap();
+        fs::write(dir(&temp, &id).join("snapshot-id"), [7; 16]).unwrap();
         let then = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
         File::options().write(true).open(dir(&temp, &id).join("state/rtc.bin")).unwrap().set_modified(then).unwrap();
         let (to, progress) = (temp.0.join("Snake phone.nemu"), Progress::default());
@@ -639,6 +642,8 @@ mod tests {
             for name in ["state/nor.bin", "state/rtc.bin", "state/sim.bin", "card.img", LEARNED] {
                 assert!(files(&id, name) == files(&copy, name), "{name}");
             }
+            assert!(!dir(&temp, &copy).join("snapshots").exists());
+            assert!(!dir(&temp, &copy).join("snapshot-id").exists());
             assert_eq!(fs::metadata(dir(&temp, &copy).join("state/rtc.bin")).unwrap().modified().unwrap(), then);
             #[cfg(target_os = "linux")]
             assert!(std::os::unix::fs::MetadataExt::blocks(&fs::metadata(dir(&temp, &copy).join("card.img")).unwrap()) < 32 << 11);

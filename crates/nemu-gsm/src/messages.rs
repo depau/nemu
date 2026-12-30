@@ -35,7 +35,7 @@ const fn padded(octets: &[u8]) -> Block {
 }
 
 /// What the network calls itself.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Network {
     name: String,
     /// Country and network code, as in messages.

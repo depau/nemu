@@ -6,7 +6,12 @@ version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+snapshot-schema = ["dep:serde-reflection", "nemu-core/snapshot-schema", "nemu-cpu-arm926/snapshot-schema", "nemu-gsm/snapshot-schema"]
+
 [dependencies]
+serde = { workspace = true }
+serde-reflection = { version = "0.7", optional = true }
 nemu-core = { path = "../nemu-core" }
 nemu-cpu-arm926 = { path = "../nemu-cpu-arm926" }
 nemu-profile = { path = "../nemu-profile" }

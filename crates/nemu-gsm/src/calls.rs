@@ -17,7 +17,7 @@ pub mod cause {
 }
 
 /// What the phone does with a call.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CallEvent {
     /// It calls this number, and waits for [`crate::Cell::other_rings`],
     /// [`crate::Cell::other_answers`] or [`crate::Cell::hang_up`].
@@ -40,7 +40,7 @@ const DISCONNECT: u8 = 0x25;
 const RELEASED: u8 = 0x2A;
 const RELEASE: u8 = 0x2D;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum State {
     /// From this number; the phone has not come yet.
     Coming(String),
@@ -49,11 +49,16 @@ enum State {
     Ending,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Call {
     /// The first octet of the network's messages: the phone's have the other top bit.
     protocol: u8,
     state: State,
+}
+
+#[cfg(feature = "snapshot-schema")]
+pub(crate) fn snapshot_schema(tracer: &mut serde_reflection::Tracer) {
+    tracer.trace_simple_type::<State>().unwrap();
 }
 
 /// What to do after a message.

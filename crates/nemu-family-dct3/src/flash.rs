@@ -8,7 +8,7 @@ use std::ops::Range;
 /// Status: ready, no error.
 const READY: u8 = 0x80;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 enum Reads {
     Array,
     Status,
@@ -16,7 +16,7 @@ enum Reads {
 }
 
 /// What the next write is.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 enum Next {
     Command,
     Word,
@@ -26,9 +26,10 @@ enum Next {
     Lock,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Flash {
     /// Little-endian words, see the crate.
+    #[serde(skip)]
     pub(crate) array: Vec<u8>,
     ids: [u16; 2],
     /// Number and size of the blocks, from the start of the chip.
@@ -39,6 +40,12 @@ pub(crate) struct Flash {
     erasing: bool,
     /// How often the array changed.
     pub(crate) changes: u64,
+}
+
+#[cfg(feature = "snapshot-schema")]
+pub(crate) fn snapshot_schema(tracer: &mut serde_reflection::Tracer) {
+    tracer.trace_simple_type::<Reads>().unwrap();
+    tracer.trace_simple_type::<Next>().unwrap();
 }
 
 impl Flash {

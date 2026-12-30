@@ -5,7 +5,7 @@ use std::sync::Arc;
 /// The clock of [`Event::at`] and the rate of music.
 pub const SAMPLE_RATE: u64 = 48_000;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Output {
     /// Sound from the buffers: music has 48000 samples per second, left and right in turn;
     /// voice has 8000, one channel.
@@ -23,8 +23,16 @@ pub enum Output {
     Vibra { level: i16 },
 }
 
+/// Enumerate every variant for the saved-format maintenance check, not just variants found
+/// in a particular captured game. Absent from ordinary builds.
+#[cfg(feature = "snapshot-schema")]
+pub fn snapshot_schema(tracer: &mut serde_reflection::Tracer) {
+    tracer.trace_simple_type::<Output>().unwrap();
+}
+
 /// An [`Output`] and when it starts, in 1/48000 s of the phone's time.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename = "SoundEvent")]
 pub struct Event {
     pub at: u64,
     pub output: Output,

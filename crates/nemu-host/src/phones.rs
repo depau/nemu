@@ -948,7 +948,7 @@ impl Phones {
     }
 
     /// Copy a phone, with identifiers of its own, without its memory card. Returns the id of the
-    /// copy, and whether there was a card that it does not have.
+    /// copy, and whether there was a card that it does not have. Snapshots stay with the original.
     pub fn duplicate(&self, id: &str, name: &str) -> Result<(String, bool), String> {
         let dir = self.folder.dir(id)?;
         let had = own_card(&dir).exists() || card(&dir, &read(&dir).unwrap_or_default()).1.is_some();
@@ -986,6 +986,7 @@ impl Phones {
                 }
             }
             delete_all(&dir.join(storage::BEFORE_CHARGING)).map_err(failed)?;
+            delete_all(&dir.join("snapshots")).map_err(failed)?;
             delete_all(&dir.join(mail::BOX)).map_err(failed)?;
             delete_all(&dir.join(mail::REALBOX)).map_err(failed)?;
             delete_all(&dir.join(mail::multimedia::BOX)).map_err(failed)?;
@@ -1649,10 +1650,18 @@ mod tests {
             fake(&dir.join("state"), 1);
             fake(&dir, 2);
             fs::write(dir.join("card.img"), "photos").unwrap();
+            fs::create_dir_all(dir.join("snapshots")).unwrap();
+            fs::write(dir.join("snapshots/manual.snap"), "a saved game").unwrap();
+            fs::write(dir.join("snapshot-id"), [7; 16]).unwrap();
+            let (copy, _) = phones.duplicate(&id, "Copy").unwrap();
+            assert!(!self::dir(&temp, &copy).join("snapshots").exists());
+            assert!(!self::dir(&temp, &copy).join("snapshot-id").exists());
+            phones.delete(&copy).unwrap();
             let handle = if open { phones.open(&id).unwrap() } else { 0 };
             phones.erase(&id).unwrap();
             assert_eq!(phones.list()[0]["hasStorage"], false);
             assert!(dir.join("card.img").exists() && !dir.join(ERASED).exists());
+            assert!(!dir.join("snapshots").exists(), "erasing contents must also erase saved copies");
             assert_eq!(phones.phone(handle).is_some(), open);
         }
         let handle = phones.handle(&id);

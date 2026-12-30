@@ -68,7 +68,8 @@ pub struct Component {
 }
 
 /// A page in the web where a user can get firmware. Nemu only shows it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename = "FirmwareLink")]
 pub struct Link {
     /// `https://`, a host name without anything before or behind it, and the rest.
     pub address: String,

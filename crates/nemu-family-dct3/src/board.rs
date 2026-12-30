@@ -7,7 +7,7 @@ use crate::lcd::{HEIGHT, WIDTH};
 const COMPONENTS: [&str; 9] = ["soc", "nor-flash", "settings", "sram", "lcd", "keypad", "ccont", "battery", "buzzer"];
 
 /// Where the firmware keeps what other phones have in an EEPROM, as offsets in the flash.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Settings {
     pub(crate) start: usize,
     /// The part with the EEPROM's journal, and the size of the EEPROM.
@@ -15,7 +15,7 @@ pub(crate) struct Settings {
     pub(crate) size: usize,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Board {
     pub model: String,
     pub name: String,

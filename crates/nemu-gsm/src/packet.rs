@@ -42,7 +42,7 @@ const LONGEST: usize = 1600;
 const FILL: u8 = 0x2B;
 
 /// A flow from the phone.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Up {
     /// Blocks that have arrived, and at the last confirmation.
     count: u32,
@@ -60,7 +60,7 @@ struct Up {
 }
 
 /// A flow to the phone.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Down {
     /// The number of the next block.
     next: u8,
@@ -96,7 +96,7 @@ impl Down {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Packets {
     /// Frames for the phone.
     pub queue: VecDeque<Vec<u8>>,

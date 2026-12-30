@@ -25,7 +25,7 @@ const LOST: f64 = 0.500 * RATE;
 const FADE: f64 = 0.003;
 
 /// Samples of the phone, left and right, that are not played yet.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Stream {
     /// One sample lasts this long on the phone's clock.
     period: u64,
@@ -72,7 +72,7 @@ impl Stream {
 }
 
 /// Up to four sines, or a wave at the first frequency.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 struct Tone {
     at: u64,
     loudness: f64,
@@ -83,7 +83,7 @@ struct Tone {
 /// The loudness of a wave as it is.
 const FULL: f64 = 8192.0;
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Mixer {
     /// How far the phone has got.
     now: u64,

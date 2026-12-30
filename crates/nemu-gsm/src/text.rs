@@ -18,7 +18,7 @@ const PARTS: u8 = 10;
 const DIGITS: usize = 20;
 
 /// A message without its way: neither who sent it, nor who gets it.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Text {
     /// TP-Protocol-Identifier: 0 for phones.
     pub protocol: u8,
@@ -33,7 +33,7 @@ pub struct Text {
 }
 
 /// A message from the phone.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Sent {
     /// Whom it is for: digits, `*` and `#`, with a `+` for an international number.
     pub to: String,
@@ -312,7 +312,7 @@ pub fn received(pdu: &[u8]) -> Option<(String, (u64, i8), Text)> {
 }
 
 /// What the phone and the network have to say about messages on a connection.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Mail {
     pub link: Link,
     /// So many messages were brought. Each has a dialogue and a number of its own.

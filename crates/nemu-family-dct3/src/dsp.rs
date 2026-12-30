@@ -51,7 +51,7 @@ pub(crate) struct Lines {
     pub(crate) done: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Dsp {
     /// Little-endian words, see the crate.
     pub(crate) memory: Vec<u8>,
@@ -62,10 +62,13 @@ pub(crate) struct Dsp {
     /// The result of a search, and when it is there.
     search: Option<(u64, Vec<Vec<u16>>)>,
     /// `None`: there is no network.
+    #[serde(with = "radio_part")]
     pub(crate) radio: Option<Radio>,
     /// `None`: no serial port is plugged in.
     pub(crate) fbus: Option<Fbus>,
 }
+
+nemu_core::snapshot_part!(radio_part, Option<Radio>, "RadioPart", 1);
 
 impl Dsp {
     pub(crate) fn new() -> Self {

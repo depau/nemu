@@ -6,4 +6,9 @@ version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+snapshot-schema = ["dep:serde-reflection"]
+
 [dependencies]
+serde = { workspace = true }
+serde-reflection = { version = "0.7", optional = true }

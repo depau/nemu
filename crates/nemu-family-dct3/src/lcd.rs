@@ -5,8 +5,9 @@ pub const WIDTH: usize = 84;
 pub const HEIGHT: usize = 48;
 const BANKS: usize = HEIGHT / 8;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Lcd {
+    #[serde(with = "nemu_core::serde_array")]
     memory: [u8; WIDTH * BANKS],
     x: usize,
     bank: usize,

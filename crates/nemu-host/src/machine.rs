@@ -309,8 +309,9 @@ fn clock(registers: [u16; 4]) -> u64 {
 }
 
 /// Only guest-owned state. Host clocks and I/O are rebuilt at installation.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct Dct3Snapshot {
-    core: nemu_family_dct3::Snapshot,
+    pub(super) core: nemu_family_dct3::Snapshot,
     started: bool,
 }
 

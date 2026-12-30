@@ -103,7 +103,7 @@ pub fn next_frame(now: Time) -> Time {
     ((u128::from(frames(now)) + 1) * 60_000).div_ceil(13) as Time
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Channel {
     /// System information.
     Bcch,
@@ -118,7 +118,7 @@ pub enum Channel {
 }
 
 /// What the phone's receiver is tuned to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Tuned {
     Nothing,
     /// The BCCH, to read all system information.
@@ -131,7 +131,7 @@ pub enum Tuned {
     Packet,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Event {
     /// A block for the phone. `frame` is the number of its last burst, which is over now.
     Block { channel: Channel, frame: u32, data: Block },
@@ -143,7 +143,7 @@ pub enum Event {
 }
 
 /// See the module's description.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Cell {
     network: Network,
     tuned: Tuned,
@@ -190,6 +190,16 @@ pub struct Cell {
     /// The time of day, as seconds since 1970 in UTC, at a guest time; and the time zone.
     clock: Option<(Time, u64, i8)>,
     events: VecDeque<Event>,
+}
+
+#[cfg(feature = "snapshot-schema")]
+pub fn snapshot_schema(tracer: &mut serde_reflection::Tracer) {
+    tracer.trace_simple_type::<Channel>().unwrap();
+    tracer.trace_simple_type::<Tuned>().unwrap();
+    tracer.trace_simple_type::<Event>().unwrap();
+    tracer.trace_simple_type::<CallEvent>().unwrap();
+    calls::snapshot_schema(tracer);
+    tracer.trace_simple_type::<Result<(), u8>>().unwrap();
 }
 
 impl Cell {

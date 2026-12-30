@@ -44,7 +44,7 @@ const TUNE: u64 = CLOCK / 100;
 /// One question can have 127 answers.
 pub(crate) const WAITING: usize = 256;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Radio {
     pub(crate) cell: Cell,
     /// Packets for the phone, type first, and when they are due.

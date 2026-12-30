@@ -44,8 +44,9 @@ fn count(now: u64, rate: (u64, u64)) -> u64 {
     (now as u128 * rate.0 as u128 / rate.1 as u128) as u64
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Mad2 {
+    #[serde(with = "nemu_core::serde_array")]
     regs: [u8; 0x100],
     fiq: u8,
     irq: u8,
@@ -68,8 +69,11 @@ pub(crate) struct Mad2 {
     pub(crate) asleep: bool,
     /// The firmware wants to start again.
     pub(crate) reboot: bool,
+    #[serde(with = "ccont_part")]
     pub(crate) ccont: Ccont,
+    #[serde(with = "lcd_part")]
     pub(crate) lcd: Lcd,
+    #[serde(with = "sim_part")]
     pub(crate) simi: Simi,
     pub(crate) outputs: Option<VecDeque<Event>>,
     earpiece: (u16, [u16; 2]),
@@ -79,6 +83,10 @@ pub(crate) struct Mad2 {
     tone: Output,
     vibra: Output,
 }
+
+nemu_core::snapshot_part!(ccont_part, Ccont, "PowerPart", 1);
+nemu_core::snapshot_part!(lcd_part, Lcd, "DisplayPart", 1);
+nemu_core::snapshot_part!(sim_part, Simi, "SimPart", 1);
 
 impl Mad2 {
     pub(crate) fn new(board: &Board) -> Self {

@@ -53,6 +53,8 @@ mod variant;
 mod snapshot;
 
 pub use snapshot::Arm7Snapshot;
+#[cfg(feature = "snapshot-schema")]
+pub use snapshot::snapshot_schema;
 
 #[cfg(test)]
 mod tests;
@@ -64,7 +66,7 @@ use variant::lane;
 pub use variant::{Arm7tdmiBe, Arm926, Variant};
 
 #[allow(non_camel_case_types)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum uc_error {
     OK,
     NOMEM,

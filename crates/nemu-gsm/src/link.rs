@@ -37,7 +37,7 @@ pub(crate) fn frame(address: u8, control: u8, part: &[u8], more: bool) -> Block 
     block
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Link {
     /// The service access point, shifted to its place in the address: 0 for signalling, 3 for
     /// text messages.

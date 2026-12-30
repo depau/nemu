@@ -8,7 +8,7 @@ use crate::{uc_error, Arm7tdmiBe, Cpu};
 macro_rules! arm7_state {
     (saved { $($field:ident: $ty:ty,)* } runtime { $($runtime:ident,)* }) => {
         /// An in-memory ARM7 checkpoint. No Rust layout or file compatibility is promised.
-        #[derive(Clone, Debug, PartialEq)]
+        #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
         pub struct Arm7Snapshot {
             $($field: $ty,)*
         }
@@ -108,6 +108,11 @@ arm7_state! {
         recent_at,
         variant,
     }
+}
+
+#[cfg(feature = "snapshot-schema")]
+pub fn snapshot_schema(tracer: &mut serde_reflection::Tracer) {
+    tracer.trace_simple_type::<uc_error>().unwrap();
 }
 
 #[cfg(test)]

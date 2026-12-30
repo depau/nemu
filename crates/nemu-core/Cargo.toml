@@ -5,5 +5,10 @@ edition.workspace = true
 version.workspace = true
 license.workspace = true
 
+[features]
+snapshot-schema = ["dep:serde-reflection"]
+
 [dependencies]
 thiserror = { workspace = true }
+serde = { workspace = true }
+serde-reflection = { version = "0.7", optional = true }

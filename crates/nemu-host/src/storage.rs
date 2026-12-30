@@ -189,6 +189,8 @@ impl Storage {
         Ok(Self { folder: folder.into(), _lock: lock, busy: Mutex::new(()) })
     }
 
+    pub(crate) fn folder(&self) -> &Path { &self.folder }
+
     pub fn hold(&self) -> MutexGuard<'_, ()> {
         self.busy.lock().unwrap_or_else(|e| e.into_inner())
     }

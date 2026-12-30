@@ -42,6 +42,14 @@ mod snapshot;
 
 pub use snapshot::Snapshot;
 
+#[cfg(feature = "snapshot-schema")]
+pub fn snapshot_schema(tracer: &mut serde_reflection::Tracer) {
+    nemu_core::event::snapshot_schema(tracer);
+    nemu_cpu_arm926::snapshot_schema(tracer);
+    nemu_gsm::snapshot_schema(tracer);
+    flash::snapshot_schema(tracer);
+}
+
 use std::{cell::RefCell, collections::VecDeque, ops::Range, rc::Rc};
 
 use nemu_core::Event;
@@ -76,13 +84,16 @@ const MAX_UNDEFINED: u32 = 16;
 const POLL: u64 = 146;
 
 /// Everything but the CPU.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Hardware {
     ram: Vec<u8>,
+    #[serde(with = "flash_part")]
     flash: Flash,
+    #[serde(with = "dsp_part")]
     dsp: Dsp,
     /// The word at 0x30000 and the one at 0x40000.
     control: [[u8; 4]; 2],
+    #[serde(with = "mad2_part")]
     mad2: Mad2,
     now: u64,
     pace: Pace,
@@ -100,12 +111,16 @@ struct Hardware {
 
 /// Which time it is at an instruction: it was `cycles` at `icount`, and since then the CPU has
 /// run at `percent` of its speed.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Pace {
     icount: u64,
     cycles: u64,
     percent: u64,
 }
+
+nemu_core::snapshot_part!(flash_part, Flash, "FlashPart", 1);
+nemu_core::snapshot_part!(dsp_part, Dsp, "DspPart", 1);
+nemu_core::snapshot_part!(mad2_part, Mad2, "Mad2Part", 1);
 
 impl Pace {
     fn cycles(&self, icount: u64) -> u64 {

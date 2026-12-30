@@ -27,6 +27,7 @@ repository = "https://github.com/depau/nemu"
 blake2 = { version = "0.11", default-features = false }
 chacha20 = { version = "0.10", default-features = false, features = ["rng"] }
 getrandom = "0.4"
+serde = { version = "1", features = ["derive", "rc"] }
 kdl = "6"
 snow = { version = "0.10", default-features = false, features = ["default-resolver", "use-blake2", "use-chacha20poly1305", "use-curve25519", "use-getrandom", "std"] }
 thiserror = "2"

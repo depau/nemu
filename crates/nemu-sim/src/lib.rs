@@ -20,7 +20,7 @@ const WRONG_LENGTH: [u8; 2] = [0x67, 0x00];
 const UNKNOWN_COMMAND: [u8; 2] = [0x6D, 0x00];
 const UNKNOWN_CLASS: [u8; 2] = [0x6E, 0x00];
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct File {
     directory: u16,
     id: u16,
@@ -31,7 +31,7 @@ struct File {
     data: Vec<u8>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Card {
     files: Vec<File>,
     directory: u16,

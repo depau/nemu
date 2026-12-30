@@ -22,7 +22,7 @@ const READY: u8 = 0x40;
 /// One byte: 12 units of 372 clocks at 3.25 MHz (GSM 11.11).
 const BYTE: u64 = 12 * 372 * CLOCK / 3_250_000;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Simi {
     pub(crate) card: Option<Card>,
     regs: [u8; 0x10],

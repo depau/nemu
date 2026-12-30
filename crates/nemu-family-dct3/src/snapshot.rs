@@ -4,7 +4,7 @@
 //! its old saver, close connections and reject old replies, durably replace flash/SIM/clock,
 //! then install the checkpoint and reset its save baseline before allowing execution again.
 //! Calling `restore` alone does not roll back an application's files. Persistent phones use
-//! nemu-host's transactional restore. Snapshot files and cross-version compatibility are absent.
+//! nemu-host's transactional restore and versioned snapshot files.
 
 use nemu_cpu_arm926::Arm7Snapshot;
 
@@ -15,12 +15,38 @@ use crate::{Board, Dct3Machine, Hardware};
 ///
 /// Keep runtime handles out of `Hardware` and its children. The machine and CPU have
 /// exhaustive capture patterns to make new runtime fields a compile-time decision.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Snapshot {
+    #[serde(with = "cpu_part")]
     cpu: Arm7Snapshot,
+    #[serde(with = "hardware_part")]
     hardware: Hardware,
+    #[serde(with = "board_part")]
     board: Board,
     can_charge: bool,
+}
+
+nemu_core::snapshot_part!(cpu_part, Arm7Snapshot, "CpuPart", 1);
+nemu_core::snapshot_part!(hardware_part, Hardware, "HardwarePart", 1);
+nemu_core::snapshot_part!(board_part, Board, "BoardPart", 1);
+
+impl Snapshot {
+    pub fn board(&self) -> &Board { &self.board }
+
+    /// The stable storage part holds flash in guest byte order. It is not duplicated in the
+    /// device part. In-memory snapshots already own it and do not need this step.
+    pub fn attach_flash(&mut self, flash: &[u8]) -> Result<(), &'static str> {
+        if flash.len() != self.board.flash as usize || self.hardware.ram.len() != self.board.ram as usize
+            || self.hardware.dsp.memory.len() != 0x1000 || self.hardware.pace.percent == 0
+        {
+            return Err("The snapshot has damaged memory.");
+        }
+        self.hardware.flash.array = flash.to_vec();
+        for word in self.hardware.flash.array.chunks_exact_mut(4) {
+            word.reverse();
+        }
+        Ok(())
+    }
 }
 
 // Also keep the saved graph suitable for background encoding. Accidentally adding the

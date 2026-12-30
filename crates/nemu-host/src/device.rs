@@ -62,13 +62,13 @@ pub(crate) struct Chosen {
     pub dbm: Option<i8>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Battery {
     Percent(u8),
     Millivolts(u16),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Signal {
     Bars(u8),
     Dbm(i8),
@@ -78,13 +78,19 @@ enum Signal {
 const NO_SIGNAL: i8 = -113;
 
 /// What a phone is told about its battery and its signal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Shown {
     battery: Battery,
     celsius: i8,
     pub charger: bool,
     headset: bool,
     signal: Signal,
+}
+
+#[cfg(test)]
+pub(crate) fn snapshot_schema(tracer: &mut serde_reflection::Tracer) {
+    tracer.trace_simple_type::<Battery>().unwrap();
+    tracer.trace_simple_type::<Signal>().unwrap();
 }
 
 impl Shown {

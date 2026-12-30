@@ -26,7 +26,7 @@ const PART: usize = 500;
 const WAITING: usize = 64;
 
 /// One connection of the phone.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Connection {
     /// The dialogue that it was made in.
     dialogue: u8,
@@ -38,7 +38,7 @@ struct Connection {
     partial: Vec<u8>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Gprs {
     /// The phone's connections, by the number that is in front of each packet (NSAPI).
     connections: BTreeMap<u8, Connection>,

@@ -40,8 +40,8 @@ use crate::{Key, Mixer, Recording};
 
 #[path = "snapshot.rs"]
 mod snapshot;
-pub use snapshot::Snapshot;
-use snapshot::Input;
+pub use snapshot::{RestoreOutcome, Snapshot, SnapshotError, SnapshotInfo};
+use snapshot::{Input, Source};
 
 /// How long the phone runs at a time, in microseconds of its time.
 const SLICE: u64 = 3_300;
@@ -422,7 +422,8 @@ enum Order {
     SendSettings,
     Pause(bool),
     Snapshot(Sender<Result<Snapshot, String>>),
-    Restore(Snapshot, Sender<Result<Snapshot, String>>),
+    Restore(Source, Sender<Result<(Snapshot, RestoreOutcome), SnapshotError>>),
+    SaveSnapshot(Sender<Result<SnapshotInfo, SnapshotError>>),
     #[cfg(test)]
     Inspect(Box<dyn FnOnce(&mut Machine) + Send>),
     /// Begin or end a recording of the phone, see [`Phone::record`].
@@ -726,8 +727,8 @@ impl Phone {
     /// Different SIM, network or hardware settings are refused before anything changes.
     pub fn restore_snapshot(&self, snapshot: &Snapshot) -> Result<Snapshot, String> {
         let (done, result) = mpsc::channel();
-        self.order(Order::Restore(snapshot.clone(), done));
-        result.recv().unwrap_or_else(|_| Err("The phone is not running.".into()))
+        self.order(Order::Restore(Source::Memory(snapshot.clone()), done));
+        result.recv().unwrap_or(Err(SnapshotError::NotRunning)).map(|(undo, _)| undo).map_err(|e| e.to_string())
     }
 
     /// Freeze the phone, with its clock and its sound, or let it go on.
@@ -1006,13 +1007,23 @@ impl Runner {
                     self.shared.answer(answer(id, part, private, Err(Error::Gone)).into_iter().collect());
                     continue;
                 }
-                Order::Snapshot(done) | Order::Restore(_, done) => {
+                Order::Snapshot(done) => {
                     let why = if matches!(self.model.borrow().board, Board::Rap(_)) {
                         "Snapshots are not supported for this phone."
                     } else {
                         "The phone is not running."
                     };
                     let _ = done.send(Err(why.into()));
+                    continue;
+                }
+                Order::Restore(_, done) => {
+                    let why = if matches!(self.model.borrow().board, Board::Rap(_)) { SnapshotError::NotSupported } else { SnapshotError::NotRunning };
+                    let _ = done.send(Err(why));
+                    continue;
+                }
+                Order::SaveSnapshot(done) => {
+                    let why = if matches!(self.model.borrow().board, Board::Rap(_)) { SnapshotError::NotSupported } else { SnapshotError::NotRunning };
+                    let _ = done.send(Err(why));
                     continue;
                 }
                 Order::Hold(ready, release) => {
@@ -1512,13 +1523,15 @@ impl Runner {
                     Ok(Order::Snapshot(done)) => {
                         let _ = done.send(self.snapshot(&phone, &input, governor.percent));
                     }
-                    Ok(Order::Restore(snapshot, done)) => {
-                        // Validation is read-only and happens before pausing even the mixer.
-                        let prepared = self.prepare_restore(&phone, &snapshot);
+                    Ok(Order::SaveSnapshot(done)) => {
+                        let _ = done.send(self.save_snapshot_file(&phone, &input, governor.percent));
+                    }
+                    Ok(Order::Restore(source, done)) => {
+                        // Decode and validate everything before pausing or changing live storage.
+                        let prepared = self.prepare_source(&phone, &input, governor.percent, source);
                         match prepared {
                             Err(error) => { let _ = done.send(Err(error)); }
-                            Ok(candidate) => {
-                                let undo = self.snapshot(&phone, &input, governor.percent).expect("a DCT3 candidate");
+                            Ok(snapshot::Prepared { snapshot, candidate, undo, outcome }) => {
                                 self.shared.set(State::Paused);
                                 saver.quiesce();
                                 let (flash, rest) = candidate.machine.saved();
@@ -1558,7 +1571,7 @@ impl Runner {
                                             s.notice = Some("The phone went back. Newer messages are gone.".into());
                                         });
                                         self.shared.set(if user || resting { State::Paused } else { phone.state() });
-                                        let _ = done.send(Ok(undo));
+                                        let _ = done.send(Ok((undo, outcome)));
                                     }
                                     Err(error) => {
                                         if error.pause {
@@ -1578,7 +1591,7 @@ impl Runner {
                                         });
                                         paced = false;
                                         self.shared.set(if restore_blocked || user || resting { State::Paused } else { phone.state() });
-                                        let _ = done.send(Err(why));
+                                        let _ = done.send(Err(SnapshotError::Restore(why)));
                                     }
                                 }
                             }

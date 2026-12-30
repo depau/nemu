@@ -10,6 +10,8 @@ pub mod bus;
 pub mod camera;
 pub mod event;
 pub mod fat;
+pub mod serde_array;
+mod snapshot_part;
 pub mod usb;
 
 pub use block::BlockDevice;

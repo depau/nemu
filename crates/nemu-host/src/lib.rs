@@ -67,7 +67,7 @@ pub use files::contact_request;
 pub use nemu_usb::files::{Place, Request, Store};
 pub use nemu_usb::{contacts, Offer};
 pub use network::addresses;
-pub use phone::{Files, Frame, Phone, Snapshot, State, Status};
+pub use phone::{Files, Frame, Phone, RestoreOutcome, Snapshot, SnapshotError, SnapshotInfo, State, Status};
 pub use downloads::known_firmware;
 pub use phones::{list_installers, Legacy, Phones, Progress, Stopped};
 pub use range::{InRange, RangeProblem, Waiting};
@@ -82,7 +82,7 @@ pub use nemu_family_rap::identity::{Identity, Oddity};
 pub use speed::NO_LIMIT;
 
 /// The keys, by what they mean.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Key {
     /// 0 to 9.
     Digit(u8),

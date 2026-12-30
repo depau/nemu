@@ -14,7 +14,7 @@ fn settings() -> Settings {
         internet: false, adapter: None, https_proxy: false, simplify_pages: false }
 }
 
-struct OwnerState {
+pub(super) struct OwnerState {
     settings: Mutex<Settings>,
     model: Mutex<Arc<Model>>,
     number: Mutex<Option<String>>,
@@ -32,7 +32,7 @@ impl Owner for TestOwner {
     fn number(&self) -> Option<String> { self.0.number.lock().unwrap().clone() }
 }
 
-fn inspect<T: Send + 'static>(phone: &Phone, inspect: impl FnOnce(&mut Machine) -> T + Send + 'static) -> T {
+pub(super) fn inspect<T: Send + 'static>(phone: &Phone, inspect: impl FnOnce(&mut Machine) -> T + Send + 'static) -> T {
     let (done, result) = mpsc::channel();
     phone.order(Order::Inspect(Box::new(move |machine| { let _ = done.send(inspect(machine)); })));
     result.recv_timeout(Duration::from_secs(5)).expect("the runner answers")
@@ -45,12 +45,12 @@ fn stored(phone: &Phone) -> (Vec<u8>, Rest) {
     })
 }
 
-fn initial(folder: &Path) {
+pub(super) fn initial(folder: &Path) {
     let storage = Storage::open(folder).unwrap();
     storage.save(&image(), &Rest { rtc: [32, 0, 0, 0], sim: None }, SystemTime::now(), &[]).unwrap();
 }
 
-fn open(folder: &Path) -> (Phone, Arc<OwnerState>) {
+pub(super) fn open(folder: &Path) -> (Phone, Arc<OwnerState>) {
     let model = model::known("NHM-5").unwrap();
     let state = Arc::new(OwnerState { settings: Mutex::new(settings()), model: Mutex::new(model.clone()), number: Mutex::new(None) });
     let storage = Storage::open(folder).unwrap();
@@ -100,6 +100,162 @@ fn change(phone: &Phone) {
         machine.advance_clock(60);
         machine.run(4_815_000).unwrap(); // One guest second beyond the captured CPU/poll clock.
     });
+}
+
+#[test]
+fn snapshot_files_survive_a_new_process_and_keep_automatic_undo() {
+    let temp = Temp::new("snapshot-files-process");
+    initial(&temp.0);
+    for stage in ["save", "restore"] {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "phone::snapshot::tests::snapshot_file_process_child", "--nocapture"])
+            .env("NEMU_SNAPSHOT_FILE_DIR", &temp.0).env("NEMU_SNAPSHOT_FILE_STAGE", stage).status().unwrap();
+        assert_eq!(status.code(), Some(0), "{stage}");
+    }
+}
+
+#[test]
+fn snapshot_files_stock_firmware_restarts_the_process_and_resumes_the_menu() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../firmware/nhm5/files/noki3310/3310 nr1 v5.79.fls");
+    let Ok(mut image) = std::fs::read(&path) else { eprintln!("skipped: no {}", path.display()); return };
+    image.truncate(0x1D_0000);
+    image.resize(2 << 20, 0xFF);
+    let temp = Temp::new("snapshot-files-stock");
+    let storage = Storage::open(&temp.0).unwrap();
+    storage.save(&image, &Rest { rtc: [32, 0, 0, 0], sim: None }, SystemTime::now(), &[]).unwrap();
+    drop(storage);
+    for stage in ["save", "restore"] {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "phone::snapshot::tests::snapshot_file_process_child", "--nocapture"])
+            .env("NEMU_SNAPSHOT_FILE_DIR", &temp.0).env("NEMU_SNAPSHOT_FILE_STAGE", stage)
+            .env("NEMU_SNAPSHOT_STOCK", "1").status().unwrap();
+        assert_eq!(status.code(), Some(0), "{stage}");
+    }
+}
+
+#[test]
+fn snapshot_file_process_child() {
+    let Some(folder) = std::env::var_os("NEMU_SNAPSHOT_FILE_DIR") else { return };
+    let folder = PathBuf::from(folder);
+    let (phone, _) = open(&folder);
+    if std::env::var("NEMU_SNAPSHOT_FILE_STAGE").unwrap() == "save" {
+        if std::env::var_os("NEMU_SNAPSHOT_STOCK").is_some() {
+            inspect(&phone, |phone| {
+                let AnyMachine::Dct3(machine) = &mut phone.machine else { unreachable!() };
+                machine.run(20_000 * 4815).unwrap();
+                machine.set_key("menu", true);
+                machine.run(200 * 4815).unwrap();
+                machine.set_key("menu", false);
+                machine.run(300 * 4815).unwrap();
+                assert!(!machine.lcd().to_string().trim().is_empty());
+            });
+        }
+        let before = stored(&phone);
+        let expected = inspect(&phone, |p| serde_json::to_vec(&p.snapshot().unwrap()).unwrap());
+        std::fs::write(folder.join("expected-machine"), expected).unwrap();
+        std::fs::write(folder.join("expected-flash"), before.0).unwrap();
+        let start = Instant::now();
+        let saved = phone.save_snapshot().unwrap();
+        eprintln!("snapshot file: {} bytes, save {:.3} ms", saved.bytes, start.elapsed().as_secs_f64() * 1000.0);
+        std::fs::write(folder.join("capture-id"), saved.id).unwrap();
+        change(&phone);
+        phone.save_state().unwrap();
+        std::process::exit(0);
+    }
+    let id = std::fs::read_to_string(folder.join("capture-id")).unwrap();
+    let later = stored(&phone);
+    let start = Instant::now();
+    assert_eq!(phone.restore_snapshot_file(&id, false).unwrap(), RestoreOutcome::Resumed);
+    eprintln!("snapshot file: restore with durable undo {:.3} ms", start.elapsed().as_secs_f64() * 1000.0);
+    let restored = inspect(&phone, |p| serde_json::to_vec(&p.snapshot().unwrap()).unwrap());
+    let expected = std::fs::read(folder.join("expected-machine")).unwrap();
+    if restored != expected {
+        let n = restored.iter().zip(&expected).position(|(a, b)| a != b).unwrap_or(0);
+        panic!("guest state differs at {n}: restored {}, expected {}",
+            String::from_utf8_lossy(&restored[n.saturating_sub(80)..(n+80).min(restored.len())]),
+            String::from_utf8_lossy(&expected[n.saturating_sub(80)..(n+80).min(expected.len())]));
+    }
+    assert!(stored(&phone).0 == std::fs::read(folder.join("expected-flash")).unwrap());
+    let list = phone.snapshots().unwrap();
+    assert_eq!(list.len(), 2);
+    assert!(list[0].automatic && !list[1].automatic);
+    assert!(list.iter().all(|s| s.unavailable.is_none() && !s.picture.is_empty()));
+    let automatic = list[0].id.clone();
+    let undo_bytes = std::fs::read(folder.join("snapshots/automatic.snap")).unwrap();
+    phone.restore_snapshot_file(&id, true).unwrap();
+    assert_eq!(std::fs::read(folder.join("snapshots/automatic.snap")).unwrap(), undo_bytes);
+    phone.close();
+    let (phone, _) = open(&folder);
+    phone.restore_snapshot_file(&automatic, false).unwrap();
+    assert!(stored(&phone).0 == later.0, "automatic undo survives closing Nemu");
+    let list = phone.snapshots().unwrap();
+    assert_eq!(list.iter().filter(|s| s.automatic).count(), 1);
+    let count = inspect(&phone, |p| p.machine.icount());
+    phone.pause(false);
+    let until = Instant::now() + Duration::from_secs(2);
+    while inspect(&phone, |p| p.machine.icount()) == count {
+        assert!(Instant::now() < until, "restored execution advances");
+        std::thread::yield_now();
+    }
+    assert!(phone.status().state.awake(), "the restored machine runs on");
+    phone.pause(true);
+    inspect(&phone, |_| ());
+    phone.delete_snapshot(&id).unwrap();
+    assert!(phone.snapshots().unwrap().iter().all(|s| s.id != id));
+    assert_eq!(phone.delete_snapshot("../phone.txt"), Err(SnapshotError::InvalidId));
+    phone.close();
+}
+
+#[test]
+fn snapshot_files_reject_damage_new_versions_and_other_phones_without_changes() {
+    use sha2::{Digest, Sha256};
+    let temp = Temp::new("snapshot-files-refuse");
+    initial(&temp.0);
+    let (phone, owner) = open(&temp.0);
+    let first = phone.save_snapshot().unwrap();
+    let second = phone.save_snapshot().unwrap();
+    let list = phone.snapshots().unwrap();
+    assert_eq!((&list[0].id, &list[1].id), (&second.id, &first.id));
+    let path = temp.0.join("snapshots").join(format!("{}.snap", first.id));
+    let original = std::fs::read(&path).unwrap();
+    let before = inspect(&phone, |p| serde_json::to_vec(&p.snapshot().unwrap()).unwrap());
+    let disk = std::fs::read(temp.0.join("state/nor.bin")).unwrap();
+    for variant in ["truncated", "flipped", "newer", "huge"] {
+        let mut bytes = original.clone();
+        let expected = match variant {
+            "truncated" => { bytes.truncate(bytes.len() / 2); SnapshotError::Damaged }
+            "flipped" => { let n = bytes.len() / 2; bytes[n] ^= 1; SnapshotError::Damaged }
+            "newer" => {
+                bytes[8..12].copy_from_slice(&2_u32.to_le_bytes());
+                let n = bytes.len() - 32;
+                let digest = Sha256::digest(&bytes[..n]);
+                bytes[n..].copy_from_slice(&digest);
+                SnapshotError::NewerFormat
+            }
+            _ => { bytes[48..56].copy_from_slice(&u64::MAX.to_le_bytes()); SnapshotError::Damaged }
+        };
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(phone.restore_snapshot_file(&first.id, false), Err(expected.clone()), "{variant}");
+        let listed = phone.snapshots().unwrap().into_iter().find(|s| s.id == first.id).unwrap();
+        assert_eq!(listed.unavailable, Some(expected));
+        if variant == "newer" { assert_eq!(listed.picture, first.picture); assert_eq!(listed.at, first.at); }
+        assert_eq!(inspect(&phone, |p| serde_json::to_vec(&p.snapshot().unwrap()).unwrap()), before);
+        assert!(std::fs::read(temp.0.join("state/nor.bin")).unwrap() == disk);
+        assert!(!temp.0.join("snapshots/automatic.snap").exists());
+    }
+    std::fs::write(&path, &original).unwrap();
+    *owner.model.lock().unwrap() = model::known("RM-561").unwrap();
+    assert_eq!(phone.restore_snapshot_file(&first.id, false), Err(SnapshotError::WrongModel));
+    *owner.model.lock().unwrap() = model::known("NHM-5").unwrap();
+    let other = Temp::new("snapshot-files-other");
+    initial(&other.0);
+    let (another, _) = open(&other.0);
+    another.save_snapshot().unwrap(); // Give the other phone its own stable identity.
+    std::fs::copy(&path, other.0.join("snapshots").join(format!("{}.snap", first.id))).unwrap();
+    assert_eq!(another.restore_snapshot_file(&first.id, false), Err(SnapshotError::WrongPhone));
+    assert_eq!(inspect(&phone, |p| serde_json::to_vec(&p.snapshot().unwrap()).unwrap()), before);
+    phone.close();
+    another.close();
 }
 
 #[test]
