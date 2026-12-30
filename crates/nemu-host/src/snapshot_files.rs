@@ -259,6 +259,8 @@ fn head(file: &mut File, bytes: u64) -> Result<Envelope, SnapshotError> {
             length: u64::from_le_bytes(entry[NAME+5..NAME+13].try_into().unwrap()),
         });
     }
+    // Each within the file, so that their sum cannot overflow.
+    if sections.iter().any(|s| s.length > bytes) { return Err(SnapshotError::Damaged); }
     let sum: u64 = sections.iter().map(|s| s.length).sum();
     if table_end as u64 + sum + DIGEST as u64 != bytes { return Err(SnapshotError::Damaged); }
     let (automatic, owner) = (top[44] != 0, top[20..36].try_into().unwrap());
@@ -288,7 +290,8 @@ fn section_fits(model: &Model, section: &Section) -> bool {
         (STORAGE, WHOLE) | (MACHINE, WHOLE) | (INPUT, WHOLE) | (SOUND, WHOLE) => section.length <= MAX_TEXT as u64,
         (FLASH, WHOLE) => section.length as u64 <= pack_limit(model.flash_size() as u64),
         (RAM, WHOLE) => section.length as u64 <= pack_limit(model.ram_size() as u64),
-        _ => false,
+        // from a later Nemu, and never opened
+        _ => true,
     }
 }
 
@@ -538,7 +541,7 @@ pub(super) fn list(storage: &Storage, _shared: &Arc<Shared>, model: &Model) -> R
                     Err(error) => info.unavailable = Some(error.clone()),
                 }
                 if info.unavailable.is_none() {
-                    info.unavailable = answer(&envelope, model)?;
+                    info.unavailable = answer(&envelope, model).unwrap_or_else(Some);
                     if info.unavailable.is_none() {
                         info.outcome = outcome_of(&envelope, model);
                     }
@@ -610,6 +613,43 @@ mod tests {
     // The tiny synthetic program contains no firmware and no user's phone data.
     const V2: &[u8] = include_bytes!("../tests/data/snapshots/v2.snap");
     const FIXTURE_ID: &str = "0000000000000001-00000000000000000000000000000000";
+
+    #[test]
+    fn a_section_of_a_later_nemu_is_ignored_and_a_broken_file_hides_no_other() {
+        use super::super::tests::{initial, open};
+        let temp = crate::storage::testing::Temp::new("snapshot-file-extra");
+        initial(&temp.0);
+        fs::create_dir_all(temp.0.join(DIRECTORY)).unwrap();
+        fs::write(temp.0.join(OWNER), &V2[20..36]).unwrap();
+        let count = u32::from_le_bytes(V2[56..60].try_into().unwrap());
+        let table_end = HEADER + u64::from_le_bytes(V2[48..56].try_into().unwrap()) as usize + count as usize * ENTRY;
+        // the same file with one more section, `length` bytes long as the table says
+        let with = |name: &[u8; NAME], length: u64| {
+            let mut bytes = V2[..table_end].to_vec();
+            bytes[56..60].copy_from_slice(&(count + 1).to_le_bytes());
+            bytes.extend_from_slice(name);
+            bytes.extend_from_slice(&1u32.to_le_bytes());
+            bytes.push(WHOLE);
+            bytes.extend_from_slice(&length.to_le_bytes());
+            bytes.extend_from_slice(&[0; 3]);
+            bytes.extend_from_slice(&V2[table_end..V2.len() - DIGEST]);
+            bytes.extend_from_slice(b"hello");
+            let digest = Sha256::digest(&bytes);
+            bytes.extend_from_slice(&digest);
+            bytes
+        };
+        let id = |n: u8| format!("{n:016x}-{:032x}", 0);
+        let files = [with(b"later\0\0\0\0\0\0\0", 5), with(b"later\0\0\0\0\0\0\0", u64::MAX), with(STORAGE, 5)];
+        for (n, file) in files.iter().enumerate() {
+            fs::write(temp.0.join(DIRECTORY).join(format!("{}.snap", id(n as u8))), file).unwrap();
+        }
+        let (phone, _) = open(&temp.0);
+        let listed = phone.snapshots().unwrap();
+        let of = |n: u8| listed.iter().find(|s| s.id == id(n)).unwrap().unavailable.clone();
+        assert_eq!((of(0), of(1), of(2)), (None, Some(SnapshotError::Damaged), Some(SnapshotError::Damaged)));
+        assert_eq!(phone.restore_snapshot_file(&id(0), false), Ok(RestoreOutcome::Resumed));
+        phone.close();
+    }
 
     #[test]
     fn released_snapshot_file_opens_and_runs_and_has_an_explicit_storage_fallback() {
