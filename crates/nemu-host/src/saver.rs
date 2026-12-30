@@ -152,7 +152,7 @@ mod tests {
         assert!(old_result.recv().unwrap().is_ok(), "the old writer finishes before the restore");
         assert!(cancelled.recv().unwrap().is_err(), "old queued saves are not acknowledged as restored data");
         let (flash, rest) = machine.saved();
-        storage.restore(&flash, &rest, SystemTime::now()).unwrap();
+        storage.restore(&flash, &rest, SystemTime::now(), None).unwrap();
         drop(flash);
         saver.restored(machine.changes());
         let (done, saved) = std::sync::mpsc::channel();

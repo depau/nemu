@@ -207,12 +207,17 @@ fn settings(d: &Description) -> Settings {
         serial: text(d, "serial").parse().ok(),
         long_serial: text(d, "long_serial").parse().ok(),
     };
-    // It needs the SIM. Without one, changing it changes nothing for the phone.
+    // Keep the chosen network value even without a SIM, so a snapshot can restore it exactly.
     let fake_sim = flag(d, "fake_sim");
-    Settings { identity, fake_sim, fake_network: fake_sim && network(d), internet: flag(d, "internet"), adapter: adapter(d), https_proxy: flag(d, "https_proxy"), simplify_pages: flag(d, "simplify_pages") }
+    Settings { identity, fake_sim, fake_network: network(d), internet: flag(d, "internet"), adapter: adapter(d), https_proxy: flag(d, "https_proxy"), simplify_pages: flag(d, "simplify_pages") }
 }
 
 fn read(dir: &Path) -> Option<Description> {
+    storage::apply_snapshot_settings(dir).ok()?;
+    read_raw(dir)
+}
+
+fn read_raw(dir: &Path) -> Option<Description> {
     serde_json::from_slice(&fs::read(dir.join(FILE)).ok()?).ok()
 }
 
@@ -355,7 +360,9 @@ impl Folder {
     fn edit(&self, id: &str, change: impl FnOnce(&mut Description)) -> Result<Description, String> {
         let _lock = self.lock()?;
         let dir = self.dir(id)?;
-        let mut d = read(&dir).ok_or("its description is damaged")?;
+        let _settings = storage::settings_lock(&dir).map_err(failed)?;
+        storage::apply_snapshot_settings_locked(&dir).map_err(failed)?;
+        let mut d = read_raw(&dir).ok_or("its description is damaged")?;
         change(&mut d);
         write(&dir, &d)?;
         self.look();
@@ -489,6 +496,14 @@ impl Owner for Keeper {
     fn settings(&self) -> Result<Settings, String> {
         let dir = self.folder.dir(&self.id)?;
         let description = read(&dir).ok_or("its description is damaged")?;
+        Ok(settings(&description))
+    }
+
+    fn restored_settings(&self, restored: storage::SnapshotSettings) -> Result<Settings, String> {
+        let description = self.folder.edit(&self.id, |d| {
+            d.insert("fake_sim".into(), restored.fake_sim.into());
+            d.insert("fake_network".into(), restored.fake_network.into());
+        })?;
         Ok(settings(&description))
     }
 

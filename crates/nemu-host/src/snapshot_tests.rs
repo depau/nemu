@@ -25,6 +25,12 @@ struct TestOwner(Arc<OwnerState>);
 impl Owner for TestOwner {
     fn settings(&self) -> Result<Settings, String> { Ok(self.0.settings.lock().unwrap().clone()) }
     fn boots(&self) -> Result<Settings, String> { self.settings() }
+    fn restored_settings(&self, restored: SnapshotSettings) -> Result<Settings, String> {
+        let mut settings = self.0.settings.lock().unwrap();
+        settings.fake_sim = restored.fake_sim;
+        settings.fake_network = restored.fake_network;
+        Ok(settings.clone())
+    }
     fn model(&self) -> Result<Arc<Model>, String> { Ok(self.0.model.lock().unwrap().clone()) }
     fn firmware(&self) -> Result<Vec<PathBuf>, String> { Err("test phone already has storage".into()) }
     fn jit(&self) -> bool { false }
@@ -52,26 +58,31 @@ pub(super) fn initial(folder: &Path) {
 
 pub(super) fn open(folder: &Path) -> (Phone, Arc<OwnerState>) {
     let model = model::known("NHM-5").unwrap();
-    let state = Arc::new(OwnerState { settings: Mutex::new(settings()), model: Mutex::new(model.clone()), number: Mutex::new(None) });
+    let state = Arc::new(OwnerState { settings: Mutex::new(Settings::read(folder).unwrap().unwrap_or_else(settings)), model: Mutex::new(model.clone()), number: Mutex::new(None) });
     let storage = Storage::open(folder).unwrap();
     let phone = Phone::of(model, storage, Files::default(), Box::new(TestOwner(state.clone()))).unwrap();
     phone.start();
-    inspect(&phone, |phone| {
+    ready(&phone);
+    (phone, state)
+}
+
+fn ready(phone: &Phone) {
+    let pixel = if phone.status().pictures == 0 { 2 } else { 4 };
+    inspect(phone, move |phone| {
         let AnyMachine::Dct3(machine) = &mut phone.machine else { panic!("a 3310") };
         // Make its display nonempty so the normal runner reaches its running state.
-        for (register, value) in [(0x6E, 0x20), (0x6E, 0x0C), (0x2E, 1), (0x33, 2)] {
+        for (register, value) in [(0x6E, 0x20), (0x6E, 0x0C), (0x2E, 1), (0x33, pixel)] {
             machine.cpu.bus_mut().write8(0x2_0000 + (register ^ 3), value).unwrap();
         }
     });
     let until = Instant::now() + Duration::from_secs(3);
     let mut seen = 0;
     while !phone.status().state.awake() {
-        assert!(Instant::now() < until, "the synthetic phone starts");
+        assert!(Instant::now() < until, "the synthetic phone starts: {:?}", phone.status());
         seen = phone.wait_for_change(seen, Duration::from_millis(100)).unwrap();
     }
     phone.pause(true);
-    inspect(&phone, |_| ()); // A runner-order barrier, not a timed wait.
-    (phone, state)
+    inspect(phone, |_| ()); // A runner-order barrier, not a timed wait.
 }
 
 fn change(phone: &Phone) {
@@ -254,6 +265,12 @@ fn snapshot_files_reject_damage_new_versions_and_other_phones_without_changes() 
     std::fs::copy(&path, other.0.join("snapshots").join(format!("{}.snap", first.id))).unwrap();
     assert_eq!(another.restore_snapshot_file(&first.id, false), Err(SnapshotError::WrongPhone));
     assert_eq!(inspect(&phone, |p| serde_json::to_vec(&p.snapshot().unwrap()).unwrap()), before);
+    std::fs::create_dir(temp.0.join("snapshots/automatic.part")).unwrap();
+    assert!(matches!(phone.restore_snapshot_file(&first.id, false), Err(SnapshotError::Io(_))),
+        "no restore without a durable undo capture");
+    assert_eq!(inspect(&phone, |p| serde_json::to_vec(&p.snapshot().unwrap()).unwrap()), before);
+    assert!(std::fs::read(temp.0.join("state/nor.bin")).unwrap() == disk);
+    assert!(!temp.0.join("snapshots/automatic.snap").exists());
     phone.close();
     another.close();
 }
@@ -322,19 +339,13 @@ fn restore_then_exit_child() {
 }
 
 #[test]
-fn host_snapshot_refuses_changed_setup_before_pausing_or_writing() {
+fn host_snapshot_keeps_host_choices_and_refuses_other_hardware() {
     let temp = Temp::new("host-snapshot-config");
     initial(&temp.0);
     let (phone, owner) = open(&temp.0);
     let snapshot = phone.take_snapshot().unwrap();
     let before = stored(&phone);
     let original = std::fs::read(temp.0.join("state/nor.bin")).unwrap();
-    owner.settings.lock().unwrap().fake_network = true;
-    assert!(phone.restore_snapshot(&snapshot).err().unwrap().contains("network settings changed"));
-    owner.settings.lock().unwrap().fake_network = false;
-    owner.settings.lock().unwrap().fake_sim = false;
-    assert!(phone.restore_snapshot(&snapshot).err().unwrap().contains("SIM or network settings changed"));
-    owner.settings.lock().unwrap().fake_sim = true;
     *owner.model.lock().unwrap() = model::known("RM-561").unwrap();
     assert!(phone.restore_snapshot(&snapshot).err().unwrap().contains("hardware settings changed"));
     *owner.model.lock().unwrap() = model::known("NHM-5").unwrap();
@@ -357,8 +368,78 @@ fn host_snapshot_refuses_changed_setup_before_pausing_or_writing() {
 }
 
 #[test]
+fn snapshot_settings_and_automatic_undo_restore_running_configuration() {
+    let temp = Temp::new("snapshot-settings-undo");
+    initial(&temp.0);
+    let (phone, owner) = open(&temp.0);
+    let memory = phone.take_snapshot().unwrap();
+    let first = phone.save_snapshot().unwrap();
+    {
+        let mut settings = owner.settings.lock().unwrap();
+        settings.fake_sim = false;
+        settings.fake_network = true;
+        settings.internet = true;
+        settings.https_proxy = true;
+    }
+    *owner.number.lock().unwrap() = Some("345678".into());
+    phone.restart();
+    ready(&phone);
+    let later = phone.take_snapshot().unwrap();
+    assert_eq!(later.settings(), SnapshotSettings { fake_sim: false, fake_network: true });
+    assert!(inspect(&phone, |p| p.machine.saved().1.sim.is_none()));
+    phone.restore_snapshot_file(&first.id, false).unwrap();
+    let restored = owner.settings.lock().unwrap().clone();
+    assert!(restored.fake_sim && !restored.fake_network && restored.internet && restored.https_proxy);
+    assert_eq!(*owner.number.lock().unwrap(), Some("345678".into()));
+    assert_eq!(phone.take_snapshot().unwrap().settings(), memory.settings());
+    assert!(inspect(&phone, |p| p.machine.saved().1.sim.is_some()));
+    let disk = Settings::read(&temp.0).unwrap().unwrap();
+    assert!(disk.fake_sim && !disk.fake_network);
+    phone.restore_snapshot_file("automatic", false).unwrap();
+    assert_eq!(phone.take_snapshot().unwrap().settings(), later.settings());
+    assert!(inspect(&phone, |p| p.machine.saved().1.sim.is_none()));
+    drop(phone.restore_snapshot(&memory).unwrap());
+    assert_eq!(phone.take_snapshot().unwrap().settings(), memory.settings());
+    assert!(!phone.status().needs_restart);
+    phone.close();
+    let disk = Settings::read(&temp.0).unwrap().unwrap();
+    assert!(disk.fake_sim && !disk.fake_network);
+}
+
+#[test]
+fn snapshot_settings_keep_concurrent_description_edits() {
+    let temp = Temp::new("snapshot-settings-description");
+    let phones = crate::Phones::new(&temp.0, None, None, crate::Legacy::default()).unwrap();
+    let id = phones.add("NHM-5", None, None, "Original", "original-skin").unwrap();
+    let folder = temp.0.join("phones").join(&id);
+    initial(&folder);
+    phones.change(&id, serde_json::json!({"fakeNetwork": false}).as_object().unwrap()).unwrap();
+    let handle = phones.open(&id).unwrap();
+    let phone = phones.phone(handle).unwrap();
+    phone.start();
+    ready(&phone);
+    let snapshot = phone.take_snapshot().unwrap();
+    std::thread::scope(|scope| {
+        let restore = scope.spawn(|| drop(phone.restore_snapshot(&snapshot).unwrap()));
+        let edit = scope.spawn(|| phones.change(&id, serde_json::json!({
+            "name": "Current", "skin": "current-skin", "internet": true, "httpsProxy": true,
+        }).as_object().unwrap()).unwrap());
+        restore.join().unwrap();
+        edit.join().unwrap();
+    });
+    let list = phones.list();
+    assert_eq!(list[0]["name"], "Current");
+    assert_eq!(list[0]["skin"], "current-skin");
+    assert_eq!(list[0]["internet"], true);
+    assert_eq!(list[0]["httpsProxy"], true);
+    assert_eq!(list[0]["fakeSim"], true);
+    assert_eq!(list[0]["fakeNetwork"], false);
+    phones.close(handle, false).unwrap();
+}
+
+#[test]
 fn host_snapshot_write_failures_keep_live_state_and_block_unsafe_saves() {
-    for (point, blocks) in [("staged", false), ("new-moved", true)] {
+    for (point, blocks) in [("staged", false), ("new-moved", true), ("settings-written", true), ("settings-cleared", true)] {
         let temp = Temp::new(&format!("host-snapshot-error-{point}"));
         initial(&temp.0);
         let (phone, _) = open(&temp.0);

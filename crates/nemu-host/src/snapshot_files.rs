@@ -357,6 +357,26 @@ mod tests {
         assert_eq!(phone.restore_snapshot_file(FIXTURE_ID, false), Ok(RestoreOutcome::Restarted));
         assert_eq!(inspect(&phone, |p| p.machine.icount()), 0, "fallback is an explicit new boot, not a false resume");
         assert!(fs::read(temp.0.join("state/nor.bin")).unwrap() == image_from_fixture(&raw));
+        let before = inspect(&phone, |p| serde_json::to_vec(&p.snapshot().unwrap()).unwrap());
+        for (raw, error) in [
+            (raw.replacen(r#""cpu":{"version":1,"#, r#""cpu":{"version":2,"#, 1), SnapshotError::NewerFormat),
+            ("not a snapshot".into(), SnapshotError::Damaged),
+        ] {
+            fs::write(&target, encode(original.owner, original.at, false, original.info.display, &original.info.picture, raw.as_bytes()).unwrap()).unwrap();
+            assert_eq!(phone.restore_snapshot_file(FIXTURE_ID, false), Err(error));
+            assert_eq!(inspect(&phone, |p| serde_json::to_vec(&p.snapshot().unwrap()).unwrap()), before);
+        }
+        let mut packed = ZlibEncoder::new(Vec::new(), Compression::fast());
+        for _ in 0..MAX_STATE / 4096 + 1 { packed.write_all(&[0; 4096]).unwrap(); }
+        let packed = packed.finish().unwrap();
+        let mut bomb = original.bytes[..original.picture_end].to_vec();
+        bomb[48..56].copy_from_slice(&(packed.len() as u64).to_le_bytes());
+        bomb.extend_from_slice(&packed);
+        let digest = Sha256::digest(&bomb);
+        bomb.extend_from_slice(&digest);
+        fs::write(&target, bomb).unwrap();
+        assert_eq!(phone.restore_snapshot_file(FIXTURE_ID, false), Err(SnapshotError::Damaged));
+        assert_eq!(inspect(&phone, |p| serde_json::to_vec(&p.snapshot().unwrap()).unwrap()), before);
         phone.close();
     }
 

@@ -35,7 +35,7 @@ use crate::serial;
 use crate::saver::Saver;
 use crate::sharing::{Membership, Sharing};
 use crate::speed::{Governor, STARTING};
-use crate::storage::{open_card, reason, Saved, Settings, Storage};
+use crate::storage::{open_card, reason, Saved, Settings, SnapshotSettings, Storage};
 use crate::{Key, Mixer, Recording};
 
 #[path = "snapshot.rs"]
@@ -220,6 +220,9 @@ pub(crate) trait Owner: Send + Sync {
     fn boots(&self) -> Result<Settings, String>;
     /// Current host settings without booting, saving or changing the phone's description.
     fn settings(&self) -> Result<Settings, String>;
+    /// The matching storage generation and its settings are durable. Refresh cached values
+    /// and return current host choices with only the restored guest settings replaced.
+    fn restored_settings(&self, restored: SnapshotSettings) -> Result<Settings, String>;
     /// The hardware of the phone, for this start.
     fn model(&self) -> Result<Arc<Model>, String>;
     /// It has no contents: the files of its firmware.
@@ -275,7 +278,7 @@ pub(crate) trait Owner: Send + Sync {
 
 /// The owner of a phone that is alone.
 struct Alone<F> {
-    settings: Settings,
+    settings: Mutex<Settings>,
     /// The folder with the firmware.
     firmware: Option<PathBuf>,
     model: Arc<Model>,
@@ -291,12 +294,17 @@ impl<F: Fn() + Send + Sync> Owner for Alone<F> {
         (self.changed)();
     }
 
-    fn boots(&self) -> Result<Settings, String> {
-        Ok(self.settings.clone())
-    }
+    fn boots(&self) -> Result<Settings, String> { self.settings() }
 
     fn settings(&self) -> Result<Settings, String> {
-        Ok(self.settings.clone())
+        Ok(self.settings.lock().unwrap().clone())
+    }
+
+    fn restored_settings(&self, restored: SnapshotSettings) -> Result<Settings, String> {
+        let mut settings = self.settings.lock().unwrap();
+        settings.fake_sim = restored.fake_sim;
+        settings.fake_network = restored.fake_network;
+        Ok(settings.clone())
     }
 
     fn model(&self) -> Result<Arc<Model>, String> {
@@ -489,7 +497,7 @@ impl Phone {
         let name = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let range = files.range.clone().map(|sharing| (sharing, name));
         let firmware = files.firmware.clone();
-        Self::of(model.clone(), storage, files, Box::new(Alone { settings, firmware, model, jit, quick_start, range, changed }))
+        Self::of(model.clone(), storage, files, Box::new(Alone { settings: Mutex::new(settings), firmware, model, jit, quick_start, range, changed }))
     }
 
     pub(crate) fn of(model: Arc<Model>, storage: Storage, files: Files, owner: Box<dyn Owner>) -> Result<Self, String> {
@@ -724,7 +732,7 @@ impl Phone {
     /// storage is durable before success is reported. Outside connections do not return.
     /// Successful restore stops recording normally. Completed message deliveries are not
     /// replayed, so newer messages disappear with the newer phone data.
-    /// Different SIM, network or hardware settings are refused before anything changes.
+    /// SIM and network settings go back too. Other hardware is refused before anything changes.
     pub fn restore_snapshot(&self, snapshot: &Snapshot) -> Result<Snapshot, String> {
         let (done, result) = mpsc::channel();
         self.order(Order::Restore(Source::Memory(snapshot.clone()), done));
@@ -1535,7 +1543,14 @@ impl Runner {
                                 self.shared.set(State::Paused);
                                 saver.quiesce();
                                 let (flash, rest) = candidate.machine.saved();
-                                let saved = self.storage.restore(&flash, &rest, SystemTime::now());
+                                let settings = snapshot.settings();
+                                let saved = self.storage.restore(&flash, &rest, SystemTime::now(), Some(settings))
+                                    .and_then(|()| {
+                                        let restored = self.shared.owner.restored_settings(settings)
+                                            .map_err(|reason| crate::storage::RestoreError { reason, pause: true })?;
+                                        *self.shared.booted.lock().unwrap() = Some((restored, model.clone()));
+                                        Ok(())
+                                    });
                                 drop(flash);
                                 match saved {
                                     Ok(()) => {
@@ -1567,6 +1582,7 @@ impl Runner {
                                         self.shared.update(|s| {
                                             (s.save_error, s.saved_at) = (None, milliseconds(SystemTime::now()));
                                             s.recording = 0;
+                                            s.needs_restart = false;
                                             s.error.take_if(|e| e.starts_with("Could not go back:"));
                                             s.notice = Some("The phone went back. Newer messages are gone.".into());
                                         });

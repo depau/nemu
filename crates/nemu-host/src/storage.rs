@@ -9,6 +9,8 @@
 //! | `card.img` | the memory card, if the phone has one |
 //! | `internet-offered` | the phone has got its settings since the internet is on; empty |
 //! | `phone.txt` | the identity and the fake SIM, see [`Settings`] |
+//! | `snapshots/*.snap`, `snapshot-id` | versioned captures and this phone's snapshot identity |
+//! | `state/snapshot-settings` | a committed restore whose two guest settings still need applying |
 //! | `lock` | locked while a Nemu uses the folder |
 //!
 //! A save replaces `state` as a whole. If the folder holds `nor.bin` and `rtc.bin` itself, as
@@ -76,9 +78,103 @@ pub(crate) const MMS_OFFERED: &str = "multimedia-offered";
 /// A phone that has fetched or acknowledged its first multimedia message: its settings work.
 pub(crate) const MMS_WORKS: &str = "multimedia-works";
 
+/// Committed beside flash/SIM/clock, then applied idempotently to the phone's description.
+const SNAPSHOT_SETTINGS: &str = "snapshot-settings";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SnapshotSettings {
+    pub fake_sim: bool,
+    pub fake_network: bool,
+}
+
+impl SnapshotSettings {
+    fn bytes(self) -> [u8; 3] { [1, self.fake_sim.into(), self.fake_network.into()] }
+
+    fn from_bytes(bytes: &[u8]) -> io::Result<Self> {
+        match bytes {
+            [1, sim @ 0..=1, network @ 0..=1] => Ok(Self { fake_sim: *sim != 0, fake_network: *network != 0 }),
+            _ => Err(io::Error::new(io::ErrorKind::InvalidData, "The restored settings are damaged.")),
+        }
+    }
+
+    fn current(folder: &Path) -> io::Result<Option<Self>> {
+        match fs::read(folder.join("phone.json")) {
+            Ok(bytes) => {
+                let d: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(&bytes)?;
+                Ok(Some(Self {
+                    fake_sim: d.get("fake_sim").and_then(|v| v.as_bool()).unwrap_or(false),
+                    fake_network: d.get("fake_network").and_then(|v| v.as_bool()).unwrap_or(true),
+                }))
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound =>
+                Settings::read_raw(folder).map(|s| s.map(|s| Self { fake_sim: s.fake_sim, fake_network: s.fake_network })).map_err(io::Error::other),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// Also held by the settings page's read-modify-write. A restore only replaces its two
+/// guest settings, never a concurrently changed name, skin, identity or other host field.
+pub(crate) fn settings_lock(folder: &Path) -> io::Result<Lock> {
+    system::lock(&folder.join("settings.lock"))
+}
+
+pub(crate) fn apply_snapshot_settings(folder: &Path) -> io::Result<()> {
+    if !folder.join("state").join(SNAPSHOT_SETTINGS).exists() { return Ok(()); }
+    let _lock = settings_lock(folder)?;
+    apply_snapshot_settings_locked(folder)
+}
+
+/// Caller holds settings_lock. Every ordinary save resolves this first, never carrying an
+/// unapplied journal into another generation or dropping it with the replaced directory.
+pub(crate) fn apply_snapshot_settings_locked(folder: &Path) -> io::Result<()> {
+    let path = folder.join("state").join(SNAPSHOT_SETTINGS);
+    let mut bytes = Vec::new();
+    match File::open(&path) {
+        Ok(file) => { file.take(4).read_to_end(&mut bytes)?; }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    }
+    let settings = SnapshotSettings::from_bytes(&bytes)?;
+    let description = folder.join("phone.json");
+    match fs::read(&description) {
+        Ok(bytes) => {
+            let mut d: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(&bytes)?;
+            d.insert("fake_sim".into(), settings.fake_sim.into());
+            d.insert("fake_network".into(), settings.fake_network.into());
+            replace(&description, &serde_json::to_vec_pretty(&d)?)?;
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let mut d = match Settings::read_raw(folder).map_err(io::Error::other)? {
+                Some(settings) => settings,
+                None => Settings {
+                    identity: new_identity().map_err(io::Error::other)?, fake_sim: false, fake_network: true,
+                    internet: false, adapter: None, https_proxy: false, simplify_pages: false,
+                },
+            };
+            d.fake_sim = settings.fake_sim;
+            d.fake_network = settings.fake_network;
+            replace(&folder.join(SETTINGS), d.to_text().as_bytes())?;
+        }
+        Err(e) => return Err(e),
+    }
+    #[cfg(test)]
+    testing::checkpoint("settings-written")?;
+    fs::remove_file(path)?;
+    sync_folder(&folder.join("state"))?;
+    #[cfg(test)]
+    testing::checkpoint("settings-cleared")?;
+    Ok(())
+}
+
 impl Settings {
     /// `None` if the folder has none.
     pub fn read(folder: &Path) -> Result<Option<Self>, String> {
+        apply_snapshot_settings(folder).map_err(|e| reason(&e))?;
+        Self::read_raw(folder)
+    }
+
+    fn read_raw(folder: &Path) -> Result<Option<Self>, String> {
         let path = folder.join(SETTINGS);
         let settings = match fs::read_to_string(&path) {
             Ok(text) => Self::from_text(&text),
@@ -182,6 +278,7 @@ impl Storage {
         })?;
         let state = folder.join("state");
         recover(&state).map_err(failed)?;
+        apply_snapshot_settings(folder).map_err(failed)?;
         // A save would replace it.
         if !complete(&state) && state.join("nor.bin").exists() {
             return Err(format!("{}: this is not a complete saved phone", state.display()));
@@ -278,26 +375,30 @@ impl Storage {
     /// `at` is when the clock was read, and `learned` what the JIT says, or nothing.
     pub fn save(&self, flash: &[u8], rest: &Rest, at: SystemTime, learned: &[u8]) -> Result<(), String> {
         let _held = self.hold();
-        save(flash, rest, at, &self.folder.join("state"), false).map_err(|e| reason(&e))?;
+        apply_snapshot_settings(&self.folder).map_err(|e| reason(&e))?;
+        save(flash, rest, at, &self.folder.join("state"), false, None).map_err(|e| reason(&e))?;
         keep_learned(&self.folder, learned);
         Ok(())
     }
 
     /// Commit the restored storage before its machine can be installed. Use the same
     /// directory transaction as ordinary saves, but never the clock-only shortcut.
-    pub fn restore(&self, flash: &[u8], rest: &Rest, at: SystemTime) -> Result<(), RestoreError> {
+    pub fn restore(&self, flash: &[u8], rest: &Rest, at: SystemTime, settings: Option<SnapshotSettings>) -> Result<(), RestoreError> {
         let _held = self.hold();
+        apply_snapshot_settings(&self.folder).map_err(|e| RestoreError { reason: reason(&e), pause: true })?;
         let before = self.load().map_err(|reason| RestoreError { reason, pause: false })?;
+        let configuration = SnapshotSettings::current(&self.folder).map_err(|e| RestoreError { reason: reason(&e), pause: false })?;
         let state = self.folder.join("state");
-        if let Err(error) = save(flash, rest, at, &state, true) {
+        if let Err(error) = save(flash, rest, at, &state, true, settings) {
             // A failed rename or sync may already have published the new generation.
             // Recover while no saver can run, then resume only if the old save survived.
-            let recovered = recover(&state).and_then(|()| sync_folder(&self.folder));
-            let unchanged = recovered.is_ok() && self.load().is_ok_and(|after| after == before);
+            let recovered = recover(&state).and_then(|()| apply_snapshot_settings(&self.folder)).and_then(|()| sync_folder(&self.folder));
+            let unchanged = recovered.is_ok() && self.load().is_ok_and(|after| after == before)
+                && SnapshotSettings::current(&self.folder).is_ok_and(|after| after == configuration);
             let why = recovered.err().map(|e| format!(". Recovery failed: {}", reason(&e))).unwrap_or_default();
             return Err(RestoreError { reason: format!("{}{why}", reason(&error)), pause: !unchanged });
         }
-        Ok(())
+        apply_snapshot_settings(&self.folder).map_err(|e| RestoreError { reason: reason(&e), pause: true })
     }
 
     pub fn learned(&self) -> Option<Vec<u8>> {
@@ -433,7 +534,7 @@ fn block_hashes(flash: &[u8]) -> Vec<u8> {
 /// place. Every step leaves one complete save; [`recover`] finishes what a kill interrupted.
 /// If flash and SIM card have not changed, only the clock is written, or the phone's clock would
 /// go back at the next start.
-fn save(flash: &[u8], rest: &Rest, at: SystemTime, dir: &Path, whole: bool) -> io::Result<()> {
+fn save(flash: &[u8], rest: &Rest, at: SystemTime, dir: &Path, whole: bool, settings: Option<SnapshotSettings>) -> io::Result<()> {
     #[cfg(test)]
     testing::checkpoint("before")?;
     let (mut hashes, rtc) = (block_hashes(flash), rest.rtc.map(u16::to_le_bytes));
@@ -451,6 +552,9 @@ fn save(flash: &[u8], rest: &Rest, at: SystemTime, dir: &Path, whole: bool) -> i
         write(&new.join("nor.bin"), flash)?;
         if let Some(sim) = &rest.sim {
             write(&new.join(SIM), sim)?;
+        }
+        if let Some(settings) = settings {
+            write(&new.join(SNAPSHOT_SETTINGS), &settings.bytes())?;
         }
         write_as_of(&new.join("rtc.bin"), rtc.as_flattened(), at)?;
         write(&new.join("nor.hashes"), &hashes)?;
@@ -587,40 +691,45 @@ mod tests {
         fs::write(dir.join("nor.bin"), b"from the app").unwrap();
         let mut flash = vec![0xFF; 2 * BLOCK_SIZE];
 
-        save(&flash, &rtc([1, 2, 3, 4]), SystemTime::now(), &dir, false).unwrap();
+        save(&flash, &rtc([1, 2, 3, 4]), SystemTime::now(), &dir, false, None).unwrap();
         assert_eq!(fs::read(dir.join("nor.bin")).unwrap(), flash);
         assert_eq!(fs::read(dir.join("rtc.bin")).unwrap(), [1, 0, 2, 0, 3, 0, 4, 0]);
 
         // The same flash: only the clock is written.
         fs::write(dir.join("nor.bin"), b"untouched").unwrap();
-        save(&flash, &rtc([9; 4]), SystemTime::now(), &dir, false).unwrap();
+        save(&flash, &rtc([9; 4]), SystemTime::now(), &dir, false, None).unwrap();
         assert_eq!(fs::read(dir.join("rtc.bin")).unwrap()[0], 9);
         assert_eq!(fs::read(dir.join("nor.bin")).unwrap(), b"untouched");
 
         // The new directory cannot be made: the old save stays.
         flash[BLOCK_SIZE] = 0;
         fs::write(dir.with_extension("new"), b"in the way").unwrap();
-        assert!(save(&flash, &rtc([9; 4]), SystemTime::now(), &dir, false).is_err());
+        assert!(save(&flash, &rtc([9; 4]), SystemTime::now(), &dir, false, None).is_err());
         assert_eq!(fs::read(dir.join("nor.bin")).unwrap(), b"untouched");
 
         fs::remove_file(dir.with_extension("new")).unwrap();
-        save(&flash, &rtc([9; 4]), SystemTime::now(), &dir, false).unwrap();
+        save(&flash, &rtc([9; 4]), SystemTime::now(), &dir, false, None).unwrap();
         assert_eq!(fs::read(dir.join("nor.bin")).unwrap()[BLOCK_SIZE], 0);
         assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 1, "a leftover");
 
         // The same flash, but another SIM card.
         for sim in [b"one", b"two"] {
-            save(&flash, &Rest { sim: Some(sim.into()), ..rtc([9; 4]) }, SystemTime::now(), &dir, false).unwrap();
+            save(&flash, &Rest { sim: Some(sim.into()), ..rtc([9; 4]) }, SystemTime::now(), &dir, false, None).unwrap();
             assert_eq!(fs::read(dir.join(SIM)).unwrap(), sim);
         }
     }
 
     #[test]
     fn snapshot_storage_crashes_select_one_complete_generation() {
-        for point in ["before", "staged", "old-moved", "new-moved", "synced"] {
-            let temp = Temp::new(&format!("snapshot-crash-{point}"));
+        for (point, managed) in ["before", "staged", "old-moved", "new-moved", "synced", "settings-written", "settings-cleared"]
+            .into_iter().flat_map(|point| [false, true].map(|managed| (point, managed))) {
+            let temp = Temp::new(&format!("snapshot-crash-{point}-{managed}"));
             let storage = Storage::open(&temp.0).unwrap();
             storage.save(&vec![1; 2 << 20], &Rest { rtc: [1; 4], sim: Some(vec![1; 13]) }, SystemTime::now(), &[]).unwrap();
+            storage.settings().unwrap();
+            if managed {
+                replace(&temp.0.join("phone.json"), br#"{"name":"Current","skin":"skin","fake_sim":false,"fake_network":true}"#).unwrap();
+            }
             drop(storage);
             let exit = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "storage::tests::snapshot_storage_crash_child", "--nocapture"])
@@ -632,15 +741,42 @@ mod tests {
             assert!(saved.flash == vec![expected; 2 << 20], "{point}: mixed flash");
             assert_eq!(saved.rest.sim, Some(vec![expected; 13]), "{point}: mixed SIM");
             assert_eq!(saved.rest.rtc, [u16::from(expected); 4], "{point}: mixed clock");
+            assert_eq!(SnapshotSettings::current(&temp.0).unwrap(), Some(SnapshotSettings {
+                fake_sim: expected == 2, fake_network: expected == 1,
+            }), "{point}: storage and settings must select the same generation");
+            assert!(!temp.0.join("state").join(SNAPSHOT_SETTINGS).exists());
+            if managed {
+                let d: serde_json::Value = serde_json::from_slice(&fs::read(temp.0.join("phone.json")).unwrap()).unwrap();
+                assert_eq!(d["name"], "Current");
+                assert_eq!(d["skin"], "skin");
+            }
             assert!(!temp.0.join("state.new").exists() && !temp.0.join("state.old").exists());
         }
+    }
+
+    #[test]
+    fn snapshot_settings_journal_is_applied_before_an_ordinary_save() {
+        let temp = Temp::new("snapshot-settings-save");
+        let storage = Storage::open(&temp.0).unwrap();
+        storage.settings().unwrap();
+        let flash = vec![1; 2 << 20];
+        storage.save(&flash, &rtc([1; 4]), SystemTime::now(), &[]).unwrap();
+        let target = SnapshotSettings { fake_sim: false, fake_network: false };
+        fail_next("settings-written");
+        assert!(storage.restore(&flash, &rtc([2; 4]), SystemTime::now(), Some(target)).is_err());
+        assert!(temp.0.join("state").join(SNAPSHOT_SETTINGS).exists());
+        storage.save(&flash, &rtc([3; 4]), SystemTime::now(), &[]).unwrap();
+        assert_eq!(SnapshotSettings::current(&temp.0).unwrap(), Some(target));
+        assert!(!temp.0.join("state").join(SNAPSHOT_SETTINGS).exists());
+        assert_eq!(storage.load().unwrap().unwrap().rest.rtc, [3; 4]);
     }
 
     #[test]
     fn snapshot_storage_crash_child() {
         let Some(folder) = std::env::var_os("NEMU_STORAGE_CRASH_DIR") else { return };
         let storage = Storage::open(Path::new(&folder)).unwrap();
-        storage.restore(&vec![2; 2 << 20], &Rest { rtc: [2; 4], sim: Some(vec![2; 13]) }, SystemTime::now()).unwrap();
+        storage.restore(&vec![2; 2 << 20], &Rest { rtc: [2; 4], sim: Some(vec![2; 13]) }, SystemTime::now(),
+            Some(SnapshotSettings { fake_sim: true, fake_network: false })).unwrap();
         panic!("the selected checkpoint must terminate the child");
     }
 

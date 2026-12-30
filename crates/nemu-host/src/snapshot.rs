@@ -1,4 +1,4 @@
-//! In-memory host checkpoints. A new I/O instance is a new execution: its predecessors'
+//! Host captures, in memory or durable files. A new I/O instance is a new execution: its predecessors'
 //! receivers are dropped, and the message centre keeps its non-rewindable delivery state.
 
 use std::sync::Weak;
@@ -51,6 +51,9 @@ fn configuration(settings: &Settings) -> (bool, bool) {
 impl Snapshot {
     pub(super) fn input(&self) -> Input { self.0.data.input.clone() }
     pub(super) fn percent(&self) -> u32 { self.0.data.percent }
+    pub(super) fn settings(&self) -> SnapshotSettings {
+        SnapshotSettings { fake_sim: self.0.data.sim, fake_network: self.0.data.network }
+    }
 
     pub(super) fn mixer(&self) -> Mixer {
         let mut mixer = self.0.data.mixer.clone();
@@ -152,17 +155,12 @@ impl Runner {
         if !Weak::ptr_eq(&saved.owner, &Arc::downgrade(&self.shared)) {
             return Err("This snapshot belongs to another open phone.".into());
         }
-        let latest = self.shared.owner.settings()?;
         let model = self.shared.owner.model()?;
         let booted = self.shared.booted.lock().unwrap();
-        let (running, hardware) = booted.as_ref().ok_or("The phone is not running.")?;
+        let (_, hardware) = booted.as_ref().ok_or("The phone is not running.")?;
         let board = Board::Dct3(saved.data.machine.core.board().clone());
         if board != hardware.board || board != model.board {
             return Err("The phone's hardware settings changed since this snapshot.".into());
-        }
-        let expected = (saved.data.sim, saved.data.network);
-        if configuration(running) != expected || configuration(&latest) != expected {
-            return Err("The SIM or network settings changed since this snapshot.".into());
         }
         drop(booted);
         let mut candidate = phone.restored(&saved.data.machine)?;
