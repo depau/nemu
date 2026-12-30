@@ -167,140 +167,6 @@
       }
     }
   },
-  "Board": {
-    "STRUCT": [
-      {
-        "model": "STR"
-      },
-      {
-        "name": "STR"
-      },
-      {
-        "firmware_links": {
-          "SEQ": {
-            "TYPENAME": "FirmwareLink"
-          }
-        }
-      },
-      {
-        "version": "U8"
-      },
-      {
-        "flash": "U32"
-      },
-      {
-        "flash_ids": {
-          "TUPLEARRAY": {
-            "CONTENT": "U16",
-            "SIZE": 2
-          }
-        }
-      },
-      {
-        "flash_blocks": {
-          "SEQ": {
-            "TUPLEARRAY": {
-              "CONTENT": "U32",
-              "SIZE": 2
-            }
-          }
-        }
-      },
-      {
-        "settings": {
-          "TYPENAME": "Settings"
-        }
-      },
-      {
-        "ram": "U32"
-      },
-      {
-        "row_lines": {
-          "SEQ": "U32"
-        }
-      },
-      {
-        "column_lines": {
-          "SEQ": "U32"
-        }
-      },
-      {
-        "keys": {
-          "SEQ": "STR"
-        }
-      },
-      {
-        "power_key": "STR"
-      },
-      {
-        "adc": {
-          "TUPLEARRAY": {
-            "CONTENT": "U16",
-            "SIZE": 8
-          }
-        }
-      },
-      {
-        "colours": {
-          "TUPLEARRAY": {
-            "CONTENT": {
-              "TUPLEARRAY": {
-                "CONTENT": {
-                  "TUPLEARRAY": {
-                    "CONTENT": "U8",
-                    "SIZE": 3
-                  }
-                },
-                "SIZE": 2
-              }
-            },
-            "SIZE": 2
-          }
-        }
-      },
-      {
-        "pixel_shape": {
-          "TUPLEARRAY": {
-            "CONTENT": "U32",
-            "SIZE": 2
-          }
-        }
-      },
-      {
-        "border": {
-          "TUPLEARRAY": {
-            "CONTENT": "U64",
-            "SIZE": 2
-          }
-        }
-      },
-      {
-        "voltage_channel": "U64"
-      },
-      {
-        "buzzer": {
-          "SEQ": {
-            "TUPLEARRAY": {
-              "CONTENT": "U32",
-              "SIZE": 2
-            }
-          }
-        }
-      }
-    ]
-  },
-  "BoardPart": {
-    "STRUCT": [
-      {
-        "version": "U32"
-      },
-      {
-        "data": {
-          "TYPENAME": "Board"
-        }
-      }
-    ]
-  },
   "Call": {
     "STRUCT": [
       {
@@ -619,28 +485,10 @@
       }
     ]
   },
-  "Data": {
+  "Dct3SnapshotPart": {
     "STRUCT": [
       {
-        "sim": "BOOL"
-      },
-      {
-        "network": "BOOL"
-      },
-      {
-        "machine": {
-          "TYPENAME": "MachinePart"
-        }
-      },
-      {
-        "input": {
-          "TYPENAME": "InputPart"
-        }
-      },
-      {
-        "mixer": {
-          "TYPENAME": "SoundPart"
-        }
+        "started": "BOOL"
       },
       {
         "percent": "U32"
@@ -649,18 +497,11 @@
         "device": {
           "TYPENAME": "Shown"
         }
-      }
-    ]
-  },
-  "Dct3Snapshot": {
-    "STRUCT": [
-      {
-        "core": {
-          "TYPENAME": "Snapshot"
-        }
       },
       {
-        "started": "BOOL"
+        "core": {
+          "TYPENAME": "MachineCorePart"
+        }
       }
     ]
   },
@@ -872,16 +713,6 @@
       }
     ]
   },
-  "FirmwareLink": {
-    "STRUCT": [
-      {
-        "address": "STR"
-      },
-      {
-        "label": "STR"
-      }
-    ]
-  },
   "Flash": {
     "STRUCT": [
       {
@@ -964,11 +795,6 @@
   "Hardware": {
     "STRUCT": [
       {
-        "ram": {
-          "SEQ": "U8"
-        }
-      },
-      {
         "flash": {
           "TYPENAME": "FlashPart"
         }
@@ -1044,6 +870,19 @@
       }
     ]
   },
+  "Identity": {
+    "STRUCT": [
+      {
+        "id": "STR"
+      },
+      {
+        "flash_size": "U32"
+      },
+      {
+        "ram_size": "U32"
+      }
+    ]
+  },
   "Input": {
     "STRUCT": [
       {
@@ -1075,18 +914,6 @@
               "U64"
             ]
           }
-        }
-      }
-    ]
-  },
-  "InputPart": {
-    "STRUCT": [
-      {
-        "version": "U32"
-      },
-      {
-        "data": {
-          "TYPENAME": "Input"
         }
       }
     ]
@@ -1225,14 +1052,14 @@
       }
     ]
   },
-  "MachinePart": {
+  "MachineCorePart": {
     "STRUCT": [
       {
         "version": "U32"
       },
       {
         "data": {
-          "TYPENAME": "Dct3Snapshot"
+          "TYPENAME": "Snapshot"
         }
       }
     ]
@@ -1468,6 +1295,18 @@
       },
       {
         "quiet": "BOOL"
+      }
+    ]
+  },
+  "ModelPart": {
+    "STRUCT": [
+      {
+        "version": "U32"
+      },
+      {
+        "data": {
+          "TYPENAME": "Identity"
+        }
       }
     ]
   },
@@ -1767,19 +1606,6 @@
       }
     ]
   },
-  "Settings": {
-    "STRUCT": [
-      {
-        "start": "U64"
-      },
-      {
-        "journal": "U64"
-      },
-      {
-        "size": "U64"
-      }
-    ]
-  },
   "Shown": {
     "STRUCT": [
       {
@@ -1887,12 +1713,9 @@
         }
       },
       {
-        "board": {
-          "TYPENAME": "BoardPart"
+        "model": {
+          "TYPENAME": "ModelPart"
         }
-      },
-      {
-        "can_charge": "BOOL"
       }
     ]
   },
@@ -1904,18 +1727,6 @@
       {
         "output": {
           "TYPENAME": "Output"
-        }
-      }
-    ]
-  },
-  "SoundPart": {
-    "STRUCT": [
-      {
-        "version": "U32"
-      },
-      {
-        "data": {
-          "TYPENAME": "Mixer"
         }
       }
     ]
@@ -1933,11 +1744,6 @@
       },
       {
         "fake_network": "BOOL"
-      },
-      {
-        "flash": {
-          "SEQ": "U8"
-        }
       },
       {
         "sim": {

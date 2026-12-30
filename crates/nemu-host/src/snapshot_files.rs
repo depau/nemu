@@ -227,27 +227,31 @@ impl Envelope {
     }
 }
 
-/// Read the header, the picture, the table and the section data of one file, and check the
-/// digest. Nothing is decompressed yet: the sections keep their limits until one is needed.
-fn envelope(storage: &Storage, id: &str) -> Result<Envelope, SnapshotError> {
-    let file = File::open(path(storage, id)?)?;
-    let mut whole = Vec::new();
-    file.take(MAX_FILE + 1).read_to_end(&mut whole)?;
-    if whole.len() as u64 > MAX_FILE || whole.len() < HEADER + DIGEST { return Err(SnapshotError::Damaged); }
-    if &whole[..8] != MAGIC { return Err(SnapshotError::Damaged); }
-    let u32_at = |i: usize| u32::from_le_bytes(whole[i..i+4].try_into().unwrap());
-    let u64_at = |i: usize| u64::from_le_bytes(whole[i..i+8].try_into().unwrap());
+/// Read the header, the picture and the table of one file, and stop there. `bytes` is the
+/// whole file's length, so the table can be checked against it without reading the sections.
+/// A listing stops here. Nothing is decompressed yet: the sections keep their limits until
+/// one is needed.
+fn head(file: &mut File, bytes: u64) -> Result<Envelope, SnapshotError> {
+    let mut top = vec![0; HEADER];
+    file.read_exact(&mut top)?;
+    if &top[..8] != MAGIC { return Err(SnapshotError::Damaged); }
+    let u32_at = |i: usize| u32::from_le_bytes(top[i..i+4].try_into().unwrap());
+    let u64_at = |i: usize| u64::from_le_bytes(top[i..i+8].try_into().unwrap());
     let (format, at) = (u32_at(8), u64_at(12));
     let display = [u32_at(36) as usize, u32_at(40) as usize];
     let (picture, count) = (u64_at(48) as usize, u32_at(56) as usize);
-    if display.iter().any(|&v| v > 256) || picture > MAX_PICTURE
+    if bytes > MAX_FILE || display.iter().any(|&v| v > 256) || picture > MAX_PICTURE
         || picture != display[0] * display[1] * 3 || count as usize > MAX_SECTIONS
-        || whole[44] > 1 || whole[45..48] != [0; 3] || whole[60..64] != [0; 4]
+        || top[44] > 1 || top[45..48] != [0; 3] || top[60..64] != [0; 4]
+        || picture as u64 + count as u64 * ENTRY as u64 + DIGEST as u64 > bytes.saturating_sub(HEADER as u64)
     { return Err(SnapshotError::Damaged); }
     let table_end = HEADER + picture + count as usize * ENTRY;
-    if whole.len() < table_end + DIGEST { return Err(SnapshotError::Damaged); }
+    let mut picture_bytes = vec![0; picture];
+    file.read_exact(&mut picture_bytes)?;
+    let mut table = vec![0; count as usize * ENTRY];
+    file.read_exact(&mut table)?;
     let mut sections = Vec::with_capacity(count as usize);
-    for entry in whole[HEADER + picture..table_end].chunks_exact(ENTRY) {
+    for entry in table.chunks_exact(ENTRY) {
         sections.push(Section {
             name: entry[..NAME].try_into().unwrap(),
             version: u32::from_le_bytes(entry[NAME..NAME+4].try_into().unwrap()),
@@ -256,10 +260,25 @@ fn envelope(storage: &Storage, id: &str) -> Result<Envelope, SnapshotError> {
         });
     }
     let sum: u64 = sections.iter().map(|s| s.length).sum();
-    if table_end as u64 + sum + DIGEST as u64 != whole.len() as u64 { return Err(SnapshotError::Damaged); }
-    Ok(Envelope { at, automatic: whole[44] != 0, format, owner: whole[20..36].try_into().unwrap(),
-        display, picture: whole[HEADER..HEADER + picture].to_vec(), bytes: whole.len() as u64,
-        sections, whole })
+    if table_end as u64 + sum + DIGEST as u64 != bytes { return Err(SnapshotError::Damaged); }
+    let (automatic, owner) = (top[44] != 0, top[20..36].try_into().unwrap());
+    top.extend_from_slice(&picture_bytes);
+    top.extend_from_slice(&table);
+    Ok(Envelope { at, automatic, format, owner, display, picture: picture_bytes, bytes, sections, whole: top })
+}
+
+/// Read one whole file and check its digest, so it can be opened, resumed or restarted.
+fn envelope(storage: &Storage, id: &str) -> Result<Envelope, SnapshotError> {
+    let mut file = File::open(path(storage, id)?)?;
+    let bytes = file.metadata()?.len();
+    let mut envelope = head(&mut file, bytes)?;
+    let mut rest = Vec::with_capacity(bytes.saturating_sub(envelope.whole.len() as u64) as usize);
+    file.take(MAX_FILE + 1).read_to_end(&mut rest)?;
+    if envelope.whole.len() + rest.len() != bytes as usize || rest.len() < DIGEST { return Err(SnapshotError::Damaged); }
+    envelope.whole.extend_from_slice(&rest);
+    let digest: [u8; DIGEST] = Sha256::digest(&envelope.whole[..envelope.whole.len()-DIGEST]).into();
+    if envelope.whole[envelope.whole.len()-DIGEST..] != digest { return Err(SnapshotError::Damaged); }
+    Ok(envelope)
 }
 
 /// The limits that the model puts on a section, so a small phone never allocates a big lie.
@@ -337,7 +356,7 @@ pub(super) fn save(storage: &Storage, phone: &Machine, snapshot: &Snapshot, fram
     let parts = [
         json_section(STORAGE, &serde_json::to_vec(&stable).map_err(|_| SnapshotError::Damaged)?)?,
         json_section(MACHINE, &serde_json::to_vec(&Dct3SnapshotPart {
-            started: data.machine.started(), core,
+            started: data.machine.started(), percent: data.percent, device: data.device, core,
         }).map_err(|_| SnapshotError::Damaged)?)?,
         json_section(INPUT, &serde_json::to_vec(&data.input).map_err(|_| SnapshotError::Damaged)?)?,
         json_section(SOUND, &serde_json::to_vec(&data.mixer).map_err(|_| SnapshotError::Damaged)?)?,
@@ -352,8 +371,10 @@ pub(super) fn save(storage: &Storage, phone: &Machine, snapshot: &Snapshot, fram
     crate::storage::sync_folder(storage.folder())?;
     let target = path(storage, &id)?;
     let part = target.with_extension("part");
-    let bytes = write_file(&part, owner, at, automatic, frame, &parts, &binary)?;
-    fs::rename(&part, &target)?;
+    let written = write_file(&part, owner, at, automatic, frame, &parts, &binary)
+        .and_then(|bytes| { fs::rename(&part, &target).map_err(SnapshotError::from)?; Ok(bytes) });
+    if written.is_err() { let _ = fs::remove_file(&part); }
+    let bytes = written?;
     crate::storage::sync_folder(&directory)?;
     Ok(SnapshotInfo { id, at: at / 1_000_000, display: frame.size, picture: frame.pixels.clone(),
         bytes, automatic, unavailable: None, outcome: RestoreOutcome::Resumed })
@@ -363,6 +384,8 @@ pub(super) fn save(storage: &Storage, phone: &Machine, snapshot: &Snapshot, fram
 #[derive(Serialize, Deserialize)]
 struct Dct3SnapshotPart {
     started: bool,
+    percent: u32,
+    device: crate::device::Shown,
     #[serde(with = "machine_core")]
     core: nemu_family_dct3::Snapshot,
 }
@@ -418,10 +441,10 @@ pub(super) fn load(storage: &Storage, id: &str, shared: &Arc<Shared>, model: &Mo
 }
 
 fn decode(envelope: &Envelope, owner: [u8; 16], shared: &Arc<Shared>, model: &Model) -> Result<Loaded, SnapshotError> {
-    let whole = &envelope.whole;
-    if Sha256::digest(&whole[..whole.len()-DIGEST])[..] != whole[whole.len()-DIGEST..] { return Err(SnapshotError::Damaged); }
     if envelope.format > FORMAT { return Err(SnapshotError::NewerFormat); }
     if envelope.format != FORMAT { return Err(SnapshotError::Damaged); }
+    // A kind this Nemu does not read comes from a newer Nemu, so the file waits for it.
+    if envelope.sections.iter().any(|s| s.kind != WHOLE) { return Err(SnapshotError::NewerFormat); }
     if envelope.owner != owner { return Err(SnapshotError::WrongPhone); }
     let Board::Dct3(board) = &model.board else { return Err(SnapshotError::WrongModel); };
     for section in &envelope.sections {
@@ -434,7 +457,8 @@ fn decode(envelope: &Envelope, owner: [u8; 16], shared: &Arc<Shared>, model: &Mo
         &unpack(envelope.packed(STORAGE)?, MAX_TEXT as u64)?).map_err(|_| SnapshotError::Damaged)?;
     if storage.model != board.model { return Err(SnapshotError::WrongModel); }
     let machine_section = envelope.one(MACHINE)?;
-    let (machine, outcome) = match machine_section {
+    if machine_section.is_some_and(|s| s.version > part_version(MACHINE)) { return Err(SnapshotError::NewerFormat); }
+    let (machine, outcome, percent, device) = match machine_section {
         Some(section) if section.version == part_version(MACHINE) => {
             let part: Dct3SnapshotPart = serde_json::from_slice(
                 &unpack(envelope.packed(MACHINE)?, MAX_TEXT as u64)?).map_err(|_| SnapshotError::Damaged)?;
@@ -446,7 +470,8 @@ fn decode(envelope: &Envelope, owner: [u8; 16], shared: &Arc<Shared>, model: &Mo
             if part.core.identity().flash_size as usize != model.flash_size()
                 || part.core.identity().ram_size as usize != model.ram_size()
             { return Err(SnapshotError::WrongModel); }
-            (crate::machine::Dct3Snapshot::new(part.core, part.started), RestoreOutcome::Resumed)
+            (crate::machine::Dct3Snapshot::new(part.core, part.started), RestoreOutcome::Resumed,
+                part.percent, part.device)
         }
         // An older machine section, or one this Nemu cannot read, keeps only the storage
         // description: the phone restarts from the flash that the binary section holds.
@@ -458,7 +483,7 @@ fn decode(envelope: &Envelope, owner: [u8; 16], shared: &Arc<Shared>, model: &Mo
                 rest: crate::storage::Rest { rtc: storage.clock, sim: storage.sim.clone() } };
             let candidate = Machine::new(model, Some(saved), || Err("The snapshot has no firmware.".into()), &settings, false, None, None)
                 .map_err(SnapshotError::Restore)?;
-            (candidate.snapshot().map_err(SnapshotError::Restore)?, RestoreOutcome::Restarted)
+            (candidate.snapshot().map_err(SnapshotError::Restore)?, RestoreOutcome::Restarted, 100, Shown::NEW)
         }
     };
     let input = match envelope.one(INPUT)? {
@@ -475,8 +500,7 @@ fn decode(envelope: &Envelope, owner: [u8; 16], shared: &Arc<Shared>, model: &Mo
         sim: storage.fake_sim, network: storage.fake_network,
         machine,
         input, mixer,
-        percent: 100,
-        device: Shown::NEW,
+        percent, device,
     };
     Ok(Loaded { snapshot: Snapshot(Arc::new(Checkpoint { owner: Arc::downgrade(shared), data })), outcome })
 }
@@ -498,7 +522,12 @@ pub(super) fn list(storage: &Storage, _shared: &Arc<Shared>, model: &Model) -> R
         // Only the header, the picture and the table are read. Damage inside a section is
         // found at open time; a list never opens one, so a phone with many big captures
         // still lists them without unpacking a single memory.
-        match envelope(storage, id) {
+        let read = |id: &str| File::open(path(storage, id)?).map_err(SnapshotError::from)
+            .and_then(|mut file| {
+                let bytes = file.metadata().map_err(SnapshotError::from)?.len();
+                head(&mut file, bytes)
+            });
+        match read(id) {
             Ok(envelope) => {
                 let mut info = SnapshotInfo { id: id.into(), at: envelope.at / 1_000_000, display: envelope.display,
                     picture: envelope.picture.clone(), bytes: envelope.bytes, automatic: envelope.automatic,
@@ -532,6 +561,8 @@ pub(super) fn list(storage: &Storage, _shared: &Arc<Shared>, model: &Model) -> R
 fn answer(envelope: &Envelope, model: &Model) -> Result<Option<SnapshotError>, SnapshotError> {
     if envelope.format > FORMAT { return Ok(Some(SnapshotError::NewerFormat)); }
     if envelope.format != FORMAT { return Ok(Some(SnapshotError::Damaged)); }
+    // A kind this Nemu does not read comes from a newer Nemu, so the file waits for it.
+    if envelope.sections.iter().any(|s| s.kind != WHOLE) { return Ok(Some(SnapshotError::NewerFormat)); }
     for section in &envelope.sections {
         if !section_fits(model, section) { return Ok(Some(SnapshotError::Damaged)); }
     }
@@ -569,5 +600,89 @@ pub(super) fn keep_automatic(storage: &Storage, shared: &Arc<Shared>, model: &Mo
         Ok(_) => Ok(true),
         Err(SnapshotError::NotFound) => Ok(false),
         Err(error) => Err(error),
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Released format samples are permanent compatibility evidence. Never regenerate them.
+    // The tiny synthetic program contains no firmware and no user's phone data.
+    const V2: &[u8] = include_bytes!("../tests/data/snapshots/v2.snap");
+    const FIXTURE_ID: &str = "0000000000000001-00000000000000000000000000000000";
+
+    #[test]
+    fn released_snapshot_file_opens_and_runs_and_has_an_explicit_storage_fallback() {
+        use super::super::tests::{initial, inspect, open};
+        let temp = crate::storage::testing::Temp::new("snapshot-file-fixture");
+        initial(&temp.0);
+        fs::create_dir_all(temp.0.join(DIRECTORY)).unwrap();
+        fs::write(temp.0.join(OWNER), &V2[20..36]).unwrap();
+        let target = temp.0.join(DIRECTORY).join(format!("{FIXTURE_ID}.snap"));
+        fs::write(&target, V2).unwrap();
+        let (phone, _) = open(&temp.0);
+        assert_eq!(phone.restore_snapshot_file(FIXTURE_ID, false), Ok(RestoreOutcome::Resumed));
+        let before = inspect(&phone, |p| p.machine.icount());
+        phone.pause(false);
+        for _ in 0..1000 {
+            if inspect(&phone, |p| p.machine.icount()) != before { break; }
+            std::thread::yield_now();
+        }
+        assert!(inspect(&phone, |p| p.machine.icount()) > before);
+        phone.pause(true);
+        inspect(&phone, |_| ());
+        let storage = phone.storage.lock().unwrap().as_ref().unwrap().clone();
+        let original = envelope(&storage, FIXTURE_ID).unwrap();
+        // A machine section this Nemu cannot read keeps the storage description and the
+        // saved flash: the file opens with an explicit restart, never a false resume.
+        let restart = rewrite(&original.whole, &original.sections, MACHINE, 0);
+        fs::write(&target, restart).unwrap();
+        let listed = phone.snapshots().unwrap().into_iter().find(|s| s.id == FIXTURE_ID).unwrap();
+        assert!(listed.unavailable.is_none());
+        assert_eq!(listed.outcome, RestoreOutcome::Restarted);
+        assert_eq!(phone.restore_snapshot_file(FIXTURE_ID, false), Ok(RestoreOutcome::Restarted));
+        assert_eq!(inspect(&phone, |p| p.machine.icount()), 0, "fallback is an explicit new boot, not a false resume");
+        let flash: Vec<u8> = unpack(original.packed(FLASH).unwrap(), 1 << 21).unwrap();
+        assert_eq!(inspect(&phone, |p| p.machine.saved().0.to_vec()), flash);
+        // A machine section from a newer Nemu refuses the file until that Nemu opens it.
+        let newer = rewrite(&original.whole, &original.sections, MACHINE, 256);
+        fs::write(&target, newer).unwrap();
+        assert_eq!(phone.restore_snapshot_file(FIXTURE_ID, false), Err(SnapshotError::NewerFormat));
+        let listed = phone.snapshots().unwrap().into_iter().find(|s| s.id == FIXTURE_ID).unwrap();
+        assert_eq!(listed.unavailable, Some(SnapshotError::NewerFormat));
+        assert_eq!(listed.picture, original.picture);
+        phone.close();
+    }
+
+    /// The table row of one section with another version, over a fresh digest of the file.
+    fn rewrite(whole: &[u8], sections: &[Section], name: &[u8; NAME], version: u32) -> Vec<u8> {
+        let picture = u64::from_le_bytes(whole[48..56].try_into().unwrap()) as usize;
+        let mut whole = whole[..whole.len()-DIGEST].to_vec();
+        for (i, section) in sections.iter().enumerate() {
+            if section.name == *name {
+                let at = HEADER + picture + i * ENTRY + NAME;
+                whole[at..at+4].copy_from_slice(&version.to_le_bytes());
+            }
+        }
+        whole.extend_from_slice(&Sha256::digest(&whole));
+        whole
+    }
+
+    #[test]
+    fn snapshot_part_schema_requires_a_version_and_conversion() {
+        let mut tracer = serde_reflection::Tracer::new(serde_reflection::TracerConfig::default().default_u32_value(1));
+        // Direct enum traces visit every variant, even those absent from the sample game.
+        // registry() rejects missing nested variants rather than silently weakening coverage.
+        nemu_family_dct3::snapshot_schema(&mut tracer);
+        crate::device::snapshot_schema(&mut tracer);
+        tracer.trace_simple_type::<Key>().unwrap();
+        tracer.trace_simple_type::<StableStorage>().unwrap();
+        tracer.trace_simple_type::<Dct3SnapshotPart>().unwrap();
+        tracer.trace_simple_type::<Input>().unwrap();
+        tracer.trace_simple_type::<Mixer>().unwrap();
+        let schema = serde_json::to_vec_pretty(&tracer.registry().unwrap()).unwrap();
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/snapshots/v2.schema.json");
+        assert_eq!(schema, std::fs::read(path).unwrap(),
+            "A saved part changed. Raise that part's version, convert the old representation, and add a new fixture. Never regenerate released fixtures.");
     }
 }

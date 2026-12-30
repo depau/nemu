@@ -117,7 +117,7 @@ fn change(phone: &Phone) {
 fn snapshot_files_survive_a_new_process_and_keep_automatic_undo() {
     let temp = Temp::new("snapshot-files-process");
     initial(&temp.0);
-    for stage in ["save", "restore"] {
+    for stage in ["save", "restore", "list"] {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "phone::snapshot::tests::snapshot_file_process_child", "--nocapture"])
             .env("NEMU_SNAPSHOT_FILE_DIR", &temp.0).env("NEMU_SNAPSHOT_FILE_STAGE", stage).status().unwrap();
@@ -172,6 +172,19 @@ fn snapshot_file_process_child() {
         change(&phone);
         phone.save_state().unwrap();
         std::process::exit(0);
+    }
+    if std::env::var("NEMU_SNAPSHOT_FILE_STAGE").unwrap() == "list" {
+        // Listing many captures stays cheap: only the header, the picture and the table
+        // of each file are read, never a section.
+        let saved = phone.save_snapshot().unwrap();
+        for n in 0..49 { std::fs::copy(folder.join(format!("snapshots/{}.snap", saved.id)),
+            folder.join(format!("snapshots/{n:016x}-{}.snap", &saved.id[17..]))).unwrap(); }
+        let start = Instant::now();
+        let list = phone.snapshots().unwrap();
+        eprintln!("snapshot list of {}: {:.3} ms", list.len(), start.elapsed().as_secs_f64() * 1000.0);
+        assert_eq!(list.len(), 51);
+        assert!(list.iter().all(|s| s.unavailable.is_none()));
+        return;
     }
     let id = std::fs::read_to_string(folder.join("capture-id")).unwrap();
     let later = stored(&phone);
@@ -237,7 +250,7 @@ fn snapshot_files_reject_damage_new_versions_and_other_phones_without_changes() 
             "truncated" => { bytes.truncate(bytes.len() / 2); SnapshotError::Damaged }
             "flipped" => { let n = bytes.len() / 2; bytes[n] ^= 1; SnapshotError::Damaged }
             "newer" => {
-                bytes[8..12].copy_from_slice(&2_u32.to_le_bytes());
+                bytes[8..12].copy_from_slice(&3_u32.to_le_bytes());
                 let n = bytes.len() - 32;
                 let digest = Sha256::digest(&bytes[..n]);
                 bytes[n..].copy_from_slice(&digest);
@@ -248,7 +261,10 @@ fn snapshot_files_reject_damage_new_versions_and_other_phones_without_changes() 
         std::fs::write(&path, bytes).unwrap();
         assert_eq!(phone.restore_snapshot_file(&first.id, false), Err(expected.clone()), "{variant}");
         let listed = phone.snapshots().unwrap().into_iter().find(|s| s.id == first.id).unwrap();
-        assert_eq!(listed.unavailable, Some(expected));
+        // Listing reads only the header, the picture and the table. Damage inside a section
+        // is found only when the file is opened, so the list still shows such a capture.
+        if variant != "flipped" { assert_eq!(listed.unavailable, Some(expected), "{variant}"); }
+        else { assert_eq!(listed.unavailable, None); }
         if variant == "newer" { assert_eq!(listed.picture, first.picture); assert_eq!(listed.at, first.at); }
         assert_eq!(inspect(&phone, |p| serde_json::to_vec(&p.snapshot().unwrap()).unwrap()), before);
         assert!(std::fs::read(temp.0.join("state/nor.bin")).unwrap() == disk);
