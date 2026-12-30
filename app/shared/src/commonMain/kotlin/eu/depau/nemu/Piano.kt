@@ -56,7 +56,7 @@ import kotlinx.coroutines.delay
 
 /** Key hold and gap, in milliseconds. */
 internal const val HOLD = 150L
-internal const val GAP = 50L
+internal const val GAP = 280L
 
 /** How long the digit of a dotted note is held, in milliseconds. */
 internal const val DOTTED_HOLD = 1200L
@@ -77,6 +77,35 @@ private val BLACK = listOf(
     Note("c#", Key.N1, sharp = true) to 1, Note("d#", Key.N2, sharp = true) to 2,
     Note("f#", Key.N4, sharp = true) to 4, Note("g#", Key.N5, sharp = true) to 5, Note("a#", Key.N6, sharp = true) to 6,
 )
+
+internal data class ComposerPress(val key: Key, val hold: Long = HOLD)
+
+/** The piano and automatic typing use the same digit, dot and sharp sequence. Modifiers change the
+ *  inserted note relative to the preceding pitched note, not relative to the tune's defaults. */
+internal fun composerKeys(note: WrittenNote, previous: WrittenNote? = null): List<ComposerPress> = buildList {
+    val pitch = WHITE.firstOrNull { it.name == note.pitch } ?: BLACK.firstOrNull { it.first.name == note.pitch }?.first
+    add(ComposerPress(pitch?.digit ?: Key.N0, if (note.dotted) DOTTED_HOLD else HOLD))
+    if (pitch?.sharp == true) add(ComposerPress(Key.HASH))
+    if (previous != null) addAll(composerModifiers(note, previous))
+}
+
+internal fun composerModifiers(note: WrittenNote, previous: WrittenNote): List<ComposerPress> = buildList {
+    val steps = LENGTHS.indexOf(note.length) - LENGTHS.indexOf(previous.length)
+    repeat(kotlin.math.abs(steps)) { add(ComposerPress(if (steps > 0) Key.N8 else Key.N9)) }
+    if (note.pitch != null) repeat((note.octave - previous.octave + 3) % 3) { add(ComposerPress(Key.STAR)) }
+}
+
+internal suspend fun pressComposerKeys(keys: List<ComposerPress>, key: (Key, Boolean) -> Unit) {
+    for (press in keys) {
+        try {
+            key(press.key, true)
+            delay(press.hold)
+        } finally {
+            key(press.key, false)
+        }
+        delay(GAP)
+    }
+}
 
 /** Sends each tap's keys together, in order. */
 @Stable
@@ -100,13 +129,9 @@ internal class PianoPad(private val keypad: Keypad) {
     }
 
     private suspend fun hold(key: Key, hold: Long) {
-        try {
-            keypad.press(key)
-            delay(hold)
-        } finally {
-            keypad.release(key)
+        pressComposerKeys(listOf(ComposerPress(key, hold))) { which, down ->
+            if (down) keypad.press(which) else keypad.release(which)
         }
-        delay(GAP)
     }
 
     /** A note of the piano: its digit, followed by the hash key when it is sharp, as one sequence. */
@@ -117,8 +142,9 @@ internal class PianoPad(private val keypad: Keypad) {
         send {
             sent.add(note.name)
             try {
-                hold(note.digit, hold)
-                if (note.sharp) hold(Key.HASH, HOLD)
+                pressComposerKeys(composerKeys(WrittenNote(note.name, dotted = hold == DOTTED_HOLD))) { key, down ->
+                    if (down) keypad.press(key) else keypad.release(key)
+                }
             } finally {
                 sent.remove(note.name)
             }

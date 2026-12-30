@@ -23,6 +23,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -46,6 +47,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.role
@@ -140,6 +142,7 @@ private fun Modifier.keySemantics(key: Key, keypad: Keypad): Modifier {
     return semantics {
         contentDescription = key.label
         role = Role.Button
+        if (keypad.blocked) disabled()
         onClick {
             keypad.press(key).also { if (it) keypad.release(key) }
         }
@@ -179,7 +182,7 @@ fun SkinFace(
         modifier = modifier.fillMaxSize().keys(keypad, onDown, keyAt),
         content = {
             // Each layer is a node of its own, so that a new picture on the display draws only that.
-            Spacer(Modifier.drawBehind { picture(loaded.idle) })
+            Spacer(Modifier.drawBehind { picture(loaded.idle); if (keypad.blocked) drawRect(Dim) })
             Spacer(Modifier.isDisplay().drawBehind { lcd(phone) })
             Spacer(Modifier.drawBehind { loaded.overlay?.takeIf { !phone.status.dark }?.let { picture(it) } })
             Spacer(Modifier.drawBehind { pressed(loaded, keypad.held) })
@@ -326,7 +329,7 @@ fun LargeKeys(
 private fun FlatKey(key: Key, keypad: Keypad, onDown: () -> Unit, modifier: Modifier, content: @Composable BoxScope.() -> Unit) {
     val keyAt = remember(key) { { _: Offset, _: IntSize -> key } }
     Box(
-        modifier.fillMaxSize().pointerHoverIcon(PointerIcon.Hand).keySemantics(key, keypad).keys(keypad, onDown, keyAt)
+        modifier.fillMaxSize().alpha(if (keypad.blocked) 0.38f else 1f).pointerHoverIcon(PointerIcon.Hand).keySemantics(key, keypad).keys(keypad, onDown, keyAt)
             .drawBehind { if (key in keypad.held) drawRect(Color.White.copy(alpha = 0.24f)) },
         Alignment.Center,
         content = content,

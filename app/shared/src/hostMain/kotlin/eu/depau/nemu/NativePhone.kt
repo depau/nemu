@@ -33,6 +33,7 @@ class NativePhone internal constructor(
     private val device: PhoneDevice,
 ) : Phone {
     val id = entry.id
+    override var typing by mutableStateOf<TypingTune?>(null)
     private fun entry() = phones.find(id) ?: entry
     override val name get() = entry().name
     /** The one of its last start: another model file counts from the next one. */

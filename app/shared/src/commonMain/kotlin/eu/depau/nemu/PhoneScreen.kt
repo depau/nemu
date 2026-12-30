@@ -230,13 +230,16 @@ fun PhoneScreen(
         }
         // Docked, the phone gets the space that the panel leaves.
         val taken = if (docked) with(LocalDensity.current) { (width - screen.panel.requireOffset()).toDp() } else 0.dp
-        Box(Modifier.fillMaxSize().padding(end = taken)) {
+        Column(Modifier.fillMaxSize().padding(end = taken)) {
             val state = phone.status.state
-            if (screen.piano && state.awake) PianoScreen(phone, screen.pianoPad) { screen.showPiano(false) } else Face(screen, skins)
-            if (!screen.piano && state.awake && phone.status.composer) {
-                NoteButton(Modifier.align(Alignment.TopEnd)) { screen.showPiano(true) }
+            phone.typing?.let { typing -> TypingCard(typing) { typing.stop(); phone.typing = null } }
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                if (screen.piano && state.awake) PianoScreen(phone, screen.pianoPad) { screen.showPiano(false) } else Face(screen, skins)
+                if (!screen.piano && phone.typing?.done != false && state.awake && phone.status.composer) {
+                    NoteButton(Modifier.align(Alignment.TopEnd)) { screen.showPiano(true) }
+                }
+                if (screen.overlay && (state.awake || state == PhoneState.STARTING)) Overlay(phone.status, preferences)
             }
-            if (screen.overlay && (state.awake || state == PhoneState.STARTING)) Overlay(phone.status, preferences)
         }
         val picture: () -> Unit = {
             scope.launch {
@@ -266,6 +269,21 @@ fun PhoneScreen(
             // It leaves the handle free.
             Modifier.align(Alignment.BottomStart).padding(start = 4.dp, end = taken + 44.dp).widthIn(max = 380.dp),
         )
+    }
+
+    val typing = phone.typing
+    LaunchedEffect(typing?.active) {
+        if (typing?.active == true) {
+            screen.showPiano(false)
+            screen.keypad.releaseAll()
+        }
+    }
+    LaunchedEffect(typing?.done, phone.status.composer) {
+        if (typing?.done == true && typing.error == null && !phone.status.composer) phone.typing = null
+    }
+    typing?.error?.let { error ->
+        AlertDialog({ phone.typing = null }, confirmButton = { TextButton({ phone.typing = null }) { Text("Close") } },
+            title = { Text("The tone was not typed") }, text = { Text(error) })
     }
 
     screen.question?.let { question ->

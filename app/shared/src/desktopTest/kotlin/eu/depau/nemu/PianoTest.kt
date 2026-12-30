@@ -51,7 +51,7 @@ class PianoTest {
         note("d")
         note("e")
         // The first note is held and released, only then the next one, however quick the taps were.
-        mainClock.advanceTimeBy(1000)
+        mainClock.advanceTimeBy(3 * (HOLD + GAP))
         assertEquals(listOf("+1", "-1", "+2", "-2", "+3", "-3"), phone.log)
     }
 

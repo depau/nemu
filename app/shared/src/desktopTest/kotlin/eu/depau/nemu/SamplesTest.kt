@@ -79,6 +79,29 @@ class SamplesTest {
         assertTrue(store.log.isEmpty())
     }
 
+    @Test fun offComposerPhoneOffersMessageButNotTyping() = show {
+        samples()
+        onNodeWithContentDescription("Send Ode to Joy").performClick()
+        onNodeWithText("Nokia 3310").performClick()
+        onNodeWithText("Type it into the composer").assertIsNotEnabled()
+        onNodeWithText("Only while it is on").assertIsDisplayed()
+        onNodeWithText("As a message").performClick()
+        waitUntil { store.log.isNotEmpty() }
+        assertEquals("tune to old: ${sampleTones().first().tune.text()}", store.log.single())
+    }
+
+    @Test fun aRunningComposerPhoneGetsTheTypingCardInsteadOfAMessage() = show {
+        val phone = FakePhone(model = NHM5)
+        store.on[old.id] = phone
+        samples()
+        onNodeWithContentDescription("Send Ode to Joy").performClick()
+        onNodeWithText("Nokia 3310").performClick()
+        onNodeWithText("Then the phone can send it on").assertIsDisplayed()
+        onNodeWithText("Type it into the composer").performClick()
+        assertEquals(sampleTones().first().tune, phone.typing?.tune)
+        assertTrue(store.log.isEmpty())
+    }
+
     @Test fun noPhonesShowsTheExistingAddMessage() = show {
         store.all = emptyList()
         samples()

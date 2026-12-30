@@ -146,13 +146,37 @@ private fun SampleTile(picture: Sample.Picture, enabled: Boolean, modifier: Modi
 
 @Composable
 internal fun SampleSendDialog(sample: Sample, pages: Pages, store: Store, ways: Ways, close: () -> Unit) {
+    var chosen by remember(sample) { mutableStateOf<Entry?>(null) }
+    val entry = chosen
+    if (entry != null && sample is Sample.Tone) {
+        val on = store.running(entry.id)?.status?.state?.on == true
+        AlertDialog({ chosen = null }, confirmButton = { TextButton(close) { Text("Cancel") } },
+            title = { Text("Send to ${entry.name}") }, text = {
+                Column {
+                    SampleChoice("As a message", if (on) null else "Arrives when it starts") {
+                        close()
+                        sendSample(sample, entry, pages, store, ways)
+                    }
+                    SampleChoice("Type it into the composer", if (on) "Then the phone can send it on" else "Only while it is on", on) {
+                        val phone = store.running(entry.id) ?: return@SampleChoice
+                        pages.typeTune(phone, sample.tune)
+                        close()
+                        ways.open(entry)
+                    }
+                }
+            })
+        return
+    }
     AlertDialog(close, confirmButton = { TextButton(close) { Text("Cancel") } }, title = { Text("Send to") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState())) {
             val takers = store.all.filter { sample !is Sample.Picture || !sample.colour || it.takesClipart() }
             if (takers.isEmpty()) Text("Add a phone first.")
             for (entry in takers) Column(Modifier.fillMaxWidth().clickable(role = Role.Button) {
-                close()
-                sendSample(sample, entry, pages, store, ways)
+                if (sample is Sample.Tone && "composer" in entry.model.can) chosen = entry
+                else {
+                    close()
+                    sendSample(sample, entry, pages, store, ways)
+                }
             }.heightIn(min = 64.dp).padding(vertical = 8.dp)) {
                 Text(entry.name, style = MaterialTheme.typography.bodyLarge)
                 if (store.running(entry.id)?.status?.state?.on != true) Dim("Arrives when it starts")
@@ -160,6 +184,16 @@ internal fun SampleSendDialog(sample: Sample, pages: Pages, store: Store, ways: 
             }
         }
     })
+}
+
+@Composable
+private fun SampleChoice(label: String, detail: String?, enabled: Boolean = true, choose: () -> Unit) {
+    Column(Modifier.fillMaxWidth().alpha(if (enabled) 1f else 0.38f).clickable(enabled, role = Role.Button, onClick = choose)
+        .heightIn(min = 64.dp).padding(vertical = 12.dp)) {
+        Text(label, style = MaterialTheme.typography.bodyLarge)
+        if (detail != null) Dim(detail)
+        HorizontalDivider(Modifier.padding(top = 12.dp))
+    }
 }
 
 internal fun sendSample(sample: Sample, entry: Entry, pages: Pages, store: Store, ways: Ways) =

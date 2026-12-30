@@ -30,10 +30,14 @@ val nemuStations = listOf(
 
 /** A phone without the native side. What it is told to do is in [log]. */
 class FakePhone(state: PhoneState = PhoneState.RUNNING, override val model: Model = RM561) : Phone {
+    override var typing by mutableStateOf<TypingTune?>(null)
     val log = mutableListOf<String>()
     override var name by mutableStateOf("Nokia 2700 classic")
     override var status by mutableStateOf(PhoneStatus(state, 100, 100, 100, 235, 24))
-    override val picture by lazy { ImageBitmap(model.width, model.height) }
+    private var made: ImageBitmap? = null
+    override var picture: ImageBitmap
+        get() = made ?: ImageBitmap(model.width, model.height).also { made = it }
+        set(value) { made = value }
     override var serial by mutableLongStateOf(1)
     override var skin by mutableStateOf(LARGE_KEYS)
     override val messages = emptyFlow<String>()

@@ -117,6 +117,11 @@ class Pages(first: Page, private val scope: CoroutineScope, preferences: Prefere
     internal val tune = TuneDraft(preferences)
     internal var replacingTune by mutableStateOf<WrittenTune?>(null)
 
+    internal fun typeTune(phone: Phone, tune: WrittenTune) {
+        phone.typing?.stop()
+        phone.typing = TypingTune(tune).also { it.begin(phone, scope) }
+    }
+
     internal fun editTune(tune: WrittenTune) {
         if (tune.notes.isEmpty()) {
             fail("Not a tune", "Choose a tune with notes.")
