@@ -1,4 +1,4 @@
-# nemu — emulator for classic Nokia phones
+# Nemu - Nokia emulator
 
 nemu emulates classic Nokia mobile phones so their **real retail firmware** boots and runs unmodified. It exists for preservation and nostalgia. No firmware is or will be shipped with this project — supply your own dump, or follow a link that Nemu gives you to a place that has firmware (see docs/firmware-sourcing.md).
 
