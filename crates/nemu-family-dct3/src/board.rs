@@ -2,8 +2,6 @@
 
 use nemu_profile::{Link, Profile, ProfileError, KEYS};
 
-use crate::lcd::{HEIGHT, WIDTH};
-
 const COMPONENTS: [&str; 9] = ["soc", "nor-flash", "settings", "sram", "lcd", "keypad", "ccont", "battery", "buzzer"];
 
 /// Where the firmware keeps what other phones have in an EEPROM, as offsets in the flash.
@@ -40,6 +38,9 @@ pub struct Board {
     pub(crate) adc: [u16; 8],
     /// Red, green and blue of an empty pixel and of a dark one, first with light, then without.
     pub colours: [[[u8; 3]; 2]; 2],
+    /// Width and height of the display, in pixels.
+    pub(crate) lcd_width: u32,
+    pub(crate) lcd_height: u32,
     /// Width and height of a pixel, in relation to each other.
     pub pixel_shape: [u32; 2],
     /// Empty pixels around the display, at each side and above and below.
@@ -62,6 +63,11 @@ impl Board {
     /// The Nokia 3310.
     pub fn nhm5() -> Self {
         Self::load(nemu_profile::NHM5).expect("a test loads it")
+    }
+
+    /// The Nokia 3410.
+    pub fn nhm2() -> Self {
+        Self::load(nemu_profile::NHM2).expect("a test loads it")
     }
 
     pub fn new(mut p: Profile) -> Result<Self, ProfileError> {
@@ -113,8 +119,8 @@ impl Board {
         }
 
         let mut c = p.take("lcd")?;
-        c.number("width", WIDTH as u32..=WIDTH as u32)?;
-        c.number("height", HEIGHT as u32..=HEIGHT as u32)?;
+        let lcd_width = c.number("width", 1..=1024)?;
+        let lcd_height = c.number("height", 8..=1024)?;
         c.choice("controller", &["pcd8544"])?;
         let mut two = |name, range| c.numbers(name, 2..=2, range).map(|two| [two[0], two[1]]);
         let (pixel_shape, border) = (two("pixel-shape", 1..=16)?, two("border", 0..=16)?.map(|n| n as usize));
@@ -149,8 +155,10 @@ impl Board {
         if channels[0] == channels[1] || channels[0] == channels[2] || channels[1] == channels[2] {
             return error(channels_line, "the channels of the battery must be different");
         }
-        for (i, key) in keys.iter().chain([&power_key]).enumerate() {
-            if key.is_empty() && i < count {
+        // the power key may also sit in the matrix: one button can pull two lines, as the
+        // red key of the 3410 does
+        for (i, key) in keys.iter().enumerate() {
+            if key.is_empty() {
                 continue;
             }
             if !KEYS.contains(&&key[..]) {
@@ -159,6 +167,9 @@ impl Board {
             if keys[..i].contains(key) {
                 return error(keys_line, format!("there are two keys `{key}`"));
             }
+        }
+        if !KEYS.contains(&&power_key[..]) {
+            return error(keys_line, format!("Nemu does not know the key `{power_key}`. There are {}", KEYS.join(", ")));
         }
 
         let mut c = p.take("battery")?;
@@ -180,7 +191,7 @@ impl Board {
         let (model, name) = (p.model.clone(), p.name.clone());
         let firmware_links = std::mem::take(&mut p.firmware_links);
         p.finish()?;
-        Ok(Board { model, name, firmware_links, version, flash, flash_ids, flash_blocks, settings, ram, row_lines, column_lines, keys, power_key, adc, colours, pixel_shape, border, voltage_channel: channels[0], buzzer })
+        Ok(Board { model, name, firmware_links, version, flash, flash_ids, flash_blocks, settings, ram, row_lines, column_lines, keys, power_key, adc, colours, pixel_shape, border, lcd_width, lcd_height, voltage_channel: channels[0], buzzer })
     }
 
     /// The size of the flash in bytes.
@@ -200,7 +211,7 @@ impl Board {
 
     /// Width and height of the display.
     pub fn display(&self) -> [usize; 2] {
-        [WIDTH, HEIGHT]
+        [self.lcd_width as usize, self.lcd_height as usize]
     }
 
     /// The names of all keys, as in [`nemu_profile::KEYS`].

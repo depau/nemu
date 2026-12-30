@@ -12,14 +12,14 @@ use std::path::Path;
 pub enum Dct3Error {
     #[error("I/O: {0}")]
     Io(#[from] std::io::Error),
-    #[error("image larger than DCT3 flash (2 MB): {0} bytes")]
+    #[error("image larger than DCT3 flash (4 MB): {0} bytes")]
     TooBig(u64),
 }
 
 /// Load a raw `.fls` as flash contents.
 ///
 /// The file is the chip from its first byte: MCU+PPM images of 0x1D0000 bytes and full 2 MB
-/// dumps. The CPU sees the chip at 0x200000. An image of the EEPROM area alone needs
+/// (3310) or 4 MB (3410) dumps. The CPU sees the chip at 0x200000. An image of the EEPROM area alone needs
 /// [`load_fls_at`].
 pub fn load_fls(path: &Path) -> Result<FlashChunk, Dct3Error> {
     load_fls_at(path, 0)
@@ -29,7 +29,7 @@ pub fn load_fls(path: &Path) -> Result<FlashChunk, Dct3Error> {
 /// image at 0x1D0000).
 pub fn load_fls_at(path: &Path, chip_offset: u32) -> Result<FlashChunk, Dct3Error> {
     let data = std::fs::read(path)?;
-    if data.len() as u64 > 2 * 1024 * 1024 {
+    if data.len() as u64 > 4 * 1024 * 1024 {
         return Err(Dct3Error::TooBig(data.len() as u64));
     }
     Ok(FlashChunk { offset: chip_offset, data })

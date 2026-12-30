@@ -1,0 +1,89 @@
+// Nokia 3410 (NHM-2, NHM-2NX). The format: README.md in this folder.
+//
+// Same chipset and firmware shape as the 3310 (see nhm5.kdl for the shared facts and their
+// sources); this file states only what differs. Extra sources: "djr" the model profile of
+// djr-747/nokia-dct3-emulator (read, not copied; GPL-2), "MAME" nokia_3310.cpp (BSD-3, read
+// freely), and the 3410's own firmware v5.06 as the grounds for what it asks of the board.
+model "NHM-2" format=1 family="dct3" name="Nokia 3410" {
+    component "soc" evidence="M" {
+        // MAD2WD1 with ROM6 in the DSP, as the 3310's. djr reads no version from a real one.
+        // The firmware asks what the chip is only for its self-tests, which Nemu does not run.
+        version 0xA1 evidence="I"
+    }
+
+    // ---- Memory ----
+
+    // One 4 MiB part, a 16 Mbit top-boot NOR (Intel 28F320C3T in djr; the same ID as one of
+    // the 3310's table entries). The address line A21 is inverted on the board by a gate
+    // (7SZ04, service manual), which only changes what a programmer sees; the image is flat
+    // by CPU address (v5.06 keeps its PPM at 0x4D0000 with a direct map [H, run]).
+    component "nor-flash" size=0x400000 evidence="H" {
+        manufacturer-id 0x0089
+        device-id 0x88C4
+        // Top boot: parameter blocks at the end, as in the 3310's (30 of 64 KiB, then the
+        // small ones). The firmware's own table has this shape.
+        erase-blocks 63 0x10000 8 0x2000
+    }
+
+    // In flash, in place of an EEPROM, from 0x570000 on, which is 0x370000 in the chip;
+    // v5.46's "04.26 <" row in djr. The journal keeps its home under the settings, as in
+    // the 3310; its exact block is not known, so it takes the one before the parameter
+    // blocks at the end.
+    component "settings" evidence="H" {
+        offset 0x370000
+        journal-offset 0x3E0000 evidence="I"
+        eeprom-size 0x4800 evidence="I"
+    }
+
+    component "sram" size=0x80000 evidence="M"
+
+    // ---- Off-chip parts ----
+
+    // Philips OM6206 [M, MAME], the PCD8544's family with the same commands: 96x65 dots.
+    // The controller keeps 102 columns and 9 banks [M, djr]; what the firmware sends it
+    // decides which of them it sees.
+    component "lcd" width=96 height=65 evidence="H" {
+        controller "pcd8544"
+        // Estimates from photographs; nobody has measured this module.
+        pixel-shape 3 4 evidence="I"
+        border 4 3 evidence="I"
+        colours-unlit 0x8A9184 0x1F251C evidence="I"
+        colours-lit 0xC7DB7A 0x1C2A14 evidence="I"
+    }
+
+    // Five rows, bits 0 to 4 of register 0x28, and five columns, bits 1 to 4 of 0x2A where a
+    // key pulls its line low. Read from the keymap table of v5.46 at 0x4C5130 [M, djr]: the
+    // digits and * # sit as in the 3310, the rest does not. A line for each column, its keys by row.
+    component "keypad" evidence="M" {
+        row-lines 0 1 2 3 4
+        column-lines 1 2 3 4
+        keys \
+            ""      "down"  "soft_right" ""  "3" \
+            "1"     "end"   "soft_left" "6" "9" \
+            "hash"  "7"     "5"         "8" "star" \
+            ""      "2"     "4"         "up" "call"
+    }
+
+    // As the 3310's, with the same bolt on the first column of the keypad.
+    component "ccont" evidence="M" {
+        power-key "end"
+        battery-voltage-channel 2
+        battery-type-channel 3
+        battery-temperature-channel 4
+    }
+
+    // BMC-3, NiMH, as djr has from a calibrated real one.
+    component "battery" evidence="M" {
+        voltage-adc 580
+        type-adc 68
+        temperature-adc 512
+    }
+
+    // The buzzer in its case. Nobody has measured one; the 3310's response is the guess,
+    // a piezo of the same class.
+    component "buzzer" evidence="I" {
+        response 500 49 630 42 800 40 1000 31 1250 27 1400 26 1600 21 1800 14 2000 9 2200 5 \
+            2500 3 2800 0 3150 4 3500 6 4000 8 4500 5 5000 0 5600 0 6300 7 7100 15 8000 20 9000 22 \
+            10000 24 12500 36
+    }
+}

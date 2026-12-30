@@ -131,7 +131,7 @@ impl Mad2 {
             asleep: false,
             reboot: false,
             ccont: Ccont::new(board),
-            lcd: Lcd::default(),
+            lcd: Lcd::new(board),
             simi: Simi::new(),
             outputs: None,
             earpiece: (0, [0; 2]),
@@ -302,14 +302,24 @@ impl Mad2 {
     }
 
     pub(crate) fn set_key(&mut self, board: &Board, name: &str, down: bool) -> bool {
+        let mut found = false;
         if name == board.power_key {
             self.power_key = down;
-        } else if let Some(i) = board.keys.iter().position(|key| key == name && !name.is_empty()) {
+            found = true;
+        }
+        let matrix = if let Some(i) = board.keys.iter().position(|key| key == name && !name.is_empty()) {
+            found = true;
+            Some(i)
+        } else {
+            None
+        };
+        if !found {
+            return false;
+        }
+        if let Some(i) = matrix {
             let (column, row) = (i / board.row_lines.len(), i % board.row_lines.len());
             let line = 1 << board.column_lines[column];
             self.pressed[row] = if down { self.pressed[row] | line } else { self.pressed[row] & !line };
-        } else {
-            return false;
         }
         self.scan();
         true

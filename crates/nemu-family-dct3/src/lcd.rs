@@ -1,16 +1,17 @@
-//! The display and its chip, a PCD8544 \[H, data sheet\]: 84 columns, and in each 6 bytes with
-//! 8 pixels, the lowest bit on top.
+//! The display and its chip, a PCD8544 \[H, data sheet\]: columns, and in each a byte with
+//! 8 pixels, the lowest bit on top. The 3410's OM6206 answers to the same commands and keeps
+//! a bigger one \[M, MAME\], so the size comes from the model.
 
-pub const WIDTH: usize = 84;
-pub const HEIGHT: usize = 48;
-const BANKS: usize = HEIGHT / 8;
+use crate::Board;
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Lcd {
-    #[serde(with = "nemu_core::serde_array")]
-    memory: [u8; WIDTH * BANKS],
+    memory: Vec<u8>,
     x: usize,
     bank: usize,
+    width: usize,
+    height: usize,
+    banks: usize,
     /// The last "function set": extended commands, going down first, switched off.
     function: u8,
     /// Bits D and E of the "display control".
@@ -19,26 +20,28 @@ pub struct Lcd {
     pub received: u64,
 }
 
-impl Default for Lcd {
-    fn default() -> Self {
-        Lcd { memory: [0; WIDTH * BANKS], x: 0, bank: 0, function: 4, control: 0, received: 0 }
-    }
-}
-
 impl Lcd {
+    /// As big as the model's display; the last rows may sit in a part byte, so round the banks up.
+    pub fn new(board: &Board) -> Self {
+        let width = board.lcd_width as usize;
+        let height = board.lcd_height as usize;
+        let banks = (height + 7) / 8;
+        Lcd { memory: vec![0; width * banks], x: 0, bank: 0, width, height, banks, function: 4, control: 0, received: 0 }
+    }
+
     pub(crate) fn data(&mut self, byte: u8) {
-        self.memory[self.bank * WIDTH + self.x] = byte;
+        self.memory[self.bank * self.width + self.x] = byte;
         self.received += 1;
         let step = |at: &mut usize, count| {
             *at = (*at + 1) % count;
             *at == 0
         };
         if self.function & 2 != 0 {
-            if step(&mut self.bank, BANKS) {
-                step(&mut self.x, WIDTH);
+            if step(&mut self.bank, self.banks) {
+                step(&mut self.x, self.width);
             }
-        } else if step(&mut self.x, WIDTH) {
-            step(&mut self.bank, BANKS);
+        } else if step(&mut self.x, self.width) {
+            step(&mut self.bank, self.banks);
         }
     }
 
@@ -48,15 +51,16 @@ impl Lcd {
             // contrast, bias and temperature change nothing here
             _ if self.function & 1 != 0 => {}
             0x08..=0x0F => self.control = byte & 5,
-            0x40..=0x47 => self.bank = usize::from(byte & 7) % BANKS,
-            0x80.. => self.x = usize::from(byte & 0x7F) % WIDTH,
+            // the chip keeps nine banks of rows; smaller ones drop the rest
+            0x40..=0x7F => self.bank = usize::from(byte & 0x0F).min(self.banks - 1),
+            0x80.. => self.x = usize::from(byte & 0x7F).min(self.width - 1),
             _ => {}
         }
     }
 
     /// Is this pixel dark?
     pub fn dark(&self, x: usize, y: usize) -> bool {
-        let set = self.memory[y / 8 * WIDTH + x] >> (y % 8) & 1 != 0;
+        let set = self.memory[y / 8 * self.width + x] >> (y % 8) & 1 != 0;
         self.function & 4 == 0
             && match self.control {
                 0 => false,
@@ -79,13 +83,13 @@ impl Lcd {
 /// The picture as text, two rows of pixels in a line.
 impl std::fmt::Display for Lcd {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        for y in (0..HEIGHT).step_by(2) {
-            let line: String = (0..WIDTH)
-                .map(|x| match (self.dark(x, y), self.dark(x, y + 1)) {
-                    (false, false) => ' ',
-                    (true, false) => '▀',
-                    (false, true) => '▄',
-                    (true, true) => '█',
+        for y in (0..self.height).step_by(2) {
+            let line: String = (0..self.width)
+                .map(|x| match (y + 1 < self.height, self.dark(x, y), self.dark(x, y + 1)) {
+                    (_, false, false) | (false, _, _) => ' ',
+                    (_, true, false) => '▀',
+                    (_, false, true) => '▄',
+                    (_, true, true) => '█',
                 })
                 .collect();
             writeln!(f, "{}", line.trim_end())?;
