@@ -95,6 +95,22 @@ impl Model {
         }
     }
 
+    /// The size of the RAM in bytes.
+    pub fn ram_size(&self) -> usize {
+        match &self.board {
+            Board::Rap(_) => 0, // this family keeps its RAM behind services, not in the state
+            Board::Dct3(b) => b.ram_size(),
+        }
+    }
+
+    /// Hardware that a snapshot can rewind through: the model and the sizes of its memories.
+    /// Any other correction of the profile still applies, as at a normal start.
+    pub(crate) fn compatible_with(&self, other: &Model) -> bool {
+        self.model == other.model
+            && self.flash_size() == other.flash_size()
+            && self.ram_size() == other.ram_size()
+    }
+
     pub fn card_slot(&self) -> bool {
         matches!(&self.board, Board::Rap(b) if b.card_slot())
     }

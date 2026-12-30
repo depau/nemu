@@ -158,8 +158,7 @@ impl Runner {
         let model = self.shared.owner.model()?;
         let booted = self.shared.booted.lock().unwrap();
         let (_, hardware) = booted.as_ref().ok_or("The phone is not running.")?;
-        let board = Board::Dct3(saved.data.machine.core.board().clone());
-        if board != hardware.board || board != model.board {
+        if !model.compatible_with(&hardware) {
             return Err("The phone's hardware settings changed since this snapshot.".into());
         }
         drop(booted);

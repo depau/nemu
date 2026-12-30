@@ -315,6 +315,14 @@ pub(crate) struct Dct3Snapshot {
     started: bool,
 }
 
+impl Dct3Snapshot {
+    pub(super) fn new(core: nemu_family_dct3::Snapshot, started: bool) -> Self {
+        Self { core, started }
+    }
+
+    pub(super) fn started(&self) -> bool { self.started }
+}
+
 pub(crate) struct Machine {
     pub machine: AnyMachine,
     /// What is behind its data connection.
@@ -342,12 +350,14 @@ impl Machine {
     }
 
     /// Build a separate candidate. No live state or connection changes before the disk commit.
+    /// A snapshot of another model, or of another flash or RAM size, is refused as at a live
+    /// restore; the current profile's corrections apply to an old snapshot of this model.
     pub fn restored(&self, snapshot: &Dct3Snapshot) -> Result<Self, String> {
         let Dct3(current) = &self.machine else {
             return Err("Snapshots are not supported for this phone.".into());
         };
         let mut machine = Dct3Machine::new(current.board().clone(), &[]);
-        drop(machine.restore(&snapshot.core));
+        drop(machine.restore(&snapshot.core).map_err(|_| "This snapshot needs another phone model.")?);
         let (time, zone) = network_time();
         machine.set_network_clock(time, zone);
         let mut lag = Lag::new(self.lag.hz, None);

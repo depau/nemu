@@ -188,6 +188,11 @@ impl Board {
         self.flash as usize
     }
 
+    /// The size of the RAM in bytes.
+    pub fn ram_size(&self) -> usize {
+        self.ram as usize
+    }
+
     /// How much of the flash belongs to the firmware. After it come the settings of the user.
     pub fn firmware_size(&self) -> usize {
         self.settings.start

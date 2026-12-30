@@ -368,6 +368,27 @@ fn host_snapshot_keeps_host_choices_and_refuses_other_hardware() {
 }
 
 #[test]
+fn a_corrected_profile_still_opens_old_snapshots() {
+    let temp = Temp::new("snapshot-profile-corrections");
+    initial(&temp.0);
+    let (phone, owner) = open(&temp.0);
+    let memory = phone.take_snapshot().unwrap();
+    let file = phone.save_snapshot().unwrap();
+    // A correction of the profile's display or key data, or a new field of it, is not a new
+    // phone: the older snapshot still opens, and the current profile shapes the restored run.
+    let mut corrected = (*model::known("NHM-5").unwrap()).clone();
+    if let crate::model::Board::Dct3(board) = &mut corrected.board {
+        board.colours = [[[9; 3]; 2]; 2];
+    }
+    *owner.model.lock().unwrap() = Arc::new(corrected);
+    drop(phone.restore_snapshot(&memory).unwrap());
+    let listed = phone.snapshots().unwrap();
+    assert!(listed.iter().filter(|s| s.id == file.id).all(|s| s.unavailable.is_none()));
+    assert_eq!(phone.restore_snapshot_file(&file.id, false).unwrap(), RestoreOutcome::Resumed);
+    phone.close();
+}
+
+#[test]
 fn snapshot_settings_and_automatic_undo_restore_running_configuration() {
     let temp = Temp::new("snapshot-settings-undo");
     initial(&temp.0);

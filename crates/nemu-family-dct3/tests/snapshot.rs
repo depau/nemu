@@ -105,14 +105,14 @@ fn menu_snapshot_replays_keys_display_memory_and_sound() {
     let (display, memory, sound) = (phone.lcd().to_string(), ram(&mut phone), phone.take_outputs());
     assert!(!sound.is_empty(), "key sound is collected");
     let first = phone.snapshot();
-    let undo = phone.restore(&saved);
+    let undo = phone.restore(&saved).unwrap();
     replay(&mut phone);
     assert_eq!(phone.lcd().to_string(), display);
     assert!(ram(&mut phone) == memory, "RAM differs on replay");
     assert_eq!(phone.take_outputs(), sound);
     assert!(phone.snapshot() == first, "whole guest state differs on replay");
     // Undo is the exact state immediately before going back, not a second copy of the slot.
-    drop(phone.restore(&undo));
+    drop(phone.restore(&undo).unwrap());
     assert!(phone.snapshot() == first);
 
     let mut takes = Vec::with_capacity(31);
@@ -123,7 +123,7 @@ fn menu_snapshot_replays_keys_display_memory_and_sound() {
         takes.push(start.elapsed());
         drop(sample);
         let start = Instant::now();
-        let previous = std::hint::black_box(phone.restore(&saved));
+        let previous = std::hint::black_box(phone.restore(&saved).unwrap());
         restores.push(start.elapsed());
         drop(previous);
     }
@@ -152,7 +152,7 @@ fn sim_and_flash_changes_go_back() {
         phone.run(wait * MS).unwrap();
     }
     assert_ne!(phone.flash(), flash, "firmware saves its profile");
-    drop(phone.restore(&saved));
+    drop(phone.restore(&saved).unwrap());
     assert_eq!((phone.sim(), phone.clock()), (sim, clock));
     assert!(phone.flash() == flash, "flash must return to the captured contents");
     assert!(phone.snapshot() == saved);
@@ -166,7 +166,7 @@ fn radio_and_serial_connections_end_on_restore() {
     assert_eq!(phone.reboots(), 0, "network boot succeeds before the snapshot");
     phone.plug_serial();
     let saved = phone.snapshot();
-    drop(phone.restore(&saved));
+    drop(phone.restore(&saved).unwrap());
     assert!(phone.is_registered(), "local subscriber registration is guest state");
     // A disconnected serial service cannot send to the old wire.
     phone.serial_in(&[0x1E, 0, 0, 0, 0, 0, 0x1E, 0], phone.guest_time());
@@ -196,7 +196,7 @@ fn radio_and_serial_connections_end_on_restore() {
     // A snapshot taken during a call must not restore that call or leave the guest ringing.
     let ringing = phone.lcd().to_string();
     let during_call = phone.snapshot();
-    drop(phone.restore(&during_call));
+    drop(phone.restore(&during_call).unwrap());
     assert_eq!(phone.with_cell(|cell| cell.take_call()),
         Some(Some(nemu_gsm::CallEvent::Ends(nemu_gsm::cause::AWAY))));
     phone.run(5000 * MS).unwrap();

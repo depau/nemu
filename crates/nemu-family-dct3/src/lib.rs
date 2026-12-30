@@ -40,7 +40,7 @@ mod settings;
 mod simi;
 mod snapshot;
 
-pub use snapshot::Snapshot;
+pub use snapshot::{Identity, Snapshot};
 
 #[cfg(feature = "snapshot-schema")]
 pub fn snapshot_schema(tracer: &mut serde_reflection::Tracer) {
@@ -86,6 +86,9 @@ const POLL: u64 = 146;
 /// Everything but the CPU.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Hardware {
+    /// The RAM, written by the host as its own binary section, not among the numbers of the
+    /// hardware description. [`Snapshot::attach_ram`] puts it back before the state runs.
+    #[serde(skip)]
     ram: Vec<u8>,
     #[serde(with = "flash_part")]
     flash: Flash,
@@ -624,6 +627,18 @@ impl Dct3Machine {
 pub fn mend_charging(board: &Board, flash: &mut [u8]) -> bool {
     let Some((firmware, settings)) = flash.split_at_mut_checked(board.settings.start) else { return false };
     settings::mend_charging(settings, board.settings.size, firmware)
+}
+
+/// What a restored phone believes, as at a normal start: whether its settings know how to
+/// charge. The flash array holds little-endian words, so the bytes of the settings are turned
+/// around before the journal is read.
+pub(crate) fn can_charge(board: &Board, flash: &[u8]) -> bool {
+    let Some((_, settings)) = flash.split_at_checked(board.settings.start) else { return false };
+    let mut words = settings.to_vec();
+    for word in words.as_chunks_mut::<4>().0 {
+        word.reverse();
+    }
+    settings::can_charge(&words)
 }
 
 /// The architectural entry of an exception: ARM state, interrupts masked, `lr` in the link
