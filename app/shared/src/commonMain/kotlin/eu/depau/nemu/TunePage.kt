@@ -87,7 +87,7 @@ internal fun TunePage(pages: Pages, store: Store, ways: Ways) {
 
     fun open() = pages.work(null, "The tune could not be opened") {
         val file = ways.look().firstOrNull() ?: return@work
-        val text = file.readText()
+        val text = if (file.size > 100_000) null else file.readText()
         val found = text?.let(::writtenTune)
         if (found == null) pages.fail("Not a tune", "Choose an RTTTL tune file.")
         else pages.editTune(found)
