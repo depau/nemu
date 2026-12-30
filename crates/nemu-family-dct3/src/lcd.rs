@@ -5,7 +5,7 @@ pub const WIDTH: usize = 84;
 pub const HEIGHT: usize = 48;
 const BANKS: usize = HEIGHT / 8;
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Lcd {
     memory: [u8; WIDTH * BANKS],
     x: usize,

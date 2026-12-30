@@ -143,7 +143,7 @@ pub enum Event {
 }
 
 /// See the module's description.
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Cell {
     network: Network,
     tuned: Tuned,
@@ -222,6 +222,51 @@ impl Cell {
             clock: None,
             events: VecDeque::new(),
         }
+    }
+
+    /// End this execution's connections without retaining messages, packets or delivery
+    /// acknowledgements that could be replayed after a snapshot restore. Keep the local
+    /// subscriber registration: returning to the same area does not make a phone register
+    /// again. The host must also close its actual links and reject old replies.
+    ///
+    /// True if the dedicated channel is retained briefly for a normal protocol release.
+    /// The family must not report reception loss while that release is being delivered.
+    pub fn disconnect(&mut self) -> bool {
+        // Explicitly classify local subscriber state versus discarded connection work.
+        // A new field must make that choice here, not inherit an unnoticed reset.
+        let Self {
+            network, clock, registered, identity, takes_texts, takes_calls, call,
+            tuned, frame, link, wanted: _, assignments: _, mail: _, sent: _,
+            page: _, settings: _, texts: _, delivered: _, ends: _, ready: _,
+            call_events: _, called: _, packets: _, gprs: _, asked: _, events: _,
+        } = self;
+        let had_call = call.is_some();
+        let mut next = Self::new(network.clone());
+        next.clock = *clock;
+        next.registered = *registered;
+        next.identity = identity.clone();
+        next.takes_texts = *takes_texts;
+        next.takes_calls = *takes_calls;
+        let releasing = *tuned == Tuned::Dedicated;
+        if releasing {
+            // The guest must see a real release, especially while it rings or talks.
+            // Keep only the LAPDm sequencing needed to finish it, never the outside call.
+            next.tuned = *tuned;
+            next.frame = *frame;
+            next.link = std::mem::take(link);
+            let ending = call.take().filter(|call| !call.waits()).map(|mut call| {
+                let message = call.hang_up(cause::AWAY);
+                next.call = Some(call);
+                message
+            });
+            next.link.finish_with(ending.unwrap_or_else(|| messages::RELEASE.to_vec()));
+            next.ends = Some(*frame + GOODBYE);
+        }
+        if had_call {
+            next.call_events.push_back(CallEvent::Ends(cause::AWAY));
+        }
+        *self = next;
+        releasing
     }
 
     /// Has the phone registered, and not signed off since?

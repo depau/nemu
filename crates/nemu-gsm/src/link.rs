@@ -37,7 +37,7 @@ pub(crate) fn frame(address: u8, control: u8, part: &[u8], more: bool) -> Block 
     block
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Link {
     /// The service access point, shifted to its place in the address: 0 for signalling, 3 for
     /// text messages.
@@ -87,6 +87,16 @@ impl Link {
         let parts = message.chunks(PART);
         let last = parts.len() - 1;
         self.queue.extend(parts.enumerate().map(|(i, part)| (part.to_vec(), i < last)));
+    }
+
+    /// End the application conversation. A part already sent may still be acknowledged:
+    /// keep the rest of that first message so sequence numbers and segmentation stay valid,
+    /// but discard later messages and incomplete input before sending the release.
+    pub fn finish_with(&mut self, message: Vec<u8>) {
+        let keep = self.queue.iter().position(|(_, more)| !more).map_or(0, |last| last + 1);
+        self.queue.truncate(keep);
+        self.partial.clear();
+        self.send(message);
     }
 
     /// The next block for the phone.

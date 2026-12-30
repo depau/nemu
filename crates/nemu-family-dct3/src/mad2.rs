@@ -44,6 +44,7 @@ fn count(now: u64, rate: (u64, u64)) -> u64 {
     (now as u128 * rate.0 as u128 / rate.1 as u128) as u64
 }
 
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Mad2 {
     regs: [u8; 0x100],
     fiq: u8,

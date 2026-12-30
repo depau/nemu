@@ -50,6 +50,9 @@ pub mod fxhash;
 pub mod jit;
 mod thumb;
 mod variant;
+mod snapshot;
+
+pub use snapshot::Arm7Snapshot;
 
 #[cfg(test)]
 mod tests;

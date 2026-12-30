@@ -38,6 +38,9 @@ pub mod mad2;
 mod radio;
 mod settings;
 mod simi;
+mod snapshot;
+
+pub use snapshot::Snapshot;
 
 use std::{cell::RefCell, collections::VecDeque, ops::Range, rc::Rc};
 
@@ -73,6 +76,7 @@ const MAX_UNDEFINED: u32 = 16;
 const POLL: u64 = 146;
 
 /// Everything but the CPU.
+#[derive(Clone, Debug, PartialEq)]
 struct Hardware {
     ram: Vec<u8>,
     flash: Flash,
@@ -90,10 +94,13 @@ struct Hardware {
     reboots: u32,
     /// The exception to enter: its vector and mode.
     interrupt: Option<(u32, u32)>,
+    /// Undefined instructions, including those handled by the firmware.
+    undefined: u32,
 }
 
 /// Which time it is at an instruction: it was `cycles` at `icount`, and since then the CPU has
 /// run at `percent` of its speed.
+#[derive(Clone, Debug, PartialEq)]
 struct Pace {
     icount: u64,
     cycles: u64,
@@ -307,6 +314,7 @@ impl Dct3Machine {
             remap: false,
             reboots: 0,
             interrupt: None,
+            undefined: 0,
         }));
         let mut cpu = Cpu::with_variant(Box::new(Shared(hardware.clone())));
         cpu.idle_skip = true;
@@ -324,14 +332,15 @@ impl Dct3Machine {
             enter(cpu, 0x08, 0x13, next);
         })
         .unwrap();
-        let mut undefined = 0;
+        let h = hardware.clone();
         cpu.add_insn_invalid_hook(move |cpu: &mut Cpu<'static, Arm7tdmiBe>| {
             let pc = cpu.reg_read(RegisterARM::PC).unwrap() as u32;
             let size = if cpu.reg_read(RegisterARM::CPSR).unwrap() & 0x20 != 0 { 2 } else { 4 };
             enter(cpu, 0x04, 0x1B, pc + size);
             // then the handler is broken, too: end the run with an error
-            undefined += 1;
-            undefined <= MAX_UNDEFINED
+            let mut h = h.borrow_mut();
+            h.undefined += 1;
+            h.undefined <= MAX_UNDEFINED
         })
         .unwrap();
         cpu.set_pc(ENTRY).unwrap();

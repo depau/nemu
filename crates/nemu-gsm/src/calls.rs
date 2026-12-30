@@ -40,7 +40,7 @@ const DISCONNECT: u8 = 0x25;
 const RELEASED: u8 = 0x2A;
 const RELEASE: u8 = 0x2D;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum State {
     /// From this number; the phone has not come yet.
     Coming(String),
@@ -49,7 +49,7 @@ enum State {
     Ending,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Call {
     /// The first octet of the network's messages: the phone's have the other top bit.
     protocol: u8,
@@ -153,6 +153,10 @@ impl Call {
     }
 
     pub fn hear(&mut self, kind: u8, body: &[u8]) -> Next {
+        // A late alert/answer cannot revive a call the network has already ended.
+        if self.state == State::Ending && matches!(kind, ALERTING | CONNECT) {
+            return Next::default();
+        }
         let over = |tell: u8| Some(CallEvent::Ends(tell)).filter(|_| self.state != State::Ending);
         match kind {
             ALERTING => Next { tell: Some(CallEvent::Rings), ..Next::default() },

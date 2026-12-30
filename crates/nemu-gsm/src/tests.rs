@@ -726,6 +726,56 @@ fn a_damaged_text_message_is_refused() {
     assert_eq!(p.cell.take_sent(), None);
 }
 
+#[test]
+fn disconnect_finishes_an_in_flight_message_before_release_without_replaying_later_messages() {
+    let mut link = Link::default();
+    link.from_phone(&link::frame(1, 0x3F, &[], false));
+    assert_eq!(link.to_phone()[1], 0x73);
+    link.send(vec![0x12; 21]);
+    link.send(vec![0x34; 21]);
+    let first = link.to_phone();
+    assert_eq!(first[2], 20 << 2 | 3, "the first part is already in flight");
+    link.finish_with(messages::RELEASE.to_vec());
+    link.from_phone(&link::frame(1, 1 << 5 | 1, &[], false));
+    let last = link.to_phone();
+    assert_eq!(&last[2..4], &[5, 0x12], "finish the same segmented message");
+    link.from_phone(&link::frame(1, 2 << 5 | 1, &[], false));
+    let released = link.to_phone();
+    assert_eq!(&released[3..6], &messages::RELEASE);
+    link.from_phone(&link::frame(1, 3 << 5 | 1, &[], false));
+    assert_eq!(link.to_phone()[2], 1, "the later message must not be replayed");
+}
+
+#[test]
+fn disconnect_keeps_local_registration_but_drops_external_work() {
+    let mut p = Phone::new(0);
+    p.call(&REGISTER);
+    p.hear();
+    p.cell.take_texts();
+    p.cell.take_calls();
+    p.cell.set_clock(p.now, 1_800_000_000, 4);
+    let identity = p.cell.identity.clone();
+    let clock = p.cell.clock;
+    p.cell.deliver(vec![1, 2, 3]);
+    p.cell.call("12345");
+    p.cell.sent = Some(Sent { to: String::from("12"), report: None, text: text::Text::default() });
+    p.cell.delivered = Some(Ok(()));
+    p.cell.gprs.packets.push_back(vec![0x45; 20]);
+    p.cell.packets.queue.push_back(vec![0x45; 20]);
+    p.cell.events.push_back(Event::Turn(Channel::Sdcch));
+    p.cell.call_events.push_back(CallEvent::Rings);
+    p.cell.disconnect();
+    assert!(p.cell.registered() && p.cell.can_deliver() && p.cell.can_call());
+    assert_eq!((p.cell.identity.clone(), p.cell.clock), (identity, clock));
+    assert_eq!(p.cell.take_sent(), None);
+    assert_eq!(p.cell.take_delivered(), None);
+    assert_eq!(p.cell.take_packet(), None);
+    assert_eq!(p.cell.take_call(), Some(CallEvent::Ends(cause::AWAY)));
+    assert_eq!(p.cell.take_call(), None);
+    p.cell.tune(p.now, Tuned::Common);
+    assert!(p.listen(1000).is_empty(), "old messages and packets must not be delivered again");
+}
+
 /// An independent look at the contents of all blocks, if `tshark` is installed.
 #[test]
 fn wireshark_agrees() {

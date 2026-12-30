@@ -8,7 +8,7 @@ use std::ops::Range;
 /// Status: ready, no error.
 const READY: u8 = 0x80;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Reads {
     Array,
     Status,
@@ -16,7 +16,7 @@ enum Reads {
 }
 
 /// What the next write is.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Next {
     Command,
     Word,
@@ -26,6 +26,7 @@ enum Next {
     Lock,
 }
 
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Flash {
     /// Little-endian words, see the crate.
     pub(crate) array: Vec<u8>,

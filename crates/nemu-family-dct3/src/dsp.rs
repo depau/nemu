@@ -51,6 +51,7 @@ pub(crate) struct Lines {
     pub(crate) done: bool,
 }
 
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Dsp {
     /// Little-endian words, see the crate.
     pub(crate) memory: Vec<u8>,
@@ -69,6 +70,21 @@ pub(crate) struct Dsp {
 impl Dsp {
     pub(crate) fn new() -> Self {
         Dsp { memory: vec![0; 0x1000], due: u64::MAX, waiting: VecDeque::new(), search: None, radio: None, fbus: None }
+    }
+
+    pub(crate) fn disconnect(&mut self, now: u64) {
+        let serial = self.fbus.take().is_some();
+        let radio = self.radio.is_some();
+        // Packets not yet delivered by these connections must not become stale replies.
+        self.waiting.retain(|packet| {
+            let kind = packet.first().copied().unwrap_or(0) as u8;
+            !(radio && matches!(kind, 0x80 | 0x83 | 0x84 | 0x86 | 0x89..=0x8C | 0x8F)
+                || serial && matches!(kind, 0x8D | 0x8E))
+        });
+        if let Some(radio) = &mut self.radio {
+            radio.disconnect(now);
+            self.due = self.due.min(now);
+        }
     }
 
     fn word(&self, at: u32) -> u16 {

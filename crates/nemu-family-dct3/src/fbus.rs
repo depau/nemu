@@ -63,6 +63,7 @@ fn whole(frame: &[u8]) -> bool {
 
 /// What the wire sends and takes, at the speed of 115200 baud. Nothing of this runs without
 /// [`Fbus::transmit`]: the phone then consumes the records of its serial service as today.
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Fbus {
     /// The words that go out, with the cycle at which each is on the wire.
     sending: VecDeque<(u64, u16)>,

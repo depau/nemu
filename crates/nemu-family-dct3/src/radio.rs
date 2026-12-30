@@ -44,6 +44,7 @@ const TUNE: u64 = CLOCK / 100;
 /// One question can have 127 answers.
 pub(crate) const WAITING: usize = 256;
 
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Radio {
     pub(crate) cell: Cell,
     /// Packets for the phone, type first, and when they are due.
@@ -62,6 +63,19 @@ fn block(kind: u8, frame: u32, data: &[u8]) -> Vec<u8> {
 impl Radio {
     pub(crate) fn new(network: Network) -> Self {
         Radio { cell: Cell::new(network), waiting: VecDeque::new(), tuning: None }
+    }
+
+    /// The other end cannot go back with the phone. Drop old blocks and tell the firmware
+    /// that reception was lost before it can look for a cell again.
+    pub(crate) fn disconnect(&mut self, now: u64) {
+        let releasing = self.cell.disconnect();
+        self.waiting.clear();
+        self.tuning = None;
+        if !releasing {
+            // DOWNLINK_SIGNALLING_FAIL is bodyless. 0x8F ends a power-scan list instead.
+            // Recovered protocol: bitplane/nokia-dct3-re, docs/network_scouting.md.
+            self.send(now, vec![0x8C]);
+        }
     }
 
     pub(crate) fn set_clock(&mut self, now: u64, utc: u64, zone: i8) {

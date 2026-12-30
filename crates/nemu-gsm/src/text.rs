@@ -312,7 +312,7 @@ pub fn received(pdu: &[u8]) -> Option<(String, (u64, i8), Text)> {
 }
 
 /// What the phone and the network have to say about messages on a connection.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Mail {
     pub link: Link,
     /// So many messages were brought. Each has a dialogue and a number of its own.
