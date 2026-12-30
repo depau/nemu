@@ -210,6 +210,21 @@ No code of these projects is in Nemu. What it knows from them is named where it 
 - Licence: MIT
 - What: inspiration for the optional page simplifier for old phone browsers. No code was copied
 
+## Hub samples
+
+The bundled files live in `app/shared/src/commonMain/composeResources/files/samples`.
+
+- Pictures: twelve monochrome drawings and six colour drawings made for Nemu, under GPL-3.0-or-later like the app.
+- Tones: short arrangements of public-domain melodies, entered for Nemu as RTTTL. No recordings are included.
+  - Ode to Joy: Beethoven, Symphony No. 9, 1824.
+  - Fur Elise: Beethoven, WoO 59, 1810, first published in 1867.
+  - Jingle Bells: James Lord Pierpont, 1857.
+  - Greensleeves: traditional English song, 16th century.
+  - Turkish March: Mozart, Piano Sonata No. 11, first published in 1784.
+  - William Tell: Rossini, overture, 1829.
+  - Happy Birthday: the melody of Good Morning to All, Patty and Mildred J. Hill, 1893.
+  - Auld Lang Syne: traditional Scottish song, this melody published in 1799.
+
 ## Libraries
 
 The Rust crates and their licences are in the metadata of Cargo: `cargo metadata --locked`. The app also uses

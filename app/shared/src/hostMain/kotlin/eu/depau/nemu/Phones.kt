@@ -217,6 +217,9 @@ class Phones(private val scope: CoroutineScope) : Store {
 
     override suspend fun sendTune(phone: String, tune: String) = slowly { Native.sendTune(phone, tune) }
 
+    override suspend fun sendPicture(phone: String, width: Int, height: Int, dots: String, text: String) =
+        slowly { Native.sendPicture(phone, width, height, dots, text) }
+
     override suspend fun sendPhoto(phone: String, from: String, text: String) = slowly { Native.sendPhoto(phone, from, text) }
 
     override suspend fun sendFile(phone: String, from: String, name: String, type: String, progress: (Pair<Long, Long>) -> Unit) {

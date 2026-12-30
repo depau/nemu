@@ -12,6 +12,7 @@ import androidx.compose.ui.unit.dp
 object Icons {
     val Pause = lines(2.6f, "M9 6v12M15 6v12")
     val Play = icon(1.8f, true, "M8.5 5.5v13l10 -6.5z")
+    val Stop = icon(0f, true, "M7 7h10v10H7z")
     val Restart = lines(1.8f, "M19 12a7 7 0 1 1 -2.2 -5.1M19.2 4.2v4h-4")
     val Power = lines(1.8f, "M12 3.5v8M7.3 6.8a7 7 0 1 0 9.4 0")
     val Expand = lines(1.8f, "M6 9.5l6 6l6 -6")

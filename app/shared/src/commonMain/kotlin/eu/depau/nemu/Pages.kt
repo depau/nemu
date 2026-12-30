@@ -89,6 +89,7 @@ sealed interface Page {
     data object LinkedDevices : Tab
     data object Stations : Page
     data object WriteTune : Page
+    data object Samples : Page
 
     data object LinkDevice : Page
 
@@ -468,6 +469,7 @@ fun PagesScreen(
                         is Page.OneModel -> model(page.id)?.let { OneModel(it, pages, store, ways) }
                         Page.Messages -> Messages(pages, store, ways)
                         Page.WriteTune -> TunePage(pages, store, ways)
+                        Page.Samples -> SamplesPage(pages, store, ways)
                         Page.LinkedDevices -> LinkedDevices(pages, store, ways)
                         Page.Stations -> Stations(pages, store, ways)
                         Page.LinkDevice -> LinkDevice(pages, store)
@@ -492,7 +494,7 @@ fun PagesScreen(
                 }
 
                 // The tabs: at the left where there is room, else below everything, and into the edge of the screen.
-                val beside = (page is Page.Tab || page == Page.WriteTune) && wide
+                val beside = (page is Page.Tab || page == Page.WriteTune || page == Page.Samples) && wide
                 val under = page is Page.Tab && !wide
                 Row(Modifier.fillMaxSize()) {
                     if (beside) Tabs(pages, store, true)
@@ -560,7 +562,7 @@ fun Sign(icon: ImageVector, label: String, onClick: () -> Unit) = IconButton(onC
 private fun Tabs(pages: Pages, store: Store, wide: Boolean) {
     val new = store.newMessages.size
     val said = if (new == 0) "" else ", $new new"
-    val at = if (pages.page == Page.WriteTune) Page.Messages else pages.page
+    val at = if (pages.page == Page.WriteTune || pages.page == Page.Samples) Page.Messages else pages.page
 
     /** What one tab shows: its sign, and on the Hub the count of what is new. */
     @Composable fun tab(page: Page.Tab, label: String, icon: ImageVector, item: @Composable (Boolean, () -> Unit, @Composable () -> Unit, Modifier, @Composable () -> Unit) -> Unit) {

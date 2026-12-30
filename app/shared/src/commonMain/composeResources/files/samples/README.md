@@ -1,6 +1,6 @@
 # Samples
 
-Tones and pictures that Nemu can send to a phone. We drew the pictures ourselves: `pictures` has picture messages of 72 x 28 dots, `clipart` has colour pictures for multimedia messages.
+Tones and pictures packed with the shared app, which Nemu can send to a phone. We drew the pictures ourselves: `pictures` has picture messages of 72 x 28 dots, `clipart` has colour pictures for multimedia messages. The shared build renders each SVG to a 240 x 240 PNG with `rsvg-convert`, alongside the built-in skins. The SVG is the only source copy.
 
 ## Tones
 

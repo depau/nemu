@@ -95,7 +95,9 @@ val renderSkins = tasks.register("renderSkins") {
     val drawings = rootProject.file("../docs/design")
     val to = layout.buildDirectory.dir("skins")
     val script = file("render-skin.sh")
+    val clipart = file("src/commonMain/composeResources/files/samples/clipart")
     inputs.files(drawings.resolve("rm561.svg"), drawings.resolve("nhm5.svg"), script)
+    inputs.dir(clipart)
     outputs.dir(to)
     outputs.cacheIf { true }
     val exec = serviceOf<ExecOperations>()
@@ -105,6 +107,10 @@ val renderSkins = tasks.register("renderSkins") {
             exec.exec { commandLine(script, drawings.resolve(drawing), *what, to.get().asFile) }
         render("rm561.svg", "eu.depau.nemu.rm561-onyx", "RM-561", "2700 classic Onyx Black", "screen_glare")
         render("nhm5.svg", "eu.depau.nemu.nhm5-blue", "NHM-5", "3310 Dark Blue", "screen_frame")
+        val pictures = to.get().dir("files/samples/clipart").asFile.apply { mkdirs() }
+        for (drawing in clipart.listFiles().orEmpty().filter { it.extension == "svg" }) {
+            exec.exec { commandLine("rsvg-convert", "-w", "240", "-h", "240", drawing, "-o", pictures.resolve("${drawing.nameWithoutExtension}.png")) }
+        }
     }
 }
 

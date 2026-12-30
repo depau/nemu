@@ -72,7 +72,7 @@ sealed interface Attachment {
 /** A part name from a stranger: only the last path part, without control characters, or "attachment". */
 fun partName(name: String) = name.trimEnd('/').substringAfterLast('/').filterNot(Char::isISOControl).ifEmpty { "attachment" }
 
-/** A bounded block of a received tune. No tune is built into Nemu. */
+/** A bounded block of a tune, streamed without a whole recording in memory. */
 class TunePcm(private val notes: List<TuneNote>, private val rate: Int = 24_000) {
     private var note = 0
     private var sample = 0L
@@ -166,6 +166,15 @@ fun Messages(pages: Pages, store: Store, ways: Ways) {
                 }
             }
             LazyColumn(Modifier.fillMaxWidth().weight(1f), state = pages.messagesList, contentPadding = PaddingValues(16.dp, 0.dp, 16.dp, 88.dp + LocalBelow.current), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    Surface(Modifier.fillMaxWidth(), RoundedCornerShape(16.dp), MaterialTheme.colorScheme.surfaceContainer) {
+                        Row(Modifier.clickable(role = Role.Button) { pages.go(Page.Samples) }.heightIn(min = 72.dp).padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Text("Samples", Modifier.weight(1f))
+                            Icon(Icons.Next, null)
+                        }
+                    }
+                }
                 if (store.messages.isEmpty()) item { EmptyHub() }
                 else item { Dim("Send messages to $NEMU or files by Bluetooth to “Nemu”.", Modifier.padding(16.dp, 0.dp, 16.dp, 8.dp)) }
                 items(store.messages, key = { it.id }) { message ->

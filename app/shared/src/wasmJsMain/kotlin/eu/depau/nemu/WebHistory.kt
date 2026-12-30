@@ -15,6 +15,7 @@ internal fun address(page: Page, phone: String?): String = when (page) {
     Page.Running -> "phone/${encoded(phone.orEmpty())}"
     Page.Messages -> "hub"
     Page.WriteTune -> "tune"
+    Page.Samples -> "samples"
     Page.LinkedDevices -> "linked-devices"
     Page.Settings -> "settings"
     Page.Add -> "add"
@@ -44,6 +45,7 @@ internal fun pageAt(address: String): Page? {
         "", "phones" -> Page.Home
         "hub" -> Page.Messages
         "tune" -> Page.WriteTune
+        "samples" -> Page.Samples
         "settings" -> Page.Settings
         "add" -> Page.Add
         "skins" -> Page.Skins
