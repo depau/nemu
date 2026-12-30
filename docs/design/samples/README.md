@@ -1,4 +1,8 @@
-# Sample tones
+# Samples
+
+Tones and pictures that Nemu can send to a phone. We drew the pictures ourselves: `pictures` has picture messages of 72 x 28 dots, `clipart` has colour pictures for multimedia messages.
+
+## Tones
 
 `tones.txt` has one tone per line, in RTTTL. We wrote the notes ourselves, from melodies that are in the public domain. Each fits the composer of a Nokia 3310: at most 50 notes, octaves 5 to 7.
 
