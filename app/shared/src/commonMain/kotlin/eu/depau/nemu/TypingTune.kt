@@ -32,9 +32,12 @@ private val NOTE_DIGITS = mapOf(
 )
 
 internal fun composerReadout(picture: ImageBitmap): ComposerReadout? {
-    if (picture.width != 84 || picture.height != 48) return null
+    // The same empty border at both sides of the 84 x 48 dots, and above and below.
+    val left = (picture.width - 84) / 2
+    val top = (picture.height - 48) / 2
+    if (left < 0 || top < 0) return null
     val pixels = picture.toPixelMap()
-    fun dark(x: Int, y: Int) = pixels[x, y].red < 0.4f
+    fun dark(x: Int, y: Int) = pixels[left + x, top + y].red < 0.4f
     fun mask(from: Int, to: Int, y: Int, height: Int) = (y until y + height).map { row ->
         var bits = 0
         for (x in from until to) bits = (bits shl 1) or if (dark(x, row)) 1 else 0
@@ -42,7 +45,7 @@ internal fun composerReadout(picture: ImageBitmap): ComposerReadout? {
     }
     val tens = COUNTER_DIGITS.indexOf(mask(72, 77, 0, 6)).takeIf { it >= 0 } ?: if ((72..76).all { x -> (0..5).none { dark(x,it) } }) 0 else return null
     val units = COUNTER_DIGITS.indexOf(mask(78, 83, 0, 6)).takeIf { it >= 0 } ?: return null
-    val left = tens * 10 + units
+    val room = tens * 10 + units
     for (y in listOf(28, 18, 8)) {
         // A blinking cursor is taller than a digit. Leave it out, even when it touches the last digit.
         val columns = (0..83).filter { x -> !dark(x, y - 1) && (y until y + 7).any { dark(x,it) } }
@@ -62,9 +65,19 @@ internal fun composerReadout(picture: ImageBitmap): ComposerReadout? {
         }
         val length = glyphs.takeWhile { it != null }.joinToString("") { "$it" }.toIntOrNull()?.takeIf { it in LENGTHS }
         val octave = glyphs.lastOrNull()?.takeIf { it in 1..3 }
-        return ComposerReadout(left, length, octave)
+        return ComposerReadout(room, length, octave)
     }
-    return ComposerReadout(left, null, null)
+    return ComposerReadout(room, null, null)
+}
+
+/** The first readout that is [wanted]: the display follows its keys, and the opening composer, a moment later. */
+private suspend fun readout(phone: Phone, wanted: (ComposerReadout) -> Boolean) = withTimeoutOrNull(4000) {
+    var read = composerReadout(phone.picture)
+    while (read == null || !wanted(read)) {
+        delay(40)
+        read = composerReadout(phone.picture)
+    }
+    read
 }
 
 /** A sample belongs to the running phone, not to one page or window. */
@@ -95,23 +108,23 @@ class TypingTune internal constructor(internal val tune: WrittenTune) {
         try {
             coroutineScope {
                 val watch = launch {
-                    snapshotFlow { phone.status.composer && phone.status.state.awake }.first { !it }
+                    // While it scrolls, the phone clears its display for a moment.
+                    var closed = 0
+                    while (closed < 10) {
+                        delay(100)
+                        closed = if (phone.status.composer && phone.status.state.awake) 0 else closed + 1
+                    }
                     throw Refused("The composer closed while the tone was being typed.")
                 }
-                var before = composerReadout(phone.picture) ?: throw Refused("The composer's notes could not be read.")
+                var before = readout(phone) { true } ?: throw Refused("The composer's notes could not be read.")
                 if (before.left < tune.notes.size) throw Refused("There is not enough room. Choose an empty place in the composer.")
                 var previous: WrittenNote? = null
                 for (note in tune.notes) {
                     pressComposerKeys(composerKeys(note)) { key, down -> phone.key(key, down) }
                     // Acknowledgement from the phone, not a timer that assumes a key arrived.
-                    val inserted = withTimeoutOrNull(4000) {
-                        while (true) {
-                            val read = composerReadout(phone.picture)
-                            if (read?.left == before.left - 1 && read.length != null && (note.pitch == null || read.octave != null)) return@withTimeoutOrNull read
-                            delay(40)
-                        }
-                        @Suppress("UNREACHABLE_CODE") null
-                    } ?: throw Refused("The phone did not take a note. The notes typed so far are kept.")
+                    val known = previous != null
+                    val inserted = readout(phone) { it.left == before.left - 1 && (known || it.length != null && (note.pitch == null || it.octave != null)) }
+                        ?: throw Refused("The phone did not take a note. The notes typed so far are kept.")
                     // Opening a saved tune inherits its last note's length and octave. Read the first
                     // inserted note before changing it, rather than assuming a fresh quarter in octave 1.
                     val inherited = previous ?: WrittenNote(note.pitch, inserted.octave ?: 1, inserted.length!!)

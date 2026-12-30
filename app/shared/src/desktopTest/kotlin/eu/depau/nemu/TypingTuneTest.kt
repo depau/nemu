@@ -2,16 +2,31 @@ package eu.depau.nemu
 
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Canvas
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.jetbrains.compose.resources.decodeToImageBitmap
 import kotlin.test.*
 
 @OptIn(ExperimentalTestApi::class)
 class TypingTuneTest {
-    private fun picture(name: String): ImageBitmap = javaClass.getResourceAsStream("/composer/$name.png")!!.use { it.readBytes().decodeToImageBitmap() }
+    /** The dots of the display, with the border that the app's picture of a 3310 has around them. */
+    private fun picture(name: String): ImageBitmap {
+        val dots = javaClass.getResourceAsStream("/composer/$name.png")!!.use { it.readBytes().decodeToImageBitmap() }
+        return ImageBitmap(92, 52).also {
+            val canvas = Canvas(it)
+            canvas.drawRect(0f, 0f, it.width.toFloat(), it.height.toFloat(), Paint().apply { color = Color.White })
+            canvas.drawImage(dots, Offset(4f, 2f), Paint())
+        }
+    }
 
     @Test fun measuredReadoutsIncludeTheSavedTuneAndItsFirstNewNote() {
         assertEquals(ComposerReadout(50, null, null), composerReadout(picture("empty")))
@@ -85,6 +100,20 @@ class TypingTuneTest {
         onNodeWithText("Save or send it in Options").assertDoesNotExist()
     }
 
+    @Test fun typingWaitsUntilTheOpenedComposerIsDrawn() = runBlocking {
+        val phone = FakePhone(model = NHM5).also { it.picture = ImageBitmap(92, 52) }
+        phone.status = phone.status.copy(composer = true)
+        val typing = TypingTune(WrittenTune("Practice", notes = listOf(WrittenNote("c"))))
+        val job = launch { typing.run(phone) }
+        delay(200)
+        assertNull(typing.error)
+        assertTrue(phone.log.isEmpty())
+        phone.picture = picture("empty")
+        delay(200)
+        assertEquals("+1", phone.log.first())
+        job.cancelAndJoin()
+    }
+
     @Test fun closingTheComposerDuringTypingShowsWhyAndReleasesTheKey() = runDesktopComposeUiTest(411, 915) {
         val phone = FakePhone(model = NHM5).also { it.picture = picture("empty") }
         val typing = TypingTune(WrittenTune("Practice", notes = listOf(WrittenNote("c", dotted = true))))
@@ -100,7 +129,13 @@ class TypingTuneTest {
         mainClock.advanceTimeBy(100)
         phone.status = phone.status.copy(composer = false)
         mainClock.advanceTimeBy(100)
+        phone.status = phone.status.copy(composer = true)
+        mainClock.advanceTimeBy(1200)
+        onNodeWithText("Stop").assertIsDisplayed()
+        phone.status = phone.status.copy(composer = false)
+        mainClock.advanceTimeBy(1300)
         onNodeWithText("The tone was not typed").assertIsDisplayed()
+        onNodeWithText("Save or send it in Options").assertDoesNotExist()
         onNodeWithText("The composer closed while the tone was being typed.").assertIsDisplayed()
         assertEquals(listOf("+1", "-1"), phone.log)
         assertFalse(screen.keypad.blocked)
