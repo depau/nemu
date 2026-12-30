@@ -129,6 +129,12 @@ impl Saver {
     }
 }
 
+impl Drop for Saver {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,11 +169,5 @@ mod tests {
         let actual = storage.load().unwrap().unwrap();
         assert!(actual.flash == vec![2; 2 << 20], "no old queued bytes may overwrite the restored phone");
         assert_eq!(actual.rest, rest);
-    }
-}
-
-impl Drop for Saver {
-    fn drop(&mut self) {
-        self.finish();
     }
 }

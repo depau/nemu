@@ -719,7 +719,7 @@ mod tests {
         assert!(phones.folder.code(&new).unwrap().take().is_none() && phones.folder.code(&copy).unwrap().take().is_none());
         let mut files: Vec<_> = fs::read_dir(dir(&temp, &new)).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
         files.sort();
-        assert_eq!(files, ["learned.bin", "lock", "phone.json", "state"]);
+        assert_eq!(files, ["learned.bin", "lock", "phone.json", "settings.lock", "state"]);
 
         // It goes with the phone, also when that is replaced.
         phones.import(&to, "x", false, Some(&id), false, &Progress::default()).unwrap();

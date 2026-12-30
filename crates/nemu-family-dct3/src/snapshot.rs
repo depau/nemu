@@ -42,7 +42,7 @@ impl Snapshot {
             return Err("The snapshot has damaged memory.");
         }
         self.hardware.flash.array = flash.to_vec();
-        for word in self.hardware.flash.array.chunks_exact_mut(4) {
+        for word in self.hardware.flash.array.as_chunks_mut::<4>().0 {
             word.reverse();
         }
         Ok(())

@@ -65,6 +65,6 @@ nemu-jit = { path = "../nemu-jit", features = ["cranelift"] }
 
 [dev-dependencies]
 nemu-family-dct3 = { path = "../nemu-family-dct3", features = ["snapshot-schema"] }
-serde-reflection = "0.7"
+serde-reflection = { version = "0.7", default-features = false }
 sevenz-rust2 = { version = "0.30", default-features = false, features = ["compress"] }
 rcgen = { version = "0.14", default-features = false, features = ["ring", "crypto"] }

@@ -314,6 +314,14 @@ pub(super) fn delete(storage: &Storage, id: &str) -> Result<(), SnapshotError> {
     Ok(())
 }
 
+pub(super) fn keep_automatic(storage: &Storage, shared: &Arc<Shared>, model: &Model) -> Result<bool, SnapshotError> {
+    match load(storage, AUTOMATIC, shared, model) {
+        Ok(_) => Ok(true),
+        Err(SnapshotError::NotFound) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -398,13 +406,5 @@ mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/snapshots/v1.schema.json");
         assert_eq!(schema, std::fs::read(path).unwrap(),
             "A saved part changed. Raise that part's version, convert the old representation, and add a new fixture. Never regenerate released fixtures.");
-    }
-}
-
-pub(super) fn keep_automatic(storage: &Storage, shared: &Arc<Shared>, model: &Model) -> Result<bool, SnapshotError> {
-    match load(storage, AUTOMATIC, shared, model) {
-        Ok(_) => Ok(true),
-        Err(SnapshotError::NotFound) => Ok(false),
-        Err(error) => Err(error),
     }
 }

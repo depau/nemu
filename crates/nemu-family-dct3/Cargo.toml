@@ -11,7 +11,7 @@ snapshot-schema = ["dep:serde-reflection", "nemu-core/snapshot-schema", "nemu-cp
 
 [dependencies]
 serde = { workspace = true }
-serde-reflection = { version = "0.7", optional = true }
+serde-reflection = { version = "0.7", default-features = false, optional = true }
 nemu-core = { path = "../nemu-core" }
 nemu-cpu-arm926 = { path = "../nemu-cpu-arm926" }
 nemu-profile = { path = "../nemu-profile" }
