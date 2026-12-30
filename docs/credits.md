@@ -92,7 +92,7 @@ No code of these projects is in Nemu. What it knows from them is named where it 
 
 - Link: https://github.com/mamedev/mame
 - Licence: BSD-3-Clause (the driver `nokia_3310.cpp`)
-- What: registers, keys and clocks of the 3310
+- What: registers, keys and clocks of the 3310; the 3410's flash chip and screen size, and where its firmware came from: the ROM set `noki3410` of version 0.224
 
 ### MADos
 
