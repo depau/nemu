@@ -61,7 +61,31 @@ pub(crate) struct Speech {
     decoder: Option<Box<Decoder>>,
 }
 
+/// Stream control only. Codec history is deliberately not part of a snapshot.
+#[derive(Clone)]
+pub(crate) struct Saved {
+    frames: u64,
+    recording: Option<(Address, u64, u64)>,
+    encoder: bool,
+    more: Option<(Address, u64)>,
+    end: u64,
+    decoder: bool,
+}
+
 impl Speech {
+    pub(crate) fn snapshot(&self) -> Saved {
+        let Self { frames, recording, encoder, more, end, decoder } = self;
+        Saved { frames: *frames, recording: *recording, encoder: encoder.is_some(),
+            more: *more, end: *end, decoder: decoder.is_some() }
+    }
+
+    pub(crate) fn restore(saved: &Saved) -> Self {
+        let Saved { frames, recording, encoder, more, end, decoder } = saved;
+        Self { frames: *frames, recording: *recording,
+            encoder: encoder.then(|| Box::new(Encoder::new(Dtx::Off))),
+            more: *more, end: *end, decoder: decoder.then(|| Box::new(Decoder::new())) }
+    }
+
     pub fn records(&self) -> bool {
         self.recording.is_some()
     }

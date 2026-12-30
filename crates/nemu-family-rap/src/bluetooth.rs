@@ -215,7 +215,59 @@ pub struct BtState {
     pub packets: Vec<Packet>,
 }
 
+#[derive(Clone)]
+pub(crate) struct Saved {
+    hz: Hz,
+    chip: Option<BluetoothChip>,
+    controller: nemu_bluetooth::Snapshot,
+    adapter: bool,
+    running: bool,
+    clear_to_send: bool,
+    clear_at: Option<u64>,
+    answers: VecDeque<(u64, Vec<u8>)>,
+    given: usize,
+    irq_enabled: u32,
+    irq_on_high: u32,
+}
+
 impl BtState {
+    pub(crate) fn snapshot(&self) -> Saved {
+        let Self { hz, chip, recording: _, replay: _, controller, adapter, running,
+            clear_to_send, clear_at, answers, given, irq_enabled, irq_on_high,
+            log: _, packets: _ } = self;
+        Saved { hz: *hz, chip: chip.clone(), controller: controller.snapshot(),
+            adapter: adapter.is_some(), running: *running, clear_to_send: *clear_to_send,
+            clear_at: *clear_at, answers: answers.clone(), given: *given,
+            irq_enabled: *irq_enabled, irq_on_high: *irq_on_high }
+    }
+
+    pub(crate) fn restore(&mut self, saved: &Saved, now: u64) {
+        let Saved { hz, chip, controller, adapter, running, clear_to_send, clear_at,
+            answers, given, irq_enabled, irq_on_high } = saved;
+        let time = hz.count(now, 1_000_000);
+        self.controller.restore(controller, time);
+        let reset_adapter = *adapter || self.adapter.is_some();
+        if let Some(adapter) = &mut self.adapter {
+            // Queue the normal hardware reset to the actual adapter, without retaining its
+            // old commands or link identities. The firmware reapplies its own settings.
+            adapter.power_off();
+        }
+        self.hz = *hz;
+        self.chip = chip.clone();
+        self.running = *running;
+        self.clear_to_send = *clear_to_send;
+        self.clear_at = *clear_at;
+        self.answers = answers.clone();
+        self.given = *given;
+        self.irq_enabled = *irq_enabled;
+        self.irq_on_high = *irq_on_high;
+        self.replay = None;
+        self.recording = None;
+        if reset_adapter {
+            self.answers.push_back((now, vec![4, 0x10, 1, 0]));
+        }
+    }
+
     pub(crate) fn new(board: &Board) -> Self {
         BtState { hz: board.hz, chip: board.bluetooth.clone(), ..Default::default() }
     }

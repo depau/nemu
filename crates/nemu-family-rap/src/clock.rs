@@ -133,7 +133,7 @@ pub(crate) type Next = Option<(u64, Vec<u8>)>;
 pub(crate) const ASK_TIME: [u8; 1] = [0x0A];
 
 /// The questions to the server: the time, then the alarms, then the new time if there is one.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Clock {
     pub hz: Hz,
     /// Seconds still to move.

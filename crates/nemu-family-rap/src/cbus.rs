@@ -135,6 +135,7 @@ const ALARM: u16 = 1 << 5;
 const SETTLE: u64 = 3;
 
 /// Clock and flash as they were before the firmware began to change both.
+#[derive(Clone)]
 struct Unsettled {
     until: u64,
     since: u64,
@@ -144,7 +145,7 @@ struct Unsettled {
     undo: Undo,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct CbusState {
     hz: Hz,
     /// IDs, interrupt lines and the battery. Each interrupt comes in at a pin that has its line for

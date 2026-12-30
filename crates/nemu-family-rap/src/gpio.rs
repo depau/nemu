@@ -86,7 +86,7 @@ pub(crate) const fn line(pin: u32) -> u32 {
 /// Bit of the first pin that [`FUNCTION`] switches.
 const FUNCTION_SHIFT: u32 = 15;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct GpioState {
     outputs: u32,
     function: u32,

@@ -142,6 +142,7 @@ pub(crate) fn record() -> Vec<u8> {
 }
 
 /// The sensor. Its registers have numbers of two bytes.
+#[derive(Clone)]
 pub(crate) struct Sensor {
     size: [u16; 2],
     regs: Vec<u8>,
@@ -252,7 +253,34 @@ pub(crate) struct CameraState {
     sums: [Vec<u16>; 2],
 }
 
+#[derive(Clone)]
+pub(crate) struct Saved {
+    size: [usize; 2],
+    period: u64,
+    linger: u64,
+    regs: [u32; SIZE as usize / 4],
+    status: u32,
+    next: u64,
+    wanted_until: u64,
+    frame: CameraFrame,
+}
+
 impl CameraState {
+    pub(crate) fn snapshot(&self) -> Saved {
+        let Self { size, period, linger, regs, status, next, wanted_until, frame,
+            raw: _, columns: _, rows: _, spans: _, sums: _ } = self;
+        Saved { size: *size, period: *period, linger: *linger, regs: *regs,
+            status: *status, next: *next, wanted_until: *wanted_until, frame: frame.clone() }
+    }
+
+    pub(crate) fn restore(saved: &Saved) -> Self {
+        let Saved { size, period, linger, regs, status, next, wanted_until, frame } = saved;
+        Self { size: *size, period: *period, linger: *linger, regs: *regs, status: *status,
+            next: *next, wanted_until: *wanted_until, frame: frame.clone(),
+            raw: Vec::new(), columns: Vec::new(), rows: Vec::new(),
+            spans: Default::default(), sums: Default::default() }
+    }
+
     pub fn new(size: [u16; 2], hz: Hz) -> Self {
         CameraState {
             size: size.map(usize::from),

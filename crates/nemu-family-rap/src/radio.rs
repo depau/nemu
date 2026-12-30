@@ -66,6 +66,7 @@ const REPORTS: u8 = 10;
 const REPORT_EVERY: u64 = 480_000;
 
 /// The radio of a phone in the reach of one cell.
+#[derive(Clone)]
 pub(crate) struct Radio {
     cell: Cell,
     /// Cycles in a millisecond and in a microsecond.
@@ -85,6 +86,13 @@ pub(crate) struct Radio {
 impl Radio {
     pub fn new(network: Network, hz: Hz) -> Self {
         Radio { cell: Cell::new(network), delay: hz.millis(DELAY), cycles: hz.micros(1), level: LEVEL, reports: None, slots: None, failed: VecDeque::new() }
+    }
+
+    pub(crate) fn disconnect(&mut self) -> Option<Vec<u8>> {
+        self.slots = None;
+        self.failed.clear();
+        // Keep local registration, but finish a dedicated call before dropping its channel.
+        (!self.cell.disconnect()).then(|| to_phone(0x8C, &[]))
     }
 
     fn micros(&self, now: u64) -> Time {

@@ -55,6 +55,8 @@ mod snapshot;
 pub use snapshot::Arm7Snapshot;
 #[cfg(feature = "snapshot-schema")]
 pub use snapshot::snapshot_schema;
+mod snapshot_arm926;
+pub use snapshot_arm926::Arm926Snapshot;
 
 #[cfg(test)]
 mod tests;

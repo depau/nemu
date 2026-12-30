@@ -105,6 +105,7 @@ struct Card {
 }
 
 /// Data on its way between card and phone.
+#[derive(Clone)]
 enum Transfer {
     None,
     /// What the card has sent, and how much the phone has taken.
@@ -286,7 +287,29 @@ impl Card {
     }
 }
 
+/// Slot/controller state, never the card's block device or its contents.
+#[derive(Clone)]
+pub(crate) struct Saved {
+    regs: [u32; 32],
+    status: u32,
+    answer: [u16; 8],
+    transfer: Transfer,
+}
+
 impl MmcState {
+    pub(crate) fn snapshot(&self) -> Saved {
+        let Self { regs, status, answer, card: _, transfer } = self;
+        Saved { regs: *regs, status: *status, answer: *answer, transfer: transfer.clone() }
+    }
+
+    pub(crate) fn restore(saved: &Saved) -> Self {
+        let Saved { regs, status, answer, transfer } = saved;
+        let mut state = Self { regs: *regs, status: *status, answer: *answer,
+            card: None, transfer: transfer.clone() };
+        state.remove();
+        state
+    }
+
     pub(crate) fn insert(&mut self, device: Box<dyn BlockDevice>, read_only: bool) -> Result<(), CardError> {
         if self.card.is_some() {
             return Err(CardError::Occupied);

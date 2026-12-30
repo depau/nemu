@@ -156,7 +156,7 @@ type Cell = [u8; 16];
 
 /// The buffers for long messages that the CPU has not given back: where each begins and ends in
 /// the area, in that order.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Lent(Vec<(u32, u32)>);
 
 impl Lent {
@@ -250,6 +250,7 @@ fn answer(message: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// Something for the CPU.
+#[derive(Clone)]
 enum Out {
     Cell(Cell),
     /// An ISI message that does not fit in a cell.
@@ -257,7 +258,7 @@ enum Out {
 }
 
 /// The DSP in one of the sample buffers. Times are on the sample clock.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Stream {
     open: bool,
     /// End of the blocks it was asked for, an offset in the buffer.
@@ -329,7 +330,50 @@ fn set_up((volume, muted): &mut (u8, bool), mut blocks: &[u8]) {
     }
 }
 
+#[derive(Clone)]
+pub(crate) struct Saved {
+    hz: Hz,
+    requests: Requests,
+    speech: speech::Saved,
+    call_sound: (u8, bool),
+    radio: Option<Radio>,
+    link_at: Option<u64>,
+    rung: bool,
+    raised: u32,
+    outbox: VecDeque<(u64, Out)>,
+    shared: u32,
+    lent: Lent,
+    streams: [Stream; 4],
+    outputs: Option<VecDeque<Event>>,
+}
+
 impl DspState {
+    pub(crate) fn snapshot(&self) -> Saved {
+        let Self { hz, requests, speech, microphone: _, call_sound, radio, link_at,
+            rung, raised, outbox, shared, lent, streams, outputs, log: _, messages: _ } = self;
+        Saved { hz: *hz, requests: requests.clone(), speech: speech.snapshot(),
+            call_sound: *call_sound, radio: radio.clone(), link_at: *link_at, rung: *rung,
+            raised: *raised, outbox: outbox.clone(), shared: *shared, lent: lent.clone(),
+            streams: streams.clone(), outputs: outputs.clone() }
+    }
+
+    pub(crate) fn restore(saved: &Saved, now: u64) -> Self {
+        let Saved { hz, requests, speech, call_sound, radio, link_at, rung, raised,
+            outbox, shared, lent, streams, outputs } = saved;
+        let mut state = Self { hz: *hz, requests: requests.clone(), speech: Speech::restore(speech),
+            microphone: Microphone::default(), call_sound: *call_sound, radio: radio.clone(),
+            link_at: *link_at, rung: *rung, raised: *raised, outbox: outbox.clone(),
+            shared: *shared, lent: lent.clone(), streams: streams.clone(),
+            outputs: outputs.clone(), log: false, messages: Vec::new() };
+        // DSP audio and local requests continue. Old radio deliveries do not.
+        state.outbox.retain(|(_, out)| !matches!(out,
+            Out::Long(message) if matches!(message.get(3), Some(0xF0 | 0xFD))));
+        if let Some(message) = state.radio.as_mut().and_then(Radio::disconnect) {
+            state.queue(now + state.hz.millis(DELAY), Out::Long(message));
+        }
+        state
+    }
+
     pub(crate) fn new(board: &Board) -> Self {
         DspState { hz: board.hz, requests: Requests::new(board.hz, &board.hardware_version, board.camera()), ..Default::default() }
     }

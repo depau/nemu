@@ -65,6 +65,8 @@ pub mod secure_rom;
 mod speech;
 pub mod tuner;
 mod tearing;
+mod snapshot;
+pub use snapshot::Snapshot;
 pub mod udc;
 
 use std::cell::{Cell, Ref, RefCell};
@@ -414,7 +416,7 @@ fn note(log: &MmioLog, addr: u32, write: bool, value: u32, name: &str) {
 /// IRQ 44 (`+0x128` \[M\]) and IRQ 36 (`+0x1A8`, `+0x1C8` \[M\]), and the
 /// free-running counter the firmware calibrates its delay loops with (`+0x490`,
 /// latch `+0x494` \[M\]). Its clock is the guest time.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct TimersState {
     hz: Hz,
     /// Current guest time, in cycles.
@@ -611,6 +613,7 @@ struct Devices<'a> {
     mmc: &'a Arc<Mutex<MmcState>>,
     udc: &'a Arc<Mutex<UdcState>>,
     reset: &'a Arc<AtomicBool>,
+    pins: &'a Arc<Mutex<GpioState>>,
     tearing: &'a Arc<Mutex<TearingState>>,
     camera: &'a Option<Arc<Mutex<CameraState>>>,
     sim: &'a Arc<Mutex<sim::SimState>>,
@@ -618,9 +621,8 @@ struct Devices<'a> {
 
 impl PhysBus {
     fn new(board: &Board, nor: Rc<[u8]>, layout: &Layout, devices: Devices) -> Self {
-        let Devices { log, timers, i2c, cbus, bt, dsp, lcd, keypad, mmc, udc, reset, tearing, camera, sim } = devices;
+        let Devices { log, timers, i2c, cbus, bt, dsp, lcd, keypad, mmc, udc, reset, pins, tearing, camera, sim } = devices;
         let intc = &bt.intc;
-        let pins = Arc::new(Mutex::new(GpioState::default()));
         let mut regs = nemu_core::Bus::new();
         for (name, base, size) in PERIPHERALS {
             let comp: Box<dyn Component> = match name {
@@ -968,6 +970,12 @@ pub struct RapMachine {
     camera: Option<Arc<Mutex<CameraState>>>,
     /// The computer at the other end of the USB cable.
     usb: Rc<RefCell<Option<Arc<Mutex<dyn UsbHost>>>>>,
+    dma: Arc<Mutex<DmaState>>,
+    udc: Arc<Mutex<UdcState>>,
+    pins: Arc<Mutex<GpioState>>,
+    tearing: Arc<Mutex<TearingState>>,
+    charging: Rc<Cell<bool>>,
+    snapshot_base: RefCell<std::rc::Weak<snapshot::FlashBase>>,
     /// IRQ exception entries performed by [`RapMachine::run`].
     pub irq_count: u64,
     /// Every secure-ROM call so far, in order.
@@ -1046,7 +1054,7 @@ impl RapMachine {
         let cbus = Arc::new(Mutex::new(CbusState::new(board)));
         let bluetooth = Arc::new(Mutex::new(BtState::new(board)));
         let dma = Arc::new(Mutex::new(DmaState::default()));
-        let bt = Bluetooth { state: bluetooth.clone(), dma, intc: intc.clone() };
+        let bt = Bluetooth { state: bluetooth.clone(), dma: dma.clone(), intc: intc.clone() };
         let dsp = Arc::new(Mutex::new(DspState::new(board)));
         let lcd = Arc::new(Mutex::new(LcdState::new(board)));
         let keypad = Arc::new(Mutex::new(KeypadState::new(board)));
@@ -1056,6 +1064,8 @@ impl RapMachine {
         let reset: Arc<AtomicBool> = Default::default();
         let faults: Rc<Cell<Faults>> = Default::default();
         let tearing = Arc::new(Mutex::new(TearingState::new(board)));
+        let pins = Arc::new(Mutex::new(GpioState::default()));
+        let charging = Rc::new(Cell::new(false));
         let camera = board.camera.as_ref().map(|c| Arc::new(Mutex::new(CameraState::new(c.size, board.hz))));
         let sim = Arc::new(Mutex::new(sim::SimState::new(board.hz)));
         let devices = Devices {
@@ -1070,6 +1080,7 @@ impl RapMachine {
             mmc: &mmc,
             udc: &udc,
             reset: &reset,
+            pins: &pins,
             tearing: &tearing,
             camera: &camera,
             sim: &sim,
@@ -1086,13 +1097,14 @@ impl RapMachine {
         let (clock, lines) = (timers.clone(), intc.clone());
         let (chip, coprocessor, display) = (bt, dsp.clone(), lcd.clone());
         let (i2c_bus, power, memory, card) = (i2c.clone(), cbus.clone(), bus.clone(), mmc.clone());
-        let (controller, cable) = (udc, usb.clone());
-        let (eye, pins) = (camera.clone(), keypad.clone());
+        let (controller, cable) = (udc.clone(), usb.clone());
+        let tearing_signal = tearing.clone();
+        let (eye, keys) = (camera.clone(), keypad.clone());
         let reader = sim.clone();
         // Devices act and interrupts are checked once per counter tick. Register accesses in
         // between get the time from `Bus::set_time`.
         let (speed, stops) = (pace.clone(), reset.clone());
-        let charging = Cell::new(false);
+        let charger_state = charging.clone();
         let (hz, tick) = (board.hz, board.hz.counter_tick());
         let poll = Rc::new(move |cpu: &mut Cpu<'static>| {
             cpu.poll_at = cpu.icount + speed.get().instructions(tick);
@@ -1128,12 +1140,12 @@ impl RapMachine {
             }
             let alarm = avilma.chip_read(cbus::AVILMA, 5);
             drop(avilma);
-            tearing.lock().unwrap().poll(now, &mut lines.lock().unwrap());
+            tearing_signal.lock().unwrap().poll(now, &mut lines.lock().unwrap());
             let mut i2c = i2c_bus.lock().unwrap();
             i2c.poll(now, &mut lines.lock().unwrap());
             if let Some(tuner) = i2c.tuner() {
                 tuner.poll(now);
-                pins.lock().unwrap().set_tuner(tuner.interrupts(), &mut lines.lock().unwrap());
+                keys.lock().unwrap().set_tuner(tuner.interrupts(), &mut lines.lock().unwrap());
             }
             if let (Some(eye), Some(sensor)) = (&eye, i2c.sensor()) {
                 eye.lock().unwrap().poll(
@@ -1151,7 +1163,7 @@ impl RapMachine {
             let paid = dsp.requests.clock.take_paid();
             let charger = dsp.requests.calibrated && dsp.requests.charger;
             drop(dsp);
-            if charging.replace(charger) != charger {
+            if charger_state.replace(charger) != charger {
                 power.lock().unwrap().set_charger(charger, &mut lines.lock().unwrap());
             }
             if paid > 0 {
@@ -1205,7 +1217,7 @@ impl RapMachine {
         .unwrap();
         cpu.set_pc((board.program_va + layout.entry).into()).unwrap();
         let applications = secure_rom::Applications { crypt: layout.pa_crypt, esn: layout.pa_esn };
-        RapMachine { board: board.clone(), applications, cpu, mmio, intc, timers, i2c, cbus, bluetooth, dsp, lcd, keypad, mmc, sim, camera, usb, irq_count: 0, secure_calls: Vec::new(), synthetic_drm_key: board.synthetic_drm_key, identity: Identity::default(), random: None, bus, pace, reset, faults, poll }
+        RapMachine { board: board.clone(), applications, cpu, mmio, intc, timers, i2c, cbus, bluetooth, dsp, lcd, keypad, mmc, sim, camera, usb, dma, udc, pins, tearing, charging, snapshot_base: Default::default(), irq_count: 0, secure_calls: Vec::new(), synthetic_drm_key: board.synthetic_drm_key, identity: Identity::default(), random: None, bus, pace, reset, faults, poll }
     }
 
     /// What it was made from.

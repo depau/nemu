@@ -42,7 +42,7 @@ pub const LINES: usize = 226;
 
 /// Shared controller state: reached from the register file, from devices that
 /// raise lines, and from the machine's run loop.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct IntcState {
     lines: [bool; LINES],
     enabled: [bool; LINES],

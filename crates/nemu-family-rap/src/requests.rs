@@ -60,12 +60,13 @@ const CENTRE: [u8; 53] = [
 const RETRY: u64 = 20;
 
 /// A message that has not been answered.
+#[derive(Clone)]
 struct Request {
     message: Vec<u8>,
     state: State,
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 enum State {
     /// The phone is not up yet.
     Waiting,
@@ -82,7 +83,7 @@ impl Request {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Requests {
     open: Vec<Request>,
     /// The serial numbers the phone should have, as blocks.

@@ -197,7 +197,7 @@ enum Stage {
     Open(Time),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Link {
     peer: Address,
     handle: u16,
@@ -211,7 +211,7 @@ struct Link {
     held: u16,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Inquiry {
     begin: Time,
     end: Time,
@@ -236,7 +236,43 @@ pub struct Controller {
     air: VecDeque<(Address, Air)>,
 }
 
+/// The local controller, without an air link or a directory of outside devices.
+#[derive(Clone)]
+pub struct Snapshot {
+    address: Address,
+    settings: Settings,
+    queue: BTreeMap<(Time, u64), Vec<u8>>,
+    queued: u64,
+    inquiry: Option<Inquiry>,
+    links: Vec<Link>,
+}
+
 impl Controller {
+    pub fn snapshot(&self) -> Snapshot {
+        let Self { address, settings, queue, queued, inquiry, links, peers: _, air: _ } = self;
+        Snapshot { address: *address, settings: settings.clone(), queue: queue.clone(),
+            queued: *queued, inquiry: inquiry.clone(), links: links.clone() }
+    }
+
+    /// Restore the controller's local settings and transport, then tell the firmware
+    /// that every old link ended. Current peers also receive their ordinary hangup.
+    pub fn restore(&mut self, snapshot: &Snapshot, now: Time) {
+        let air = self.links.iter().map(|l| (l.peer, Air::Hangup { reason: LINK_LOST })).collect();
+        let Snapshot { address, settings, queue, queued, inquiry, links } = snapshot;
+        *self = Self { address: *address, settings: settings.clone(), queue: queue.clone(),
+            queued: *queued, inquiry: inquiry.clone(), links: links.clone(),
+            peers: BTreeMap::new(), air };
+        self.queue.retain(|_, packet| packet.first() != Some(&2));
+        let at = self.queue.last_key_value().map_or(now, |(key, _)| now.max(key.0));
+        if self.inquiry.take().is_some() {
+            self.event(at, INQUIRY_COMPLETE, &[0]);
+        }
+        let peers: Vec<_> = self.links.iter().map(|l| l.peer).collect();
+        for peer in peers {
+            self.hung_up(at, peer, LINK_LOST);
+        }
+    }
+
     /// The chip's own address, from now on.
     pub fn set_address(&mut self, address: Address) {
         self.address = address;

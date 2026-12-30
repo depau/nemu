@@ -32,6 +32,7 @@ const READY: u16 = 0x80;
 pub(crate) type Undo = Vec<(usize, Vec<u8>)>;
 
 /// What the next write means.
+#[derive(Clone)]
 enum Cycle {
     Command,
     Lock,
@@ -56,7 +57,26 @@ pub(crate) struct Nor {
     erasing: bool,
 }
 
+/// Command state only. The array is held separately as shared immutable base and blocks.
+#[derive(Clone)]
+pub(crate) struct State {
+    shift: u32,
+    status: Vec<bool>,
+    cycle: Cycle,
+    erasing: bool,
+}
+
 impl Nor {
+    pub(crate) fn snapshot(&self) -> State {
+        let Self { array: _, shift, status, cycle, erasing } = self;
+        State { shift: *shift, status: status.clone(), cycle: cycle.clone(), erasing: *erasing }
+    }
+
+    pub(crate) fn restore(array: Rc<[u8]>, state: &State) -> Self {
+        let State { shift, status, cycle, erasing } = state;
+        Self { array, shift: *shift, status: status.clone(), cycle: cycle.clone(), erasing: *erasing }
+    }
+
     /// `block` is the size of an erase block, a power of 2.
     pub fn new(array: Rc<[u8]>, block: u32) -> Self {
         let status = vec![false; array.len().div_ceil(block as usize)];

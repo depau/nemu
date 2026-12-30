@@ -120,12 +120,14 @@ impl std::fmt::Display for Transfer {
     }
 }
 
+#[derive(Clone)]
 enum Chip {
     Small { pointer: u8, regs: [u8; 256] },
     Sensor(Sensor),
     Tuner(Box<Tuner>),
 }
 
+#[derive(Clone)]
 struct Target {
     name: Arc<str>,
     address: u16,
@@ -159,7 +161,7 @@ impl Target {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct I2cState {
     regs: [u32; 16],
     stat: u32,

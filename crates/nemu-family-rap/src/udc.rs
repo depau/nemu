@@ -96,6 +96,7 @@ struct Endpoint {
     halted: bool,
 }
 
+#[derive(Clone)]
 pub struct UdcState {
     regs: [u32; SIZE as usize / 4],
     /// By endpoint, first those that receive, then those that send.
@@ -120,6 +121,15 @@ impl Default for UdcState {
 }
 
 impl UdcState {
+    pub(crate) fn disconnect(&mut self, intc: &mut IntcState) {
+        self.endpoints = Default::default();
+        self.request.clear();
+        self.addressing = false;
+        self.dma_left = [0; 3];
+        self.set_devstat(0);
+        self.update_irq(intc);
+    }
+
     fn set_devstat(&mut self, value: u32) {
         if self.regs[DEVSTAT] != value {
             self.regs[DEVSTAT] = value;

@@ -51,6 +51,7 @@ const FAILED: u8 = 2;
 const STEREO: u8 = 0x60;
 const WAITS: u8 = 2;
 
+#[derive(Clone)]
 pub(crate) struct Tuner {
     hz: Hz,
     regs: [u8; 256],
