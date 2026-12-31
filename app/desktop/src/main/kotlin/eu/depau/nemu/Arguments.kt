@@ -8,7 +8,7 @@ val HELP = """
       FIRMWARE        a file or folder with firmware, which is added to Nemu
       --phone NAME    open and start this phone, made if there is none of that name. Without it, the
                       phone that ran last
-      --model CODE    what a new phone is, such as NHM-5 for the Nokia 3310. Without it, RM-561, the
+      --model CODE    what a new phone is, such as NHM-2 for the Nokia 3410. Without it, RM-561, the
                       Nokia 2700 classic
       --card FILE     put this image of a memory card in, made if it does not exist
       --no-jit        run the phones slowly, without translating their code; to try if one misbehaves
@@ -38,7 +38,7 @@ fun parse(words: List<String>, folder: File): Start? {
         start = when {
             word == "--help" || word == "-h" -> return null
             word == "--phone" -> start.copy(phone = next(word, "a name"))
-            word == "--model" -> start.copy(model = next(word, "a code, such as NHM-5"))
+            word == "--model" -> start.copy(model = next(word, "a code, such as NHM-2"))
             word == "--card" -> start.copy(card = folder.resolve(next(word, "a file")))
             word == "--no-jit" -> start.copy(noJit = true)
             word == "--quick-start" -> start.copy(quickStart = true)

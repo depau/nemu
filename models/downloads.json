@@ -2280,6 +2280,25 @@
           ]
         }
       ]
+    },
+    "NHM-2": {
+      "suggested": ["5.46"],
+      "note": "Nemu's tests use 5.06c; 5.46 is the same model and was looked at on 2026-12-31.",
+      "pages": [
+        {"address": "https://archive.org/details/old_nokia_firmware", "label": "Internet Archive: \"Old Nokia Firmware\", 4 MB, no account", "note": "Looked at on 2026-12-31: 3410.fls is a plain 4 MiB flash image whose header says NHM-2 05.46."}
+      ],
+      "sources": [
+        {
+          "address": "https://archive.org/download/old_nokia_firmware/{file}",
+          "label": "Internet Archive, no account",
+          "note": "Looked at on 2026-12-31. The item also has images for other phones of the family.",
+          "files": [
+            {"name": "3410.fls", "size": 4194304, "crc": "476c8cee", "variants": [
+              {"version": "5.46", "description": "NHM-2, 23-12-04"}
+            ]}
+          ]
+        }
+      ]
     }
   }
 }

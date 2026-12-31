@@ -26,7 +26,7 @@ A profile holds facts, never code. If a phone has a part that behaves in a way N
 
 ## Write your own
 
-You need the firmware files of the phone and what its schematic or its firmware says about it. There are two families: `rap`, phones with the chipset of the Nokia 2700 classic, and `dct3`, phones with the chipset of the Nokia 3310.
+You need the firmware files of the phone and what its schematic or its firmware says about it. There are two families: `rap`, phones with the chipset of the Nokia 2700 classic, and `dct3`, phones with the chipset of the Nokia 3310 and 3410.
 
 1. Copy the profile of the family, [rm561.kdl](../models/rm561.kdl) or [nhm5.kdl](../models/nhm5.kdl). Change the name of the phone in the first line.
 2. Change one thing at a time. The comments say where each fact of that phone comes from; do the same for yours.
