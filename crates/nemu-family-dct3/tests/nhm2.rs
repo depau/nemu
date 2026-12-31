@@ -397,6 +397,44 @@ fn search_adn(saved: &[u8]) -> bool {
     false
 }
 
+/// A picture message over port 0x158A is announced, shown with its dots and text, and saved.
+#[test]
+fn a_picture_message_arrives_is_shown_and_saved() {
+    let Some(mut phone) = phone() else { return };
+    phone.insert_fake_sim(None);
+    phone.start_network(nemu_family_dct3::Network::default());
+    phone.run(15_000 * MS).unwrap();
+    let picture = nemu_gsm::smart::Picture {
+        width: 72, height: 28, dots: vec![0xAA; 9 * 28], text: String::from("Hi 3410") }.encode().unwrap();
+    for part in nemu_gsm::text::Text::to_port(nemu_gsm::smart::PICTURE, &picture, 0).unwrap() {
+        phone.with_cell(|cell| cell.deliver(part.deliver("6368", (1_800_000_000, 4))));
+        phone.run(500 * MS).unwrap();
+    }
+    phone.run(5000 * MS).unwrap();
+    assert_eq!(phone.with_cell(|cell| cell.take_delivered()), Some(Some(Ok(()))), "the picture parts arrive");
+    phone.run(5000 * MS).unwrap(); // the parts come together into the note a little later
+    assert!(phone.lcd().to_string().contains("▄▄▄▄   ▄▄▄▄▄  ▄▄        ▄▄"), "Picture message received");
+    // View: the stripes of the dots fill the screen.
+    tap(&mut phone, "soft_left", 1500);
+    let shown = phone.lcd().to_string();
+    assert!(shown.contains("            █ █ █ █ █ █ █ █ █ █ █ █ █")
+        && shown.contains("▄▄  ▄▄ ▄▄     ▄▄▄▄      ▄▄    ▄▄   ▄▄▄▄"),
+        "the dots are drawn: {shown}");
+    // Save: the phone takes the picture and stands by.
+    tap(&mut phone, "soft_left", 1500);
+    let after_save = phone.lcd().to_string();
+    assert!(after_save.contains("████                          ▄▄   ▄▄"),
+        "back at standby after the save: {after_save}");
+    // Messages / Picture messages: the saved picture is there to be viewed.
+    for key in ["soft_right", "down", "down", "down", "down", "soft_left", "soft_left"] {
+        tap(&mut phone, key, 1500);
+    }
+    let saved_view = phone.lcd().to_string();
+    assert!(saved_view.contains("▄▄▄▄▄▄▄   ▄▄▄▄  ▄▄▄▄▄▄▄   ▄▄▄▄  ▄▄ ▄▄ ▄▄  ▄▄"),
+        "the saved picture is in the Pictures list: {saved_view}");
+    assert_eq!(phone.reboots(), 0);
+}
+
 /// A call goes out, and one comes in.
 #[test]
 fn calls_go_out_and_in() {
