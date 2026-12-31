@@ -968,3 +968,77 @@ fn host_snapshot_restores_right_after_a_start_while_it_boots() {
     phone.close();
 }
 
+/// The firmware of the 3410, one .fls with the program and its language pack.
+fn nhm2_firmware() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../firmware/nhm2/files/3410_5-06c.fls")
+}
+
+/// The host knows the 3410: its file is one whole firmware, and a phone of it starts, comes to its
+/// home screen, answers a key, and a save brings it back. The later stages read the folder that
+/// the earlier ones left, so each runs whole in its own process.
+#[test]
+fn the_3410_comes_home_answers_a_key_and_starts_again() {
+    if !nhm2_firmware().exists() {
+        return eprintln!("skipped: no {}", nhm2_firmware().display());
+    }
+    let temp = Temp::new("nhm2-host");
+    for stage in 0..2 {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "phone::snapshot::tests::nhm2_child", "--nocapture"])
+            .env("NEMU_NHM2_DIR", &temp.0).env("NEMU_NHM2_STAGE", stage.to_string()).status().unwrap();
+        assert_eq!(status.code(), Some(0), "stage {stage}");
+    }
+}
+
+/// One round of the test above, in its own process. Stage 0 starts the new phone; stage 1 the one
+/// the last round left behind.
+#[test]
+fn nhm2_child() {
+    let (Some(folder), Some(stage)) = (std::env::var_os("NEMU_NHM2_DIR"), std::env::var("NEMU_NHM2_STAGE").ok()) else { return };
+    let folder = PathBuf::from(folder);
+    let model = model::known("NHM-2").unwrap();
+    let state = Arc::new(OwnerState {
+        settings: Mutex::new(Settings::read(&folder).unwrap().unwrap_or_else(settings)),
+        model: Mutex::new(model.clone()), number: Mutex::new(None),
+        firmware: Mutex::new(Some(nhm2_firmware().parent().unwrap().to_path_buf())),
+    });
+    let storage = Storage::open(&folder).unwrap();
+    let phone = Phone::of(model, storage, Files::default(), Box::new(TestOwner(state))).unwrap();
+    phone.start();
+    // The home screen offers Menu, and it stays when nothing changes. The second start greets with a
+    // reminder about the clock instead, which Postpone puts away.
+    let until = Instant::now() + Duration::from_secs(if stage == "0" { 180 } else { 60 });
+    let (mut seen, mut home) = (String::new(), false);
+    // Menu and Postpone, as the phone draws them.
+    let banner = if stage == "0" { "███▄███ ▄█▀█▄ ██▀█▄ ██ ██" } else { "██▄▄█▀ ██ ██ ▀██▄ ██  ██ ██" };
+    while !home {
+        assert!(Instant::now() < until, "the 3410 comes around: {:?}\n{seen}", phone.status());
+        std::thread::sleep(Duration::from_millis(500));
+        let screen = inspect(&phone, |phone| {
+            let AnyMachine::Dct3(machine) = &mut phone.machine else { unreachable!("a 3410") };
+            machine.lcd().to_string()
+        });
+        home = screen.contains(banner) && screen == seen;
+        seen = screen;
+    }
+    // The keys work: Menu opens, or the reminder goes away.
+    let screen = || inspect(&phone, |phone| {
+        let AnyMachine::Dct3(machine) = &mut phone.machine else { unreachable!("a 3410") };
+        machine.lcd().to_string()
+    });
+    phone.key(Key::SoftLeft, true);
+    phone.key(Key::SoftLeft, false);
+    let until = Instant::now() + Duration::from_secs(20);
+    while screen().contains(banner) {
+        assert!(Instant::now() < until, "a key works");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    phone.pause(true);
+    // What a save leaves comes back whole.
+    let before = stored(&phone).0;
+    let saved = phone.save_snapshot().unwrap();
+    assert_eq!(phone.restore_snapshot_file(&saved.id, false).unwrap(), RestoreOutcome::Resumed);
+    assert!(stored(&phone).0 == before, "what is restored is what was saved");
+    phone.save_state().unwrap();
+    phone.close();
+}
