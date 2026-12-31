@@ -115,19 +115,30 @@ const CALIBRATION: [u8; 6] = { let ([a, b], [c, d], [e, f]) = (634u16.to_be_byte
 /// battery has left. The firmware has a table for service shops, and three real phones have the same \[H, 5.79:
 /// 0x32E2A0\]. With erased memory here a phone believes after 31 s that it takes 45 A, and has all bars after
 /// charging for a moment.
-fn charging(firmware: &[u8]) -> Vec<(usize, Vec<u8>)> {
+fn charging(firmware: &[u8], size: usize) -> Vec<(usize, Vec<u8>)> {
     const STARTS: [[u8; 5]; 2] = [[100, 75, 100, 100, 100], [100, 94, 86, 82, 78]];
     let table = firmware.windows(0x52).step_by(4).find(|table| table.starts_with(&STARTS[0]) && table[8..].starts_with(&STARTS[1]));
-    let parts = table.map(|table| [(0x354, table[..7].to_vec()), (0x35B, table[8..0x30].to_vec()), (0x384, [&table[0x30..], &[100]].concat())]);
-    [(CHARGING, CALIBRATION.to_vec())].into_iter().chain(parts.into_iter().flatten()).collect()
+    // Directory 0203/0202/0201 in v5.06c [H]; the 3310 keeps the same tables later.
+    let [levels, current, activities] = if size == 0x1390 { [0x32C, 0x333, 0x35C] } else { [0x354, 0x35B, 0x384] };
+    let parts = table.map(|table| [
+        (levels, table[..7].to_vec()),
+        (current, table[8..0x30].to_vec()),
+        (activities, [&table[0x30..], &[100]].concat()),
+    ]);
+    [(charging_place(size), CALIBRATION.to_vec())].into_iter().chain(parts.into_iter().flatten()).collect()
+}
+
+fn charging_place(size: usize) -> usize {
+    // v5.06c's directory 0004 moved four bytes along with the tuning checksum [H].
+    if size == 0x1390 { 0x260 } else { CHARGING }
 }
 
 /// Do these settings, all of the flash after the firmware, know how to charge? Phones that Nemu made
 /// before 2026-12-28 do not until [`mend_charging`], and say "Not charging" 4 s after "Charging".
-pub(crate) fn can_charge(settings: &[u8]) -> bool {
+pub(crate) fn can_charge(settings: &[u8], size: usize) -> bool {
     // the firmware begins a new journal elsewhere when one is full
     let journals = (0..settings.len()).step_by(0x100).filter(|&at| settings[at..].get(6..12) == Some(&HEADER[6..12]));
-    let mut values = journals.filter_map(|at| settings.get(at + HEADER.len() + 6 + CHARGING..)?.first_chunk::<4>());
+    let mut values = journals.filter_map(|at| settings.get(at + HEADER.len() + 6 + charging_place(size)..)?.first_chunk::<4>());
     values.any(|v| ![[0; 2], [0xFF; 2]].iter().any(|none| v[..2] == *none || v[2..] == *none))
 }
 
@@ -136,7 +147,7 @@ pub(crate) fn can_charge(settings: &[u8]) -> bool {
 /// is false, unless all is as expected: one journal, whose first record and all changes after it have the
 /// right sums, with those bytes erased and never written since.
 pub(crate) fn mend_charging(settings: &mut [u8], size: usize, firmware: &[u8]) -> bool {
-    let missing = charging(firmware);
+    let missing = charging(firmware, size);
     let sum = |bytes: &[u8]| bytes.iter().fold(0u8, |sum, b| sum.wrapping_add(*b));
     let mut journals = (0..settings.len()).step_by(0x100).filter(|&at| settings[at..].get(6..12) == Some(&HEADER[6..12]));
     let (Some(journal), None) = (journals.next(), journals.next()) else { return false };
@@ -203,6 +214,9 @@ pub(crate) fn new_phone(size: usize, firmware: &[u8]) -> Vec<u8> {
         // live separately. Its tuning sum (0x25CC98) ends at 0x252, not 0x256.
         // Leave unspecified values erased so the firmware supplies its own defaults.
         let mut eeprom = vec![0xFF; size];
+        for (at, bytes) in charging(firmware, size) {
+            eeprom[at..][..bytes.len()].copy_from_slice(&bytes);
+        }
         // Same new-phone records as the 3310, at the NHM-2 directory's own locations:
         // 0603 = Net Monitor off, 070A = failed attempts, 070B = identity consistency.
         let monitor = place(firmware, 0x603, 1, 0x54E).min(size - 1);
@@ -235,7 +249,7 @@ pub(crate) fn new_phone(size: usize, firmware: &[u8]) -> Vec<u8> {
     let mut eeprom = vec![0xFF; size];
     // Net Monitor, a display for technicians, is off.
     eeprom[0x57C] = 0;
-    for (at, bytes) in charging(firmware) {
+    for (at, bytes) in charging(firmware, size) {
         eeprom[at..][..bytes.len()].copy_from_slice(&bytes);
     }
     // The volume of calls, 0 to 9, that of accessories, and more that three real phones have alike
@@ -307,7 +321,7 @@ mod tests {
     /// All settings of a phone with this journal, as Nemu made them until 2026-12-28: without what it needs to charge.
     fn old(new: &[u8], changes: &[u8]) -> Vec<u8> {
         let mut journal = new.to_vec();
-        for (at, bytes) in charging(&firmware()) {
+        for (at, bytes) in charging(&firmware(), SIZE) {
             let values = &mut journal[EEPROM + at..][..bytes.len()];
             assert_eq!(values, bytes);
             let less = values.iter().fold(0u8, |sum, v| sum.wrapping_add(0xFFu8.wrapping_sub(*v)));
@@ -333,8 +347,8 @@ mod tests {
         let new = new_phone(SIZE, &firmware());
         let changes = [change(0x498, &[1, 2, 3]), change(0x1000, &[7; 100]), change(0x262, &[5; 2]), change(0x26A, &[6; 2]), change(0x383, &[1]), change(0x3A7, &[1])].concat();
         let mut phone = old(&new, &changes);
-        assert!(!can_charge(&phone));
-        assert!(mend_charging(&mut phone, SIZE, &firmware()) && can_charge(&phone));
+        assert!(!can_charge(&phone, SIZE));
+        assert!(mend_charging(&mut phone, SIZE, &firmware()) && can_charge(&phone, SIZE));
         let mut expected = vec![0xFF; 0x3_0000];
         expected[0x1_0000..][..new.len()].copy_from_slice(&new);
         expected[0x1_0000 + new.len()..][..changes.len()].copy_from_slice(&changes);
@@ -346,7 +360,7 @@ mod tests {
     fn a_firmware_without_the_table_gives_only_the_calibration() {
         let mut phone = old(&new_phone(SIZE, &firmware()), &[]);
         let before = phone.clone();
-        assert!(mend_charging(&mut phone, SIZE, &[]) && can_charge(&phone));
+        assert!(mend_charging(&mut phone, SIZE, &[]) && can_charge(&phone, SIZE));
         assert_eq!(phone.iter().zip(&before).filter(|(a, b)| a != b).count(), 7);
     }
 

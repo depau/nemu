@@ -251,6 +251,36 @@ fn an_alarm_rings_after_a_cold_restart_and_can_be_stopped() {
     assert_eq!(again.reboots(), 0);
 }
 
+/// Charging remains available after restoring a snapshot, and stops when the cable is removed.
+#[test]
+fn it_charges_after_a_snapshot_restore() {
+    let Some(mut phone) = phone() else { return };
+    phone.insert_fake_sim(None);
+    phone.set_battery(50);
+    phone.run(15_000 * MS).unwrap();
+    let standby = phone.lcd().to_string();
+    let saved = phone.snapshot();
+    press(&mut phone, "soft_left");
+    drop(phone.restore(&saved).unwrap());
+    let pictures = |phone: &mut Dct3Machine| {
+        (0..25).map(|_| {
+            phone.run(200 * MS).unwrap();
+            phone.lcd().to_string()
+        }).collect::<std::collections::HashSet<_>>().len()
+    };
+    assert_eq!(pictures(&mut phone), 1);
+    phone.set_charger(true);
+    phone.run(1500 * MS).unwrap();
+    assert_ne!(phone.lcd().to_string(), standby);
+    // Past the 31-second current calculation: erased consumption data fills all bars at once.
+    phone.run(35_000 * MS).unwrap();
+    assert!(pictures(&mut phone) >= 4, "battery bars still run, not Not charging or fully charged");
+    phone.set_charger(false);
+    phone.run(10_000 * MS).unwrap();
+    assert_eq!((pictures(&mut phone), phone.lcd().to_string()), (1, standby));
+    assert_eq!(phone.reboots(), 0);
+}
+
 /// General must start with the firmware's factory profile, not erased sound fields.
 #[test]
 fn keys_click_and_calls_ring_the_buzzer_and_vibrate() {

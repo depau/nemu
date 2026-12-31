@@ -353,7 +353,7 @@ impl Dct3Machine {
                 flash[board.settings.start..][..catalog.len()].copy_from_slice(&catalog);
             }
         }
-        let can_charge = settings::can_charge(&flash[board.settings.start..]);
+        let can_charge = settings::can_charge(&flash[board.settings.start..], board.settings.size);
         for word in flash.chunks_exact_mut(4) {
             word.reverse();
         }
@@ -676,7 +676,7 @@ pub(crate) fn can_charge(board: &Board, flash: &[u8]) -> bool {
     for word in words.as_chunks_mut::<4>().0 {
         word.reverse();
     }
-    settings::can_charge(&words)
+    settings::can_charge(&words, board.settings.size)
 }
 
 /// The architectural entry of an exception: ARM state, interrupts masked, `lr` in the link
