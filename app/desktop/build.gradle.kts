@@ -36,6 +36,7 @@ extra["licences.target"] = providers.exec { commandLine("rustc", "--print", "hos
 extra["licences.classpath"] = "runtimeClasspath"
 extra["licences.file"] = native.get().file("common/licences.json").asFile
 apply(from = "../licences.gradle.kts")
+tasks.named<Copy>("processResources") { from("../../packaging/icon.png") }
 tasks.named("licences") { dependsOn(cargo) }
 tasks.configureEach { if (name == "prepareAppResources") dependsOn(cargo, firmware, "licences") }
 
@@ -64,13 +65,13 @@ nucleus.application {
         homepage = "https://github.com/depau/nemu"
         licenseFile = file("../../LICENSE")
         windows {
-            iconFile = file("../../packaging/nemu.ico")
+            iconFile = file("../../packaging/icon.ico")
             menu = true
             msi { perMachine = false }
             upgradeUuid = "0b39bf87-f290-4423-9f83-dd9fe78d4df0"
         }
         macOS {
-            iconFile = file("../../packaging/nemu.icns")
+            iconFile = file("../../packaging/icon.icns")
             bundleID = "eu.depau.nemu"
             // Apple wants no version below 1.
             packageVersion = "1" + appVersion.removePrefix("0")
@@ -87,7 +88,7 @@ nucleus.application {
             startupWMClass = "eu-depau-nemu-MainKt"
             appCategory = "Game;Emulator"
             debMaintainer = "Davide Depau <davide@depau.eu>"
-            iconFile = file("../../packaging/nemu.png")
+            iconFile = file("../../packaging/icon.png")
             // What the native library and the bundled Java runtime need; the packager
             // would not guess these from the payload it ships. The floor is the system the
             // packages are built on: newer tool chains bind the very symbols to newer

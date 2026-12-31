@@ -35,5 +35,5 @@ package() {
     cp -r app/desktop/build/compose/binaries/main/app/nemu "$pkgdir/opt/nemu"
     ln -s /opt/nemu/bin/nemu "$pkgdir/usr/bin/nemu"
     install -Dm644 packaging/flatpak/eu.depau.nemu.desktop "$pkgdir/usr/share/applications/eu.depau.nemu.desktop"
-    install -Dm644 packaging/nemu.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/eu.depau.nemu.svg"
+    install -Dm644 docs/site/icon.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/eu.depau.nemu.svg"
 }

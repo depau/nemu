@@ -1,9 +1,11 @@
 package eu.depau.nemu
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -20,7 +22,10 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import eu.depau.nemu.resources.Res
+import eu.depau.nemu.resources.icon
 import kotlinx.coroutines.launch
+import org.jetbrains.compose.resources.painterResource
 
 /** What the platform knows about this app. [licences] reads the file that licences.gradle.kts has made. */
 class App(val version: String, val reports: Reports? = null, val licences: suspend () -> String = { "" })
@@ -44,6 +49,7 @@ fun About(pages: Pages, preferences: Preferences) = SettingsPage("About Nemu", p
         }.padding(16.dp, 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        Image(painterResource(Res.drawable.icon), "Nemu logo", Modifier.padding(end = 16.dp).size(56.dp))
         Text(build, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
         Icon(Icons.Copy, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }

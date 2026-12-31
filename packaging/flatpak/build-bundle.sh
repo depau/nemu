@@ -70,9 +70,9 @@ install -Dm644 "$HERE/eu.depau.nemu.desktop" "$BUILD/files/share/applications/$A
 install -Dm644 "$HERE/eu.depau.nemu.metainfo.xml" "$BUILD/files/share/metainfo/$APP_ID.metainfo.xml"
 sed -i -e "s/@VERSION@/$VERSION/" -e "s/@DATE@/$(date -u +%Y-%m-%d)/" \
 	"$BUILD/files/share/metainfo/$APP_ID.metainfo.xml"
-install -Dm644 "$ROOT/packaging/nemu.png" \
+install -Dm644 "$HERE/icons/256x256.png" \
 	"$BUILD/files/share/icons/hicolor/256x256/apps/$APP_ID.png"
-install -Dm644 "$ROOT/packaging/nemu.png" \
+install -Dm644 "$HERE/icons/512x512.png" \
 	"$BUILD/files/share/icons/hicolor/512x512/apps/$APP_ID.png"
 
 # `flatpak build-bundle` embeds the AppStream catalog and icons from share/app-info

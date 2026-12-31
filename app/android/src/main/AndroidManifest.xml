@@ -33,6 +33,8 @@
         android:name=".NemuApp"
         android:allowBackup="false"
         android:label="Nemu"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:theme="@style/App">
         <!-- The phone goes on when the activity is made again, but its picture flickers. -->
         <activity android:name=".MainActivity" android:exported="true"

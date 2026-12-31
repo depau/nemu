@@ -37,4 +37,7 @@ kotlin {
     }
 }
 
-tasks.named<Copy>("wasmJsProcessResources") { from("../../packaging/nemu.svg", tasks.named("licences")) }
+tasks.named<Copy>("wasmJsProcessResources") {
+    from("../../docs/site/icon.svg", tasks.named("licences"))
+    from("../../packaging/web") { include("*.png", "*.ico") }
+}

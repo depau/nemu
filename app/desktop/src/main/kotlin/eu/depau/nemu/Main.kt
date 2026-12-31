@@ -29,6 +29,7 @@ import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.FrameWindowScope
@@ -365,7 +366,7 @@ private val KeyEvent.command get() = if (mac) isMetaPressed else isCtrlPressed
 @Composable
 private fun NemuWindow(window: NemuWindow, desk: Desk) {
     var showKeys by remember { mutableStateOf(false) }
-    Window({ desk.nemu = null }, rememberSize(desk.preferences, "nemu"), title = "Nemu", onPreviewKeyEvent = {
+    Window({ desk.nemu = null }, rememberSize(desk.preferences, "nemu"), title = "Nemu", icon = painterResource("icon.png"), onPreviewKeyEvent = {
         val quit = it.command && it.key == Key.Q
         if (it.type == KeyEventType.KeyDown) if (quit) desk.closeAll() else if (it.key == Key.F1) showKeys = true
         quit || it.key == Key.F1
@@ -446,7 +447,8 @@ private fun PhoneWindow(window: PhoneWindow, desk: Desk) {
     val gone = { desk.windows -= window }
     val state = rememberSize(preferences, phone.id)
     Window(
-        window::close, state, title = "${phone.name} – Nemu", onPreviewKeyEvent = { window.key(it, desk::closeAll) },
+        window::close, state, title = "${phone.name} – Nemu", icon = painterResource("icon.png"),
+        onPreviewKeyEvent = { window.key(it, desk::closeAll) },
         onKeyEvent = { it.back && window.pages.page != Page.Running && window.pages.back() },
     ) {
         Nemu(window, desk) {

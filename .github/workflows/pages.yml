@@ -5,7 +5,7 @@ name: pages
 on:
   push:
     branches: [main]
-    paths: ['app/**', 'crates/**', 'models/**', 'docs/design/**', 'docs/site/**', 'docs/pictures/**', 'docs/licenses/**', 'docs/credits.md', '.github/scripts/site.py', '.github/workflows/pages.yml', 'Cargo.*']
+    paths: ['app/**', 'crates/**', 'models/**', 'docs/design/**', 'docs/site/**', 'docs/pictures/**', 'docs/licenses/**', 'docs/credits.md', 'packaging/**', '.github/scripts/site.py', '.github/workflows/pages.yml', 'Cargo.*']
   release:
     types: [published]
   workflow_dispatch:
