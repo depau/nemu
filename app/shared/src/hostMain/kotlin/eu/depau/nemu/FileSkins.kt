@@ -25,7 +25,7 @@ class FileSkins(private val added: String, private val model: Model) : Skins {
     override val changes get() = changed
     override suspend fun all(): List<Skin> = withContext(slow) {
         val own = foldersIn(added).sorted()
-        (listOfNotNull(BUILT_IN_SKINS[model.id]) + own).mapNotNull { id ->
+        (BUILT_IN_SKINS[model.id].orEmpty() + own).mapNotNull { id ->
             try {
                 manifest(id)
             } catch (e: Refused) {
@@ -42,7 +42,7 @@ class FileSkins(private val added: String, private val model: Model) : Skins {
     }
 
     private suspend fun read(id: String, file: String): ByteArray =
-        if (id in BUILT_IN_SKINS.values) Res.readBytes("files/skins/$id/$file") else readFile("$added/$id/$file") ?: throw Refused("no $file")
+        if (BUILT_IN_SKINS.values.any { id in it }) Res.readBytes("files/skins/$id/$file") else readFile("$added/$id/$file") ?: throw Refused("no $file")
 
     private suspend fun picture(skin: Skin, layer: Skin.Layer) = read(skin.id, layer.file).decodeToImageBitmap()
 

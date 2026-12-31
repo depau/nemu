@@ -181,6 +181,28 @@ and one that is darker and bluer, `#252938` (Beamish4). The value here is as
 dark as the second and half way to the grey of the first: a dark phone with
 blue in it.
 
+## Vesuvius Red
+
+`nhm5-red.svg` is the same phone in another cover, one of those that Nokia sold for it: its name is on the package of
+the set of front and back. It is not drawn by hand. Change `nhm5.svg`, then make it again:
+
+```sh
+sed -e '3s/dark blue: front skin for nemu./Vesuvius Red: front skin for nemu. Made from nhm5.svg,/;3s/, See/, see/' \
+    -e 's/#191d2b/#5e1636/;s/#262c40/#8c2140/;s/#2a3046/#962644/' -e 's/#1e2333/#741a35/;s/#1c2131/#6a1833/' \
+    -e 's/#131724/#2b0a19/g;s/#0c0f19/#1e0711/g;s/#0b0e17/#1a0610/' nhm5.svg > nhm5-red.svg
+```
+
+| part | colour |
+|---|---|
+| Shell and cover | `#8c2140`, towards the edges `#5e1636`, which has some violet |
+| Groove of the earpiece, slope to the display | `#741a35`, `#6a1833` |
+| Seams, rims of the keys | `#2b0a19` |
+
+Band, keys, logotype and power key are those of the blue one. The colours are measured in the middle of the shell on one
+small picture of an original cover in a shop ([wexim.com](https://www.wexim.com/cgi-bin/shop/CS-3310-166-OR.html)), so
+they may be a little off. It shows the paint shine violet where light falls on it; the drawing leaves that out. No free
+photograph of this cover was found.
+
 ## Legends
 
 There is no live text in the drawing, so it needs no fonts. The letters and the digits 2, 3, 4, 5, 8 and 0 are
@@ -196,7 +218,7 @@ off on average), and each sign put into the middle of the box that it fills in "
 
 | field | value |
 |---|---|
-| `name` | `3310 Dark Blue` |
+| `name` | `3310 Dark Blue`, `3310 Vesuvius Red` |
 | `models` | `["NHM-5"]` |
 | `size` | `[480, 1144]` |
 | `screen` | `[72, 314, 336, 234]` |

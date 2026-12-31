@@ -109,7 +109,7 @@ class FileSkinsTest {
             onNodeWithText("Remove").performScrollTo().performClick()
             answer("Remove")
             waitUntil(timeoutMillis = 5000) { runBlocking { versions(RM561) }.isEmpty() }
-            assertEquals(BUILT_IN_SKINS["RM-561"], store.all[0].skin)
+            assertEquals(BUILT_IN_SKINS.getValue("RM-561").first(), store.all[0].skin)
         }
     }
 
@@ -118,7 +118,7 @@ class FileSkinsTest {
     /** In windows of many sizes, with a built-in skin and the large keys. Also while the setting changes. */
     @Test fun allDotsOfASharpDisplayHaveTheSameSize() {
         for ((model, dot) in listOf(RM561 to IntSize(1, 1), old to IntSize(4, 5))) {
-            for (skin in listOf(BUILT_IN_SKINS.getValue(model.id), LARGE_KEYS)) for (window in listOf(IntSize(411, 914), IntSize(960, 2142), IntSize(777, 1333), IntSize(300, 640))) runSkikoComposeUiTest(window.toSize()) {
+            for (skin in listOf(BUILT_IN_SKINS.getValue(model.id).first(), LARGE_KEYS)) for (window in listOf(IntSize(411, 914), IntSize(960, 2142), IntSize(777, 1333), IntSize(300, 640))) runSkikoComposeUiTest(window.toSize()) {
                 val phone = FakePhone(model = model).apply { this.skin = skin }
                 Canvas(phone.picture).run {
                     val paint = Paint()
@@ -162,7 +162,7 @@ class FileSkinsTest {
             var loaded by mutableStateOf<LoadedSkin?>(null)
             val phone = FakePhone(model = model)
             setContent {
-                LaunchedEffect(Unit) { loaded = FileSkins(folder.path, model).load(BUILT_IN_SKINS.getValue(model.id)) }
+                LaunchedEffect(Unit) { loaded = FileSkins(folder.path, model).load(BUILT_IN_SKINS.getValue(model.id).first()) }
                 // Only the key areas count here, not a tap on the display.
                 loaded?.let { Box(Modifier.testTag("face")) { SkinFace(it, phone, Keypad(phone, Haptics.None) { false }, {}) {} } }
             }

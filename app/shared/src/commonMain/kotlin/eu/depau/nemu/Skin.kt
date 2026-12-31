@@ -16,8 +16,11 @@ import kotlinx.serialization.json.intOrNull
 /** Takes the place of an id for the face that is not a package, [LargeKeys]. */
 const val LARGE_KEYS = "large_keys"
 
-/** The skin that comes with the app for a model. */
-val BUILT_IN_SKINS = mapOf("RM-561" to "eu.depau.nemu.rm561-onyx", "NHM-5" to "eu.depau.nemu.nhm5-blue")
+/** The skins that come with the app for a model. A new phone wears the first. */
+val BUILT_IN_SKINS = mapOf(
+    "RM-561" to listOf("eu.depau.nemu.rm561-onyx"),
+    "NHM-5" to listOf("eu.depau.nemu.nhm5-blue", "eu.depau.nemu.nhm5-red"),
+)
 private const val FORMAT = 1
 
 /** A skin package: a manifest, skin.json, and its pictures. The format is described in
@@ -38,7 +41,7 @@ class Skin(
     val lit: Layer?,
     val keys: Map<Key, Rect>,
 ) {
-    val builtIn get() = id in BUILT_IN_SKINS.values
+    val builtIn get() = BUILT_IN_SKINS.values.any { id in it }
 
     /** The picture in `file` fills `area`. */
     class Layer(val file: String, val area: Rect)
