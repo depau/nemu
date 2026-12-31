@@ -77,6 +77,29 @@ fn a_key_from_five_seconds_ends_the_welcome_animation() {
     }
 }
 
+/// This timing used to interrupt a five-byte SIM command before its FIFO was primed.
+/// The transmit handler then read past RAM, at 0xD9D6B000 from 0xFE001A82 [H].
+#[test]
+fn sim_commands_survive_speed_changes_while_starting() {
+    let Some(mut m) = phone() else { return };
+    m.set_identity(nemu_family_rap::identity::Identity::from_random(
+        std::array::from_fn(|i| (4 * 17 + i * 31) as u8),
+    ));
+    m.set_random_seed(std::array::from_fn(|i| (4 * 19 + i * 37) as u8));
+    m.calibrate();
+    m.start_network(nemu_family_rap::Network::default());
+    m.take_texts();
+    m.set_network_clock(1_798_682_400, 0);
+    m.correct_clock(1_798_682_400, 86400);
+    for tenth in 0..200 {
+        m.set_cpu_speed(96 + (4 + tenth) % 5);
+        m.run(HZ as usize / 10).unwrap();
+        assert_eq!(m.fault(), None, "SIM command at tenth {tenth}");
+        assert_eq!(m.restart(), None, "unexpected restart at tenth {tenth}");
+    }
+    assert!(is_picture(&m), "the phone reaches its first screen");
+}
+
 #[test]
 fn the_end_key_does_not_switch_a_starting_phone_off() {
     let Some(mut m) = phone() else { return };

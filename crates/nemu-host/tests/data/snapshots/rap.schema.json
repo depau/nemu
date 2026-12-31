@@ -2761,6 +2761,16 @@
         "byte": "U64"
       },
       {
+        "transmit": {
+          "SEQ": "U8"
+        }
+      },
+      {
+        "transmit_at": {
+          "OPTION": "U64"
+        }
+      },
+      {
         "answer": {
           "SEQ": "U8"
         }
