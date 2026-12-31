@@ -125,8 +125,12 @@ fn catalogue(settings: &[u8]) -> Option<(Vec<(String, Name)>, Option<(usize, Vec
             let name = String::from_utf16(&name.chunks_exact(2).map(|chunk| u16::from_be_bytes([chunk[0], chunk[1]])).collect::<Vec<_>>()).ok()?;
             let meta = bytes.get(2 + 2 * length..)?;
             let (dir, parent) = (meta.get(19)? == &2, u16::from_be_bytes(meta.get(22..24)?.try_into().ok()?));
-            let children = usize::try_from(u32::from_be_bytes(meta.get(32..36)?.try_into().ok()?).saturating_sub(8) / 4).ok()?;
-            let children = (0..children).map(|i| Some(u16::from_be_bytes(meta.get(36 + 4 * i + 2..36 + 4 * i + 4)?.try_into().ok()?))).collect::<Option<Vec<u16>>>()?;
+            // a directory keeps its children from here on; a file has none
+            let children = match meta.get(32..36) {
+                Some(count) => usize::try_from(u32::from_be_bytes(count.try_into().ok()?).saturating_sub(8) / 4).ok()?,
+                None => 0,
+            };
+            let children = (0..children).map(|i| Some(u16::from_be_bytes(meta.get(42 + 4 * i..44 + 4 * i)?.try_into().ok()?))).collect::<Option<Vec<u16>>>()?;
             names.push((name, Name { at, instance, dir, parent, children }));
         }
         if kind == 0x8f && live & 0x40 != 0 {
@@ -139,11 +143,11 @@ fn catalogue(settings: &[u8]) -> Option<(Vec<(String, Name)>, Option<(usize, Vec
 /// The bytes of a name record: the name twice the ASCII length, then the fixed part that
 /// v5.06c writes [H]. `data` is the instance of the record with the file's bytes, kept at
 /// that number's own place; `system` marks the directories the firmware makes itself.
-fn named(name: &str, dir: bool, root: bool, parent: u16, system: bool, data: Option<u8>, children: &[u16]) -> Vec<u8> {
+fn named(name: &str, dir: bool, root: bool, parent: u16, system: bool, data: Option<u16>, children: &[u16]) -> Vec<u8> {
     let mut meta = [0x07, 0x6C, 1, 1, 1, 1, 1].to_vec();
     meta.extend([0; 12]);
     if let Some(d) = data {
-        meta[12 + usize::from(d)] = d;
+        meta[12..14].copy_from_slice(&d.to_be_bytes());
     }
     meta.push(u8::from(dir) + 1);
     meta.extend(if root { 0x0FFFu16 } else { 1u16 }.to_be_bytes());
@@ -218,25 +222,30 @@ pub(crate) fn install(settings: &mut [u8], size: usize, path: &str, content: &[u
     if names.iter().any(|(found, record)| found == name && record.parent == parent) {
         return false;
     }
-    // the file's name and the record with its bytes; a name record keeps the number of its
-    // bytes' record at that number's own place, and the phone has six such places [H]
+    // the file's name and the record with its bytes
     let Some(file) = free(&mut used, 1, 5) else { return false };
-    let Some(data) = free(&mut used, 0, 1).filter(|data| *data <= 5) else { return false };
+    let Some(data) = free(&mut used, 0, 1) else { return false };
     // the new records: the directories, the file's name, its bytes, and the table
     let mut out = Vec::new();
     fn put(out: &mut Vec<u8>, end: usize, kind: u8, instance: u16, data: &[u8]) {
         out.extend(record(kind, instance, end + out.len(), data));
     }
+    // the directories that gain a child; one that already lists it stays as it is
+    let mut tombstones = Vec::new();
     for (i, &(parent, own, part, ref old)) in dirs.iter().enumerate() {
         let child = dirs.get(i + 1).map_or(file, |next| next.1);
+        let Some((children, parent)) = (match old {
+            Some(old) if old.children.contains(&child) => None,
+            Some(old) => Some((old.children.iter().copied().chain([child]).collect::<Vec<_>>(), old.parent)),
+            None => Some((vec![child], parent)),
+        }) else { continue };
+        if let Some(old) = old {
+            tombstones.push(old.at);
+        }
         let system = part == "PMM" || matches!(part, "Java" | "MyApps" | "JavaGames");
-        let record = match old {
-            Some(old) => named(part, true, part == "PMM", old.parent, system, None, &old.children.iter().copied().chain([child]).collect::<Vec<_>>()),
-            None => named(part, true, part == "PMM", parent, system, None, &[child]),
-        };
-        put(&mut out, end, 0x91, own, &record);
+        put(&mut out, end, 0x91, own, &named(part, true, part == "PMM", parent, system, None, &children));
     }
-    put(&mut out, end, 0x91, file, &named(name, false, false, parent, false, Some(data as u8), &[]));
+    put(&mut out, end, 0x91, file, &named(name, false, false, parent, false, Some(data), &[]));
     put(&mut out, end, 0x90, data, content);
     let table_at = table.as_ref().map(|(at, _)| *at);
     let mut table = table.map(|(_, bytes)| bytes).unwrap_or_default();
@@ -246,8 +255,8 @@ pub(crate) fn install(settings: &mut [u8], size: usize, path: &str, content: &[u
         return false;
     }
     // the old versions of what changed lose the bit that makes them current [H]
-    for (_, _, _, ref old) in dirs.iter().filter(|(_, _, _, old)| old.is_some()) {
-        settings[old.as_ref().unwrap().at] &= !0x40;
+    for at in tombstones {
+        settings[at] &= !0x40;
     }
     if let Some(at) = table_at {
         settings[at] &= !0x40;
