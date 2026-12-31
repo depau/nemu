@@ -748,3 +748,29 @@ fn rap_snapshot_file_process_child() {
     assert!(phone.snapshots().unwrap().iter().all(|s| s.id != id));
     assert_eq!(phone.delete_snapshot("../phone.txt"), Err(SnapshotError::InvalidId));
 }
+
+/// The first boot's flash of the 9.98 firmware, as `flash_base` will make it.
+fn rm561_base() -> Option<std::sync::Arc<[u8]>> {
+    if !rm561_firmware().exists() { return None }
+    let model = model::known("RM-561").unwrap();
+    let files = crate::firmware::newest_in(&rm561_firmware(), &model).unwrap();
+    let Board::Rap(board) = &model.board else { unreachable!() };
+    Some(crate::machine::first_flash(&board, &files).unwrap())
+}
+
+#[test]
+fn rap_first_flash_digest_of_the_9_98_firmware_is_pinned() {
+    use sha2::{Digest, Sha256};
+    // The blocks of every 2700 capture are differenced against this flash, and its digest
+    // names the base inside the file. A change to it — another firmware order, another
+    // nor_from_fpsx — makes every old capture of every 2700 undecodable as "needs the
+    // firmware it was made with", so a change here is a compatibility break to weigh.
+    let Some(base) = rm561_base() else { return println!("skipped: retail firmware not present") };
+    assert_eq!(Sha256::digest(&base[..]).as_slice(), hex("52f8908b466745a55536bd2b27e2f3382ce8b92bb1a515fe6b88c5672784324c"));
+}
+
+/// 32 bytes from 64 hex digits.
+fn hex(text: &str) -> [u8; 32] {
+    let bytes = (0..32).map(|i| u8::from_str_radix(&text[i * 2..i * 2 + 2], 16).unwrap()).collect::<Vec<_>>();
+    bytes.try_into().unwrap()
+}

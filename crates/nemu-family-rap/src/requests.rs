@@ -59,6 +59,14 @@ const CENTRE: [u8; 53] = [
 /// Milliseconds before a server that does not run yet is asked again \[I\].
 const RETRY: u64 = 20;
 
+/// Every variant of every saved type, traced for the schema of the whole phone.
+#[cfg(feature = "snapshot-schema")]
+pub(crate) fn snapshot_schema(tracer: &mut serde_reflection::Tracer) {
+    tracer.trace_simple_type::<State>().unwrap();
+    tracer.trace_simple_type::<Request>().unwrap();
+    tracer.trace_simple_type::<Requests>().unwrap();
+}
+
 /// A message that has not been answered.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Request {
@@ -67,6 +75,7 @@ struct Request {
 }
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename = "RequestState")]
 enum State {
     /// The phone is not up yet.
     Waiting,

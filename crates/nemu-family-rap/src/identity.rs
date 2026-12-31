@@ -190,7 +190,9 @@ impl fmt::Display for BluetoothAddress {
 }
 
 /// Exactly `N` bytes other than 0: the firmware refuses anything else (0xF04738D8) \[M\].
+/// Writes its bytes plainly, without a name of its own, so that lengths can differ.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
 pub struct Serial<const N: usize>(#[serde(with = "nemu_core::serde_array")] [u8; N]);
 
 impl<const N: usize> Serial<N> {

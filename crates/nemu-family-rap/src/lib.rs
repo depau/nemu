@@ -74,6 +74,17 @@ pub fn snapshot_schema(tracer: &mut serde_reflection::Tracer) {
     nemu_cpu_arm926::snapshot_schema(tracer);
     nemu_gsm::snapshot_schema(tracer);
     nemu_bluetooth::snapshot_schema(tracer);
+    clock::snapshot_schema(tracer);
+    requests::snapshot_schema(tracer);
+    nor::snapshot_schema(tracer);
+    i2c::snapshot_schema(tracer);
+    tuner::snapshot_schema(tracer);
+    dsp::snapshot_schema(tracer);
+    mmc::snapshot_schema(tracer);
+    camera::snapshot_schema(tracer);
+    tracer.trace_simple_type::<Fault>().unwrap();
+    tracer.trace_simple_type::<FaultKind>().unwrap();
+    tracer.trace_simple_type::<Faults>().unwrap();
     tracer.trace_simple_type::<Snapshot>().unwrap();
 }
 

@@ -253,7 +253,15 @@ pub(crate) struct CameraState {
     sums: [Vec<u16>; 2],
 }
 
+/// Every variant of every saved type, traced for the schema of the whole phone.
+#[cfg(feature = "snapshot-schema")]
+pub(crate) fn snapshot_schema(tracer: &mut serde_reflection::Tracer) {
+    tracer.trace_simple_type::<Sensor>().unwrap();
+    tracer.trace_simple_type::<Saved>().unwrap();
+}
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename = "CameraPart")]
 pub(crate) struct Saved {
     size: [usize; 2],
     period: u64,

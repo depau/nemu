@@ -1940,6 +1940,7 @@ dependencies = [
 name = "nemu-bluetooth"
 version = "0.1.0"
 dependencies = [
+ "nemu-core",
  "serde",
  "serde-reflection",
 ]

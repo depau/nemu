@@ -59,11 +59,19 @@ pub(crate) struct Nor {
 
 /// Command state only. The array is held separately as shared immutable base and blocks.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename = "NorState")]
 pub(crate) struct State {
     shift: u32,
     status: Vec<bool>,
     cycle: Cycle,
     erasing: bool,
+}
+
+/// Every variant of every saved type, traced for the schema of the whole phone.
+#[cfg(feature = "snapshot-schema")]
+pub(crate) fn snapshot_schema(tracer: &mut serde_reflection::Tracer) {
+    tracer.trace_simple_type::<Cycle>().unwrap();
+    tracer.trace_simple_type::<State>().unwrap();
 }
 
 impl Nor {

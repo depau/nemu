@@ -874,4 +874,25 @@ mod tests {
         assert_eq!(schema, std::fs::read(path).unwrap(),
             "A saved part changed. Raise that part's version, convert the old representation, and add a new fixture. Never regenerate released fixtures.");
     }
+
+    #[test]
+    fn rap_snapshot_part_schema_requires_a_version_and_conversion() {
+        let mut tracer = serde_reflection::Tracer::new(serde_reflection::TracerConfig::default().default_u32_value(1));
+        nemu_family_rap::snapshot_schema(&mut tracer);
+        crate::device::snapshot_schema(&mut tracer);
+        tracer.trace_simple_type::<Key>().unwrap();
+        tracer.trace_simple_type::<StableStorage>().unwrap();
+        tracer.trace_simple_type::<RapSnapshotPart>().unwrap();
+        tracer.trace_simple_type::<Input>().unwrap();
+        tracer.trace_simple_type::<Mixer>().unwrap();
+        let schema = serde_json::to_vec_pretty(&tracer.registry().unwrap()).unwrap();
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/snapshots/rap.schema.json");
+        if !path.exists() {
+            // Made only once, then held in the tree byte for byte, like v2.schema.json.
+            std::fs::write(&path, &schema).unwrap();
+            panic!("rap.schema.json pinned: commit {} bytes", schema.len());
+        }
+        assert_eq!(schema, std::fs::read(path).unwrap(),
+            "A saved part of the 2700 changed. Raise that part's version, convert the old representation, and add a new fixture. Never regenerate released fixtures.");
+    }
 }

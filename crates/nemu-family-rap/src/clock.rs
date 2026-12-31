@@ -331,6 +331,15 @@ fn read(block: &[u8]) -> (AlarmKind, u8, DateTime) {
     (kind, block[3], DateTime { year: u16::from_be_bytes([block[4], block[5]]), month, day, hour, minute, second })
 }
 
+/// Every variant of every saved type, traced for the schema of the whole phone.
+#[cfg(feature = "snapshot-schema")]
+pub(crate) fn snapshot_schema(tracer: &mut serde_reflection::Tracer) {
+    tracer.trace_simple_type::<AlarmKind>().unwrap();
+    tracer.trace_simple_type::<ClockAdvance>().unwrap();
+    tracer.trace_simple_type::<DateTime>().unwrap();
+    tracer.trace_simple_type::<Clock>().unwrap();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

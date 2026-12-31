@@ -216,6 +216,7 @@ pub struct BtState {
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename = "BluetoothPart")]
 pub(crate) struct Saved {
     hz: Hz,
     chip: Option<BluetoothChip>,

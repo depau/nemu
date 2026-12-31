@@ -22,6 +22,11 @@ pub use adapter::{Adapter, Parts};
 
 #[cfg(feature = "snapshot-schema")]
 pub fn snapshot_schema(tracer: &mut serde_reflection::Tracer) {
+    tracer.trace_simple_type::<Proving>().unwrap();
+    tracer.trace_simple_type::<Settings>().unwrap();
+    tracer.trace_simple_type::<Stage>().unwrap();
+    tracer.trace_simple_type::<Link>().unwrap();
+    tracer.trace_simple_type::<Inquiry>().unwrap();
     tracer.trace_simple_type::<State>().unwrap();
     tracer.trace_simple_type::<Air>().unwrap();
     tracer.trace_simple_type::<Snapshot>().unwrap();
@@ -100,6 +105,7 @@ const BEGINS: u8 = 0b10;
 ///
 /// The default has no address: there is no phone.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename = "Remote")]
 pub struct State {
     pub address: Address,
     pub class: [u8; 3],
@@ -153,23 +159,10 @@ enum Proving {
     Pin(Vec<u8>),
 }
 
-/// A fixed-size name, written out and read back as bytes: serde's own array limits stop at 32.
-mod name_bytes {
-    use serde::{de::Error, Deserialize, Serialize};
-
-    pub(super) fn serialize<S: serde::Serializer>(name: &[u8; 248], s: S) -> Result<S::Ok, S::Error> {
-        name[..].serialize(s)
-    }
-
-    pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[u8; 248], D::Error> {
-        Vec::deserialize(d)?.try_into().map_err(|all: Vec<u8>| D::Error::invalid_length(all.len(), &"248 bytes"))
-    }
-}
-
 /// What the firmware has set. The defaults are those of the specification after a reset.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct Settings {
-    #[serde(with = "name_bytes")]
+    #[serde(with = "nemu_core::serde_array")]
     name: [u8; 248],
     class: [u8; 3],
     /// Bit 0: can be found. Bit 1: can be called.
@@ -219,6 +212,7 @@ enum Stage {
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename = "RemoteLink")]
 struct Link {
     peer: Address,
     handle: u16,
@@ -259,6 +253,7 @@ pub struct Controller {
 
 /// The local controller, without an air link or a directory of outside devices.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename = "Bluetooth")]
 pub struct Snapshot {
     address: Address,
     settings: Settings,

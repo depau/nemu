@@ -106,6 +106,7 @@ struct Card {
 
 /// Data on its way between card and phone.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename = "CardTransfer")]
 enum Transfer {
     None,
     /// What the card has sent, and how much the phone has taken.
@@ -289,11 +290,19 @@ impl Card {
 
 /// Slot/controller state, never the card's block device or its contents.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename = "MmcPart")]
 pub(crate) struct Saved {
     regs: [u32; 32],
     status: u32,
     answer: [u16; 8],
     transfer: Transfer,
+}
+
+/// Every variant of every saved type, traced for the schema of the whole phone.
+#[cfg(feature = "snapshot-schema")]
+pub(crate) fn snapshot_schema(tracer: &mut serde_reflection::Tracer) {
+    tracer.trace_simple_type::<Transfer>().unwrap();
+    tracer.trace_simple_type::<Saved>().unwrap();
 }
 
 impl MmcState {

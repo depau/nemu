@@ -24,6 +24,14 @@ use std::collections::VecDeque;
 
 use crate::Hz;
 
+/// The answer of a search, with the same bytes as a `Result`: the schema of the whole phone
+/// gives that name to another part.
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+enum Found {
+    Ok(u32),
+    Err(u32),
+}
+
 /// A station that can be received.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Station {
@@ -51,6 +59,14 @@ const FAILED: u8 = 2;
 const STEREO: u8 = 0x60;
 const WAITS: u8 = 2;
 
+/// Every variant of every saved type, traced for the schema of the whole phone.
+#[cfg(feature = "snapshot-schema")]
+pub(crate) fn snapshot_schema(tracer: &mut serde_reflection::Tracer) {
+    tracer.trace_simple_type::<Found>().unwrap();
+    tracer.trace_simple_type::<Station>().unwrap();
+    tracer.trace_simple_type::<Tuner>().unwrap();
+}
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Tuner {
     hz: Hz,
@@ -59,7 +75,7 @@ pub(crate) struct Tuner {
     pointer: u8,
     pub(crate) stations: Vec<Station>,
     /// When what register 9 has begun is done, and the frequency then, if there is one.
-    due: Option<(u64, Result<u32, u32>)>,
+    due: Option<(u64, Found)>,
     now: u64,
     rds: VecDeque<[u8; 3]>,
     /// The part of the block that is read next.
@@ -131,14 +147,14 @@ impl Tuner {
     fn begin(&mut self, mode: u8) {
         let khz = self.khz();
         self.due = match mode & 3 {
-            1 => Some((TUNE, Ok(khz))),
+            1 => Some((TUNE, Found::Ok(khz))),
             2 => {
                 let [low, high] = if self.regs[1] & 1 != 0 { JAPAN } else { BAND };
                 let up = self.regs[7] & 0x80 != 0;
                 let ahead = self.stations.iter().map(|s| s.khz).filter(|s| (low..=high).contains(s));
                 let next = if up { ahead.filter(|&s| s >= khz + STEP).min() } else { ahead.filter(|&s| s + STEP <= khz).max() };
                 let end = next.unwrap_or(if up { high } else { low });
-                Some((TUNE + SEARCH * u64::from(end.abs_diff(khz) / STEP), next.ok_or(end)))
+                Some((TUNE + SEARCH * u64::from(end.abs_diff(khz) / STEP), next.map_or(Found::Err(end), Found::Ok)))
             }
             _ => None,
         }.map(|(time, found)| (self.now + self.hz.millis(time), found));
@@ -148,10 +164,10 @@ impl Tuner {
     pub(crate) fn poll(&mut self, now: u64) {
         self.now = now;
         if let Some((_, found)) = self.due.take_if(|due| due.0 <= now) {
-            let (Ok(khz) | Err(khz)) = found;
+            let (Found::Ok(khz) | Found::Err(khz)) = found;
             [self.regs[0x0A], self.regs[0x0B]] = (khz.saturating_sub(BASE) as u16).to_le_bytes();
             self.regs[0x09] = 0;
-            self.regs[0x12] |= if found.is_ok() { TUNED } else { FAILED };
+            self.regs[0x12] |= if matches!(found, Found::Ok(_)) { TUNED } else { FAILED };
             (self.group_at, self.letters) = (now, 0);
         }
         if self.regs[0] & 3 != 3 || self.due.is_some() || now < self.group_at {

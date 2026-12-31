@@ -1,0 +1,3417 @@
+{
+  "Access": {
+    "STRUCT": [
+      {
+        "addr": "U32"
+      },
+      {
+        "size": "U32"
+      },
+      {
+        "stored": {
+          "OPTION": "U32"
+        }
+      }
+    ]
+  },
+  "Air": {
+    "ENUM": {
+      "0": {
+        "Page": {
+          "STRUCT": [
+            {
+              "secure": "BOOL"
+            }
+          ]
+        }
+      },
+      "1": {
+        "Answer": {
+          "STRUCT": [
+            {
+              "status": "U8"
+            },
+            {
+              "secure": "BOOL"
+            }
+          ]
+        }
+      },
+      "2": {
+        "Hangup": {
+          "STRUCT": [
+            {
+              "reason": "U8"
+            }
+          ]
+        }
+      },
+      "3": {
+        "Data": {
+          "STRUCT": [
+            {
+              "flags": "U8"
+            },
+            {
+              "bytes": {
+                "SEQ": "U8"
+              }
+            }
+          ]
+        }
+      },
+      "4": {
+        "Delivered": {
+          "STRUCT": [
+            {
+              "count": "U16"
+            }
+          ]
+        }
+      },
+      "5": {
+        "Pin": {
+          "NEWTYPE": {
+            "SEQ": "U8"
+          }
+        }
+      },
+      "6": {
+        "Paired": {
+          "NEWTYPE": {
+            "TUPLEARRAY": {
+              "CONTENT": "U8",
+              "SIZE": 16
+            }
+          }
+        }
+      },
+      "7": {
+        "Proof": {
+          "NEWTYPE": {
+            "TUPLEARRAY": {
+              "CONTENT": "U8",
+              "SIZE": 16
+            }
+          }
+        }
+      },
+      "8": {
+        "Authenticated": {
+          "STRUCT": [
+            {
+              "status": "U8"
+            }
+          ]
+        }
+      },
+      "9": {
+        "Encrypted": {
+          "NEWTYPE": "BOOL"
+        }
+      }
+    }
+  },
+  "AlarmKind": {
+    "ENUM": {
+      "0": {
+        "Clock": "UNIT"
+      },
+      "1": {
+        "Snooze": "UNIT"
+      },
+      "2": {
+        "Other": "UNIT"
+      }
+    }
+  },
+  "Arm926Snapshot": {
+    "STRUCT": [
+      {
+        "regs": {
+          "TUPLEARRAY": {
+            "CONTENT": "U32",
+            "SIZE": 16
+          }
+        }
+      },
+      {
+        "pc": "U32"
+      },
+      {
+        "next": "U32"
+      },
+      {
+        "flow": "U8"
+      },
+      {
+        "thumb": "BOOL"
+      },
+      {
+        "cpsr": "U32"
+      },
+      {
+        "spsr": {
+          "TUPLEARRAY": {
+            "CONTENT": "U32",
+            "SIZE": 6
+          }
+        }
+      },
+      {
+        "bank13": {
+          "TUPLEARRAY": {
+            "CONTENT": "U32",
+            "SIZE": 6
+          }
+        }
+      },
+      {
+        "bank14": {
+          "TUPLEARRAY": {
+            "CONTENT": "U32",
+            "SIZE": 6
+          }
+        }
+      },
+      {
+        "usr8": {
+          "TUPLEARRAY": {
+            "CONTENT": "U32",
+            "SIZE": 5
+          }
+        }
+      },
+      {
+        "fiq8": {
+          "TUPLEARRAY": {
+            "CONTENT": "U32",
+            "SIZE": 5
+          }
+        }
+      },
+      {
+        "sctlr": "U32"
+      },
+      {
+        "ttbr": "U32"
+      },
+      {
+        "dacr": "U32"
+      },
+      {
+        "dfsr": "U32"
+      },
+      {
+        "ifsr": "U32"
+      },
+      {
+        "far": "U32"
+      },
+      {
+        "fcse": "U32"
+      },
+      {
+        "ctxid": "U32"
+      },
+      {
+        "c9": {
+          "TUPLEARRAY": {
+            "CONTENT": "U32",
+            "SIZE": 2
+          }
+        }
+      },
+      {
+        "c10": "U32"
+      },
+      {
+        "rd_perm": "U8"
+      },
+      {
+        "wr_perm": "U8"
+      },
+      {
+        "icount": "U64"
+      },
+      {
+        "poll_at": "U64"
+      },
+      {
+        "at_poll_point": "BOOL"
+      },
+      {
+        "polled": "BOOL"
+      },
+      {
+        "single": "BOOL"
+      },
+      {
+        "stored": "BOOL"
+      },
+      {
+        "idle_skip": "BOOL"
+      },
+      {
+        "wfi": "BOOL"
+      },
+      {
+        "insn_limit": "U64"
+      },
+      {
+        "limit": "U64"
+      },
+      {
+        "until": "U32"
+      },
+      {
+        "irq_line": "BOOL"
+      },
+      {
+        "stop": "BOOL"
+      },
+      {
+        "err": {
+          "OPTION": {
+            "TYPENAME": "uc_error"
+          }
+        }
+      }
+    ]
+  },
+  "Battery": {
+    "ENUM": {
+      "0": {
+        "Percent": {
+          "NEWTYPE": "U8"
+        }
+      },
+      "1": {
+        "Millivolts": {
+          "NEWTYPE": "U16"
+        }
+      }
+    }
+  },
+  "Bluetooth": {
+    "STRUCT": [
+      {
+        "address": {
+          "TUPLEARRAY": {
+            "CONTENT": "U8",
+            "SIZE": 6
+          }
+        }
+      },
+      {
+        "settings": {
+          "TYPENAME": "Settings"
+        }
+      },
+      {
+        "queue": {
+          "SEQ": {
+            "TUPLE": [
+              {
+                "TUPLEARRAY": {
+                  "CONTENT": "U64",
+                  "SIZE": 2
+                }
+              },
+              {
+                "SEQ": "U8"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "queued": "U64"
+      },
+      {
+        "inquiry": {
+          "OPTION": {
+            "TYPENAME": "Inquiry"
+          }
+        }
+      },
+      {
+        "links": {
+          "SEQ": {
+            "TYPENAME": "RemoteLink"
+          }
+        }
+      }
+    ]
+  },
+  "BluetoothAddress": {
+    "NEWTYPESTRUCT": {
+      "TUPLEARRAY": {
+        "CONTENT": "U8",
+        "SIZE": 6
+      }
+    }
+  },
+  "BluetoothChip": {
+    "STRUCT": [
+      {
+        "manufacturer": "U8"
+      },
+      {
+        "version": "U8"
+      },
+      {
+        "reset": "U32"
+      },
+      {
+        "host_wake": "U32"
+      },
+      {
+        "cts": "U32"
+      },
+      {
+        "cts_irq": "U32"
+      }
+    ]
+  },
+  "BluetoothPart": {
+    "STRUCT": [
+      {
+        "hz": {
+          "TYPENAME": "Hz"
+        }
+      },
+      {
+        "chip": {
+          "OPTION": {
+            "TYPENAME": "BluetoothChip"
+          }
+        }
+      },
+      {
+        "controller": {
+          "TYPENAME": "Bluetooth"
+        }
+      },
+      {
+        "adapter": "BOOL"
+      },
+      {
+        "running": "BOOL"
+      },
+      {
+        "clear_to_send": "BOOL"
+      },
+      {
+        "clear_at": {
+          "OPTION": "U64"
+        }
+      },
+      {
+        "answers": {
+          "SEQ": {
+            "TUPLE": [
+              "U64",
+              {
+                "SEQ": "U8"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "given": "U64"
+      },
+      {
+        "irq_enabled": "U32"
+      },
+      {
+        "irq_on_high": "U32"
+      }
+    ]
+  },
+  "BusTransfer": {
+    "STRUCT": [
+      {
+        "time": "U64"
+      },
+      {
+        "target": "U16"
+      },
+      {
+        "chip": {
+          "OPTION": "STR"
+        }
+      },
+      {
+        "read": "BOOL"
+      },
+      {
+        "acked": "BOOL"
+      },
+      {
+        "bytes": {
+          "SEQ": "U8"
+        }
+      }
+    ]
+  },
+  "Call": {
+    "STRUCT": [
+      {
+        "protocol": "U8"
+      },
+      {
+        "state": {
+          "TYPENAME": "State"
+        }
+      }
+    ]
+  },
+  "CallEvent": {
+    "ENUM": {
+      "0": {
+        "Dials": {
+          "NEWTYPE": "STR"
+        }
+      },
+      "1": {
+        "Rings": "UNIT"
+      },
+      "2": {
+        "Answers": "UNIT"
+      },
+      "3": {
+        "Ends": {
+          "NEWTYPE": "U8"
+        }
+      }
+    }
+  },
+  "CameraFrame": {
+    "STRUCT": [
+      {
+        "size": {
+          "TUPLEARRAY": {
+            "CONTENT": "U64",
+            "SIZE": 2
+          }
+        }
+      },
+      {
+        "rotation": "U32"
+      },
+      {
+        "luma": {
+          "SEQ": "U8"
+        }
+      },
+      {
+        "chroma": {
+          "SEQ": "U8"
+        }
+      }
+    ]
+  },
+  "CameraPart": {
+    "STRUCT": [
+      {
+        "size": {
+          "TUPLEARRAY": {
+            "CONTENT": "U64",
+            "SIZE": 2
+          }
+        }
+      },
+      {
+        "period": "U64"
+      },
+      {
+        "linger": "U64"
+      },
+      {
+        "regs": {
+          "TUPLEARRAY": {
+            "CONTENT": "U32",
+            "SIZE": 16
+          }
+        }
+      },
+      {
+        "status": "U32"
+      },
+      {
+        "next": "U64"
+      },
+      {
+        "wanted_until": "U64"
+      },
+      {
+        "frame": {
+          "TYPENAME": "CameraFrame"
+        }
+      }
+    ]
+  },
+  "Card": {
+    "STRUCT": [
+      {
+        "files": {
+          "SEQ": {
+            "TYPENAME": "File"
+          }
+        }
+      },
+      {
+        "directory": "U16"
+      },
+      {
+        "file": {
+          "OPTION": "U64"
+        }
+      },
+      {
+        "record": "U64"
+      },
+      {
+        "received": {
+          "SEQ": "U8"
+        }
+      },
+      {
+        "response": {
+          "SEQ": "U8"
+        }
+      },
+      {
+        "changes": "U64"
+      }
+    ]
+  },
+  "CardTransfer": {
+    "ENUM": {
+      "0": {
+        "None": "UNIT"
+      },
+      "1": {
+        "Read": {
+          "TUPLE": [
+            {
+              "SEQ": "U8"
+            },
+            "U64"
+          ]
+        }
+      },
+      "2": {
+        "Write": {
+          "STRUCT": [
+            {
+              "block": "U32"
+            },
+            {
+              "left": "U64"
+            },
+            {
+              "part": {
+                "SEQ": "U8"
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "CbusState": {
+    "STRUCT": [
+      {
+        "hz": {
+          "TYPENAME": "Hz"
+        }
+      },
+      {
+        "chips": {
+          "TYPENAME": "PowerChips"
+        }
+      },
+      {
+        "regs": {
+          "SEQ": {
+            "TUPLE": [
+              {
+                "TUPLEARRAY": {
+                  "CONTENT": "U32",
+                  "SIZE": 2
+                }
+              },
+              "U16"
+            ]
+          }
+        }
+      },
+      {
+        "data": "U32"
+      },
+      {
+        "now": "U64"
+      },
+      {
+        "clock_base": "U64"
+      },
+      {
+        "clock_set": "U64"
+      },
+      {
+        "interrupts": "U16"
+      },
+      {
+        "betty_interrupts": "U16"
+      },
+      {
+        "usb_power": "BOOL"
+      },
+      {
+        "full": "BOOL"
+      },
+      {
+        "millivolts": {
+          "OPTION": "U16"
+        }
+      },
+      {
+        "charger": "BOOL"
+      },
+      {
+        "headset": "U16"
+      },
+      {
+        "measured_at": {
+          "OPTION": "U64"
+        }
+      },
+      {
+        "power_key_up": "BOOL"
+      },
+      {
+        "power_key_used": "BOOL"
+      },
+      {
+        "powered_off": "BOOL"
+      },
+      {
+        "unsettled": {
+          "OPTION": {
+            "TYPENAME": "Unsettled"
+          }
+        }
+      },
+      {
+        "owed": "U64"
+      },
+      {
+        "sim_timer": {
+          "OPTION": "U64"
+        }
+      },
+      {
+        "sim_reader": "BOOL"
+      }
+    ]
+  },
+  "Cell": {
+    "STRUCT": [
+      {
+        "network": {
+          "TYPENAME": "Network"
+        }
+      },
+      {
+        "tuned": {
+          "TYPENAME": "Tuned"
+        }
+      },
+      {
+        "frame": "U64"
+      },
+      {
+        "wanted": "U8"
+      },
+      {
+        "assignments": {
+          "SEQ": {
+            "TUPLE": [
+              "U64",
+              {
+                "TUPLEARRAY": {
+                  "CONTENT": "U8",
+                  "SIZE": 23
+                }
+              }
+            ]
+          }
+        }
+      },
+      {
+        "link": {
+          "TYPENAME": "Link"
+        }
+      },
+      {
+        "mail": {
+          "OPTION": {
+            "TYPENAME": "Mail"
+          }
+        }
+      },
+      {
+        "takes_texts": "BOOL"
+      },
+      {
+        "sent": {
+          "OPTION": {
+            "TYPENAME": "Sent"
+          }
+        }
+      },
+      {
+        "page": {
+          "OPTION": "STR"
+        }
+      },
+      {
+        "settings": "U64"
+      },
+      {
+        "texts": {
+          "SEQ": {
+            "SEQ": "U8"
+          }
+        }
+      },
+      {
+        "delivered": {
+          "OPTION": {
+            "TYPENAME": "Result"
+          }
+        }
+      },
+      {
+        "ends": {
+          "OPTION": "U64"
+        }
+      },
+      {
+        "ready": "U64"
+      },
+      {
+        "takes_calls": "BOOL"
+      },
+      {
+        "call": {
+          "OPTION": {
+            "TYPENAME": "Call"
+          }
+        }
+      },
+      {
+        "call_events": {
+          "SEQ": {
+            "TYPENAME": "CallEvent"
+          }
+        }
+      },
+      {
+        "called": {
+          "OPTION": "U64"
+        }
+      },
+      {
+        "identity": {
+          "SEQ": "U8"
+        }
+      },
+      {
+        "packets": {
+          "TYPENAME": "Packets"
+        }
+      },
+      {
+        "gprs": {
+          "TYPENAME": "Gprs"
+        }
+      },
+      {
+        "asked": "U64"
+      },
+      {
+        "registered": "BOOL"
+      },
+      {
+        "clock": {
+          "OPTION": {
+            "TUPLE": [
+              "U64",
+              "U64",
+              "I8"
+            ]
+          }
+        }
+      },
+      {
+        "events": {
+          "SEQ": {
+            "TYPENAME": "Event"
+          }
+        }
+      }
+    ]
+  },
+  "Channel": {
+    "ENUM": {
+      "0": {
+        "Bcch": "UNIT"
+      },
+      "1": {
+        "Ccch": "UNIT"
+      },
+      "2": {
+        "Sdcch": "UNIT"
+      },
+      "3": {
+        "Sacch": "UNIT"
+      },
+      "4": {
+        "Packet": "UNIT"
+      }
+    }
+  },
+  "Chip": {
+    "ENUM": {
+      "0": {
+        "Small": {
+          "STRUCT": [
+            {
+              "pointer": "U8"
+            },
+            {
+              "regs": {
+                "TUPLEARRAY": {
+                  "CONTENT": "U8",
+                  "SIZE": 256
+                }
+              }
+            }
+          ]
+        }
+      },
+      "1": {
+        "Sensor": {
+          "NEWTYPE": {
+            "TYPENAME": "Sensor"
+          }
+        }
+      },
+      "2": {
+        "Tuner": {
+          "NEWTYPE": {
+            "TYPENAME": "Tuner"
+          }
+        }
+      }
+    }
+  },
+  "Clock": {
+    "STRUCT": [
+      {
+        "hz": {
+          "TYPENAME": "Hz"
+        }
+      },
+      {
+        "owed": "U64"
+      },
+      {
+        "setting": {
+          "TUPLE": [
+            "U64",
+            {
+              "OPTION": "U64"
+            }
+          ]
+        }
+      },
+      {
+        "done": {
+          "TUPLE": [
+            "U64",
+            {
+              "OPTION": "U64"
+            }
+          ]
+        }
+      },
+      {
+        "paid": "U64"
+      },
+      {
+        "status": {
+          "OPTION": {
+            "TYPENAME": "ClockAdvance"
+          }
+        }
+      },
+      {
+        "rest_until": "U64"
+      },
+      {
+        "time": {
+          "OPTION": {
+            "TUPLEARRAY": {
+              "CONTENT": "U64",
+              "SIZE": 2
+            }
+          }
+        }
+      },
+      {
+        "alarms": {
+          "OPTION": {
+            "SEQ": {
+              "TUPLE": [
+                {
+                  "TYPENAME": "AlarmKind"
+                },
+                "U64"
+              ]
+            }
+          }
+        }
+      },
+      {
+        "asked": "BOOL"
+      },
+      {
+        "right": {
+          "OPTION": {
+            "TUPLEARRAY": {
+              "CONTENT": "U64",
+              "SIZE": 3
+            }
+          }
+        }
+      },
+      {
+        "register": "U16"
+      }
+    ]
+  },
+  "ClockAdvance": {
+    "ENUM": {
+      "0": {
+        "Idle": "UNIT"
+      },
+      "1": {
+        "Kept": "UNIT"
+      },
+      "2": {
+        "Pending": "UNIT"
+      },
+      "3": {
+        "Done": {
+          "STRUCT": [
+            {
+              "seconds": "U64"
+            },
+            {
+              "missed": {
+                "OPTION": {
+                  "TYPENAME": "DateTime"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "4": {
+        "Unset": "UNIT"
+      },
+      "5": {
+        "Refused": "UNIT"
+      }
+    }
+  },
+  "Connection": {
+    "STRUCT": [
+      {
+        "dialogue": "U8"
+      },
+      {
+        "point": "U8"
+      },
+      {
+        "number": "U16"
+      },
+      {
+        "partial": {
+          "SEQ": "U8"
+        }
+      }
+    ]
+  },
+  "Cycle": {
+    "ENUM": {
+      "0": {
+        "Command": "UNIT"
+      },
+      "1": {
+        "Lock": "UNIT"
+      },
+      "2": {
+        "Erase": "UNIT"
+      },
+      "3": {
+        "Word": "UNIT"
+      },
+      "4": {
+        "Count": "UNIT"
+      },
+      "5": {
+        "Data": {
+          "TUPLE": [
+            "U64",
+            {
+              "SEQ": {
+                "TUPLE": [
+                  "U64",
+                  "U16"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "DateTime": {
+    "STRUCT": [
+      {
+        "year": "U16"
+      },
+      {
+        "month": "U8"
+      },
+      {
+        "day": "U8"
+      },
+      {
+        "hour": "U8"
+      },
+      {
+        "minute": "U8"
+      },
+      {
+        "second": "U8"
+      }
+    ]
+  },
+  "DmaState": {
+    "STRUCT": [
+      {
+        "one_shot": {
+          "TUPLEARRAY": {
+            "CONTENT": {
+              "TUPLEARRAY": {
+                "CONTENT": "U32",
+                "SIZE": 16
+              }
+            },
+            "SIZE": 6
+          }
+        }
+      },
+      {
+        "ring": {
+          "TUPLEARRAY": {
+            "CONTENT": {
+              "TUPLEARRAY": {
+                "CONTENT": "U32",
+                "SIZE": 4
+              }
+            },
+            "SIZE": 14
+          }
+        }
+      },
+      {
+        "started": {
+          "TUPLEARRAY": {
+            "CONTENT": "BOOL",
+            "SIZE": 6
+          }
+        }
+      },
+      {
+        "done_at": {
+          "TUPLEARRAY": {
+            "CONTENT": {
+              "OPTION": "U64"
+            },
+            "SIZE": 6
+          }
+        }
+      }
+    ]
+  },
+  "Down": {
+    "STRUCT": [
+      {
+        "next": "U8"
+      },
+      {
+        "done": "U64"
+      },
+      {
+        "open": "U8"
+      },
+      {
+        "asked": "U8"
+      },
+      {
+        "idle": "U8"
+      },
+      {
+        "complete": "BOOL"
+      }
+    ]
+  },
+  "DspPart": {
+    "STRUCT": [
+      {
+        "hz": {
+          "TYPENAME": "Hz"
+        }
+      },
+      {
+        "requests": {
+          "TYPENAME": "Requests"
+        }
+      },
+      {
+        "speech": {
+          "TYPENAME": "SpeechPart"
+        }
+      },
+      {
+        "call_sound": {
+          "TUPLE": [
+            "U8",
+            "BOOL"
+          ]
+        }
+      },
+      {
+        "radio": {
+          "OPTION": {
+            "TYPENAME": "Radio"
+          }
+        }
+      },
+      {
+        "link_at": {
+          "OPTION": "U64"
+        }
+      },
+      {
+        "rung": "BOOL"
+      },
+      {
+        "raised": "U32"
+      },
+      {
+        "outbox": {
+          "SEQ": {
+            "TUPLE": [
+              "U64",
+              {
+                "TYPENAME": "Out"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "shared": "U32"
+      },
+      {
+        "lent": {
+          "TYPENAME": "Lent"
+        }
+      },
+      {
+        "streams": {
+          "TUPLEARRAY": {
+            "CONTENT": {
+              "TYPENAME": "DspStream"
+            },
+            "SIZE": 4
+          }
+        }
+      },
+      {
+        "outputs": {
+          "OPTION": {
+            "SEQ": {
+              "TYPENAME": "SoundEvent"
+            }
+          }
+        }
+      }
+    ]
+  },
+  "DspStream": {
+    "STRUCT": [
+      {
+        "open": "BOOL"
+      },
+      {
+        "place": "U32"
+      },
+      {
+        "end": "U64"
+      },
+      {
+        "ahead": "U64"
+      },
+      {
+        "total": "U64"
+      },
+      {
+        "blocks": "U32"
+      },
+      {
+        "answer": {
+          "OPTION": {
+            "SEQ": "U8"
+          }
+        }
+      },
+      {
+        "shown": "U32"
+      }
+    ]
+  },
+  "Endpoint": {
+    "STRUCT": [
+      {
+        "fifo": {
+          "SEQ": "U8"
+        }
+      },
+      {
+        "read": "U64"
+      },
+      {
+        "enabled": "BOOL"
+      },
+      {
+        "acknowledged": "BOOL"
+      },
+      {
+        "halted": "BOOL"
+      }
+    ]
+  },
+  "Event": {
+    "ENUM": {
+      "0": {
+        "Block": {
+          "STRUCT": [
+            {
+              "channel": {
+                "TYPENAME": "Channel"
+              }
+            },
+            {
+              "frame": "U32"
+            },
+            {
+              "data": {
+                "TUPLEARRAY": {
+                  "CONTENT": "U8",
+                  "SIZE": 23
+                }
+              }
+            }
+          ]
+        }
+      },
+      "1": {
+        "Packet": {
+          "STRUCT": [
+            {
+              "frame": "U32"
+            },
+            {
+              "data": {
+                "SEQ": "U8"
+              }
+            }
+          ]
+        }
+      },
+      "2": {
+        "Turn": {
+          "NEWTYPE": {
+            "TYPENAME": "Channel"
+          }
+        }
+      }
+    }
+  },
+  "Fault": {
+    "STRUCT": [
+      {
+        "kind": {
+          "TYPENAME": "FaultKind"
+        }
+      },
+      {
+        "pc": "U32"
+      }
+    ]
+  },
+  "FaultKind": {
+    "ENUM": {
+      "0": {
+        "Fetch": "UNIT"
+      },
+      "1": {
+        "Access": {
+          "NEWTYPE": "U32"
+        }
+      },
+      "2": {
+        "Undefined": "UNIT"
+      }
+    }
+  },
+  "Faults": {
+    "STRUCT": [
+      {
+        "first": {
+          "OPTION": {
+            "TYPENAME": "Fault"
+          }
+        }
+      },
+      {
+        "count": "U32"
+      }
+    ]
+  },
+  "File": {
+    "STRUCT": [
+      {
+        "directory": "U16"
+      },
+      {
+        "id": "U16"
+      },
+      {
+        "record": "U64"
+      },
+      {
+        "writable": "BOOL"
+      },
+      {
+        "data": {
+          "SEQ": "U8"
+        }
+      }
+    ]
+  },
+  "Flash": {
+    "STRUCT": [
+      {
+        "blocks": {
+          "SEQ": {
+            "TUPLE": [
+              "U64",
+              {
+                "SEQ": "U8"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "command": {
+          "TYPENAME": "NorState"
+        }
+      }
+    ]
+  },
+  "Found": {
+    "ENUM": {
+      "0": {
+        "Ok": {
+          "NEWTYPE": "U32"
+        }
+      },
+      "1": {
+        "Err": {
+          "NEWTYPE": "U32"
+        }
+      }
+    }
+  },
+  "GpioState": {
+    "STRUCT": [
+      {
+        "outputs": "U32"
+      },
+      {
+        "function": "U32"
+      }
+    ]
+  },
+  "Gprs": {
+    "STRUCT": [
+      {
+        "connections": {
+          "MAP": {
+            "KEY": "U8",
+            "VALUE": {
+              "TYPENAME": "Connection"
+            }
+          }
+        }
+      },
+      {
+        "frames": {
+          "TUPLEARRAY": {
+            "CONTENT": "U16",
+            "SIZE": 16
+          }
+        }
+      },
+      {
+        "packets": {
+          "SEQ": {
+            "SEQ": "U8"
+          }
+        }
+      }
+    ]
+  },
+  "Hz": {
+    "NEWTYPESTRUCT": "U64"
+  },
+  "I2cState": {
+    "STRUCT": [
+      {
+        "regs": {
+          "TUPLEARRAY": {
+            "CONTENT": "U32",
+            "SIZE": 16
+          }
+        }
+      },
+      {
+        "stat": "U32"
+      },
+      {
+        "left": "U32"
+      },
+      {
+        "nack_at": {
+          "OPTION": "U64"
+        }
+      },
+      {
+        "nack_time": "U64"
+      },
+      {
+        "targets": {
+          "SEQ": {
+            "TYPENAME": "Target"
+          }
+        }
+      },
+      {
+        "log": "BOOL"
+      },
+      {
+        "transfers": {
+          "SEQ": {
+            "TYPENAME": "BusTransfer"
+          }
+        }
+      }
+    ]
+  },
+  "Identity": {
+    "STRUCT": [
+      {
+        "imei": {
+          "OPTION": {
+            "TYPENAME": "Imei"
+          }
+        }
+      },
+      {
+        "bluetooth": {
+          "OPTION": {
+            "TYPENAME": "BluetoothAddress"
+          }
+        }
+      },
+      {
+        "serial": {
+          "OPTION": {
+            "TUPLEARRAY": {
+              "CONTENT": "U8",
+              "SIZE": 9
+            }
+          }
+        }
+      },
+      {
+        "long_serial": {
+          "OPTION": {
+            "TUPLEARRAY": {
+              "CONTENT": "U8",
+              "SIZE": 15
+            }
+          }
+        }
+      }
+    ]
+  },
+  "Imei": {
+    "NEWTYPESTRUCT": {
+      "TUPLEARRAY": {
+        "CONTENT": "U8",
+        "SIZE": 15
+      }
+    }
+  },
+  "Input": {
+    "STRUCT": [
+      {
+        "keys": {
+          "SEQ": {
+            "TUPLE": [
+              {
+                "TYPENAME": "Key"
+              },
+              "BOOL"
+            ]
+          }
+        }
+      },
+      {
+        "held": {
+          "SEQ": {
+            "TYPENAME": "Key"
+          }
+        }
+      },
+      {
+        "pressed": {
+          "SEQ": {
+            "TUPLE": [
+              {
+                "TYPENAME": "Key"
+              },
+              "U64"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  "Inquiry": {
+    "STRUCT": [
+      {
+        "begin": "U64"
+      },
+      {
+        "end": "U64"
+      },
+      {
+        "access_code": {
+          "TUPLEARRAY": {
+            "CONTENT": "U8",
+            "SIZE": 3
+          }
+        }
+      },
+      {
+        "limit": "U8"
+      },
+      {
+        "found": {
+          "SEQ": {
+            "TUPLEARRAY": {
+              "CONTENT": "U8",
+              "SIZE": 6
+            }
+          }
+        }
+      }
+    ]
+  },
+  "IntcState": {
+    "STRUCT": [
+      {
+        "lines": {
+          "TUPLEARRAY": {
+            "CONTENT": "BOOL",
+            "SIZE": 226
+          }
+        }
+      },
+      {
+        "enabled": {
+          "TUPLEARRAY": {
+            "CONTENT": "BOOL",
+            "SIZE": 226
+          }
+        }
+      },
+      {
+        "masked": "U32"
+      }
+    ]
+  },
+  "Key": {
+    "ENUM": {
+      "0": {
+        "Digit": {
+          "NEWTYPE": "U8"
+        }
+      },
+      "1": {
+        "Star": "UNIT"
+      },
+      "2": {
+        "Hash": "UNIT"
+      },
+      "3": {
+        "Up": "UNIT"
+      },
+      "4": {
+        "Down": "UNIT"
+      },
+      "5": {
+        "Left": "UNIT"
+      },
+      "6": {
+        "Right": "UNIT"
+      },
+      "7": {
+        "Centre": "UNIT"
+      },
+      "8": {
+        "SoftLeft": "UNIT"
+      },
+      "9": {
+        "SoftRight": "UNIT"
+      },
+      "10": {
+        "Call": "UNIT"
+      },
+      "11": {
+        "End": "UNIT"
+      },
+      "12": {
+        "Menu": "UNIT"
+      },
+      "13": {
+        "Clear": "UNIT"
+      }
+    }
+  },
+  "KeypadState": {
+    "STRUCT": [
+      {
+        "matrix": {
+          "TYPENAME": "Matrix"
+        }
+      },
+      {
+        "lines": {
+          "SEQ": {
+            "TUPLEARRAY": {
+              "CONTENT": "U32",
+              "SIZE": 2
+            }
+          }
+        }
+      },
+      {
+        "outputs": "U32"
+      },
+      {
+        "inputs": "U32"
+      },
+      {
+        "pressed": "U64"
+      },
+      {
+        "mask": "U32"
+      },
+      {
+        "irq_enabled": "U32"
+      },
+      {
+        "irq_on_high": "U32"
+      },
+      {
+        "card": "BOOL"
+      },
+      {
+        "tuner": {
+          "TUPLE": [
+            "U32",
+            "BOOL",
+            "BOOL"
+          ]
+        }
+      }
+    ]
+  },
+  "LcdState": {
+    "STRUCT": [
+      {
+        "transfer": "U32"
+      },
+      {
+        "left": "U64"
+      },
+      {
+        "reads": "U32"
+      },
+      {
+        "command": "U8"
+      },
+      {
+        "params": {
+          "SEQ": "U8"
+        }
+      },
+      {
+        "columns": {
+          "TUPLEARRAY": {
+            "CONTENT": "U64",
+            "SIZE": 2
+          }
+        }
+      },
+      {
+        "rows": {
+          "TUPLEARRAY": {
+            "CONTENT": "U64",
+            "SIZE": 2
+          }
+        }
+      },
+      {
+        "at": "U64"
+      },
+      {
+        "frame": {
+          "SEQ": "U8"
+        }
+      },
+      {
+        "on": "BOOL"
+      },
+      {
+        "size": {
+          "TUPLEARRAY": {
+            "CONTENT": "U64",
+            "SIZE": 2
+          }
+        }
+      },
+      {
+        "id": {
+          "TUPLEARRAY": {
+            "CONTENT": "U8",
+            "SIZE": 3
+          }
+        }
+      },
+      {
+        "byte_cycles": "U64"
+      },
+      {
+        "received": "U64"
+      }
+    ]
+  },
+  "Lent": {
+    "NEWTYPESTRUCT": {
+      "SEQ": {
+        "TUPLEARRAY": {
+          "CONTENT": "U32",
+          "SIZE": 2
+        }
+      }
+    }
+  },
+  "Link": {
+    "STRUCT": [
+      {
+        "point": "U8"
+      },
+      {
+        "up": "BOOL"
+      },
+      {
+        "calling": "BOOL"
+      },
+      {
+        "queue": {
+          "SEQ": {
+            "TUPLE": [
+              {
+                "SEQ": "U8"
+              },
+              "BOOL"
+            ]
+          }
+        }
+      },
+      {
+        "sent": "BOOL"
+      },
+      {
+        "next_out": "U8"
+      },
+      {
+        "next_in": "U8"
+      },
+      {
+        "reply": {
+          "OPTION": {
+            "TUPLEARRAY": {
+              "CONTENT": "U8",
+              "SIZE": 23
+            }
+          }
+        }
+      },
+      {
+        "confirm": {
+          "OPTION": "U8"
+        }
+      },
+      {
+        "first": {
+          "SEQ": "U8"
+        }
+      },
+      {
+        "partial": {
+          "SEQ": "U8"
+        }
+      }
+    ]
+  },
+  "Mail": {
+    "STRUCT": [
+      {
+        "link": {
+          "TYPENAME": "Link"
+        }
+      },
+      {
+        "brought": "U8"
+      },
+      {
+        "brings": "BOOL"
+      },
+      {
+        "open": {
+          "OPTION": {
+            "TUPLEARRAY": {
+              "CONTENT": "U8",
+              "SIZE": 2
+            }
+          }
+        }
+      },
+      {
+        "answered": "BOOL"
+      },
+      {
+        "more": "U8"
+      }
+    ]
+  },
+  "Matrix": {
+    "STRUCT": [
+      {
+        "rows": {
+          "SEQ": "U32"
+        }
+      },
+      {
+        "columns": {
+          "SEQ": "U32"
+        }
+      },
+      {
+        "card": {
+          "OPTION": "U32"
+        }
+      }
+    ]
+  },
+  "Mixer": {
+    "STRUCT": [
+      {
+        "now": "U64"
+      },
+      {
+        "recording": "BOOL"
+      },
+      {
+        "place": "F64"
+      },
+      {
+        "music": {
+          "TYPENAME": "Stream"
+        }
+      },
+      {
+        "voice": {
+          "TYPENAME": "Stream"
+        }
+      },
+      {
+        "radio": {
+          "TYPENAME": "Stream"
+        }
+      },
+      {
+        "tones": {
+          "SEQ": {
+            "TYPENAME": "Tone"
+          }
+        }
+      },
+      {
+        "tone": {
+          "TYPENAME": "Tone"
+        }
+      },
+      {
+        "faded": "F64"
+      },
+      {
+        "phases": {
+          "TUPLEARRAY": {
+            "CONTENT": "F64",
+            "SIZE": 4
+          }
+        }
+      },
+      {
+        "within": "BOOL"
+      },
+      {
+        "vibra": "I16"
+      },
+      {
+        "still": "BOOL"
+      },
+      {
+        "quiet": "BOOL"
+      }
+    ]
+  },
+  "MmcPart": {
+    "STRUCT": [
+      {
+        "regs": {
+          "TUPLEARRAY": {
+            "CONTENT": "U32",
+            "SIZE": 32
+          }
+        }
+      },
+      {
+        "status": "U32"
+      },
+      {
+        "answer": {
+          "TUPLEARRAY": {
+            "CONTENT": "U16",
+            "SIZE": 8
+          }
+        }
+      },
+      {
+        "transfer": {
+          "TYPENAME": "CardTransfer"
+        }
+      }
+    ]
+  },
+  "Network": {
+    "STRUCT": [
+      {
+        "name": "STR"
+      },
+      {
+        "code": {
+          "TUPLEARRAY": {
+            "CONTENT": "U8",
+            "SIZE": 3
+          }
+        }
+      }
+    ]
+  },
+  "NorState": {
+    "STRUCT": [
+      {
+        "shift": "U32"
+      },
+      {
+        "status": {
+          "SEQ": "BOOL"
+        }
+      },
+      {
+        "cycle": {
+          "TYPENAME": "Cycle"
+        }
+      },
+      {
+        "erasing": "BOOL"
+      }
+    ]
+  },
+  "Out": {
+    "ENUM": {
+      "0": {
+        "Cell": {
+          "NEWTYPE": {
+            "TUPLEARRAY": {
+              "CONTENT": "U8",
+              "SIZE": 16
+            }
+          }
+        }
+      },
+      "1": {
+        "Long": {
+          "NEWTYPE": {
+            "SEQ": "U8"
+          }
+        }
+      }
+    }
+  },
+  "Output": {
+    "ENUM": {
+      "0": {
+        "Samples": {
+          "STRUCT": [
+            {
+              "voice": "BOOL"
+            },
+            {
+              "samples": {
+                "SEQ": "I16"
+              }
+            }
+          ]
+        }
+      },
+      "1": {
+        "Radio": {
+          "STRUCT": [
+            {
+              "samples": {
+                "SEQ": {
+                  "TUPLEARRAY": {
+                    "CONTENT": "I16",
+                    "SIZE": 2
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "2": {
+        "Cut": {
+          "STRUCT": [
+            {
+              "voice": "BOOL"
+            }
+          ]
+        }
+      },
+      "3": {
+        "Tone": {
+          "STRUCT": [
+            {
+              "level": "U16"
+            },
+            {
+              "quarter_hz": {
+                "TUPLEARRAY": {
+                  "CONTENT": "U16",
+                  "SIZE": 4
+                }
+              }
+            }
+          ]
+        }
+      },
+      "4": {
+        "Wave": {
+          "STRUCT": [
+            {
+              "quarter_hz": "U16"
+            },
+            {
+              "wave": {
+                "SEQ": "I16"
+              }
+            }
+          ]
+        }
+      },
+      "5": {
+        "Vibra": {
+          "STRUCT": [
+            {
+              "level": "I16"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "Pace": {
+    "STRUCT": [
+      {
+        "icount": "U64"
+      },
+      {
+        "time": "U64"
+      },
+      {
+        "percent": "U32"
+      }
+    ]
+  },
+  "Packets": {
+    "STRUCT": [
+      {
+        "queue": {
+          "SEQ": {
+            "SEQ": "U8"
+          }
+        }
+      },
+      {
+        "phone": {
+          "OPTION": "U32"
+        }
+      },
+      {
+        "up": {
+          "OPTION": {
+            "TYPENAME": "Up"
+          }
+        }
+      },
+      {
+        "down": {
+          "OPTION": {
+            "TYPENAME": "Down"
+          }
+        }
+      },
+      {
+        "called": "U8"
+      },
+      {
+        "wants_up": "BOOL"
+      },
+      {
+        "much": "BOOL"
+      },
+      {
+        "granted": "BOOL"
+      },
+      {
+        "courtesy": "U8"
+      },
+      {
+        "curious": "BOOL"
+      },
+      {
+        "ended": "BOOL"
+      }
+    ]
+  },
+  "PowerChips": {
+    "STRUCT": [
+      {
+        "ids": {
+          "TUPLEARRAY": {
+            "CONTENT": "U16",
+            "SIZE": 2
+          }
+        }
+      },
+      {
+        "irqs": {
+          "TUPLEARRAY": {
+            "CONTENT": "U32",
+            "SIZE": 2
+          }
+        }
+      },
+      {
+        "battery": {
+          "TUPLEARRAY": {
+            "CONTENT": "U16",
+            "SIZE": 3
+          }
+        }
+      },
+      {
+        "battery_levels": {
+          "SEQ": "U16"
+        }
+      }
+    ]
+  },
+  "Proving": {
+    "ENUM": {
+      "0": {
+        "OwnKey": "UNIT"
+      },
+      "1": {
+        "OwnPin": "UNIT"
+      },
+      "2": {
+        "Sent": "UNIT"
+      },
+      "3": {
+        "Proof": {
+          "NEWTYPE": {
+            "TUPLEARRAY": {
+              "CONTENT": "U8",
+              "SIZE": 16
+            }
+          }
+        }
+      },
+      "4": {
+        "Pin": {
+          "NEWTYPE": {
+            "SEQ": "U8"
+          }
+        }
+      }
+    }
+  },
+  "Radio": {
+    "STRUCT": [
+      {
+        "cell": {
+          "TYPENAME": "Cell"
+        }
+      },
+      {
+        "delay": "U64"
+      },
+      {
+        "cycles": "U64"
+      },
+      {
+        "level": "I8"
+      },
+      {
+        "reports": {
+          "OPTION": {
+            "TUPLE": [
+              "U8",
+              "U64"
+            ]
+          }
+        }
+      },
+      {
+        "slots": {
+          "OPTION": "U64"
+        }
+      },
+      {
+        "failed": {
+          "SEQ": {
+            "TUPLE": [
+              "U64",
+              "U16"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  "Ram": {
+    "STRUCT": [
+      {
+        "base": "U32"
+      },
+      {
+        "length": "U64"
+      },
+      {
+        "pages": {
+          "SEQ": {
+            "TUPLE": [
+              "U64",
+              {
+                "SEQ": "U8"
+              }
+            ]
+          }
+        }
+      }
+    ]
+  },
+  "Random": {
+    "STRUCT": [
+      {
+        "seed": {
+          "TUPLEARRAY": {
+            "CONTENT": "U8",
+            "SIZE": 32
+          }
+        }
+      },
+      {
+        "stream": "U64"
+      },
+      {
+        "word": "U128"
+      }
+    ]
+  },
+  "Range": {
+    "STRUCT": [
+      {
+        "start": "U32"
+      },
+      {
+        "end": "U32"
+      }
+    ]
+  },
+  "RapMachineCorePart": {
+    "STRUCT": [
+      {
+        "version": "U32"
+      },
+      {
+        "data": {
+          "TYPENAME": "Snapshot"
+        }
+      }
+    ]
+  },
+  "RapSnapshotPart": {
+    "STRUCT": [
+      {
+        "started": "BOOL"
+      },
+      {
+        "percent": "U32"
+      },
+      {
+        "device": {
+          "TYPENAME": "Shown"
+        }
+      },
+      {
+        "core": {
+          "TYPENAME": "RapMachineCorePart"
+        }
+      }
+    ]
+  },
+  "Remote": {
+    "STRUCT": [
+      {
+        "address": {
+          "TUPLEARRAY": {
+            "CONTENT": "U8",
+            "SIZE": 6
+          }
+        }
+      },
+      {
+        "class": {
+          "TUPLEARRAY": {
+            "CONTENT": "U8",
+            "SIZE": 3
+          }
+        }
+      },
+      {
+        "name": {
+          "SEQ": "U8"
+        }
+      },
+      {
+        "connectable": "BOOL"
+      },
+      {
+        "access_codes": {
+          "SEQ": {
+            "TUPLEARRAY": {
+              "CONTENT": "U8",
+              "SIZE": 3
+            }
+          }
+        }
+      }
+    ]
+  },
+  "RemoteLink": {
+    "STRUCT": [
+      {
+        "peer": {
+          "TUPLEARRAY": {
+            "CONTENT": "U8",
+            "SIZE": 6
+          }
+        }
+      },
+      {
+        "handle": "U16"
+      },
+      {
+        "stage": {
+          "TYPENAME": "Stage"
+        }
+      },
+      {
+        "proving": {
+          "OPTION": {
+            "TYPENAME": "Proving"
+          }
+        }
+      },
+      {
+        "patience": "U64"
+      },
+      {
+        "lost": "BOOL"
+      },
+      {
+        "held": "U16"
+      }
+    ]
+  },
+  "Request": {
+    "STRUCT": [
+      {
+        "message": {
+          "SEQ": "U8"
+        }
+      },
+      {
+        "state": {
+          "TYPENAME": "RequestState"
+        }
+      }
+    ]
+  },
+  "RequestState": {
+    "ENUM": {
+      "0": {
+        "Waiting": "UNIT"
+      },
+      "1": {
+        "At": {
+          "NEWTYPE": "U64"
+        }
+      },
+      "2": {
+        "Sent": "UNIT"
+      }
+    }
+  },
+  "Requests": {
+    "STRUCT": [
+      {
+        "open": {
+          "SEQ": {
+            "TYPENAME": "Request"
+          }
+        }
+      },
+      {
+        "serials": {
+          "SEQ": {
+            "SEQ": "U8"
+          }
+        }
+      },
+      {
+        "hardware": {
+          "SEQ": "U8"
+        }
+      },
+      {
+        "camera": "BOOL"
+      },
+      {
+        "calibrated": "BOOL"
+      },
+      {
+        "charger": "BOOL"
+      },
+      {
+        "clock": {
+          "TYPENAME": "Clock"
+        }
+      },
+      {
+        "up": "BOOL"
+      }
+    ]
+  },
+  "Result": {
+    "ENUM": {
+      "0": {
+        "Ok": {
+          "NEWTYPE": "UNIT"
+        }
+      },
+      "1": {
+        "Err": {
+          "NEWTYPE": "U8"
+        }
+      }
+    }
+  },
+  "Sensor": {
+    "STRUCT": [
+      {
+        "size": {
+          "TUPLEARRAY": {
+            "CONTENT": "U16",
+            "SIZE": 2
+          }
+        }
+      },
+      {
+        "regs": {
+          "SEQ": "U8"
+        }
+      },
+      {
+        "pointer": "U16"
+      }
+    ]
+  },
+  "Sent": {
+    "STRUCT": [
+      {
+        "to": "STR"
+      },
+      {
+        "report": {
+          "OPTION": "U8"
+        }
+      },
+      {
+        "text": {
+          "TYPENAME": "Text"
+        }
+      }
+    ]
+  },
+  "Settings": {
+    "STRUCT": [
+      {
+        "name": {
+          "TUPLEARRAY": {
+            "CONTENT": "U8",
+            "SIZE": 248
+          }
+        }
+      },
+      {
+        "class": {
+          "TUPLEARRAY": {
+            "CONTENT": "U8",
+            "SIZE": 3
+          }
+        }
+      },
+      {
+        "scan_enable": "U8"
+      },
+      {
+        "access_codes": {
+          "SEQ": {
+            "TUPLEARRAY": {
+              "CONTENT": "U8",
+              "SIZE": 3
+            }
+          }
+        }
+      },
+      {
+        "page_timeout": "U64"
+      },
+      {
+        "accept_timeout": "U64"
+      },
+      {
+        "secure": "BOOL"
+      },
+      {
+        "rssi": "BOOL"
+      },
+      {
+        "room": {
+          "OPTION": "U16"
+        }
+      },
+      {
+        "host_packets": "U16"
+      }
+    ]
+  },
+  "Shown": {
+    "STRUCT": [
+      {
+        "battery": {
+          "TYPENAME": "Battery"
+        }
+      },
+      {
+        "celsius": "I8"
+      },
+      {
+        "charger": "BOOL"
+      },
+      {
+        "headset": "BOOL"
+      },
+      {
+        "signal": {
+          "TYPENAME": "Signal"
+        }
+      }
+    ]
+  },
+  "Signal": {
+    "ENUM": {
+      "0": {
+        "Bars": {
+          "NEWTYPE": "U8"
+        }
+      },
+      "1": {
+        "Dbm": {
+          "NEWTYPE": "I8"
+        }
+      }
+    }
+  },
+  "SimState": {
+    "STRUCT": [
+      {
+        "card": {
+          "OPTION": {
+            "TYPENAME": "Card"
+          }
+        }
+      },
+      {
+        "regs": {
+          "TUPLEARRAY": {
+            "CONTENT": "U32",
+            "SIZE": 32
+          }
+        }
+      },
+      {
+        "now": "U64"
+      },
+      {
+        "byte": "U64"
+      },
+      {
+        "answer": {
+          "SEQ": "U8"
+        }
+      },
+      {
+        "arrived": {
+          "SEQ": "U8"
+        }
+      },
+      {
+        "next": "U64"
+      }
+    ]
+  },
+  "Snapshot": {
+    "STRUCT": [
+      {
+        "cpu": {
+          "TYPENAME": "Arm926Snapshot"
+        }
+      },
+      {
+        "flash": {
+          "TYPENAME": "Flash"
+        }
+      },
+      {
+        "ram": {
+          "SEQ": {
+            "TYPENAME": "Ram"
+          }
+        }
+      },
+      {
+        "code_changes": {
+          "SEQ": {
+            "TYPENAME": "Range"
+          }
+        }
+      },
+      {
+        "remap": "BOOL"
+      },
+      {
+        "last_fault": {
+          "OPTION": {
+            "TYPENAME": "Access"
+          }
+        }
+      },
+      {
+        "flash_changes": "U64"
+      },
+      {
+        "intc": {
+          "TYPENAME": "IntcState"
+        }
+      },
+      {
+        "timers": {
+          "TYPENAME": "TimersState"
+        }
+      },
+      {
+        "i2c": {
+          "TYPENAME": "I2cState"
+        }
+      },
+      {
+        "cbus": {
+          "TYPENAME": "CbusState"
+        }
+      },
+      {
+        "bluetooth": {
+          "TYPENAME": "BluetoothPart"
+        }
+      },
+      {
+        "dsp": {
+          "TYPENAME": "DspPart"
+        }
+      },
+      {
+        "lcd": {
+          "TYPENAME": "LcdState"
+        }
+      },
+      {
+        "keypad": {
+          "TYPENAME": "KeypadState"
+        }
+      },
+      {
+        "mmc": {
+          "TYPENAME": "MmcPart"
+        }
+      },
+      {
+        "sim": {
+          "TYPENAME": "SimState"
+        }
+      },
+      {
+        "camera": {
+          "OPTION": {
+            "TYPENAME": "CameraPart"
+          }
+        }
+      },
+      {
+        "dma": {
+          "TYPENAME": "DmaState"
+        }
+      },
+      {
+        "udc": {
+          "TYPENAME": "UdcState"
+        }
+      },
+      {
+        "pins": {
+          "TYPENAME": "GpioState"
+        }
+      },
+      {
+        "tearing": {
+          "TYPENAME": "TearingState"
+        }
+      },
+      {
+        "charging": "BOOL"
+      },
+      {
+        "irq_count": "U64"
+      },
+      {
+        "synthetic_drm_key": "BOOL"
+      },
+      {
+        "identity": {
+          "TYPENAME": "Identity"
+        }
+      },
+      {
+        "random": {
+          "OPTION": {
+            "TYPENAME": "Random"
+          }
+        }
+      },
+      {
+        "pace": {
+          "TYPENAME": "Pace"
+        }
+      },
+      {
+        "reset": "BOOL"
+      },
+      {
+        "faults": {
+          "TYPENAME": "Faults"
+        }
+      }
+    ]
+  },
+  "SoundEvent": {
+    "STRUCT": [
+      {
+        "at": "U64"
+      },
+      {
+        "output": {
+          "TYPENAME": "Output"
+        }
+      }
+    ]
+  },
+  "SpeechPart": {
+    "STRUCT": [
+      {
+        "frames": "U64"
+      },
+      {
+        "recording": {
+          "OPTION": {
+            "TUPLE": [
+              {
+                "TUPLEARRAY": {
+                  "CONTENT": "U8",
+                  "SIZE": 4
+                }
+              },
+              "U64",
+              "U64"
+            ]
+          }
+        }
+      },
+      {
+        "encoder": "BOOL"
+      },
+      {
+        "more": {
+          "OPTION": {
+            "TUPLE": [
+              {
+                "TUPLEARRAY": {
+                  "CONTENT": "U8",
+                  "SIZE": 4
+                }
+              },
+              "U64"
+            ]
+          }
+        }
+      },
+      {
+        "end": "U64"
+      },
+      {
+        "decoder": "BOOL"
+      }
+    ]
+  },
+  "StableStorage": {
+    "STRUCT": [
+      {
+        "version": "U32"
+      },
+      {
+        "model": "STR"
+      },
+      {
+        "fake_sim": "BOOL"
+      },
+      {
+        "fake_network": "BOOL"
+      },
+      {
+        "sim": {
+          "OPTION": {
+            "SEQ": "U8"
+          }
+        }
+      },
+      {
+        "clock": {
+          "TUPLEARRAY": {
+            "CONTENT": "U16",
+            "SIZE": 4
+          }
+        }
+      }
+    ]
+  },
+  "Stage": {
+    "ENUM": {
+      "0": {
+        "Calling": {
+          "NEWTYPE": "U64"
+        }
+      },
+      "1": {
+        "Called": {
+          "TUPLE": [
+            "U64",
+            "BOOL"
+          ]
+        }
+      },
+      "2": {
+        "Securing": "UNIT"
+      },
+      "3": {
+        "Open": {
+          "NEWTYPE": "U64"
+        }
+      }
+    }
+  },
+  "State": {
+    "ENUM": {
+      "0": {
+        "Coming": {
+          "NEWTYPE": "STR"
+        }
+      },
+      "1": {
+        "On": "UNIT"
+      },
+      "2": {
+        "Ending": "UNIT"
+      }
+    }
+  },
+  "Station": {
+    "STRUCT": [
+      {
+        "khz": "U32"
+      },
+      {
+        "name": "STR"
+      }
+    ]
+  },
+  "Stream": {
+    "STRUCT": [
+      {
+        "period": "U64"
+      },
+      {
+        "start": "U64"
+      },
+      {
+        "samples": {
+          "SEQ": {
+            "TUPLEARRAY": {
+              "CONTENT": "I16",
+              "SIZE": 2
+            }
+          }
+        }
+      }
+    ]
+  },
+  "Target": {
+    "STRUCT": [
+      {
+        "name": "STR"
+      },
+      {
+        "address": "U16"
+      },
+      {
+        "chip": {
+          "TYPENAME": "Chip"
+        }
+      }
+    ]
+  },
+  "TearingState": {
+    "STRUCT": [
+      {
+        "pin": {
+          "OPTION": {
+            "TUPLEARRAY": {
+              "CONTENT": "U32",
+              "SIZE": 2
+            }
+          }
+        }
+      },
+      {
+        "period": "U64"
+      },
+      {
+        "mask": "U32"
+      },
+      {
+        "enabled": "U32"
+      },
+      {
+        "pending": "U32"
+      },
+      {
+        "next": "U64"
+      }
+    ]
+  },
+  "Text": {
+    "STRUCT": [
+      {
+        "protocol": "U8"
+      },
+      {
+        "coding": "U8"
+      },
+      {
+        "header": "BOOL"
+      },
+      {
+        "length": "U8"
+      },
+      {
+        "data": {
+          "SEQ": "U8"
+        }
+      }
+    ]
+  },
+  "TimersState": {
+    "STRUCT": [
+      {
+        "hz": {
+          "TYPENAME": "Hz"
+        }
+      },
+      {
+        "now": "U64"
+      },
+      {
+        "load": "U32"
+      },
+      {
+        "loaded_at": "U64"
+      },
+      {
+        "armed": "BOOL"
+      },
+      {
+        "timer36_zero": {
+          "OPTION": "I64"
+        }
+      }
+    ]
+  },
+  "Tone": {
+    "STRUCT": [
+      {
+        "at": "U64"
+      },
+      {
+        "loudness": "F64"
+      },
+      {
+        "hz": {
+          "TUPLEARRAY": {
+            "CONTENT": "F64",
+            "SIZE": 4
+          }
+        }
+      },
+      {
+        "wave": {
+          "OPTION": {
+            "SEQ": "I16"
+          }
+        }
+      }
+    ]
+  },
+  "Tuned": {
+    "ENUM": {
+      "0": {
+        "Nothing": "UNIT"
+      },
+      "1": {
+        "Broadcast": "UNIT"
+      },
+      "2": {
+        "Common": "UNIT"
+      },
+      "3": {
+        "Dedicated": "UNIT"
+      },
+      "4": {
+        "Packet": "UNIT"
+      }
+    }
+  },
+  "Tuner": {
+    "STRUCT": [
+      {
+        "hz": {
+          "TYPENAME": "Hz"
+        }
+      },
+      {
+        "regs": {
+          "TUPLEARRAY": {
+            "CONTENT": "U8",
+            "SIZE": 256
+          }
+        }
+      },
+      {
+        "pointer": "U8"
+      },
+      {
+        "stations": {
+          "SEQ": {
+            "TYPENAME": "Station"
+          }
+        }
+      },
+      {
+        "due": {
+          "OPTION": {
+            "TUPLE": [
+              "U64",
+              {
+                "TYPENAME": "Found"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "now": "U64"
+      },
+      {
+        "rds": {
+          "SEQ": {
+            "TUPLEARRAY": {
+              "CONTENT": "U8",
+              "SIZE": 3
+            }
+          }
+        }
+      },
+      {
+        "part": "U64"
+      },
+      {
+        "group_at": "U64"
+      },
+      {
+        "letters": "U8"
+      }
+    ]
+  },
+  "UdcState": {
+    "STRUCT": [
+      {
+        "regs": {
+          "TUPLEARRAY": {
+            "CONTENT": "U32",
+            "SIZE": 68
+          }
+        }
+      },
+      {
+        "endpoints": {
+          "TUPLEARRAY": {
+            "CONTENT": {
+              "TUPLEARRAY": {
+                "CONTENT": {
+                  "TYPENAME": "Endpoint"
+                },
+                "SIZE": 16
+              }
+            },
+            "SIZE": 2
+          }
+        }
+      },
+      {
+        "request": {
+          "SEQ": "U8"
+        }
+      },
+      {
+        "addressing": "BOOL"
+      },
+      {
+        "dma_left": {
+          "TUPLEARRAY": {
+            "CONTENT": "U64",
+            "SIZE": 3
+          }
+        }
+      }
+    ]
+  },
+  "Unsettled": {
+    "STRUCT": [
+      {
+        "until": "U64"
+      },
+      {
+        "since": "U64"
+      },
+      {
+        "seconds": "U64"
+      },
+      {
+        "regs": {
+          "TUPLEARRAY": {
+            "CONTENT": "U16",
+            "SIZE": 2
+          }
+        }
+      },
+      {
+        "undo": {
+          "SEQ": {
+            "TUPLE": [
+              "U64",
+              {
+                "SEQ": "U8"
+              }
+            ]
+          }
+        }
+      }
+    ]
+  },
+  "Up": {
+    "STRUCT": [
+      {
+        "count": "U32"
+      },
+      {
+        "confirmed": "U32"
+      },
+      {
+        "turns": "U8"
+      },
+      {
+        "confirm": "BOOL"
+      },
+      {
+        "complete": "BOOL"
+      },
+      {
+        "asked": "U8"
+      },
+      {
+        "partial": {
+          "SEQ": "U8"
+        }
+      }
+    ]
+  },
+  "uc_error": {
+    "ENUM": {
+      "0": {
+        "OK": "UNIT"
+      },
+      "1": {
+        "NOMEM": "UNIT"
+      },
+      "2": {
+        "ARG": "UNIT"
+      },
+      "3": {
+        "READ_UNMAPPED": "UNIT"
+      },
+      "4": {
+        "WRITE_UNMAPPED": "UNIT"
+      },
+      "5": {
+        "FETCH_UNMAPPED": "UNIT"
+      },
+      "6": {
+        "INSN_INVALID": "UNIT"
+      },
+      "7": {
+        "EXCEPTION": "UNIT"
+      }
+    }
+  }
+}

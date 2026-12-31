@@ -259,6 +259,7 @@ enum Out {
 
 /// The DSP in one of the sample buffers. Times are on the sample clock.
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename = "DspStream")]
 struct Stream {
     open: bool,
     /// End of the blocks it was asked for, an offset in the buffer.
@@ -330,7 +331,16 @@ fn set_up((volume, muted): &mut (u8, bool), mut blocks: &[u8]) {
     }
 }
 
+/// Every variant of every saved type, traced for the schema of the whole phone.
+#[cfg(feature = "snapshot-schema")]
+pub(crate) fn snapshot_schema(tracer: &mut serde_reflection::Tracer) {
+    tracer.trace_simple_type::<Out>().unwrap();
+    tracer.trace_simple_type::<Stream>().unwrap();
+    tracer.trace_simple_type::<Saved>().unwrap();
+}
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename = "DspPart")]
 pub(crate) struct Saved {
     hz: Hz,
     requests: Requests,

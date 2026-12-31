@@ -80,6 +80,7 @@ const ENABLE: u32 = 0x8000;
 
 /// One transfer, from a start condition to the next stop or start.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename = "BusTransfer")]
 pub struct Transfer {
     /// Guest time.
     pub time: u64,
@@ -163,6 +164,17 @@ impl Target {
             Chip::Tuner(t) => t.write(byte),
         }
     }
+}
+
+/// Every variant of every saved type, traced for the schema of the whole phone.
+#[cfg(feature = "snapshot-schema")]
+pub(crate) fn snapshot_schema(tracer: &mut serde_reflection::Tracer) {
+    tracer.trace_simple_type::<Sensor>().unwrap();
+    tracer.trace_simple_type::<Tuner>().unwrap();
+    tracer.trace_simple_type::<Chip>().unwrap();
+    tracer.trace_simple_type::<Target>().unwrap();
+    tracer.trace_simple_type::<Transfer>().unwrap();
+    tracer.trace_simple_type::<I2cState>().unwrap();
 }
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
