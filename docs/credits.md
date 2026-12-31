@@ -60,6 +60,13 @@ Parts of these projects are in Nemu. Their licences ask to be named.
 - Copyright: Digitized data copyright (c) 2010 Google Corporation, with Reserved Font Arimo, Tinos and Cousine. Copyright (c) 2012 Red Hat, Inc., with Reserved Font Name Liberation.
 - What: outlines of letters and digits on the keys of the 3310, stretched: `docs/design/nhm5.svg`
 
+### Noto Sans
+
+- Link: https://github.com/notofonts/latin-greek-cyrillic
+- Licence: OFL-1.1
+- Copyright: Copyright 2022 The Noto Project Authors
+- What: outlines of letters and digits on the keys of the 3410, stretched: `docs/design/nhm2.svg`
+
 ## Thanks
 
 No code of these projects is in Nemu. What it knows from them is named where it is used.
@@ -201,8 +208,8 @@ No code of these projects is in Nemu. What it knows from them is named where it 
 ### Photographs on Wikimedia Commons
 
 - Link: https://commons.wikimedia.org
-- Licence: named for each picture in `docs/design/nhm5.md`
-- What: Smial, Michael Brandtner, Beamish4, Asimzb, Multicherry, Rtz and BosnaIHercegovinaYT photographed the 3310. The skin was measured on their pictures
+- Licence: named for each picture in `docs/design/nhm5.md` and `docs/design/nhm2.md`
+- What: Smial, Michael Brandtner, Beamish4, Asimzb, Multicherry, Rtz and BosnaIHercegovinaYT photographed the 3310; Erik Baas, Raimond Spekking, Koefbac and Yxyv the 3410. The skins were measured on their pictures
 
 ### LegacyProxy
 

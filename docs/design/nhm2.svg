@@ -1,0 +1,407 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Nokia 3410 (NHM-2), light blue with a white face: front skin for nemu. See nhm2.md.
+     10 units = 1 mm on the real phone (49 x 115 mm); the upper 14 units are room for the power key. -->
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     viewBox="0 0 490 1164" width="490" height="1164">
+  <defs>
+    <linearGradient id="face_top" gradientUnits="userSpaceOnUse" x1="0" y1="14" x2="0" y2="100">
+      <stop offset="0" stop-color="#b9b8bb"/>
+      <stop offset=".3" stop-color="#eceaeb"/>
+      <stop offset="1" stop-color="#e6e4e5"/>
+    </linearGradient>
+    <linearGradient id="bowl_edge" gradientUnits="userSpaceOnUse" x1="0" y1="93" x2="0" y2="710">
+      <stop offset="0" stop-color="#d0cdd0"/>
+      <stop offset=".12" stop-color="#d0cdd0"/>
+      <stop offset=".7" stop-color="#cfcccf"/>
+      <stop offset="1" stop-color="#a5a2a4"/>
+    </linearGradient>
+    <linearGradient id="silver" gradientUnits="objectBoundingBox" x1=".42" y1="0" x2=".58" y2="1">
+      <stop offset="0" stop-color="#dfdcd9"/>
+      <stop offset=".35" stop-color="#cdc9c5"/>
+      <stop offset=".7" stop-color="#aea8a2"/>
+      <stop offset="1" stop-color="#857e76"/>
+    </linearGradient>
+    <!-- the matt silver catches the light on the hump of each key and loses it between two -->
+    <radialGradient id="shine" gradientUnits="objectBoundingBox" cx=".5" cy=".5" r=".5">
+      <stop offset="0" stop-color="#fff" stop-opacity=".75"/>
+      <stop offset=".45" stop-color="#fff" stop-opacity=".45"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="dip" gradientUnits="objectBoundingBox" cx=".5" cy=".5" r=".5">
+      <stop offset="0" stop-color="#6e665c" stop-opacity=".42"/>
+      <stop offset="1" stop-color="#6e665c" stop-opacity="0"/>
+    </radialGradient>
+    <!-- a key that is down: dark, and fading out towards the edge of its touch area -->
+    <radialGradient id="down" gradientUnits="objectBoundingBox" cx=".5" cy=".5" r=".5">
+      <stop offset="0" stop-color="#1d1a15" stop-opacity=".46"/>
+      <stop offset=".6" stop-color="#1d1a15" stop-opacity=".34"/>
+      <stop offset="1" stop-color="#1d1a15" stop-opacity="0"/>
+    </radialGradient>
+    <!-- The lamps sit under the gaps between the columns, so the outer digits get a little less. -->
+    <linearGradient id="light" gradientUnits="userSpaceOnUse" x1="65" y1="0" x2="425" y2="0">
+      <stop offset="0" stop-color="#4b9b0d" stop-opacity=".7"/>
+      <stop offset=".22" stop-color="#4b9b0d"/>
+      <stop offset=".78" stop-color="#4b9b0d"/>
+      <stop offset="1" stop-color="#4b9b0d" stop-opacity=".7"/>
+    </linearGradient>
+    <path id="shape_shell" d="M245 14C175 14 120 18 85 27C57 34 42 47 34 64C24 90 21 120 15 160C6 225 0 320 0 420C0 560 4 660 9 750C15 840 25 950 35 1045C37 1075 41 1095 47 1112C55 1132 70 1146 95 1153C135 1161 185 1164 245 1164C305 1164 355 1161 395 1153C420 1146 435 1132 443 1112C449 1095 453 1075 455 1045C465 950 475 840 481 750C486 660 490 560 490 420C490 320 484 225 475 160C469 120 466 90 456 64C448 47 433 34 405 27C370 18 315 14 245 14Z"/>
+    <path id="shape_glass" d="M245 321C190 321 140 323 93 326.5C85 327 79 332 79 340C79 410 81 480 82.5 556C83 564 87 569 94 569C145 570.5 185 570 215 570.5C227 571 237 577 245 577C253 577 263 571 275 570.5C305 570 345 570.5 396 569C403 569 407 564 407.5 556C409 480 411 410 411 340C411 332 405 327 397 326.5C350 323 300 321 245 321Z"/>
+    <path id="shape_soft_left" d="M102 616C102 609.5 107 607.5 121 607C137 606.5 149 611 161 619C172 628 178 637 185 644.5C188 650 192 656 195 662C192 666 183 670 175 672C159 675.5 142 672 127 659C114 648 104 633 102 616Z"/>
+    <path id="shape_up" d="M245 624.5C225 624.5 207 632 191 648C193 653 195 659 198 664C211 679 228 687.5 245 687.5C262 687.5 279 679 292 664C295 659 297 653 299 648C283 632 265 624.5 245 624.5Z"/>
+    <path id="shape_soft_right" d="M388 616C388 609.5 383 607.5 369 607C353 606.5 341 611 329 619C318 628 312 637 305 644.5C302 650 298 656 295 662C298 666 307 670 315 672C331 675.5 348 672 363 659C376 648 386 633 388 616Z"/>
+    <path id="shape_call" d="M78 703C77 692 83 689 96 688.5C123 688 145 702 161 719C169 728 172 736 172 741.5C172 747 163 755 151 760C143 763 139 764.5 133 764.5C115 764 99 748 89 732C82 720 79 713 78 703Z"/>
+    <path id="shape_down" d="M245 719.5C233 719.5 221 721.5 210 726.5C201 731 194 738 194 742C194 747 202 758 210 763.5C221 770.5 233 773.5 245 773.5C257 773.5 269 770.5 280 763.5C288 758 296 747 296 742C296 738 289 731 280 726.5C269 721.5 257 719.5 245 719.5Z"/>
+    <path id="shape_end" d="M412 703C413 692 407 689 394 688.5C367 688 345 702 329 719C321 728 318 736 318 741.5C318 747 327 755 339 760C347 763 351 764.5 357 764.5C375 764 391 748 401 732C408 720 411 713 412 703Z"/>
+    <path id="shape_row_123" d="M245 797C221 797 201 801.5 179 801.5C129 801.5 114 770.5 85 770.5C67 770.5 60 776.5 60 792.5C60 820.5 82 840 113 840C139 840 147 833.5 169 833.5C195 833.5 201 857 245 857C289 857 295 833.5 321 833.5C343 833.5 351 840 377 840C408 840 430 820.5 430 792.5C430 776.5 423 770.5 405 770.5C376 770.5 361 801.5 311 801.5C289 801.5 269 797 245 797Z"/>
+    <path id="shape_row_456" d="M245 877.5C221 877.5 201 882 179 882C129 882 112.5 854.5 83.5 854.5C65.5 854.5 58.5 860.5 58.5 876.5C58.5 904.5 80.5 921.5 111.5 921.5C137.5 921.5 147 912 169 912C195 912 201 937.5 245 937.5C289 937.5 295 912 321 912C343 912 352.5 921.5 378.5 921.5C409.5 921.5 431.5 904.5 431.5 876.5C431.5 860.5 424.5 854.5 406.5 854.5C377.5 854.5 361 882 311 882C289 882 269 877.5 245 877.5Z"/>
+    <path id="shape_row_789" d="M245 958C221 958 201 963.5 179 963.5C129 963.5 122.5 938.5 93.5 938.5C75.5 938.5 68.5 944.5 68.5 960.5C68.5 988.5 90.5 1003 121.5 1003C147.5 1003 147 990 169 990C195 990 201 1017.5 245 1017.5C289 1017.5 295 990 321 990C343 990 342.5 1003 368.5 1003C399.5 1003 421.5 988.5 421.5 960.5C421.5 944.5 414.5 938.5 396.5 938.5C367.5 938.5 361 963.5 311 963.5C289 963.5 269 958 245 958Z"/>
+    <path id="shape_star" d="M86.5 1040C85 1029 95 1021 118 1021C137 1021 150 1030 161 1038C169 1044 174 1049 174 1053C174 1062 157 1077.5 131 1077.5C105 1077 88 1055 86.5 1040Z"/>
+    <path id="shape_0" d="M245 1038.5C217 1038.5 194 1055 194 1062C194 1069 217 1092 245 1092C273 1092 296 1069 296 1062C296 1055 273 1038.5 245 1038.5Z"/>
+    <path id="shape_hash" d="M403.5 1040C405 1029 395 1021 372 1021C353 1021 340 1030 329 1038C321 1044 316 1049 316 1053C316 1062 333 1077.5 359 1077.5C385 1077 402 1055 403.5 1040Z"/>
+    <clipPath id="clip_shell"><use xlink:href="#shape_shell"/></clipPath>
+    <clipPath id="clip_soft_left"><use xlink:href="#shape_soft_left"/></clipPath>
+    <clipPath id="clip_up"><use xlink:href="#shape_up"/></clipPath>
+    <clipPath id="clip_soft_right"><use xlink:href="#shape_soft_right"/></clipPath>
+    <clipPath id="clip_call"><use xlink:href="#shape_call"/></clipPath>
+    <clipPath id="clip_down"><use xlink:href="#shape_down"/></clipPath>
+    <clipPath id="clip_end"><use xlink:href="#shape_end"/></clipPath>
+    <clipPath id="clip_row_123"><use xlink:href="#shape_row_123"/></clipPath>
+    <clipPath id="clip_row_456"><use xlink:href="#shape_row_456"/></clipPath>
+    <clipPath id="clip_row_789"><use xlink:href="#shape_row_789"/></clipPath>
+    <clipPath id="clip_star"><use xlink:href="#shape_star"/></clipPath>
+    <clipPath id="clip_0"><use xlink:href="#shape_0"/></clipPath>
+    <clipPath id="clip_hash"><use xlink:href="#shape_hash"/></clipPath>
+    <!-- Legends, drawn once: black on the keys, bright in the group "lit". Digits and letters are
+         outlines of Noto Sans, stretched to the print of the real phone; see nhm2.md. -->
+    <g id="legends" stroke-linejoin="miter">
+      <g id="leg_1"><path stroke="none" d="M84.5 810H80.9V798.1Q80.9 797.4 80.9 796.2Q80.9 795 81 794.1Q80.9 794.2 80.5 794.7Q80.1 795.1 79.7 795.5L77.8 797.4L76 794.8L81.5 789.5H84.5Z"/><circle cx="98" cy="820.5" r="5.4" fill="none" stroke-width="2.2"/><circle cx="116" cy="820.5" r="5.4" fill="none" stroke-width="2.2"/><path d="M98 826L116 826" fill="none" stroke-width="2.2" stroke-linecap="butt"/></g>
+      <g id="leg_2"><path stroke="none" d="M234.2 839.7H220.1V836.7L225.1 831.6Q226.7 830 227.6 829Q228.5 827.9 229 827Q229.4 826.2 229.4 825.2Q229.4 824 228.7 823.4Q228 822.8 226.9 822.8Q225.8 822.8 224.6 823.3Q223.5 823.9 222.3 824.9L220 822.1Q220.9 821.3 221.9 820.7Q222.8 820 224.1 819.6Q225.4 819.2 227.2 819.2Q229.2 819.2 230.6 819.9Q232.1 820.7 232.9 821.9Q233.6 823.1 233.6 824.7Q233.6 826.4 233 827.7Q232.3 829.1 231 830.5Q229.8 831.8 228 833.5L225.4 835.9V836.1H234.2Z"/><path d="M243.9 827.3Q246 827.3 247.1 828.3Q248.2 829.3 248.2 831.4V839.7H246.5L246.1 838H246Q245.2 839 244.4 839.5Q243.6 839.9 242.1 839.9Q240.6 839.9 239.5 839Q238.5 838.1 238.5 836.2Q238.5 834.4 239.8 833.4Q241.2 832.4 244 832.3L245.9 832.3V831.6Q245.9 830.3 245.3 829.7Q244.7 829.2 243.7 829.2Q242.8 829.2 242 829.4Q241.2 829.7 240.5 830.1L239.8 828.3Q240.6 827.9 241.6 827.6Q242.7 827.3 243.9 827.3ZM244.3 833.9Q242.4 834 241.6 834.6Q240.9 835.2 240.9 836.2Q240.9 837.2 241.4 837.6Q241.9 838 242.8 838Q244.1 838 245 837.3Q245.9 836.5 245.9 834.9V833.8ZM253.9 826.6Q253.9 827.4 253.8 828Q253.8 828.7 253.8 829.1H253.9Q254.3 828.3 255.2 827.8Q256 827.3 257.4 827.3Q259.5 827.3 260.7 828.9Q262 830.5 262 833.6Q262 836.7 260.7 838.3Q259.4 839.9 257.3 839.9Q256 839.9 255.2 839.4Q254.3 838.9 253.9 838.2H253.7L253.3 839.7H251.6V822.5H253.9ZM256.8 829.3Q255.2 829.3 254.5 830.3Q253.9 831.3 253.9 833.5V833.6Q253.9 835.7 254.5 836.8Q255.1 837.9 256.9 837.9Q258.3 837.9 259 836.8Q259.7 835.7 259.7 833.6Q259.7 829.3 256.8 829.3ZM269.7 839.9Q268.1 839.9 266.8 839.3Q265.6 838.6 265 837.2Q264.3 835.8 264.3 833.7Q264.3 831.4 265 830Q265.7 828.6 267 827.9Q268.2 827.3 269.8 827.3Q270.7 827.3 271.6 827.5Q272.4 827.7 273 828L272.3 829.9Q271.8 829.7 271.1 829.5Q270.4 829.3 269.8 829.3Q266.6 829.3 266.6 833.6Q266.6 835.7 267.4 836.8Q268.2 837.9 269.7 837.9Q270.6 837.9 271.4 837.7Q272.1 837.5 272.8 837.1V839.2Q272.2 839.5 271.4 839.7Q270.7 839.9 269.7 839.9Z" stroke-width=".6"/></g>
+      <g id="leg_3"><path stroke="none" d="M412.3 793.6Q412.3 795.7 411.2 797Q410.2 798.2 408.6 798.7V798.8Q410.7 799 411.7 800.2Q412.8 801.4 412.8 803.4Q412.8 805.2 412.1 806.6Q411.3 808 409.8 808.8Q408.3 809.6 405.9 809.6Q403.1 809.6 401 808.5V804.9Q402.1 805.5 403.3 805.9Q404.5 806.2 405.5 806.2Q407.5 806.2 408.2 805.4Q409 804.6 409 803.2Q409 802.3 408.7 801.7Q408.3 801.2 407.4 800.9Q406.5 800.6 404.9 800.6H403.6V797.3H404.9Q406.5 797.3 407.3 796.9Q408.2 796.6 408.5 796Q408.8 795.4 408.8 794.6Q408.8 793.5 408.2 792.9Q407.6 792.3 406.3 792.3Q405.1 792.3 404.2 792.8Q403.3 793.3 402.7 793.7L401 790.8Q402 790 403.4 789.4Q404.7 788.8 406.6 788.8Q409.2 788.8 410.8 790.1Q412.3 791.3 412.3 793.6Z"/><path d="M364.2 827.9Q362.1 827.9 360.8 826.3Q359.5 824.8 359.5 821.6Q359.5 818.5 360.8 816.9Q362.1 815.3 364.3 815.3Q365.6 815.3 366.5 815.8Q367.3 816.3 367.9 817.1H368Q368 816.7 367.9 816.1Q367.9 815.5 367.9 815.1V810.5H370.2V827.7H368.3L368 826.1H367.9Q367.3 826.9 366.5 827.4Q365.6 827.9 364.2 827.9ZM364.8 826Q366.5 826 367.2 825Q367.9 824 367.9 822V821.7Q367.9 819.5 367.3 818.4Q366.6 817.3 364.8 817.3Q363.4 817.3 362.6 818.4Q361.9 819.6 361.9 821.7Q361.9 823.7 362.6 824.8Q363.4 826 364.8 826ZM378.5 815.3Q380.9 815.3 382.2 816.8Q383.6 818.2 383.6 820.8V822.1H375.6Q375.6 824 376.6 825Q377.5 826 379.2 826Q380.3 826 381.2 825.8Q382.1 825.5 383 825.1V827.1Q382.1 827.5 381.2 827.7Q380.3 827.9 379 827.9Q377.3 827.9 376 827.2Q374.7 826.5 373.9 825.1Q373.2 823.7 373.2 821.7Q373.2 819.6 373.9 818.2Q374.5 816.8 375.7 816Q376.9 815.3 378.5 815.3ZM378.6 817.1Q377.3 817.1 376.5 818Q375.8 818.8 375.6 820.3H381.2Q381.2 818.9 380.6 818Q379.9 817.1 378.6 817.1ZM392.3 817.3H389.4V827.7H387V817.3H385V816.2L387 815.5V814.7Q387 812.4 388.1 811.4Q389.1 810.4 391 810.4Q391.8 810.4 392.4 810.5Q393.1 810.7 393.5 810.8L392.9 812.6Q392.5 812.5 392.1 812.4Q391.6 812.3 391.1 812.3Q389.4 812.3 389.4 814.7V815.5H392.3Z" stroke-width=".6"/></g>
+      <g id="leg_4"><path stroke="none" d="M89 888H86.7V892.2H82.7V888H74.5V885L82.9 872H86.7V884.7H89ZM82.7 881.3Q82.7 880.6 82.7 879.7Q82.8 878.8 82.8 878Q82.9 877.2 82.9 876.9H82.8Q82.5 877.5 82.3 878Q82 878.5 81.6 879.1L78.1 884.7H82.7Z"/><path d="M98.5 894.6Q100.9 894.6 102.3 896.4H102.4L102.7 894.8H104.7V907.2Q104.7 909.8 103.3 911.1Q101.9 912.4 98.9 912.4Q96.2 912.4 94.4 911.7V909.5Q95.3 910 96.5 910.2Q97.6 910.5 99 910.5Q100.5 910.5 101.4 909.6Q102.2 908.8 102.2 907.3V906.9Q102.2 906.6 102.3 906.1Q102.3 905.6 102.3 905.4H102.2Q101 907.2 98.5 907.2Q96.1 907.2 94.8 905.6Q93.5 903.9 93.5 900.9Q93.5 898 94.8 896.3Q96.1 894.6 98.5 894.6ZM99 896.5Q97.6 896.5 96.8 897.7Q96 898.8 96 901Q96 905.3 99 905.3Q100.8 905.3 101.5 904.4Q102.3 903.4 102.3 901.4V900.9Q102.3 898.6 101.5 897.6Q100.8 896.5 99 896.5ZM110.9 894.4Q110.9 895 110.8 895.5Q110.8 896.1 110.8 896.5H110.9Q111.5 895.5 112.5 895Q113.5 894.6 114.7 894.6Q116.9 894.6 118 895.6Q119.2 896.7 119.2 899.1V907H116.8V899.4Q116.8 896.6 114.2 896.6Q112.3 896.6 111.6 897.7Q110.9 898.8 110.9 900.9V907H108.4V889.8H110.9ZM124.1 890.2Q124.7 890.2 125.1 890.5Q125.5 890.8 125.5 891.5Q125.5 892.3 125.1 892.6Q124.7 892.9 124.1 892.9Q123.5 892.9 123.1 892.6Q122.7 892.3 122.7 891.5Q122.7 890.8 123.1 890.5Q123.5 890.2 124.1 890.2ZM125.3 894.8V907H122.9V894.8Z" stroke-width=".6"/></g>
+      <g id="leg_5"><path stroke="none" d="M226.9 907.1Q228.7 907.1 230.2 907.8Q231.6 908.5 232.4 909.9Q233.2 911.2 233.2 913.2Q233.2 916.5 231.2 918.4Q229.2 920.3 225.3 920.3Q223.8 920.3 222.4 920Q221 919.7 220 919.2V915.5Q221 916 222.5 916.4Q223.9 916.8 225.2 916.8Q227 916.8 228 916Q229 915.2 229 913.6Q229 910.6 225 910.6Q224.3 910.6 223.4 910.7Q222.6 910.9 222 911L220.4 910.1L221.1 899.8H231.8V903.4H224.8L224.4 907.4Q224.9 907.3 225.4 907.2Q226 907.1 226.9 907.1Z"/><path d="M244.1 904.5Q244.1 903.8 244.5 903.5Q244.9 903.2 245.5 903.2Q246.1 903.2 246.5 903.5Q247 903.8 247 904.5Q247 905.3 246.5 905.6Q246.1 905.9 245.5 905.9Q244.9 905.9 244.5 905.6Q244.1 905.3 244.1 904.5ZM242.9 925.4Q242.3 925.4 241.8 925.4Q241.3 925.3 241 925.2V923.2Q241.4 923.3 241.7 923.4Q242.1 923.5 242.5 923.5Q243.3 923.5 243.8 923.1Q244.2 922.7 244.2 921.6V907.8H246.8V921.7Q246.8 923.4 245.9 924.4Q245 925.4 242.9 925.4ZM253.2 911.4Q253.2 911.9 253.1 912.5Q253.1 913.1 253.1 913.6H253.1Q253.4 913.3 253.9 912.7Q254.3 912.2 254.7 911.8L258.6 907.8H261.5L256.4 913L261.9 920H258.9L254.7 914.5L253.2 915.7V920H250.7V902.8H253.2ZM266.5 920H264V902.8H266.5Z" stroke-width=".6"/></g>
+      <g id="leg_6"><path stroke="none" d="M396 882.9Q396 881.2 396.2 879.5Q396.5 877.8 397.1 876.3Q397.7 874.8 398.8 873.6Q399.9 872.4 401.6 871.7Q403.3 871.1 405.7 871.1Q406.2 871.1 407 871.1Q407.7 871.2 408.3 871.3V874.7Q407.7 874.6 407.1 874.5Q406.5 874.4 405.9 874.4Q403.5 874.4 402.2 875.2Q400.9 876 400.4 877.4Q399.8 878.9 399.8 880.7H399.9Q400.5 879.7 401.5 879.1Q402.5 878.4 404.1 878.4Q406.6 878.4 408.1 880Q409.6 881.7 409.6 884.8Q409.6 888.1 407.8 889.9Q406.1 891.8 403 891.8Q401.1 891.8 399.5 890.8Q397.9 889.9 396.9 887.9Q396 886 396 882.9ZM403 888.4Q404.1 888.4 404.9 887.5Q405.7 886.6 405.7 884.8Q405.7 883.4 405 882.5Q404.4 881.7 403 881.7Q402.2 881.7 401.5 882.1Q400.8 882.5 400.4 883.1Q400 883.8 400 884.5Q400 885.4 400.4 886.3Q400.7 887.2 401.4 887.8Q402 888.4 403 888.4Z"/><path d="M360.6 893.8Q362.6 893.8 363.6 894.8Q364.6 895.9 364.6 898.3V906.2H362.3V898.6Q362.3 895.8 360.1 895.8Q358.5 895.8 357.8 896.8Q357.2 897.8 357.2 899.7V906.2H354.9V898.6Q354.9 895.8 352.7 895.8Q351 895.8 350.4 896.9Q349.8 898 349.8 900V906.2H347.5V894H349.3L349.6 895.6H349.8Q350.3 894.7 351.2 894.2Q352.1 893.8 353.2 893.8Q355.9 893.8 356.8 895.8H356.9Q357.5 894.7 358.5 894.3Q359.5 893.8 360.6 893.8ZM374 893.8Q376 893.8 377.1 894.8Q378.2 895.9 378.2 898.3V906.2H375.9V898.6Q375.9 895.8 373.5 895.8Q371.7 895.8 371 896.9Q370.3 898 370.3 900V906.2H368V894H369.9L370.2 895.7H370.3Q370.9 894.7 371.9 894.2Q372.8 893.8 374 893.8ZM392 900.1Q392 903.1 390.5 904.8Q389 906.4 386.5 906.4Q384.9 906.4 383.7 905.7Q382.4 904.9 381.7 903.5Q381 902.1 381 900.1Q381 897.1 382.5 895.4Q384 893.8 386.5 893.8Q388.1 893.8 389.4 894.5Q390.6 895.2 391.3 896.6Q392 898.1 392 900.1ZM383.4 900.1Q383.4 902.1 384.1 903.3Q384.9 904.5 386.5 904.5Q388.1 904.5 388.9 903.3Q389.6 902.1 389.6 900.1Q389.6 898 388.9 896.9Q388.1 895.7 386.5 895.7Q384.9 895.7 384.1 896.9Q383.4 898 383.4 900.1Z" stroke-width=".6"/></g>
+      <g id="leg_7"><path stroke="none" d="M84.8 975.8 92 959.2H82.5V955.6H96.3V958.3L89 975.8Z"/><path d="M103.8 973.6Q106 973.6 107.4 975.2Q108.8 976.7 108.8 979.9Q108.8 983 107.4 984.6Q106 986.2 103.7 986.2Q102.3 986.2 101.4 985.7Q100.5 985.2 100 984.5H99.8Q99.9 984.9 99.9 985.5Q100 986.1 100 986.5V991.4H97.5V973.8H99.5L99.8 975.4H100Q100.5 974.7 101.4 974.1Q102.3 973.6 103.8 973.6ZM103.1 975.6Q101.4 975.6 100.7 976.5Q100 977.5 100 979.5V979.9Q100 982 100.6 983.1Q101.3 984.2 103.2 984.2Q104.7 984.2 105.5 983Q106.2 981.8 106.2 979.8Q106.2 977.9 105.5 976.7Q104.7 975.6 103.1 975.6ZM120 986.2Q120 985.8 120.1 985.3Q120.1 984.8 120.2 984.4H120Q119.5 985.2 118.6 985.7Q117.7 986.2 116.2 986.2Q114 986.2 112.6 984.6Q111.2 983.1 111.2 979.9Q111.2 976.8 112.6 975.2Q114 973.6 116.3 973.6Q117.7 973.6 118.6 974.1Q119.5 974.7 120.1 975.4H120.2L120.5 973.8H122.5V991.4H120ZM116.9 984.3Q118.6 984.3 119.4 983.3Q120.1 982.3 120.1 980.4V979.9Q120.1 977.8 119.4 976.6Q118.7 975.5 116.8 975.5Q115.3 975.5 114.5 976.7Q113.8 977.9 113.8 980Q113.8 982 114.5 983.1Q115.3 984.3 116.9 984.3ZM132.5 973.6Q133.3 973.6 133.9 973.7L133.6 976Q133.3 975.9 133 975.8Q132.6 975.8 132.2 975.8Q131.4 975.8 130.6 976.2Q129.8 976.7 129.3 977.5Q128.8 978.4 128.8 979.6V986H126.3V973.8H128.3L128.6 976H128.7Q129.3 975 130.2 974.3Q131.2 973.6 132.5 973.6ZM144.5 982.6Q144.5 984.3 143.2 985.3Q141.8 986.2 139.4 986.2Q138.1 986.2 137.1 986Q136.2 985.8 135.4 985.5V983.4Q136.2 983.8 137.3 984.1Q138.4 984.3 139.4 984.3Q140.9 984.3 141.5 983.9Q142.1 983.5 142.1 982.8Q142.1 982.3 141.9 982Q141.6 981.7 141 981.3Q140.3 981 139.1 980.5Q137.9 980.1 137.1 979.6Q136.3 979.2 135.8 978.5Q135.4 977.9 135.4 976.9Q135.4 975.3 136.7 974.4Q138 973.6 140.2 973.6Q141.3 973.6 142.3 973.8Q143.3 974 144.3 974.4L143.5 976.2Q142.7 975.9 141.8 975.7Q140.9 975.4 140.1 975.4Q138.9 975.4 138.3 975.8Q137.7 976.1 137.7 976.7Q137.7 977.2 138 977.5Q138.3 977.8 139 978.1Q139.7 978.5 140.8 978.9Q142 979.3 142.8 979.8Q143.6 980.3 144.1 980.9Q144.5 981.6 144.5 982.6Z" stroke-width=".6"/></g>
+      <g id="leg_8"><path stroke="none" d="M226.1 978.2Q227.9 978.2 229.3 978.7Q230.8 979.2 231.7 980.3Q232.6 981.4 232.6 983Q232.6 984.8 231.5 986Q230.5 987.2 228.9 987.9Q230 988.5 231 989.3Q232 990 232.6 991Q233.2 992 233.2 993.4Q233.2 995 232.3 996.3Q231.4 997.5 229.8 998.2Q228.2 998.9 226.1 998.9Q222.7 998.9 220.9 997.4Q219 996 219 993.5Q219 991.4 220.1 990.1Q221.3 988.8 222.9 988.1Q221.5 987.2 220.6 986Q219.6 984.8 219.6 983Q219.6 981.4 220.5 980.3Q221.4 979.2 222.9 978.7Q224.4 978.2 226.1 978.2ZM226.1 981.3Q225 981.3 224.3 981.8Q223.6 982.3 223.6 983.3Q223.6 984.4 224.4 985Q225.1 985.7 226.1 986.2Q227.1 985.7 227.8 985.1Q228.6 984.4 228.6 983.3Q228.6 982.3 227.9 981.8Q227.2 981.3 226.1 981.3ZM223 993.2Q223 994.3 223.7 995Q224.5 995.7 226.1 995.7Q227.6 995.7 228.4 995.1Q229.2 994.4 229.2 993.3Q229.2 992.5 228.8 991.9Q228.3 991.3 227.7 990.9Q227 990.4 226.3 990L225.9 989.8Q224.6 990.4 223.8 991.2Q223 992.1 223 993.2Z"/><path d="M243.2 996.9Q243.7 996.9 244.2 996.8Q244.6 996.7 245 996.6V998.4Q244.6 998.6 244 998.7Q243.3 998.8 242.7 998.8Q241.7 998.8 240.9 998.5Q240.1 998.1 239.6 997.3Q239.2 996.5 239.2 995V988.2H237.5V987.1L239.2 986.2L240.1 983.7H241.5V986.4H244.9V988.2H241.5V994.9Q241.5 995.9 242 996.4Q242.4 996.9 243.2 996.9ZM257.6 986.4V998.6H255.7L255.4 997H255.3Q254.7 997.9 253.7 998.4Q252.7 998.8 251.5 998.8Q249.5 998.8 248.3 997.8Q247.2 996.7 247.2 994.4V986.4H249.6V994Q249.6 996.9 252 996.9Q253.8 996.9 254.5 995.7Q255.2 994.6 255.2 992.6V986.4ZM263.9 998.6 259.4 986.4H261.9L264.3 993.6Q264.5 994.2 264.8 995.1Q265 995.9 265.1 996.4H265.2Q265.3 995.9 265.6 995.1Q265.8 994.2 266.1 993.6L268.5 986.4H271L266.5 998.6Z" stroke-width=".6"/></g>
+      <g id="leg_9"><path stroke="none" d="M404 962.6Q404 964.4 403.8 966.1Q403.5 967.8 402.9 969.3Q402.3 970.8 401.2 972Q400.1 973.2 398.5 973.8Q396.8 974.5 394.4 974.5Q393.8 974.5 393.1 974.4Q392.3 974.4 391.8 974.3V970.9Q392.4 971 393 971.1Q393.6 971.1 394.1 971.1Q396.5 971.1 397.8 970.3Q399.1 969.5 399.7 968.1Q400.2 966.7 400.3 964.8H400.1Q399.6 965.8 398.6 966.5Q397.7 967.2 395.9 967.2Q393.4 967.2 392 965.5Q390.5 963.9 390.5 960.8Q390.5 957.5 392.3 955.7Q394 953.8 397 953.8Q399 953.8 400.5 954.7Q402.1 955.7 403.1 957.6Q404 959.6 404 962.6ZM397.1 957.2Q395.9 957.2 395.2 958.1Q394.4 958.9 394.4 960.7Q394.4 962.2 395.1 963.1Q395.7 963.9 397 963.9Q397.9 963.9 398.6 963.5Q399.2 963.1 399.6 962.4Q400 961.8 400 961.1Q400 960.2 399.7 959.3Q399.3 958.4 398.7 957.8Q398.1 957.2 397.1 957.2Z"/><path d="M343.5 979.4Q343.3 978.8 343.1 978Q342.9 977.3 342.8 976.6Q342.6 975.9 342.5 975.5H342.4Q342.4 975.9 342.2 976.6Q342 977.3 341.9 978.1Q341.7 978.8 341.5 979.4L339.6 985.5H336.9L333.5 973.3H336L337.6 979.5Q337.8 980.4 338.1 981.5Q338.3 982.6 338.4 983.2H338.5Q338.5 982.8 338.7 982.2Q338.8 981.6 338.9 980.9Q339.1 980.3 339.2 979.9L341.2 973.3H343.9L345.8 979.9Q345.9 980.3 346.1 980.9Q346.3 981.6 346.4 982.2Q346.5 982.8 346.5 983.2H346.6Q346.7 982.8 346.8 982.2Q346.9 981.6 347.1 980.8Q347.3 980.1 347.4 979.5L349.1 973.3H351.5L348.1 985.5H345.3ZM356.5 979.3 352.3 973.3H355.1L358 977.7L361 973.3H363.7L359.5 979.3L363.9 985.5H361.2L358 980.8L354.9 985.5H352.1ZM364.3 973.3H366.9L369.5 980.2Q369.8 981 370 981.8Q370.2 982.5 370.3 983.2H370.4Q370.6 982.7 370.8 981.9Q371.1 981 371.3 980.2L373.8 973.3H376.4L371.1 987Q370.4 988.8 369.4 989.9Q368.3 990.9 366.4 990.9Q365.8 990.9 365.4 990.9Q365 990.8 364.7 990.8V988.8Q364.9 988.9 365.3 988.9Q365.6 989 366 989Q367.1 989 367.7 988.4Q368.4 987.8 368.7 986.8L369.2 985.5ZM386.5 985.5H377.2V984L383.6 975.2H377.6V973.3H386.3V975L380.1 983.6H386.5Z" stroke-width=".6"/></g>
+      <g id="leg_star"><path d="M103.5 1035.5L103.5 1053.5M95.6 1040L111.4 1049M95.6 1049L111.4 1040" fill="none" stroke-width="3.2" stroke-linecap="butt"/><path d="M120.3 1058L136.7 1058M128.5 1050.5L128.5 1065.5" fill="none" stroke-width="2.8" stroke-linecap="butt"/></g>
+      <g id="leg_0"><path stroke="none" d="M234.2 1067.2Q234.2 1070.5 233.5 1072.8Q232.8 1075.1 231.2 1076.3Q229.6 1077.6 226.9 1077.6Q223.2 1077.6 221.4 1074.8Q219.7 1072.1 219.7 1067.2Q219.7 1063.9 220.4 1061.6Q221.1 1059.3 222.7 1058Q224.3 1056.8 226.9 1056.8Q230.7 1056.8 232.4 1059.5Q234.2 1062.3 234.2 1067.2ZM224.1 1067.2Q224.1 1070.7 224.7 1072.4Q225.3 1074.1 226.9 1074.1Q228.6 1074.1 229.2 1072.4Q229.8 1070.7 229.8 1067.2Q229.8 1063.8 229.2 1062Q228.6 1060.2 226.9 1060.2Q225.3 1060.2 224.7 1062Q224.1 1063.8 224.1 1067.2Z"/><path d="M241.5 1070L241.5 1075.8L264.5 1075.8L264.5 1070" fill="none" stroke-width="2.4" stroke-linecap="butt"/></g>
+      <g id="leg_hash"><path d="M373.8 1054L383.2 1035.5M381.8 1054L391.2 1035.5M372.6 1041.4L392 1041.4M370.4 1048.2L389.8 1048.2" fill="none" stroke-width="2.3" stroke-linecap="butt"/><path d="M344.5 1064L344.5 1056.8L339.5 1056.8L350.5 1050L361.5 1056.8L356.5 1056.8L356.5 1064Z" fill="none" stroke-width="2.3" stroke-linecap="butt"/></g>
+    </g>
+  </defs>
+
+  <g id="body">
+    <!-- foot of the power key: it reaches the upper edge, so that the body fills the viewBox -->
+    <path fill="#0c0e13" d="M145 22Q245 -22 345 22Z"/>
+    <use xlink:href="#shape_shell" fill="#98abb2"/>
+    <g clip-path="url(#clip_shell)">
+      <!-- the shell is round at the edge: bright where it turns, dark outside -->
+      <g fill="none">
+        <use xlink:href="#shape_shell" stroke="#b9c8ce" stroke-opacity=".12" stroke-width="56"/>
+        <use xlink:href="#shape_shell" stroke="#b9c8ce" stroke-opacity=".13" stroke-width="52"/>
+        <use xlink:href="#shape_shell" stroke="#b9c8ce" stroke-opacity=".14" stroke-width="48"/>
+        <use xlink:href="#shape_shell" stroke="#b9c8ce" stroke-opacity=".16" stroke-width="44"/>
+        <use xlink:href="#shape_shell" stroke="#b9c8ce" stroke-opacity=".2" stroke-width="40"/>
+        <use xlink:href="#shape_shell" stroke="#b9c8ce" stroke-opacity=".24" stroke-width="36"/>
+        <use xlink:href="#shape_shell" stroke="#a9bac1" stroke-opacity=".3" stroke-width="31"/>
+        <use xlink:href="#shape_shell" stroke="#9dafb7" stroke-opacity=".35" stroke-width="27"/>
+        <use xlink:href="#shape_shell" stroke="#92a5ad" stroke-opacity=".4" stroke-width="23"/>
+        <use xlink:href="#shape_shell" stroke="#879aa2" stroke-opacity=".4" stroke-width="19"/>
+        <use xlink:href="#shape_shell" stroke="#7c8f97" stroke-opacity=".4" stroke-width="15"/>
+        <use xlink:href="#shape_shell" stroke="#72858d" stroke-opacity=".45" stroke-width="11"/>
+        <use xlink:href="#shape_shell" stroke="#687a82" stroke-opacity=".5" stroke-width="7"/>
+        <use xlink:href="#shape_shell" stroke="#5b6c73" stroke-opacity=".6" stroke-width="3"/>
+      </g>
+      <!-- the white face, its seam, and the edge of the bowl in it -->
+      <path fill="url(#face_top)" stroke="#23282a" stroke-width="2.4" d="M245 0C195 0 135 0 87 0C85 10 83 20 81 30C69 66 44 170 35 230C28 280 24 350 26 407C28 470 40 535 57 600C71 640 90 670 106 689C130 715 150 732 173 741C195 749 220 752 245 752C270 752 295 749 317 741C340 732 360 715 384 689C400 670 419 640 433 600C450 535 462 470 464 407C466 350 462 280 455 230C446 170 421 66 409 30C407 20 405 10 403 0C355 0 295 0 245 0Z"/>
+      <path fill="none" stroke="#fff" stroke-width="3" stroke-opacity=".7" d="M245 93C175 93 125 98 99 112C77 124 69 145 63 180C49 260 38 340 39 407C41 470 55 540 75 590C100 645 160 710 245 710C330 710 390 645 415 590C435 540 449 470 451 407C452 340 441 260 427 180C421 145 413 124 391 112C365 98 315 93 245 93Z" transform="translate(0 2.6)"/>
+      <path fill="none" stroke="url(#bowl_edge)" stroke-width="2.6" d="M245 93C175 93 125 98 99 112C77 124 69 145 63 180C49 260 38 340 39 407C41 470 55 540 75 590C100 645 160 710 245 710C330 710 390 645 415 590C435 540 449 470 451 407C452 340 441 260 427 180C421 145 413 124 391 112C365 98 315 93 245 93Z"/>
+      <path fill="#2b3336" d="M238 1164C242 1162 243 1155 245 1155C247 1155 248 1162 252 1164Z"/>
+    </g>
+  </g>
+
+  <g id="earpiece" fill="#141313">
+    <circle cx="154.7" cy="167.5" r="5"/>
+    <circle cx="211.3" cy="147.5" r="5"/>
+    <circle cx="278.7" cy="147.5" r="5"/>
+    <circle cx="335.3" cy="167.5" r="5"/>
+    <path d="M234.5 181C234.5 178.5 238 177.6 245 177.6C252 177.6 255.5 178.5 255.5 181C255.5 185 251 188.3 245 188.3C239 188.3 234.5 185 234.5 181Z"/>
+  </g>
+  <g id="logo">
+    <!-- Nokia's logotype as in "Nokia wordmark.svg" on Wikimedia Commons (public domain there). -->
+    <g id="nokia" fill="#1b1a1a" transform="translate(175.5 249.6) scale(.1741 .1665)">
+      <path d="M38.52 133.18H0V2.18H66.62L143.05 99.98V2.18H181.57V133.18H116.3L38.52 33.71V133.18"/>
+      <path d="M365.87 92.67C365.87 110.88 362.65 117.16 357.32 123.18C349.15 132.14 337.26 134.84 314.35 134.84L248.58 134.84C225.67 134.84 213.76 132.14 205.6 123.18C200.27 117.16 197.05 110.88 197.05 92.67L197.05 42.17C197.05 23.97 200.27 17.7 205.6 11.67C213.77 2.7 225.67 0 248.58 0L314.35 0C337.26 0 349.15 2.7 357.32 11.67C362.65 17.7 365.87 23.97 365.87 42.17L365.87 92.67M312.73 101.65C321.53 101.65 324.63 101.13 326.74 99.21C328.71 97.42 329.58 95.11 329.58 87.41L329.58 47.43C329.58 39.73 328.71 37.44 326.74 35.64C324.63 33.71 321.53 33.2 312.73 33.2L250.19 33.2C241.39 33.2 238.29 33.71 236.19 35.64C234.21 37.44 233.34 39.73 233.34 47.43L233.34 87.41C233.34 95.11 234.21 97.42 236.19 99.21C238.29 101.13 241.39 101.65 250.19 101.65L312.73 101.65V101.65"/>
+      <path d="M421.85 2.18V133.18H381.6V2.18H421.85M489.85 2.18H542.99L471.27 63.45 552.16 133.18H495.3L421.85 64.86 489.85 2.18"/>
+      <path d="M559.58 2.18H599.84V133.18H559.58"/>
+      <path d="M753.31 133.18 741.4 110.36H663.51L651.74 133.17H607.27L678.62 2.18H728.66L800 133.18H753.31M677.5 81.91H727.55L702.52 34.48 677.5 81.91"/>
+    </g>
+  </g>
+
+  <!-- The display. Nemu draws into "screen": 96 x 65 dots in the middle, 7 dots free on every side.
+       "screen_frame" lies over it and gives the glass its shape: it covers the lowest four of them,
+       except in the point at the middle. -->
+  <rect id="screen" x="76.7" y="320.5" width="336.6" height="262.3" fill="#8a9184"/>
+  <g id="screen_frame">
+    <path fill="#e6e4e5" fill-rule="evenodd" d="M74 317H416V585H74ZM245 321C190 321 140 323 93 326.5C85 327 79 332 79 340C79 410 81 480 82.5 556C83 564 87 569 94 569C145 570.5 185 570 215 570.5C227 571 237 577 245 577C253 577 263 571 275 570.5C305 570 345 570.5 396 569C403 569 407 564 407.5 556C409 480 411 410 411 340C411 332 405 327 397 326.5C350 323 300 321 245 321Z"/>
+    <use xlink:href="#shape_glass" fill="none" stroke="#2a2b26" stroke-width="3"/>
+    <path fill="none" stroke="#fff" stroke-width="1.6" d="M96 573.6Q160 575 212 574.6C226 575 236 580.6 245 580.6C254 580.6 264 575 278 574.6Q330 575 394 573.6"/>
+  </g>
+
+  <!-- The artwork of the keys. Three keys of a row are one piece of plastic on the real phone, so
+       it is here and not in the key_* groups, which hold the touch area and the pressed look. -->
+  <g id="keypad">
+    <use xlink:href="#shape_soft_left" y="2.2" fill="none" stroke="#d3dfe3" stroke-opacity=".8" stroke-width="5"/>
+    <use xlink:href="#shape_soft_left" fill="#34332a" stroke="#34332a" stroke-width="4.4"/>
+    <use xlink:href="#shape_soft_left" fill="url(#silver)"/>
+    <use xlink:href="#shape_up" y="2.2" fill="none" stroke="#d3dfe3" stroke-opacity=".8" stroke-width="5"/>
+    <use xlink:href="#shape_up" fill="#34332a" stroke="#34332a" stroke-width="4.4"/>
+    <use xlink:href="#shape_up" fill="url(#silver)"/>
+    <use xlink:href="#shape_soft_right" y="2.2" fill="none" stroke="#d3dfe3" stroke-opacity=".8" stroke-width="5"/>
+    <use xlink:href="#shape_soft_right" fill="#34332a" stroke="#34332a" stroke-width="4.4"/>
+    <use xlink:href="#shape_soft_right" fill="url(#silver)"/>
+    <use xlink:href="#shape_call" y="2.2" fill="none" stroke="#d3dfe3" stroke-opacity=".8" stroke-width="5"/>
+    <use xlink:href="#shape_call" fill="#34332a" stroke="#34332a" stroke-width="4.4"/>
+    <use xlink:href="#shape_call" fill="url(#silver)"/>
+    <use xlink:href="#shape_down" y="2.2" fill="none" stroke="#d3dfe3" stroke-opacity=".8" stroke-width="5"/>
+    <use xlink:href="#shape_down" fill="#34332a" stroke="#34332a" stroke-width="4.4"/>
+    <use xlink:href="#shape_down" fill="url(#silver)"/>
+    <use xlink:href="#shape_end" y="2.2" fill="none" stroke="#d3dfe3" stroke-opacity=".8" stroke-width="5"/>
+    <use xlink:href="#shape_end" fill="#34332a" stroke="#34332a" stroke-width="4.4"/>
+    <use xlink:href="#shape_end" fill="url(#silver)"/>
+    <use xlink:href="#shape_row_123" y="2.2" fill="none" stroke="#d3dfe3" stroke-opacity=".8" stroke-width="5"/>
+    <use xlink:href="#shape_row_123" fill="#34332a" stroke="#34332a" stroke-width="4.4"/>
+    <use xlink:href="#shape_row_123" fill="url(#silver)"/>
+    <use xlink:href="#shape_row_456" y="2.2" fill="none" stroke="#d3dfe3" stroke-opacity=".8" stroke-width="5"/>
+    <use xlink:href="#shape_row_456" fill="#34332a" stroke="#34332a" stroke-width="4.4"/>
+    <use xlink:href="#shape_row_456" fill="url(#silver)"/>
+    <use xlink:href="#shape_row_789" y="2.2" fill="none" stroke="#d3dfe3" stroke-opacity=".8" stroke-width="5"/>
+    <use xlink:href="#shape_row_789" fill="#34332a" stroke="#34332a" stroke-width="4.4"/>
+    <use xlink:href="#shape_row_789" fill="url(#silver)"/>
+    <use xlink:href="#shape_star" y="2.2" fill="none" stroke="#d3dfe3" stroke-opacity=".8" stroke-width="5"/>
+    <use xlink:href="#shape_star" fill="#34332a" stroke="#34332a" stroke-width="4.4"/>
+    <use xlink:href="#shape_star" fill="url(#silver)"/>
+    <use xlink:href="#shape_0" y="2.2" fill="none" stroke="#d3dfe3" stroke-opacity=".8" stroke-width="5"/>
+    <use xlink:href="#shape_0" fill="#34332a" stroke="#34332a" stroke-width="4.4"/>
+    <use xlink:href="#shape_0" fill="url(#silver)"/>
+    <use xlink:href="#shape_hash" y="2.2" fill="none" stroke="#d3dfe3" stroke-opacity=".8" stroke-width="5"/>
+    <use xlink:href="#shape_hash" fill="#34332a" stroke="#34332a" stroke-width="4.4"/>
+    <use xlink:href="#shape_hash" fill="url(#silver)"/>
+    <g clip-path="url(#clip_soft_left)">
+      <ellipse cx="157" cy="634" rx="36" ry="20" fill="url(#shine)"/>
+    </g>
+    <g clip-path="url(#clip_up)">
+      <ellipse cx="262" cy="643" rx="38" ry="15" fill="url(#shine)"/>
+    </g>
+    <g clip-path="url(#clip_soft_right)">
+      <ellipse cx="357" cy="622" rx="34" ry="15" fill="url(#shine)"/>
+    </g>
+    <g clip-path="url(#clip_call)">
+      <ellipse cx="138" cy="712" rx="38" ry="20" fill="url(#shine)"/>
+    </g>
+    <g clip-path="url(#clip_down)">
+      <ellipse cx="262" cy="735" rx="38" ry="12" fill="url(#shine)"/>
+    </g>
+    <g clip-path="url(#clip_end)">
+      <ellipse cx="381" cy="703" rx="36" ry="15" fill="url(#shine)"/>
+    </g>
+    <g clip-path="url(#clip_star)">
+      <ellipse cx="142" cy="1037" rx="34" ry="13" fill="url(#shine)"/>
+    </g>
+    <g clip-path="url(#clip_0)">
+      <ellipse cx="262" cy="1055" rx="38" ry="14" fill="url(#shine)"/>
+    </g>
+    <g clip-path="url(#clip_hash)">
+      <ellipse cx="376" cy="1034" rx="34" ry="12" fill="url(#shine)"/>
+    </g>
+    <g clip-path="url(#clip_row_123)">
+      <ellipse cx="177" cy="818" rx="30" ry="26" fill="url(#dip)"/>
+      <ellipse cx="313" cy="818" rx="30" ry="26" fill="url(#dip)"/>
+      <ellipse cx="121" cy="792.5" rx="40" ry="17" fill="url(#shine)"/>
+      <ellipse cx="265" cy="815" rx="50" ry="15" fill="url(#shine)"/>
+      <ellipse cx="385" cy="788.5" rx="40" ry="15" fill="url(#shine)"/>
+    </g>
+    <g clip-path="url(#clip_row_456)">
+      <ellipse cx="177" cy="898.5" rx="30" ry="26" fill="url(#dip)"/>
+      <ellipse cx="313" cy="898.5" rx="30" ry="26" fill="url(#dip)"/>
+      <ellipse cx="121" cy="876.5" rx="40" ry="17" fill="url(#shine)"/>
+      <ellipse cx="265" cy="895.5" rx="50" ry="15" fill="url(#shine)"/>
+      <ellipse cx="385" cy="872.5" rx="40" ry="15" fill="url(#shine)"/>
+    </g>
+    <g clip-path="url(#clip_row_789)">
+      <ellipse cx="177" cy="979" rx="30" ry="26" fill="url(#dip)"/>
+      <ellipse cx="313" cy="979" rx="30" ry="26" fill="url(#dip)"/>
+      <ellipse cx="121" cy="960.5" rx="40" ry="17" fill="url(#shine)"/>
+      <ellipse cx="265" cy="976" rx="50" ry="15" fill="url(#shine)"/>
+      <ellipse cx="385" cy="956.5" rx="40" ry="15" fill="url(#shine)"/>
+    </g>
+    <circle cx="174" cy="896" r="3.6" fill="#ece9e5" stroke="#9a938a" stroke-width="1.2"/>
+    <circle cx="316" cy="896" r="3.6" fill="#ece9e5" stroke="#9a938a" stroke-width="1.2"/>
+    <path fill="#1c62b8" d="M128 628C142 628.5 153 638 161 649C164 653 167 657 168 658.5C161 657.5 154 653 148 646C141 638 136 632 128 628Z"/>
+    <path fill="#1c62b8" d="M362 628C348 628.5 337 638 329 649C326 653 323 657 322 658.5C329 657.5 336 653 342 646C349 638 354 632 362 628Z"/>
+    <path fill="#0c8f68" d="M102.5 715.5C111 715 124 717.5 133 725C140 731 143 737 144.5 741.5L138.5 747L132 744.5L133 737.5C129 729 120 723.5 112 723L110.5 728L101 725.5Z"/>
+    <path fill="#e8481c" d="M387.5 715.5C379 715 366 717.5 357 725C350 731 347 737 345.5 741.5L351.5 747L358 744.5L357 737.5C361 729 370 723.5 378 723L379.5 728L389 725.5ZM362 734L371 729.2L374 733.5L364.8 738.6Z"/>
+    <path fill="#121212" d="M224 662C231 656 238 649 245 648C252 649 259 656 266 662C259 658 252 655.5 245 655.5C238 655.5 231 658 224 662Z"/>
+    <path fill="#121212" d="M224 745C231 751 238 758 245 759.5C252 758 259 751 266 745C259 749 252 752 245 752C238 752 231 749 224 745Z"/>
+    <use xlink:href="#leg_1" fill="#121212" stroke="#121212"/>
+    <use xlink:href="#leg_2" fill="#121212" stroke="#121212"/>
+    <use xlink:href="#leg_3" fill="#121212" stroke="#121212"/>
+    <use xlink:href="#leg_4" fill="#121212" stroke="#121212"/>
+    <use xlink:href="#leg_5" fill="#121212" stroke="#121212"/>
+    <use xlink:href="#leg_6" fill="#121212" stroke="#121212"/>
+    <use xlink:href="#leg_7" fill="#121212" stroke="#121212"/>
+    <use xlink:href="#leg_8" fill="#121212" stroke="#121212"/>
+    <use xlink:href="#leg_9" fill="#121212" stroke="#121212"/>
+    <use xlink:href="#leg_star" fill="#121212" stroke="#121212"/>
+    <use xlink:href="#leg_0" fill="#121212" stroke="#121212"/>
+    <use xlink:href="#leg_hash" fill="#121212" stroke="#121212"/>
+  </g>
+
+  <!-- Keys. In every key_* group the first child <rect> is the touch area; it is never visible. -->
+  <g id="key_power">
+    <rect x="137" y="0" width="216" height="40" fill="#000" fill-opacity="0"/>
+    <path fill="#2a2d35" d="M137 21Q245 -11 353 21Q245 13 137 21Z"/>
+    <path fill="none" stroke="#aeb3bd" stroke-opacity=".6" stroke-width="1.6" stroke-linecap="round" d="M175 12Q245 -4 315 12"/>
+    <g opacity="0">
+      <path fill="#0c0e13" d="M137 21Q245 -11 353 21Q245 13 137 21Z"/>
+    </g>
+  </g>
+  <g id="key_soft_left">
+    <rect x="96" y="601" width="93" height="79" fill="#000" fill-opacity="0"/>
+    <g opacity="0">
+      <rect x="96" y="601" width="93" height="79" fill="url(#down)" clip-path="url(#clip_soft_left)"/>
+    </g>
+  </g>
+  <g id="key_up">
+    <rect x="195" y="618" width="100" height="76" fill="#000" fill-opacity="0"/>
+    <g opacity="0">
+      <rect x="195" y="618" width="100" height="76" fill="url(#down)" clip-path="url(#clip_up)"/>
+    </g>
+  </g>
+  <g id="key_soft_right">
+    <rect x="301" y="601" width="93" height="79" fill="#000" fill-opacity="0"/>
+    <g opacity="0">
+      <rect x="301" y="601" width="93" height="79" fill="url(#down)" clip-path="url(#clip_soft_right)"/>
+    </g>
+  </g>
+  <g id="key_call">
+    <rect x="72" y="682" width="107" height="83" fill="#000" fill-opacity="0"/>
+    <g opacity="0">
+      <rect x="72" y="682" width="107" height="83" fill="url(#down)" clip-path="url(#clip_call)"/>
+    </g>
+  </g>
+  <g id="key_down">
+    <rect x="187" y="712" width="116" height="73" fill="#000" fill-opacity="0"/>
+    <g opacity="0">
+      <rect x="187" y="712" width="116" height="73" fill="url(#down)" clip-path="url(#clip_down)"/>
+    </g>
+  </g>
+  <g id="key_end">
+    <rect x="311" y="682" width="107" height="83" fill="#000" fill-opacity="0"/>
+    <g opacity="0">
+      <rect x="311" y="682" width="107" height="83" fill="url(#down)" clip-path="url(#clip_end)"/>
+    </g>
+  </g>
+  <g id="key_1">
+    <rect x="52" y="767" width="118" height="79" fill="#000" fill-opacity="0"/>
+    <g opacity="0">
+      <rect x="52" y="767" width="118" height="79" fill="url(#down)" clip-path="url(#clip_row_123)"/>
+    </g>
+  </g>
+  <g id="key_2">
+    <rect x="183" y="791" width="124" height="72" fill="#000" fill-opacity="0"/>
+    <g opacity="0">
+      <rect x="183" y="791" width="124" height="72" fill="url(#down)" clip-path="url(#clip_row_123)"/>
+    </g>
+  </g>
+  <g id="key_3">
+    <rect x="320" y="767" width="118" height="79" fill="#000" fill-opacity="0"/>
+    <g opacity="0">
+      <rect x="320" y="767" width="118" height="79" fill="url(#down)" clip-path="url(#clip_row_123)"/>
+    </g>
+  </g>
+  <g id="key_4">
+    <rect x="52" y="849" width="118" height="79" fill="#000" fill-opacity="0"/>
+    <g opacity="0">
+      <rect x="52" y="849" width="118" height="79" fill="url(#down)" clip-path="url(#clip_row_456)"/>
+    </g>
+  </g>
+  <g id="key_5">
+    <rect x="183" y="871" width="124" height="72" fill="#000" fill-opacity="0"/>
+    <g opacity="0">
+      <rect x="183" y="871" width="124" height="72" fill="url(#down)" clip-path="url(#clip_row_456)"/>
+    </g>
+  </g>
+  <g id="key_6">
+    <rect x="320" y="849" width="118" height="79" fill="#000" fill-opacity="0"/>
+    <g opacity="0">
+      <rect x="320" y="849" width="118" height="79" fill="url(#down)" clip-path="url(#clip_row_456)"/>
+    </g>
+  </g>
+  <g id="key_7">
+    <rect x="52" y="933" width="118" height="77" fill="#000" fill-opacity="0"/>
+    <g opacity="0">
+      <rect x="52" y="933" width="118" height="77" fill="url(#down)" clip-path="url(#clip_row_789)"/>
+    </g>
+  </g>
+  <g id="key_8">
+    <rect x="183" y="951" width="124" height="73" fill="#000" fill-opacity="0"/>
+    <g opacity="0">
+      <rect x="183" y="951" width="124" height="73" fill="url(#down)" clip-path="url(#clip_row_789)"/>
+    </g>
+  </g>
+  <g id="key_9">
+    <rect x="320" y="933" width="118" height="77" fill="#000" fill-opacity="0"/>
+    <g opacity="0">
+      <rect x="320" y="933" width="118" height="77" fill="url(#down)" clip-path="url(#clip_row_789)"/>
+    </g>
+  </g>
+  <g id="key_star">
+    <rect x="80" y="1015" width="100" height="69" fill="#000" fill-opacity="0"/>
+    <g opacity="0">
+      <rect x="80" y="1015" width="100" height="69" fill="url(#down)" clip-path="url(#clip_star)"/>
+    </g>
+  </g>
+  <g id="key_0">
+    <rect x="187" y="1031" width="116" height="68" fill="#000" fill-opacity="0"/>
+    <g opacity="0">
+      <rect x="187" y="1031" width="116" height="68" fill="url(#down)" clip-path="url(#clip_0)"/>
+    </g>
+  </g>
+  <g id="key_hash">
+    <rect x="310" y="1015" width="100" height="69" fill="#000" fill-opacity="0"/>
+    <g opacity="0">
+      <rect x="310" y="1015" width="100" height="69" fill="url(#down)" clip-path="url(#clip_hash)"/>
+    </g>
+  </g>
+
+  <!-- The light of the keys: only what shines, for drawing over the keys. -->
+  <g id="lit" opacity="0" stroke-linejoin="miter">
+    <!-- gives the picture of this group whole units for its edges, so that it lies exactly over the keys -->
+    <rect x="50" y="600" width="390" height="500" fill="#000" fill-opacity="0"/>
+    <use xlink:href="#shape_soft_left" fill="none" stroke="#a9e23c" stroke-opacity=".35" stroke-width="1.6"/>
+    <use xlink:href="#shape_up" fill="none" stroke="#a9e23c" stroke-opacity=".35" stroke-width="1.6"/>
+    <use xlink:href="#shape_soft_right" fill="none" stroke="#a9e23c" stroke-opacity=".35" stroke-width="1.6"/>
+    <use xlink:href="#shape_call" fill="none" stroke="#a9e23c" stroke-opacity=".35" stroke-width="1.6"/>
+    <use xlink:href="#shape_down" fill="none" stroke="#a9e23c" stroke-opacity=".35" stroke-width="1.6"/>
+    <use xlink:href="#shape_end" fill="none" stroke="#a9e23c" stroke-opacity=".35" stroke-width="1.6"/>
+    <use xlink:href="#shape_row_123" fill="none" stroke="#a9e23c" stroke-opacity=".35" stroke-width="1.6"/>
+    <use xlink:href="#shape_row_456" fill="none" stroke="#a9e23c" stroke-opacity=".35" stroke-width="1.6"/>
+    <use xlink:href="#shape_row_789" fill="none" stroke="#a9e23c" stroke-opacity=".35" stroke-width="1.6"/>
+    <use xlink:href="#shape_star" fill="none" stroke="#a9e23c" stroke-opacity=".35" stroke-width="1.6"/>
+    <use xlink:href="#shape_0" fill="none" stroke="#a9e23c" stroke-opacity=".35" stroke-width="1.6"/>
+    <use xlink:href="#shape_hash" fill="none" stroke="#a9e23c" stroke-opacity=".35" stroke-width="1.6"/>
+    <use xlink:href="#leg_1" fill="url(#light)" stroke="url(#light)"/>
+    <use xlink:href="#leg_2" fill="url(#light)" stroke="url(#light)"/>
+    <use xlink:href="#leg_3" fill="url(#light)" stroke="url(#light)"/>
+    <use xlink:href="#leg_4" fill="url(#light)" stroke="url(#light)"/>
+    <use xlink:href="#leg_5" fill="url(#light)" stroke="url(#light)"/>
+    <use xlink:href="#leg_6" fill="url(#light)" stroke="url(#light)"/>
+    <use xlink:href="#leg_7" fill="url(#light)" stroke="url(#light)"/>
+    <use xlink:href="#leg_8" fill="url(#light)" stroke="url(#light)"/>
+    <use xlink:href="#leg_9" fill="url(#light)" stroke="url(#light)"/>
+    <use xlink:href="#leg_star" fill="url(#light)" stroke="url(#light)"/>
+    <use xlink:href="#leg_0" fill="url(#light)" stroke="url(#light)"/>
+    <use xlink:href="#leg_hash" fill="url(#light)" stroke="url(#light)"/>
+  </g>
+</svg>
