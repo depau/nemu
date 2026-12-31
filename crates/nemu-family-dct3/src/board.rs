@@ -20,6 +20,9 @@ pub struct Board {
     pub firmware_links: Vec<Link>,
     /// What register 0 of the MAD2 says.
     pub(crate) version: u8,
+    /// Read-only completion bits of the DSP reset request (register 2, bit 2).
+    pub(crate) dsp_reset_ready: u8,
+    pub(crate) dsp_ping_pong: bool,
     pub(crate) flash: u32,
     /// Manufacturer and device.
     pub(crate) flash_ids: [u16; 2],
@@ -78,6 +81,8 @@ impl Board {
 
         let mut c = p.take("soc")?;
         let version = c.number("version", 0..=0xFF)? as u8;
+        let dsp_reset_ready = if c.has("dsp-reset-ready") { c.number("dsp-reset-ready", 0..=0xFF)? as u8 } else { 0 };
+        let dsp_ping_pong = if c.has("dsp-ping-pong") { c.flag("dsp-ping-pong")? } else { false };
         c.finish()?;
 
         let mut c = p.take("nor-flash")?;
@@ -191,7 +196,7 @@ impl Board {
         let (model, name) = (p.model.clone(), p.name.clone());
         let firmware_links = std::mem::take(&mut p.firmware_links);
         p.finish()?;
-        Ok(Board { model, name, firmware_links, version, flash, flash_ids, flash_blocks, settings, ram, row_lines, column_lines, keys, power_key, adc, colours, pixel_shape, border, lcd_width, lcd_height, voltage_channel: channels[0], buzzer })
+        Ok(Board { model, name, firmware_links, version, dsp_reset_ready, dsp_ping_pong, flash, flash_ids, flash_blocks, settings, ram, row_lines, column_lines, keys, power_key, adc, colours, pixel_shape, border, lcd_width, lcd_height, voltage_channel: channels[0], buzzer })
     }
 
     /// The size of the flash in bytes.

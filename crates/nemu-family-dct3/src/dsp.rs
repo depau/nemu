@@ -55,6 +55,9 @@ pub(crate) struct Lines {
 pub(crate) struct Dsp {
     /// Little-endian words, see the crate.
     pub(crate) memory: Vec<u8>,
+    /// Board-selected loader protocol; reapplied on restore, not guest state.
+    #[serde(skip)]
+    ping_pong: bool,
     /// When it looks at the memory next.
     due: u64,
     /// Packets that did not go into the ring yet, in halfwords.
@@ -72,7 +75,11 @@ nemu_core::snapshot_part!(radio_part, Option<Radio>, "RadioPart", 1);
 
 impl Dsp {
     pub(crate) fn new() -> Self {
-        Dsp { memory: vec![0; 0x1000], due: u64::MAX, waiting: VecDeque::new(), search: None, radio: None, fbus: None }
+        Dsp { memory: vec![0; 0x1000], ping_pong: false, due: u64::MAX, waiting: VecDeque::new(), search: None, radio: None, fbus: None }
+    }
+
+    pub(crate) fn configure(&mut self, board: &crate::Board) {
+        self.ping_pong = board.dsp_ping_pong;
     }
 
     pub(crate) fn disconnect(&mut self, now: u64) {
@@ -103,7 +110,15 @@ impl Dsp {
     /// The phone wrote to the halfword at this offset.
     pub(crate) fn written(&mut self, at: u32, now: u64) {
         match at {
-            0x0FE | 0x100 if self.word(at) == 0 => {
+            // [H] NHM-2 v5.06c, 0x348BE2 and 0x348C74: the parked loader
+            // clears its sentinel. It is not the 3310's three ready words.
+            2 if self.ping_pong && self.word(at) == 0xFFFF && self.word(FROM_DSP_READ) == 0 => self.set(at, 0),
+            0x0FE | 0x100 if self.ping_pong && self.word(FROM_DSP_READ) == 0 => {
+                let token = self.word(at);
+                self.set(at, 0);
+                self.set(if at == 0x0FE { 0x100 } else { 0x0FE }, token.max(1));
+            }
+            0x0FE | 0x100 if !self.ping_pong && self.word(at) == 0 => {
                 self.set(at, 1);
                 // its loader is there
                 for at in [0, 2, 4] {
@@ -243,6 +258,32 @@ fn nothing_measured() -> Vec<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn board_selects_loader_ownership_and_packets_do_not_reenter_it() {
+        let mut dsp = Dsp::new();
+        dsp.configure(&crate::Board::nhm2());
+        dsp.set(2, 0xFFFF);
+        dsp.written(2, 0);
+        assert_eq!(dsp.word(2), 0);
+        for at in [0x0FE, 0x100, 0x0FE, 0x100] {
+            dsp.set(at, 0);
+            dsp.written(at, 0);
+            assert_eq!(dsp.word(at), 0);
+            assert_eq!(dsp.word(if at == 0x0FE { 0x100 } else { 0x0FE }), 1);
+            assert_eq!(dsp.word(2), 0, "the 3310's ready words are not the 3410's loader result");
+        }
+        dsp.set(FROM_DSP_READ, FROM_DSP_START);
+        for (at, value) in [(2, 0xFFFF), (0x100, 0x0274)] {
+            dsp.set(at, value);
+            dsp.written(at, 0);
+            assert_eq!(dsp.word(at), value, "runtime ring storage belongs to its producer");
+        }
+        dsp.configure(&crate::Board::nhm5());
+        dsp.set(0x0FE, 0);
+        dsp.written(0x0FE, 0);
+        assert_eq!([0, 2, 4, 0x0FE].map(|at| dsp.word(at)), [1; 4]);
+    }
 
     #[test]
     fn answers_across_the_end_of_the_rings() {

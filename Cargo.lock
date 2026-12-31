@@ -1973,6 +1973,7 @@ dependencies = [
  "nemu-sim",
  "serde",
  "serde-reflection",
+ "serde_json",
 ]
 
 [[package]]

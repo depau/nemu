@@ -17,3 +17,6 @@ nemu-cpu-arm926 = { path = "../nemu-cpu-arm926" }
 nemu-profile = { path = "../nemu-profile" }
 nemu-gsm = { path = "../nemu-gsm" }
 nemu-sim = { path = "../nemu-sim" }
+
+[dev-dependencies]
+serde_json = "1"

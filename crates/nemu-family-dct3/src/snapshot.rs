@@ -48,6 +48,7 @@ impl Snapshot {
     pub fn attach_flash(&mut self, flash: &[u8], board: &Board) -> Result<(), &'static str> {
         if flash.len() != board.flash as usize || self.hardware.ram.len() != board.ram as usize
             || self.hardware.dsp.memory.len() != 0x1000 || self.hardware.pace.percent == 0
+            || self.hardware.mad2.lcd.dimensions() != board.display()
         {
             return Err("The snapshot has damaged memory.");
         }
@@ -123,6 +124,8 @@ impl Dct3Machine {
         // Finish allocations before replacing any live state. Invalidate cached host pointers
         // while the original memory is still alive. Existing hooks share this one owner.
         let mut next = snapshot.hardware.clone();
+        next.mad2.configure(&self.board);
+        next.dsp.configure(&self.board);
         next.dsp.disconnect(next.now);
         self.cpu.restore(&snapshot.cpu);
         let array = next.flash.array.clone();

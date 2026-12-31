@@ -48,6 +48,9 @@ fn count(now: u64, rate: (u64, u64)) -> u64 {
 pub(crate) struct Mad2 {
     #[serde(with = "nemu_core::serde_array")]
     regs: [u8; 0x100],
+    /// Board wiring, not saved state. Reapplied on restore.
+    #[serde(skip)]
+    dsp_reset_ready: u8,
     fiq: u8,
     irq: u8,
     /// FIQ 8 is pending.
@@ -71,7 +74,7 @@ pub(crate) struct Mad2 {
     pub(crate) reboot: bool,
     #[serde(with = "ccont_part")]
     pub(crate) ccont: Ccont,
-    #[serde(with = "lcd_part")]
+    #[serde(with = "crate::lcd::saved")]
     pub(crate) lcd: Lcd,
     #[serde(with = "sim_part")]
     pub(crate) simi: Simi,
@@ -85,7 +88,6 @@ pub(crate) struct Mad2 {
 }
 
 nemu_core::snapshot_part!(ccont_part, Ccont, "PowerPart", 1);
-nemu_core::snapshot_part!(lcd_part, Lcd, "DisplayPart", 1);
 nemu_core::snapshot_part!(sim_part, Simi, "SimPart", 1);
 
 /// One period of what the 3310's buzzer makes of pulses that are on for `width` / 256 of the
@@ -117,6 +119,7 @@ impl Mad2 {
     pub(crate) fn new(board: &Board) -> Self {
         let mut mad2 = Mad2 {
             regs: [0; 0x100],
+            dsp_reset_ready: board.dsp_reset_ready,
             fiq: 0,
             irq: 0,
             periodic: false,
@@ -143,6 +146,10 @@ impl Mad2 {
         mad2.regs[0x00] = board.version;
         mad2.reset();
         mad2
+    }
+
+    pub(crate) fn configure(&mut self, board: &Board) {
+        self.dsp_reset_ready = board.dsp_reset_ready;
     }
 
     /// What a reset does to the registers. The values are MAME's.
@@ -173,6 +180,10 @@ impl Mad2 {
     pub(crate) fn read(&mut self, r: u8, now: u64) -> u8 {
         let slow = (count(now, SLOW) % SLOW_PERIOD) as u16;
         match r {
+            // [H] NHM-2 v5.06c, 0x3CB6BA: request bit 2, completion bit 4.
+            // This is CTSI status, not a RAM flag or DSP interrupt. [I] No reset delay.
+            0x02 => (self.regs[2] & !self.dsp_reset_ready)
+                | if self.regs[2] & 4 != 0 { self.dsp_reset_ready } else { 0 },
             0x04 => slow.to_be_bytes()[0],
             0x05 => slow.to_be_bytes()[1],
             0x08 => self.fiq,
@@ -385,6 +396,19 @@ impl Mad2 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dsp_reset_ready_is_board_selected_and_cannot_be_written() {
+        let mut mad = super::Mad2::new(&crate::Board::nhm2());
+        mad.write(2, 0x40, 0);
+        assert_eq!(mad.read(2, 0), 0x40);
+        mad.write(2, 0x44, 0);
+        assert_eq!(mad.read(2, 0) & 0x10, 0x10);
+        mad.write(2, 0x50, 0);
+        assert_eq!(mad.read(2, 0) & 0x10, 0, "a copied ready bit does not release reset");
+        mad.configure(&crate::Board::nhm5());
+        assert_eq!(mad.read(2, 0), 0x50, "the 3310 keeps its original register behavior");
+    }
+
     use super::*;
 
     fn mad2() -> Mad2 {

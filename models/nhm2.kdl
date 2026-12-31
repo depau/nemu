@@ -9,11 +9,15 @@ model "NHM-2" format=1 family="dct3" name="Nokia 3410" {
         // MAD2WD1 with ROM6 in the DSP, as the 3310's. djr reads no version from a real one.
         // The firmware asks what the chip is only for its self-tests, which Nemu does not run.
         version 0xA1 evidence="I"
+        // v5.06c asks for DSP reset release with bit 2 of register 2 and waits for bit 4 [H].
+        dsp-reset-ready 0x10 evidence="H"
+        // Alternating loader buffers; shared word 2 returns from FFFF to zero [H, v5.06c].
+        dsp-ping-pong #true evidence="H"
     }
 
     // ---- Memory ----
 
-    // One 4 MiB part, a 16 Mbit top-boot NOR (Intel 28F320C3T in djr; the same ID as one of
+    // One 4 MiB part, a 32 Mbit top-boot NOR (Intel 28F320C3T in djr; the same ID as one of
     // the 3310's table entries). The address line A21 is inverted on the board by a gate
     // (7SZ04, service manual), which only changes what a programmer sees; the image is flat
     // by CPU address (v5.06 keeps its PPM at 0x4D0000 with a direct map [H, run]).
@@ -26,13 +30,11 @@ model "NHM-2" format=1 family="dct3" name="Nokia 3410" {
     }
 
     // In flash, in place of an EEPROM, from 0x570000 on, which is 0x370000 in the chip;
-    // v5.46's "04.26 <" row in djr. The journal keeps its home under the settings, as in
-    // the 3310; its exact block is not known, so it takes the one before the parameter
-    // blocks at the end.
+    // v5.06c creates an 0x1390-byte EEPROM record in the 8 KiB sector at 0x5FC000 [H].
     component "settings" evidence="H" {
         offset 0x370000
-        journal-offset 0x3E0000 evidence="I"
-        eeprom-size 0x4800 evidence="I"
+        journal-offset 0x3FC000
+        eeprom-size 0x1390
     }
 
     component "sram" size=0x80000 evidence="M"
@@ -51,17 +53,17 @@ model "NHM-2" format=1 family="dct3" name="Nokia 3410" {
         colours-lit 0xC7DB7A 0x1C2A14 evidence="I"
     }
 
-    // Five rows, bits 0 to 4 of register 0x28, and five columns, bits 1 to 4 of 0x2A where a
-    // key pulls its line low. Read from the keymap table of v5.46 at 0x4C5130 [M, djr]: the
-    // digits and * # sit as in the 3310, the rest does not. A line for each column, its keys by row.
+    // Five rows, bits 0 to 4 of register 0x28, and four columns, bits 1 to 4 of 0x2A.
+    // v5.06c indexes the keymap at 0x4C440C as row * 5 + column [H].
+    // A line for each column, its keys by row; physical input is tested in the code editor.
     component "keypad" evidence="M" {
         row-lines 0 1 2 3 4
         column-lines 1 2 3 4
         keys \
-            ""      "down"  "soft_right" ""  "3" \
-            "1"     "end"   "soft_left" "6" "9" \
-            "hash"  "7"     "5"         "8" "star" \
-            ""      "2"     "4"         "up" "call"
+            "soft_right" "end" ""  ""  "3" \
+            "0" "1" "6" "9" "hash" \
+            "down" "2" "5" "8" "up" \
+            "soft_left" "call" "4" "7" "star"
     }
 
     // As the 3310's, with the same bolt on the first column of the keypad.

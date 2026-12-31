@@ -20,11 +20,7 @@ fn main() {
         let ms: u64 = ms.parse().expect("milliseconds");
         keys.extend([(ms, key, true), (ms + 300, key, false)]);
     }
-    let (board, boot) = if args.iter().any(|arg| arg == "3410") {
-        (Board::nhm2(), "3410")
-    } else {
-        (Board::nhm5(), "3310")
-    };
+    let board = if args.iter().any(|arg| arg == "3410") { Board::nhm2() } else { Board::nhm5() };
     let mut phone = Dct3Machine::new(board, &image);
     phone.set_outputs(true);
     if args.iter().any(|arg| arg == "sim") {

@@ -362,6 +362,7 @@ impl Dct3Machine {
             interrupt: None,
             undefined: 0,
         }));
+        hardware.borrow_mut().dsp.configure(&board);
         let mut cpu = Cpu::with_variant(Box::new(Shared(hardware.clone())));
         cpu.idle_skip = true;
 

@@ -250,12 +250,12 @@ mod tests {
     fn a_frame_goes_out_word_by_word() {
         let mut fbus = Fbus::new();
         fbus.transmit(POWER_ON, 1000);
-        assert_eq!(fbus.take(999 + WORD_TICKS), Vec::new());
+        assert!(fbus.take(999 + WORD_TICKS).is_empty());
         // five of the six words, one_word at a time
         assert_eq!(fbus.take(1000 + WORD_TICKS * 5), POWER_ON);
         // the second frame waits until the wire is free
         fbus.transmit(POWER_ON_2, 1000 + WORD_TICKS * 4);
-        assert_eq!(fbus.take(1000 + WORD_TICKS * 6 - 1), Vec::new());
+        assert!(fbus.take(1000 + WORD_TICKS * 6 - 1).is_empty());
         assert_eq!(fbus.take(u64::MAX), [ &[0xFF, 0x2D].as_slice(), POWER_ON_2, &[0x1D, 0xE1] ].concat().to_vec());
     }
 
@@ -270,7 +270,7 @@ mod tests {
             &[0x1E, 0x0C, 0x00, 0x7F, 0x00, 0x02, 0xD1][..],
         ] {
             fbus.transmit(nonsense, 0);
-            assert_eq!(fbus.take(u64::MAX), Vec::new(), "{nonsense:02X?}");
+            assert!(fbus.take(u64::MAX).is_empty(), "{nonsense:02X?}");
         }
         // the first of those still switched the service on
         fbus.transmit(POWER_ON, 0);

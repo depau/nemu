@@ -162,6 +162,18 @@ pub(crate) fn set_date(journal: &mut [u8], local: u64) {
 
 /// Start of the journal for an EEPROM of this size, which must have room for the values.
 pub(crate) fn new_phone(size: usize, firmware: &[u8]) -> Vec<u8> {
+    if size == 0x1390 {
+        // [H] NHM-2 v5.06c uses a smaller factory EEPROM; application settings
+        // live separately. Its tuning sum (0x25CC98) ends at 0x252, not 0x256.
+        // Leave application values erased so the firmware supplies its own defaults.
+        let mut eeprom = vec![0xFF; size];
+        let identity = eeprom[..0x11C].iter().fold(0u16, |sum, &b| sum.wrapping_add(b.into()));
+        eeprom[0x11C..0x120].copy_from_slice(&u32::from(identity).to_be_bytes());
+        let tuning = eeprom[0x120..0x154].iter().chain(&eeprom[0x156..0x252])
+            .fold(0u16, |sum, &b| sum.wrapping_add(b.into()));
+        eeprom[0x252..0x254].copy_from_slice(&tuning.to_be_bytes());
+        return journal(&eeprom);
+    }
     let profiles = place(firmware, 0x74E, 12, 0x3B4C).min(size - 72);
     let games = place(firmware, 0x751, 16, 0x1660).min(size - 16);
     let mut eeprom = vec![0xFF; size];
@@ -212,9 +224,13 @@ pub(crate) fn new_phone(size: usize, firmware: &[u8]) -> Vec<u8> {
     let tuning = sum(&eeprom, 0x120..0x154).wrapping_add(sum(&eeprom, 0x156..0x256));
     eeprom[0x256..0x258].copy_from_slice(&tuning.to_be_bytes());
 
-    let check = sum(&eeprom, 0..size) as u8;
-    let record = [&[0, check][..], &(size as u16).to_be_bytes(), &[0, 0]].concat();
-    [&HEADER[..], &record, &eeprom].concat()
+    journal(&eeprom)
+}
+
+fn journal(eeprom: &[u8]) -> Vec<u8> {
+    let check = eeprom.iter().fold(0u8, |sum, &b| sum.wrapping_add(b));
+    let record = [&[0, check][..], &(eeprom.len() as u16).to_be_bytes(), &[0, 0]].concat();
+    [&HEADER[..], &record, eeprom].concat()
 }
 
 #[cfg(test)]
