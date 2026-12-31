@@ -59,6 +59,23 @@ fn keys_change_the_volume(firmware: &str, new: bool) {
 }
 
 #[test]
+fn a_key_ends_the_welcome_of_a_new_phone() {
+    let Some(mut phone) = phone(true) else { return };
+    phone.insert_fake_sim(None);
+    // Halfway through its welcome, with the hands still on the display.
+    phone.run(12_000 * MS).unwrap();
+    // A short press, as the host delivers keys while the phone starts.
+    assert!(phone.set_key("clear", true));
+    phone.run(500 * MS).unwrap();
+    assert!(phone.set_key("clear", false));
+    phone.run(3_000 * MS).unwrap();
+    let text = |picture: &str| picture.lines().map(|line| line.chars().take(78).collect::<String>().trim_end().to_string()).collect::<Vec<_>>();
+    let after = text(&phone.lcd().to_string());
+    // The standby screen, instead of the rest of the animation.
+    assert!(after[..13].iter().all(String::is_empty) && !after[21].is_empty(), "the key ends the welcome, not the animation that follows");
+}
+
+#[test]
 fn a_new_phone_starts_to_standby() {
     let Some(mut phone) = phone(true) else { return };
     phone.insert_fake_sim(None);

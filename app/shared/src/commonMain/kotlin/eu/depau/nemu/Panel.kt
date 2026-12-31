@@ -131,7 +131,7 @@ fun Panel(phone: Phone, cable: CableState, skins: List<Skin>, preview: suspend (
                     }
                 }
                 live(false)
-                if (status.state.awake || status.state == PhoneState.STARTING) {
+                if (status.state.takesKeys) {
                     Section("Speed", Modifier.padding(start = 16.dp, top = 8.dp))
                     SpeedCard(phone, status, overlay, actions.overlay)
                 }

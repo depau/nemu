@@ -6,7 +6,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use nemu_host::{Phone, State};
+use nemu_host::Phone;
 
 use crate::microphone::Microphone;
 use crate::sound;
@@ -73,7 +73,7 @@ fn run(handle: i64, player: &Player, phone: &Arc<Phone>) {
             }
         }
         if let Some(output) = &mut output {
-            output.play(phone.with_status(|s| s.state.awake() || s.state == State::Starting));
+            output.play(phone.with_status(|s| s.state.takes_keys()));
         }
         // Only while the phone listens: the system shows its user that somebody does.
         let mut listens = phone.with_status(|s| s.wants_microphone);

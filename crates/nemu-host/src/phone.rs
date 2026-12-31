@@ -96,9 +96,14 @@ impl State {
         !matches!(self, State::Off | State::Crashed)
     }
 
-    /// Runs at the target speed and takes keys.
+    /// Runs at the target speed.
     pub fn awake(self) -> bool {
         matches!(self, State::Running | State::Sleeping)
+    }
+
+    /// The keys reach the phone: while it starts, each one only as a short press.
+    pub fn takes_keys(self) -> bool {
+        matches!(self, State::Running | State::Sleeping | State::Starting)
     }
 }
 
@@ -1506,9 +1511,17 @@ impl Runner {
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => return Ended::Dropped,
                     Ok(Order::Key(key, true)) => {
-                        if !paused && !waits && phone.state().awake() && !input.held.contains(&key) {
-                            input.held.push(key);
-                            input.keys.push_back((key, true));
+                        // While it starts the phone runs at its own pace, so a key the user
+                        // holds would become a long press for the firmware: it is let go
+                        // after KEY_HOLD instead, whatever the user does.
+                        if !paused && !waits && phone.state().takes_keys() && !input.held.contains(&key) {
+                            if matches!(phone.state(), State::Starting) {
+                                input.keys.push_back((key, true));
+                                input.keys.push_back((key, false));
+                            } else {
+                                input.held.push(key);
+                                input.keys.push_back((key, true));
+                            }
                         }
                     }
                     Ok(Order::Key(key, false)) => {

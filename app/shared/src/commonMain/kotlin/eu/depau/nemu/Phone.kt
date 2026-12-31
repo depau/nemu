@@ -23,8 +23,11 @@ enum class PhoneState(val word: String) {
 
     val on get() = this != OFF && this != CRASHED
 
-    /** Runs at the target speed and takes keys. */
+    /** Runs at the target speed. */
     val awake get() = this == RUNNING || this == SLEEPING
+
+    /** The phone takes keys, also while it starts: there each press is a short one. */
+    val takesKeys get() = awake || this == STARTING
 }
 
 /** The keys that phones can have, with their names in a skin and for the user. */
@@ -287,7 +290,7 @@ class Keypad(private val phone: Phone, private val haptics: Haptics, private val
 
     /** False when the phone takes no keys now. */
     fun press(key: Key): Boolean {
-        if (blocked || !phone.status.state.awake || key !in phone.model.keys) return false
+        if (blocked || !phone.status.state.takesKeys || key !in phone.model.keys) return false
         if (!down.add(key)) return true
         haptics.click()
         phone.key(key, true)

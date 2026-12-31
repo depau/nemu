@@ -153,7 +153,7 @@ class Controls(private val screen: PhoneScreenState, private val pages: Pages) {
 
     /** Whether the phone gets the keys now: not while something lies over it, or it is not on the screen. One that takes
      *  none leaves them to the buttons over its display. */
-    val reachPhone get() = !busy && pages.page == Page.Running && !screen.covered && !inPanel && screen.phone.status.state.awake
+    val reachPhone get() = !busy && pages.page == Page.Running && !screen.covered && !inPanel && screen.phone.status.state.takesKeys
 
     /** Everything that is not for a dialog, a text field or the panel. [command] is held for a shortcut of Nemu's. */
     fun key(event: KeyEvent, command: Boolean): Boolean {
@@ -206,9 +206,9 @@ class Controls(private val screen: PhoneScreenState, private val pages: Pages) {
     /** The phone is in another state, or the panel has gone. */
     internal suspend fun follow(state: PhoneState) {
         if (screen.covered) return
-        if (state.awake) {
+        if (state.takesKeys) {
             if (!inPanel) toPhone()
-        } else if (state != PhoneState.STARTING && state != PhoneState.SAVING && !inPanel) {
+        } else if (state != PhoneState.SAVING && !inPanel) {
             withFrameNanos {} // until the button is there
             screen.start.requestFocus()
         }

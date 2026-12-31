@@ -57,12 +57,18 @@ pub(super) fn initial(folder: &Path) {
 }
 
 pub(super) fn open(folder: &Path) -> (Phone, Arc<OwnerState>) {
+    let opened = boot(folder);
+    ready(&opened.0);
+    opened
+}
+
+/// It never stops starting without a picture, see [`ready`].
+fn boot(folder: &Path) -> (Phone, Arc<OwnerState>) {
     let model = model::known("NHM-5").unwrap();
     let state = Arc::new(OwnerState { settings: Mutex::new(Settings::read(folder).unwrap().unwrap_or_else(settings)), model: Mutex::new(model.clone()), number: Mutex::new(None) });
     let storage = Storage::open(folder).unwrap();
     let phone = Phone::of(model, storage, Files::default(), Box::new(TestOwner(state.clone()))).unwrap();
     phone.start();
-    ready(&phone);
     (phone, state)
 }
 
@@ -83,6 +89,58 @@ fn ready(phone: &Phone) {
     }
     phone.pause(true);
     inspect(phone, |_| ()); // A runner-order barrier, not a timed wait.
+}
+
+/// The keypad lines of a starting phone, as the phone itself sees them: one bit fewer for each
+/// column that a key holds down.
+fn columns(phone: &Phone) -> u8 {
+    inspect(phone, |phone| {
+        let AnyMachine::Dct3(machine) = &mut phone.machine else { panic!("a 3310") };
+        machine.cpu.bus_mut().read8(0x2_0000 + (0x2A ^ 3)).unwrap()
+    })
+}
+
+#[test]
+fn a_key_while_starting_is_one_short_press() {
+    let temp = Temp::new("host-key-starting");
+    initial(&temp.0);
+    let (phone, state) = boot(&temp.0);
+    // The line of the power-on key goes away by itself after a moment: wait for that first.
+    let (mut seen, mut empty) = (0, columns(&phone));
+    loop {
+        seen = phone.wait_for_change(seen, Duration::from_millis(100)).unwrap();
+        let now = columns(&phone);
+        if now == empty && phone.take_snapshot().unwrap().input().held.is_empty() {
+            break;
+        }
+        empty = now;
+    }
+    // The user holds the key down, and never lets go of it.
+    phone.key(Key::Digit(5), true);
+    let (hz, hold) = (state.model.lock().unwrap().clone().hz, 150);
+    let (until, mut seen, mut down) = (Instant::now() + Duration::from_secs(10), 0, None);
+    while columns(&phone) == empty {
+        assert!(Instant::now() < until, "the phone takes the key while it starts");
+        down.get_or_insert(inspect(&phone, |phone| phone.machine.guest_time()));
+        seen = phone.wait_for_change(seen, Duration::from_millis(10)).unwrap();
+    }
+    // One short press: it is let go by itself, even though nobody releases it.
+    let until = Instant::now() + Duration::from_secs(10);
+    while columns(&phone) != empty
+        || inspect(&phone, |phone| phone.machine.guest_time()) < down.unwrap() + hz.millis(hold)
+    {
+        assert!(Instant::now() < until, "the press ends by itself");
+        seen = phone.wait_for_change(seen, Duration::from_millis(10)).unwrap();
+    }
+    let held = phone.take_snapshot().unwrap();
+    assert!(held.input().keys.is_empty() && held.input().held.is_empty() && held.input().pressed.is_empty());
+    // The phone still reaches its running state, and takes keys as before.
+    ready(&phone);
+    phone.pause(false);
+    phone.key(Key::Digit(5), true);
+    phone.key(Key::Digit(5), false);
+    assert_eq!(columns(&phone), empty);
+    phone.close();
 }
 
 fn change(phone: &Phone) {
