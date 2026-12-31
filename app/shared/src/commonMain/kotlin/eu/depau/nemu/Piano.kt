@@ -180,12 +180,16 @@ internal fun PianoScreen(phone: Phone, pad: PianoPad, gone: () -> Unit) {
                 })
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PadKey("C", if (phone.status.composer) "Delete" else "Back", true, Modifier.weight(2f).heightIn(min = 64.dp)) { pad.tap(Key.CLEAR) }
+                // Under their words on the display, on phones that have them.
+                val soft = Key.SOFT_LEFT in phone.model.keys
+                if (soft) PadKey("Left selection key", null, true, Modifier.weight(2f).heightIn(min = 64.dp), navi = true) { pad.tap(Key.SOFT_LEFT) }
+                else PadKey("C", if (phone.status.composer) "Delete" else "Back", true, Modifier.weight(2f).heightIn(min = 64.dp)) { pad.tap(Key.CLEAR) }
                 phone.model.select?.let { key ->
                     PadKey("Navi", null, true, Modifier.weight(3f).heightIn(min = 64.dp), navi = true) { pad.tap(key) }
                 }
                 PadKey("Up", null, true, Modifier.weight(1f).heightIn(min = 64.dp), icon = Icons.Expand, up = true) { pad.tap(Key.UP) }
                 PadKey("Down", null, true, Modifier.weight(1f).heightIn(min = 64.dp), icon = Icons.Expand) { pad.tap(Key.DOWN) }
+                if (soft) PadKey("Right selection key", null, true, Modifier.weight(2f).heightIn(min = 64.dp), navi = true) { pad.tap(Key.SOFT_RIGHT) }
             }
             FlowRow(
                 Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
