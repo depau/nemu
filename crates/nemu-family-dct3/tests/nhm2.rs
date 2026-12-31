@@ -620,20 +620,18 @@ fn calls_go_out_and_in() {
     assert_eq!(phone.reboots(), 0);
 }
 
-/// A MIDlet suite that the host installs into the flash of an off phone lists in
+/// A MIDlet suite that the host installs into the Java storage of an off phone lists in
 /// Applications, opens from the menu and draws its own screen - also after a restart.
 /// The suite is `fixtures/midlet`: a MIDP 1.0 stub API, a MIDlet without branches
 /// (compiled for CLDC 1.0, class files 45.3), and the JAD beside the JAR.
 #[test]
 fn a_hosts_midlet_lists_opens_and_draws() {
-    let Some(fresh) = phone() else { return };
-    let mut image = fresh.flash();
-    drop(fresh);
+    let Some(mut phone) = phone() else { return };
     let jar = include_bytes!("fixtures/midlet/Nemu.jar");
     let jad = include_bytes!("fixtures/midlet/Nemu.jad");
-    assert!(nemu_family_dct3::install_file(&Board::nhm2(), &mut image, "/PMM/Java/MyApps/Nemu/Nemu.jar", jar));
-    assert!(nemu_family_dct3::install_file(&Board::nhm2(), &mut image, "/PMM/Java/MyApps/Nemu/Nemu.jad", jad));
-    let mut phone = Dct3Machine::new(Board::nhm2(), &image);
+    // as a user gets a suite: the JAR with its JAD, and the name from the descriptor
+    assert_eq!(phone.install(jar, Some(jad)).as_deref(), Some("Nemu"), "the suite installs");
+    assert_eq!(phone.apps(), ["Nemu"]);
     phone.insert_fake_sim(None);
     phone.start_network(nemu_family_dct3::Network::default());
     phone.run(15_000 * MS).unwrap();
@@ -664,4 +662,197 @@ fn a_hosts_midlet_lists_opens_and_draws() {
     let second = again.lcd().to_string();
     assert!(second.contains("████████████████████   ██  ██▀▀▀▀██▀▀▀▀▀▀▀██▀▀██▀▀█"), "it draws again: {second}");
     assert_eq!(again.reboots(), 0);
+}
+
+/// A suite the phone's own functions write, inside its Java task at its directory count:
+/// the JAR goes in, and is rewritten until the phone's writer stops having room.
+fn phone_writes_a_suite(phone: &mut Dct3Machine) {
+    use std::{cell::RefCell, rc::Rc};
+    use nemu_cpu_arm926::{Arm7tdmiBe, Cpu, Reg, RegisterARM};
+    type Cpu7 = Cpu<'static, Arm7tdmiBe>;
+    // the guest calls return into a path string, which the firmware never runs: the
+    // trampoline it owns cannot sit inside its own code, or a running function passes it
+    const RETURN: u32 = 0x4C3040;
+    #[derive(Default)]
+    struct State { step: usize, base: u32, file: u32, rounds: usize, saved: Vec<(Reg, u64)>, at: u32, done: bool }
+    fn put(cpu: &mut Cpu7, address: u32, data: &[u8]) {
+        for (i, byte) in data.iter().enumerate() {
+            cpu.bus_mut().write8(((address + i as u32) & 0xFFFFFF) ^ 3, *byte).unwrap();
+        }
+    }
+    fn get(cpu: &mut Cpu7, address: u32, data: &mut [u8]) {
+        for (i, byte) in data.iter_mut().enumerate() {
+            *byte = cpu.bus_mut().read8(((address + i as u32) & 0xFFFFFF) ^ 3).unwrap();
+        }
+    }
+    fn call(cpu: &mut Cpu7, pc: u32, args: [u32; 4]) {
+        for (i, value) in args.into_iter().enumerate() {
+            cpu.reg_write(Reg(66 + i as i32), value.into()).unwrap();
+        }
+        cpu.reg_write(RegisterARM::LR, (RETURN | 1).into()).unwrap();
+        cpu.set_pc((pc | 1).into()).unwrap();
+    }
+    let state = Rc::new(RefCell::new(State::default()));
+    let entry = state.clone();
+    phone.cpu.add_code_hook(0x31CE9A, 0x31CE9A, move |cpu, pc, _| {
+        let mut state = entry.borrow_mut();
+        if state.step != 0 || state.done { return; }
+        let mut wide = [0; 22];
+        get(cpu, cpu.reg_read(RegisterARM::R0).unwrap() as u32, &mut wide);
+        if !wide.starts_with(b"\0/\0P\0M\0M\0/\0J\0a\0v\0a") { return; }
+        state.saved = (66..=78).map(Reg).chain([RegisterARM::SP, RegisterARM::LR, RegisterARM::CPSR]).map(|r| (r, cpu.reg_read(r).unwrap())).collect();
+        state.at = pc as u32;
+        state.step = 1;
+        call(cpu, 0x2F8DE8, [8192, 0, 0, 0]);
+    }).unwrap();
+    let returning = state.clone();
+    phone.cpu.add_code_hook(RETURN.into(), RETURN.into(), move |cpu, _, _| {
+        let mut state = returning.borrow_mut();
+        if state.step == 0 || state.done { return; }
+        let value = cpu.reg_read(RegisterARM::R0).unwrap() as u32;
+        let base = state.base;
+        match state.step {
+            1 => { // the buffer, with the suite's path in it
+                state.base = value;
+                assert!((0x100000..0x180000).contains(&value), "malloc gave {value:08x}");
+                put(cpu, value, b"/PMM/Java/MyApps/Guest\0");
+                put(cpu, value + 192, b"/PMM/Java/MyApps/Guest/Guest.jar\0");
+                put(cpu, value + 640, b"wb\0");
+                put(cpu, value + 4096, &[7; 1000]);
+                state.step = 2;
+                call(cpu, 0x31CE6E, [value, 0, 0, 0]);
+            }
+            2 => { // the directory is there: open the JAR and write it
+                assert_eq!(value, 0, "mkdir");
+                state.step = 3;
+                call(cpu, 0x31D2E6, [base + 192, base + 640, 0, 0]);
+            }
+            step if step % 3 == 0 => { // open, write, close, until the writer stops
+                if !(0x100000..0x180000).contains(&value) {
+                    // the phone's writer says there is no room: its fopen returns an error
+                    state.step = 100;
+                    call(cpu, 0x2F8D30, [base, 0, 0, 0]);
+                } else {
+                    state.file = value;
+                    state.step += 1;
+                    call(cpu, 0x31D140, [base + 4096, 1, 1000, value]);
+                }
+            }
+            step if step % 3 == 1 => {
+                if value != 1000 {
+                    // the phone's writer keeps a reserve: its fwrite comes back short
+                    state.step = 100;
+                    call(cpu, 0x2F8D30, [base, 0, 0, 0]);
+                } else {
+                    state.step += 1;
+                    call(cpu, 0x31CB18, [state.file, 0, 0, 0]);
+                }
+            }
+            100 => { // the buffer is free: back to the task
+                for &(register, value) in &state.saved {
+                    cpu.reg_write(register, value).unwrap();
+                }
+                cpu.set_pc((state.at | 1).into()).unwrap();
+                state.done = true;
+            }
+            _ => { // closed: another round, or the end of the rewrites
+                state.rounds += 1;
+                if state.rounds >= 30 || value != 5 {
+                    state.step = 100;
+                    call(cpu, 0x2F8D30, [base, 0, 0, 0]);
+                } else {
+                    state.step += 1;
+                    call(cpu, 0x31D2E6, [base + 192, base + 640, 0, 0]);
+                }
+            }
+        }
+    }).unwrap();
+    for key in ["soft_left", "8", "soft_left"] {
+        tap(phone, key, 1500);
+    }
+    phone.run(5000 * MS).unwrap();
+    let state = state.borrow();
+    assert!(state.rounds >= 10, "{} rounds filled the writer", state.rounds);
+}
+
+/// A phone in use keeps taking apps: a contact and a saved picture, a suite the phone's
+/// own functions wrote, and a catalogue the start has compacted to another place. The
+/// host's suites list, replace and go away, and fill the storage until it says no.
+#[test]
+fn a_used_phone_takes_and_gives_up_apps() {
+    let Some(mut phone) = phone() else { return };
+    phone.insert_fake_sim(None);
+    phone.start_network(nemu_family_dct3::Network::default());
+    phone.run(15_000 * MS).unwrap();
+    // a contact: J with 4111, saved from the dialer, then home
+    for key in ["4", "1", "1", "1", "soft_left", "soft_left", "5", "soft_left", "end"] {
+        tap(&mut phone, key, 1500);
+    }
+    let home = phone.lcd().to_string();
+    assert!(home.contains("███▄███ ▄█▀█▄ ██▀█▄ ██ ██"), "home with Menu and Names: {home}");
+    // a picture message arrives and is saved
+    let picture = nemu_gsm::smart::Picture { width: 72, height: 28, dots: vec![0xAA; 9 * 28], text: String::from("Hi") }.encode().unwrap();
+    for part in nemu_gsm::text::Text::to_port(nemu_gsm::smart::PICTURE, &picture, 0).unwrap() {
+        phone.with_cell(|cell| cell.deliver(part.deliver("6368", (1_800_000_000, 4))));
+        phone.run(500 * MS).unwrap();
+    }
+    phone.run(10_000 * MS).unwrap();
+    for key in ["soft_left", "soft_left"] {
+        tap(&mut phone, key, 1500);
+    }
+    // a suite by the phone's own functions, its JAR rewritten until the writer stops
+    phone_writes_a_suite(&mut phone);
+    // the next start compacts the catalogue, into another place
+    let image = phone.flash();
+    drop(phone);
+    let mut phone = Dct3Machine::new(Board::nhm2(), &image);
+    phone.insert_fake_sim(None);
+    phone.start_network(nemu_family_dct3::Network::default());
+    phone.run(15_000 * MS).unwrap();
+    assert_eq!(phone.apps(), ["Guest"], "the phone's own suite survived the compaction");
+
+    // the host's suites: a second one, a replacement, the list, and one that goes away
+    let jar = include_bytes!("fixtures/midlet/Nemu.jar");
+    let jad = include_bytes!("fixtures/midlet/Nemu.jad");
+    let second: Vec<u8> = String::from_utf8_lossy(jad).replace("Nemu", "Second").into_bytes();
+    assert_eq!(phone.install(jar, Some(jad)).as_deref(), Some("Nemu"), "the host's suite installs");
+    assert_eq!(phone.install(jar, Some(&second)).as_deref(), Some("Second"), "a second one too");
+    assert_eq!(phone.apps(), ["Guest", "Nemu", "Second"]);
+    assert_eq!(phone.install(jar, Some(jad)).as_deref(), Some("Nemu"), "a replacement");
+    assert_eq!(phone.apps(), ["Guest", "Second", "Nemu"], "the replacement takes the suite's place");
+    assert!(phone.remove("Second"), "the second one goes away");
+    assert_eq!(phone.apps(), ["Guest", "Nemu"]);
+
+    // no room: fill the 64 KiB the catalogue lives in, one suite at a time
+    let filled = (0..).take_while(|n| {
+        let name = format!("Fill{n}");
+        let jad: Vec<u8> = String::from_utf8_lossy(jad).replace("Nemu", &name).into_bytes();
+        phone.install(jar, Some(&jad)).is_some()
+    }).count();
+    assert!(filled >= 10, "{filled} suites filled the storage");
+    assert_eq!(phone.apps().len(), filled + 2, "everything is listed");
+    assert_eq!(phone.install(jar, Some(jad)), None, "there is no room");
+
+    // the phone's own idea of what is left, under Applications
+    let memory = if filled >= 0 {
+        for key in ["soft_left", "8", "down", "down", "soft_left"] {
+            tap(&mut phone, key, 1500);
+        }
+        let screen = phone.lcd().to_string();
+        println!("---- memory\n{screen}");
+        Some(screen)
+    } else { None };
+    // and the phone still starts and runs a suite of the host's
+    let image = phone.flash();
+    drop(phone);
+    let mut phone = Dct3Machine::new(Board::nhm2(), &image);
+    phone.insert_fake_sim(None);
+    phone.start_network(nemu_family_dct3::Network::default());
+    phone.run(15_000 * MS).unwrap();
+    for key in ["soft_left", "8", "soft_left", "down", "soft_left", "soft_left"] {
+        tap(&mut phone, key, 2000);
+    }
+    let run = phone.lcd().to_string();
+    assert!(run.contains("████████████████████   ██  ██▀▀▀▀██▀▀▀▀▀▀▀██▀▀██▀▀█"), "the MIDlet draws after all that: {run}");
+    assert_eq!(phone.reboots(), 0);
 }
