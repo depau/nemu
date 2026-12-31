@@ -67,7 +67,7 @@ jobs:
           "$tools/aapt2" dump badging "$apk" | grep -q "versionName='$VERSION'"
           # No firmware: it would be in assets/firmware.
           if unzip -l "$apk" | grep -E 'assets/(firmware|bundled)|\.(mcusw|fls|image_|ppm_)'; then exit 1; fi
-          gzip -c app/android/build/outputs/mapping.txt > "mapping-$VERSION.txt.gz"
+          gzip -c app/android/build/outputs/mapping/release/mapping.txt > "mapping-$VERSION.txt.gz"
       # What makes the traces in problem reports readable. Without a project at Sentry there are none.
       - if: startsWith(vars.SENTRY_DSN, 'https://')
         env:
