@@ -218,6 +218,54 @@ fn the_clock_matches_manual_setting_and_keeps_the_date() {
     assert_eq!(by_hand.reboots(), 0);
 }
 
+/// A call nobody answers is missed: the note names it, and leaves nothing on the home screen.
+/// A text nobody reads shows its note once, and then the envelope stays beside the operator name.
+#[test]
+fn the_home_screen_shows_a_missed_call_and_an_unread_text() {
+    let Some(mut phone) = phone() else { return };
+    phone.insert_fake_sim(None);
+    phone.set_first_clock(1_798_461_240); // 12:34
+    phone.start_network(nemu_family_dct3::Network::default());
+    phone.run(20_000 * MS).unwrap();
+    let home = phone.lcd().to_string();
+    // The caller gives up before anyone answers.
+    phone.with_cell(|cell| { cell.call("12345"); }).unwrap();
+    phone.run(20_000 * MS).unwrap();
+    assert!(phone.with_cell(|cell| cell.take_call()).flatten().is_some(), "the phone must not answer");
+    phone.with_cell(|cell| cell.hang_up(nemu_gsm::cause::AWAY)).unwrap();
+    phone.run(20_000 * MS).unwrap();
+    let note = phone.lcd().to_string();
+    // "1 missed call", with List and Exit.
+    assert!(note.contains("████    ▄███     ▄▄▄▄▄▄▄  ▄▄  ▄▄▄▄  ▄▄▄▄  ▄▄▄▄   ▄▄▄██     ▄▄▄   ▄▄▄▄  ██ ██"), "{note}");
+    assert!(note.contains("▀▀▀▀      ██     ██ ██ ██ ██ ▄▄▄█▀ ▄▄▄█▀ ▀█▄▄█▀ ▀█▄▄██    ▀█▄█▀ ▀█▄▄██ ██ ██"), "{note}");
+    tap(&mut phone, "soft_right", 5000); // Exit
+    let home2 = phone.lcd().to_string();
+    // The home screen has no trace of the missed call.
+    assert!(home2.contains("███▄███ ▄█▀█▄ ██▀█▄ ██ ██"), "{home2}");
+    assert!(home2.lines().next().unwrap().starts_with("    "), "no envelope: {home2}");
+    // A text arrives: its note, then the envelope on the home screen.
+    let letters = nemu_family_dct3::text::letters("Hello there").unwrap();
+    let text = nemu_family_dct3::text::Text {
+        protocol: 0,
+        coding: 0,
+        header: false,
+        length: letters.len() as u8,
+        data: nemu_family_dct3::text::pack(&letters),
+    };
+    phone.with_cell(|cell| cell.deliver(text.deliver("12345", (1_800_000_000, 0)))).unwrap();
+    phone.run(20_000 * MS).unwrap();
+    let message = phone.lcd().to_string();
+    // "1 message received", with Read and Exit.
+    assert!(message.contains("████    ▄███     ▄▄▄▄▄▄▄   ▄▄▄▄   ▄▄▄▄  ▄▄▄▄  ▄▄▄▄   ▄▄▄▄▄  ▄▄▄▄"), "{message}");
+    assert!(message.contains("███    ▄▄ ▄▄  ▄▄▄▄   ▄▄▄   ▄▄▄▄  ▄▄ ▄▄  ▄▄  ▄▄▄▄   ▄▄▄██"), "{message}");
+    tap(&mut phone, "soft_right", 5000); // Exit
+    let home3 = phone.lcd().to_string();
+    // The envelope stays beside the operator name.
+    assert!(home3.lines().next().unwrap().starts_with(" ███▀▀▀▀▀▀███"), "the envelope: {home3}");
+    assert!(home3.contains("███▄███ ▄█▀█▄ ██▀█▄ ██ ██"), "{home3}");
+    assert_eq!((phone.reboots(), phone.powered_off()), (0, false));
+}
+
 /// The serial port: a GET HW/SW frame makes the phone acknowledge and tell its firmware version,
 /// exactly as the 3310 does; the bare get-datetime frame draws only the same acknowledgment.
 #[test]
