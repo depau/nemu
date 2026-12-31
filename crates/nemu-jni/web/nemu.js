@@ -7,7 +7,9 @@ class Nemu {
   #base; #module; #memory; #files; #first; #ring; #context;
   #threads = new Int32Array(new SharedArrayBuffer(4));
   #idle = []; #callers = []; #count = 0; #waiting = [];
-  #answers = new Map(); #next = 0; #watches = new Map(); #scratch = 0;
+  #answers = new Map(); #next = 0; #watches = new Map(); #scratch = 0; #made = 0;
+  /** While [start](#start) runs: rejects it when a worker cannot even be loaded. */
+  #starting = null;
   /** False: this browser cannot keep files, so everything is gone when the page is closed. */
   lasts = true;
   /** The emulator itself has failed, and nothing works any more. */
@@ -33,16 +35,27 @@ class Nemu {
     });
     for (let i = 0; i < CALLERS + IDLE; i++) this.#idle.push(this.#worker());
     this.#first = this.#worker();
-    await new Promise((tell) => { this.#first.ready = tell; this.#first.postMessage({ first: true }); });
+    try {
+      // A worker that cannot even be loaded fails the start, so the page says so instead of staying dark.
+      await new Promise((tell, fail) => {
+        this.#starting = (why) => fail(new Error(why || "a part of Nemu could not be loaded"));
+        this.#first.ready = tell;
+        this.#first.postMessage({ first: true });
+      });
+    } finally { this.#starting = null; }
     for (let i = 0; i < CALLERS; i++) this.#serve();
   }
 
+  // WebKit (322883) refuses the worker's import of nemu_jit.js when several module workers that a
+  // service worker answers load the same script at once: one fetch of each URL wins, and the others
+  // are checked against a response without the worker's headers. A different address every time
+  // makes every worker fetch its own copy. The file itself is the same behind any question mark.
   #worker() {
-    const worker = new Worker(new URL("thread.js", this.#base), { type: "module" });
+    const worker = new Worker(new URL(`thread.js?${this.#made++}`, this.#base), { type: "module" });
     const { port1, port2 } = new MessageChannel();
     this.#files.postMessage({ port: port1 }, [port1]);
     worker.postMessage({ module: this.#module, memory: this.#memory, files: port2, threads: this.#threads }, [port2]);
-    worker.onerror = (e) => this.ondied(e.message);
+    worker.onerror = (e) => this.#starting ? this.#starting(e.message) : this.ondied(e.message);
     worker.onmessage = ({ data: it }) => {
       if (it.spawn) {
         (this.#idle.pop() ?? this.#worker()).postMessage({ thread: it.spawn });
