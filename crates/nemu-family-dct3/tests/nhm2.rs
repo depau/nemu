@@ -920,6 +920,15 @@ fn a_suite_without_a_jad_installs_from_its_manifest() {
     let jar = include_bytes!("fixtures/midlet/Nemu.jar");
     assert_eq!(phone.install(jar, None).as_deref(), Ok("Nemu"));
     assert_eq!(phone.apps(), ["A folded suite name", "Nemu"]);
+    // what is removed leaves no file behind: a record's first byte says whether it is current, 14 before its name
+    let current = |phone: &Dct3Machine| {
+        let name: Vec<u8> = "Nemu.jar".encode_utf16().flat_map(u16::to_be_bytes).collect();
+        let flash = phone.flash();
+        (0x370000..flash.len() - 16).filter(|&at| flash[at..].starts_with(&name) && flash[at - 14] & 0x40 != 0).count()
+    };
+    assert_eq!(current(&phone), 1);
+    assert!(phone.remove("Nemu"));
+    assert_eq!((current(&phone), phone.apps()), (0, vec!["A folded suite name".into()]));
     // a broken JAR is an answer, not a panic
     for broken in [b"" as &[u8], b"PK\x03\x04", b"PK\x05\x06"] {
         assert_eq!(phone.install(broken, None), Err(Refused::Broken));

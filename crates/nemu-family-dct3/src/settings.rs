@@ -334,8 +334,7 @@ pub(crate) fn remove(settings: &mut [u8], size: usize, name: &str) -> bool {
     let mut files = Vec::new();
     let mut dirs = vec![suite.instance];
     while let Some(dir) = dirs.pop() {
-        for child in catalogue.names.iter().filter(|(_, record)| record.parent == dir).flat_map(|(_, record)| record.children.iter()) {
-            let Some((_, record)) = catalogue.names.iter().find(|(_, found)| found.instance == *child) else { continue };
+        for (_, record) in catalogue.names.iter().filter(|(_, record)| record.parent == dir) {
             kill.push(record.at);
             if record.dir {
                 dirs.push(record.instance);
