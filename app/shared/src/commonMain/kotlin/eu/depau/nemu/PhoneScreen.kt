@@ -60,6 +60,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Alignment
@@ -183,13 +185,17 @@ class PhoneScreenState(val phone: Phone, val preferences: Preferences, haptics: 
             snackbar.currentSnackbarData?.dismiss()
             snackbar.showSnackbar("Snapshot saved")
         } catch (e: Refused) {
-            pages?.fail("The snapshot was not saved", reason(e.reason))
+            pages?.fail(NOT_SAVED, reason(e.reason))
         }
     }
 
     /** Bring the phone back to its newest usable snapshot, with Undo. */
     suspend fun goBack() {
-        pages?.goBack(phone)
+        try {
+            phone.goBackTo()
+        } catch (e: Refused) {
+            pages?.fail(NOT_BACK, reason(e.reason))
+        }
     }
 
     fun pauseOrResume() {
@@ -346,6 +352,18 @@ fun PhoneScreen(
         )
     } else LaunchedEffect(error) {
         if (error != null) screen.snackbar.showSnackbar("The phone could not be saved: $error.")
+    }
+    LaunchedEffect(phone) {
+        snapshotFlow { phone.shots.note }.filterNotNull().collectLatest { note ->
+            screen.snackbar.currentSnackbarData?.dismiss()
+            val answer = screen.snackbar.showSnackbar(note.text, "Undo", duration = SnackbarDuration.Long)
+            phone.shots.note = null
+            if (answer == SnackbarResult.ActionPerformed) try {
+                phone.shots.undo(phone.snapshots.value)?.let { phone.goBack(it.id, true) }
+            } catch (e: Refused) {
+                screen.pages?.fail(NOT_BACK, reason(e.reason))
+            }
+        }
     }
     LaunchedEffect(phone) { phone.messages.collect { screen.snackbar.showSnackbar(it, duration = SnackbarDuration.Long) } }
 

@@ -33,11 +33,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** The name of the setting for whether the two buttons stand over the phone, see Settings. */
 const val SNAPSHOT_OVERLAY = "snapshot_overlay"
 private val overlayChanges = mutableIntStateOf(0)
+
+internal const val NOT_SAVED = "The snapshot was not saved"
+internal const val NOT_BACK = "Nemu could not go back"
 
 /** Whether the two buttons stand over the phone, see Settings. On a computer the settings are in another
  *  window than the phone, which has to follow at once. */
@@ -48,12 +53,12 @@ var Preferences.snapshotOverlay: Boolean
         overlayChanges.intValue++
     }
 
-/** All snapshots of one phone, newest first, with a heading for each day, open or not. [reopen] opens
- *  the phone when it is not open; its window is brought to the user. [close] leads back from them. */
+/** All snapshots of one phone, newest first, with a heading for each day, open or not. [open]
+ *  brings the phone's window to the front. [close] leads back from the page. */
 @Composable
 fun SnapshotsPage(
     store: Store, id: String, pages: Pages, preferences: Preferences,
-    reopen: (Entry) -> Unit, close: () -> Unit,
+    open: (Entry) -> Unit, close: () -> Unit,
 ) {
     var deleting by remember { mutableStateOf<Snapshot?>(null) }
     var all by remember(id) { mutableStateOf(emptyList<Snapshot>()) }
@@ -70,26 +75,22 @@ fun SnapshotsPage(
                     preferences.snapshotOverlay = it
                 } }
                 if (all.isEmpty()) {
-                    val running = store.running(id) != null
-                    // The open phone can save a snapshot at once; one that is closed cannot until it is open.
-                    val save = {
-                        val live = store.running(id)
-                        if (live != null) pages.work(null, FAILED) {
-                            live.saveSnapshot()
-                            pages.say("Snapshot saved")
-                        }
+                    val phone = store.running(id)?.takeIf { it.status.state.on }
+                    Empty(Icons.BackInTime, "No snapshots yet", null) {
+                        if (phone != null) Button({ pages.work(null, NOT_SAVED) { phone.saveSnapshot() } }) { Text("Save") }
                     }
-                    Empty(Icons.BackInTime, "No snapshots yet", null, below = { if (running) Button(save) { Text("Save a snapshot") } })
                 }
                 else all.groupBy { dayTitle(it.at) }.forEach { (day, ofDay) ->
-                    PageGroup(day) { ofDay.forEach { shot -> ShotRow(shot, store, id, pages, reopen, close) { deleting = it } } }
+                    PageGroup(day) { ofDay.forEach { shot -> ShotRow(shot, {
+                        pages.work(null, NOT_BACK) { goBackTo(shot, store, id, open); close() }
+                    }) { deleting = shot } } }
                 }
             }
         }
     }
     deleting?.let { shot ->
         Ask("Delete the snapshot of ${localTime(shot.at)}?", null, "Delete", { deleting = null }, warn = true) {
-            pages.work(null, FAILED) {
+            pages.work(null, "The snapshot was not deleted") {
                 store.deleteSnapshot(id, shot.id)
                 all = store.snapshots(id)
             }
@@ -99,10 +100,7 @@ fun SnapshotsPage(
 
 /** One snapshot: its picture, when it was taken, and what can be done with it. */
 @Composable
-private fun ShotRow(
-    shot: Snapshot, store: Store, id: String, pages: Pages, reopen: (Entry) -> Unit, close: () -> Unit,
-    deleted: (Snapshot) -> Unit,
-) {
+private fun ShotRow(shot: Snapshot, goBack: () -> Unit, delete: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(16.dp, 8.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
         // The picture keeps the shape of the phone's display.
         val width = 72.dp
@@ -120,30 +118,14 @@ private fun ShotRow(
             Text(localTime(shot.at), style = MaterialTheme.typography.bodyLarge)
             if (shot.damaged) Dim("Damaged") else if (shot.automatic) Dim("Before going back")
         }
-        if (!shot.damaged) TextButton({ goBackTo(store, id, pages, reopen, close, shot) }) { Text("Go back") }
-        IconButton({ deleted(shot) }) { Icon(Icons.Bin, "Delete") }
+        if (!shot.damaged) TextButton(goBack) { Text("Go back") }
+        IconButton(delete) { Icon(Icons.Bin, "Delete") }
     }
 }
 
-/** Bring the phone back to [shot]; a phone that is not open is opened first, then started by
- *  [Pages.goBack] — at once, which the restore answers even while it boots. */
-private fun goBackTo(
-    store: Store, id: String, pages: Pages, reopen: (Entry) -> Unit, close: () -> Unit, shot: Snapshot,
-): () -> Unit = {
-    pages.work(null, FAILED) {
-        val phone = store.running(id) ?: reopened(store, id, reopen)
-        if (pages.goBack(phone, shot) != null) close()
-    }
+/** The phone's window comes to the front, and the phone goes back there. */
+private suspend fun goBackTo(shot: Snapshot, store: Store, id: String, open: (Entry) -> Unit) {
+    open(store.all.find { it.id == id } ?: return)
+    val phone = withTimeoutOrNull(30_000) { snapshotFlow { store.running(id) }.filterNotNull().first() }
+    (phone ?: throw Refused("the phone was not opened")).goBackTo(shot)
 }
-
-/** How [goBackTo] reaches a phone that is not open: it waits for the window to have it. */
-private suspend fun reopened(store: Store, id: String, reopen: (Entry) -> Unit): Phone {
-    val entry = store.all.find { it.id == id } ?: throw Refused("the phone is not in the list any more")
-    reopen(entry)
-    repeat(300) {
-        store.running(id)?.let { return it }
-        delay(100)
-    }
-    throw Refused("the phone was not opened")
-}
-

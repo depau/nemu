@@ -176,8 +176,7 @@ internal actual fun dayTitle(at: Long): String {
     return when (day) {
         today -> "Today"
         today.minusDays(1) -> "Yesterday"
-        else -> day.month.getDisplayName(TextStyle.FULL, Locale.ENGLISH) +
-            " ${day.dayOfMonth}" + if (day.year != today.year) " ${day.year}" else ""
+        else -> "${day.dayOfMonth} ${day.month.getDisplayName(TextStyle.FULL, Locale.ENGLISH)}" + if (day.year != today.year) " ${day.year}" else ""
     }
 }
 

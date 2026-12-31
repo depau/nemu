@@ -168,11 +168,11 @@ fun SnapshotOverlay(preferences: Preferences, enabled: Boolean, back: Boolean, s
                     },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(save, Modifier.size(24.dp).semantics { contentDescription = "Save a snapshot" }, enabled = enabled) {
-                    Icon(Icons.Save, null, Modifier.size(18.dp), tint = Color.White)
+                IconButton(save, Modifier.size(40.dp).semantics { contentDescription = "Save a snapshot" }, enabled = enabled) {
+                    Icon(Icons.Save, null, tint = Color.White)
                 }
-                IconButton(goBack, Modifier.size(24.dp).semantics { contentDescription = "Go back" }, enabled = back) {
-                    Icon(Icons.BackInTime, null, Modifier.size(18.dp), tint = Color.White)
+                IconButton(goBack, Modifier.size(40.dp).semantics { contentDescription = "Go back" }, enabled = back) {
+                    Icon(Icons.BackInTime, null, tint = Color.White)
                 }
             }
         }
