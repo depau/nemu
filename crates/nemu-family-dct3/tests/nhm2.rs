@@ -86,8 +86,32 @@ fn it_registers_on_nemu_and_stays() {
     assert!(phone.lcd().to_string() == standby && phone.reboots() == 0);
 }
 
-/// A text comes in. The way out is a puzzle: the editor's Send ends with "Message sent" on the
-/// display, yet the phone never asks the network for a channel, so nothing ever reaches the cell.
+/// A text goes through the firmware editor, the radio, and the cell's acknowledgement.
+#[test]
+fn a_text_goes_out() {
+    let Some(mut phone) = phone() else { return };
+    phone.insert_fake_sim(None);
+    phone.start_network(nemu_family_dct3::Network::default());
+    phone.take_texts();
+    phone.run(15_000 * MS).unwrap();
+    // Messages / Write messages, "A", Options / Send, to 12 / OK.
+    for key in ["soft_left", "soft_left", "soft_left", "2", "soft_left", "soft_left", "1", "2", "soft_left"] {
+        tap(&mut phone, key, 1500);
+    }
+    let sent = phone.with_cell(|cell| cell.take_sent()).flatten().expect("SMS-SUBMIT reaches the cell");
+    assert_eq!(sent.to, "12");
+    assert_eq!(sent.text, nemu_family_dct3::text::Text {
+        protocol: 0, coding: 0, header: false, length: 1, data: vec![65],
+    });
+    phone.with_cell(|cell| cell.answer_sent(true));
+    phone.run(500 * MS).unwrap();
+    let picture = phone.lcd().to_string();
+    assert!(picture.contains("██  ▀  ██ ██▄▄██ ▀█▄   ▀█▄    ▄▄▄██ ██  ██ ██▄▄██")
+        && picture.contains(" ▄▄▄▄  ▄▄▄▄  ▄▄▄▄▄  ▄██▄"), "Message sent: {picture}");
+    assert_eq!(phone.reboots(), 0);
+}
+
+/// A text comes in and is acknowledged by the firmware.
 #[test]
 fn a_text_comes_in() {
     let Some(mut phone) = phone() else { return };
