@@ -8,7 +8,7 @@ Website and downloads: [depau.github.io/nemu](https://depau.github.io/nemu/)
 
 Nemu is an early test version. Things may change or break at any time.
 
-<img src="docs/pictures/2700-classic.png" alt="Nokia 2700 classic in Nemu" width="260"> <img src="docs/pictures/3310.png" alt="Nokia 3310 in Nemu" width="260">
+<img src="docs/pictures/2700-classic.png" alt="Nokia 2700 classic in Nemu" width="260"> <img src="docs/pictures/3310.png" alt="Nokia 3310 in Nemu" width="260"> <img src="docs/pictures/3410.png" alt="Nokia 3410 in Nemu" width="260">
 
 Targets:
 

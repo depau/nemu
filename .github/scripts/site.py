@@ -22,7 +22,7 @@ sizes = {asset["name"]: asset["size"] for asset in release["assets"]}
 
 shutil.copytree(docs / "site", to, dirs_exist_ok=True)
 (to / "phones").mkdir(exist_ok=True)
-for picture in ["design/nhm5.svg", "pictures/3310.png", "pictures/2700-classic.png"]:
+for picture in ["design/nhm5.svg", "pictures/3310.png", "pictures/3410.png", "pictures/2700-classic.png"]:
     shutil.copy(docs / picture, to / "phones")
 for licence in (docs / "licenses").glob("OFL-*.txt"):
     shutil.copy(licence, to / "fonts")
