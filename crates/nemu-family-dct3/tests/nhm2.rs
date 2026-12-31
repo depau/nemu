@@ -350,6 +350,53 @@ fn a_tune_arrives_is_announced_and_plays() {
 }
 
 
+/// Names from the fake SIM reach the phone's Names list, and one saved there reaches the card.
+#[test]
+fn names_go_between_the_sim_and_the_phone_book() {
+    let Some(mut phone) = phone() else { return };
+    phone.insert_fake_sim(None);
+    phone.update_names(&[(String::from("Alice"), String::from("123")), (String::from("Bob"), String::from("+44123"))]);
+    phone.start_network(nemu_family_dct3::Network::default());
+    phone.run(15_000 * MS).unwrap();
+    // Names / Search / List: Alice from the card is in the list, and Bob after her.
+    for key in ["soft_right", "soft_left", "soft_left"] {
+        tap(&mut phone, key, 1500);
+    }
+    let names = phone.lcd().to_string();
+    assert!(names.contains(" ██   ██ ██ ██ ▄█▀▀█▄ ▄█▀▀█▄") && names.contains("██▀▀▀██"),
+        "the Names list opens on Alice: {names}");
+    tap(&mut phone, "down", 1500);
+    let bob = phone.lcd().to_string();
+    assert!(bob.contains(" ██▄▄▄█▀ ▄█▀▀█▄ ██▀▀█▄") && bob.contains("▄▄▄▄▄▄         ▄▄"),
+        "Bob follows Alice: {bob}");
+    // Back to the Phone book and Add name: the letter J with the number 32,
+    // which the phone saves on the card.
+    for key in ["soft_right", "soft_right", "down", "soft_left", "5", "soft_left", "3", "2", "soft_left"] {
+        tap(&mut phone, key, 1500);
+    }
+    phone.run(2000 * MS).unwrap();
+    let saved = phone.sim().expect("the card is in");
+    assert!(search_adn(&saved), "the phone wrote J with 32 onto the card");
+    assert_eq!(phone.reboots(), 0);
+}
+
+/// Look for the record the phone wrote: a name of one letter J, with the number 32.
+fn search_adn(saved: &[u8]) -> bool {
+    let mut rest = saved;
+    while let Some((&[d0, d1, i0, i1, l0, l1], _tail)) = rest.split_first_chunk() {
+        let (directory, id, length) =
+            (u16::from_be_bytes([d0, d1]), u16::from_be_bytes([i0, i1]), u16::from_be_bytes([l0, l1]));
+        let Some((data, left)) = rest.split_at_checked(6 + usize::from(length)) else { break };
+        rest = left;
+        if (directory, id) != (0x7F10, 0x6F3A) {
+            continue;
+        }
+        let record = &data[6 + 2 * 32..6 + 3 * 32];
+        return record[0] == b'J' && record[18..22] == [0x02, 0x81, 0x23, 0xFF];
+    }
+    false
+}
+
 /// A call goes out, and one comes in.
 #[test]
 fn calls_go_out_and_in() {
