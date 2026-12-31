@@ -218,6 +218,36 @@ fn the_clock_matches_manual_setting_and_keeps_the_date() {
     assert_eq!(by_hand.reboots(), 0);
 }
 
+/// Extras holds the composer: the editor paints the three notes widget, and its keys add notes;
+/// Options lists Play, which sounds.
+#[test]
+fn the_composer_edits_and_plays_a_tune() {
+    let Some(mut phone) = phone() else { return };
+    phone.insert_fake_sim(None);
+    phone.set_first_clock(1_798_461_240); // 12:34
+    phone.set_outputs(true);
+    phone.run(15_000 * MS).unwrap();
+    for key in ["soft_left", "9", "down", "down", "down", "down", "soft_left"] {
+        tap(&mut phone, key, 1500);
+    }
+    // The editor, at Extras item 5, not the ringtone picker under Tones settings.
+    assert!(phone.lcd().composer(), "{}", phone.lcd());
+    for key in ["1", "2", "3"] {
+        tap(&mut phone, key, 1500);
+    }
+    assert!(phone.lcd().composer(), "{}", phone.lcd());
+    // Options lists Play first; it sounds and returns to the editor.
+    phone.take_outputs();
+    tap(&mut phone, "soft_left", 1500);
+    assert!(!phone.lcd().composer(), "{}", phone.lcd());
+    tap(&mut phone, "soft_left", 1500);
+    phone.run(5000 * MS).unwrap();
+    assert!(phone.take_outputs().iter().any(|event| matches!(&event.output,
+        Output::Wave { .. })), "the tune plays");
+    assert!(phone.lcd().composer(), "{}", phone.lcd());
+    assert_eq!(phone.reboots(), 0);
+}
+
 /// An alarm programmed through Extras still rings if it fell due while the phone was off.
 #[test]
 fn an_alarm_rings_after_a_cold_restart_and_can_be_stopped() {
