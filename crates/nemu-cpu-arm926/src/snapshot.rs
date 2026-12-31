@@ -74,6 +74,7 @@ arm7_state! {
     }
     runtime {
         bus,
+        address_mask,
         tlb,
         tlb_tag_base,
         tlb_gen,

@@ -12,3 +12,6 @@ snapshot-schema = ["dep:serde-reflection"]
 [dependencies]
 serde = { workspace = true }
 serde-reflection = { version = "0.7", default-features = false, optional = true }
+
+[dev-dependencies]
+nemu-jit = { path = "../nemu-jit", features = ["cranelift"] }

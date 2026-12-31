@@ -609,13 +609,13 @@ impl<'a, V: Variant> Cpu<'a, V> {
             return Vec::new(); // turning the MMU on changes everything
         }
         let mva = if va < 0x0200_0000 { va | self.fcse } else { va };
-        let first = (self.ttbr & 0xFFFF_C000) | ((mva >> 20) << 2);
+        let first = ((self.ttbr & 0xFFFF_C000) | ((mva >> 20) << 2)) & self.address_mask;
         let descriptor = self.phys_word(first);
         self.marks.domains |= 3 << (2 * (descriptor >> 5 & 15));
         let mut words = vec![first];
         match descriptor & 3 {
-            1 => words.push((descriptor & 0xFFFF_FC00) | ((mva >> 12 & 0xFF) << 2)),
-            3 => words.push((descriptor & 0xFFFF_F000) | ((mva >> 10 & 0x3FF) << 2)),
+            1 => words.push(((descriptor & 0xFFFF_FC00) | ((mva >> 12 & 0xFF) << 2)) & self.address_mask),
+            3 => words.push(((descriptor & 0xFFFF_F000) | ((mva >> 10 & 0x3FF) << 2)) & self.address_mask),
             _ => {}
         }
         self.mark(words.iter().copied());

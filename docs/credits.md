@@ -99,7 +99,7 @@ No code of these projects is in Nemu. What it knows from them is named where it 
 
 - Link: https://github.com/mamedev/mame
 - Licence: BSD-3-Clause (the driver `nokia_3310.cpp`)
-- What: registers, keys and clocks of the 3310; the 3410's flash chip and screen size, and where its firmware came from: the ROM set `noki3410` of version 0.224
+- What: registers, keys and clocks of the 3310; the 3410's flash chip and screen size, and where its firmware came from: the ROM set `noki3410` of version 0.224. MAD2 decodes 24 address bits: [`src/mame/nokia/nokia_3310.cpp:625`](https://github.com/mamedev/mame/blob/master/src/mame/nokia/nokia_3310.cpp#L625), `map.global_mask(0x00ffffff)`. The 3410 v5.06c battery callback at `0x3B57F8` uses the tagged pointer `0x0312E55C` for RAM at `0x0012E55C`; its animation counter needs the same alias.
 
 ### MADos
 

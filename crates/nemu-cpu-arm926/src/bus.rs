@@ -23,6 +23,12 @@ pub(crate) const PAGES: usize = 1 << (32 - PAGE_BITS);
 /// Physical memory as the CPU core sees it. All addresses are 32-bit
 /// physical.
 pub trait Bus {
+    /// Physical address lines decoded by this bus. The CPU reads this once at construction
+    /// and applies it when translating an address, never to guest registers or on a TLB hit.
+    fn address_mask(&self) -> u32 {
+        u32::MAX
+    }
+
     fn read8(&mut self, addr: u32) -> Result<u8, uc_error>;
     fn read16(&mut self, addr: u32) -> Result<u16, uc_error>;
     fn read32(&mut self, addr: u32) -> Result<u32, uc_error>;

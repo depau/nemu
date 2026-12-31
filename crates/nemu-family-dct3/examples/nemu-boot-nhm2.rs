@@ -62,4 +62,11 @@ fn main() {
     }
     let seconds = phone.guest_time() as f64 / CLOCK as f64;
     println!("{seconds:.3} s of the phone's time, {} instructions, {} reboots, registered {}", phone.cpu.icount, phone.reboots(), phone.is_registered());
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hash = DefaultHasher::new();
+    format!("{:?}", phone.cpu.snapshot()).hash(&mut hash);
+    phone.snapshot().take_ram().hash(&mut hash);
+    phone.flash().hash(&mut hash);
+    phone.lcd().to_string().hash(&mut hash);
+    println!("state hash: {:016x}", hash.finish());
 }

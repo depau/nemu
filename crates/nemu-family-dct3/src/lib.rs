@@ -242,6 +242,12 @@ impl Hardware {
 struct Shared(Rc<RefCell<Hardware>>);
 
 impl Bus for Shared {
+    fn address_mask(&self) -> u32 {
+        // [M] MAME's nokia_3310.cpp:625; [H] NHM-2's battery callback keeps a tagged
+        // 0x0312E55C pointer to RAM at 0x0012E55C. Only 24 bits reach MAD2's decoder.
+        0x00FF_FFFF
+    }
+
     fn read8(&mut self, at: u32) -> Result<u8, uc_error> {
         self.0.borrow_mut().read(at).map(u8::from_le_bytes)
     }

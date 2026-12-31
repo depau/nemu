@@ -60,7 +60,7 @@ state! {
         until: u32, irq_line: bool, stop: bool, err: Option<uc_error>,
     }
     runtime {
-        bus, tlb, tlb_tag_base, tlb_gen, cached, hooks, addr_hooks, hook_l1, hook_bits,
+        bus, address_mask, tlb, tlb_tag_base, tlb_gen, cached, hooks, addr_hooks, hook_l1, hook_bits,
         all_code_hooks, block_hooks, intr_hooks, invalid_hooks, unmapped_hooks, rw_hooks,
         blocks, arena, world, stat_smc, stat_chained, code_words, page_gen, epoch,
         stat_blocks, stat_decodes, stat_slow, jit, code, marks, skipped, probe,

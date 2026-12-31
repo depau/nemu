@@ -326,6 +326,8 @@ pub struct Cpu<'a, V: Variant = Arm926> {
     c10: u32,
     // memory
     bus: Box<dyn Bus>,
+    /// Board wiring, not architectural state. Cached once; used only on translation misses.
+    address_mask: u32,
     // TLB
     tlb: Vec<Tlb>,
     /// nemu: flush generation folded into the entry tags (bits 20..32) so a
@@ -435,6 +437,7 @@ impl Cpu<'_> {
 
 impl<'a, V: Variant> Cpu<'a, V> {
     pub fn with_variant(bus: Box<dyn Bus>) -> Self {
+        let address_mask = bus.address_mask();
         let tlb = vec![TLB_INVALID; TLB_N];
         Cpu {
             regs: [0; 16],
@@ -459,6 +462,7 @@ impl<'a, V: Variant> Cpu<'a, V> {
             c9: [0; 2],
             c10: 0,
             bus,
+            address_mask,
             code: jit::CodeState::new::<V>(tlb.as_ptr()),
             marks: jit::Marks::default(),
             tlb,
@@ -876,7 +880,7 @@ impl<'a, V: Variant> Cpu<'a, V> {
     /// the page's rights differ inside 4 KB, so that no TLB entry can hold them.
     fn walk(&mut self, va: u32) -> Result<(u32, u8, bool, Option<Source>), u32> {
         if self.sctlr & 1 == 0 {
-            return Ok((va, P_PR | P_PW | P_UR | P_UW, false, Some(Source::default())));
+            return Ok((va & self.address_mask, P_PR | P_PW | P_UR | P_UW, false, Some(Source::default())));
         }
         let mva = if va < 0x0200_0000 { va | self.fcse } else { va };
         let l1 = self.phys_word((self.ttbr & 0xFFFF_C000) | ((mva >> 20) << 2));
@@ -917,7 +921,7 @@ impl<'a, V: Variant> Cpu<'a, V> {
                 _ => P_PR | P_PW | P_UR | P_UW,
             },
         };
-        Ok((pa, perm, page, tlbable.then_some(Source { domain: domain as u8, big })))
+        Ok((pa & self.address_mask, perm, page, tlbable.then_some(Source { domain: domain as u8, big })))
     }
 
     /// The physical address of `va` in the current translation, if it is mapped.
@@ -992,7 +996,7 @@ impl<'a, V: Variant> Cpu<'a, V> {
 
     fn phys_word(&mut self, pa: u32) -> u32 {
         // translation-table read from unmapped: 0 (upstream behaviour)
-        self.bus.read32(pa).unwrap_or_default()
+        self.bus.read32(pa & self.address_mask).unwrap_or_default()
     }
 
     fn check_align(&mut self, va: u32, size: u32) -> R<()> {
