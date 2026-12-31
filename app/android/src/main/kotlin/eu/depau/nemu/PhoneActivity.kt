@@ -353,7 +353,7 @@ class PhoneActivity : NemuActivity() {
                 val screen = remember(phone) {
                     phone?.let { PhoneScreenState(it, app.preferences, haptics) }.also {
                         this@PhoneActivity.screen = it
-                        it.pages = pages
+                        it?.pages = pages
                         controls = it?.let { Controls(it, pages) }
                     }
                 }
@@ -432,6 +432,7 @@ class PhoneActivity : NemuActivity() {
                     { pages.browse(screen.phone, ways, it) }, pages.browser, ::save,
                     nemu = { openPages(MainActivity.intent(this, MainActivity.SETTINGS)) },
                     live = { hardware -> app.phones.all.find { it.id == phoneId }?.let { LiveCards(it, screen.phone, pages, app.phones, hardware) } },
+                    shots = pages.shots,
                 )
             }
         }

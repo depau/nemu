@@ -121,10 +121,11 @@ fun PhoneSettings(entry: Entry, pages: Pages, store: Store, ways: Ways) {
                 if (ways.realTexts != null && entry.fakeNetwork && entry.fakeSim)
                     PageGroup("Texts of this device") { RealTexts(entry, pages, store, ways.realTexts, ways.preferences) }
                 PageGroup("Manage") {
+                    if ("snapshots" in can) Act(Icons.BackInTime, "Snapshots", null) { pages.go(Page.Snapshots(entry.id)) }
                     Act(Icons.Copy, "Duplicate", null) { over = Over.DUPLICATE }
                     Act(Icons.Out, "Export phone", null, entry.hasStorage) { over = Over.EXPORT }
-                    Act(Icons.Restart, "Erase", "Deletes the phone's contents.", warn = true) { over = Over.ERASE }
-                    Act(Icons.Bin, "Delete", "Deletes this phone and its contents.", warn = true) { over = Over.DELETE }
+                    Act(Icons.Restart, "Erase", if ("snapshots" in can) "Deletes the phone's contents and snapshots." else "Deletes the phone's contents.", warn = true) { over = Over.ERASE }
+                    Act(Icons.Bin, "Delete", if ("snapshots" in can) "Deletes this phone, its contents and snapshots." else "Deletes this phone and its contents.", warn = true) { over = Over.DELETE }
                 }
             }
         }

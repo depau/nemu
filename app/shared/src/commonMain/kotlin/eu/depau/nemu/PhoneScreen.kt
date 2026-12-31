@@ -198,6 +198,8 @@ fun PhoneScreen(
     nemu: () -> Unit = {},
     /** Cards of the panel for what can be changed while the phone is on. */
     live: @Composable (Boolean) -> Unit = {},
+    /** The phone whose snapshots stand where the panel is, as the files do. */
+    shots: Phone? = null,
 ) {
     val phone = screen.phone
     val preferences = screen.preferences
@@ -213,7 +215,7 @@ fun PhoneScreen(
     BoxWithConstraints(modifier.fillMaxSize().background(Color.Black)) {
         val docked = docks(DpSize(maxWidth, maxHeight))
         val shown = browser?.takeIf { it.beside && it.phone === phone }
-        val pane = if (shown != null) FILES_WIDTH.coerceAtMost(maxWidth) else PANEL_WIDTH
+        val pane = if (shown != null || shots != null) FILES_WIDTH.coerceAtMost(maxWidth) else PANEL_WIDTH
         val width = with(LocalDensity.current) { pane.toPx() }
         remember(width) {
             val anchors = DraggableAnchors {
@@ -270,7 +272,13 @@ fun PhoneScreen(
             }
         }
         val show = { if (screen.docked) files(true) else leaving({ files(false) })() }
-        PanelLayer(screen, all, skins, shown, pane, leaving(home), leaving(settings), leaving(nemu), leaving(library), show, picture, record, live) { scope.launch(block = it) }
+        val allShots: () -> Unit = { screen.pages?.let { pages ->
+            if (screen.docked) pages.snapshots(phone, true) else leaving({ pages.snapshots(phone, false) })()
+        } }
+        PanelLayer(
+            screen, all, skins, shown, pane, leaving(home), leaving(settings), leaving(nemu), leaving(library), show, allShots, picture, record, live,
+            { scope.launch(block = it) }, shots,
+        )
         SnackbarHost(
             screen.snackbar,
             // It leaves the handle free.
@@ -461,7 +469,8 @@ private fun Notice(icon: ImageVector, colour: Color, title: String, text: String
 @Composable
 private fun BoxScope.PanelLayer(
     screen: PhoneScreenState, all: List<Skin>, skins: Skins, browser: Browser?, pane: Dp, home: () -> Unit, settings: () -> Unit, nemu: () -> Unit, library: () -> Unit,
-    files: () -> Unit, picture: () -> Unit, record: () -> Unit, live: @Composable (Boolean) -> Unit, launch: (suspend CoroutineScope.() -> Unit) -> Unit,
+    files: () -> Unit, allShots: () -> Unit, picture: () -> Unit, record: () -> Unit, live: @Composable (Boolean) -> Unit, launch: (suspend CoroutineScope.() -> Unit) -> Unit,
+    shotPage: Phone?,
 ) {
     val panel = screen.panel
     val phone = screen.phone
@@ -510,7 +519,9 @@ private fun BoxScope.PanelLayer(
     val focus = remember { FocusRequester() }
     if (visible && !docked) LaunchedEffect(Unit) { focus.requestFocus() }
     val place = Modifier.focusRequester(focus).focusGroup().align(Alignment.CenterEnd).fillMaxHeight().graphicsLayer { translationX = panel.requireOffset() }.then(drag)
-    if (visible && browser != null) Surface(place.width(pane), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+    if (visible && shotPage != null && screen.pages != null) Surface(place.width(pane), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+        SnapshotsPage(shotPage, screen.pages!!, screen.preferences) { screen.pages?.leaveShots() }
+    } else if (visible && browser != null) Surface(place.width(pane), color = MaterialTheme.colorScheme.surfaceContainerLow) {
         Files(browser) { browser.leave() }
     } else if (visible) Panel(
         phone, screen.cable, all, skins::preview, screen.overlay, screen.piano,
@@ -522,7 +533,7 @@ private fun BoxScope.PanelLayer(
                     phone.start()
                 },
                 phone::wear, screen::showOverlay, home, settings, nemu, library, files,
-                ::save, ::back,
+                ::save, ::back, allShots,
                 picture, record,
                 {
                     screen.showPiano(it)

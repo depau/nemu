@@ -218,6 +218,9 @@ interface Phone {
     /** A sample waiting for, or being typed into, this phone's composer. Shared by its windows. */
     var typing: TypingTune?
     val name: String
+
+    /** The id of the phone's entry, for its pages. */
+    val id: String
     val model: Model
     val status: PhoneStatus
 

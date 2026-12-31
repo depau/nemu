@@ -10,6 +10,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Date
+import java.time.format.TextStyle
 import java.util.Locale
 import java.util.zip.ZipFile
 import kotlinx.coroutines.Dispatchers
@@ -167,6 +168,18 @@ internal actual fun localTime(at: Long): String = DateFormat.getTimeInstance(Dat
 
 /** When today began. */
 internal actual fun midnight(): Long = LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+
+/** "Today", "Yesterday", "24 December", or with the year if it is another one. */
+internal actual fun dayTitle(at: Long): String {
+    val day = Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).toLocalDate()
+    val today = LocalDate.now()
+    return when (day) {
+        today -> "Today"
+        today.minusDays(1) -> "Yesterday"
+        else -> day.month.getDisplayName(TextStyle.FULL, Locale.ENGLISH) +
+            " ${day.dayOfMonth}" + if (day.year != today.year) " ${day.year}" else ""
+    }
+}
 
 /** "2026-12-27". */
 internal fun today() = LocalDate.now().toString()

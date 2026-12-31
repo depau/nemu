@@ -106,6 +106,9 @@ sealed interface Page {
 
     /** See [Pages.browser]. */
     data object Files : Page
+
+    /** Everyone of one phone, newest first, see [Phone.snapshots]. */
+    data class Snapshots(val id: String) : Page
     data object About : Page
     data object Licences : Page
     data class OneLicence(val name: String) : Page
@@ -193,6 +196,24 @@ class Pages(first: Page, private val scope: CoroutineScope, preferences: Prefere
     /** The files of a phone, on a page or beside the phone. */
     var browser by mutableStateOf<Browser?>(null)
         private set
+
+    /** The phone whose snapshots stand beside it where the panel is, see [snapshots]. */
+    var shots by mutableStateOf<Phone?>(null)
+        private set
+
+    /** Show [phone]'s snapshots beside it, or on the page of them. */
+    fun snapshots(phone: Phone, beside: Boolean) {
+        if (beside) shots = phone
+        else {
+            shots = null
+            go(Page.Snapshots(phone.id))
+        }
+    }
+
+    /** Hide the snapshots that stood beside the phone. */
+    fun leaveShots() {
+        shots = null
+    }
 
     /** The files that go to a phone by Bluetooth, one after the other. A card for each stands at the top
      *  of the Hub and tells how far it is. */
@@ -285,6 +306,10 @@ class Pages(first: Page, private val scope: CoroutineScope, preferences: Prefere
         if (files?.back() == true) return true
         if (files?.beside == true) {
             files.leave()
+            return true
+        }
+        if (shots != null) {
+            leaveShots()
             return true
         }
         return false
@@ -492,6 +517,9 @@ fun PagesScreen(
                         is Page.Installers -> model(page.model)?.let { Installers(it, pages, store) }
                         is Page.Variants -> model(page.model)?.let { Variants(it, pages, store) }
                         Page.Files -> pages.browser?.let { Files(it) { pages.back() } }
+                        is Page.Snapshots -> SnapshotsPage(
+                            store.running(page.id), pages, ways.preferences,
+                        ) { pages.back() }
                         Page.About -> About(pages, ways.preferences)
                         Page.Licences -> LicencesPage(pages)
                         is Page.OneLicence -> OneLicence(page.name, pages)

@@ -36,6 +36,9 @@ internal expect fun localDay(at: Long): String
 /** When today began, in ms. */
 internal expect fun midnight(): Long
 
+/** "Today", "Yesterday", "24 December", or with the year if it is another one. */
+internal expect fun dayTitle(at: Long): String
+
 expect fun ImageBitmap.png(): ByteArray
 
 /** Not Android. */

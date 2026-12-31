@@ -457,6 +457,7 @@ private fun PhoneWindow(window: PhoneWindow, desk: Desk) {
                         screen, phones.skins(phone.model), { it.width >= 720.dp }, desk::home, { pages.go(Page.PhoneSettings(phone.id)) },
                         { pages.skins(phone::wear) }, { pages.browse(phone, ways, it) }, pages.browser, ways.save, nemu = desk::settings,
                         live = { hardware -> phones.all.find { it.id == phone.id }?.let { LiveCards(it, phone, pages, phones, hardware) } },
+                        shots = pages.shots,
                     )
                 }
                 val running = phone.status.state == PhoneState.RUNNING

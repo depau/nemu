@@ -225,6 +225,20 @@ internal fun dayAndTime(time: Long): String =
 internal actual fun localDay(at: Long): String = localDate(at.toDouble())
 internal actual fun localTime(at: Long): String = localClock(at.toDouble())
 internal actual fun midnight(): Long = startOfToday().toLong()
+internal actual fun dayTitle(at: Long): String = dayName(at.toDouble())
+
+@OptIn(ExperimentalWasmJsInterop::class)
+private fun dayName(time: Double): String = js(
+    """(() => {
+        const that = new Date(time), today = new Date()
+        that.setHours(0, 0, 0, 0); today.setHours(0, 0, 0, 0)
+        if (that.getTime() === today.getTime()) return 'Today'
+        if (that.getTime() === today.getTime() - 86400000) return 'Yesterday'
+        const parts = { day: 'numeric', month: 'long' }
+        if (that.getFullYear() !== new Date().getFullYear()) parts.year = 'numeric'
+        return that.toLocaleDateString([], parts)
+    })()"""
+)
 
 /** "2026-12-27T14:32:05". */
 internal fun hereAndNow() = isoHere().take(19)

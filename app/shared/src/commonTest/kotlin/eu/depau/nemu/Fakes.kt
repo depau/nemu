@@ -31,6 +31,7 @@ val nemuStations = listOf(
 
 /** A phone without the native side. What it is told to do is in [log]. */
 class FakePhone(state: PhoneState = PhoneState.RUNNING, override val model: Model = RM561) : Phone {
+    override var id by mutableStateOf("fake")
     override var typing by mutableStateOf<TypingTune?>(null)
     val log = mutableListOf<String>()
     override var name by mutableStateOf("Nokia 2700 classic")

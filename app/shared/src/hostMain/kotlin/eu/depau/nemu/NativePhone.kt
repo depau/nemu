@@ -33,7 +33,7 @@ class NativePhone internal constructor(
     private val scope: CoroutineScope,
     private val device: PhoneDevice,
 ) : Phone {
-    val id = entry.id
+    override val id = entry.id
     override var typing by mutableStateOf<TypingTune?>(null)
     private fun entry() = phones.find(id) ?: entry
     override val name get() = entry().name

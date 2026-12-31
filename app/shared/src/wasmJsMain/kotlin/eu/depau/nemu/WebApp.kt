@@ -343,6 +343,7 @@ private fun Content(app: WebApp) {
                 PhoneScreen(
                     screen, app.phones.skins(phone.model), { it.width >= 720.dp }, ways.home, { pages.go(Page.PhoneSettings(phone.id)) },
                     { pages.skins(phone::wear) }, { pages.browse(phone, ways, it) }, pages.browser, ways.save,
+                    shots = pages.shots,
                 )
             }
             val running = phone.status.state == PhoneState.RUNNING

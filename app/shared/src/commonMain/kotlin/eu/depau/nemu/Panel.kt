@@ -97,6 +97,8 @@ class PanelActions(
     /** Save this phone where it stands, or bring it back to its newest snapshot. */
     val save: () -> Unit,
     val goBack: () -> Unit,
+    /** To the page with all of them. */
+    val allSnapshots: () -> Unit,
     val picture: () -> Unit,
     /** Record what the phone shows and plays, or save the video that ends. */
     val record: () -> Unit,
@@ -307,6 +309,7 @@ private fun SnapshotsCard(phone: Phone, status: PhoneStatus, actions: PanelActio
                 Control(Icons.BackInTime, "Go back", phone.snapshots.value.any { !it.automatic && !it.damaged }, Modifier.weight(1f), actions.goBack)
             }
         }
+        Leads("All snapshots", open = actions.allSnapshots)
     }
 }
 

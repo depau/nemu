@@ -60,4 +60,28 @@ class SnapshotsTest {
         assertEquals("Went back to ${localDay(yesterday)} ${localTime(yesterday)}.", sentence(shot("y", yesterday), restarted = false, video = false, sim = true, simBefore = true, network = true, networkBefore = true))
         assertEquals("Went back to ${localDay(lastYear)} ${localTime(lastYear)}.", sentence(shot("l", lastYear), restarted = false, video = false, sim = true, simBefore = true, network = true, networkBefore = true))
     }
+
+    @Test fun theListNamesTodayYesterdayAndTheDayItself() {
+        val at = midnight()
+        assertEquals("Today", dayTitle(at))
+        assertEquals("Today", dayTitle(at + 23 * 60 * 60_000 + 59_999)) // late in the day
+        assertEquals("Yesterday", dayTitle(at - 1))
+        assertEquals("Yesterday", dayTitle(at - 24 * 60 * 60_000 + 1000)) // early yesterday
+    }
+
+    @Test fun aDayOfAnotherYearNamesTheYear() {
+        fun at(day: java.time.LocalDate) = day.atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val now = java.time.LocalDate.now()
+        // Before this year began, for example two new years back.
+        val holiday = java.time.LocalDate.of(now.year - 2, 12, 24)
+        assertEquals("December 24 ${holiday.year}", dayTitle(at(holiday)))
+        // Two days ago names no year while it is of this year; even on the first of January, that one names it.
+        val twoDaysAgo = java.time.Instant.ofEpochMilli(midnight() - 2 * 24 * 60 * 60_000).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+        val title = dayTitle(at(twoDaysAgo))
+        if (twoDaysAgo.year == now.year)
+            assertEquals("${twoDaysAgo.month.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.ENGLISH)} ${twoDaysAgo.dayOfMonth}", title)
+        else assertTrue(title.endsWith(" ${twoDaysAgo.year}"), title)
+        // Yesterday keeps its plain name even when this year just began.
+        assertEquals("Yesterday", dayTitle(midnight() - 1))
+    }
 }

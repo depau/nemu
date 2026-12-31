@@ -909,9 +909,15 @@ fn saveSnapshot(env, phone: jlong) -> () {
 fn snapshots(env, id: JString<'l>) -> JString<'l> {
     let id = text(env, &id)?;
     let shown: Vec<Value> = list()?.snapshots(&id)?.iter().map(|s| {
+        // A 2700's picture would be huge in the list; halve it, both ways, until each side fits 160 dots.
+        let mut step = 1u32;
+        let mut size = s.display;
+        while size[0].max(size[1]) > 160 { step *= 2; size = size.map(|side| side / 2); }
         json!({
-            "id": s.id, "at": s.at, "width": s.display[0], "height": s.display[1],
-            "picture": s.picture.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+            "id": s.id, "at": s.at, "width": size[0], "height": size[1],
+            "picture": (0..size[1]).flat_map(|row| (0..size[0]).flat_map(move |column|
+                s.picture[row * step as usize * s.display[0] as usize * 3 + column * step as usize * 3..][..3]
+                    .iter().map(|b| format!("{b:02x}")))).collect::<String>(),
             "automatic": s.automatic, "damaged": s.unavailable.is_some(),
         })
     }).collect();
