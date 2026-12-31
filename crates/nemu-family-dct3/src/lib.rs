@@ -57,6 +57,7 @@ use nemu_core::Event;
 use nemu_cpu_arm926::{uc_error, Arm7tdmiBe, Bus, Cpu, RegisterARM};
 
 pub use board::Board;
+pub use java::Refused;
 use nemu_sim::Card;
 use dsp::Dsp;
 use fbus::Fbus;
@@ -662,32 +663,59 @@ impl Dct3Machine {
 
     /// Put a MIDlet suite into the phone's Java storage while it is off, as a user gets
     /// one: the JAR and, beside it, the JAD. The name comes from the descriptor, and a
-    /// JAD is made from the JAR's manifest when there is none, so the manifest must be
-    /// stored, as most build tools leave it. A suite of the same name is replaced.
-    /// The name the suite went by, or None if the phone cannot take it.
-    pub fn install(&mut self, jar: &[u8], jad: Option<&[u8]>) -> Option<String> {
+    /// JAD is made from the JAR's manifest when there is none. A suite of the same name
+    /// is replaced. The name the suite went by, or why the phone refused it. The phone
+    /// takes what its own writer would: one catalogue area, with the room the firmware
+    /// keeps beside the files left free.
+    pub fn install(&mut self, jar: &[u8], jad: Option<&[u8]>) -> Result<String, java::Refused> {
+        use java::Refused;
+        // the name of the suite, and the descriptor with the JAR's place and size
         let (name, jad) = match jad {
-            Some(jad) => (java::attribute(jad, "MIDlet-Name")?, jad.to_vec()),
+            Some(jad) => (java::attribute(jad, "MIDlet-Name").ok_or(Refused::NotAnApp)?, jad.to_vec()),
             None => {
-                let manifest = java::manifest(jar)?;
-                let name = java::attribute(manifest, "MIDlet-Name")?;
-                (name.clone(), java::jad(manifest, &name, jar.len()))
+                let manifest = java::manifest(jar).ok_or(Refused::Broken)?;
+                let name = java::attribute(&manifest, "MIDlet-Name").ok_or(Refused::NotAnApp)?;
+                (name.clone(), java::jad(&manifest, &name, jar.len()))
             }
         };
-        if name.is_empty() || !name.is_ascii() || name.len() > 40 || name.contains('/') {
-            return None;
+        // the phone's own paths are narrow, so the suite's name is: plain letters, and no
+        // more than its file layer takes
+        if name.is_empty() || !name.is_ascii() || name.len() > 60 || name.contains('/') {
+            return Err(Refused::NotAnApp);
         }
         let mut flash = self.flash();
         let size = self.board.settings.size;
         let settings = &mut flash[self.board.settings.start..];
+        // the records of the suite, with room for its directory, its entries and the table
+        let needed = jar.len() + jad.len() + 0x400;
+        let free = settings::room(settings, size).ok_or(Refused::NotThisPhone)?;
+        if needed > 0x10000 - settings::RESERVE {
+            return Err(Refused::TooBig);
+        }
+        if free < needed + settings::RESERVE {
+            return Err(Refused::NoRoom { free, needed });
+        }
         // a suite of that name comes out first, so that its files are replaced
         settings::remove(settings, size, &name);
         let path = format!("/PMM/Java/MyApps/{name}");
-        if !settings::install(settings, size, &format!("{path}/{name}.jar"), jar) || !settings::install(settings, size, &format!("{path}/{name}.jad"), &jad) {
-            return None;
+        if !settings::install(settings, size, &format!("{path}/{name}.jar"), jar) {
+            return Err(Refused::NoRoom { free, needed });
+        }
+        if !settings::install(settings, size, &format!("{path}/{name}.jad"), &jad) {
+            // what went in comes back out, so that no half suite stays
+            settings::remove(settings, size, &name);
+            return Err(Refused::NoRoom { free, needed });
         }
         self.reflash(flash);
-        Some(name)
+        Ok(name)
+    }
+
+    /// The bytes free for suites: what the phone's own writer would still put in. It
+    /// keeps a reserve beside the files; what the Memory view says does not, and can
+    /// disagree with this after a compaction \[H\].
+    pub fn app_room(&self) -> Option<usize> {
+        let flash = self.flash();
+        settings::room(&flash[self.board.settings.start..], self.board.settings.size).map(|free| free.saturating_sub(settings::RESERVE))
     }
 
     /// The applications the phone would list under Applications, by name.

@@ -104,6 +104,19 @@ struct Name { at: usize, instance: u16, dir: bool, parent: u16, children: Vec<u1
 fn area(settings: &[u8]) -> Option<usize> {
     (0..settings.len().checked_sub(0x20)?).step_by(0x10000).find(|&at| settings.get(at + 6..at + 12) == Some(&b"PMMCAT"[..]))
 }
+/// The room the firmware's own writer keeps beside the files: it refuses a write once
+/// fewer bytes are free in the area, and the compaction at a start needs it \[H, v5.06c:
+/// its fopen answers an error then, and a full writer corrupts what it writes\].
+pub(crate) const RESERVE: usize = 0x4000;
+
+/// How many bytes are free in the catalogue's area. None if there is no live catalogue.
+pub(crate) fn room(settings: &[u8], size: usize) -> Option<usize> {
+    if size != 0x1390 {
+        return None;
+    }
+    let base = area(settings)?;
+    Some(0x10000 - (catalogue(settings, base)?.end - base))
+}
 
 /// What the record chain that [`catalog`] begins holds, from `base` on: the current name
 /// records with their names, the records with files' bytes and where each is, the current

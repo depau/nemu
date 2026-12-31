@@ -10,6 +10,7 @@ repository.workspace = true
 snapshot-schema = ["dep:serde-reflection", "nemu-core/snapshot-schema", "nemu-cpu-arm926/snapshot-schema", "nemu-gsm/snapshot-schema"]
 
 [dependencies]
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 serde = { workspace = true }
 serde-reflection = { version = "0.7", default-features = false, optional = true }
 nemu-core = { path = "../nemu-core" }

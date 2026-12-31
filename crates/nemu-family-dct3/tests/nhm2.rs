@@ -227,7 +227,6 @@ fn the_home_screen_shows_a_missed_call_and_an_unread_text() {
     phone.set_first_clock(1_798_461_240); // 12:34
     phone.start_network(nemu_family_dct3::Network::default());
     phone.run(20_000 * MS).unwrap();
-    let home = phone.lcd().to_string();
     // The caller gives up before anyone answers.
     phone.with_cell(|cell| { cell.call("12345"); }).unwrap();
     phone.run(20_000 * MS).unwrap();
@@ -630,7 +629,7 @@ fn a_hosts_midlet_lists_opens_and_draws() {
     let jar = include_bytes!("fixtures/midlet/Nemu.jar");
     let jad = include_bytes!("fixtures/midlet/Nemu.jad");
     // as a user gets a suite: the JAR with its JAD, and the name from the descriptor
-    assert_eq!(phone.install(jar, Some(jad)).as_deref(), Some("Nemu"), "the suite installs");
+    assert_eq!(phone.install(jar, Some(jad)).as_deref(), Ok("Nemu"), "the suite installs");
     assert_eq!(phone.apps(), ["Nemu"]);
     phone.insert_fake_sim(None);
     phone.start_network(nemu_family_dct3::Network::default());
@@ -815,33 +814,24 @@ fn a_used_phone_takes_and_gives_up_apps() {
     let jar = include_bytes!("fixtures/midlet/Nemu.jar");
     let jad = include_bytes!("fixtures/midlet/Nemu.jad");
     let second: Vec<u8> = String::from_utf8_lossy(jad).replace("Nemu", "Second").into_bytes();
-    assert_eq!(phone.install(jar, Some(jad)).as_deref(), Some("Nemu"), "the host's suite installs");
-    assert_eq!(phone.install(jar, Some(&second)).as_deref(), Some("Second"), "a second one too");
+    assert_eq!(phone.install(jar, Some(jad)).as_deref(), Ok("Nemu"), "the host's suite installs");
+    assert_eq!(phone.install(jar, Some(&second)).as_deref(), Ok("Second"), "a second one too");
     assert_eq!(phone.apps(), ["Guest", "Nemu", "Second"]);
-    assert_eq!(phone.install(jar, Some(jad)).as_deref(), Some("Nemu"), "a replacement");
+    assert_eq!(phone.install(jar, Some(jad)).as_deref(), Ok("Nemu"), "a replacement");
     assert_eq!(phone.apps(), ["Guest", "Second", "Nemu"], "the replacement takes the suite's place");
     assert!(phone.remove("Second"), "the second one goes away");
     assert_eq!(phone.apps(), ["Guest", "Nemu"]);
 
-    // no room: fill the 64 KiB the catalogue lives in, one suite at a time
+    // no room: fill what the phone's own writer would take, one suite at a time
     let filled = (0..).take_while(|n| {
         let name = format!("Fill{n}");
         let jad: Vec<u8> = String::from_utf8_lossy(jad).replace("Nemu", &name).into_bytes();
-        phone.install(jar, Some(&jad)).is_some()
+        phone.install(jar, Some(&jad)).is_ok()
     }).count();
-    assert!(filled >= 10, "{filled} suites filled the storage");
+    assert!(filled >= 8, "{filled} suites filled the storage");
     assert_eq!(phone.apps().len(), filled + 2, "everything is listed");
-    assert_eq!(phone.install(jar, Some(jad)), None, "there is no room");
-
-    // the phone's own idea of what is left, under Applications
-    let memory = if filled >= 0 {
-        for key in ["soft_left", "8", "down", "down", "soft_left"] {
-            tap(&mut phone, key, 1500);
-        }
-        let screen = phone.lcd().to_string();
-        println!("---- memory\n{screen}");
-        Some(screen)
-    } else { None };
+    assert!(matches!(phone.install(jar, Some(jad)), Err(nemu_family_dct3::Refused::NoRoom { .. })), "there is no room");
+    assert!(phone.app_room().is_some_and(|free| free < 2 * 1862), "and the phone knows it: {:?}", phone.app_room());
     // and the phone still starts and runs a suite of the host's
     let image = phone.flash();
     drop(phone);
@@ -855,4 +845,90 @@ fn a_used_phone_takes_and_gives_up_apps() {
     let run = phone.lcd().to_string();
     assert!(run.contains("████████████████████   ██  ██▀▀▀▀██▀▀▀▀▀▀▀██▀▀██▀▀█"), "the MIDlet draws after all that: {run}");
     assert_eq!(phone.reboots(), 0);
+}
+
+/// A zip of the entries, stored, with the entries deflated that ask for it. Real
+/// archives' manifests are usually deflated.
+fn zip(entries: &[(&[u8], &[u8], bool)]) -> Vec<u8> {
+    fn crc32(data: &[u8]) -> u32 {
+        let mut c = !0u32;
+        for &b in data {
+            c ^= u32::from(b);
+            for _ in 0..8 {
+                c = if c & 1 != 0 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 };
+            }
+        }
+        !c
+    }
+    fn shrink(data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut zipper = flate2::write::DeflateEncoder::new(&mut out, flate2::Compression::default());
+        use std::io::Write;
+        zipper.write_all(data).unwrap();
+        zipper.finish().unwrap();
+        out
+    }
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for &(name, data, deflate) in entries {
+        let (method, packed) = if deflate { (8u16, shrink(data)) } else { (0, data.to_vec()) };
+        let (local, crc) = (out.len(), crc32(data));
+        out.extend([0x50, 0x4B, 0x03, 0x04, 20, 0, 0, 0]);
+        out.extend(method.to_le_bytes());
+        out.extend([0, 0, 0, 0]);
+        out.extend(crc.to_le_bytes());
+        out.extend((packed.len() as u32).to_le_bytes());
+        out.extend((data.len() as u32).to_le_bytes());
+        out.extend((name.len() as u16).to_le_bytes());
+        out.extend([0, 0]);
+        out.extend(name);
+        out.extend(&packed);
+        central.extend([0x50, 0x4B, 0x01, 0x02, 20, 0, 20, 0, 0, 0]);
+        central.extend(method.to_le_bytes());
+        central.extend([0, 0, 0, 0]);
+        central.extend(crc.to_le_bytes());
+        central.extend((packed.len() as u32).to_le_bytes());
+        central.extend((data.len() as u32).to_le_bytes());
+        central.extend((name.len() as u16).to_le_bytes());
+        central.extend([0; 12]);
+        central.extend((local as u32).to_le_bytes());
+        central.extend(name);
+    }
+    let start = out.len();
+    out.extend(&central);
+    out.extend([0x50, 0x4B, 0x05, 0x06, 0, 0, 0, 0]);
+    out.extend((entries.len() as u16).to_le_bytes());
+    out.extend((entries.len() as u16).to_le_bytes());
+    out.extend((central.len() as u32).to_le_bytes());
+    out.extend((start as u32).to_le_bytes());
+    out.extend([0, 0]);
+    out
+}
+
+/// A suite's name comes from its manifest when there is no JAD: deflated, folded over
+/// 72 columns, with carriage returns at the line ends. A broken JAR and a suite with no
+/// usable name are answers, not broken suites in the phone.
+#[test]
+fn a_suite_without_a_jad_installs_from_its_manifest() {
+    use nemu_family_dct3::Refused;
+    let Some(mut phone) = phone() else { return };
+    let manifest = b"Manifest-Version: 1.0\r\nMIDlet-Name: A folded\r\n  suite name\r\nMIDlet-1: Folded, , Folded\r\nMicroEdition-Profile: MIDP-1.0\r\nMicroEdition-Configuration: CLDC-1.0\r\n";
+    let jar = zip(&[(b"META-INF/MANIFEST.MF", manifest, true)]);
+    assert_eq!(phone.install(&jar, None).as_deref(), Ok("A folded suite name"), "the manifest gives the name");
+    assert_eq!(phone.apps(), ["A folded suite name"]);
+    // the fixture's manifest is deflated too, and the phone opens what it came from
+    let jar = include_bytes!("fixtures/midlet/Nemu.jar");
+    assert_eq!(phone.install(jar, None).as_deref(), Ok("Nemu"));
+    assert_eq!(phone.apps(), ["A folded suite name", "Nemu"]);
+    // a broken JAR is an answer, not a panic
+    for broken in [b"" as &[u8], b"PK\x03\x04", b"PK\x05\x06"] {
+        assert_eq!(phone.install(broken, None), Err(Refused::Broken));
+    }
+    // a suite with no name is not a suite
+    let jar = zip(&[(b"META-INF/MANIFEST.MF", b"Manifest-Version: 1.0\r\n", false)]);
+    assert_eq!(phone.install(&jar, None), Err(Refused::NotAnApp));
+    // and neither is a name the phone's own paths cannot take
+    let manifest = "MIDlet-Name: École\r\n".as_bytes();
+    let jar = zip(&[(b"META-INF/MANIFEST.MF", manifest, false)]);
+    assert_eq!(phone.install(&jar, None), Err(Refused::NotAnApp));
 }

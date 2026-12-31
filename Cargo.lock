@@ -1967,6 +1967,7 @@ dependencies = [
 name = "nemu-family-dct3"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "nemu-core",
  "nemu-cpu-arm926",
  "nemu-gsm",
