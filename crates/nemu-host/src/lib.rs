@@ -32,6 +32,7 @@ mod catalog;
 mod firmware;
 mod internet;
 mod https;
+mod legacy_tls;
 mod simple;
 mod web;
 #[cfg(test)]

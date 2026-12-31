@@ -21,6 +21,15 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 getrandom = { workspace = true }
 httparse = "1"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# Only the emulated phone uses legacy TLS; upstream connections still use rustls.
+rsa = { version = "0.10", features = ["pkcs1v15", "sha1"] }
+sha1 = "0.11"
+md-5 = "0.11"
+hmac = "0.13"
+aes = "0.9"
+cbc = "0.2"
+ctutils = "0.4"
+zeroize = "1.9"
 url = "2"
 webpki-roots = "1"
 html5ever = "0.40"

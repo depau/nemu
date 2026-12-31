@@ -1,0 +1,239 @@
+use super::*;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::LazyLock;
+use std::thread;
+use std::time::{Duration, Instant};
+use rsa::{Generate, pkcs8::{DecodePrivateKey, EncodePrivateKey}};
+
+fn identity() -> (Arc<PrivateKey>, Arc<[u8]>) {
+    static PAIR: LazyLock<(Arc<PrivateKey>, Arc<[u8]>)> = LazyLock::new(|| {
+        let key = PrivateKey::try_generate().unwrap();
+        let der = key.to_pkcs8_der().unwrap();
+        let pair = rcgen::KeyPair::try_from(&rustls::pki_types::PrivatePkcs8KeyDer::from(der.as_bytes())).unwrap();
+        let cert = rcgen::CertificateParams::new(vec!["test.nemu".into()]).unwrap().self_signed(&pair).unwrap();
+        (Arc::new(key), Arc::from(cert.der().as_ref()))
+    });
+    PAIR.clone()
+}
+
+fn hello() -> Vec<u8> {
+    let mut body = vec![3, 1];
+    body.extend_from_slice(&[7; 32]);
+    body.extend_from_slice(&[0, 0, 2, 0, 0x2f, 1, 0]);
+    let mut message = vec![1];
+    put24(&mut message, body.len()).unwrap();
+    message.extend_from_slice(&body);
+    let mut record = vec![22, 3, 1];
+    record.extend_from_slice(&(message.len() as u16).to_be_bytes());
+    record.extend_from_slice(&message);
+    record
+}
+
+fn hex(text: &str) -> Vec<u8> {
+    text.as_bytes().chunks_exact(2).map(|p| u8::from_str_radix(std::str::from_utf8(p).unwrap(), 16).unwrap()).collect()
+}
+
+#[test]
+fn prf_matches_independent_openssl_vectors_including_overlapping_secret_halves() {
+    // OpenSSL TLS1-PRF with digest MD5-SHA1. The first is also the customary PRF Testvector.
+    let mut output = [0; 104];
+    prf(&[0xab; 48], b"PRF Testvector", &[0xcd; 64], &mut output).unwrap();
+    assert_eq!(output.as_slice(), hex("d3d4d1e349b5d515044666d51de32bab258cb521b6b053463e354832fd976754443bcf9a296519bc289abcbc1187e4ebd31e602353776c408aafb74cbc85eff69255f9788faa184cbb957a9819d84a5d7eb006eb459d3ae8de9810454b8b2d8f1afbc655a8c9a013"));
+    let mut odd = [0; 37];
+    prf(&[1, 2, 3, 4, 5], b"test", &[6, 7, 8, 9], &mut odd).unwrap();
+    assert_eq!(odd.as_slice(), hex("086f2669388394f842192b333d55076791503f9e12ed7b5642b5295644e37c9fb8843a5ff7"));
+}
+
+#[test]
+fn fragmented_handshake_and_transport_produce_the_same_server_flight() {
+    let (key, cert) = identity();
+    let input = hello();
+    for cut in 1..input.len() - 5 {
+        let mut connection = Connection::new(key.clone(), cert.clone()).unwrap();
+        // Fix only the public server random to compare independent fragmentation layouts.
+        connection.randoms[32..].fill(11);
+        let mut full = Connection::new(key.clone(), cert.clone()).unwrap();
+        full.randoms[32..].fill(11);
+        assert_eq!(full.feed(&input).unwrap(), input.len());
+        for piece in [&input[5..5 + cut], &input[5 + cut..]] {
+            let mut record = vec![22, 3, 1];
+            record.extend_from_slice(&(piece.len() as u16).to_be_bytes());
+            record.extend_from_slice(piece);
+            for byte in record { assert_eq!(connection.feed(&[byte]).unwrap(), 1); }
+        }
+        assert_eq!(connection.outgoing(), full.outgoing());
+        assert!(connection.phase == Phase::Key);
+    }
+}
+
+#[test]
+fn malformed_records_are_bounded_and_do_not_panic() {
+    let (key, cert) = identity();
+    let seed = hello();
+    let mut random = 0x6a09e667u32;
+    for case in 0..1024 {
+        let mut input = if case < 512 { seed.clone() } else { vec![0; case - 500] };
+        for _ in 0..1 + case % 8 {
+            random = random.wrapping_mul(1664525).wrapping_add(1013904223);
+            let at = random as usize % input.len();
+            input[at] ^= (random >> 24) as u8;
+        }
+        let mut connection = Connection::new(key.clone(), cert.clone()).unwrap();
+        for piece in input.chunks(1 + case % 29) {
+            let mut used = 0;
+            while used < piece.len() {
+                match connection.feed(&piece[used..]) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => used += n,
+                }
+                connection.sent(connection.outgoing().len());
+                connection.consumed(connection.plaintext().len());
+            }
+            if connection.is_closed() { break; }
+        }
+        assert!(connection.record.len() <= ENCRYPTED + 5);
+        assert!(connection.handshake.len() <= HANDSHAKE);
+        assert!(connection.outgoing().len() <= PLAIN + 1024);
+        assert!(connection.plaintext().len() <= PLAIN);
+    }
+}
+
+fn receiving(key: Arc<PrivateKey>, cert: Arc<[u8]>) -> Connection {
+    let mut connection = Connection::new(key, cert).unwrap();
+    connection.phase = Phase::Open;
+    connection.reading = true;
+    connection.read = Some(Cipher { mac: [0x33; 20], key: [0x22; 16], iv: [0x44; 16], sequence: 0 });
+    connection
+}
+
+#[test]
+fn independent_cbc_records_allow_empty_and_one_byte_split_fragments() {
+    // MACs: Python hmac/SHA1; CBC: openssl enc -aes-128-cbc -nopad.
+    let wire = hex(concat!(
+        "17030100201778ffd946cbd3df7df4eab875d5d3ccd5905bf9d879e53d0b4759456f31c665",
+        "17030100208cd291bab6a8016a1324a4518b487f4baee32605309227d5ca9c54676395962e",
+        "17030100306d54c43ee1ff436357a13d6dd726e5078b2182bdc7ae7b845cd95a76703e97413a48c7c314dfeabe141180a70c9a2561",
+    ));
+    let (key, cert) = identity();
+    let mut connection = receiving(key, cert);
+    let mut plain = vec![];
+    for byte in wire {
+        assert_eq!(connection.feed(&[byte]).unwrap(), 1);
+        plain.extend_from_slice(connection.plaintext());
+        connection.consumed(connection.plaintext().len());
+    }
+    assert_eq!(plain, b"Verified TLS record");
+}
+
+#[test]
+fn a_full_size_authenticated_record_is_delivered_intact() {
+    let mut payload = vec![b'A'; PLAIN];
+    // Independent Python hmac/SHA1 for sequence 0, type 23, version 0301, length 4000.
+    payload.extend_from_slice(&hex("c875b985b4299fb0164d8760c92a27349746ba47"));
+    payload.extend_from_slice(&[11; 12]);
+    let size = payload.len();
+    cbc::Encryptor::<aes::Aes128>::new(&[0x22; 16].into(), &[0x44; 16].into())
+        .encrypt_padded::<NoPadding>(&mut payload, size).unwrap();
+    let mut record = vec![23, 3, 1];
+    record.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+    record.extend_from_slice(&payload);
+    let (key, cert) = identity();
+    let mut connection = receiving(key, cert);
+    assert_eq!(connection.feed(&record).unwrap(), record.len());
+    assert_eq!(connection.plaintext(), [b'A'; PLAIN]);
+}
+
+#[test]
+fn corrupted_authenticated_records_never_deliver_plaintext() {
+    let original = hex("17030100201778ffd946cbd3df7df4eab875d5d3ccd5905bf9d879e53d0b4759456f31c665");
+    let (key, cert) = identity();
+    for at in 5..original.len() {
+        let mut wire = original.clone();
+        wire[at] ^= 0x80;
+        let mut connection = receiving(key.clone(), cert.clone());
+        assert_eq!(connection.feed(&wire), Err(BAD_MAC));
+        assert!(connection.plaintext().is_empty());
+        assert!(connection.is_closed());
+    }
+    for length in [0, 1, 15, 16, 31, 32, PLAIN, ENCRYPTED, ENCRYPTED + 1] {
+        let mut wire = vec![23, 3, 1];
+        wire.extend_from_slice(&(length as u16).to_be_bytes());
+        wire.resize(length + 5, 0);
+        let mut connection = receiving(key.clone(), cert.clone());
+        assert!(connection.feed(&wire).is_err());
+        assert!(connection.plaintext().is_empty());
+    }
+}
+
+fn flush(connection: &mut Connection, socket: &mut TcpStream) -> std::io::Result<()> {
+    socket.write_all(connection.outgoing())?;
+    connection.sent(connection.outgoing().len());
+    Ok(())
+}
+
+/// Test-only network adapter. Production Connection takes bytes and has no socket or listener.
+pub(crate) fn fixture_listener() -> (u16, thread::JoinHandle<std::result::Result<(), String>>) {
+    let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.private/https"));
+    let key = Arc::new(PrivateKey::from_pkcs8_der(&std::fs::read(root.join("server.pk8")).unwrap()).unwrap());
+    let cert: Arc<[u8]> = std::fs::read(root.join("server.der")).unwrap().into();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    listener.set_nonblocking(true).unwrap();
+    let job = thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(90);
+        let mut socket = loop {
+            match listener.accept() {
+                Ok((socket, _)) => break socket,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline => thread::sleep(Duration::from_millis(5)),
+                Err(e) => return Err(e.to_string()),
+            }
+        };
+        socket.set_nonblocking(false).map_err(|e| e.to_string())?;
+        socket.set_read_timeout(Some(Duration::from_secs(30))).map_err(|e| e.to_string())?;
+        socket.set_write_timeout(Some(Duration::from_secs(30))).map_err(|e| e.to_string())?;
+        let mut connection = Connection::new(key, cert).map_err(|e| format!("TLS alert {}", e.0))?;
+        let mut request = vec![];
+        loop {
+            let mut wire = [0; 4096];
+            let count = socket.read(&mut wire).map_err(|e| e.to_string())?;
+            if count == 0 { return Err("peer closed before its HTTP request".into()); }
+            let mut used = 0;
+            while used < count {
+                match connection.feed(&wire[used..count]) {
+                    Ok(n) => used += n,
+                    Err(e) => { let _ = flush(&mut connection, &mut socket); return Err(format!("TLS alert {}", e.0)); }
+                }
+                flush(&mut connection, &mut socket).map_err(|e| e.to_string())?;
+                request.extend_from_slice(connection.plaintext());
+                connection.consumed(connection.plaintext().len());
+                if request.len() > PLAIN { return Err("HTTP test request too large".into()); }
+                if request.windows(4).any(|p| p == b"\r\n\r\n") {
+                    let body = b"<html><body>Verified Rust TLS test.</body></html>";
+                    let mut response = format!("HTTP/1.0 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).into_bytes();
+                    response.extend_from_slice(body);
+                    assert_eq!(connection.send(&response).unwrap(), response.len());
+                    connection.close().unwrap();
+                    flush(&mut connection, &mut socket).map_err(|e| e.to_string())?;
+                    return Ok(());
+                }
+            }
+        }
+    });
+    (port, job)
+}
+
+#[test]
+#[ignore = "manual stock OpenSSL interoperability, needs private probe certificate files"]
+fn stock_openssl_tls1_client() {
+    let (port, job) = fixture_listener();
+    let mut child = std::process::Command::new("openssl")
+        .args(["s_client", "-connect", &format!("127.0.0.1:{port}"), "-tls1", "-cipher", "AES128-SHA:@SECLEVEL=0", "-quiet", "-verify_return_error", "-verify_hostname", "nemu", "-CAfile"])
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.private/https/root.pem"))
+        .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(b"GET / HTTP/1.0\r\nHost: nemu\r\n\r\n").unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    assert!(String::from_utf8_lossy(&result.stdout).contains("Verified Rust TLS test."));
+    job.join().unwrap().unwrap();
+}
