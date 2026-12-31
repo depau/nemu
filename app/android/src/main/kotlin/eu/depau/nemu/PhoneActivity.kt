@@ -417,6 +417,8 @@ class PhoneActivity : NemuActivity() {
             realTexts = app.realTexts.ways,
             apps = app.phones.apps,
         )
+        screen?.store = app.phones
+        screen?.ways = ways
         val width = LocalConfiguration.current.smallestScreenWidthDp
         var docks by remember { mutableStateOf(width >= 600) }
         if (!small) docks = width >= 600

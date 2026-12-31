@@ -56,6 +56,8 @@ class NativePhone internal constructor(
     private val notices = Channel<String>(Channel.UNLIMITED)
     override val messages = notices.receiveAsFlow()
 
+    /** The go-backs of this phone, for every window that shows it. */
+    override val shots = Snapshots { Clock.System.now().toEpochMilliseconds() }
     override val canSnapshot get() = "snapshots" in entry().model.can
     private val shotList = mutableStateOf(emptyList<Snapshot>())
     override val snapshots: State<List<Snapshot>> get() = shotList

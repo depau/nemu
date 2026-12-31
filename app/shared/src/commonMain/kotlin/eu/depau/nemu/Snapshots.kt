@@ -2,7 +2,7 @@ package eu.depau.nemu
 
 /** The go-backs of one phone: which snapshot a plain go-back takes, what Undo does and what each
  *  change says to the user. The tests take it apart without a phone. */
-internal class Snapshots(private val clock: () -> Long) {
+class Snapshots(private val clock: () -> Long) {
     /** The snapshot the button goes back to: the newest one that is neither automatic nor damaged. */
     fun target(list: List<Snapshot>): Snapshot? = list.firstOrNull { !it.automatic && !it.damaged }
 

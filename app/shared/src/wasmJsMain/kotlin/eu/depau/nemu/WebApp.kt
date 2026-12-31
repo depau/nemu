@@ -317,6 +317,7 @@ private fun Content(app: WebApp) {
     val controls = remember(screen) { screen?.let { Controls(it, pages) } }
     var asked by remember { mutableStateOf<Entry?>(null) }
     val ways = remember(screen) { app.ways({ asked = it }) { pages.go(Page.Running); screen?.question = Question.RESTART } }
+    SideEffect { screen?.store = app.phones; screen?.ways = ways }
     val dispatcher = LocalNavigationEventDispatcherOwner.current!!.navigationEventDispatcher
     DisposableEffect(dispatcher) {
         dispatcher.addInput(app.history)

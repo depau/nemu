@@ -926,3 +926,62 @@ fn rap_snapshot_go_back_can_be_undone_to_the_later_phone() {
     }
     phone.close();
 }
+
+#[test]
+fn host_snapshot_restores_right_after_a_start_while_it_boots() {
+    let temp = Temp::new("host-snapshot-restore-after-start");
+    initial(&temp.0);
+    // What the saved moment is: the machine and the flash as they stand then.
+    let (saved, expected, flash) = {
+        let (phone, _) = open(&temp.0); // ready: booted and paused
+        let saved = phone.save_snapshot().unwrap();
+        let expected = inspect(&phone, |p| serde_json::to_vec(&p.snapshot().unwrap()).unwrap());
+        let flash = stored(&phone).0;
+        change(&phone);
+        phone.save_state().unwrap();
+        phone.close();
+        (saved, expected, flash)
+    };
+    // A reopened phone: the Restore order is sent right after Start, while it still boots.
+    let (phone, _) = boot(&temp.0);
+    assert_eq!(phone.restore_snapshot_file(&saved.id, false).unwrap(), RestoreOutcome::Resumed);
+    // Not only did it answer: the phone is the saved moment again. It runs on the moment it is
+    // restored, so the counters of how far it has come move; everything else must be the saved moment.
+    phone.pause(true);
+    inspect(&phone, |_| ());
+    let restored = serde_json::from_slice::<serde_json::Value>(&inspect(&phone, |p| serde_json::to_vec(&p.snapshot().unwrap()).unwrap())).unwrap();
+    let expected = serde_json::from_slice::<serde_json::Value>(&expected).unwrap();
+    // What moving with time is not compared: the counters of how far the phone has come.
+    const MOVES: &[&str] = &["core.cpu.data.icount", "core.cpu.data.limit", "core.cpu.data.poll_at",
+        "core.hardware.data.mad2.data.ccont.data.now", "core.hardware.data.mad2.data.polled"];
+    fn walk(a: &serde_json::Value, b: &serde_json::Value, prefix: &str, out: &mut Vec<String>) {
+        match (a, b) {
+            (serde_json::Value::Object(x), serde_json::Value::Object(y)) => {
+                for (k, v) in x {
+                    let path = if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") };
+                    if MOVES.contains(&path.as_str()) { continue; }
+                    match y.get(k) {
+                        Some(w) => walk(v, w, &path, out),
+                        None => out.push(format!("{path}: only in the restored phone")),
+                    }
+                }
+            }
+            _ => if a != b { out.push(format!("{prefix}: {a} != {b}")); },
+        }
+    }
+    let mut diff = Vec::new();
+    walk(&restored, &expected, "", &mut diff);
+    assert!(diff.is_empty(), "the phone runs the saved moment: {}", diff.join("; "));
+    assert_eq!(stored(&phone).0, flash, "the flash storage is the saved moment");
+    // The saved moment was paused; the restored phone goes on from there.
+    phone.pause(false);
+    let count = inspect(&phone, |p| p.machine.icount());
+    let until = Instant::now() + Duration::from_secs(3);
+    while inspect(&phone, |p| p.machine.icount()) == count {
+        assert!(Instant::now() < until, "the restored phone runs on");
+        std::thread::yield_now();
+    }
+    assert!(phone.status().state.awake(), "the restored phone reaches its running state");
+    phone.close();
+}
+

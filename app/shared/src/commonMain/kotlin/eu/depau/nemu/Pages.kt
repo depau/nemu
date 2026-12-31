@@ -319,6 +319,31 @@ class Pages(first: Page, private val scope: CoroutineScope, preferences: Prefere
         scope.launch { snackbar.showSnackbar(text) }
     }
 
+    /** Bring [phone] back to [target] — or its newest usable snapshot, with Undo; null when there is none
+     *  and nothing is said. A phone that is off is started first, then at once goes back. Returns what
+     *  the go-back went to, or null. */
+    suspend fun goBack(phone: Phone, target: Snapshot? = phone.shots.target(phone.snapshots.value)): Snapshot? {
+        target ?: return null
+        val keep = phone.shots.keepAutomatic()
+        val video = phone.status.recordingMs > 0
+        try {
+            // A phone that is off starts, then at once goes back.
+            if (phone.status.state == PhoneState.OFF) phone.start()
+            val back = phone.goBack(target.id, keep)
+            phone.shots.wentBack()
+            snackbar.currentSnackbarData?.dismiss()
+            if (snackbar.showSnackbar(
+                    phone.shots.said(target, back.restarted, video, back.sim, back.simBefore, back.network, back.networkBefore),
+                    "Undo", duration = androidx.compose.material3.SnackbarDuration.Long,
+                ) == androidx.compose.material3.SnackbarResult.ActionPerformed
+            ) phone.shots.undo(phone.snapshots.value)?.let { phone.goBack(it.id, true) } // Undo says nothing.
+            return target
+        } catch (e: Refused) {
+            fail("Nemu could not go back", reason(e.reason))
+            return null
+        }
+    }
+
     /** Says that [name] got something. It does not hold up [work], and leaves by itself. */
     fun sent(name: String, open: () -> Unit) {
         scope.launch {
@@ -518,7 +543,7 @@ fun PagesScreen(
                         is Page.Variants -> model(page.model)?.let { Variants(it, pages, store) }
                         Page.Files -> pages.browser?.let { Files(it) { pages.back() } }
                         is Page.Snapshots -> SnapshotsPage(
-                            store.running(page.id), pages, ways.preferences,
+                            store, page.id, pages, ways.preferences, ways.open,
                         ) { pages.back() }
                         Page.About -> About(pages, ways.preferences)
                         Page.Licences -> LicencesPage(pages)

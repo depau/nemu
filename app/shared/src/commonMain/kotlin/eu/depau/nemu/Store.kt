@@ -367,6 +367,13 @@ interface Store {
 
     /** The phone if it is open, so that it can be on. */
     fun running(id: String): Phone?
+
+    /** The snapshots of one of [all], also when it is not open. */
+    suspend fun snapshots(id: String): List<Snapshot>
+
+    /** Delete one of its snapshots, also when it is not open. */
+    suspend fun deleteSnapshot(id: String, snapshot: String)
+
     fun skins(model: Model): Skins
 
     /** Returns when it is in [all]. Without a [firmware] it gets the newest, without a [file] Nemu's own hardware. */

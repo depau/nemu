@@ -29,6 +29,15 @@ import kotlinx.serialization.json.put
 private fun JsonObject.list(name: String) = (this[name] as? JsonArray).orEmpty()
 private fun JsonObject.texts(name: String) = list(name).map { it.jsonPrimitive.content }
 
+/** One phone's snapshots, as the native side says them. */
+internal fun snapshots(json: String): List<Snapshot> =
+    Json.parseToJsonElement(json).jsonArray.map { it.jsonObject }.map {
+        Snapshot(
+            it.text("id"), it.long("at"), it.intOrNull("width") ?: 0, it.intOrNull("height") ?: 0,
+            it.text("picture").hexToByteArray(), it.boolean("automatic"), it.boolean("damaged"),
+        )
+    }
+
 private fun mistake(json: JsonObject) = Mistake(json.long("line").toInt(), json.text("reason"), json.text("text"))
 
 private fun modelFile(json: JsonObject, model: JsonObject): ModelFile {
@@ -320,6 +329,15 @@ class Phones(private val scope: CoroutineScope) : Store {
 
     fun find(id: String) = entries.find { it.id == id }
     override fun running(id: String): NativePhone? = open[id]
+
+    /** An open phone knows its list already; a closed one is asked without being started. */
+    override suspend fun snapshots(id: String): List<Snapshot> =
+        open[id]?.snapshots?.value ?: slowly { Native.snapshots(id) }.let(::snapshots)
+
+    override suspend fun deleteSnapshot(id: String, snapshot: String) {
+        open[id]?.deleteSnapshot(snapshot) ?: slowly { Native.deleteSnapshot(id, snapshot) }
+    }
+
     override fun skins(model: Model) = skins.getOrPut(model.id) { skinsFor(model) }
 
     /** The one started last, with which the app opens, or null if nothing should start by itself. */

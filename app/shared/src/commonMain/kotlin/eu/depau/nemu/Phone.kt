@@ -270,6 +270,9 @@ interface Phone {
     /** Switch its service cable — its serial port — on or off, as the user wants it. It stays on during a restart. */
     fun switchSerial(on: Boolean)
 
+    /** The go-backs of this phone: which one a plain go-back takes, what Undo does and what it says. Shared by its windows. */
+    val shots: Snapshots
+
     /** Whether snapshots work for this phone's family. */
     val canSnapshot: Boolean
 

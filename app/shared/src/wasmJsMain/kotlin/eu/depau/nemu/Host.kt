@@ -236,7 +236,7 @@ private fun dayName(time: Double): String = js(
         if (that.getTime() === today.getTime() - 86400000) return 'Yesterday'
         const parts = { day: 'numeric', month: 'long' }
         if (that.getFullYear() !== new Date().getFullYear()) parts.year = 'numeric'
-        return that.toLocaleDateString([], parts)
+        return that.toLocaleDateString('en-GB', parts)
     })()"""
 )
 

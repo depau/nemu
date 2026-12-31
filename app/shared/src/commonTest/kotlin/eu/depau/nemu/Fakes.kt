@@ -79,6 +79,7 @@ class FakePhone(state: PhoneState = PhoneState.RUNNING, override val model: Mode
 
     /** What the fake says the phone can do; "snapshots" for a phone of the 3310's family. */
     var can = model.can
+    override val shots = Snapshots { 0 }
     override val canSnapshot get() = "snapshots" in can
     private val shown = mutableStateOf(listOf<Snapshot>())
     override val snapshots: State<List<Snapshot>> get() = shown
@@ -295,6 +296,20 @@ class FakeStore(vararg entries: Entry) : Store {
     }
 
     override fun running(id: String) = on[id]
+
+    /** The snapshots of the phones, whether they are on or not. */
+    val lists = mutableMapOf<String, List<Snapshot>>()
+
+    override suspend fun snapshots(id: String): List<Snapshot> {
+        log += "snapshots $id"
+        return on[id]?.snapshots?.value ?: lists[id].orEmpty()
+    }
+
+    override suspend fun deleteSnapshot(id: String, snapshot: String) {
+        log += "delete snapshot $id $snapshot"
+        lists[id] = lists[id].orEmpty().filterNot { it.id == snapshot }
+    }
+
     var skinsOf: (Model) -> Skins = { NoSkins }
     override fun skins(model: Model) = skinsOf(model)
 

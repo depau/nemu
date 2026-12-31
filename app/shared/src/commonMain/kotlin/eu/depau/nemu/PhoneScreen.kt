@@ -119,8 +119,9 @@ class PhoneScreenState(val phone: Phone, val preferences: Preferences, haptics: 
     /** The running window's pages, for what can fail on the panel. Null in tests. */
     var pages: Pages? = null
 
-    /** The go-backs of this phone: which one a plain go-back takes, what Undo does and what it says. */
-    internal val shots = Snapshots { kotlin.time.Clock.System.now().toEpochMilliseconds() }
+    /** The store, and the window's ways, for the phone's snapshot page beside the panel. Null in tests. */
+    var store: Store? = null
+    var ways: Ways? = null
 
     /** The failure to save that the user has read. */
     private var known by mutableIntStateOf(phone.status.notSaved)
@@ -179,6 +180,7 @@ class PhoneScreenState(val phone: Phone, val preferences: Preferences, haptics: 
     suspend fun saveSnapshot() {
         try {
             phone.saveSnapshot()
+            snackbar.currentSnackbarData?.dismiss()
             snackbar.showSnackbar("Snapshot saved")
         } catch (e: Refused) {
             pages?.fail("The snapshot was not saved", reason(e.reason))
@@ -187,23 +189,7 @@ class PhoneScreenState(val phone: Phone, val preferences: Preferences, haptics: 
 
     /** Bring the phone back to its newest usable snapshot, with Undo. */
     suspend fun goBack() {
-        val target = shots.target(phone.snapshots.value) ?: return
-        val keep = shots.keepAutomatic()
-        val video = phone.status.recordingMs > 0
-        try {
-            // A phone that is off starts, then at once goes back.
-            if (phone.status.state == PhoneState.OFF) phone.start()
-            val back = phone.goBack(target.id, keep)
-            shots.wentBack()
-            snackbar.currentSnackbarData?.dismiss()
-            if (snackbar.showSnackbar(
-                    shots.said(target, back.restarted, video, back.sim, back.simBefore, back.network, back.networkBefore),
-                    "Undo", duration = SnackbarDuration.Long,
-                ) == SnackbarResult.ActionPerformed
-            ) shots.undo(phone.snapshots.value)?.let { phone.goBack(it.id, true) } // Undo says nothing.
-        } catch (e: Refused) {
-            pages?.fail("Nemu could not go back", reason(e.reason))
-        }
+        pages?.goBack(phone)
     }
 
     fun pauseOrResume() {
@@ -535,8 +521,9 @@ private fun BoxScope.PanelLayer(
     val focus = remember { FocusRequester() }
     if (visible && !docked) LaunchedEffect(Unit) { focus.requestFocus() }
     val place = Modifier.focusRequester(focus).focusGroup().align(Alignment.CenterEnd).fillMaxHeight().graphicsLayer { translationX = panel.requireOffset() }.then(drag)
-    if (visible && shotPage != null && screen.pages != null) Surface(place.width(pane), color = MaterialTheme.colorScheme.surfaceContainerLow) {
-        SnapshotsPage(shotPage, screen.pages!!, screen.preferences) { screen.pages?.leaveShots() }
+    if (visible && shotPage != null && screen.store != null && screen.pages != null && screen.ways != null)
+    Surface(place.width(pane), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+        SnapshotsPage(screen.store!!, shotPage.id, screen.pages!!, screen.preferences, screen.ways!!.open) { screen.pages?.leaveShots() }
     } else if (visible && browser != null) Surface(place.width(pane), color = MaterialTheme.colorScheme.surfaceContainerLow) {
         Files(browser) { browser.leave() }
     } else if (visible) Panel(

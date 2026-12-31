@@ -20,10 +20,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,16 +36,26 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 
 /** The name of the setting for whether the two buttons stand over the phone, see Settings. */
 const val SNAPSHOT_OVERLAY = "snapshot_overlay"
 
-/** All snapshots of one phone, newest first, with a heading for each day. [close] leads back from them;
- *  a phone that is not running has none to show. */
+/** All snapshots of one phone, newest first, with a heading for each day, open or not. [reopen] opens
+ *  the phone when it is not open; its window is brought to the user. [close] leads back from them. */
 @Composable
-fun SnapshotsPage(phone: Phone?, pages: Pages, preferences: Preferences, close: () -> Unit) {
+fun SnapshotsPage(
+    store: Store, id: String, pages: Pages, preferences: Preferences,
+    reopen: (Entry) -> Unit, close: () -> Unit,
+) {
     var deleting by remember { mutableStateOf<Snapshot?>(null) }
     var overlay by remember { mutableStateOf(preferences.boolean(SNAPSHOT_OVERLAY, false)) }
+    var all by remember(id) { mutableStateOf(emptyList<Snapshot>()) }
+    // An open phone tells of every change; a closed one is read, then again whenever that changes.
+    LaunchedEffect(id, store.running(id)) {
+        val live = store.running(id)?.snapshots
+        if (live != null) snapshotFlow { live.value }.collect { all = it } else all = store.snapshots(id)
+    }
     Box(Modifier.fillMaxSize(), Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 600.dp).fillMaxSize()) {
             PageBar("Snapshots", close) {}
@@ -52,20 +64,29 @@ fun SnapshotsPage(phone: Phone?, pages: Pages, preferences: Preferences, close: 
                     overlay = it
                     preferences.set(SNAPSHOT_OVERLAY, it)
                 } }
-                val all = phone?.snapshots?.value.orEmpty()
                 if (all.isEmpty()) Empty(Icons.BackInTime, "No snapshots", "The snapshots of this phone show up here.")
                 else all.groupBy { dayTitle(it.at) }.forEach { (day, ofDay) ->
-                    PageGroup(day) { ofDay.forEach { shot -> ShotRow(shot, phone!!, pages) { deleting = it } } }
+                    PageGroup(day) { ofDay.forEach { shot -> ShotRow(shot, store, id, pages, reopen, close) { deleting = it } } }
                 }
             }
         }
     }
-    deleting?.let { shot -> DeleteDialog(phone!!, shot, pages) { deleting = null } }
+    deleting?.let { shot ->
+        Ask("Delete the snapshot of ${localTime(shot.at)}?", null, "Delete", { deleting = null }, warn = true) {
+            pages.work(null, FAILED) {
+                store.deleteSnapshot(id, shot.id)
+                all = store.snapshots(id)
+            }
+        }
+    }
 }
 
 /** One snapshot: its picture, when it was taken, and what can be done with it. */
 @Composable
-private fun ShotRow(shot: Snapshot, phone: Phone, pages: Pages, deleted: (Snapshot) -> Unit) {
+private fun ShotRow(
+    shot: Snapshot, store: Store, id: String, pages: Pages, reopen: (Entry) -> Unit, close: () -> Unit,
+    deleted: (Snapshot) -> Unit,
+) {
     Row(Modifier.fillMaxWidth().padding(16.dp, 8.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
         // The picture keeps the shape of the phone's display.
         val width = 72.dp
@@ -83,31 +104,31 @@ private fun ShotRow(shot: Snapshot, phone: Phone, pages: Pages, deleted: (Snapsh
             Text(localTime(shot.at), style = MaterialTheme.typography.bodyLarge)
             if (shot.damaged) Dim("Damaged") else if (shot.automatic) Dim("Before going back")
         }
-        if (!shot.damaged) TextButton({ goBack(phone, pages, shot) }) { Text("Go back") }
+        if (!shot.damaged) TextButton({ goBackTo(store, id, pages, reopen, close, shot) }) { Text("Go back") }
         IconButton({ deleted(shot) }) { Icon(Icons.Bin, "Delete") }
     }
 }
 
-/** Bring the phone back to [shot], then close this page to show the phone. */
-private fun goBack(phone: Phone, pages: Pages, shot: Snapshot): () -> Unit = {
+/** Bring the phone back to [shot]; a phone that is not open is opened first, then started by
+ *  [Pages.goBack] — at once, which the restore answers even while it boots. */
+private fun goBackTo(
+    store: Store, id: String, pages: Pages, reopen: (Entry) -> Unit, close: () -> Unit, shot: Snapshot,
+): () -> Unit = {
     pages.work(null, FAILED) {
-        val video = phone.status.recordingMs > 0
-        // A phone that is off starts, then at once goes back.
-        if (phone.status.state == PhoneState.OFF) phone.start()
-        val back = phone.goBack(shot.id, false)
-        pages.go(Page.Running)
-        pages.say(WORDS.said(shot, back.restarted, video, back.sim, back.simBefore, back.network, back.networkBefore))
+        val phone = store.running(id) ?: reopened(store, id, reopen)
+        if (pages.goBack(phone, shot) != null) close()
     }
 }
 
-/** The words of a go-back, without the Undo of the panel. */
-private val WORDS = Snapshots { 0 }
-
-@Composable
-private fun DeleteDialog(phone: Phone, shot: Snapshot, pages: Pages, close: () -> Unit) = Ask(
-    "Delete the snapshot of ${localTime(shot.at)}?", null, "Delete", close, warn = true,
-) {
-    pages.work(null, FAILED) { phone.deleteSnapshot(shot.id) }
+/** How [goBackTo] reaches a phone that is not open: it waits for the window to have it. */
+private suspend fun reopened(store: Store, id: String, reopen: (Entry) -> Unit): Phone {
+    val entry = store.all.find { it.id == id } ?: throw Refused("the phone is not in the list any more")
+    reopen(entry)
+    repeat(300) {
+        store.running(id)?.let { return it }
+        delay(100)
+    }
+    throw Refused("the phone was not opened")
 }
 
 /** The dots of a snapshot's picture, as an image. */
