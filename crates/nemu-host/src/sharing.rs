@@ -616,6 +616,12 @@ mod tests {
         Sharing::with(folder, Arc::default(), Box::new(move || nets.lock().unwrap().clone()))
     }
 
+    /// Codes need one of 8 ports of this computer, so the tests that show some take turns.
+    fn my_turn() -> MutexGuard<'static, ()> {
+        static TURN: Mutex<()> = Mutex::new(());
+        TURN.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// A new device in a network that only this computer has.
     fn device(name: &str) -> Device {
         let nets = Arc::new(Mutex::new(vec![net("home", "ethernet", [127, 0, 0, 1], 8)]));
@@ -668,6 +674,7 @@ mod tests {
 
     #[test]
     fn the_network_is_used_only_for_devices_that_were_added() {
+        let _turn = my_turn();
         let (a, b) = (device("range-a"), device("range-b"));
         assert!(!a.open() && !b.open() && a.key() != b.key());
         a.0.set_on(true).unwrap();
@@ -707,6 +714,7 @@ mod tests {
 
     #[test]
     fn a_range_is_left_only_after_a_question() {
+        let _turn = my_turn();
         let [a, b, c, d] = ["leave-a", "leave-b", "leave-c", "leave-d"].map(device);
         add(&a, &b);
         add(&c, &d);
@@ -726,6 +734,7 @@ mod tests {
 
     #[test]
     fn a_page_that_closes_ends_it_for_both() {
+        let _turn = my_turn();
         let (a, b) = (device("end-a"), device("end-b"));
         assert!(!a.0.use_code("https://example.com").unwrap() && a.0.exchange_state().is_none());
         meet(&a, &b);
@@ -744,6 +753,7 @@ mod tests {
 
     #[test]
     fn only_networks_that_the_user_allows_are_used() {
+        let _turn = my_turn();
         let nets = Arc::new(Mutex::new(vec![net("home", "wifi", [127, 0, 0, 1], 8)]));
         let a = Device(open_in("nets-a", nets.clone()));
         let _ = fs::remove_dir_all(&a.0.folder);
@@ -785,6 +795,7 @@ mod tests {
 
     #[test]
     fn a_vpn_is_used_after_a_question_and_its_addresses_are_kept() {
+        let _turn = my_turn();
         let nets = Arc::new(Mutex::new(vec![net("home", "wifi", [127, 0, 0, 1], 8), net("vpn:wg0", "vpn", [100, 64, 0, 1], 10)]));
         let a = Device(open_in("vpn-a", nets.clone()));
         let _ = fs::remove_dir_all(&a.0.folder);
@@ -809,6 +820,7 @@ mod tests {
     /// The way to the device that shows the code leads through a VPN, or a network that was refused.
     #[test]
     fn a_code_opens_no_other_network() {
+        let _turn = my_turn();
         let lo = |id: &str, kind: &str| net(id, kind, [127, 0, 0, 1], 8);
         for (through, answer) in [(lo("vpn:wg0", "vpn"), None), (lo("cafe", "wifi"), Some(false))] {
             let nets = Arc::new(Mutex::new(vec![through.clone(), net("home", "wifi", [192, 168, 1, 20], 24)]));
@@ -834,6 +846,7 @@ mod tests {
 
     #[test]
     fn a_code_ends_with_its_network_the_switch_and_the_range() {
+        let _turn = my_turn();
         let nets = Arc::new(Mutex::new(vec![net("home", "wifi", [127, 0, 0, 9], 8)]));
         let a = Device(open_in("code-a", nets.clone()));
         let _ = fs::remove_dir_all(&a.0.folder);
@@ -870,6 +883,7 @@ mod tests {
 
     #[test]
     fn a_network_that_comes_in_between_is_not_allowed() {
+        let _turn = my_turn();
         let nets = Arc::new(Mutex::new(vec![net("home", "wifi", [127, 0, 0, 1], 8)]));
         let (a, b) = (Device(open_in("between-a", nets.clone())), device("between-b"));
         let _ = fs::remove_dir_all(&a.0.folder);
