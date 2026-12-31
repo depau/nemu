@@ -82,21 +82,32 @@ class FakePhone(state: PhoneState = PhoneState.RUNNING, override val model: Mode
     private val shown = mutableStateOf(listOf<Snapshot>())
     override val snapshots: State<List<Snapshot>> get() = shown
 
-    /** The next [saveSnapshot] or [goBack] makes this one, unless it is set. */
+    /** The next snapshot that is made, [saveSnapshot]'s or [goBack]'s, instead of a new one. */
     var next: Snapshot? = null
 
-    /** What [goBack] says about the restart, and whether it ends the video. */
+    /** A new snapshot takes this time, unless [next] brings its own. */
+    var now = 1_700_000_000_000
+
+    /** What [goBack] says about the restart, and where the SIM card and the network stand after it. */
     var restarts = false
-    var ended = false
+    var sim = true
+    var simBefore = true
+    var network = true
+    var networkBefore = true
+
+    /** Makes the snapshot that [saveSnapshot] and [goBack] say was taken. */
+    private fun make(automatic: Boolean) =
+        (next ?: Snapshot("new", now, 84, 48, ByteArray(84 * 48 * 3), automatic, false)).let { if (it.automatic == automatic) it else it.copy(automatic = automatic) }
 
     override suspend fun saveSnapshot() {
         log += "save"
-        shown.value = shown.value + (next ?: Snapshot("new", 1_700_000_000_000, 84, 48, ByteArray(84 * 48 * 3), false, false))
+        shown.value = listOf(make(false)) + shown.value
     }
 
-    override suspend fun goBack(id: String, keepAutomatic: Boolean): Boolean {
+    override suspend fun goBack(id: String, keepAutomatic: Boolean): WentBack {
         log += "back $id $keepAutomatic"
-        return restarts
+        if (!keepAutomatic) shown.value = listOf(make(true)) + shown.value.filterNot { it.automatic }
+        return WentBack(restarts, sim, simBefore, network, networkBefore)
     }
 
     override suspend fun deleteSnapshot(id: String) {

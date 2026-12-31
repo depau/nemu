@@ -46,6 +46,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -114,6 +115,12 @@ fun reason(error: String?) = when (error) {
 class PhoneScreenState(val phone: Phone, val preferences: Preferences, haptics: Haptics) {
     val keypad = Keypad(phone, haptics) { preferences.boolean(SWIPE, true) }
     var question by mutableStateOf<Question?>(null)
+
+    /** The running window's pages, for what can fail on the panel. Null in tests. */
+    var pages: Pages? = null
+
+    /** The go-backs of this phone: which one a plain go-back takes, what Undo does and what it says. */
+    internal val shots = Snapshots { kotlin.time.Clock.System.now().toEpochMilliseconds() }
 
     /** The failure to save that the user has read. */
     private var known by mutableIntStateOf(phone.status.notSaved)
@@ -471,6 +478,34 @@ private fun BoxScope.PanelLayer(
         Modifier.matchParentSize().then(drag).pointerInput(Unit) { detectTapGestures { open(false) } }
             .drawBehind { drawRect(Color.Black, alpha = 0.5f * (1 - panel.requireOffset() / width)) },
     )
+    // The panel's snapshot buttons. Failures go to the pages, like every failure of Nemu.
+    fun save() = launch {
+        if (!screen.docked) open(false)
+        try {
+            phone.saveSnapshot()
+            screen.snackbar.showSnackbar("Snapshot saved")
+        } catch (e: Refused) {
+            screen.pages?.fail("The snapshot was not saved", reason(e.reason))
+        }
+    }
+    fun back() = launch {
+        if (!screen.docked) open(false)
+        val shots = screen.shots
+        val target = shots.target(phone.snapshots.value) ?: return@launch
+        val keep = shots.keepAutomatic()
+        val video = phone.status.recordingMs > 0
+        try {
+            // A phone that is off starts, then at once goes back.
+            if (phone.status.state == PhoneState.OFF) phone.start()
+            val back = phone.goBack(target.id, keep)
+            shots.wentBack()
+            screen.snackbar.currentSnackbarData?.dismiss()
+            if (screen.snackbar.showSnackbar(shots.said(target, back.restarted, video, back.sim, back.simBefore, back.network, back.networkBefore), "Undo", duration = SnackbarDuration.Long) == SnackbarResult.ActionPerformed)
+                shots.undo(phone.snapshots.value)?.let { phone.goBack(it.id, true) } // Undo says nothing.
+        } catch (e: Refused) {
+            screen.pages?.fail("Nemu could not go back", reason(e.reason))
+        }
+    }
     // Whoever opens it with keys goes on in it.
     val focus = remember { FocusRequester() }
     if (visible && !docked) LaunchedEffect(Unit) { focus.requestFocus() }
@@ -486,7 +521,9 @@ private fun BoxScope.PanelLayer(
                     if (!screen.docked) open(false)
                     phone.start()
                 },
-                phone::wear, screen::showOverlay, home, settings, nemu, library, files, picture, record,
+                phone::wear, screen::showOverlay, home, settings, nemu, library, files,
+                ::save, ::back,
+                picture, record,
                 {
                     screen.showPiano(it)
                     if (!screen.docked) open(false)

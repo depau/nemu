@@ -109,6 +109,14 @@ data class Reachable(
     val connected: Boolean,
 )
 
+/** What going back changed: whether the phone had to restart, where the SIM card and the phone
+ *  network stand after it, and where they stood before. */
+data class WentBack(
+    val restarted: Boolean,
+    val sim: Boolean, val simBefore: Boolean,
+    val network: Boolean, val networkBefore: Boolean,
+)
+
 /** One saved moment of a phone, as it stands in the list. */
 @Immutable
 data class Snapshot(
@@ -268,8 +276,8 @@ interface Phone {
     /** Save this phone as it is now. It must be running. */
     suspend fun saveSnapshot()
 
-    /** Bring the phone back to snapshot [id]. True if the phone had to be restarted, so what was open is lost. */
-    suspend fun goBack(id: String, keepAutomatic: Boolean): Boolean
+    /** Bring the phone back to snapshot [id]. [WentBack] tells what changed, for the sentence about it. */
+    suspend fun goBack(id: String, keepAutomatic: Boolean): WentBack
 
     /** Delete one of its snapshots. */
     suspend fun deleteSnapshot(id: String)

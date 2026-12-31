@@ -932,9 +932,9 @@ impl Phones {
         Ok(())
     }
 
-    /// This phone's snapshot files, newest first, newest first also when it is closed. For one
-    /// that is open, the open phone knows them with its storage; a closed one opens the
-    /// folder's storage in its place, like [Phones::send_settings] does.
+    /// This phone's snapshot files, newest first, also when it is closed. For one that is open,
+    /// the open phone knows them with its storage; a closed one opens the folder's storage in its
+    /// place, like [Phones::send_settings] does.
     pub fn snapshots(&self, id: &str) -> Result<Vec<SnapshotInfo>, SnapshotError> {
         if let Some(phone) = self.phone(self.handle(id)) {
             return phone.snapshots();

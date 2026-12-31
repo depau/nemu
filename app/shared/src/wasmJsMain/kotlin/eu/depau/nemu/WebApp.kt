@@ -313,7 +313,7 @@ private fun Content(app: WebApp) {
     if (!app.ready) return Surface(Modifier.fillMaxSize()) { }
     val pages = app.pages
     val phone = app.current
-    val screen = remember(phone) { phone?.let { PhoneScreenState(it, WebPreferences, app.vibration) } }
+    val screen = remember(phone) { phone?.let { PhoneScreenState(it, WebPreferences, app.vibration) }.also { screen -> screen?.pages = pages } }
     val controls = remember(screen) { screen?.let { Controls(it, pages) } }
     var asked by remember { mutableStateOf<Entry?>(null) }
     val ways = remember(screen) { app.ways({ asked = it }) { pages.go(Page.Running); screen?.question = Question.RESTART } }

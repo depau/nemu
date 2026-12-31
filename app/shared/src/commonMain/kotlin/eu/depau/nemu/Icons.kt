@@ -21,6 +21,9 @@ object Icons {
     val Dot = icon(0f, true, "M4.500 12a7.500 7.500 0 1 0 15 0a7.500 7.500 0 1 0 -15 0z")
     val Record = icon(0f, true, "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z M12 5a7 7 0 1 1 0 14a7 7 0 1 1 0-14z M12 8a4 4 0 1 0 0 8a4 4 0 1 0 0-8z")
     val Moon = icon(0f, true, "M19.800 15.150A8.400 8.400 0 0 1 8.850 4.200a8.400 8.400 0 1 0 10.950 10.950z")
+    val Save = lines(1.8f, "M5.500 3.500h11l4 4v13a1 1 0 0 1 -1 1h-14a1 1 0 0 1 -1 -1v-14.500a1 1 0 0 1 1 -1zM8 3.500v5h7v-5zM8 13.500h8v5h-8z")
+    /** A clock whose hand runs backwards. */
+    val BackInTime = icon(1.8f, true, "M12 3a9 9 0 1 0 9 9M12 7v5l3.500 2M21 3.500v5h-5")
 
     val Home = lines(1.8f, "M4 11l8 -7l8 7M6 9.500V20h4.500v-5.500h3V20H18V9.500")
     val Settings = lines(1.8f, "M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1M13 7a2 2 0 1 0 4 0a2 2 0 1 0 -4 0zM7 12a2 2 0 1 0 4 0a2 2 0 1 0 -4 0zM15 17a2 2 0 1 0 4 0a2 2 0 1 0 -4 0z")

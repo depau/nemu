@@ -94,6 +94,9 @@ class PanelActions(
     /** To the page with all skins. */
     val library: () -> Unit,
     val files: () -> Unit,
+    /** Save this phone where it stands, or bring it back to its newest snapshot. */
+    val save: () -> Unit,
+    val goBack: () -> Unit,
     val picture: () -> Unit,
     /** Record what the phone shows and plays, or save the video that ends. */
     val record: () -> Unit,
@@ -117,6 +120,7 @@ fun Panel(phone: Phone, cable: CableState, skins: List<Skin>, preview: suspend (
             ) {
                 PhoneCard(phone, status, actions)
                 if (status.state.on && status.needsRestart) RestartBanner(status.state != PhoneState.SAVING, restart = actions.restart)
+                if (phone.canSnapshot) SnapshotsCard(phone, status, actions)
                 SkinCard(phone, skins, preview, actions.library, actions.wear)
                 if ("composer" in phone.model.can) PanelCard(0.dp) {
                     Toggle("Piano keys for the composer", null, piano, set = actions.piano)
@@ -288,6 +292,20 @@ private fun Control(icon: ImageVector, label: String, enabled: Boolean, modifier
         Column(Modifier.padding(8.dp), Arrangement.spacedBy(4.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
             Icon(icon, null)
             Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+        }
+    }
+}
+
+/** Save this phone where it stands, or bring it back to its newest snapshot. */
+@Composable
+private fun SnapshotsCard(phone: Phone, status: PhoneStatus, actions: PanelActions) {
+    Section("Snapshots", Modifier.padding(start = 16.dp, top = 8.dp))
+    PanelCard(0.dp) {
+        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
+            Hint("Save (F2)") { Control(Icons.Save, "Save", status.state.on, Modifier.weight(1f), actions.save) }
+            Hint("Go back (F4)") {
+                Control(Icons.BackInTime, "Go back", phone.snapshots.value.any { !it.automatic && !it.damaged }, Modifier.weight(1f), actions.goBack)
+            }
         }
     }
 }

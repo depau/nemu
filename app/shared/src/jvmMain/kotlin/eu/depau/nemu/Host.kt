@@ -162,11 +162,11 @@ internal fun day(time: Long): String = english("d MMM yyyy").format(at(time))
 internal fun dayAndTime(time: Long): String = english("d MMM · HH:mm").format(at(time))
 
 /** As the user's system writes it. */
-internal fun localDay(time: Long): String = DateFormat.getDateInstance().format(Date(time))
-internal fun localTime(time: Long): String = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(time))
+internal actual fun localDay(at: Long): String = DateFormat.getDateInstance().format(Date(at))
+internal actual fun localTime(at: Long): String = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(at))
 
 /** When today began. */
-internal fun midnight() = LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+internal actual fun midnight(): Long = LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
 
 /** "2026-12-27". */
 internal fun today() = LocalDate.now().toString()

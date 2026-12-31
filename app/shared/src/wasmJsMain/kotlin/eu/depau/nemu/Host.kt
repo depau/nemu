@@ -222,9 +222,9 @@ private fun nameOfLanguage(tag: String): String = js("new Intl.DisplayNames(['en
 internal fun day(time: Long): String = date(time.toDouble(), """{"day": "numeric", "month": "short", "year": "numeric"}""")
 internal fun dayAndTime(time: Long): String =
     date(time.toDouble(), """{"day": "numeric", "month": "short"}""") + " · " + date(time.toDouble(), """{"hour": "2-digit", "minute": "2-digit"}""")
-internal fun localDay(time: Long): String = localDate(time.toDouble())
-internal fun localTime(time: Long): String = localClock(time.toDouble())
-internal fun midnight() = startOfToday().toLong()
+internal actual fun localDay(at: Long): String = localDate(at.toDouble())
+internal actual fun localTime(at: Long): String = localClock(at.toDouble())
+internal actual fun midnight(): Long = startOfToday().toLong()
 
 /** "2026-12-27T14:32:05". */
 internal fun hereAndNow() = isoHere().take(19)

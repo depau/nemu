@@ -76,6 +76,7 @@ class NativePhone internal constructor(
 
     init {
         read()
+        if (canSnapshot) scope.launch { refreshSnapshots() }
         scope.launch {
             for (change in changes("nemu-$handle") { Native.waitForChange(handle, it, 1000) }) {
                 try {
@@ -215,11 +216,12 @@ class NativePhone internal constructor(
         refreshSnapshots()
     }
 
-    /** True if the phone had to be restarted, so what was open is lost. */
-    override suspend fun goBack(id: String, keepAutomatic: Boolean): Boolean {
-        val restarted = slowly { Native.goBack(handle, id, keepAutomatic) }
+    override suspend fun goBack(id: String, keepAutomatic: Boolean): WentBack {
+        val before = entry()
+        val back = slowly { Native.goBack(handle, id, keepAutomatic) }
         refreshSnapshots()
-        return restarted
+        val after = entry()
+        return WentBack(back, after.fakeSim, before.fakeSim, after.fakeNetwork, before.fakeNetwork)
     }
 
     override suspend fun deleteSnapshot(id: String) {

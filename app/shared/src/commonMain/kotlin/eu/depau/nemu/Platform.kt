@@ -27,6 +27,15 @@ internal expect suspend fun withTemporary(bytes: ByteArray, use: suspend (String
 /** For the name of a file: "2026-12-27 14.32.05". */
 expect fun now(): String
 
+/** The time of day of a moment in ms, as the user's system writes it. */
+internal expect fun localTime(at: Long): String
+
+/** Its day, as the user's system writes it. */
+internal expect fun localDay(at: Long): String
+
+/** When today began, in ms. */
+internal expect fun midnight(): Long
+
 expect fun ImageBitmap.png(): ByteArray
 
 /** Not Android. */

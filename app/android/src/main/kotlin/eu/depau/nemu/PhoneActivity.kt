@@ -353,6 +353,7 @@ class PhoneActivity : NemuActivity() {
                 val screen = remember(phone) {
                     phone?.let { PhoneScreenState(it, app.preferences, haptics) }.also {
                         this@PhoneActivity.screen = it
+                        it.pages = pages
                         controls = it?.let { Controls(it, pages) }
                     }
                 }

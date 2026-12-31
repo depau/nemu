@@ -5,6 +5,7 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.v2.runComposeUiTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -22,11 +23,11 @@ class SerialCardTest {
     @Test fun theServiceCableIsSwitchedOnWhereAProgramFindsIt() = show {
         onNodeWithText("Service cable").assertIsDisplayed()
         assertEquals(null, phone.status.serial)
-        onNodeWithText("Service cable").performClick()
+        onNodeWithText("Service cable").performScrollTo().performClick()
         assertEquals(listOf("serial true"), phone.log)
-        onNodeWithText("/dev/pts/3").assertIsDisplayed()
-        onNodeWithText("device = /dev/pts/3", substring = true).assertIsDisplayed()
-        onNodeWithText("connection = fbus", substring = true).assertIsDisplayed()
+        onNodeWithText("/dev/pts/3").performScrollTo().assertIsDisplayed()
+        onNodeWithText("device = /dev/pts/3", substring = true).performScrollTo().assertIsDisplayed()
+        onNodeWithText("connection = fbus", substring = true).performScrollTo().assertIsDisplayed()
         onNodeWithText("Service cable").performClick()
         assertEquals(listOf("serial true", "serial false"), phone.log)
         onNodeWithText("/dev/pts/3", substring = true).assertDoesNotExist()
