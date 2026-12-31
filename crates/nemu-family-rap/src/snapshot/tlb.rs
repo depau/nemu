@@ -2,27 +2,7 @@
 //! no firmware TLB lockdown in use, and no cached translation a fresh walk disagrees with.
 
 use super::*;
-use nemu_firmware::load_fpsx;
-
-const OTHER_FILES: [&str; 2] = ["ppm_mh", "image_mh_blac"];
-
-fn booted() -> RapMachine {
-    let firmware = |name: &str| {
-        std::fs::read(format!(
-            "{}/../../firmware/rm561/files/Nokia 2700 (RM-561) 9.98/RM-561/rm561__09.98.{name}",
-            env!("CARGO_MANIFEST_DIR")
-        )).unwrap()
-    };
-    let mut board = Board::rm561();
-    board.synthetic_drm_key = true;
-    let files = OTHER_FILES.iter().map(|n| load_fpsx(&firmware(n)).unwrap())
-        .chain([load_fpsx(&firmware("mcusw")).unwrap()])
-        .collect::<Vec<_>>();
-    let nor = nor_from_fpsx(&board, &files).unwrap();
-    let mut machine = RapMachine::new(&board, nor).unwrap();
-    machine.run(3_000_000_000).unwrap();
-    machine
-}
+use super::tests::booted;
 
 /// The c10 value the firmware left, and the number of valid cached translations that a
 /// fresh page-table walk contradicts. c10 starts at 0 on real hardware; a firmware
@@ -30,7 +10,7 @@ fn booted() -> RapMachine {
 /// entries into the TLB, so discarding the TLB stays lossless.
 #[test]
 fn the_firmware_neither_uses_lockdown_nor_differs_from_fresh_walks() {
-    let mut machine = booted();
+    let Some(mut machine) = booted() else { return };
     let points = [
         ("idle", 0),
         ("menu opened by keys", 20_000_000),

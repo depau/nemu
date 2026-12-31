@@ -5,20 +5,19 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 const OTHER_FILES: [&str; 2] = ["ppm_mh", "image_mh_blac"];
 
-/// Boot to the idle screen the way `nemu-boot-rm561` does, in a form usable from tests.
-pub(crate) fn booted() -> RapMachine {
+/// Boot to the idle screen the way `nemu-boot-rm561` does. None without the firmware, which is not in the repository.
+pub(crate) fn booted() -> Option<RapMachine> {
     let firmware = |name: &str| {
-        std::fs::read(format!(
+        let file = std::fs::read(format!(
             "{}/../../firmware/rm561/files/Nokia 2700 (RM-561) 9.98/RM-561/rm561__09.98.{name}",
             env!("CARGO_MANIFEST_DIR")
-        )).unwrap()
+        ));
+        file.inspect_err(|_| eprintln!("skipped: retail firmware not present")).ok().map(|f| load_fpsx(&f).unwrap())
     };
     let mut board = Board::rm561();
     // The boot needs a DRM key in group 24; this is nemu's own, like the example.
     board.synthetic_drm_key = true;
-    let files = OTHER_FILES.iter().map(|n| load_fpsx(&firmware(n)).unwrap())
-        .chain([load_fpsx(&firmware("mcusw")).unwrap()])
-        .collect::<Vec<_>>();
+    let files = OTHER_FILES.into_iter().chain(["mcusw"]).map(firmware).collect::<Option<Vec<_>>>()?;
     let nor = nor_from_fpsx(&board, &files).unwrap();
     let mut machine = RapMachine::new(&board, nor).unwrap();
     // Boot until well into the idle state.
@@ -28,7 +27,7 @@ pub(crate) fn booted() -> RapMachine {
     machine.run(10_000_000).unwrap();
     machine.set_key("up", false);
     machine.run(10_000_000).unwrap();
-    machine
+    Some(machine)
 }
 
 /// One number for registers, RAM, the screen and the flash, before and after.
@@ -52,7 +51,7 @@ fn state_hash(m: &RapMachine) -> u64 {
 
 #[test]
 fn a_snapshot_of_a_booted_phone_restores_the_same_state() {
-    let mut machine = booted();
+    let Some(mut machine) = booted() else { return };
     let before = state_hash(&machine);
     let snapshot = machine.snapshot();
     machine.run(30_000_000).unwrap();
@@ -65,7 +64,7 @@ fn a_snapshot_of_a_booted_phone_restores_the_same_state() {
 
 #[test]
 fn the_ram_section_round_trips_the_sparse_windows() {
-    let mut machine = booted();
+    let Some(mut machine) = booted() else { return };
     let mut snapshot = machine.snapshot();
     let ram = snapshot.take_ram();
     assert!(!ram.is_empty(), "a booted phone has RAM windows with pages");
@@ -90,7 +89,7 @@ fn the_ram_section_round_trips_the_sparse_windows() {
 
 #[test]
 fn restore_returns_the_snapshot_undone_again() {
-    let mut machine = booted();
+    let Some(mut machine) = booted() else { return };
     let snapshot = machine.snapshot();
     machine.run(30_000_000).unwrap();
     let there = state_hash(&machine);

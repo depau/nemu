@@ -6,7 +6,7 @@ use super::*;
 
 #[test]
 fn the_base_lives_while_a_snapshot_holds_it_and_not_after() {
-    let machine = booted();
+    let Some(machine) = booted() else { return };
     // The machine itself does not hold its own flash alive for a snapshot.
     let held = machine.snapshot_base.borrow().clone();
     assert!(held.upgrade().is_none(), "no snapshot, no base");
@@ -29,7 +29,7 @@ fn the_base_lives_while_a_snapshot_holds_it_and_not_after() {
 
 #[test]
 fn a_phone_without_snapshots_never_copies_the_flash() {
-    let machine = booted();
+    let Some(machine) = booted() else { return };
     let array = machine.bus.borrow().nor.array().clone();
     // A snapshot comes and goes entirely.
     {

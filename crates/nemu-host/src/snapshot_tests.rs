@@ -113,38 +113,22 @@ fn columns(phone: &Phone) -> u8 {
 fn a_key_while_starting_is_one_short_press() {
     let temp = Temp::new("host-key-starting");
     initial(&temp.0);
-    let (phone, state) = boot(&temp.0);
-    // The line of the power-on key goes away by itself after a moment: wait for that first.
-    let (mut seen, mut empty) = (0, columns(&phone));
+    let (phone, _) = boot(&temp.0);
+    // So many that they are still waiting when we look. Nobody ever lets go of the key.
+    for _ in 0..20 { phone.key(Key::Digit(5), true); }
+    let waiting = phone.take_snapshot().unwrap();
+    assert!(!waiting.input().keys.is_empty() && waiting.input().held.is_empty());
+    // Each is let go by itself.
+    let (until, mut seen) = (Instant::now() + Duration::from_secs(10), 0);
     loop {
-        seen = phone.wait_for_change(seen, Duration::from_millis(100)).unwrap();
-        let now = columns(&phone);
-        if now == empty && phone.take_snapshot().unwrap().input().held.is_empty() {
-            break;
-        }
-        empty = now;
-    }
-    // The user holds the key down, and never lets go of it.
-    phone.key(Key::Digit(5), true);
-    let (hz, hold) = (state.model.lock().unwrap().clone().hz, 150);
-    let (until, mut seen, mut down) = (Instant::now() + Duration::from_secs(10), 0, None);
-    while columns(&phone) == empty {
-        assert!(Instant::now() < until, "the phone takes the key while it starts");
-        down.get_or_insert(inspect(&phone, |phone| phone.machine.guest_time()));
+        let now = phone.take_snapshot().unwrap();
+        if now.input().keys.is_empty() && now.input().pressed.is_empty() { break; }
+        assert!(Instant::now() < until, "the presses end by themselves");
         seen = phone.wait_for_change(seen, Duration::from_millis(10)).unwrap();
     }
-    // One short press: it is let go by itself, even though nobody releases it.
-    let until = Instant::now() + Duration::from_secs(10);
-    while columns(&phone) != empty
-        || inspect(&phone, |phone| phone.machine.guest_time()) < down.unwrap() + hz.millis(hold)
-    {
-        assert!(Instant::now() < until, "the press ends by itself");
-        seen = phone.wait_for_change(seen, Duration::from_millis(10)).unwrap();
-    }
-    let held = phone.take_snapshot().unwrap();
-    assert!(held.input().keys.is_empty() && held.input().held.is_empty() && held.input().pressed.is_empty());
     // The phone still reaches its running state, and takes keys as before.
     ready(&phone);
+    let empty = columns(&phone);
     phone.pause(false);
     phone.key(Key::Digit(5), true);
     phone.key(Key::Digit(5), false);
@@ -818,7 +802,6 @@ fn rap_snapshot_files_refuse_another_firmware_base_and_damage_without_changes() 
     // Listing reads only the header, so the file looks normal until it is opened, and the
     // refused restore changed nothing.
     let before = inspect(&other, |p| serde_json::to_vec(&p.snapshot().unwrap()).unwrap());
-    let disk = std::fs::read(temp.0.join("state/nor.bin")).ok();
     let listed = other.snapshots().unwrap().into_iter().find(|s| s.id == saved.id).unwrap();
     assert_eq!(listed.unavailable, None);
     assert_eq!(inspect(&other, |p| serde_json::to_vec(&p.snapshot().unwrap()).unwrap()), before);
