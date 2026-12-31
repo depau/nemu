@@ -266,6 +266,22 @@ fn the_home_screen_shows_a_missed_call_and_an_unread_text() {
     assert_eq!((phone.reboots(), phone.powered_off()), (0, false));
 }
 
+/// The red key leaves the menus, and the key on top opens the profiles with "Switch off!".
+#[test]
+fn the_red_key_goes_home_and_the_power_key_offers_to_switch_off() {
+    let Some(mut phone) = phone() else { return };
+    phone.insert_fake_sim(None);
+    phone.run(15_000 * MS).unwrap();
+    let home = phone.lcd().to_string();
+    for key in ["soft_left", "9", "end"] { tap(&mut phone, key, 1500); }
+    assert_eq!(phone.lcd().to_string(), home);
+    tap(&mut phone, "power", 1500);
+    let profiles = phone.lcd().to_string();
+    assert_ne!(profiles, home);
+    tap(&mut phone, "soft_left", 8000); // Switch off!
+    assert!(phone.powered_off(), "{profiles}");
+}
+
 /// The silent profile keeps a call still: the ringing melody that played in General does not,
 /// and the phone notes the switch.
 #[test]

@@ -135,7 +135,7 @@ fun readManifest(text: String, model: Model): Pair<Skin?, List<String>> {
             val area = value.area(front)
             if (area != null) put(key, area)
             else if (value != null) bad += "keys.${key.id}"
-            else if (key != Key.END || !endLeftOut) missing += key.label.replaceFirstChar(Char::lowercase)
+            else if (key != Key.POWER && (key != Key.END || !endLeftOut)) missing += key.label.replaceFirstChar(Char::lowercase)
         }
     }
 

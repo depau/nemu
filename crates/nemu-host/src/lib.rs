@@ -96,7 +96,7 @@ pub enum Key {
     SoftLeft,
     SoftRight,
     Call,
-    /// Also the power key.
+    /// Also the power key, on phones that have no other.
     End,
     /// The big key of phones that have no selection keys.
     Menu,
@@ -105,7 +105,7 @@ pub enum Key {
 
 impl Key {
     /// All of them, at the number that they have outside.
-    pub const ALL: [Key; 23] = [
+    pub const ALL: [Key; 24] = [
         Key::Digit(0),
         Key::Digit(1),
         Key::Digit(2),
@@ -129,11 +129,17 @@ impl Key {
         Key::End,
         Key::Menu,
         Key::Clear,
+        Key::POWER,
     ];
+
+    /// The power key of phones that have one besides the end key. Not a case of its own: that would change the
+    /// format of released snapshots, which have the keys that are held.
+    pub const POWER: Key = Key::Digit(10);
 
     /// As skins call it.
     pub fn name(self) -> String {
         match self {
+            Key::POWER => "power",
             Key::Digit(n) => return n.to_string(),
             Key::Star => "star",
             Key::Hash => "hash",

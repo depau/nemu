@@ -41,9 +41,10 @@ enum class Key(val id: String, val label: String) {
     SOFT_LEFT("soft_left", "Left selection key"), SOFT_RIGHT("soft_right", "Right selection key"),
     CALL("call", "Call key"),
 
-    /** Also the power key. */
+    /** Also the power key, on phones that have no other. */
     END("end", "End key"),
-    MENU("menu", "Menu key"), CLEAR("clear", "Clear key");
+    MENU("menu", "Menu key"), CLEAR("clear", "Clear key"),
+    POWER("power", "Power key");
 
     companion object {
         private val byId = entries.associateBy { it.id }

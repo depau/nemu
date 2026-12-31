@@ -62,7 +62,8 @@ app grows.
 | `screen_glare`, `body_shine` | Decorative reflections; safe to drop. |
 | `key_soft_left`, `key_soft_right` | Selection keys (white dashes). |
 | `key_call` | Send key, green handset. |
-| `key_end` | End/power key, red handset. On the power chip, not in the keypad matrix. Held, it switches the phone off, so the app gives a long press no meaning of its own. |
+| `key_power` | The power key of phones that have one besides the end key. A skin may leave it out. |
+| `key_end` | End key, red handset; also the power key where there is no `key_power`. On the power chip, not in the keypad matrix. Held, it switches the phone off, so the app gives a long press no meaning of its own. |
 | `key_dpad` | The scroll key artwork (chrome ring and centre key). Not a touch region itself. |
 | `key_up`, `key_down`, `key_left`, `key_right`, `key_centre` | The five touch regions of the scroll key, nested in `key_dpad`. |
 | `key_1` … `key_9`, `key_0`, `key_star`, `key_hash` | Numeric block, rows 1 2 3 / 4 5 6 / 7 8 9 / * 0 #. |

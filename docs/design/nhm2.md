@@ -33,9 +33,8 @@ commands that make them, and how they are drawn, are in `nhm5.md`. This file say
 is why the artwork is in `keypad`: a `key_*` group must stay inside its touch area, so it holds only
 the rectangle and the pressed look.
 
-**The power key has no function yet.** The real phone has it on the top edge and the red key besides
-it. Nemu has one key for both, `end`, and that is the red one here: it ends calls and, held, switches the
-phone on and off. The app ignores the area `power`, because it knows no key of that name.
+**The power key** is on the top edge, as on the real phone. The red key ends calls and goes back to
+the home screen; a short press of the power key offers to switch off and the profiles.
 
 ## Touch areas
 

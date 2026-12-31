@@ -67,9 +67,10 @@ model "NHM-2" format=1 family="dct3" name="Nokia 3410" {
             "soft_left" "call" "4" "7" "star"
     }
 
-    // As the 3310's, with the same bolt on the first column of the keypad.
+    // As the 3310's, with the same bolt on the first column of the keypad. The key on top of the phone hangs
+    // on it; the red one is only in the keypad, and ends calls and leaves menus [H, v5.06c].
     component "ccont" evidence="M" {
-        power-key "end"
+        power-key "power"
         battery-voltage-channel 2
         battery-type-channel 3
         battery-temperature-channel 4
