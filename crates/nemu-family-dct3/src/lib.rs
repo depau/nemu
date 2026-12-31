@@ -496,7 +496,7 @@ impl Dct3Machine {
     /// [`Dct3Machine::run`]: local time, in seconds since 1970. From then on it is the user's.
     pub fn set_first_clock(&mut self, local: u64) {
         let hardware = &mut *self.hardware.borrow_mut();
-        settings::set_date(&mut hardware.flash.array[self.board.settings.journal..], local);
+        settings::set_date(&mut hardware.flash.array[self.board.settings.journal..], self.board.settings.size, local);
         hardware.mad2.ccont.set_first(local % 86_400);
     }
 

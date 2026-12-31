@@ -169,6 +169,88 @@ fn a_text_comes_in() {
     assert_eq!(phone.reboots(), 0);
 }
 
+/// First-start date initialization must match the phone's own UI and survive time spent off.
+#[test]
+fn the_clock_matches_manual_setting_and_keeps_the_date() {
+    const TIME: u64 = 1_798_461_240; // 2026-12-28 12:34
+    let pages = |phone: &mut Dct3Machine| {
+        for key in ["soft_left", "4", "down", "soft_left"] {
+            tap(phone, key, 1200);
+        }
+        let clock = phone.lcd().to_string();
+        tap(phone, "down", 1200);
+        [clock, phone.lcd().to_string()]
+    };
+    let Some(mut phone) = phone() else { return };
+    phone.insert_fake_sim(None);
+    phone.set_first_clock(TIME);
+    phone.run(15_000 * MS).unwrap();
+    let first = pages(&mut phone);
+    let flash = phone.flash();
+    let clock = phone.clock();
+    drop(phone);
+    let mut again = Dct3Machine::new(Board::nhm2(), &flash);
+    again.insert_fake_sim(None);
+    again.set_clock(clock);
+    again.advance_clock(13 * 3600);
+    again.run(15_000 * MS).unwrap();
+    let later = pages(&mut again);
+    assert!(later[0] != first[0] && later[1] != first[1], "the next day's clock and date advance");
+    drop(again);
+    let Some(mut expected) = self::phone() else { return };
+    expected.insert_fake_sim(None);
+    expected.set_first_clock(TIME + 13 * 3600);
+    expected.run(15_000 * MS).unwrap();
+    assert_eq!(pages(&mut expected), later);
+    drop(expected);
+    let Some(mut by_hand) = self::phone() else { return };
+    by_hand.insert_fake_sim(None);
+    by_hand.run(15_000 * MS).unwrap();
+    for key in [
+        "soft_left", "4", "down", "soft_left", "soft_left", "down", "soft_left",
+        "1", "2", "3", "4", "soft_left", "2", "8", "1", "2", "2", "0", "2", "6", "soft_left",
+        "soft_right", "soft_right", "soft_right",
+    ] {
+        // Let "Date is set" expire before Back navigates the menus.
+        tap(&mut by_hand, key, 1500);
+    }
+    assert_eq!(pages(&mut by_hand), first);
+    assert_eq!(by_hand.reboots(), 0);
+}
+
+/// An alarm programmed through Extras still rings if it fell due while the phone was off.
+#[test]
+fn an_alarm_rings_after_a_cold_restart_and_can_be_stopped() {
+    let Some(mut phone) = phone() else { return };
+    phone.insert_fake_sim(None);
+    phone.set_first_clock(1_798_461_240); // 12:34
+    phone.run(15_000 * MS).unwrap();
+    for key in ["soft_left", "9", "soft_left", "1", "2", "3", "5", "soft_left", "soft_left", "soft_right", "soft_right"] {
+        tap(&mut phone, key, 1500);
+    }
+    let flash = phone.flash();
+    let clock = phone.clock();
+    drop(phone);
+    let mut again = Dct3Machine::new(Board::nhm2(), &flash);
+    again.insert_fake_sim(None);
+    again.set_clock(clock);
+    again.advance_clock(60);
+    again.set_outputs(true);
+    again.run(15_000 * MS).unwrap();
+    let picture = again.lcd().to_string();
+    assert!(picture.contains("██▄▄██ ██ ██  ██ ██    ██ ██ ██ ▀▀"), "Alarm!: {picture}");
+    assert!(again.take_outputs().iter().any(|event| matches!(&event.output,
+        Output::Wave { wave, .. } if wave.iter().any(|sample| sample.unsigned_abs() > 100))));
+    tap(&mut again, "soft_left", 1500); // Stop, not Snooze.
+    assert!(again.lcd().to_string().contains("███▄███ ▄█▀█▄ ██▀█▄ ██ ██"));
+    again.take_outputs();
+    again.advance_clock(24 * 3600);
+    again.run(1500 * MS).unwrap();
+    assert!(!again.take_outputs().iter().any(|event| matches!(event.output,
+        Output::Wave { .. } | Output::Vibra { level: 1.. })), "Alarm once must not repeat tomorrow");
+    assert_eq!(again.reboots(), 0);
+}
+
 /// General must start with the firmware's factory profile, not erased sound fields.
 #[test]
 fn keys_click_and_calls_ring_the_buzzer_and_vibrate() {

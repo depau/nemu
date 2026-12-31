@@ -179,12 +179,14 @@ pub(crate) fn mend_charging(settings: &mut [u8], size: usize, firmware: &[u8]) -
 /// alarm (none), what the firmware expects in the power chip's registers 0xD and 0xF (its upper
 /// half), and 0xAA \[H, 5.79 and 6.39\]. `local` is in seconds since 1970; `journal` is the flash from
 /// there on, in little-endian words.
-pub(crate) fn set_date(journal: &mut [u8], local: u64) {
+pub(crate) fn set_date(journal: &mut [u8], size: usize, local: u64) {
     const YEAR_2050: u32 = 2_524_608_000;
     let date = ((local / 86_400 * 86_400) as u32).wrapping_sub(YEAR_2050);
     let mut sum = 0u8;
     let rest = [0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0x05, 0xAA];
-    for (at, new) in (0x498..).zip(date.to_be_bytes().into_iter().chain(rest)) {
+    // Directory 0403: the same retained-clock record, at 0x46C in v5.06c [H].
+    let start = if size == 0x1390 { 0x46C } else { 0x498 };
+    for (at, new) in (start..).zip(date.to_be_bytes().into_iter().chain(rest)) {
         let old = std::mem::replace(&mut journal[(HEADER.len() + 6 + at) ^ 3], new);
         sum = sum.wrapping_add(new).wrapping_sub(old);
     }
