@@ -221,6 +221,8 @@ impl Board {
 
     /// The names of all keys, as in [`nemu_profile::KEYS`].
     pub fn key_names(&self) -> impl Iterator<Item = &str> {
-        self.keys.iter().chain([&self.power_key]).map(String::as_str).filter(|name| !name.is_empty())
+        // The power key can also have its place among the others, as in the 3410.
+        let power = (!self.keys.contains(&self.power_key)).then_some(&self.power_key);
+        self.keys.iter().chain(power).map(String::as_str).filter(|name| !name.is_empty())
     }
 }
