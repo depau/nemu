@@ -14,7 +14,7 @@ fn the_base_lives_while_a_snapshot_holds_it_and_not_after() {
     let first = machine.snapshot();
     let base = machine.snapshot_base.borrow().upgrade().expect("the snapshot made a base");
     // The image is shared with the phone, and the base is shared with the flash part.
-    assert!(Rc::ptr_eq(&base.image, machine.bus.borrow().nor.array()));
+    assert!(Arc::ptr_eq(&base.image, machine.bus.borrow().nor.array()));
 
     let second = machine.snapshot();
     drop(first);
@@ -24,7 +24,7 @@ fn the_base_lives_while_a_snapshot_holds_it_and_not_after() {
     assert!(machine.snapshot_base.borrow().upgrade().is_none(),
         "the last snapshot released the base");
     // Only the phone's own array is left.
-    assert_eq!(Rc::strong_count(machine.bus.borrow().nor.array()), 1);
+    assert_eq!(Arc::strong_count(machine.bus.borrow().nor.array()), 1);
 }
 
 #[test]
@@ -39,6 +39,6 @@ fn a_phone_without_snapshots_never_copies_the_flash() {
     assert!(machine.snapshot_base.borrow().upgrade().is_none());
     // The phone's array is shared only with this test, so the write path keeps it in
     // place instead of copying the whole image once per write.
-    assert!(Rc::ptr_eq(&array, machine.bus.borrow().nor.array()));
-    assert_eq!(Rc::strong_count(&array), 2, "the phone's own flash alone");
+    assert!(Arc::ptr_eq(&array, machine.bus.borrow().nor.array()));
+    assert_eq!(Arc::strong_count(&array), 2, "the phone's own flash alone");
 }

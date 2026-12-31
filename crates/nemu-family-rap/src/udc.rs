@@ -86,7 +86,7 @@ const SENT_DMA: u32 = 0x400;
 const SESSION: u32 = 1 << 18;
 const START: u32 = 1 << 14;
 
-#[derive(Default, Clone)]
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 struct Endpoint {
     fifo: Vec<u8>,
     /// How much of `fifo` the driver has read.
@@ -96,8 +96,38 @@ struct Endpoint {
     halted: bool,
 }
 
-#[derive(Clone)]
+/// The register file, as words: serde's own array limits stop at 32.
+mod words {
+    pub(super) fn serialize<S: serde::Serializer>(words: &[u32; 68], s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&words.iter().map(|w| format!("{w:08x}")).collect::<String>())
+    }
+
+    pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[u32; 68], D::Error> {
+        struct RegisterFile;
+        impl<'de> serde::de::Visitor<'de> for RegisterFile {
+            type Value = [u32; 68];
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("the registers, 68 words")
+            }
+            fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<Self::Value, E> {
+                let mut words = [0; 68];
+                for (word, hex) in words.iter_mut().zip(text.as_bytes().chunks(8)) {
+                    *word = u32::from_str_radix(std::str::from_utf8(hex).map_err(|_| E::custom("not hexadecimal"))?, 16)
+                        .map_err(|_| E::custom("not hexadecimal"))?;
+                }
+                if text.len() != 68 * 8 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Err(E::custom("not the 68 words of the registers"));
+                }
+                Ok(words)
+            }
+        }
+        d.deserialize_str(RegisterFile)
+    }
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct UdcState {
+    #[serde(with = "words")]
     regs: [u32; SIZE as usize / 4],
     /// By endpoint, first those that receive, then those that send.
     endpoints: [[Endpoint; 16]; 2],

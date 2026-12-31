@@ -13,7 +13,7 @@ use crate::{intc::IntcState, note, Hz, MmioLog, TimersState};
 
 pub(crate) const BASE: u32 = 0x2003_6000;
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct SimState {
     pub card: Option<Card>,
     regs: [u32; 0x20],

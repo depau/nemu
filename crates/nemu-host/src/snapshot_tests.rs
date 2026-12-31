@@ -623,13 +623,12 @@ fn host_snapshot_stops_recording_normally_only_after_success() {
 }
 
 #[test]
-fn host_snapshot_other_family_and_closed_phone_return_existing_string_errors() {
-    let temp = Temp::new("host-snapshot-unsupported");
+fn host_snapshot_closed_phone_returns_not_running() {
+    let temp = Temp::new("host-snapshot-not-running");
     let model = model::known("RM-561").unwrap();
     let storage = Storage::open(&temp.0).unwrap();
     let state = Arc::new(OwnerState { settings: Mutex::new(settings()), model: Mutex::new(model.clone()), number: Mutex::new(None) });
     let phone = Phone::of(model, storage, Files::default(), Box::new(TestOwner(state))).unwrap();
-    assert!(phone.take_snapshot().err().unwrap().contains("not supported"));
     phone.close();
     assert!(phone.take_snapshot().err().unwrap().contains("not running"));
 }

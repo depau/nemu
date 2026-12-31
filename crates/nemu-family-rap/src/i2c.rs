@@ -79,7 +79,7 @@ const TRANSMIT: u32 = 0x200;
 const ENABLE: u32 = 0x8000;
 
 /// One transfer, from a start condition to the next stop or start.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Transfer {
     /// Guest time.
     pub time: u64,
@@ -120,14 +120,18 @@ impl std::fmt::Display for Transfer {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 enum Chip {
-    Small { pointer: u8, regs: [u8; 256] },
+    Small {
+        pointer: u8,
+        #[serde(with = "nemu_core::serde_array")]
+        regs: [u8; 256],
+    },
     Sensor(Sensor),
     Tuner(Box<Tuner>),
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Target {
     name: Arc<str>,
     address: u16,
@@ -161,7 +165,7 @@ impl Target {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct I2cState {
     regs: [u32; 16],
     stat: u32,

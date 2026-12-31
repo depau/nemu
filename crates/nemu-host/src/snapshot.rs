@@ -23,7 +23,7 @@ struct Data {
     sim: bool,
     network: bool,
     #[serde(with = "machine_part")]
-    machine: crate::machine::Dct3Snapshot,
+    machine: crate::machine::MachineSnapshot,
     #[serde(with = "input_part")]
     input: Input,
     #[serde(with = "sound_part")]
@@ -32,7 +32,7 @@ struct Data {
     device: Shown,
 }
 
-nemu_core::snapshot_part!(machine_part, crate::machine::Dct3Snapshot, "MachinePart", 1);
+nemu_core::snapshot_part!(machine_part, crate::machine::MachineSnapshot, "MachinePart", 1);
 nemu_core::snapshot_part!(input_part, Input, "InputPart", 1);
 nemu_core::snapshot_part!(sound_part, Mixer, "SoundPart", 1);
 
@@ -111,7 +111,6 @@ impl Runner {
     }
 
     pub(super) fn prepare_source(&self, phone: &Machine, input: &Input, percent: u32, source: Source) -> Result<Prepared, SnapshotError> {
-        if phone.machine.rap().is_some() { return Err(SnapshotError::NotSupported); }
         let model = self.shared.owner.model().map_err(SnapshotError::Restore)?;
         let (snapshot, outcome, keep) = match source {
             Source::Memory(snapshot) => (snapshot, RestoreOutcome::Resumed, false),
@@ -148,9 +147,6 @@ impl Runner {
     }
 
     pub(super) fn prepare_restore(&self, phone: &Machine, snapshot: &Snapshot) -> Result<Machine, String> {
-        if phone.machine.rap().is_some() {
-            return Err("Snapshots are not supported for this phone.".into());
-        }
         let saved = &snapshot.0;
         if !Weak::ptr_eq(&saved.owner, &Arc::downgrade(&self.shared)) {
             return Err("This snapshot belongs to another open phone.".into());

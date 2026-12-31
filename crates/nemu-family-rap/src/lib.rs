@@ -137,7 +137,7 @@ pub const TIMER36_IRQ: u32 = 36;
 /// mode write; the chip needs 488 us and 153 us (Linux's leds-lp5521 driver).
 const TIMER36_HZ: u64 = 9_600_000;
 /// How guest time follows from the instruction count.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct Pace {
     /// Guest time was `time` at `icount`, and advances by 100 for each `percent`
     /// instructions since.
@@ -214,14 +214,14 @@ pub const PERIPHERALS: [(&str, u32, u32); 43] = [
 const RESET: u32 = 0x2003_2D14;
 
 /// What the CPU could not do, see [`RapMachine::fault`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Fault {
     pub kind: FaultKind,
     /// The instruction.
     pub pc: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FaultKind {
     /// No instruction can be read there, or it is a breakpoint.
     Fetch,
@@ -245,7 +245,7 @@ impl std::fmt::Display for Fault {
 const MOST_FAULTS: u32 = 16;
 
 /// The first fault, which caused the others, and their number.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 struct Faults {
     first: Option<Fault>,
     count: u32,
@@ -288,7 +288,7 @@ pub struct OutsideNor {
 ///
 /// Each certificate exists once per root key; the copies differ in their
 /// signature bytes and the last one wins.
-pub fn nor_from_fpsx(board: &Board, files: &[FpsxImage]) -> Result<Rc<[u8]>, OutsideNor> {
+pub fn nor_from_fpsx(board: &Board, files: &[FpsxImage]) -> Result<std::sync::Arc<[u8]>, OutsideNor> {
     let mut nor = vec![0xFF; board.flash_size()];
     let records = files.iter().flat_map(|f| &f.records).map(|r| (r.flash_addr, &r.data));
     let certs = files.iter().flat_map(|f| &f.certificates).map(|c| (c.flash_addr, &c.data));
@@ -311,7 +311,7 @@ pub enum Region {
     Unmapped,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Access {
     pub addr: u32,
     pub size: u32,
@@ -416,7 +416,7 @@ fn note(log: &MmioLog, addr: u32, write: bool, value: u32, name: &str) {
 /// IRQ 44 (`+0x128` \[M\]) and IRQ 36 (`+0x1A8`, `+0x1C8` \[M\]), and the
 /// free-running counter the firmware calibrates its delay loops with (`+0x490`,
 /// latch `+0x494` \[M\]). Its clock is the guest time.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct TimersState {
     hz: Hz,
     /// Current guest time, in cycles.
@@ -620,7 +620,7 @@ struct Devices<'a> {
 }
 
 impl PhysBus {
-    fn new(board: &Board, nor: Rc<[u8]>, layout: &Layout, devices: Devices) -> Self {
+    fn new(board: &Board, nor: std::sync::Arc<[u8]>, layout: &Layout, devices: Devices) -> Self {
         let Devices { log, timers, i2c, cbus, bt, dsp, lcd, keypad, mmc, udc, reset, pins, tearing, camera, sim } = devices;
         let intc = &bt.intc;
         let mut regs = nemu_core::Bus::new();
@@ -975,7 +975,7 @@ pub struct RapMachine {
     pins: Arc<Mutex<GpioState>>,
     tearing: Arc<Mutex<TearingState>>,
     charging: Rc<Cell<bool>>,
-    snapshot_base: RefCell<std::rc::Weak<snapshot::FlashBase>>,
+    snapshot_base: RefCell<std::sync::Weak<snapshot::FlashBase>>,
     /// IRQ exception entries performed by [`RapMachine::run`].
     pub irq_count: u64,
     /// Every secure-ROM call so far, in order.
@@ -1006,7 +1006,7 @@ impl RapMachine {
     /// The phone at reset, as its boot loader would leave it: with its RAM, the boot info, and
     /// r2 pointing to that. `nor` is what the flash holds, from [`nor_from_fpsx`] or
     /// [`RapMachine::saved`].
-    pub fn new(board: &Board, nor: Rc<[u8]>) -> Result<Self, Unfit> {
+    pub fn new(board: &Board, nor: std::sync::Arc<[u8]>) -> Result<Self, Unfit> {
         let layout = Self::layout(board, &nor)?;
         let mut machine = Self::with_layout(board, nor, &layout, &[IRAM, board.ram]);
         let blocks = bootinfo::boot_info(board, &layout);
@@ -1019,7 +1019,7 @@ impl RapMachine {
 
     /// Without boot info, and with this RAM (address, size) instead of the phone's: for tests
     /// of the devices.
-    pub fn bare(board: &Board, nor: Rc<[u8]>, ram: &[(u32, u32)]) -> Result<Self, Unfit> {
+    pub fn bare(board: &Board, nor: std::sync::Arc<[u8]>, ram: &[(u32, u32)]) -> Result<Self, Unfit> {
         let layout = Self::layout(board, &nor)?;
         Ok(Self::with_layout(board, nor, &layout, ram))
     }
@@ -1046,7 +1046,7 @@ impl RapMachine {
         Ok(layout)
     }
 
-    fn with_layout(board: &Board, nor: Rc<[u8]>, layout: &Layout, ram: &[(u32, u32)]) -> Self {
+    fn with_layout(board: &Board, nor: std::sync::Arc<[u8]>, layout: &Layout, ram: &[(u32, u32)]) -> Self {
         let mmio = MmioLog::default();
         let intc = Arc::new(Mutex::new(IntcState::default()));
         let timers = Arc::new(Mutex::new(TimersState::new(board)));
@@ -1741,7 +1741,7 @@ impl RapMachine {
     ///
     /// Drop the flash before the next [`RapMachine::run`], or the chip is copied at the next
     /// write to it.
-    pub fn saved(&self) -> (Rc<[u8]>, [u16; 4]) {
+    pub fn saved(&self) -> (std::sync::Arc<[u8]>, [u16; 4]) {
         let mut flash = self.bus.borrow().nor.array().clone();
         let cbus = self.cbus.lock().unwrap();
         cbus.settle_flash(&mut flash);

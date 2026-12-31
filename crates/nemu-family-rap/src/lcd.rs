@@ -41,7 +41,7 @@ const DISPLAY_ON: u8 = 0x29;
 /// The first of the three commands that read the ID \[H, DCS manufacturers' use\].
 const READ_ID1: u8 = 0xDA;
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct LcdState {
     transfer: u32,
     /// Bytes of the transfer that the CPU still has to write.

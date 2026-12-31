@@ -142,7 +142,7 @@ pub(crate) fn record() -> Vec<u8> {
 }
 
 /// The sensor. Its registers have numbers of two bytes.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Sensor {
     size: [u16; 2],
     regs: Vec<u8>,
@@ -253,7 +253,7 @@ pub(crate) struct CameraState {
     sums: [Vec<u16>; 2],
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Saved {
     size: [usize; 2],
     period: u64,

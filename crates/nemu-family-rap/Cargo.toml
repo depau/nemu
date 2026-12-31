@@ -16,6 +16,7 @@ nemu-sim = { path = "../nemu-sim" }
 nemu-profile = { path = "../nemu-profile" }
 amr-nb = "0.2.4"
 chacha20 = { workspace = true }
+serde = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]

@@ -32,7 +32,6 @@
 //! | AVILMA 0x17 | watchdog in bits 0 to 5: 0x20 = kick (0xF03D298C), 0 = switch off (0xF029A27E) |
 
 use std::collections::BTreeMap;
-use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use nemu_core::{Component, Width};
@@ -135,7 +134,7 @@ const ALARM: u16 = 1 << 5;
 const SETTLE: u64 = 3;
 
 /// Clock and flash as they were before the firmware began to change both.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Unsettled {
     until: u64,
     since: u64,
@@ -145,7 +144,7 @@ struct Unsettled {
     undo: Undo,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct CbusState {
     hz: Hz,
     /// IDs, interrupt lines and the battery. Each interrupt comes in at a pin that has its line for
@@ -266,9 +265,9 @@ impl CbusState {
 
     /// Bring a copy of the flash to the state that goes with [`CbusState::rtc`]. The copy is
     /// made only if there is something to undo.
-    pub(crate) fn settle_flash(&self, flash: &mut Rc<[u8]>) {
+    pub(crate) fn settle_flash(&self, flash: &mut std::sync::Arc<[u8]>) {
         for (at, old) in self.unsettled.iter().flat_map(|u| u.undo.iter().rev()) {
-            Rc::make_mut(flash)[*at..at + old.len()].copy_from_slice(old);
+            Arc::make_mut(flash)[*at..at + old.len()].copy_from_slice(old);
         }
     }
 

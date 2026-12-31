@@ -29,7 +29,7 @@ const COMPONENTS: [&str; 17] = [
 /// cycles.
 ///
 /// 0 by default, which no machine runs with.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Hz(pub u64);
 
 impl Hz {
@@ -101,7 +101,7 @@ pub(crate) struct TunerChip {
 }
 
 /// The matrix, as bits of GPIO bank 1, and the switch of the card slot.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Matrix {
     pub rows: Vec<u32>,
     pub columns: Vec<u32>,
@@ -109,7 +109,7 @@ pub(crate) struct Matrix {
 }
 
 /// AVILMA, BETTY, and the battery that AVILMA measures.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct PowerChips {
     /// Register 0 of both.
     pub ids: [u16; 2],
@@ -122,7 +122,7 @@ pub(crate) struct PowerChips {
 }
 
 /// Pins as bits of GPIO bank 2.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct BluetoothChip {
     pub manufacturer: u8,
     pub version: u8,
@@ -140,7 +140,7 @@ pub(crate) struct CameraChip {
     pub size: [u16; 2],
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct I2cChip {
     pub name: String,
     pub address: u16,

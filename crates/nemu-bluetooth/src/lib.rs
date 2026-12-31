@@ -92,7 +92,7 @@ const BEGINS: u8 = 0b10;
 /// a search or a question for the name needs no time on the way.
 ///
 /// The default has no address: there is no phone.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct State {
     pub address: Address,
     pub class: [u8; 3],
@@ -105,7 +105,7 @@ pub struct State {
 
 /// What goes from one controller to another. The order must be kept, and nothing lost while
 /// both are in range.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Air {
     /// "I want a connection." With `secure`, its controller first wants to know who is there.
     Page { secure: bool },
@@ -134,7 +134,7 @@ pub enum Air {
 pub type LinkKey = [u8; 16];
 
 /// How far a link is with proving who is at its ends.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Proving {
     /// This phone began, and its firmware looks for a key or asks for the PIN.
     OwnKey,
@@ -146,9 +146,31 @@ enum Proving {
     Pin(Vec<u8>),
 }
 
+/// A fixed-size name, written out and read back as bytes: serde's own array limits stop at 32.
+mod name_bytes {
+    pub(super) fn serialize<S: serde::Serializer>(name: &[u8; 248], s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_bytes(name)
+    }
+
+    pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[u8; 248], D::Error> {
+        struct Name;
+        impl<'de> serde::de::Visitor<'de> for Name {
+            type Value = [u8; 248];
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("the name, 248 bytes")
+            }
+            fn visit_bytes<E: serde::de::Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
+                bytes.try_into().map_err(|_| E::invalid_length(bytes.len(), &"248 bytes"))
+            }
+        }
+        d.deserialize_bytes(Name)
+    }
+}
+
 /// What the firmware has set. The defaults are those of the specification after a reset.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct Settings {
+    #[serde(with = "name_bytes")]
     name: [u8; 248],
     class: [u8; 3],
     /// Bit 0: can be found. Bit 1: can be called.
@@ -184,7 +206,7 @@ impl Default for Settings {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Stage {
     /// This phone calls, until then.
     Calling(Time),
@@ -197,7 +219,7 @@ enum Stage {
     Open(Time),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct Link {
     peer: Address,
     handle: u16,
@@ -211,7 +233,7 @@ struct Link {
     held: u16,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct Inquiry {
     begin: Time,
     end: Time,
@@ -237,7 +259,7 @@ pub struct Controller {
 }
 
 /// The local controller, without an air link or a directory of outside devices.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Snapshot {
     address: Address,
     settings: Settings,

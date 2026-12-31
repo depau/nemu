@@ -27,7 +27,7 @@ const PENDING: u32 = 0x3C;
 /// Pulses in a second \[I\], as most panels do.
 const RATE: u64 = 60;
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct TearingState {
     /// The pin, as a bit, and its interrupt line. Without one there are no pulses.
     pin: Option<(u32, u32)>,

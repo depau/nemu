@@ -156,7 +156,7 @@ type Cell = [u8; 16];
 
 /// The buffers for long messages that the CPU has not given back: where each begins and ends in
 /// the area, in that order.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 struct Lent(Vec<(u32, u32)>);
 
 impl Lent {
@@ -250,7 +250,7 @@ fn answer(message: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// Something for the CPU.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 enum Out {
     Cell(Cell),
     /// An ISI message that does not fit in a cell.
@@ -258,7 +258,7 @@ enum Out {
 }
 
 /// The DSP in one of the sample buffers. Times are on the sample clock.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 struct Stream {
     open: bool,
     /// End of the blocks it was asked for, an offset in the buffer.
@@ -330,7 +330,7 @@ fn set_up((volume, muted): &mut (u8, bool), mut blocks: &[u8]) {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Saved {
     hz: Hz,
     requests: Requests,

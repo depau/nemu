@@ -66,7 +66,7 @@ const REPORTS: u8 = 10;
 const REPORT_EVERY: u64 = 480_000;
 
 /// The radio of a phone in the reach of one cell.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Radio {
     cell: Cell,
     /// Cycles in a millisecond and in a microsecond.

@@ -105,7 +105,7 @@ struct Card {
 }
 
 /// Data on its way between card and phone.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 enum Transfer {
     None,
     /// What the card has sent, and how much the phone has taken.
@@ -288,7 +288,7 @@ impl Card {
 }
 
 /// Slot/controller state, never the card's block device or its contents.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Saved {
     regs: [u32; 32],
     status: u32,

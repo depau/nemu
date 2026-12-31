@@ -25,7 +25,7 @@ use std::collections::VecDeque;
 use crate::Hz;
 
 /// A station that can be received.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Station {
     pub khz: u32,
     /// For the display of the phone: 8 letters of ASCII, more are left out.
@@ -51,9 +51,10 @@ const FAILED: u8 = 2;
 const STEREO: u8 = 0x60;
 const WAITS: u8 = 2;
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Tuner {
     hz: Hz,
+    #[serde(with = "nemu_core::serde_array")]
     regs: [u8; 256],
     pointer: u8,
     pub(crate) stations: Vec<Station>,

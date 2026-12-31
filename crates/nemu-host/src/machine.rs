@@ -28,7 +28,7 @@ pub(crate) fn local_time() -> u64 {
 }
 
 /// The flash of a first boot.
-fn first_flash(board: &nemu_family_rap::Board, files: &[PathBuf]) -> Result<Rc<[u8]>, String> {
+fn first_flash(board: &nemu_family_rap::Board, files: &[PathBuf]) -> Result<std::sync::Arc<[u8]>, String> {
     let mut images = Vec::new();
     for path in files {
         let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -248,7 +248,7 @@ impl AnyMachine {
     }
 
     /// The phone as it is without power. Drop the flash before the next run.
-    pub fn saved(&self) -> (Rc<[u8]>, Rest) {
+    pub fn saved(&self) -> (std::sync::Arc<[u8]>, Rest) {
         match self {
             Rap(m) => {
                 let (flash, rtc) = m.saved();
@@ -323,6 +323,37 @@ impl Dct3Snapshot {
     pub(super) fn started(&self) -> bool { self.started }
 }
 
+/// The running 2700. The flash and RAM leaves the serialized part as sections of a file;
+/// in memory they stay in `core`.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct RapSnapshot {
+    pub(super) core: nemu_family_rap::Snapshot,
+    started: bool,
+}
+
+impl RapSnapshot {
+    pub(super) fn new(core: nemu_family_rap::Snapshot, started: bool) -> Self {
+        Self { core, started }
+    }
+
+    pub(super) fn started(&self) -> bool { self.started }
+}
+
+/// One family's machine part, named by the family the phone runs. Untagged, so that the older
+/// 3310 files keep their bytes: the parts tell themselves apart by their fields.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+pub(crate) enum MachineSnapshot {
+    Dct3(Dct3Snapshot),
+    Rap(RapSnapshot),
+}
+
+impl MachineSnapshot {
+    pub(super) fn started(&self) -> bool {
+        match self { Self::Dct3(part) => part.started(), Self::Rap(part) => part.started() }
+    }
+}
+
 pub(crate) struct Machine {
     pub machine: AnyMachine,
     /// What is behind its data connection.
@@ -341,31 +372,41 @@ fn network_time() -> (u64, i8) {
 }
 
 impl Machine {
-    pub fn snapshot(&self) -> Result<Dct3Snapshot, String> {
+    pub fn snapshot(&self) -> Result<MachineSnapshot, String> {
         let Self { machine, started, received: _, lag: _, internet: _ } = self;
-        match machine {
-            Dct3(machine) => Ok(Dct3Snapshot { core: machine.snapshot(), started: *started }),
-            Rap(_) => Err("Snapshots are not supported for this phone.".into()),
-        }
+        Ok(match machine {
+            Dct3(machine) => MachineSnapshot::Dct3(Dct3Snapshot { core: machine.snapshot(), started: *started }),
+            Rap(machine) => MachineSnapshot::Rap(RapSnapshot { core: machine.snapshot(), started: *started }),
+        })
     }
 
     /// Build a separate candidate. No live state or connection changes before the disk commit.
     /// A snapshot of another model, or of another flash or RAM size, is refused as at a live
     /// restore; the current profile's corrections apply to an old snapshot of this model.
-    pub fn restored(&self, snapshot: &Dct3Snapshot) -> Result<Self, String> {
-        let Dct3(current) = &self.machine else {
-            return Err("Snapshots are not supported for this phone.".into());
-        };
-        let mut machine = Dct3Machine::new(current.board().clone(), &[]);
-        drop(machine.restore(&snapshot.core).map_err(|_| "This snapshot needs another phone model.")?);
+    pub fn restored(&self, snapshot: &MachineSnapshot) -> Result<Self, String> {
         let (time, zone) = network_time();
-        machine.set_network_clock(time, zone);
+        let (machine, started) = match (&self.machine, snapshot) {
+            (Dct3(current), MachineSnapshot::Dct3(snapshot)) => {
+                let mut machine = Dct3Machine::new(current.board().clone(), &[]);
+                drop(machine.restore(&snapshot.core).map_err(|_| "This snapshot needs another phone model.")?);
+                machine.set_network_clock(time, zone);
+                (Dct3(Box::new(machine)), snapshot.started)
+            }
+            (Rap(current), MachineSnapshot::Rap(snapshot)) => {
+                if !snapshot.core.fits(current.board()) {
+                    return Err("This snapshot needs another phone model.".into());
+                }
+                let machine = snapshot.core.machine().map_err(|_| "This snapshot needs another phone model.")?;
+                (Rap(Box::new(machine)), snapshot.started)
+            }
+            _ => return Err("This snapshot belongs to another kind of phone.".into()),
+        };
         let mut lag = Lag::new(self.lag.hz, None);
         lag.guest = machine.guest_time();
         Ok(Self {
-            machine: Dct3(Box::new(machine)),
+            machine,
             internet: Internet::new(false),
-            started: snapshot.started,
+            started,
             received: u64::MAX,
             lag,
         })

@@ -60,13 +60,13 @@ const CENTRE: [u8; 53] = [
 const RETRY: u64 = 20;
 
 /// A message that has not been answered.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Request {
     message: Vec<u8>,
     state: State,
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 enum State {
     /// The phone is not up yet.
     Waiting,
@@ -83,7 +83,7 @@ impl Request {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Requests {
     open: Vec<Request>,
     /// The serial numbers the phone should have, as blocks.

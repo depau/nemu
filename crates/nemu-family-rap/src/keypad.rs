@@ -52,7 +52,7 @@ const PENDING: u32 = 0x2003_1DBC;
 /// The key in column `c` and row `r` has the number `c` * rows + `r`, which is also the index the
 /// firmware uses. 0xF0177C40 turns it into a key code: the first halfword of the entry in the
 /// table at 0xF0E17F96, 20 bytes each \[M\].
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct KeypadState {
     matrix: Matrix,
     /// The pins that nemu knows the level of, by their interrupt line.

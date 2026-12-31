@@ -12,7 +12,7 @@ use std::str::FromStr;
 /// How many random bytes make an identity.
 pub const RANDOM: usize = 17;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Identity {
     /// Without one the firmware uses its default, the same for every phone.
     pub imei: Option<Imei>,
@@ -118,7 +118,7 @@ pub enum Unfit {
 }
 
 /// 15 half bytes; normally digits, and the last one the check digit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Imei([u8; 15]);
 
 impl Imei {
@@ -163,7 +163,7 @@ impl fmt::Display for Imei {
 }
 
 /// In the order people write it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BluetoothAddress(pub [u8; 6]);
 
 impl BluetoothAddress {
@@ -192,6 +192,29 @@ impl fmt::Display for BluetoothAddress {
 /// Exactly `N` bytes other than 0: the firmware refuses anything else (0xF04738D8) \[M\].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Serial<const N: usize>([u8; N]);
+
+impl<const N: usize> serde::Serialize for Serial<N> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        // Builtin array serde stops at 32, and the length differs per field.
+        s.serialize_bytes(&self.0)
+    }
+}
+
+impl<'de, const N: usize> serde::Deserialize<'de> for Serial<N> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Of<const N: usize>;
+        impl<'de, const N: usize> serde::de::Visitor<'de> for Of<N> {
+            type Value = Serial<N>;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                write!(f, "the serial number, {N} bytes")
+            }
+            fn visit_bytes<E: serde::de::Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
+                bytes.try_into().map(Serial).map_err(|_| E::invalid_length(bytes.len(), &self))
+            }
+        }
+        d.deserialize_bytes(Of::<N>)
+    }
+}
 
 impl<const N: usize> Serial<N> {
     pub(crate) fn bytes(&self) -> &[u8] {

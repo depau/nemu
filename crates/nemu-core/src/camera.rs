@@ -10,7 +10,7 @@ pub struct Plane<'a> {
 }
 
 /// What a camera sees at a moment. Keeps its memory from one picture to the next.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CameraFrame {
     /// Width and height; 0 = no picture.
     pub size: [usize; 2],

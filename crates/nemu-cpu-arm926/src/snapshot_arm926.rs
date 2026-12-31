@@ -6,7 +6,7 @@ use crate::{uc_error, Arm926, Cpu};
 // new Cpu field an explicit saved/runtime decision, independently of the ARM7 variant.
 macro_rules! state {
     (saved { $($field:ident: $ty:ty,)* } runtime { $($runtime:ident,)* }) => {
-        #[derive(Clone, Debug, PartialEq)]
+        #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
         pub struct Arm926Snapshot { $($field: $ty,)* }
 
         impl Cpu<'_, Arm926> {

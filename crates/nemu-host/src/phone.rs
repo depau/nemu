@@ -1021,22 +1021,15 @@ impl Runner {
                     continue;
                 }
                 Order::Snapshot(done) => {
-                    let why = if matches!(self.model.borrow().board, Board::Rap(_)) {
-                        "Snapshots are not supported for this phone."
-                    } else {
-                        "The phone is not running."
-                    };
-                    let _ = done.send(Err(why.into()));
+                    let _ = done.send(Err("The phone is not running.".into()));
                     continue;
                 }
                 Order::Restore(_, done) => {
-                    let why = if matches!(self.model.borrow().board, Board::Rap(_)) { SnapshotError::NotSupported } else { SnapshotError::NotRunning };
-                    let _ = done.send(Err(why));
+                    let _ = done.send(Err(SnapshotError::NotRunning));
                     continue;
                 }
                 Order::SaveSnapshot(done) => {
-                    let why = if matches!(self.model.borrow().board, Board::Rap(_)) { SnapshotError::NotSupported } else { SnapshotError::NotRunning };
-                    let _ = done.send(Err(why));
+                    let _ = done.send(Err(SnapshotError::NotRunning));
                     continue;
                 }
                 Order::Hold(ready, release) => {
@@ -1555,6 +1548,9 @@ impl Runner {
                             Ok(snapshot::Prepared { snapshot, candidate, undo, outcome }) => {
                                 self.shared.set(State::Paused);
                                 saver.quiesce();
+                                // The live phone sees its memory card leave before the commit, so
+                                // nothing of it is written past this point.
+                                phone.machine.rap_mut().map(RapMachine::remove_card);
                                 let (flash, rest) = candidate.machine.saved();
                                 let settings = snapshot.settings();
                                 let saved = self.storage.restore(&flash, &rest, SystemTime::now(), Some(settings))
@@ -1572,6 +1568,11 @@ impl Runner {
                                         // sound for the encoder, ending before guest time goes back.
                                         self.shared.record.lock().unwrap().end(None);
                                         phone = candidate;
+                                        // The restored phone watched its card leave while it was
+                                        // saved; give it the time now, then put the card back.
+                                        if phone.machine.rap().is_some() {
+                                            card_at = Some(phone.machine.guest_time() + model.hz.millis(NO_CARD));
+                                        }
                                         phone.reanchor();
                                         phone.set_message_centre(mail.as_ref().map(Mail::centre));
                                         input = snapshot.input();

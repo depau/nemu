@@ -1939,6 +1939,9 @@ dependencies = [
 [[package]]
 name = "nemu-bluetooth"
 version = "0.1.0"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "nemu-core"
@@ -1986,6 +1989,7 @@ dependencies = [
  "nemu-profile",
  "nemu-sim",
  "nemu-usb",
+ "serde",
  "thiserror 2.0.24",
 ]
 

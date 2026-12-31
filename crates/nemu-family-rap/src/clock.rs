@@ -39,7 +39,7 @@ const AGAIN: u64 = 1;
 const FORM: u64 = 5;
 
 /// A date and time of the phone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct DateTime {
     pub year: u16,
     pub month: u8,
@@ -79,7 +79,7 @@ impl DateTime {
 }
 
 /// What the phone does at that time.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AlarmKind {
     /// The alarm clock (2).
     Clock,
@@ -108,7 +108,7 @@ pub enum NextAlarm {
 }
 
 /// See [`crate::RapMachine::advance_clock`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ClockAdvance {
     /// Nothing to do.
     Idle,
@@ -133,7 +133,7 @@ pub(crate) type Next = Option<(u64, Vec<u8>)>;
 pub(crate) const ASK_TIME: [u8; 1] = [0x0A];
 
 /// The questions to the server: the time, then the alarms, then the new time if there is one.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Clock {
     pub hz: Hz,
     /// Seconds still to move.

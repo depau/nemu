@@ -343,10 +343,14 @@ pub(super) fn save(storage: &Storage, phone: &Machine, snapshot: &Snapshot, fram
         format!("{at:016x}-{}", random.map(|v| format!("{v:02x}")).concat())
     };
     let data = &snapshot.0.data;
+    let crate::machine::MachineSnapshot::Dct3(dct3) = &data.machine else {
+        // Files of the 2700 are written by the part of the saver that knows their layout.
+        return Err(SnapshotError::NotSupported);
+    };
     let (flash, rest) = phone.machine.saved();
     let stable = StableStorage {
         version: 1,
-        model: data.machine.core.identity().id.clone(),
+        model: dct3.core.identity().id.clone(),
         fake_sim: data.sim,
         fake_network: data.network,
         sim: rest.sim, clock: rest.rtc,
@@ -354,12 +358,12 @@ pub(super) fn save(storage: &Storage, phone: &Machine, snapshot: &Snapshot, fram
     // The big memories leave the descriptions and become their own binary sections, so the
     // flash is never a JSON list and the RAM is never text. The input and sound parts stay
     // with the machine in the host's Data, and each becomes its own section here.
-    let mut core = data.machine.core.clone();
+    let mut core = dct3.core.clone();
     let ram = core.take_ram();
     let parts = [
         json_section(STORAGE, &serde_json::to_vec(&stable).map_err(|_| SnapshotError::Damaged)?)?,
         json_section(MACHINE, &serde_json::to_vec(&Dct3SnapshotPart {
-            started: data.machine.started(), percent: data.percent, device: data.device, core,
+            started: dct3.started(), percent: data.percent, device: data.device, core,
         }).map_err(|_| SnapshotError::Damaged)?)?,
         json_section(INPUT, &serde_json::to_vec(&data.input).map_err(|_| SnapshotError::Damaged)?)?,
         json_section(SOUND, &serde_json::to_vec(&data.mixer).map_err(|_| SnapshotError::Damaged)?)?,
@@ -473,8 +477,8 @@ fn decode(envelope: &Envelope, owner: [u8; 16], shared: &Arc<Shared>, model: &Mo
             if part.core.identity().flash_size as usize != model.flash_size()
                 || part.core.identity().ram_size as usize != model.ram_size()
             { return Err(SnapshotError::WrongModel); }
-            (crate::machine::Dct3Snapshot::new(part.core, part.started), RestoreOutcome::Resumed,
-                part.percent, part.device)
+            (crate::machine::MachineSnapshot::Dct3(crate::machine::Dct3Snapshot::new(part.core, part.started)),
+                RestoreOutcome::Resumed, part.percent, part.device)
         }
         // An older machine section, or one this Nemu cannot read, keeps only the storage
         // description: the phone restarts from the flash that the binary section holds.

@@ -215,7 +215,7 @@ pub struct BtState {
     pub packets: Vec<Packet>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Saved {
     hz: Hz,
     chip: Option<BluetoothChip>,

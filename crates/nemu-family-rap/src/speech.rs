@@ -62,7 +62,7 @@ pub(crate) struct Speech {
 }
 
 /// Stream control only. Codec history is deliberately not part of a snapshot.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Saved {
     frames: u64,
     recording: Option<(Address, u64, u64)>,

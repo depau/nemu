@@ -23,7 +23,7 @@
 //! but not enforced.
 
 use std::ops::Range;
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// Status register: ready.
 const READY: u16 = 0x80;
@@ -32,7 +32,7 @@ const READY: u16 = 0x80;
 pub(crate) type Undo = Vec<(usize, Vec<u8>)>;
 
 /// What the next write means.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 enum Cycle {
     Command,
     Lock,
@@ -45,7 +45,7 @@ enum Cycle {
 
 /// The chip; offsets count from its first byte.
 pub(crate) struct Nor {
-    array: Rc<[u8]>,
+    array: std::sync::Arc<[u8]>,
     /// An erase block has 1 << `shift` bytes.
     shift: u32,
     /// Per block: reads return the status register instead of the array. Real
@@ -58,7 +58,7 @@ pub(crate) struct Nor {
 }
 
 /// Command state only. The array is held separately as shared immutable base and blocks.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct State {
     shift: u32,
     status: Vec<bool>,
@@ -72,19 +72,19 @@ impl Nor {
         State { shift: *shift, status: status.clone(), cycle: cycle.clone(), erasing: *erasing }
     }
 
-    pub(crate) fn restore(array: Rc<[u8]>, state: &State) -> Self {
+    pub(crate) fn restore(array: std::sync::Arc<[u8]>, state: &State) -> Self {
         let State { shift, status, cycle, erasing } = state;
         Self { array, shift: *shift, status: status.clone(), cycle: cycle.clone(), erasing: *erasing }
     }
 
     /// `block` is the size of an erase block, a power of 2.
-    pub fn new(array: Rc<[u8]>, block: u32) -> Self {
+    pub fn new(array: std::sync::Arc<[u8]>, block: u32) -> Self {
         let status = vec![false; array.len().div_ceil(block as usize)];
         Nor { array, shift: block.trailing_zeros(), status, cycle: Cycle::Command, erasing: false }
     }
 
     /// What the chip holds.
-    pub fn array(&self) -> &Rc<[u8]> {
+    pub fn array(&self) -> &std::sync::Arc<[u8]> {
         &self.array
     }
 
@@ -137,7 +137,7 @@ impl Nor {
             (Cycle::Erase, 0xD0) => {
                 changed = block << self.shift..(block + 1) << self.shift;
                 self.keep(&changed, undo);
-                Rc::make_mut(&mut self.array)[changed.clone()].fill(0xFF);
+                Arc::make_mut(&mut self.array)[changed.clone()].fill(0xFF);
                 self.erasing = true;
                 Cycle::Command
             }
@@ -171,7 +171,7 @@ impl Nor {
         let offsets = || words.iter().map(|w| w.0);
         let span = offsets().min().unwrap()..offsets().max().unwrap() + 2;
         self.keep(&span, undo);
-        let array = Rc::make_mut(&mut self.array);
+        let array = Arc::make_mut(&mut self.array);
         for &(offset, value) in words {
             for (byte, v) in array[offset..offset + 2].iter_mut().zip(value.to_le_bytes()) {
                 *byte &= v;

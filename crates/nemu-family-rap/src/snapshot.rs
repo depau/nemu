@@ -1,29 +1,36 @@
 //! Owned guest data. Runtime wiring is rebuilt, never cloned into a checkpoint.
 
+use std::sync::{Arc, Weak};
 use super::*;
 use nemu_cpu_arm926::Arm926Snapshot;
 
 pub(crate) struct FlashBase {
-    image: Rc<[u8]>,
+    image: Arc<[u8]>,
 }
 
-#[derive(Clone)]
+/// The empty base of a flash read from a file, until the host installs the real image.
+fn empty_flash_base() -> Arc<FlashBase> {
+    Arc::new(FlashBase { image: Arc::from(&[][..]) })
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Flash {
-    base: Rc<FlashBase>,
+    #[serde(skip, default = "empty_flash_base")]
+    base: Arc<FlashBase>,
     blocks: Vec<(usize, Box<[u8]>)>,
     command: nor::State,
 }
 
 impl Flash {
-    fn capture(nor: &Nor, previous: &RefCell<std::rc::Weak<FlashBase>>) -> Self {
+    fn capture(nor: &Nor, previous: &RefCell<Weak<FlashBase>>) -> Self {
         let held = previous.borrow();
         let base = held.upgrade().unwrap_or_else(|| {
             drop(held);
-            let base = Rc::new(FlashBase { image: nor.array().clone() });
-            *previous.borrow_mut() = Rc::downgrade(&base);
+            let base = Arc::new(FlashBase { image: nor.array().clone() });
+            *previous.borrow_mut() = Arc::downgrade(&base);
             base
         });
-        let blocks = if Rc::ptr_eq(&base.image, nor.array()) {
+        let blocks = if Arc::ptr_eq(&base.image, nor.array()) {
             Vec::new()
         } else {
             nor.array().chunks(nor.block_size()).zip(base.image.chunks(nor.block_size()))
@@ -33,7 +40,7 @@ impl Flash {
         Self { base, blocks, command: nor.snapshot() }
     }
 
-    fn array(&self) -> Rc<[u8]> {
+    fn array(&self) -> Arc<[u8]> {
         if self.blocks.is_empty() {
             return self.base.image.clone();
         }
@@ -46,8 +53,8 @@ impl Flash {
 }
 
 /// Zero pages need no storage. Capture does not change the live RAM or its write path.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Ram {
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Ram {
     base: u32,
     length: usize,
     pages: Vec<(usize, Box<[u8]>)>,
@@ -70,7 +77,7 @@ impl Ram {
 }
 
 /// Algorithm-defined seed/stream/position, not the RNG's implementation layout or buffer.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Random {
     seed: [u8; 32],
     stream: u64,
@@ -101,8 +108,13 @@ impl Random {
 /// commits this generation. The memory card is excluded. Its slot returns empty. A caller
 /// retaining that device must remove it before restore and reinsert it after the guest has
 /// observed the removal (see RapMachine::remove_card).
-#[derive(Clone)]
+/// The board, the flash base and the pages are runtime wiring or raw bulk; a file format
+/// keeps them as identity and sections instead (see the host's snapshot files).
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Snapshot {
+    /// The host checks [`Snapshot::fits`] before a deserialized snapshot is used, so the
+    /// skip-default only fills the gap serde requires; the model is the one of this family.
+    #[serde(skip, default = "Board::rm561")]
     board: Board,
     cpu: Arm926Snapshot,
     flash: Flash,
@@ -237,7 +249,7 @@ impl Snapshot {
         machine.reset.store(self.reset, Relaxed);
         machine.faults.set(self.faults);
         machine.cpu.restore(&self.cpu);
-        *machine.snapshot_base.borrow_mut() = Rc::downgrade(&self.flash.base);
+        *machine.snapshot_base.borrow_mut() = Arc::downgrade(&self.flash.base);
         machine.bluetooth.lock().unwrap().restore(&self.bluetooth, machine.guest_time());
         // Detach at the guest side even if the snapshot had no current outside host handle.
         machine.unplug_usb();
@@ -251,6 +263,45 @@ impl Snapshot {
         // Pace.time only needs it to schedule the restored radio-loss indication.
         self.pace.icount
     }
+
+    /// The model this was taken from: its name and the two memory sizes it must match.
+    pub fn identity(&self) -> (String, u32, u32) {
+        (self.board.model.clone(), self.board.flash.size, self.board.ram.1)
+    }
+
+    /// Whether the snapshot lives in the same phone as `board`.
+    pub fn fits(&self, board: &Board) -> bool {
+        &self.board == board
+    }
+
+    /// The flash bytes that changed since the shared base, with their offsets.
+    pub fn take_flash(&mut self) -> Vec<(usize, Box<[u8]>)> {
+        std::mem::take(&mut self.flash.blocks)
+    }
+
+    /// Put the changed flash back, against the same base as before.
+    pub fn give_flash(&mut self, blocks: Vec<(usize, Box<[u8]>)>) {
+        self.flash.blocks = blocks;
+    }
+
+    /// The sparse pages of RAM, per window, with each window's base and length. The host file
+    /// format keeps them as binary sections.
+    pub fn take_ram(&mut self) -> Vec<Ram> {
+        std::mem::take(&mut self.ram)
+    }
+
+    /// Put the pages back.
+    pub fn give_ram(&mut self, ram: Vec<Ram>) {
+        self.ram = ram;
+    }
+
+    /// Install a whole flash, as [`RapMachine::snapshot`] would have shared it. The host calls
+    /// this when it reads a file whose flash section holds a base digest and changed blocks.
+    pub fn install_flash(&mut self, image: Arc<[u8]>, blocks: Vec<(usize, Box<[u8]>)>) {
+        self.flash.base = Arc::new(FlashBase { image });
+        self.flash.blocks = blocks;
+    }
+
 }
 
 #[cfg(test)]

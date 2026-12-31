@@ -68,7 +68,7 @@ const POSITION: usize = 11;
 const THRESHOLD: usize = 12;
 const FROM_DEVICE: u32 = 2;
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct DmaState {
     one_shot: [[u32; 16]; 6],
     ring: [[u32; 4]; 14],
