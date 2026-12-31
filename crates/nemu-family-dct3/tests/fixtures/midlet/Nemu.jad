@@ -1,0 +1,8 @@
+MIDlet-1: Nemu, , Hello
+MIDlet-Name: Nemu
+MIDlet-Version: 1.0
+MIDlet-Vendor: Nemu
+MIDlet-Jar-URL: Nemu.jar
+MIDlet-Jar-Size: 1665
+MicroEdition-Profile: MIDP-1.0
+MicroEdition-Configuration: CLDC-1.0

@@ -620,110 +620,48 @@ fn calls_go_out_and_in() {
     assert_eq!(phone.reboots(), 0);
 }
 
-/// A file that the host installs into the flash of a phone that is off reads back unchanged
-/// through the firmware's own file functions after the next start [H]. The calls run inside
-/// the Java task, at its directory count, with a guest-allocated buffer; no firmware code is
-/// patched.
+/// A MIDlet suite that the host installs into the flash of an off phone lists in
+/// Applications, opens from the menu and draws its own screen - also after a restart.
+/// The suite is `fixtures/midlet`: a MIDP 1.0 stub API, a MIDlet without branches
+/// (compiled for CLDC 1.0, class files 45.3), and the JAD beside the JAR.
 #[test]
-fn a_host_installed_file_reads_back() {
-    use std::{cell::RefCell, rc::Rc};
-    use nemu_cpu_arm926::{Arm7tdmiBe, Cpu, Reg, RegisterARM};
-    type Cpu7 = Cpu<'static, Arm7tdmiBe>;
-    const RETURN: u32 = 0x333A52;
-
+fn a_hosts_midlet_lists_opens_and_draws() {
     let Some(fresh) = phone() else { return };
     let mut image = fresh.flash();
     drop(fresh);
-    let content = b"host filesystem\n".to_vec();
-    let expected = content.clone();
-    assert!(nemu_family_dct3::install_file(&Board::nhm2(), &mut image, "/PMM/Java/MyApps/nemu/host.bin", &content));
+    let jar = include_bytes!("fixtures/midlet/Nemu.jar");
+    let jad = include_bytes!("fixtures/midlet/Nemu.jad");
+    assert!(nemu_family_dct3::install_file(&Board::nhm2(), &mut image, "/PMM/Java/MyApps/Nemu/Nemu.jar", jar));
+    assert!(nemu_family_dct3::install_file(&Board::nhm2(), &mut image, "/PMM/Java/MyApps/Nemu/Nemu.jad", jad));
     let mut phone = Dct3Machine::new(Board::nhm2(), &image);
     phone.insert_fake_sim(None);
     phone.start_network(nemu_family_dct3::Network::default());
     phone.run(15_000 * MS).unwrap();
-    // phase, guest buffer, file handle, bytes read back, the saved task, where it was, done
-    #[derive(Default)]
-    struct State {
-        phase: usize, buffer: u32, file: u32, read: Vec<u8>,
-        saved: Vec<(Reg, u64)>, at: u32, done: bool,
-    }
-    let state = Rc::new(RefCell::new(State::default()));
-    fn put(cpu: &mut Cpu7, address: u32, data: &[u8]) {
-        for (i, byte) in data.iter().enumerate() {
-            cpu.bus_mut().write8(((address + i as u32) & 0xFFFFFF) ^ 3, *byte).unwrap();
-        }
-    }
-    fn get(cpu: &mut Cpu7, address: u32, data: &mut [u8]) {
-        for (i, byte) in data.iter_mut().enumerate() {
-            *byte = cpu.bus_mut().read8(((address + i as u32) & 0xFFFFFF) ^ 3).unwrap();
-        }
-    }
-    fn call(cpu: &mut Cpu7, pc: u32, args: [u32; 4]) {
-        for (i, value) in args.into_iter().enumerate() {
-            cpu.reg_write(Reg(66 + i as i32), value.into()).unwrap();
-        }
-        cpu.reg_write(RegisterARM::LR, (RETURN | 1).into()).unwrap();
-        cpu.set_pc((pc | 1).into()).unwrap();
-    }
-    let entry = state.clone();
-    phone.cpu.add_code_hook(0x31CE9A, 0x31CE9A, move |cpu, pc, _| {
-        let mut state = entry.borrow_mut();
-        if state.phase != 0 || state.done { return; }
-        let mut wide = [0; 22];
-        get(cpu, cpu.reg_read(RegisterARM::R0).unwrap() as u32, &mut wide);
-        if !wide.starts_with(b"\0/\0P\0M\0M\0/\0J\0a\0v\0a") { return; }
-        // take the task's place until the file is read back
-        state.saved = (66..=78).map(Reg).chain([RegisterARM::SP, RegisterARM::LR, RegisterARM::CPSR]).map(|r| (r, cpu.reg_read(r).unwrap())).collect();
-        state.at = pc as u32;
-        state.phase = 1;
-        call(cpu, 0x2F8DE8, [32768, 0, 0, 0]);
-    }).unwrap();
-    let returning = state.clone();
-    phone.cpu.add_code_hook(RETURN.into(), RETURN.into(), move |cpu, _, _| {
-        let mut state = returning.borrow_mut();
-        if state.phase == 0 || state.done { return; }
-        let value = cpu.reg_read(RegisterARM::R0).unwrap() as u32;
-        match state.phase {
-            1 => { // the buffer
-                state.buffer = value;
-                put(cpu, value, b"/PMM/Java/MyApps/nemu/host.bin\0");
-                put(cpu, value + 640, b"rb\0");
-                state.phase = 2;
-                call(cpu, 0x31D2E6, [value, value + 640, 0, 0]);
-            }
-            2 => { // the file
-                state.file = value;
-                assert_ne!(value, 0, "the file opens");
-                state.phase = 3;
-                call(cpu, 0x31CF4E, [state.buffer + 16384, 1, content.len() as u32, value]);
-            }
-            3 => { // the bytes
-                assert_eq!(value as usize, content.len(), "the length reads back");
-                let mut read = content.clone();
-                get(cpu, state.buffer + 16384, &mut read);
-                state.read = read;
-                state.phase = 4;
-                call(cpu, 0x31CB18, [state.file, 0, 0, 0]);
-            }
-            4 => { // closed
-                state.phase = 5;
-                call(cpu, 0x2F8D30, [state.buffer, 0, 0, 0]);
-            }
-            _ => {
-                for &(register, value) in &state.saved {
-                    cpu.reg_write(register, value).unwrap();
-                }
-                cpu.set_pc((state.at | 1).into()).unwrap();
-                state.done = true;
-            }
-        }
-    }).unwrap();
+    // Menu 8, Select app.: the suite is the one entry
     for key in ["soft_left", "8", "soft_left"] {
         tap(&mut phone, key, 1500);
     }
-    phone.run(5000 * MS).unwrap();
-    let state = state.borrow();
-    assert!(state.done, "the calls ran");
-    assert_eq!(state.read, expected, "the firmware reads the host's file back unchanged");
+    let list = phone.lcd().to_string();
+    assert!(list.lines().any(|line| line.starts_with("█   ██  ██▀▀▀▀██▀▀▀▀▀▀▀██▀▀██▀▀█")), "the suite lists: {list}");
+    // Options, Open: the MIDlet fills the display and draws its word
+    for key in ["soft_left", "soft_left"] {
+        tap(&mut phone, key, 2000);
+    }
+    let first = phone.lcd().to_string();
+    assert!(first.contains("████████████████████   ██  ██▀▀▀▀██▀▀▀▀▀▀▀██▀▀██▀▀█"), "the MIDlet draws: {first}");
+    assert!(first.contains("████████████████████  ██▄  █▄ ▀▀ ▄█  █  █  █▄ ▀▀  █"), "its word is whole: {first}");
     assert_eq!(phone.reboots(), 0);
+    // the same after a restart: the catalogue kept the suite and the KVM opens it again
+    let image = phone.flash();
+    drop(phone);
+    let mut again = Dct3Machine::new(Board::nhm2(), &image);
+    again.insert_fake_sim(None);
+    again.start_network(nemu_family_dct3::Network::default());
+    again.run(15_000 * MS).unwrap();
+    for key in ["soft_left", "8", "soft_left", "soft_left", "soft_left"] {
+        tap(&mut again, key, 2000);
+    }
+    let second = again.lcd().to_string();
+    assert!(second.contains("████████████████████   ██  ██▀▀▀▀██▀▀▀▀▀▀▀██▀▀██▀▀█"), "it draws again: {second}");
+    assert_eq!(again.reboots(), 0);
 }
