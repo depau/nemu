@@ -5,73 +5,18 @@
 //! games are in the folder `predefjava/predefgames`: in Java each with a `.jad`, a text with its name, or in
 //! Flash Lite as a `.nfl`.
 
-const BLOCK: usize = 128 << 10;
-const SECTOR: usize = 512;
+use crate::fat16::{entries, Entry, Files};
+
 const FOLDER: [&str; 2] = ["predefjava", "predefgames"];
-/// No folder or `.jad` is longer; there are never as many sectors in a chain.
-const LONGEST: usize = 1 << 20;
+#[cfg(test)]
+const SECTOR: usize = 512;
 
 /// The names of the games that a new phone with this content has, in alphabetical order.
 pub fn games(content: &[u8]) -> Vec<String> {
     Files::new(content).and_then(|files| files.games()).unwrap_or_default()
 }
 
-struct Files<'a> {
-    /// By their numbers. What is not there was never written.
-    sectors: Vec<Option<&'a [u8]>>,
-    /// Sectors in a cluster.
-    cluster: usize,
-    /// First sectors of the table, of the first folder and of the clusters.
-    table: usize,
-    root: usize,
-    data: usize,
-}
-
-struct Entry {
-    name: String,
-    folder: bool,
-    cluster: u16,
-    size: usize,
-}
-
-fn half(bytes: &[u8], at: usize) -> usize {
-    bytes.get(at..at + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]).into())
-}
-
-impl<'a> Files<'a> {
-    fn new(content: &'a [u8]) -> Option<Self> {
-        let mut sectors = vec![None; content.len() / SECTOR];
-        for sector in content.chunks(BLOCK).flat_map(|block| block.get(8..).unwrap_or_default().chunks_exact(8 + SECTOR)) {
-            let (head, data) = sector.split_at(8);
-            let number = u32::from_le_bytes(head[4..].try_into().ok()?);
-            if let ([0xF0, 0xFF, 0xFF, 0xFF], Some(place)) = (&head[..4], sectors.get_mut(number as usize)) {
-                *place = Some(data);
-            }
-        }
-        let boot = (*sectors.first()?)?;
-        if half(boot, 11) != SECTOR || boot[13] == 0 {
-            return None;
-        }
-        let table = half(boot, 14);
-        let root = table + usize::from(boot[16]) * half(boot, 22);
-        Some(Files { sectors, cluster: boot[13].into(), table, root, data: root + half(boot, 17) / 16 })
-    }
-
-    fn sector(&self, n: usize) -> &'a [u8] {
-        self.sectors.get(n).copied().flatten().unwrap_or(&[0; SECTOR])
-    }
-
-    /// A file or folder that begins in this cluster.
-    fn read(&self, mut cluster: u16) -> Vec<u8> {
-        let mut bytes = Vec::new();
-        while (2..0xFFF0).contains(&cluster) && bytes.len() < LONGEST {
-            let n = usize::from(cluster);
-            (0..self.cluster).for_each(|i| bytes.extend(self.sector(self.data + (n - 2) * self.cluster + i)));
-            cluster = half(self.sector(self.table + n / 256), n % 256 * 2) as u16;
-        }
-        bytes
-    }
-
+impl Files<'_> {
     /// The name of a game, if this file has one.
     fn name(&self, file: &Entry) -> Option<String> {
         let (stem, ending) = file.name.rsplit_once('.')?;
@@ -91,7 +36,7 @@ impl<'a> Files<'a> {
     }
 
     fn games(&self) -> Option<Vec<String>> {
-        let mut folder: Vec<u8> = (self.root..self.data).flat_map(|n| self.sector(n)).copied().collect();
+        let mut folder = self.root();
         for name in FOLDER {
             folder = self.read(entries(&folder).into_iter().find(|e| e.folder && e.name.eq_ignore_ascii_case(name))?.cluster);
         }
@@ -114,27 +59,6 @@ fn title(name: &str) -> Option<&str> {
         "Ovi Store" => return None,
         _ => name,
     })
-}
-
-/// What is in a folder.
-fn entries(folder: &[u8]) -> Vec<Entry> {
-    let (mut all, mut long) = (Vec::new(), String::new());
-    for e in folder.chunks_exact(32).take_while(|e| e[0] != 0) {
-        if e[11] == 0x0F {
-            // 13 letters of a long name; its end comes first
-            let letters = [&e[1..11], &e[14..26], &e[28..32]].concat();
-            let letters: Vec<_> = letters.chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
-            long.insert_str(0, &String::from_utf16_lossy(&letters));
-            continue;
-        }
-        let name = std::mem::take(&mut long);
-        // deleted, this folder, the one above, or the name of the whole
-        if !matches!(e[0], 0xE5 | b'.') && e[11] & 8 == 0 {
-            let size = u32::from_le_bytes([e[28], e[29], e[30], e[31]]) as usize;
-            all.push(Entry { name, folder: e[11] & 16 != 0, cluster: half(e, 26) as u16, size });
-        }
-    }
-    all
 }
 
 #[cfg(test)]

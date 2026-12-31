@@ -6,6 +6,7 @@
 mod about;
 mod dct3;
 mod fpsx;
+mod fat16;
 mod games;
 mod languages;
 mod service;
