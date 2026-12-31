@@ -86,6 +86,7 @@ jobs:
               flatpak remote-add --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo
               flatpak install --user -y $out/*.flatpak
               Xvfb :77 & export DISPLAY=:77
+              until [ -e /tmp/.X11-unix/X77 ]; do sleep 1; done
               stays dbus-run-session flatpak run eu.depau.nemu
               app=nemu ;;
             macOS)
