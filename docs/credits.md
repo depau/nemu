@@ -81,6 +81,12 @@ Parts of these projects are in Nemu. Their licences ask to be named.
 - Copyright: Copyright 2022 The Noto Project Authors
 - What: outlines of letters and digits on the keys of the 3410, stretched: `docs/design/nhm2.svg`
 
+### Nemu logo
+
+- Licence: GPL-3.0-or-later
+- Copyright: Davide Depau
+- What: the human hand and green mitten shaking hands, `packaging/logo.svg`, `packaging/icon.svg` and `docs/site/icon.svg`, and the icons made from them with `packaging/make-icons.py`
+
 ## Thanks
 
 No code of these projects is in Nemu. What it knows from them is named where it is used.
