@@ -218,6 +218,42 @@ fn the_clock_matches_manual_setting_and_keeps_the_date() {
     assert_eq!(by_hand.reboots(), 0);
 }
 
+/// The serial port: a GET HW/SW frame makes the phone acknowledge and tell its firmware version,
+/// exactly as the 3310 does; the bare get-datetime frame draws only the same acknowledgment.
+#[test]
+fn the_serial_port_answers_an_identify_request() {
+    let Some(mut phone) = phone() else { return };
+    phone.insert_fake_sim(None);
+    phone.set_first_clock(1_798_461_240); // 12:34
+    phone.start_network(nemu_family_dct3::Network::default());
+    phone.run(20_000 * MS).unwrap();
+    phone.plug_serial();
+    // Gammu's `identify` request, byte for byte as it goes on the wire.
+    phone.serial_in(
+        &[0x1E, 0x00, 0x0C, 0xD1, 0x00, 0x07, 0x00, 0x01, 0x00, 0x03, 0x00, 0x01, 0x40, 0x00, 0x52, 0xD5],
+        phone.guest_time(),
+    );
+    phone.run(3000 * MS).unwrap();
+    let out = phone.serial_out(phone.guest_time());
+    let ack = [0x1E, 0x0C, 0x00, 0x7F, 0x00, 0x02, 0xD1, 0x00, 0x00, 0x00, 0xCF, 0x71];
+    assert!(out.starts_with(&ack), "{out:02X?}");
+    let reply = &out[ack.len()..];
+    // Its answer: the version, the date, the model and the copyright.
+    let lines: Vec<&[u8]> = reply.split(|&b| b == 0x0A).collect();
+    assert_eq!(reply[0..10], [0x1E, 0x0C, 0x00, 0xD2, 0x00, 0x26, 0x01, 0x00, 0x00, 0x03], "{reply:02X?}");
+    assert_eq!(lines[0].split_at(10).1, b"V 05.06", "{reply:02X?}");
+    assert_eq!(lines[1], b"29-11-02", "{reply:02X?}");
+    assert_eq!(lines[2], b"NHM-2", "{reply:02X?}");
+    assert!(lines[3].starts_with(b"(c) NMP."), "{reply:02X?}");
+    // A get-datetime frame, as Gammu sends it on its own, draws the same acknowledgment as the
+    // 3310's and nothing else.
+    phone.serial_in(&[0x1E, 0x00, 0x0C, 0x11, 0x00, 0x02, 0x00, 0x62, 0x12, 0x71], phone.guest_time());
+    phone.run(10_000 * MS).unwrap();
+    let out = phone.serial_out(phone.guest_time());
+    assert_eq!(out, [0x1E, 0x0C, 0x00, 0x7F, 0x00, 0x02, 0x11, 0x02, 0x00, 0x00, 0x0F, 0x73], "{out:02X?}");
+    assert_eq!(phone.reboots(), 0);
+}
+
 /// Extras holds the composer: the editor paints the three notes widget, and its keys add notes;
 /// Options lists Play, which sounds.
 #[test]
