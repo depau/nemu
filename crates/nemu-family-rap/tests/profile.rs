@@ -1,6 +1,6 @@
 //! Machines from other profiles than ours.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use nemu_family_rap::{Board, RapMachine};
 use nemu_profile::RM561;
@@ -43,7 +43,7 @@ fn a_wrong_profile_is_refused_with_the_reason_and_the_line() {
 }
 
 /// A flash with only the tables of mcusw 09.98 and an endless loop at the entry.
-fn flash(size: usize) -> Rc<[u8]> {
+fn flash(size: usize) -> Arc<[u8]> {
     let mut flash = vec![0xFF; size];
     let mut write = |at: usize, words: &[u32]| {
         for (i, word) in words.iter().enumerate() {
