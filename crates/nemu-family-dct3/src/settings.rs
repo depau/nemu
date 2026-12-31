@@ -162,11 +162,27 @@ pub(crate) fn set_date(journal: &mut [u8], local: u64) {
 
 /// Start of the journal for an EEPROM of this size, which must have room for the values.
 pub(crate) fn new_phone(size: usize, firmware: &[u8]) -> Vec<u8> {
+    // The IMEI of Nemu's new phone is question marks and check digit 4, not a real unit's.
+    let not_locked: u16 = 17 + b"??????????????4".iter().map(|&c| u16::from(c)).sum::<u16>();
     if size == 0x1390 {
         // [H] NHM-2 v5.06c uses a smaller factory EEPROM; application settings
         // live separately. Its tuning sum (0x25CC98) ends at 0x252, not 0x256.
-        // Leave application values erased so the firmware supplies its own defaults.
+        // Leave unspecified values erased so the firmware supplies its own defaults.
         let mut eeprom = vec![0xFF; size];
+        // Same new-phone records as the 3310, at the NHM-2 directory's own locations:
+        // 0603 = Net Monitor off, 070A = failed attempts, 070B = identity consistency.
+        let monitor = place(firmware, 0x603, 1, 0x54E).min(size - 1);
+        eeprom[monitor] = 0;
+        let attempts = place(firmware, 0x70A, 1, 0x648).min(size - 1);
+        let consistency = place(firmware, 0x70B, 2, 0x64A).min(size - 2);
+        eeprom[attempts] = 0;
+        eeprom[consistency..][..2].copy_from_slice(&not_locked.to_be_bytes());
+        // [H] Directory entries 0722/0723 and 0742: empty user/operator text
+        // and greeting/logo data. Erased lengths otherwise render rows of invalid glyphs.
+        for (number, length, usual) in [(0x722, 0x1F, 0x74E), (0x723, 0x1F, 0x76D), (0x742, 0x34A, 0x793)] {
+            let at = place(firmware, number, length, usual).min(size - length as usize);
+            eeprom[at..at + length as usize].fill(0);
+        }
         let identity = eeprom[..0x11C].iter().fold(0u16, |sum, &b| sum.wrapping_add(b.into()));
         eeprom[0x11C..0x120].copy_from_slice(&u32::from(identity).to_be_bytes());
         let tuning = eeprom[0x120..0x154].iter().chain(&eeprom[0x156..0x252])
@@ -188,7 +204,6 @@ pub(crate) fn new_phone(size: usize, firmware: &[u8]) -> Vec<u8> {
     // Wrong security codes so far. The code itself is 12345 if there is none.
     eeprom[0x670] = 0;
     // The phone is not locked: 17 and the sum of the IMEI as text, which is this without one.
-    let not_locked: u16 = 17 + b"??????????????4".iter().map(|&c| u16::from(c)).sum::<u16>();
     eeprom[0x672..0x674].copy_from_slice(&not_locked.to_be_bytes());
     // What the user has not filled yet is 0, as in two used phones and in empty settings for service
     // shops: names, lists, picture messages, levels and scores of the games, text and picture at the

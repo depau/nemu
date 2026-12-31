@@ -1,5 +1,5 @@
 //! Stock 3410 v5.06c. The image is optional and is never checked into the repository.
-//! Fresh synthetic factory data reaches Insert SIM, or the Security code editor with a SIM.
+//! Fresh synthetic factory data reaches Insert SIM, or standby and menus with a SIM.
 
 use nemu_family_dct3::{Board, Dct3Machine};
 
@@ -33,24 +33,27 @@ fn asks_for_a_sim() {
 }
 
 #[test]
-fn security_editor_takes_digits_and_clear_and_survives_restore() {
+fn starts_to_standby_and_navigates_menus_after_restore_and_radio_supervision() {
     let Some(mut phone) = phone() else { return };
     phone.insert_fake_sim(None);
-    phone.run(5000 * MS).unwrap();
-    let editor = phone.lcd().to_string();
-    // The Security code title and OK softkey, not merely a nonempty frame.
-    assert!(editor.contains("██▄    ▄▄▄   ▄▄▄ ▄▄ ▄▄ ▄▄ ▄ ▄▄ ██▄ ▄▄ ▄▄     ▄▄▄  ▄▄▄   ▄▄██"), "{editor}");
-    assert!(editor.contains("▄█▀▀█▄ ██ ▄█▀"), "{editor}");
-    let one = press(&mut phone, "1");
-    assert!(one.contains("▀▀███▀▀"), "a masked digit must appear: {one}");
-    assert_eq!(press(&mut phone, "soft_right"), editor);
+    phone.run(8000 * MS).unwrap();
+    let standby = phone.lcd().to_string();
+    // Menu / Names, with no Security code or Contact Service prompt.
+    assert!(standby.contains("███▄███ ▄█▀█▄ ██▀█▄ ██ ██"), "{standby}");
+    assert!(standby.lines().take(13).all(|line| line.trim().is_empty()), "{standby}");
+    let messages = press(&mut phone, "soft_left");
+    assert!(messages.contains("██     ██ ██▀▀▀▀  ▀█▄   ▀█▄  ▄█▀▀██ ██  ██"), "{messages}");
     let saved = phone.snapshot();
-    assert_eq!(press(&mut phone, "5"), one, "another digit has the same mask");
+    let calls = press(&mut phone, "down");
+    assert!(calls.contains("██      ▄█▀▀██ ██ ██    ██    ██▀▀▀▀ ██  ██"), "{calls}");
     drop(phone.restore(&saved).unwrap());
-    assert_eq!(phone.lcd().to_string(), editor);
-    // Beyond the radio supervision deadline, the editor still accepts physical keys.
+    assert_eq!(phone.lcd().to_string(), messages);
+    assert_eq!(press(&mut phone, "soft_right"), standby);
+    // The first search/supervision deadline must not restart the phone or lose the keypad.
     phone.run(30_000 * MS).unwrap();
     assert_eq!((phone.reboots(), phone.powered_off()), (0, false));
-    assert_eq!(press(&mut phone, "3"), one);
-    assert_eq!(press(&mut phone, "soft_right"), editor);
+    assert_eq!(phone.lcd().to_string(), standby);
+    let dial = press(&mut phone, "1");
+    assert_ne!(dial, standby);
+    assert_eq!(press(&mut phone, "soft_right"), standby);
 }

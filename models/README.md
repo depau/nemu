@@ -4,7 +4,7 @@ One KDL file for each model of phone. Nemu builds the phone from it. What belong
 
 - [rm561.kdl](rm561.kdl): Nokia 2700 classic
 - [nhm5.kdl](nhm5.kdl): Nokia 3310
-- [nhm2.kdl](nhm2.kdl): Nokia 3410, experimental (SIM prompt and Security code editor)
+- [nhm2.kdl](nhm2.kdl): Nokia 3410, experimental (SIM prompt, standby and menus)
 - [downloads.json](downloads.json): where firmware for them can be downloaded, see below
 - [stations.json](stations.json): what the radio receives, see below
 
@@ -70,8 +70,8 @@ Names of keys: `0` to `9`, `star`, `hash`, `up`, `down`, `left`, `right`, `centr
 
 The 3310 and 3410 share MAD2, CCONT and the DSP transport. Memory sizes, display dimensions,
 key matrix and factory journal location come from the profile. The 3410 is experimental:
-stock v5.06c reaches Insert SIM or the Security code editor; standby, menus and Java are not
-yet qualified.
+stock v5.06c reaches Insert SIM without a card, or standby and menus with Nemu's SIM.
+Its offline menu navigation is tested. Java, WAP and network services are not yet qualified.
 
 The `soc` component's optional `dsp-reset-ready` supplies the read-only status mask for
 register 2's bit-2 reset request (zero when absent). `dsp-ping-pong`, false when absent,
