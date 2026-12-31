@@ -75,11 +75,6 @@ pub(super) struct Prepared {
 }
 
 impl Phone {
-    /// Whether snapshots work for this phone's family.
-    pub fn can_snapshot(&self) -> bool {
-        matches!(self.model.board, crate::model::Board::Dct3(_))
-    }
-
     /// Capture the running phone to a durable, independently versioned file.
     pub fn save_snapshot(&self) -> Result<SnapshotInfo, SnapshotError> {
         let (done, result) = mpsc::channel();

@@ -255,7 +255,6 @@ internal object Native {
         for (i in 0..1) out[i] = longAt(sizes, i).toLong()
     }
 
-    suspend fun canSnapshot(id: String): Boolean = (reply("canSnapshot", "boolean", arrayOf(id)).value as JsBoolean).toBoolean()
     suspend fun saveSnapshot(phone: Long) = act("saveSnapshot", phone)
     suspend fun snapshots(id: String) = text("snapshots", id)
     suspend fun goBack(phone: Long, id: String, keepAutomatic: Boolean): Boolean =

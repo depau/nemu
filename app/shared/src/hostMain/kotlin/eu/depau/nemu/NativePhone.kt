@@ -1,5 +1,6 @@
 package eu.depau.nemu
 
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -54,6 +55,10 @@ class NativePhone internal constructor(
     val changes get() = nativeFiles.changes
     private val notices = Channel<String>(Channel.UNLIMITED)
     override val messages = notices.receiveAsFlow()
+
+    override val canSnapshot get() = "snapshots" in entry().model.can
+    private val shotList = mutableStateOf(emptyList<Snapshot>())
+    override val snapshots: State<List<Snapshot>> get() = shotList
 
     private var savedAt = entry.savedAt
     private val numbers = IntArray(Numbers.STATUS_SIZE)
@@ -192,6 +197,36 @@ class NativePhone internal constructor(
         Native.change(id, buildJsonObject { put("imei", Native.newIdentity(model.id)[0]) }.toString())
         Native.start(handle)
     }
+
+    /** Reads the list again, off the drawing thread; called after each change and when it is first shown. */
+    suspend fun refreshSnapshots() {
+        shotList.value = slowly {
+            Json.parseToJsonElement(Native.snapshots(id)).jsonArray.map { it.jsonObject }.map {
+                Snapshot(
+                    it.text("id"), it.long("at"), it.intOrNull("width") ?: 0, it.intOrNull("height") ?: 0,
+                    it.text("picture").hexToByteArray(), it.boolean("automatic"), it.boolean("damaged"),
+                )
+            }
+        }
+    }
+
+    override suspend fun saveSnapshot() {
+        slowly { Native.saveSnapshot(handle) }
+        refreshSnapshots()
+    }
+
+    /** True if the phone had to be restarted, so what was open is lost. */
+    override suspend fun goBack(id: String, keepAutomatic: Boolean): Boolean {
+        val restarted = slowly { Native.goBack(handle, id, keepAutomatic) }
+        refreshSnapshots()
+        return restarted
+    }
+
+    override suspend fun deleteSnapshot(id: String) {
+        slowly { Native.deleteSnapshot(this.id, id) }
+        refreshSnapshots()
+    }
+
     override fun pause(paused: Boolean) = Native.pause(handle, paused)
     override fun restart() = Native.restart(handle)
     override fun turnOff() = Native.turnOff(handle)

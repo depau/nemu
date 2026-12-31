@@ -1,6 +1,7 @@
 package eu.depau.nemu
 
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateSetOf
 import androidx.compose.ui.graphics.ImageBitmap
 import kotlinx.coroutines.flow.Flow
@@ -72,7 +73,7 @@ class Model(
     val links: List<Link> = emptyList(),
     /** The shape of one pixel, width to height. */
     val pixel: Float = 1f,
-    /** What else it has: "card", "cable", "bluetooth", "composer", "fakeSim", "fakeNetwork". */
+    /** What else it has: "card", "cable", "bluetooth", "composer", "fakeSim", "fakeNetwork", "snapshots". */
     val can: Set<String> = emptySet(),
     /** Nemu has a model file for it. If not, it is there because of the user's. */
     val builtIn: Boolean = true,
@@ -106,6 +107,24 @@ data class Reachable(
     val paused: Boolean,
     /** Their Bluetooth has a connection with this phone's. */
     val connected: Boolean,
+)
+
+/** One saved moment of a phone, as it stands in the list. */
+@Immutable
+data class Snapshot(
+    /** Tells it apart in the phone's snapshot list. */
+    val id: String,
+    /** When it was taken, in ms. */
+    val at: Long,
+    /** Of the picture in pixels. */
+    val width: Int,
+    val height: Int,
+    /** The phone's display as RGB; empty if it cannot be shown. */
+    val picture: ByteArray,
+    /** Taken without being asked, before going back. */
+    val automatic: Boolean,
+    /** Its file cannot be used. */
+    val damaged: Boolean,
 )
 
 /** No limit: as fast as the device can. */
@@ -239,6 +258,21 @@ interface Phone {
 
     /** Switch its service cable — its serial port — on or off, as the user wants it. It stays on during a restart. */
     fun switchSerial(on: Boolean)
+
+    /** Whether snapshots work for this phone's family. */
+    val canSnapshot: Boolean
+
+    /** This phone's snapshots, newest first, refreshed after every change. */
+    val snapshots: State<List<Snapshot>>
+
+    /** Save this phone as it is now. It must be running. */
+    suspend fun saveSnapshot()
+
+    /** Bring the phone back to snapshot [id]. True if the phone had to be restarted, so what was open is lost. */
+    suspend fun goBack(id: String, keepAutomatic: Boolean): Boolean
+
+    /** Delete one of its snapshots. */
+    suspend fun deleteSnapshot(id: String)
 
     /** They work while its cable is with Nemu. */
     val files: PhoneFiles

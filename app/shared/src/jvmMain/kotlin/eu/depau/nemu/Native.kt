@@ -693,10 +693,6 @@ internal object Native {
     @Throws(IOException::class)
     external fun cardSpace(id: String, out: LongArray)
 
-    /** Whether snapshots work for this phone, open or not. Slow. */
-    @Throws(IOException::class)
-    external fun canSnapshot(id: String): Boolean
-
     /**
      * Save this open, running phone to a new snapshot file. Slow.
      */

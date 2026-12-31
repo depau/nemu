@@ -932,13 +932,6 @@ impl Phones {
         Ok(())
     }
 
-    /// Whether snapshots work for this phone, open or not.
-    pub fn can_snapshot(&self, id: &str) -> Result<bool, String> {
-        let dir = self.folder.dir(id)?;
-        let d = read(&dir).ok_or("its description is damaged")?;
-        Ok(self.folder.model(&d).is_ok_and(|m| matches!(m.board, Board::Dct3(_))))
-    }
-
     /// This phone's snapshot files, newest first, newest first also when it is closed. For one
     /// that is open, the open phone knows them with its storage; a closed one opens the
     /// folder's storage in its place, like [Phones::send_settings] does.

@@ -901,11 +901,6 @@ fn cardSpace(env, id: JString<'l>, out: JLongArray<'l>) -> () {
     let (size, free) = list()?.card_space(&id)?.unwrap_or((0, Some(0)));
     Ok(env.set_long_array_region(&out, 0, &[size as jlong, free.map_or(-1, |f| f as jlong)])?)
 }
-fn canSnapshot(env, id: JString<'l>) -> jboolean {
-    let id = text(env, &id)?;
-    Ok(list()?.can_snapshot(&id)?.into())
-}
-
 fn saveSnapshot(env, phone: jlong) -> () {
     open(phone)?.save_snapshot()?;
     Ok(())

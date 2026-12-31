@@ -1,5 +1,6 @@
 package eu.depau.nemu
 
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -15,7 +16,7 @@ val RM561 = Model("RM-561", "Nokia 2700 classic", 240, 320, (Key.entries - Key.M
     battery = BatteryLimits(2580..5250, 3299, 3299, 30))
 
 val NHM5 = Model("NHM-5", "Nokia 3310", 84, 48, (Key.entries - setOf(Key.LEFT, Key.RIGHT, Key.CENTRE, Key.SOFT_LEFT, Key.SOFT_RIGHT, Key.CALL)).associateWith { it.ordinal },
-    can = setOf("serial", "composer"), battery = BatteryLimits(140..6500, 3100, 3200, 480))
+    can = setOf("serial", "composer", "snapshots"), battery = BatteryLimits(140..6500, 3100, 3200, 480))
 
 /** Nemu's own stations, as the host knows them. */
 val nemuStations = listOf(
@@ -74,6 +75,35 @@ class FakePhone(state: PhoneState = PhoneState.RUNNING, override val model: Mode
         status = status.copy(serial = if (on) "/dev/pts/3" else null)
     }
     override val files = FakeFiles()
+
+    /** What the fake says the phone can do; "snapshots" for a phone of the 3310's family. */
+    var can = model.can
+    override val canSnapshot get() = "snapshots" in can
+    private val shown = mutableStateOf(listOf<Snapshot>())
+    override val snapshots: State<List<Snapshot>> get() = shown
+
+    /** The next [saveSnapshot] or [goBack] makes this one, unless it is set. */
+    var next: Snapshot? = null
+
+    /** What [goBack] says about the restart, and whether it ends the video. */
+    var restarts = false
+    var ended = false
+
+    override suspend fun saveSnapshot() {
+        log += "save"
+        shown.value = shown.value + (next ?: Snapshot("new", 1_700_000_000_000, 84, 48, ByteArray(84 * 48 * 3), false, false))
+    }
+
+    override suspend fun goBack(id: String, keepAutomatic: Boolean): Boolean {
+        log += "back $id $keepAutomatic"
+        return restarts
+    }
+
+    override suspend fun deleteSnapshot(id: String) {
+        log += "delete $id"
+        shown.value = shown.value.filterNot { it.id == id }
+    }
+
     override fun wear(skin: String) {
         log += "wear $skin"
         this.skin = skin
