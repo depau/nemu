@@ -2,6 +2,8 @@
 
 nemu emulates classic Nokia mobile phones so their **real retail firmware** boots and runs unmodified. It exists for preservation and nostalgia. No firmware is or will be shipped with this project — supply your own dump, or follow a link that Nemu gives you to a place that has firmware (see docs/firmware-sourcing.md).
 
+Website and downloads: [depau.github.io/nemu](https://depau.github.io/nemu/)
+
 Nemu is an early test version. Things may change or break at any time.
 
 <img src="docs/pictures/2700-classic.png" alt="Nokia 2700 classic in Nemu" width="260"> <img src="docs/pictures/3310.png" alt="Nokia 3310 in Nemu" width="260">
@@ -60,7 +62,7 @@ On x86-64 and ARM64, Nemu translates the phone's code while it runs, which makes
 
 ## CI
 
-[.github/workflows](.github/workflows) is for GitHub Actions: tests for each change, on Linux, Windows, macOS and in Node, packages without firmware for each tag, the web version for each change, and by hand the release for Android. Tests that need firmware skip and say so.
+[.github/workflows](.github/workflows) is for GitHub Actions: tests for each change, on Linux, Windows, macOS and in Node, packages without firmware for each tag, the website and the web version for each change, and by hand the release for Android. Tests that need firmware skip and say so.
 
 ## License
 

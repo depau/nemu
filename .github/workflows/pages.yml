@@ -1,33 +1,51 @@
-# The web version, published on GitHub Pages: the app in `app/`, and at the root a page that leads to it, so that
-# the root stays free for a later website. Never any firmware: the page asks the user for his own.
+# GitHub Pages: the website at the root, from `docs/site`, and the web version of the app in `app/`. Never any
+# firmware: the app asks the user for his own.
 name: pages
 
 on:
   push:
     branches: [main]
-    paths: ['app/**', 'crates/**', 'models/**', 'docs/design/**', 'docs/site/**', 'docs/credits.md', '.github/workflows/pages.yml', 'Cargo.*']
+    paths: ['app/**', 'crates/**', 'models/**', 'docs/design/**', 'docs/site/**', 'docs/pictures/**', 'docs/licenses/**', 'docs/credits.md', '.github/scripts/site.py', '.github/workflows/pages.yml', 'Cargo.*']
+  release:
+    types: [published]
   workflow_dispatch:
 
 # Least that the work needs: read the tree, write the deployment of Pages.
 permissions:
   contents: read
-  pages: write
-  id-token: write
-
-concurrency:
-  group: pages
-  cancel-in-progress: true
 
 env:
   CARGO_INCREMENTAL: '0'
 
 jobs:
+  # The download page has the version of the latest release in it. A run for a release has the files of its tag, and
+  # Pages only takes what comes from `main`, so this starts one for `main`.
+  released:
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - run: gh workflow run pages.yml --ref main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+
   publish:
+    if: github.event_name != 'release'
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment:
       name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}app/
+      url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
@@ -42,12 +60,14 @@ jobs:
         run: ./gradlew :web:wasmJsBrowserDistribution
       - name: the site
         run: |
-          mkdir site
+          gh release view --json tagName,publishedAt,assets > release.json
+          .github/scripts/site.py release.json site
           mv app/web/build/dist/wasmJs/productionExecutable site/app
-          cp docs/site/index.html site/
+        env:
+          GH_TOKEN: ${{ github.token }}
       # The build has no firmware to take. This stops it if one gets in all the same: only these kinds of files.
       - name: check what would be published
-        run: "! find site -type f | grep -vE '\\.(html|js|json|map|png|svg|ttf|txt|wasm)$'"
+        run: "! find site -type f | grep -vE '\\.(css|html|js|json|map|png|svg|ttf|txt|wasm|woff2)$'"
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with: { path: site }
       - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

@@ -51,7 +51,21 @@ Parts of these projects are in Nemu. Their licences ask to be named.
 - Link: https://github.com/mozilla/Fira
 - Licence: OFL-1.1
 - Copyright: Copyright (c) 2012-2015, The Mozilla Foundation and Telefonica S.A.
-- What: the font of the app. The text of the licence is in `app/shared/src/commonMain/composeResources/files/fira_sans_ofl.txt`
+- What: the font of the app and of the website. The text of the licence is in `app/shared/src/commonMain/composeResources/files/fira_sans_ofl.txt` and `docs/licenses/OFL-1.1-Fira-Sans.txt`
+
+### Fredoka
+
+- Link: https://github.com/hafontia/Fredoka-One
+- Licence: OFL-1.1
+- Copyright: Copyright 2016 The Fredoka Project Authors
+- What: the headings of the website. The text of the licence is in `docs/licenses/OFL-1.1-Fredoka.txt`
+
+### Material Symbols and Material Design Icons
+
+- Link: https://github.com/google/material-design-icons
+- Link: https://github.com/Templarian/MaterialDesign
+- Licence: Apache-2.0
+- What: the marks of Android, Windows, macOS and Linux on the download page. They are trademarks of their owners
 
 ### Liberation Fonts
 

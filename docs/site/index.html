@@ -1,19 +1,132 @@
 <!doctype html>
-<!-- The root of pages: a title and a link, nothing else. The app itself is in `app/`, so that this root stays free
-     for a later website. -->
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Nemu - Nokia emulator</title>
-  <link rel="icon" href="app/nemu.svg">
-  <style>
-    html { margin: 0; height: 100%; background: #101418; color: #e0e2e8 }
-    body { margin: 0; min-height: 100%; display: grid; place-items: center; font: 16px sans-serif; text-align: center }
-    a { color: #8ab4f8 }
-  </style>
+  <meta name="description" content="Nemu runs the real software of the Nokia 3310 and the 2700 classic on your phone or computer. Free and open source.">
+  <meta name="theme-color" content="#f5b8d2">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Nemu">
+  <meta property="og:title" content="Nemu - Nokia emulator">
+  <meta property="og:description" content="Nemu runs the real software of the Nokia 3310 and the 2700 classic on your phone or computer. Free and open source.">
+  <meta property="og:url" content="https://depau.github.io/nemu/">
+  <meta property="og:image" content="https://depau.github.io/nemu/social.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="A green mitten holds a smartphone with a Nokia 3310 on it, and a finger presses a key.">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="canonical" href="https://depau.github.io/nemu/">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="preload" href="fonts/fredoka.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="site.css">
 </head>
 <body>
-  <p><a href="app/">Nemu, the emulator of classic Nokia phones, runs in your browser.</a></p>
+<a class="skip" href="#get">Skip to the downloads</a>
+<!-- The phones on this page are Nemu's own pictures, cut out of their black ground here. .github/scripts/site.py puts
+     them and the skins into phones/. The drawings around them are in art/. -->
+<svg class="defs" aria-hidden="true">
+  <clipPath id="c3310"><path d="M140 20Q240 -20 340 20Z M240 14C200 14 160 15 135 19C95 25 62 32 48 44C38 52 33 60 30 69C24 89 18 124 12 169C6 214 0 284 0 344L0 494C0 574 4 674 10 794C15 874 24 954 33 1044C37 1079 45 1104 62 1119C80 1134 110 1144 150 1144L330 1144C370 1144 400 1134 418 1119C435 1104 443 1079 447 1044C456 954 465 874 470 794C476 674 480 574 480 494L480 344C480 284 474 214 468 169C462 124 456 89 450 69C447 60 442 52 432 44C418 32 385 25 345 19C320 15 280 14 240 14Z"/></clipPath>
+  <clipPath id="c2700"><path d="M80 0H380C428 0 460 32 460 80V952C460 1040 402 1092 312 1092H148C58 1092 0 1040 0 952V80C0 32 32 0 80 0Z"/></clipPath>
+  <symbol id="p3310" viewBox="0 0 480 1144"><image href="phones/3310.png" x="-90.500" width="661" height="1144" clip-path="url(#c3310)"/></symbol>
+  <symbol id="p2700" viewBox="0 0 460 1092"><image href="phones/2700-classic.png" x="-85.450" width="630.900" height="1092" clip-path="url(#c2700)"/></symbol>
+</svg>
+
+<header class="hero pink">
+  <div class="top"><span class="name"><img src="icon.svg" alt="">Nemu - Nokia emulator</span><nav aria-label="Main"><a href="download/">Download</a><a href="https://github.com/depau/nemu">Source code</a></nav></div>
+  <svg class="scene" viewBox="-215 -176 750 330" role="img" aria-label="A green mitten holds a smartphone with a Nokia 3310 on it, and a finger presses a key">
+      <image href="art/hero-back.svg" x="-220" y="-240" width="1990" height="440"/>
+      <g transform="translate(160 -40) rotate(-5) scale(.9032) translate(-62 -127)">
+        <image href="art/smartphone.svg" x="0" y="0" width="126" height="254"/>
+        <use href="#p3310" x="19.19" y="30.11" width="85.34" height="203.4"/>
+      </g>
+      <image href="art/hero-front.svg" x="-1700" y="-200" width="1960" height="620"/>
+  </svg>
+  <div class="intro">
+    <h1>Pick up a 3310 again.</h1>
+    <div class="act">
+      <p>Nemu runs the real software of classic Nokia phones on your phone or computer. It is an early test version.</p>
+      <a class="button" href="download/">Get Nemu</a>
+      <a class="button second" href="app/">Try it in the browser</a>
+      <p class="less">The browser version lacks some features.</p>
+    </div>
+  </div>
+</header>
+
+<main>
+<section class="star mint">
+  <h2>Everything is where it was</h2>
+  <div class="plate">
+    <div class="phone">
+      <svg viewBox="0 0 480 1144" role="img" aria-label="Nokia 3310 with a game of Snake"><image href="phones/nhm5.svg" width="480" height="1144"/><image href="art/snake.svg" width="480" height="1144"/></svg>
+      <svg class="ring" viewBox="0 0 44 74" aria-hidden="true"><path d="M30 14L14 2M30 60L14 72" stroke="#6d3620" stroke-width="5" stroke-linecap="round"/></svg>
+      <span style="left: 50%; top: 9.2%" aria-hidden="true">1</span><span style="left: 80%; top: 21%" aria-hidden="true">2</span><span style="left: 76%; top: 46%" aria-hidden="true">3</span><span style="left: 77%; top: 70%" aria-hidden="true">4</span><span style="left: 4.6%; top: 81.9%" aria-hidden="true">5</span>
+    </div>
+    <ol>
+      <li class="l" data-n="1" style="--y: 54px; --l: 410px"><h3>Calls</h3><p>One phone rings the other. No real calls, no emergency calls.</p></li>
+      <li class="r" data-n="2" style="--y: 144px; --l: 224px"><h3>New cover</h3><p>Add another skin. No broken fingernails this time.</p></li>
+      <li class="r" data-n="3" style="--y: 335px; --l: 234px"><h3>Snake</h3><p>What else do we need to say?</p></li>
+      <li class="r" data-n="4" style="--y: 518px; --l: 234px"><h3>Composer</h3><p>Every key is a note. Or play Nemu’s piano, and it presses the keys for you.</p></li>
+      <li class="l" data-n="5" style="--y: 609px; --l: 266px"><h3>Ringing tones</h3><p>Out of the side, and the whole bus knew it was yours.</p></li>
+    </ol>
+  </div>
+</section>
+
+<section class="models mint" id="phones">
+  <header><h2>All phones</h2><p>They ring and text each other. Texts also reach a phone on another device in your network. More phones are planned.</p></header>
+  <ul>
+    <li><svg viewBox="0 0 148 148" preserveAspectRatio="xMidYMin meet" aria-hidden="true"><use href="#p3310" x="22" y="16" width="104" height="247.9"/></svg><div><h3>Nokia 3310<i></i>2000</h3><p>One colour, 84 by 48 dots, and its own composer.</p></div></li>
+    <li><svg viewBox="0 0 148 148" preserveAspectRatio="xMidYMin meet" aria-hidden="true"><use href="#p2700" x="22" y="16" width="104" height="246.9"/></svg><div><h3>Nokia 2700 classic<i></i>2009</h3><p>Colour, Snake III, a camera, a memory card, Bluetooth and the internet.</p></div></li>
+  </ul>
+</section>
+
+<section class="bluetooth pink">
+  <div>
+    <h2>Bluetooth, for real</h2>
+    <p>Plug in a USB Bluetooth adapter, and the 2700 meets real phones again. Send one a photo!</p>
+    <p>Nobody around? Two phones in Nemu play Snake III against each other.</p>
+  </div>
+  <svg viewBox="20 0 780 540" role="img" aria-label="A green mitten carries a picture from a Nokia 2700 in Nemu to a real one in a hand">
+      <g transform="translate(150 220) scale(1.5806) translate(-62 -127)">
+        <image href="art/smartphone.svg" x="0" y="0" width="126" height="254"/>
+        <use href="#p2700" x="19.73" y="33.42" width="84.26" height="200.03"/>
+      </g>
+      <image href="art/bluetooth-back.svg" x="20" y="0" width="780" height="560"/>
+      <g transform="translate(680 214) scale(1.98)"><use href="#p2700" x="-34" y="-86.700" width="68" height="161.400"/><!-- A real one has no "Nemu" as its network. --><path fill="#050505" d="M-24.200-50.800h11.800v4.100h-11.800z"/></g>
+      <image href="art/bluetooth-front.svg" x="20" y="0" width="780" height="560"/>
+  </svg>
+</section>
+
+<section class="tune bark">
+  <div>
+    <h2>Write a tune</h2>
+    <p>Tap it on a piano, listen to it, and send it to a phone.</p>
+  </div>
+  <svg viewBox="40 0 940 620" role="img" aria-label="A tune goes on a swinging stave from the piano in Nemu to a Nokia 3310">
+      <image href="art/tune.svg" x="40" y="0" width="960" height="760"/>
+      <g transform="translate(170 330) rotate(-9)"><use href="#p3310" x="-95" y="-226.400" width="190" height="452.800"/></g>
+  </svg>
+</section>
+
+<section class="get pink" id="get">
+  <div>
+    <h2>Get Nemu</h2>
+    <ul>
+      <li>Android, with updates<i></i><a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/depau/nemu">Obtainium</a></li>
+      <li>Android, one file<i></i><a href="https://github.com/depau/nemu/releases/download/v@VERSION@/nemu-@VERSION@.apk">APK</a></li>
+      <li>Windows<i></i><a href="download/#windows">Installer</a></li>
+      <li>macOS<i></i><a href="download/#macos">DMG</a></li>
+      <li>Linux<i></i><a href="download/#linux">AppImage, Flatpak, deb, rpm</a></li>
+      <li>In the browser<i></i><a href="app/">Try it</a></li>
+    </ul>
+  </div>
+  <div>
+    <h2>You need the firmware of your phone</h2>
+    <p>None is in the app. It is the phone’s own software and belongs to Nokia. Nemu asks for the files when you add a phone, and has links to places that have them.</p>
+  </div>
+</section>
+</main>
+<footer><a href="https://github.com/depau/nemu">Source code on GitHub</a><a href="https://github.com/depau/nemu/issues">Report a fault</a><p>Not affiliated with Nokia</p></footer>
 </body>
 </html>
