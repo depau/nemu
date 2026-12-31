@@ -1005,12 +1005,10 @@ fn nhm2_child() {
     let storage = Storage::open(&folder).unwrap();
     let phone = Phone::of(model, storage, Files::default(), Box::new(TestOwner(state))).unwrap();
     phone.start();
-    // The home screen offers Menu, and it stays when nothing changes. The second start greets with a
-    // reminder about the clock instead, which Postpone puts away.
+    // The home screen offers Menu, and it stays when nothing changes.
     let until = Instant::now() + Duration::from_secs(if stage == "0" { 180 } else { 60 });
     let (mut seen, mut home) = (String::new(), false);
-    // Menu and Postpone, as the phone draws them.
-    let banner = if stage == "0" { "███▄███ ▄█▀█▄ ██▀█▄ ██ ██" } else { "██▄▄█▀ ██ ██ ▀██▄ ██  ██ ██" };
+    let banner = "███▄███ ▄█▀█▄ ██▀█▄ ██ ██"; // Menu, as the phone draws it
     while !home {
         assert!(Instant::now() < until, "the 3410 comes around: {:?}\n{seen}", phone.status());
         std::thread::sleep(Duration::from_millis(500));
@@ -1021,7 +1019,7 @@ fn nhm2_child() {
         home = screen.contains(banner) && screen == seen;
         seen = screen;
     }
-    // The keys work: Menu opens, or the reminder goes away.
+    // The keys work: Menu opens.
     let screen = || inspect(&phone, |phone| {
         let AnyMachine::Dct3(machine) = &mut phone.machine else { unreachable!("a 3410") };
         machine.lcd().to_string()
