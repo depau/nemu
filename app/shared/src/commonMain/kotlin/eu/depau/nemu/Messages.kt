@@ -72,24 +72,6 @@ sealed interface Attachment {
 /** A part name from a stranger: only the last path part, without control characters, or "attachment". */
 fun partName(name: String) = name.trimEnd('/').substringAfterLast('/').filterNot(Char::isISOControl).ifEmpty { "attachment" }
 
-/** A bounded block of a tune, streamed without a whole recording in memory. */
-class TunePcm(private val notes: List<TuneNote>, private val rate: Int = 24_000) {
-    private var note = 0
-    private var sample = 0L
-    fun read(out: ShortArray): Int {
-        var written = 0
-        while (written < out.size && note < notes.size) {
-            val current = notes[note]
-            val length = current.millis.toLong() * rate / 1000
-            if (sample >= length) { note++; sample = 0; continue }
-            // A quiet square wave, like the single voice of the old phone.
-            out[written++] = if (current.hz <= 0) 0 else if ((sample * current.hz / rate) % 1 < 0.5) 5000 else -5000
-            sample++
-        }
-        return written
-    }
-}
-
 /** Each platform streams the same small blocks, and releases its output on cancellation. */
 expect suspend fun playTune(notes: List<TuneNote>)
 

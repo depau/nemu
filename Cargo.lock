@@ -2080,6 +2080,7 @@ dependencies = [
  "gilrs",
  "jni 0.21.1",
  "kodecs-v4l",
+ "nemu-family-dct3",
  "nemu-gsm",
  "nemu-host",
  "nokhwa",

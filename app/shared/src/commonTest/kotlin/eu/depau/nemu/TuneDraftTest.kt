@@ -155,6 +155,6 @@ class TuneDraftTest {
     @Test fun playbackUsesQuarterBeatsPhoneOctavesAndSilentPauses() {
         val sound = WrittenTune(tempo = 120, notes = listOf(WrittenNote("a"), WrittenNote("a", 2, 8, true), WrittenNote(null, length = 2))).sound()
         assertEquals(listOf(880.0, 1760.0, 0.0), sound.map { it.hz })
-        assertEquals(listOf(500, 375, 1000), sound.map { it.millis })
+        assertEquals(listOf(484, 363, 968), sound.map { it.millis })
     }
 }

@@ -134,18 +134,4 @@ class MessagesTest {
         assertTrue(pictureDots(129, 2, "").isEmpty())
     }
 
-    @Test fun tuneDurationRestsAndEndSurviveBlockBoundaries() {
-        val tune = TunePcm(listOf(TuneNote(1000.0, 1), TuneNote(0.0, 1)), 8000)
-        val block = ShortArray(5)
-        val samples = mutableListOf<Short>()
-        while (true) {
-            val count = tune.read(block)
-            if (count == 0) break
-            samples += block.take(count)
-        }
-        assertEquals(16, samples.size)
-        assertTrue(samples.take(8).any { it > 0 } && samples.take(8).any { it < 0 })
-        assertEquals(List<Short>(8) { 0 }, samples.drop(8))
-        assertEquals(0, tune.read(block))
-    }
 }

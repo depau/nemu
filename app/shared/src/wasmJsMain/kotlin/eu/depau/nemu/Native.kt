@@ -63,6 +63,8 @@ private fun ask(page: NativePage, name: String, returns: String, given: JsArray<
 @OptIn(ExperimentalWasmJsInterop::class)
 private fun longs(count: Int): JsAny = js("({ out: 'long', size: count })")
 @OptIn(ExperimentalWasmJsInterop::class)
+private fun shorts(count: Int): JsAny = js("({ out: 'short', size: count })")
+@OptIn(ExperimentalWasmJsInterop::class)
 internal fun intAt(array: JsAny, at: Int): Int = js("array[at]")
 @OptIn(ExperimentalWasmJsInterop::class)
 internal fun longAt(array: JsAny, at: Int): JsBigInt = js("array[at]")
@@ -252,6 +254,10 @@ internal object Native {
         val sizes = reply("cardSpace", "void", arrayOf(id, longs(2))).outs[0]!!
         for (i in 0..1) out[i] = longAt(sizes, i).toLong()
     }
+
+    /** The samples of the app's own tune, as the 3310's buzzer plays it, at 24 kHz. */
+    suspend fun tunePcm(tune: String, size: Int): JsAny = reply("tunePcm", "int", arrayOf(tune, shorts(size))).outs[0]!!
+
     suspend fun importCard(id: String, from: String) = long("importCard", id, from)
     suspend fun saveCard(id: String, to: String) = long("saveCard", id, to)
     suspend fun add(model: String, hardware: String?, firmware: String?, name: String, skin: String) = text("add", model, hardware, firmware, name, skin)

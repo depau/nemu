@@ -59,32 +59,3 @@ internal actual suspend fun smallerPicture(path: String): ByteArray? {
     return asJpeg { quality -> made.encodeToData(EncodedImageFormat.JPEG, quality)!!.bytes }
 }
 
-@OptIn(ExperimentalWasmJsInterop::class)
-private fun newOutput(): JsAny = js("new AudioContext()")
-@OptIn(ExperimentalWasmJsInterop::class)
-private fun note(output: JsAny, hz: Double, from: Double, to: Double) {
-    js("""{
-        const sound = new OscillatorNode(output, { type: 'square', frequency: hz }), volume = new GainNode(output, { gain: 0.15 });
-        sound.connect(volume).connect(output.destination);
-        sound.start(output.currentTime + from);
-        sound.stop(output.currentTime + to);
-    }""")
-}
-@OptIn(ExperimentalWasmJsInterop::class)
-private fun close(output: JsAny) { js("output.close()") }
-
-@OptIn(ExperimentalWasmJsInterop::class)
-actual suspend fun playTune(notes: List<TuneNote>) {
-    val output = newOutput()
-    try {
-        var at = 0.05
-        for (one in notes) {
-            val end = at + one.millis / 1000.0
-            if (one.hz > 0) note(output, one.hz, at, end)
-            at = end
-        }
-        delay((at * 1000).toLong() + 50)
-    } finally {
-        close(output)
-    }
-}

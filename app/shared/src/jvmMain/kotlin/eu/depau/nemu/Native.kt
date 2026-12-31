@@ -177,6 +177,13 @@ internal object Native {
     external fun sound(phone: Long, out: ShortArray): Int
 
     /**
+     * Fill [out] with the samples of the app's own tune, as the 3310's buzzer plays it, at 24 kHz:
+     * [tune] tells each note as "hz millis", one after another, 0 Hz for a rest. Returns how many
+     * samples there are.
+     */
+    external fun tunePcm(tune: String, out: ShortArray): Int
+
+    /**
      * Only on a computer: play the sound of this phone there, or stop that. Then nobody may call [sound].
      * On Android it does nothing.
      */

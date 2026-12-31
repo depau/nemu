@@ -290,6 +290,34 @@ impl Bus for Shared {
     }
 }
 
+/// A tune as a new 3310 plays it from its composer, at `rate` samples a second. Each note is its
+/// frequency, 0 for a pause, and its milliseconds with the 15.6 at its end that the phone keeps quiet.
+pub fn tune_pcm(notes: &[(f64, u32)], rate: u32) -> Vec<i16> {
+    /// What 5.79 gives the buzzer from c5 up to b7 at the volume of a new phone, in 1/256 of the time.
+    const WIDTHS: [u8; 36] = [
+        11, 11, 11, 11, 12, 13, 12, 13, 12, 14, 17, 16, //
+        14, 17, 16, 14, 16, 21, 24, 25, 21, 17, 21, 30, //
+        34, 28, 22, 17, 18, 25, 36, 49, 65, 58, 66, 62,
+    ];
+    let table = Board::nhm5().buzzer;
+    let samples = |millis: f64| (millis * f64::from(rate) / 1000.0) as usize;
+    let mut out = Vec::new();
+    for &(hz, millis) in notes {
+        let end = out.len() + samples(f64::from(millis));
+        if hz > 0.0 {
+            let wave = mad2::buzz(&table, hz, WIDTHS[((hz / 523.25).log2() * 12.0).round().clamp(0.0, 35.0) as usize]);
+            // The host walks the wave by this step too; the product form keeps the phase one.
+            let step = wave.len() as f64 * hz / f64::from(rate);
+            for i in 0..samples(f64::from(millis) - 15.6) {
+                let x = i as f64 * step;
+                out.push(wave[x as usize % wave.len()]);
+            }
+        }
+        out.resize(end, 0);
+    }
+    out
+}
+
 /// The logo that a new phone shows in Nemu's network, as a message for one that has another.
 pub fn logo_message() -> text::Text {
     // the network 001 01, then the picture as in the settings
@@ -678,4 +706,17 @@ mod tests {
         let mut phone = phone(&[0xE3A0_1004, 0xE59F_0000, 0xE581_0000, 0xE7FF_FFFF]);
         assert_eq!(phone.run(1000), Err(uc_error::INSN_INVALID));
     }
+
+    /// The app's preview is the sound of the running phone: the same wave, then its quiet end.
+    #[test]
+    fn a_tune_is_what_the_phone_plays() {
+        let wave = mad2::buzz(&Board::nhm5().buzzer, 1760.0, 17);
+        let made = tune_pcm(&[(1760.0, 500), (0.0, 100)], 48_000);
+        let step = 1024.0 * 1760.0 / 48_000.0;
+        let quiet = made.len() - 4800 - 749;
+        assert_eq!(made.len(), 28_800);
+        assert!((0..quiet).all(|i| made[i] == wave[(i as f64 * step) as usize % 1024]));
+        assert!(made[quiet..].iter().all(|&s| s == 0));
+    }
 }
+// debug

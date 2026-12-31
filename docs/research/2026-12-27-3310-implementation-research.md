@@ -444,6 +444,12 @@ of 880 Hz is itself 30 dB quieter than its fifth harmonic. With this curve the n
 deviation), which confirms it: the firmware's table was made for that. Rooms, microphones and phones differ by some 5 dB;
 one's own phone, recorded close by, would be better.
 
+**What the composer plays**, the same in 5.79 and 6.39, at the volume of a new phone \[M\]. At the default tempo 112 a whole
+note takes 2075 ms, a quarter 511 to 519 and a sixteenth 124, each with 15.6 ms of silence at its end. The phone counts steps
+of 7.74 ms as 8, so from tempo 45 to 225 a tune is about 3.2% faster than its number. A note starts for a fraction of a
+millisecond up to 6% too high and then has its pitch, c5 = 523.0 Hz. The width of the pulses depends on the note: 11 of 256 at c5,
+14 at c6, 34 at c7, 66 at a#7; `tune_pcm` has them all. So narrow, they have strong even harmonics, which a square wave lacks.
+
 **Where a version keeps its settings.** The firmware has a directory of 18 of them: number, place and size in the EEPROM,
 and 0, each 16 bits \[H\]. In 5.79 it is at 0x323852 and begins with 0x744; 0x74E are the profiles (0x3B4C, 12 bytes each),
 0x751 the games (0x1660). In 6.39 all from 0x2EF0 on is 0x4C0 bytes further on, in Mod 8.1 some is 3 to 5 bytes before;

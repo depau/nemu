@@ -498,6 +498,23 @@ fn sound(env, phone: jlong, out: JShortArray<'l>) -> jint {
     Ok(flags(&[(sounds, SOUNDS), (music, MUSIC)]))
 }
 
+// The samples of an app's own tune, as the 3310's buzzer plays it, at 24 kHz. `tune` tells
+// each note as "hz millis", one after another, 0 Hz for a rest; `out` takes the samples.
+fn tunePcm(env, tune: JString<'l>, out: JShortArray<'l>) -> jint {
+    let words = text(env, &tune)?;
+    let mut notes = Vec::new();
+    let mut words = words.split_whitespace();
+    while let (Some(hz), Some(millis)) = (words.next(), words.next()) {
+        match (hz.parse::<f64>(), millis.parse::<u32>()) {
+            (Ok(hz), Ok(millis)) => notes.push((hz, millis)),
+            _ => return Err(Fault::Caller("the tune is not hz-millis pairs")),
+        }
+    }
+    let made = nemu_family_dct3::tune_pcm(&notes, 24_000);
+    env.set_short_array_region(&out, 0, &made)?;
+    Ok(made.len() as jint)
+}
+
 fn playSound(env, phone: jlong, on: jboolean) -> () {
     let (_its, _on) = (open(phone)?, on != 0);
     #[cfg(not(target_os = "android"))]

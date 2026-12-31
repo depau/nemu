@@ -40,7 +40,8 @@ private val LENGTH_NAMES = listOf("whole", "half", "quarter", "eighth", "sixteen
 internal fun WrittenTune.sound() = notes.map { note ->
     TuneNote(
         if (note.pitch == null) 0.0 else 880.0 * 2.0.pow(note.octave - 1 + (PITCHES.indexOf(note.pitch) - 9) / 12.0),
-        (240_000.0 / tempo / note.length * if (note.dotted) 1.5 else 1.0).roundToInt(),
+        // The 3310 counts steps of 7.74 ms as 8.
+        (240_000.0 * 0.968 / tempo / note.length * if (note.dotted) 1.5 else 1.0).roundToInt(),
     )
 }
 

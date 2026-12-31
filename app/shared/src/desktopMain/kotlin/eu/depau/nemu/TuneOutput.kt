@@ -14,16 +14,14 @@ actual suspend fun playTune(notes: List<TuneNote>) = withContext(Dispatchers.IO)
     try {
         line.open(AudioFormat(24_000f, 16, 1, true, false), 1920)
         line.start()
-        val tune = TunePcm(notes)
-        val samples = ShortArray(480)
+        val tune = tunePcm(notes)
         val bytes = ByteArray(960)
-        while (true) {
+        for (from in tune.indices step 480) {
             currentCoroutineContext().ensureActive()
-            val count = tune.read(samples)
-            if (count == 0) break
+            val count = minOf(480, tune.size - from)
             for (i in 0 until count) {
-                bytes[2 * i] = samples[i].toByte()
-                bytes[2 * i + 1] = (samples[i].toInt() shr 8).toByte()
+                bytes[2 * i] = tune[from + i].toByte()
+                bytes[2 * i + 1] = (tune[from + i].toInt() shr 8).toByte()
             }
             line.write(bytes, 0, count * 2)
         }

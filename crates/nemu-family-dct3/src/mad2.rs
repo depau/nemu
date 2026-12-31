@@ -88,6 +88,31 @@ nemu_core::snapshot_part!(ccont_part, Ccont, "PowerPart", 1);
 nemu_core::snapshot_part!(lcd_part, Lcd, "DisplayPart", 1);
 nemu_core::snapshot_part!(sim_part, Simi, "SimPart", 1);
 
+/// One period of what the 3310's buzzer makes of pulses that are on for `width` / 256 of the
+/// time, as it comes through the case, from the measurements in `buzzer`. It has only the
+/// harmonics that the buzzer plays well, so no rate of a sound card can distort it.
+///
+/// The app's own tunes go through [`crate::tune_pcm`] and so sound like the emulated phone.
+pub(crate) fn buzz(table: &[(u32, u32)], hz: f64, width: u8) -> Arc<[i16]> {
+    /// The loudest notes of 5.79 just fit.
+    const LOUDNESS: f64 = 24_000.0;
+    const SAMPLES: usize = 1024;
+    let quieter = |hz: f64| {
+        let next = table.partition_point(|p| f64::from(p.0) < hz).clamp(1, table.len() - 1);
+        let [(x0, y0), (x1, y1)] = [next - 1, next].map(|i| (f64::from(table[i].0).ln(), f64::from(table[i].1)));
+        y0 + (y1 - y0) * (hz.ln() - x0) / (x1 - x0)
+    };
+    let highest = f64::from(table[table.len() - 1].0);
+    let harmonics: Vec<f64> = (1..=(highest / hz) as usize).map(|k| {
+        let pulse = (PI * k as f64 * f64::from(width) / 256.0).sin() / k as f64;
+        LOUDNESS * pulse * 10f64.powf(-quieter(k as f64 * hz) / 20.0)
+    }).collect();
+    (0..SAMPLES).map(|i| {
+        let at = 2.0 * PI * i as f64 / SAMPLES as f64;
+        harmonics.iter().enumerate().map(|(k, a)| a * ((k + 1) as f64 * at).sin()).sum::<f64>() as i16
+    }).collect()
+}
+
 impl Mad2 {
     pub(crate) fn new(board: &Board) -> Self {
         let mut mad2 = Mad2 {
@@ -306,23 +331,7 @@ impl Mad2 {
     /// One period of what the buzzer makes of pulses that are on for `width` / 256 of the time.
     /// It has only the harmonics that it plays well, so no rate of a sound card can distort it.
     fn buzz(&self, hz: f64, width: u8) -> Arc<[i16]> {
-        /// The loudest notes of 5.79 just fit.
-        const LOUDNESS: f64 = 24_000.0;
-        const SAMPLES: usize = 1024;
-        let quieter = |hz: f64| {
-            let next = self.buzzer.partition_point(|p| f64::from(p.0) < hz).clamp(1, self.buzzer.len() - 1);
-            let [(x0, y0), (x1, y1)] = [next - 1, next].map(|i| (f64::from(self.buzzer[i].0).ln(), f64::from(self.buzzer[i].1)));
-            y0 + (y1 - y0) * (hz.ln() - x0) / (x1 - x0)
-        };
-        let highest = f64::from(self.buzzer[self.buzzer.len() - 1].0);
-        let harmonics: Vec<f64> = (1..=(highest / hz) as usize).map(|k| {
-            let pulse = (PI * k as f64 * f64::from(width) / 256.0).sin() / k as f64;
-            LOUDNESS * pulse * 10f64.powf(-quieter(k as f64 * hz) / 20.0)
-        }).collect();
-        (0..SAMPLES).map(|i| {
-            let at = 2.0 * PI * i as f64 / SAMPLES as f64;
-            harmonics.iter().enumerate().map(|(k, a)| a * ((k + 1) as f64 * at).sin()).sum::<f64>() as i16
-        }).collect()
+        buzz(&self.buzzer, hz, width)
     }
 
     /// Tell the host if the buzzer or the motor do something else now.
