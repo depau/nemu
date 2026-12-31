@@ -469,3 +469,26 @@ fn remapped_code_runs_the_new_code() {
     assert!(c.run(0x4010_0000, 0, 0, 60).is_err(), "the domain is closed");
     assert_eq!((rd(&c, R0), c.icount), (10 + 10 * 2, 40));
 }
+
+/// A code hook registered over a *range* (per-instruction tracing) must not stop the
+/// covered instruction from running when it sits mid-block. `code_hooks` decides "the
+/// hook moved pc" by comparing `self.pc` with the dispatched address, so the ops loop
+/// must set `self.pc` before the dispatch, not after: with the stale previous pc the
+/// comparison was always true and the run restarted the block forever, retiring only
+/// its first instruction (seen on the rm146 bring-up as a "hook changes the boot").
+#[test]
+fn range_code_hook_mid_block_runs_the_instruction() {
+    // mov r0,#1 ; mov r1,#2 ; b .
+    let code = words(&[0xE3A0_0001, 0xE3A0_1002, 0xEAFF_FFFE]);
+    let hits = std::rc::Rc::new(std::cell::Cell::new(0u32));
+    let h = hits.clone();
+    let mut c = cpu(&code);
+    c.add_code_hook((RAM + 4).into(), (RAM + 8).into(), move |_, _, _| {
+        h.set(h.get() + 1);
+    })
+    .unwrap();
+    c.run(RAM as u64, 0, 0, 20).unwrap();
+    assert_eq!(rd(&c, R1), 2, "the hooked instruction must run");
+    assert_eq!(rd(&c, R0), 1);
+    assert!(hits.get() > 0, "the hook must fire");
+}

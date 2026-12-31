@@ -407,6 +407,10 @@ impl<'a, V: Variant> Cpu<'a, V> {
             let mut pc = pc0;
             let ops = if self.single { &blk.ops[..1] } else { &blk.ops[..] };
             for (n, op) in ops.iter().enumerate() {
+                // before the hook dispatch: `code_hooks` compares `self.pc` with the
+                // dispatched `pc` to notice a hook that moved it, so at n > 0 it must
+                // already hold this instruction's address, not the previous one's
+                self.pc = pc;
                 if trace_all && n > 0 && self.code_hooks(pc, w) {
                     if self.stop {
                         break 'run;
@@ -414,7 +418,6 @@ impl<'a, V: Variant> Cpu<'a, V> {
                     self.flow &= !JUMPED;
                     continue 'run;
                 }
-                self.pc = pc;
                 let r = (op.f)(self, op.raw);
                 self.icount += 1;
                 if let Err(e) = r {
