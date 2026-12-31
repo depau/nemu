@@ -78,7 +78,7 @@ private val Dim = Color(0xA0000000)
 /** The phone's display fills the whole of `this`. A new picture only draws it again. */
 private fun DrawScope.lcd(phone: Phone) = display(phone, Rect(Offset.Zero, size))
 
-/** What the display of the phone shows now. Nothing if it is dark. */
+/** What the panel shows, including a readable, dim picture when its backlight is off. */
 fun DrawScope.display(phone: Phone, at: Rect) {
     val state = phone.status.state
     val still = state == PhoneState.PAUSED || state == PhoneState.CRASHED
@@ -90,6 +90,10 @@ fun DrawScope.display(phone: Phone, at: Rect) {
     // Dots that are this large have edges, and so have those that are all the same.
     val edges = size.width > phone.model.width * 3 || size.width % phone.model.width == 0 && size.height % phone.model.height == 0
     drawImage(phone.picture, dstOffset = IntOffset(left, top), dstSize = size, filterQuality = if (edges) FilterQuality.None else FilterQuality.Low)
+    // A TFT without its backlight is still visible in ambient light. This floor is a rendering
+    // choice, not a measured reflectance of the phone's panel.
+    val shade = 0.8f * (1f - phone.status.brightness / 100f)
+    if (shade > 0f) drawRect(Color.Black.copy(alpha = shade), at.topLeft, at.size)
     if (still) drawRect(Dim, at.topLeft, at.size)
 }
 
@@ -186,7 +190,7 @@ fun SkinFace(
             Spacer(Modifier.isDisplay().drawBehind { lcd(phone) })
             Spacer(Modifier.drawBehind { loaded.overlay?.takeIf { !phone.status.dark }?.let { picture(it) } })
             Spacer(Modifier.drawBehind { pressed(loaded, keypad.held) })
-            Spacer(Modifier.drawBehind { loaded.lit?.takeIf { phone.status.light }?.let { picture(it) } })
+            Spacer(Modifier.drawBehind { loaded.lit?.takeIf { phone.status.keyLight }?.let { picture(it) } })
             Box(Modifier.swipe(keypad).wheel(keypad), content = sign)
             for (key in order) Spacer(Modifier.pointerHoverIcon(PointerIcon.Hand).keySemantics(key, keypad))
         },

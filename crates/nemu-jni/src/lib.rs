@@ -221,6 +221,7 @@ const RESTS: jint = 4096;
 const PAUSED_BY_USER: jint = 8192;
 const WANTS_MICROPHONE: jint = 16384;
 const COMPOSER: jint = 32768;
+const KEY_LIGHT: jint = 65536;
 /// Bits of `recordingState`: the recording runs, it is over with nothing more to take, and it
 /// ended without a video that could be saved. The last says why, in `recordingFailed`.
 const REC_RUNS: jint = 32768;
@@ -344,6 +345,7 @@ fn status(env, phone: jlong, out: JIntArray<'l>) -> () {
             (s.waiting.is_some(), WAITS),
             (s.lit, LIT),
             (s.light, LIGHT),
+            (s.key_light, KEY_LIGHT),
             (s.wants_camera, WANTS_CAMERA),
             (s.wants_microphone, WANTS_MICROPHONE),
             (s.rests, RESTS),
@@ -363,7 +365,7 @@ fn status(env, phone: jlong, out: JIntArray<'l>) -> () {
         };
         let [speed, clock, target, megahertz] = [s.speed, s.clock, s.target, s.megahertz].map(|n| n as jint);
         let (picture, texts, not_saved) = (s.pictures as jint, s.texts as jint, s.failed_saves as jint);
-        [state, speed, clock, target, megahertz, s.vibra.into(), picture, texts, not_saved, flags, cable, s.results as jint]
+        [state, speed, clock, target, megahertz, s.vibra.into(), picture, texts, not_saved, flags, cable, s.results as jint, s.brightness.into()]
     });
     Ok(env.set_int_array_region(&out, 0, &numbers)?)
 }

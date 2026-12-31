@@ -126,7 +126,7 @@ function watch(phone, taken) {
       const { value: count } = call("waitForChange", "long", [phone, seen, 1000]);
       if (count < 0n) return;
       seen = count;
-      const status = call("status", "void", [phone, { out: "int", size: 12 }]).outs[0];
+      const status = call("status", "void", [phone, { out: "int", size: 13 }]).outs[0];
       const now = { status, serial: status[6], picture: null, texts: null, results: null, cameraNotice: call("cameraNotice", "string", [phone]).value };
       now.progress = call("progress", "void", [phone, { out: "long", size: 2 }]).outs[0];
       if (texts !== status[7]) { texts = status[7]; now.texts = call("texts", "string", [phone]).value; }

@@ -100,6 +100,41 @@ fn sim_commands_survive_speed_changes_while_starting() {
     assert!(is_picture(&m), "the phone reaches its first screen");
 }
 
+/// The firmware dims the display and switches the keypad light off before its separate
+/// display-off request. A key after that brings the backlight and the picture back.
+#[test]
+fn backlight_dims_before_the_panel_sleeps_and_a_key_wakes_both() {
+    let Some(mut m) = phone() else { return };
+    m.start_network(nemu_family_rap::Network::default());
+    m.set_network_clock(1_798_682_400, 0);
+    m.correct_clock(1_798_682_400, 86400);
+    m.run(20 * HZ as usize).unwrap();
+    assert!(m.set_key("centre", true));
+    m.run(KEY_HOLD as usize).unwrap();
+    assert!(m.set_key("centre", false));
+    m.run((4 * HZ - KEY_HOLD) as usize).unwrap();
+    assert!(m.set_key("soft_right", true));
+    m.run(KEY_HOLD as usize).unwrap();
+    assert!(m.set_key("soft_right", false));
+    m.run(12 * HZ as usize).unwrap();
+    {
+        let light = m.cbus.lock().unwrap();
+        assert_eq!(light.brightness(), 39, "the display has faded from PWM 127 to 50");
+        assert!(!light.key_light(), "the keypad light goes off before the display");
+        assert!(m.lcd.lock().unwrap().on, "dimming must not hide the picture");
+    }
+    m.run(10 * HZ as usize).unwrap();
+    assert_eq!(m.cbus.lock().unwrap().brightness(), 0);
+    assert!(!m.lcd.lock().unwrap().on, "this firmware separately switches the panel off");
+    assert!(m.set_key("centre", true));
+    m.run(KEY_HOLD as usize).unwrap();
+    assert!(m.set_key("centre", false));
+    m.run(2 * HZ as usize).unwrap();
+    assert_eq!(m.cbus.lock().unwrap().brightness(), 100);
+    assert!(m.cbus.lock().unwrap().key_light());
+    assert!(m.lcd.lock().unwrap().on);
+}
+
 #[test]
 fn the_end_key_does_not_switch_a_starting_phone_off() {
     let Some(mut m) = phone() else { return };

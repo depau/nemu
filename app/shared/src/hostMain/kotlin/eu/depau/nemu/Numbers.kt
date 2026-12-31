@@ -25,7 +25,9 @@ internal object Numbers {
     const val CABLE = 10
     /** Changes when [Native.results] has something new. */
     const val RESULTS = 11
-    const val STATUS_SIZE = 12
+    /** Display-light intensity, 0 to 100. Monochrome pictures already contain their unlit colours. */
+    const val BRIGHTNESS = 12
+    const val STATUS_SIZE = 13
 
     // Values of STATE.
     const val OFF = 0
@@ -64,7 +66,7 @@ internal object Numbers {
     const val WAITS = 256
     /** The display is on. Already while the phone is [STARTING]: show [Native.picture] then, for the phone's animation. */
     const val LIT = 512
-    /** The light of the display and the keys is on. A display like that of the 3310 can be read without it, too. */
+    /** The display's backlight is on. The panel can show a picture without it. */
     const val LIGHT = 1024
     /**
      * The phone's camera is on: give it what the camera sees, with [Native.cameraFrame] on Android, while on a computer
@@ -83,6 +85,8 @@ internal object Numbers {
     const val WANTS_MICROPHONE = 16384
     /** Its composer edits a tune. */
     const val COMPOSER = 32768
+    /** The keypad's backlight is on. */
+    const val KEY_LIGHT = 65536
 
     /** Bits of [Native.recordingState]. */
     const val REC_RUNS = 1 shl 15

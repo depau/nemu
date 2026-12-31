@@ -157,7 +157,7 @@ data class PhoneStatus(
     val pictures: Int = 0,
     /** Its display is on. While it starts, that begins some seconds after the start. */
     val lit: Boolean = false,
-    /** The light of the display and the keys is on. */
+    /** The display's backlight is on. */
     val light: Boolean = false,
     /** Its display is off because it sleeps, or slept when it was paused. */
     val unlit: Boolean = false,
@@ -203,6 +203,10 @@ data class PhoneStatus(
     val recordingMs: Long = 0,
     /** Choosing a destination, or finishing the video. No second recording can begin yet. */
     val videoSaving: Boolean = false,
+    /** Display brightness, 0 to 100. Monochrome pictures already contain their unlit colours: use 100. */
+    val brightness: Int = 100,
+    /** The keypad's backlight, independent of the display on a colour phone. */
+    val keyLight: Boolean = light,
 ) {
     /** The display shows the picture. One without a light of its own does so also while the phone sleeps. */
     val shows get() = state == PhoneState.RUNNING || lit && (state == PhoneState.STARTING || state == PhoneState.SLEEPING)

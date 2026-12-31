@@ -631,10 +631,26 @@ impl Machine {
         true
     }
 
-    /// Does the display shine, and the keys with it?
+    /// Is the display's backlight on? This does not switch the panel itself off.
     pub fn light(&self) -> bool {
         match &self.machine {
-            Rap(m) => m.lcd.lock().unwrap().on,
+            Rap(m) => m.cbus.lock().unwrap().brightness() != 0,
+            Dct3(m) => m.lit(),
+        }
+    }
+
+    /// Display-light intensity, 0 to 100. DCT3 pictures already contain their unlit colours.
+    pub fn brightness(&self) -> u8 {
+        match &self.machine {
+            Rap(m) => m.cbus.lock().unwrap().brightness(),
+            Dct3(_) => 100,
+        }
+    }
+
+    /// The keypad's backlight, independent of the display on a RAP phone.
+    pub fn key_light(&self) -> bool {
+        match &self.machine {
+            Rap(m) => m.cbus.lock().unwrap().key_light(),
             Dct3(m) => m.lit(),
         }
     }
@@ -644,7 +660,7 @@ impl Machine {
         matches!(&self.machine, Dct3(m) if m.lcd().composer())
     }
 
-    /// Is the display on? That of a DCT3 phone can be read without light, too.
+    /// Is the panel on? Both families can show a picture without their backlight.
     pub fn lit(&self) -> bool {
         self.machine.rap().is_none_or(|m| m.lcd.lock().unwrap().on)
     }

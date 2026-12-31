@@ -112,8 +112,12 @@ pub struct Status {
     pub state: State,
     /// The display is on. Already while the phone is [`State::Starting`], for its animation.
     pub lit: bool,
-    /// The light of the display and the keys is on. The 3310 can be read without it, too.
+    /// The display's backlight is on. The panel can show a picture without it.
     pub light: bool,
+    /// The display's backlight, 0 to 100. DCT3 pictures already contain their unlit colours, so use 100.
+    pub brightness: u8,
+    /// The keypad's backlight, independent of the display on a RAP phone.
+    pub key_light: bool,
     /// Of the processor, in percent of a real phone, over the last second.
     pub speed: u32,
     /// Of the phone's clock, the same way. Below 100, time runs slow for the phone.
@@ -411,6 +415,7 @@ impl Shared {
             s.state = state;
             s.lit &= state.awake();
             s.light &= state.awake();
+            s.key_light &= state.awake();
             s.vibrating &= state.awake();
             s.wants_camera &= state.awake();
             s.wants_microphone &= state.awake();
@@ -513,6 +518,8 @@ impl Phone {
             state: State::Off,
             lit: false,
             light: false,
+            brightness: 100,
+            key_light: false,
             speed: 0,
             clock: 0,
             target: 100,
@@ -2011,6 +2018,7 @@ impl Runner {
                 s.state = state;
                 (s.vibra, s.sounds, s.music) = (vibra, sounds, music);
                 (s.lit, s.light, s.vibrating, s.pictures) = (phone.lit(), phone.light(), vibra > 0, pictures);
+                (s.brightness, s.key_light) = (phone.brightness(), phone.key_light());
                 (s.cable, s.wants_camera, s.wants_microphone) = (end, looks, listens);
                 if new {
                     s.composer = phone.composer();

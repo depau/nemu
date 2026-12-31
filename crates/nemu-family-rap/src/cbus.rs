@@ -27,6 +27,8 @@
 //! | AVILMA 6 | calibration of the clock, as in Retu \[H\]; stored only (0xF016EA76) |
 //! | AVILMA 8 | ADC: channel in bits 10 to 13, result in bits 0 to 9 (0xF03D2118) |
 //! | BETTY 1, 2, 3 | bit 0 of each: the USB cable came or went, it is in (0xF01A66D4), and the interrupt's mask |
+//! | BETTY 5 | display-light PWM, bits 0 to 6: 0 to 127 (0xF017106A) \[H\] |
+//! | BETTY 9 | display-light enable, bit 0 (0xF01710C4); keypad-light enable, bit 7 (0xF0171024) \[H\] |
 //! | AVILMA 0x0E, 0x18, 0x19, BETTY 7 | switches of the pin loops, see [`crate::gpio`] |
 //! | AVILMA 0x16 | status: bit 5 = power key up (0xF017767C), bit 6 = key of the headset down, bit 7 = headset in (0xF02A5412), bit 8 = battery present, bit 12 = charger present, bit 13 = SIM card detected |
 //! | AVILMA 0x17 | watchdog in bits 0 to 5: 0x20 = kick (0xF03D298C), 0 = switch off (0xF029A27E) |
@@ -210,6 +212,22 @@ pub struct CbusState {
 }
 
 impl CbusState {
+    /// The display's backlight, from 0 to 100. The panel's own on/off state is separate.
+    /// The firmware scales its 0..10000 level to 0..127, then switches BETTY 9 bit 0
+    /// according to whether the PWM is zero (0xF017106A..0xF01710C8) \[H\].
+    pub fn brightness(&self) -> u8 {
+        if self.chip_read(BETTY, 9) & 1 == 0 {
+            return 0;
+        }
+        (((self.chip_read(BETTY, 5) & 0x7F) * 100 + 63) / 127) as u8
+    }
+
+    /// The keypad's light. Its driver uses BETTY 9 bit 7 independently of the display
+    /// (0xF0171024 and the scripts at 0xF0E17720) \[H\].
+    pub fn key_light(&self) -> bool {
+        self.chip_read(BETTY, 9) & 0x80 != 0
+    }
+
     /// See [`crate::RapMachine::set_battery`].
     pub(crate) fn set_battery(&mut self, percent: u8) {
         let levels = &self.chips.battery_levels;
@@ -589,6 +607,23 @@ mod tests {
         s.transfer(AVILMA << 6 | 0x1C, true);
         s.poll(s.now + HZ / 1024, &mut intc);
         assert_eq!(s.interrupts & 0x400, 0);
+    }
+
+    #[test]
+    fn display_brightness_and_keypad_light_are_independent() {
+        let mut c = Cbus { state: state(), timers: Default::default(), intc: Default::default(), log: Default::default() };
+        for (pwm, enable, brightness, keys) in [
+            (127, 0x81, 100, true),
+            (50, 1, 39, false),
+            (0, 0x80, 0, true),
+            (127, 0, 0, false),
+            (0xFF, 1, 100, false),
+        ] {
+            write(&mut c, BETTY, 5, pwm);
+            write(&mut c, BETTY, 9, enable);
+            let s = c.state.lock().unwrap();
+            assert_eq!((s.brightness(), s.key_light()), (brightness, keys));
+        }
     }
 
     #[test]

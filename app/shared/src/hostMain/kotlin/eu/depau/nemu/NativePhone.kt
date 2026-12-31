@@ -163,6 +163,7 @@ class NativePhone internal constructor(
             flags and Numbers.CARD != 0, inRange, bluetoothName,
             if (videoStarted && !videoStopRequested) recordingAt().coerceAtLeast(1) else 0,
             videoJob != null && (!videoStarted || videoStopRequested || recordingState() and Numbers.REC_RUNS == 0),
+            numbers[Numbers.BRIGHTNESS], flags and Numbers.KEY_LIGHT != 0,
         )
     }
 

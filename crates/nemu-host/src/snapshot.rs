@@ -214,6 +214,7 @@ impl Runner {
         self.shared.update(|s| {
             (s.pictures, s.composer) = (serial, phone.composer());
             (s.lit, s.light) = (phone.lit(), phone.light());
+            (s.brightness, s.key_light) = (phone.brightness(), phone.key_light());
             (s.vibra, s.vibrating, s.sounds, s.music) = (vibra, vibra > 0, sounds, music);
         });
         self.shared.changed();
