@@ -79,11 +79,46 @@ fn it_registers_on_nemu_and_stays() {
     phone.start_network(nemu_family_dct3::Network::default());
     phone.run(25_000 * MS).unwrap();
     assert!(phone.is_registered());
-    // The firmware draws no operator name in standby, so the antenna tells the network.
+    // Registration draws Nemu's operator logo and the signal bars.
     let standby = phone.lcd().to_string();
     assert_ne!(standby, alone);
     phone.run(60_000 * MS).unwrap();
     assert!(phone.lcd().to_string() == standby && phone.reboots() == 0);
+}
+
+/// The factory operator logo is the one the firmware accepts, saves and reloads over the air.
+#[test]
+fn the_operator_logo_is_saved_in_the_catalogue() {
+    let Some(mut phone) = phone() else { return };
+    let mut without_logo = phone.flash();
+    without_logo[0x370000..0x3FC000].fill(0xFF);
+    phone.insert_fake_sim(None);
+    phone.start_network(nemu_family_dct3::Network::default());
+    phone.run(15_000 * MS).unwrap();
+    let standby = phone.lcd().to_string();
+    assert!(standby.contains("██▀█ ██  ▄█▀▀█▄  ██▀██▄▀██▄  ██  ██"), "Nemu: {standby}");
+    drop(phone);
+    let mut phone = Dct3Machine::new(Board::nhm2(), &without_logo);
+    phone.insert_fake_sim(None);
+    phone.start_network(nemu_family_dct3::Network::default());
+    phone.run(15_000 * MS).unwrap();
+    assert_ne!(phone.lcd().to_string(), standby);
+    phone.with_cell(|cell| cell.deliver(nemu_family_dct3::logo_message().deliver("6368", (1_800_000_000, 4))));
+    phone.run(9000 * MS).unwrap();
+    assert_eq!(phone.with_cell(|cell| cell.take_delivered()), Some(Some(Ok(()))));
+    for key in ["soft_left", "down", "soft_left"] {
+        tap(&mut phone, key, 1500);
+    }
+    phone.run(5000 * MS).unwrap();
+    assert_eq!(phone.lcd().to_string(), standby);
+    let saved = phone.flash();
+    drop(phone);
+    let mut again = Dct3Machine::new(Board::nhm2(), &saved);
+    again.insert_fake_sim(None);
+    again.start_network(nemu_family_dct3::Network::default());
+    again.run(15_000 * MS).unwrap();
+    assert_eq!(again.lcd().to_string(), standby);
+    assert_eq!(again.reboots(), 0);
 }
 
 /// A text goes through the firmware editor, the radio, and the cell's acknowledgement.

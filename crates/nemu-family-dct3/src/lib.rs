@@ -343,6 +343,9 @@ impl Dct3Machine {
         if flash[board.settings.start..].iter().all(|&byte| byte == 0xFF) {
             let journal = settings::new_phone(board.settings.size, &flash);
             flash[board.settings.journal..][..journal.len()].copy_from_slice(&journal);
+            if let Some(catalog) = settings::catalog(board.settings.size) {
+                flash[board.settings.start..][..catalog.len()].copy_from_slice(&catalog);
+            }
         }
         let can_charge = settings::can_charge(&flash[board.settings.start..]);
         for word in flash.chunks_exact_mut(4) {

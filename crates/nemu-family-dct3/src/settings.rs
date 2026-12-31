@@ -73,6 +73,27 @@ pub(crate) fn logo() -> [u8; 0x88] {
     saved
 }
 
+/// The 3410 moved its operator logo from the EEPROM to PMMCAT file 0x89, instance 0 [H, v5.06c].
+/// A file has a 12-byte header: live flags, kind, instance, 0x55, padding, length, end offset.
+/// Its data is 0x001E, the three-byte network, four unused bytes, the 126-byte bitmap and a pad.
+/// The 3310 has five unused bytes instead. The rest of the catalogue is made by the firmware.
+pub(crate) fn catalog(size: usize) -> Option<[u8; 0xB4]> {
+    if size != 0x1390 {
+        return None;
+    }
+    let mut saved = [0; 0xB4];
+    saved[..32].copy_from_slice(&[
+        0xF0, 0xF0, 0xFF, 0xF8, 0, 2, b'P', b'M', b'M', b'C', b'A', b'T', 0, 0, 0, 1,
+        0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0, 2, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    ]);
+    saved[32..44].copy_from_slice(&[0xF4, 0x89, 0, 0, 0x55, 0xFF, 0xFF, 0xFF, 0, 0x88, 0, 0xB4]);
+    saved[44..46].copy_from_slice(&[0, 0x1E]);
+    let picture = logo();
+    saved[46..49].copy_from_slice(&picture[..3]);
+    saved[53..179].copy_from_slice(&picture[8..134]);
+    Some(saved)
+}
+
 /// Where in the EEPROM the firmware keeps something. It has a directory of 18 things: number, place,
 /// size and 0, each 16 bits \[H, all images but 5.13\]. `usual` is the place in 5.79.
 fn place(firmware: &[u8], number: u16, size: u16, usual: usize) -> usize {
@@ -189,7 +210,7 @@ pub(crate) fn new_phone(size: usize, firmware: &[u8]) -> Vec<u8> {
         eeprom[attempts] = 0;
         eeprom[consistency..][..2].copy_from_slice(&not_locked.to_be_bytes());
         // [H] Directory entries 0722/0723 and 0742: empty user/operator text
-        // and greeting/logo data. Erased lengths otherwise render rows of invalid glyphs.
+        // and greeting data. Erased lengths otherwise render rows of invalid glyphs.
         for (number, length, usual) in [(0x722, 0x1F, 0x74E), (0x723, 0x1F, 0x76D), (0x742, 0x34A, 0x793)] {
             let at = place(firmware, number, length, usual).min(size - length as usize);
             eeprom[at..at + length as usize].fill(0);
