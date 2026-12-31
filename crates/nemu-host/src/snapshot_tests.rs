@@ -774,3 +774,155 @@ fn hex(text: &str) -> [u8; 32] {
     let bytes = (0..32).map(|i| u8::from_str_radix(&text[i * 2..i * 2 + 2], 16).unwrap()).collect::<Vec<_>>();
     bytes.try_into().unwrap()
 }
+
+/// The folder of the 9.95 firmware, if it is there: another base for a capture to refuse.
+fn rm561_995() -> Option<std::path::PathBuf> {
+    let folder = rm561_firmware().parent().unwrap().join("9.95-0590823");
+    folder.is_dir().then_some(folder)
+}
+
+/// A 2700 that runs another firmware than `open_rm561` gives, so a capture made with the
+/// other base is not one it can open.
+fn open_rm561_995(folder: &Path) -> (Phone, Arc<OwnerState>) {
+    let model = model::known("RM-561").unwrap();
+    let state = Arc::new(OwnerState {
+        settings: Mutex::new(Settings::read(folder).unwrap().unwrap_or_else(settings)),
+        model: Mutex::new(model.clone()),
+        number: Mutex::new(None),
+        firmware: Mutex::new(Some(rm561_995().unwrap())),
+    });
+    let storage = Storage::open(folder).unwrap();
+    let phone = Phone::of(model, storage, Files::default(), Box::new(TestOwner(state.clone()))).unwrap();
+    phone.start();
+    (phone, state)
+}
+
+#[test]
+fn rap_snapshot_files_refuse_another_firmware_base_and_damage_without_changes() {
+    if !rm561_firmware().exists() { return println!("skipped: retail firmware not present"); }
+    let Some(_995) = rm561_995() else { return println!("skipped: second firmware not present") };
+    let temp = Temp::new("rap-snapshot-refuse");
+    let (phone, _) = open_rm561(&temp.0);
+    started(&phone);
+    let saved = phone.save_snapshot().unwrap();
+    let path = temp.0.join("snapshots").join(format!("{}.snap", saved.id));
+    let original = std::fs::read(&path).unwrap();
+    // One folder holds one phone; look at the capture of the same phone through others.
+    phone.close();
+
+    // Another firmware: the digest of the base names a flash that the 9.95 one is not, so
+    // the same folder with the same identity under that firmware cannot open the capture.
+    let (other, _) = open_rm561_995(&temp.0);
+    started(&other);
+    assert_eq!(other.restore_snapshot_file(&saved.id, false), Err(SnapshotError::NeedsFirmware));
+    // Listing reads only the header, so the file looks normal until it is opened, and the
+    // refused restore changed nothing.
+    let before = inspect(&other, |p| serde_json::to_vec(&p.snapshot().unwrap()).unwrap());
+    let disk = std::fs::read(temp.0.join("state/nor.bin")).ok();
+    let listed = other.snapshots().unwrap().into_iter().find(|s| s.id == saved.id).unwrap();
+    assert_eq!(listed.unavailable, None);
+    assert_eq!(inspect(&other, |p| serde_json::to_vec(&p.snapshot().unwrap()).unwrap()), before);
+    assert!(!temp.0.join("snapshots/automatic.snap").exists());
+    other.close();
+
+    // Under the firmware the capture was made with, damage is damage.
+    let (phone, _) = open_rm561(&temp.0);
+    started(&phone);
+    let before = inspect(&phone, |p| serde_json::to_vec(&p.snapshot().unwrap()).unwrap());
+    let disk = std::fs::read(temp.0.join("state/nor.bin")).ok();
+    for variant in ["truncated", "flipped"] {
+        let mut bytes = original.clone();
+        if variant == "truncated" { bytes.truncate(bytes.len() / 2); }
+        else { let n = bytes.len() / 2; bytes[n] ^= 1; }
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(phone.restore_snapshot_file(&saved.id, false), Err(SnapshotError::Damaged), "{variant}");
+        let listed = phone.snapshots().unwrap().into_iter().find(|s| s.id == saved.id).unwrap();
+        // Listing reads the header, the picture and the table, so a cut that far in shows
+        // while a flipped byte inside a section waits for the open.
+        if variant == "flipped" { assert_eq!(listed.unavailable, None); }
+        else { assert_eq!(listed.unavailable, Some(SnapshotError::Damaged)); }
+        assert_eq!(inspect(&phone, |p| serde_json::to_vec(&p.snapshot().unwrap()).unwrap()), before);
+        assert_eq!(std::fs::read(temp.0.join("state/nor.bin")).ok(), disk);
+        assert!(!temp.0.join("snapshots/automatic.snap").exists());
+    }
+    std::fs::write(&path, &original).unwrap();
+    assert_eq!(phone.restore_snapshot_file(&saved.id, false), Ok(RestoreOutcome::Resumed),
+        "the capture is whole again");
+    phone.close();
+}
+
+#[test]
+fn rap_snapshot_restore_puts_the_memory_card_back_in() {
+    if !rm561_firmware().exists() { return println!("skipped: retail firmware not present") };
+    let temp = Temp::new("rap-snapshot-card");
+    let (phone, _) = open_rm561(&temp.0);
+    started(&phone);
+    // The card is part of the phone, not of the capture: while it is saved, the phone runs
+    // as if the card had been taken out for a moment.
+    phone.insert_card(true);
+    phone.pause(false);
+    let (until, mut seen) = (Instant::now() + Duration::from_secs(20), 0);
+    while !phone.status().card {
+        assert!(Instant::now() < until, "the card is in: {:?}", phone.status().card_error);
+        seen = phone.wait_for_change(seen, Duration::from_millis(100)).unwrap();
+    }
+    phone.pause(true);
+    inspect(&phone, |_| ());
+    let saved = phone.save_snapshot().unwrap();
+    phone.pause(false);
+    assert_eq!(phone.restore_snapshot_file(&saved.id, false), Ok(RestoreOutcome::Resumed));
+    // The runner gives the phone the moment without a card on the guest's clock, then puts
+    // it back while the phone is running.
+    let (until, mut seen) = (Instant::now() + Duration::from_secs(30), 0);
+    while !phone.status().card || !phone.status().state.awake() {
+        assert!(Instant::now() < until, "the restored 2700 has its card back: {:?}", phone.status());
+        seen = phone.wait_for_change(seen, Duration::from_millis(100)).unwrap();
+    }
+    assert!(phone.status().card, "the card is back in");
+    phone.close();
+}
+
+#[test]
+fn rap_snapshot_go_back_can_be_undone_to_the_later_phone() {
+    if !rm561_firmware().exists() { return println!("skipped: retail firmware not present") };
+    let temp = Temp::new("rap-snapshot-undo");
+    let (phone, _) = open_rm561(&temp.0);
+    started(&phone);
+    let saved = phone.save_snapshot().unwrap();
+    assert!(!saved.picture.is_empty(), "the picture of the list comes from the running phone");
+    // Walk the menus until the display no longer shows what the capture kept.
+    phone.pause(false);
+    let mut presses = 0;
+    let (walk_until, mut seen) = (Instant::now() + Duration::from_secs(120), 0);
+    let mut later = Vec::new();
+    for _ in 0..40 {
+        phone.key(Key::Down, true);
+        phone.key(Key::Down, false);
+        presses += 1;
+        seen = phone.wait_for_change(seen, Duration::from_secs(5)).unwrap();
+        if !phone.frame().pixels.is_empty() && phone.frame().pixels != saved.picture {
+            later = phone.frame().pixels.clone();
+            break;
+        }
+        assert!(Instant::now() < walk_until, "the menus were walked: {} presses", presses);
+    }
+    assert!(!later.is_empty(), "the phone shows another screen after {} presses", presses);
+    assert_ne!(later, saved.picture);
+    phone.pause(true);
+    inspect(&phone, |_| ());
+
+    // Going back shows what the capture kept again.
+    assert_eq!(phone.restore_snapshot_file(&saved.id, false), Ok(RestoreOutcome::Resumed));
+    assert!(phone.frame().pixels == saved.picture, "the display is the one that was captured");
+    // What was on the phone when it went back was kept as the automatic capture: restoring
+    // that undoes the trip.
+    let undo = phone.snapshots().unwrap().into_iter().find(|s| s.automatic).unwrap();
+    assert_eq!(phone.restore_snapshot_file(&undo.id, true), Ok(RestoreOutcome::Resumed));
+    phone.pause(false);
+    let (until, mut seen) = (Instant::now() + Duration::from_secs(30), 0);
+    while phone.frame().pixels != later {
+        assert!(Instant::now() < until, "the undone 2700 shows the later screen");
+        seen = phone.wait_for_change(seen, Duration::from_millis(100)).unwrap();
+    }
+    phone.close();
+}
