@@ -57,3 +57,80 @@ fn starts_to_standby_and_navigates_menus_after_restore_and_radio_supervision() {
     assert_ne!(dial, standby);
     assert_eq!(press(&mut phone, "soft_right"), standby);
 }
+/// Press a key and wait, as the menus take a moment to open.
+fn tap(phone: &mut Dct3Machine, key: &str, ms: u64) {
+    for (down, ms) in [(true, 200), (false, ms)] {
+        assert!(phone.set_key(key, down));
+        phone.run(ms * MS).unwrap();
+    }
+}
+
+/// The phone registers on Nemu's network, stands by without restarting, and shows the signal.
+#[test]
+fn it_registers_on_nemu_and_stays() {
+    let Some(mut first) = phone() else { return };
+    first.insert_fake_sim(None);
+    first.run(15_000 * MS).unwrap();
+    let alone = first.lcd().to_string();
+    drop(first);
+    let Some(mut phone) = phone() else { return };
+    phone.insert_fake_sim(None);
+    phone.start_network(nemu_family_dct3::Network::default());
+    phone.run(25_000 * MS).unwrap();
+    assert!(phone.is_registered());
+    // The firmware draws no operator name in standby, so the antenna tells the network.
+    let standby = phone.lcd().to_string();
+    assert_ne!(standby, alone);
+    phone.run(60_000 * MS).unwrap();
+    assert!(phone.lcd().to_string() == standby && phone.reboots() == 0);
+}
+
+/// A text comes in. The way out is a puzzle: the editor's Send ends with "Message sent" on the
+/// display, yet the phone never asks the network for a channel, so nothing ever reaches the cell.
+#[test]
+fn a_text_comes_in() {
+    let Some(mut phone) = phone() else { return };
+    phone.insert_fake_sim(None);
+    phone.start_network(nemu_family_dct3::Network::default());
+    phone.take_texts();
+    phone.run(15_000 * MS).unwrap();
+    let letters = nemu_family_dct3::text::letters("After the 3410").unwrap();
+    phone.with_cell(|cell| {
+        cell.deliver(nemu_family_dct3::text::Text {
+            protocol: 0,
+            coding: 0,
+            header: false,
+            length: letters.len() as u8,
+            data: nemu_family_dct3::text::pack(&letters),
+        }.deliver("6368", (1_800_000_000, 0)));
+    });
+    phone.run(15_000 * MS).unwrap();
+    assert_eq!(phone.with_cell(|cell| cell.take_delivered()), Some(Some(Ok(()))), "the message arrives");
+    assert_eq!(phone.reboots(), 0);
+}
+
+/// A call goes out, and one comes in.
+#[test]
+fn calls_go_out_and_in() {
+    let Some(mut phone) = phone() else { return };
+    phone.insert_fake_sim(None);
+    phone.start_network(nemu_family_dct3::Network::default());
+    phone.with_cell(|cell| cell.take_calls());
+    phone.run(15_000 * MS).unwrap();
+    let standby = phone.lcd().to_string();
+    for key in ["1", "2", "call"] {
+        tap(&mut phone, key, 2000);
+    }
+    let events = phone.with_cell(|cell| std::iter::from_fn(|| cell.take_call()).collect::<Vec<_>>()).unwrap();
+    assert!(events.contains(&nemu_gsm::CallEvent::Dials("12".into())), "the phone dials out: {events:?}");
+    assert_ne!(phone.lcd().to_string(), standby, "the call screen");
+    phone.with_cell(|cell| cell.hang_up(nemu_gsm::cause::NORMAL));
+    phone.run(5000 * MS).unwrap();
+    assert_eq!(phone.lcd().to_string(), standby, "back to standby after the call");
+    phone.with_cell(|cell| cell.call("6368"));
+    phone.run(10_000 * MS).unwrap();
+    let events = phone.with_cell(|cell| std::iter::from_fn(|| cell.take_call()).collect::<Vec<_>>()).unwrap();
+    assert!(events.contains(&nemu_gsm::CallEvent::Rings), "the phone rings: {events:?}");
+    assert_ne!(phone.lcd().to_string(), standby, "the ringing screen");
+    assert_eq!(phone.reboots(), 0);
+}

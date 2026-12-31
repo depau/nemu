@@ -2,7 +2,7 @@
 //!
 //! `cargo run --release -p nemu-family-dct3 --example nemu-boot-nhm2 -- <file.fls> <seconds> [sim] [ms:key]…`
 //!
-//! `sim` puts a SIM card in. `900:menu` presses the menu key for 300 ms at 0.9 s.
+//! `sim` puts a SIM card in, `network` starts Nemu's cell. `900:menu` presses the menu key for 300 ms at 0.9 s.
 
 use nemu_cpu_arm926::RegisterARM as R;
 use nemu_family_dct3::{mad2::CLOCK, Board, Dct3Machine};
@@ -15,7 +15,7 @@ fn main() {
     let image = std::fs::read(&args[0]).expect("the firmware");
     let end: u64 = 1000 * args[1].parse::<u64>().expect("seconds");
     let mut keys = Vec::new();
-    for arg in args[2..].iter().filter(|arg| *arg != "sim" && *arg != "3410") {
+    for arg in args[2..].iter().filter(|arg| !["sim", "3410", "network"].contains(&arg.as_str())) {
         let (ms, key) = arg.split_once(':').expect("ms:key");
         let ms: u64 = ms.parse().expect("milliseconds");
         keys.extend([(ms, key, true), (ms + 300, key, false)]);
@@ -25,6 +25,9 @@ fn main() {
     phone.set_outputs(true);
     if args.iter().any(|arg| arg == "sim") {
         phone.insert_fake_sim(None);
+    }
+    if args.iter().any(|arg| arg == "network") {
+        phone.start_network(nemu_family_dct3::Network::default());
     }
     let mut seen = String::new();
     for ms in 0..end {
@@ -58,5 +61,5 @@ fn main() {
         }
     }
     let seconds = phone.guest_time() as f64 / CLOCK as f64;
-    println!("{seconds:.3} s of the phone's time, {} instructions, {} reboots", phone.cpu.icount, phone.reboots());
+    println!("{seconds:.3} s of the phone's time, {} instructions, {} reboots, registered {}", phone.cpu.icount, phone.reboots(), phone.is_registered());
 }
