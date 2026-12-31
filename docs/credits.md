@@ -214,8 +214,8 @@ No code of these projects is in Nemu. What it knows from them is named where it 
 
 The bundled files live in `app/shared/src/commonMain/composeResources/files/samples`.
 
-- Pictures: twelve monochrome drawings and six colour drawings made for Nemu, under GPL-3.0-or-later like the app.
-- Tones: short arrangements of public-domain melodies, entered for Nemu as RTTTL. No recordings are included.
+- Pictures: twelve monochrome drawings and six colour drawings made for Nemu, under GPL-3.0-or-later like the app. The monochrome ones have 72 x 28 dots, the colour ones are SVGs that the build draws.
+- Tones: short arrangements of public-domain melodies, entered for Nemu as RTTTL, one in a line of `tones.txt`. Each fits the composer of a 3310: 50 notes, octaves 5 to 7. No recordings are included.
   - Ode to Joy: Beethoven, Symphony No. 9, 1824.
   - Fur Elise: Beethoven, WoO 59, 1810, first published in 1867.
   - Jingle Bells: James Lord Pierpont, 1857.
