@@ -1,9 +1,10 @@
-import org.jetbrains.compose.desktop.application.dsl.TargetFormat
+import dev.nucleusframework.desktop.application.dsl.TargetFormat
 
 plugins {
     alias(libs.plugins.kotlin.jvm)
     alias(libs.plugins.compose.compiler)
     alias(libs.plugins.compose)
+    alias(libs.plugins.nucleus)
 }
 
 dependencies {
@@ -38,77 +39,108 @@ apply(from = "../licences.gradle.kts")
 tasks.named("licences") { dependsOn(cargo) }
 tasks.configureEach { if (name == "prepareAppResources") dependsOn(cargo, firmware, "licences") }
 
-compose.desktop {
-    application {
-        mainClass = "eu.depau.nemu.MainKt"
-        // It starts faster and takes 100 MB less than with the defaults, which are for servers.
-        jvmArgs("-XX:+UseSerialGC", "-Xms32m", "-Xmx256m", "-XX:TieredStopAtLevel=1")
-        nativeDistributions {
-            // For Linux there is packaging/linux/package.sh.
-            targetFormats(TargetFormat.Msi, TargetFormat.Dmg)
-            appResourcesRootDir = native
-            // For the memory of the computer in problem reports.
-            modules("java.management", "jdk.management")
-            packageName = "nemu"
-            packageVersion = Regex("versionName = \"(.*)\"").find(file("../android/build.gradle.kts").readText())!!.groupValues[1]
-            description = "Emulator of old Nokia phones"
-            vendor = "Davide Depau"
-            licenseFile = file("../../LICENSE")
-            windows {
-                iconFile = file("../../packaging/nemu.ico")
-                menu = true
-                perUserInstall = true
-                upgradeUuid = "0b39bf87-f290-4423-9f83-dd9fe78d4df0"
+val appVersion = Regex("versionName = \"(.*)\"").find(file("../android/build.gradle.kts").readText())!!.groupValues[1]
+
+nucleus.application {
+    mainClass = "eu.depau.nemu.MainKt"
+    // It starts faster and takes 100 MB less than with the defaults, which are for servers.
+    jvmArgs("-XX:+UseSerialGC", "-Xms32m", "-Xmx256m", "-XX:TieredStopAtLevel=1")
+    nativeDistributions {
+        // One package task per format: packageDeb, packageRpm, packageAppImage, packageTar, packageMsi,
+        // packageDmg, packageZip. packageDistributionForCurrentOS builds those of this system.
+        targetFormats(
+            TargetFormat.AppImage, TargetFormat.Deb, TargetFormat.Rpm, TargetFormat.Tar,
+            TargetFormat.Msi, TargetFormat.Dmg, TargetFormat.Zip,
+        )
+        // Files like nemu-0.4.0-linux-x86_64.AppImage.
+        artifactName = "nemu-\${version}-\${os}-\${arch}.\${ext}"
+        appResourcesRootDir = native
+        // For the memory of the computer in problem reports.
+        modules("java.desktop", "java.logging", "jdk.crypto.ec", "jdk.unsupported", "java.management", "jdk.management")
+        packageName = "nemu"
+        packageVersion = appVersion
+        description = "Emulator of old Nokia phones"
+        vendor = "Davide Depau"
+        homepage = "https://github.com/depau/nemu"
+        licenseFile = file("../../LICENSE")
+        windows {
+            iconFile = file("../../packaging/nemu.ico")
+            menu = true
+            msi { perMachine = false }
+            upgradeUuid = "0b39bf87-f290-4423-9f83-dd9fe78d4df0"
+        }
+        macOS {
+            iconFile = file("../../packaging/nemu.icns")
+            bundleID = "eu.depau.nemu"
+            // Apple wants no version below 1.
+            packageVersion = "1" + appVersion.removePrefix("0")
+            infoPlist {
+                extraKeysRawXml = """
+                    <key>NSCameraUsageDescription</key>
+                    <string>A phone in Nemu sees what the camera sees.</string>
+                    <key>NSMicrophoneUsageDescription</key>
+                    <string>A phone in Nemu hears what the microphone hears.</string>
+                """
             }
-            macOS {
-                iconFile = file("../../packaging/nemu.icns")
-                bundleID = "eu.depau.nemu"
-                // Apple wants no version below 1.
-                packageVersion = "1" + this@nativeDistributions.packageVersion!!.removePrefix("0")
-                infoPlist {
-                    extraKeysRawXml = """
-                        <key>NSCameraUsageDescription</key>
-                        <string>A phone in Nemu sees what the camera sees.</string>
-                        <key>NSMicrophoneUsageDescription</key>
-                        <string>A phone in Nemu hears what the microphone hears.</string>
-                    """
-                }
-            }
+        }
+        linux {
+            startupWMClass = "eu-depau-nemu-MainKt"
+            appCategory = "Game;Emulator"
+            debMaintainer = "Davide Depau <davide@depau.eu>"
+            iconFile = file("../../packaging/nemu.png")
+            // What the native library and the bundled Java runtime need; the packager
+            // would not guess these from the payload it ships. The floor is the system the
+            // packages are built on: newer tool chains bind the very symbols to newer
+            // versions, and cut users of the systems below off.
+            debDepends = listOf(
+                "libc6 (>= 2.39)", "libasound2t64 | libasound2", "libudev1", "libfontconfig1",
+                "libgl1", "libx11-6", "libxext6", "libxi6", "libxrender1", "libxtst6",
+            )
+            rpmRequires = listOf(
+                "libc.so.6(GLIBC_2.39)(64bit)", "alsa-lib", "systemd-libs", "fontconfig",
+                "libglvnd", "libX11", "libXext", "libXi", "libXrender", "libXtst",
+            )
         }
     }
 }
 
-// jpackage's launcher of JDK 21 aborts each time the app ends (JDK-8348560). On Linux nemu.sh takes its place,
-// and needs the runtime's own `java`, which jpackage leaves out.
+// The Linux packages replace the launcher that the packager made with nemu.sh, which keeps a
+// class archive in the user's cache and makes later starts of the app about twice as fast.
+// That needs a base archive and a `java` of the app's own, which its jlink step leaves out.
 if (System.getProperty("os.name") == "Linux") {
-    val launcherScript = file("nemu.sh")
-    val launcherModules = listOf(
+    val script = file("nemu.sh")
+    val modules = listOf(
         "java.base", "java.datatransfer", "java.xml", "java.prefs", "java.desktop",
-        "java.logging", "jdk.crypto.ec", "java.management", "jdk.management",
+        "java.logging", "jdk.crypto.ec", "java.management", "jdk.management", "jdk.unsupported",
     )
     val javaHome = System.getProperty("java.home")
-    val imageDir = layout.buildDirectory.dir("compose/binaries/main/app/nemu")
-    val linuxLauncher = tasks.register("linuxLauncher") {
-        inputs.file(launcherScript)
-        inputs.property("modules", launcherModules)
+    val image = layout.buildDirectory.dir("compose/binaries/main/app/nemu")
+    val replaceLinuxLauncher = tasks.register("replaceLinuxLauncher") {
+        inputs.file(script)
+        inputs.property("modules", modules)
         inputs.property("javaHome", javaHome)
-        outputs.dir(imageDir)
+        outputs.dir(image)
         doLast {
-            val app = imageDir.get().asFile.apply { require(isDirectory) { "run createDistributable first" } }
+            val app = image.get().asFile.apply { require(isDirectory) { "the app image must be built first" } }
             File(app, "lib/runtime").deleteRecursively()
             ProcessBuilder(
-                "$javaHome/bin/jlink", "--add-modules", launcherModules.joinToString(","),
-                "--output", File(app, "lib/runtime").path, "--strip-debug", "--no-header-files", "--no-man-pages", "--generate-cds-archive",
+                "$javaHome/bin/jlink", "--add-modules", modules.joinToString(","),
+                "--output", File(app, "lib/runtime").path,
+                "--strip-debug", "--no-header-files", "--no-man-pages", "--generate-cds-archive",
             ).redirectErrorStream(true).inheritIO().start().waitFor().let {
                 check(it == 0) { "jlink failed ($it)" }
             }
-            File(app, "lib/runtime/lib/server/classes_nocoops.jsa").delete() // for a heap of more than 32 GB
-            launcherScript.copyTo(File(app, "bin/nemu"), overwrite = true)
+            // The other one is for a heap of more than 32 GB.
+            File(app, "lib/runtime/lib/server/classes_nocoops.jsa").delete()
+            script.copyTo(File(app, "bin/nemu"), overwrite = true).setExecutable(true, false)
             File(app, "lib/libapplauncher.so").delete()
-            File(app, "bin/nemu").setExecutable(true, false)
         }
     }
-    tasks.named { it == "createDistributable" || it == "createReleaseDistributable" }.configureEach {
-        finalizedBy(linuxLauncher)
-    }
+    tasks.matching {
+        it.name in setOf(
+            "packageDeb", "packageReleaseDeb", "packageRpm", "packageReleaseRpm",
+            "packageTar", "packageReleaseTar", "packageAppImage", "packageReleaseAppImage",
+        )
+    }.configureEach { dependsOn(replaceLinuxLauncher) }
+    replaceLinuxLauncher { mustRunAfter(tasks.named("createDistributable")) }
 }

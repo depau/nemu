@@ -1,10 +1,10 @@
-# Packages for computers, without firmware, as artifacts of the run. Makes no release.
+# Packages for computers, without firmware, as artifacts of the run. The release workflow calls
+# it on the same commit, so what it tests is what users get.
 name: packages
 
 on:
-  push:
-    tags: ['v*']
   workflow_dispatch:
+  workflow_call:
 
 permissions: { contents: read }
 
@@ -29,14 +29,17 @@ jobs:
 
   package:
     needs: skins
+    name: ${{ matrix.name }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, tasks: ':desktop:createDistributable' }
-          - { os: windows-latest, tasks: ':desktop:packageMsi' }
-          - { os: macos-latest, tasks: ':desktop:packageDmg' } # arm64
-          - { os: macos-15-intel, tasks: ':desktop:packageDmg' }
+          - { name: linux-x86_64, os: ubuntu-24.04, tasks: 'packageAppImage packageDeb packageRpm packageTar' }
+          - { name: linux-aarch64, os: ubuntu-24.04-arm, tasks: 'packageAppImage packageDeb packageRpm packageTar' }
+          - { name: windows-x64, os: windows-latest, tasks: 'packageMsi packageZip' }
+          - { name: windows-arm64, os: windows-11-arm, tasks: 'packageMsi packageZip' }
+          - { name: macos-arm64, os: macos-latest, tasks: 'packageDmg packageZip' }
+          - { name: macos-x86_64, os: macos-15-intel, tasks: 'packageDmg packageZip' }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
@@ -46,19 +49,67 @@ jobs:
         with: { distribution: temurin, java-version: '21' }
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev rpm
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libfuse2 rpm xvfb flatpak ostree
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: skins, path: app/shared/build/skins }
-      - run: ./gradlew ${{ matrix.tasks }} -x :shared:renderSkins
+      # One Gradle call per format: the formats of a system share the app image, and building
+      # them in one graph would collide (loak retries the whole invocation, and the same flake
+      # hit it too). A rerun sees the shared tasks up-to-date and starts at the package step.
+      - name: package
         shell: bash
+        run: |
+          for task in ${{ matrix.tasks }}; do ./gradlew ":desktop:$task" -x :shared:renderSkins; done
         working-directory: app
-      - if: runner.os == 'Linux'
-        run: for kind in deb rpm; do packaging/linux/package.sh $kind packages; done
+      - name: flatpak
+        if: runner.os == 'Linux'
+        run: |
+          version=$(sed -n 's/^ *versionName = "\(.*\)"/\1/p' app/android/build.gradle.kts)
+          packaging/flatpak/build-bundle.sh --version "$version" --output "app/desktop/build/compose/binaries/main/nemu-$version-linux-$(uname -m).flatpak"
+      # The packaged app must still run after 20 seconds.
+      - name: smoke
+        shell: bash
+        run: |
+          set -eu
+          out=app/desktop/build/compose/binaries/main
+          case $RUNNER_OS in
+            Linux)
+              dpkg-deb -x $out/deb/*.deb /tmp/root
+              app=/tmp/root/opt/nemu/bin/nemu
+              Xvfb :77 & export DISPLAY=:77 HOME=/tmp ;;
+            macOS)
+              # Without a valid signature macOS calls the app damaged, and offers no way to open it.
+              hdiutil attach $out/dmg/*.dmg -mountpoint /tmp/dmg
+              codesign --verify --deep --strict /tmp/dmg/*.app
+              app=$(ls -d /tmp/dmg/*.app/Contents/MacOS/*) ;;
+            Windows)
+              app=$(find $out/app -maxdepth 2 -name '*.exe' | head -1) ;;
+          esac
+          "$app" > "$RUNNER_TEMP/nemu.log" 2>&1 & pid=$!
+          sleep 20
+          cat "$RUNNER_TEMP/nemu.log"
+          kill -0 $pid
+          kill $pid
+          if grep -q UnsatisfiedLinkError "$RUNNER_TEMP/nemu.log"; then exit 1; fi
+      - name: check and gather
+        shell: bash
+        run: |
+          set -eu
+          mkdir packages
+          find app/desktop/build/compose/binaries/main -type f \( -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' -o -name '*.flatpak' \
+            -o -name '*.tar.gz' -o -name '*.msi' -o -name '*.zip' -o -name '*.dmg' \) -exec cp {} packages/ \;
+          test "$(ls packages | wc -l)" -ne 0 || { echo "::error::no package was built"; exit 1; }
+          for f in packages/*; do
+            to=$(echo "$f" | sed -E 's/-(amd64|x64)\./-x86_64./; s/(linux.*)-arm64\./\1-aarch64./')
+            [ "$f" = "$to" ] || mv "$f" "$to"
+          done
+          # No firmware ever: it would sit in the app image's resources, as rm561__*/ppm_*/image_* files or .mcusw/.fls.
+          if find app/desktop/build/compose -path '*app/resources*' -type f \
+            | grep -Ei '(^|/)(rm561__[^/]*|ppm_[^/]*|image_[^/]*)\.(mcusw|fls|bin)?$|(^|/)rm561__|\.mcusw$|\.fls$|/firmware/'; then
+            echo '::error::firmware found in the app image'; exit 1
+          fi
+          ls -la packages
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: nemu-${{ matrix.os }}
-          path: |
-            packages/*
-            app/desktop/build/compose/binaries/main/*/*.msi
-            app/desktop/build/compose/binaries/main/*/*.dmg
+          name: nemu-${{ matrix.name }}
+          path: packages/*
           if-no-files-found: error

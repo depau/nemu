@@ -26,9 +26,14 @@ pkgver() {
 
 build() {
     cd nemu/app
-    JAVA_HOME=/usr/lib/jvm/java-21-openjdk ./gradlew --no-daemon :desktop:createDistributable
+    JAVA_HOME=/usr/lib/jvm/java-21-openjdk ./gradlew --no-daemon :desktop:createDistributable :desktop:replaceLinuxLauncher
 }
 
 package() {
-    nemu/packaging/linux/package.sh tree "$pkgdir"
+    cd nemu
+    install -d "$pkgdir/opt" "$pkgdir/usr/bin"
+    cp -r app/desktop/build/compose/binaries/main/app/nemu "$pkgdir/opt/nemu"
+    ln -s /opt/nemu/bin/nemu "$pkgdir/usr/bin/nemu"
+    install -Dm644 packaging/flatpak/eu.depau.nemu.desktop "$pkgdir/usr/share/applications/eu.depau.nemu.desktop"
+    install -Dm644 packaging/nemu.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/eu.depau.nemu.svg"
 }

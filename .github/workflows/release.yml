@@ -1,5 +1,6 @@
-# The app for Android as a release, which Obtainium and others follow. Started by hand on main, when `versionName` and
-# `versionCode` are raised and docs/releases/VERSION.md says what is new. It makes a draft; publish it when it was tried.
+# The app for Android and the packages for computers, together in one draft. Started by hand on
+# main, when `versionName` and `versionCode` are raised and docs/releases/VERSION.md says what
+# is new. It makes a draft; publish it when it was tried.
 name: release
 
 on:
@@ -12,6 +13,13 @@ permissions:
 concurrency: release
 
 jobs:
+  # The packages of this commit, built and smoked the same way as a test run.
+  packages:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/packages.yml
+    permissions: { contents: read }
+
+  # The APK, and the draft both jobs attach to.
   android:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -59,7 +67,7 @@ jobs:
           "$tools/aapt2" dump badging "$apk" | grep -q "versionName='$VERSION'"
           # No firmware: it would be in assets/firmware.
           if unzip -l "$apk" | grep -E 'assets/(firmware|bundled)|\.(mcusw|fls|image_|ppm_)'; then exit 1; fi
-          gzip -c app/android/build/outputs/mapping/release/mapping.txt > "mapping-$VERSION.txt.gz"
+          gzip -c app/android/build/outputs/mapping.txt > "mapping-$VERSION.txt.gz"
       # What makes the traces in problem reports readable. Without a project at Sentry there are none.
       - if: startsWith(vars.SENTRY_DSN, 'https://')
         env:
@@ -75,3 +83,22 @@ jobs:
             --title "Nemu $VERSION" --notes-file "docs/releases/$VERSION.md"
       - if: always()
         run: rm -f "$RUNNER_TEMP/nemu.p12" ~/.gradle/gradle.properties
+
+  # A computer that GitHub does not have at the moment holds up nothing: its package is missing then.
+  attach:
+    if: ${{ !cancelled() && needs.android.result == 'success' }}
+    needs: [packages, android]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: 'nemu-*', path: packages, merge-multiple: true }
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^ *versionName = "\(.*\)"/\1/p' app/android/build.gradle.kts)
+          cd packages
+          sums=$(sha256sum -- *)
+          echo "$sums" | tee SHA256SUMS
+          gh release upload "v$version" * --clobber --repo "$GITHUB_REPOSITORY"

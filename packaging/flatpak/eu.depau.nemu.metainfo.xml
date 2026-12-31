@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+	<id>eu.depau.nemu</id>
+	<name>Nemu</name>
+	<summary>Emulator of old Nokia phones</summary>
+	<metadata_license>CC0-1.0</metadata_license>
+	<project_license>GPL-3.0-or-later</project_license>
+	<description>
+		<p>
+			Nemu runs the original firmware of old Nokia phones, the 3310 and the 2700 classic: calls,
+			messages, tones and games as on the phone.
+		</p>
+		<p>The firmware is not included.</p>
+	</description>
+	<launchable type="desktop-id">eu.depau.nemu.desktop</launchable>
+	<url type="homepage">https://github.com/depau/nemu</url>
+	<url type="bugtracker">https://github.com/depau/nemu/issues</url>
+	<developer id="eu.depau">
+		<name>Davide Depau</name>
+	</developer>
+	<categories>
+		<category>Game</category>
+		<category>Emulator</category>
+	</categories>
+	<content_rating type="oars-1.1" />
+	<releases>
+		<release version="@VERSION@" date="@DATE@" />
+	</releases>
+</component>

@@ -7,6 +7,7 @@ activity = "1.13.1"
 navigation-event = "1.1.0"
 test-runner = "1.7.0"
 sentry = "8.61.0"
+nucleus = "3.0.10"
 
 [libraries]
 runtime = { module = "org.jetbrains.compose.runtime:runtime", version.ref = "compose" }
@@ -32,3 +33,4 @@ compose-compiler = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "
 compose = { id = "org.jetbrains.compose", version.ref = "compose" }
 android-app = { id = "com.android.application", version.ref = "agp" }
 android-library = { id = "com.android.kotlin.multiplatform.library", version.ref = "agp" }
+nucleus = { id = "dev.nucleusframework", version.ref = "nucleus" }

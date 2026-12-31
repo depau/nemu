@@ -20,11 +20,11 @@ Core idea: **one emulator, phones as data** (memory maps, LCD geometry, keypad m
 - **Android** (10 or newer, 64-bit ARM): add `https://github.com/depau/nemu` in [Obtainium](https://obtainium.imranr.dev), or take the APK from the [releases](https://github.com/depau/nemu/releases). Obtainium also brings the updates.
 - **In a browser**, without installing anything: [depau.github.io/nemu/app](https://depau.github.io/nemu/app/)
 
-There are no packages for computers yet; build them yourself.
+For computers, the [releases](https://github.com/depau/nemu/releases) have packages from 0.5.0 on:
 
-- **Arch Linux:** `cd packaging/arch && makepkg -si`
-- **Debian, Ubuntu, Fedora:** the workflow `packages` makes a `.deb` and an `.rpm`, for systems with glibc 2.39 or newer. By hand: `./gradlew :desktop:createDistributable` in `app`, then `packaging/linux/package.sh deb .`
-- **Windows, macOS:** the same workflow makes an `.msi` and a `.dmg`. Nobody has tried them yet.
+- **Linux:** a `.flatpak`, an AppImage, and a `.deb` and an `.rpm` for systems with glibc 2.39 or newer, for x86-64 and ARM64. By hand: `./gradlew :desktop:packageAppImage` (also `packageDeb`, `packageRpm`, `packageTar`) in `app`.
+- **Windows:** an `.msi` and a `.zip`. By hand: `./gradlew :desktop:packageMsi` in `app`.
+- **macOS:** a `.dmg` and a `.zip`, for Apple Silicon and Intel. By hand: `./gradlew :desktop:packageDmg` in `app`.
 
 The phones stay in `~/.local/share/nemu` when a package is removed.
 

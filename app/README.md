@@ -9,6 +9,16 @@ needs its NDK, version 29.0.14206865, and can only be built on Linux x86-64. Rus
     ./gradlew :android:assembleRelease      # android/build/outputs/apk/release
     ./gradlew :web:wasmJsBrowserDistribution    # web/build/dist/wasmJs/productionExecutable
 
+## Packages for computers
+
+`./gradlew :desktop:packageDistributionForCurrentOS` builds every format of this system, or one
+format with its own task: `packageAppImage`, `packageDeb`, `packageRpm`, `packageTar` on Linux,
+`packageMsi`, `packageZip` on Windows, `packageDmg`, `packageZip` on macOS. They land in
+`desktop/build/compose/binaries/main/<format>/` with names like `nemu-VERSION-linux-x86_64.AppImage`.
+The Msi needs the WiX toolset that jpackage looks for and the formats but Linux's need the Node.js
+that the build downloads by itself. Like the release workflow, these packages are without firmware;
+a build with `nemu.firmware` must never leave the computer it was made on.
+
 How to serve the web version, and what it cannot do: `../crates/nemu-jni/web/README.md`. `shared/src/hostMain` is what runs the
 phones, compiled for Java and again for the web, where the functions of `Native` are suspended: nothing in it may be Java's, and
 calls that may take a moment stay inside `slowly { }`.
