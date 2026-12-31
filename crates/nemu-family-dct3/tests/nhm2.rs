@@ -266,6 +266,41 @@ fn the_home_screen_shows_a_missed_call_and_an_unread_text() {
     assert_eq!((phone.reboots(), phone.powered_off()), (0, false));
 }
 
+/// The silent profile keeps a call still: the ringing melody that played in General does not,
+/// and the phone notes the switch.
+#[test]
+fn the_silent_profile_mutes_the_ring() {
+    let Some(mut phone) = phone() else { return };
+    phone.insert_fake_sim(None);
+    phone.set_first_clock(1_798_461_240); // 12:34
+    phone.start_network(nemu_family_dct3::Network::default());
+    phone.set_outputs(true);
+    phone.run(20_000 * MS).unwrap();
+    // In General, a call rings its melody.
+    phone.with_cell(|cell| { cell.call("12345"); }).unwrap();
+    phone.run(8000 * MS).unwrap();
+    let ringing = phone.take_outputs();
+    assert!(ringing.iter().any(|e| matches!(e.output, nemu_core::Output::Wave { .. })), "{ringing:?}");
+    phone.with_cell(|cell| cell.hang_up(nemu_gsm::cause::AWAY)).unwrap();
+    phone.run(8000 * MS).unwrap();
+    tap(&mut phone, "soft_right", 3000); // Exit the missed-call note
+    phone.take_outputs();
+    // Menu, 3: the profile list. Down to Silent, Select, Activate.
+    for (key, after) in [("soft_left", 1500), ("3", 1500), ("down", 1000), ("soft_left", 1500), ("soft_left", 2500)] {
+        tap(&mut phone, key, after);
+    }
+    let note = phone.lcd().to_string();
+    assert!(note.contains("██   ██ ▄█▀▀█▄ ▀██▀ ██ ██  ██  ▀▀▀█▄ ▀██▀ ▄█▀▀█▄ ▄█▀▀██"), "activated: {note}");
+    assert!(note.contains("██  ██ ██▀▀▀ ██  ██  ██  ██ ██ ██  ██  ██"), "{note}");
+    phone.take_outputs();
+    // The same call now rings no melody.
+    phone.with_cell(|cell| { cell.call("12345"); }).unwrap();
+    phone.run(8000 * MS).unwrap();
+    let silent = phone.take_outputs();
+    assert!(silent.iter().all(|e| !matches!(e.output, nemu_core::Output::Wave { .. })), "{silent:?}");
+    assert_eq!((phone.reboots(), phone.powered_off()), (0, false));
+}
+
 /// The serial port: a GET HW/SW frame makes the phone acknowledge and tell its firmware version,
 /// exactly as the 3310 does; the bare get-datetime frame draws only the same acknowledgment.
 #[test]
