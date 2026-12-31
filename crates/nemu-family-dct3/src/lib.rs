@@ -666,6 +666,15 @@ pub fn mend_charging(board: &Board, flash: &mut [u8]) -> bool {
     let Some((firmware, settings)) = flash.split_at_mut_checked(board.settings.start) else { return false };
     settings::mend_charging(settings, board.settings.size, firmware)
 }
+/// Put a file into the Java storage of a phone that is switched off, as its own file writer would:
+/// the directories of the path that do not exist, the file's name and bytes, and the table that
+/// says which bytes belong to which name. `flash` is the whole chip, as [`Dct3Machine::flash`]
+/// gives it and [`Dct3Machine::new`] takes it. False, and nothing written, if the phone's
+/// catalogue is not as the firmware keeps it, or the path is not that of a new file under /PMM.
+pub fn install_file(board: &Board, flash: &mut [u8], path: &str, content: &[u8]) -> bool {
+    let Some((_, settings)) = flash.split_at_mut_checked(board.settings.start) else { return false };
+    settings::install(settings, board.settings.size, path, content)
+}
 
 /// What a restored phone believes, as at a normal start: whether its settings know how to
 /// charge. The flash array holds little-endian words, so the bytes of the settings are turned

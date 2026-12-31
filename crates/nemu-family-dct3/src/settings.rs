@@ -93,6 +93,168 @@ pub(crate) fn catalog(size: usize) -> Option<[u8; 0xB4]> {
     saved[53..179].copy_from_slice(&picture[8..134]);
     Some(saved)
 }
+/// A name record of the catalogue, the 0x91 kind: which one of its kind it is, where it is,
+/// whether it is a directory, its parent (0xFFFF the root) and its children [H, v5.06c].
+struct Name { at: usize, instance: u16, dir: bool, parent: u16, children: Vec<u16> }
+
+/// Walk the record chain that [`catalog`] begins and say what it holds: the current name
+/// records with their names, the current table of file bytes, where a new record would go,
+/// and every instance in use of the file kinds, dead versions included. None if a record is
+/// not as the firmware writes them.
+fn catalogue(settings: &[u8]) -> Option<(Vec<(String, Name)>, Option<(usize, Vec<u8>)>, usize, [Vec<u16>; 2])> {
+    let mut names = Vec::new();
+    let mut table = None;
+    let mut used = [Vec::new(), Vec::new()];
+    let mut at = 0x20;
+    while let Some((&live, rest)) = settings.get(at..).and_then(|s| s.split_first()) {
+        if live == 0xFF {
+            break;
+        }
+        let (kind, instance, tag, length) = (*rest.first()?, u16::from_be_bytes(rest.get(1..3)?.try_into().ok()?), rest[3], u16::from_be_bytes(rest.get(7..9)?.try_into().ok()?) as usize);
+        let bytes = settings.get(at + 12..at + 12 + length)?;
+        if tag != 0x55 {
+            return None;
+        }
+        if (0x90..=0x91).contains(&kind) {
+            used[usize::from(kind - 0x90)].push(instance);
+        }
+        // only the current versions count: bit 0x40 of the live byte says which [H]
+        if kind == 0x91 && live & 0x40 != 0 {
+            let length = usize::from(u16::from_be_bytes(bytes.get(0..2)?.try_into().ok()?));
+            let name = bytes.get(2..2 + 2 * length)?;
+            let name = String::from_utf16(&name.chunks_exact(2).map(|chunk| u16::from_be_bytes([chunk[0], chunk[1]])).collect::<Vec<_>>()).ok()?;
+            let meta = bytes.get(2 + 2 * length..)?;
+            let (dir, parent) = (meta.get(19)? == &2, u16::from_be_bytes(meta.get(22..24)?.try_into().ok()?));
+            let children = usize::try_from(u32::from_be_bytes(meta.get(32..36)?.try_into().ok()?).saturating_sub(8) / 4).ok()?;
+            let children = (0..children).map(|i| Some(u16::from_be_bytes(meta.get(36 + 4 * i + 2..36 + 4 * i + 4)?.try_into().ok()?))).collect::<Option<Vec<u16>>>()?;
+            names.push((name, Name { at, instance, dir, parent, children }));
+        }
+        if kind == 0x8f && live & 0x40 != 0 {
+            table = Some((at, bytes.to_vec()));
+        }
+        at += 12 + length;
+    }
+    Some((names, table, at, used))
+}
+/// The bytes of a name record: the name twice the ASCII length, then the fixed part that
+/// v5.06c writes [H]. `data` is the instance of the record with the file's bytes, kept at
+/// that number's own place; `system` marks the directories the firmware makes itself.
+fn named(name: &str, dir: bool, root: bool, parent: u16, system: bool, data: Option<u8>, children: &[u16]) -> Vec<u8> {
+    let mut meta = [0x07, 0x6C, 1, 1, 1, 1, 1].to_vec();
+    meta.extend([0; 12]);
+    if let Some(d) = data {
+        meta[12 + usize::from(d)] = d;
+    }
+    meta.push(u8::from(dir) + 1);
+    meta.extend(if root { 0x0FFFu16 } else { 1u16 }.to_be_bytes());
+    meta.extend(parent.to_be_bytes());
+    meta.extend(u16::from(system).to_be_bytes());
+    meta.extend([0, 0]);
+    meta.extend(if data.is_none() { [1, 0, 0, 0] } else { [0, 0, 0, 0] });
+    if dir {
+        meta.extend((8 + 4 * children.len() as u32).to_be_bytes());
+        meta.extend(3u32.to_be_bytes());
+        for &child in children {
+            meta.extend([0, 1]);
+            meta.extend(child.to_be_bytes());
+        }
+    }
+    [&(name.len() as u16).to_be_bytes()[..], &name.encode_utf16().flat_map(u16::to_be_bytes).collect::<Vec<u8>>(), &meta].concat()
+}
+
+/// One record with its 12-byte header, as [`catalog`]'s doc comment has it, at `at`.
+fn record(kind: u8, instance: u16, at: usize, data: &[u8]) -> Vec<u8> {
+    [&[0xF4, kind], &instance.to_be_bytes()[..], &[0x55, 0xFF, 0xFF, 0xFF],
+        &(data.len() as u16).to_be_bytes(), &((at + 12 + data.len()) as u16).to_be_bytes(), data].concat()
+}
+
+/// Put a file into the phone's Java storage while it is off, as the firmware's own file writer
+/// does [H, v5.06c]: a name record for every part of the path that does not exist yet, new
+/// versions of the directories that gain a child and of the table that says which bytes belong
+/// to which name, the file's name record, and its bytes. `settings` is all the flash of the
+/// settings on, `path` a file under /PMM whose parts are ASCII. False, and nothing written, if
+/// the catalogue is not as the firmware keeps it, the path is not that of a new file, or the
+/// 64 KiB it lives in have no room.
+pub(crate) fn install(settings: &mut [u8], size: usize, path: &str, content: &[u8]) -> bool {
+    if size != 0x1390 || settings.get(6..12) != Some(&b"PMMCAT"[..]) || content.is_empty() {
+        return false;
+    }
+    let Some(rest) = path.strip_prefix("/PMM/") else { return false };
+    let parts: Vec<&str> = rest.split('/').collect();
+    if parts.len() < 2 || parts.iter().any(|part| part.is_empty() || !part.is_ascii() || part.len() > 60) {
+        return false;
+    }
+    let Some((names, table, end, mut used)) = catalogue(settings) else { return false };
+    // The firmware's Java tree has fixed places [H]: the marker file that says the preinstalled
+    // applications ran is 0, PMM 1, Java 2, MyApps 3 and JavaGames 4. It makes whichever are
+    // missing at the next start, whatever else is there, so the host never takes their numbers.
+    const PLACES: [(&str, u16); 4] = [("PMM", 1), ("Java", 2), ("MyApps", 3), ("JavaGames", 4)];
+    // the first instance of its kind that no record holds, dead versions included, from the
+    // first one the firmware leaves alone
+    fn free(used: &mut [Vec<u16>; 2], kind: usize, from: u16) -> Option<u16> {
+        let own = (from..).find(|instance| !used[kind].contains(instance))?;
+        used[kind].push(own);
+        Some(own)
+    }
+    // the directories of the path, the root first: found in the catalogue or made new, at the
+    // firmware's own place when it is one of those it makes itself
+    let mut dirs: Vec<(u16, u16, &str, Option<Name>)> = Vec::new();
+    let mut parent = 0xFFFF;
+    for &part in std::iter::once(&"PMM").chain(parts[..parts.len() - 1].iter()) {
+        let found = names.iter().find(|(name, record)| name == part && record.parent == parent && record.dir);
+        let old = found.map(|(_, record)| Name { at: record.at, instance: record.instance, dir: record.dir, parent: record.parent, children: record.children.clone() });
+        let Some(own) = (match &old {
+            Some(record) => Some(record.instance),
+            None => match PLACES.iter().find(|&&(fixed, _)| fixed == part) {
+                Some(&(_, place)) if !used[1].contains(&place) => { used[1].push(place); Some(place) }
+                Some(_) => return false,
+                None => free(&mut used, 1, 5),
+            },
+        }) else { return false };
+        dirs.push((parent, own, part, old));
+        parent = own;
+    }
+    let name = parts[parts.len() - 1];
+    if names.iter().any(|(found, record)| found == name && record.parent == parent) {
+        return false;
+    }
+    // the file's name and the record with its bytes; a name record keeps the number of its
+    // bytes' record at that number's own place, and the phone has six such places [H]
+    let Some(file) = free(&mut used, 1, 5) else { return false };
+    let Some(data) = free(&mut used, 0, 1).filter(|data| *data <= 5) else { return false };
+    // the new records: the directories, the file's name, its bytes, and the table
+    let mut out = Vec::new();
+    fn put(out: &mut Vec<u8>, end: usize, kind: u8, instance: u16, data: &[u8]) {
+        out.extend(record(kind, instance, end + out.len(), data));
+    }
+    for (i, &(parent, own, part, ref old)) in dirs.iter().enumerate() {
+        let child = dirs.get(i + 1).map_or(file, |next| next.1);
+        let system = part == "PMM" || matches!(part, "Java" | "MyApps" | "JavaGames");
+        let record = match old {
+            Some(old) => named(part, true, part == "PMM", old.parent, system, None, &old.children.iter().copied().chain([child]).collect::<Vec<_>>()),
+            None => named(part, true, part == "PMM", parent, system, None, &[child]),
+        };
+        put(&mut out, end, 0x91, own, &record);
+    }
+    put(&mut out, end, 0x91, file, &named(name, false, false, parent, false, Some(data as u8), &[]));
+    put(&mut out, end, 0x90, data, content);
+    let table_at = table.as_ref().map(|(at, _)| *at);
+    let mut table = table.map(|(_, bytes)| bytes).unwrap_or_default();
+    table.extend([0, 1, (file >> 8) as u8, file as u8, (data >> 8) as u8, data as u8, 0, 0]);
+    put(&mut out, end, 0x8f, 0, &table);
+    if end + out.len() >= 0x10000 || settings.len() < end + out.len() {
+        return false;
+    }
+    // the old versions of what changed lose the bit that makes them current [H]
+    for (_, _, _, ref old) in dirs.iter().filter(|(_, _, _, old)| old.is_some()) {
+        settings[old.as_ref().unwrap().at] &= !0x40;
+    }
+    if let Some(at) = table_at {
+        settings[at] &= !0x40;
+    }
+    settings[end..end + out.len()].copy_from_slice(&out);
+    true
+}
 
 /// Where in the EEPROM the firmware keeps something. It has a directory of 18 things: number, place,
 /// size and 0, each 16 bits \[H, all images but 5.13\]. `usual` is the place in 5.79.
