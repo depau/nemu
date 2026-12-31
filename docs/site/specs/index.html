@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Specs of the phones - Nemu</title>
+  <meta name="description" content="What Nemu knows about the hardware of each phone, and how sure it is.">
+  <meta name="theme-color" content="#f5b8d2">
+  <link rel="icon" href="../icon.svg" type="image/svg+xml">
+  <link rel="preload" href="../fonts/fredoka.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="../site.css">
+  <link rel="stylesheet" href="specs.css">
+  <script type="module" src="specs.js"></script>
+</head>
+<body>
+<!-- The phones and their files are filled in from models/ by .github/scripts/site.py. The rest is made in specs.js. -->
+<header class="pink">
+  <div class="top"><a class="name" href="../"><img src="../icon.svg" alt="">Nemu - Nokia emulator</a><nav aria-label="Main"><a href="https://github.com/depau/nemu">Source code</a></nav></div>
+  <div class="choice">
+    <h1 id="name">Specs of the phones</h1>
+    <div class="pick">
+      <nav aria-label="Phones"><ul id="phones">@PHONES@</ul></nav>
+      <label class="open"><input type="file" id="file" accept=".kdl"><span>Open a file</span></label>
+    </div>
+  </div>
+</header>
+
+<main>
+  <noscript><div class="plain"><p>This page needs JavaScript to read the files of the phones. You can read them yourself:</p><ul>@FILES@</ul></div></noscript>
+  <div id="message" aria-live="polite"></div>
+  <div id="phone" data-skins="@SKINS@" hidden></div>
+</main>
+<footer><a href="https://github.com/depau/nemu/blob/main/docs/phones-as-data.md">How to write such a file</a><a href="https://github.com/depau/nemu/issues">Report a fault</a><p>Not affiliated with Nokia</p></footer>
+</body>
+</html>

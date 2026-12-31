@@ -67,7 +67,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
       # The build has no firmware to take. This stops it if one gets in all the same: only these kinds of files.
       - name: check what would be published
-        run: "! find site -type f | grep -vE '\\.(css|html|ico|js|json|map|png|svg|ttf|txt|wasm|woff2)$'"
+        run: "! find site -type f | grep -vE '\\.(css|html|ico|js|json|kdl|map|png|svg|ttf|txt|wasm|woff2)$'"
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with: { path: site }
       - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
