@@ -332,8 +332,9 @@ impl Snapshot {
             let pages = (0..pages).map(|_| {
                 let start = word(bytes, &mut at)? as usize;
                 let len = word(bytes, &mut at)? as usize;
-                let end = start.checked_add(len).filter(|&end| end <= length)
-                    .ok_or("a RAM page is outside its window")?;
+                if start.checked_add(len).is_none_or(|end| end > length) {
+                    return Err("a RAM page is outside its window".into());
+                }
                 let page = bytes.get(at..at + len).ok_or("the RAM section ends in a page")?;
                 at += len;
                 Ok((start, Box::from(page)))

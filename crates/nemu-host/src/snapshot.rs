@@ -107,7 +107,7 @@ impl Phone {
 impl Runner {
     pub(super) fn save_snapshot_file(&self, phone: &Machine, input: &Input, percent: u32) -> Result<SnapshotInfo, SnapshotError> {
         let snapshot = self.snapshot(phone, input, percent).map_err(SnapshotError::Restore)?;
-        files::save(&self.storage, phone, &snapshot, &self.shared.frame.lock().unwrap(), false)
+        files::save(&self.storage, &self.shared, phone, &snapshot, &self.shared.frame.lock().unwrap(), false)
     }
 
     pub(super) fn prepare_source(&self, phone: &Machine, input: &Input, percent: u32, source: Source) -> Result<Prepared, SnapshotError> {
@@ -122,7 +122,7 @@ impl Runner {
         let candidate = self.prepare_restore(phone, &snapshot).map_err(SnapshotError::Restore)?;
         let undo = self.snapshot(phone, input, percent).map_err(SnapshotError::Restore)?;
         if !keep || !files::keep_automatic(&self.storage, &self.shared, &model)? {
-            files::save(&self.storage, phone, &undo, &self.shared.frame.lock().unwrap(), true)?;
+            files::save(&self.storage, &self.shared, phone, &undo, &self.shared.frame.lock().unwrap(), true)?;
         }
         Ok(Prepared { snapshot, candidate, undo, outcome })
     }

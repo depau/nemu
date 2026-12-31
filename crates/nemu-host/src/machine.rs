@@ -3,7 +3,6 @@
 use std::collections::VecDeque;
 use std::fs;
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 use nemu_core::Event;
@@ -28,7 +27,7 @@ pub(crate) fn local_time() -> u64 {
 }
 
 /// The flash of a first boot.
-fn first_flash(board: &nemu_family_rap::Board, files: &[PathBuf]) -> Result<std::sync::Arc<[u8]>, String> {
+pub(crate) fn first_flash(board: &nemu_family_rap::Board, files: &[PathBuf]) -> Result<std::sync::Arc<[u8]>, String> {
     let mut images = Vec::new();
     for path in files {
         let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -346,12 +345,6 @@ impl RapSnapshot {
 pub(crate) enum MachineSnapshot {
     Dct3(Dct3Snapshot),
     Rap(RapSnapshot),
-}
-
-impl MachineSnapshot {
-    pub(super) fn started(&self) -> bool {
-        match self { Self::Dct3(part) => part.started(), Self::Rap(part) => part.started() }
-    }
 }
 
 pub(crate) struct Machine {

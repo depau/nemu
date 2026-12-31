@@ -366,6 +366,8 @@ struct Shared {
     results: Mutex<Vec<Value>>,
     /// What the phone was booted with last, but without the internet once that is switched off.
     booted: Mutex<Option<(Settings, Arc<Model>)>>,
+    /// The flash of a first boot of the firmware, made once for the snapshot files.
+    flash_base: Mutex<Option<Arc<[u8]>>>,
     owner: Box<dyn Owner>,
     /// Counts the changes of status and frame. `None` = closed.
     changes: Mutex<Option<u64>>,
@@ -566,6 +568,7 @@ impl Phone {
             card: Mutex::new((card, files.card)),
             results: Mutex::default(),
             booted: Mutex::new(None),
+            flash_base: Mutex::new(None),
             owner,
             changes: Mutex::new(Some(1)),
             bell: Condvar::new(),

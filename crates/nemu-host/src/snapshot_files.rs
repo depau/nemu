@@ -16,10 +16,13 @@
 //! - Sections that a newer Nemu added are ignored by an old one; a missing section that the
 //!   model needs is an error. A section with a newer version makes the file unreadable until
 //!   a newer Nemu opens it, and an older version is answered by an explicit fresh boot.
-//! - The section kind `1` is the data itself. The kind `2` is defined but not written yet:
-//!   only the blocks of the flash that differ from a base capture named by its own SHA-256
-//!   digest, for a day when the flash is too big to write whole. It begins with the 32-byte
-//!   digest of the base, then alternating block index and the differing block's bytes.
+//! - The section kind `1` is the data itself. The kind `2` holds only the blocks of the
+//!   flash that differ from a base capture named by its own SHA-256 digest, for the phones
+//!   whose flash is too big to write whole. It begins with the 32-byte digest of the base,
+//!   then the number of blocks, then alternating block index and the differing block's
+//!   bytes. Only the flash section uses it; a file of the whole-flash 3310 never does.
+//!   The base is the flash of a first boot of the firmware the phone runs, made once per
+//!   start and kept in memory; a file made from another base says so and stays closed.
 //!
 //! The envelope and the storage section stay independent of device part versions, so
 //! metadata stays readable when an old device part cannot be converted and instead falls
@@ -48,6 +51,7 @@ const MAX_SECTIONS: usize = 32;
 
 /// Section kinds. `1` is the data itself, `2` is flash blocks differing from a base.
 const WHOLE: u8 = 1;
+const DIFFERED: u8 = 2;
 
 const STORAGE: &[u8; NAME] = b"storage\0\0\0\0\0";
 const MACHINE: &[u8; NAME] = b"machine\0\0\0\0\0";
@@ -65,6 +69,7 @@ pub enum SnapshotError {
     NotSupported,
     WrongPhone,
     WrongModel,
+    NeedsFirmware,
     NewerFormat,
     Damaged,
     Io(String),
@@ -80,6 +85,7 @@ impl fmt::Display for SnapshotError {
             Self::NotSupported => "Snapshots are not supported for this phone.",
             Self::WrongPhone => "This snapshot belongs to another phone.",
             Self::WrongModel => "This snapshot needs another phone model.",
+            Self::NeedsFirmware => "This snapshot needs the firmware it was made with.",
             Self::NewerFormat => "This snapshot needs a newer Nemu.",
             Self::Damaged => "This snapshot is damaged or incomplete.",
             Self::Io(reason) | Self::Restore(reason) => reason,
@@ -170,6 +176,11 @@ impl Section {
     fn whole(name: &[u8; NAME], version: u32, length: u64) -> Self {
         Self { name: *name, version, kind: WHOLE, length }
     }
+}
+
+/// Is this phone one whose flash section holds differing blocks against a first boot?
+fn is_rap(model: &Model) -> bool {
+    matches!(model.board, crate::model::Board::Rap(_))
 }
 
 /// The version of a JSON part, as the table records it, straight from its saved wrapper.
@@ -286,10 +297,22 @@ fn envelope(storage: &Storage, id: &str) -> Result<Envelope, SnapshotError> {
 /// The limits that the model puts on a section, so a small phone never allocates a big lie.
 /// The limits come from the model that runs now, never from the file.
 fn section_fits(model: &Model, section: &Section) -> bool {
+    let rap_base = is_rap(model).then(|| model).and_then(|m| match &m.board {
+        crate::model::Board::Rap(b) => Some(b),
+        _ => None,
+    });
+    let rap_block_count = |b: &nemu_family_rap::Board| b.flash_size().div_ceil(b.erase_block()) as u64;
     match (&section.name, section.kind) {
         (STORAGE, WHOLE) | (MACHINE, WHOLE) | (INPUT, WHOLE) | (SOUND, WHOLE) => section.length <= MAX_TEXT as u64,
-        (FLASH, WHOLE) => section.length as u64 <= pack_limit(model.flash_size() as u64),
-        (RAM, WHOLE) => section.length as u64 <= pack_limit(model.ram_size() as u64),
+        (FLASH, WHOLE) if rap_base.is_none() => section.length as u64 <= pack_limit(model.flash_size() as u64),
+        (FLASH, DIFFERED) => section.length as u64 <= match rap_base {
+            Some(b) => pack_limit(32 + 8 + 16 * rap_block_count(b)),
+            None => 0,
+        },
+        (RAM, WHOLE) => section.length as u64 <= pack_limit(match rap_base {
+            Some(b) => b.ram_size() as u64,
+            None => model.ram_size() as u64,
+        }),
         // from a later Nemu, and never opened
         _ => true,
     }
@@ -332,7 +355,50 @@ fn binary_section(name: &[u8; NAME], bytes: &[u8]) -> Result<(Section, Vec<u8>),
     Ok((Section::whole(name, 1, packed.len() as u64), packed))
 }
 
-pub(super) fn save(storage: &Storage, phone: &Machine, snapshot: &Snapshot, frame: &Frame, automatic: bool) -> Result<SnapshotInfo, SnapshotError> {
+/// One row of the table for the flash blocks that differ from the first boot's flash.
+/// The base's digest leads, so the reader refuses a file made from another one.
+fn diffed_section(digest: &[u8; DIGEST], flash: &[u8], base: &[u8], block: usize) -> Result<(Section, Vec<u8>), SnapshotError> {
+    let mut bytes = Vec::with_capacity(DIGEST + 8 + flash.len() / block * 9);
+    bytes.extend_from_slice(digest);
+    let count = flash.len().div_ceil(block);
+    bytes.extend_from_slice(&(count as u64).to_le_bytes());
+    for (index, whole) in flash.chunks(block).enumerate() {
+        let start = index * block;
+        if base.get(start..start + whole.len()) != Some(whole) {
+            bytes.extend_from_slice(&(start as u64).to_le_bytes());
+            bytes.extend_from_slice(whole);
+        }
+    }
+    let packed = pack(&bytes)?;
+    Ok((Section { name: *FLASH, version: 1, kind: DIFFERED, length: packed.len() as u64 }, packed))
+}
+
+/// The blocks of a differed flash section, applied over `base`. A wrong digest is not
+/// damage: the file was made from another firmware's first boot and only says so.
+fn apply_differed(packed: &[u8], base: &[u8], block: usize) -> Result<Vec<u8>, SnapshotError> {
+    let bytes = unpack(packed, pack_limit(base.len() as u64))?;
+    let mut rest = &bytes[..];
+    let (digest, _) = rest.split_at(DIGEST.min(rest.len()));
+    if digest != &Sha256::digest(base)[..] { return Err(SnapshotError::NeedsFirmware); }
+    let word = |rest: &mut &[u8]| -> Result<u64, SnapshotError> {
+        let (word, tail) = rest.split_at(8.min(rest.len()));
+        if word.len() != 8 { return Err(SnapshotError::Damaged); }
+        *rest = tail;
+        Ok(u64::from_le_bytes(word.try_into().unwrap()))
+    };
+    let count = word(&mut rest)? as usize;
+    let mut flash = base.to_vec();
+    for _ in 0..count {
+        let start = word(&mut rest)? as usize;
+        let end = start.checked_add(block).filter(|&end| end <= flash.len()).ok_or(SnapshotError::Damaged)?;
+        let (piece, tail) = rest.split_at(end - start);
+        flash[start..end].copy_from_slice(piece);
+        rest = tail;
+    }
+    if rest.is_empty() { Ok(flash) } else { Err(SnapshotError::Damaged) }
+}
+
+pub(super) fn save(storage: &Storage, shared: &Arc<Shared>, phone: &Machine, snapshot: &Snapshot, frame: &Frame, automatic: bool) -> Result<SnapshotInfo, SnapshotError> {
     let _held = storage.hold();
     let owner = identity(storage, true)?;
     let at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos();
@@ -343,35 +409,61 @@ pub(super) fn save(storage: &Storage, phone: &Machine, snapshot: &Snapshot, fram
         format!("{at:016x}-{}", random.map(|v| format!("{v:02x}")).concat())
     };
     let data = &snapshot.0.data;
-    let crate::machine::MachineSnapshot::Dct3(dct3) = &data.machine else {
-        // Files of the 2700 are written by the part of the saver that knows their layout.
-        return Err(SnapshotError::NotSupported);
+    // The storage description names the phone model, and the bigger memories become their
+    // own sections: the flash of a 3310 whole, the flash of a 2700 as the blocks that
+    // differ from a first boot, and the RAM as the sparse windows either family uses.
+    let (stable, machine, binary): (StableStorage, Vec<u8>, Vec<(Section, Vec<u8>)>) = match (&data.machine, &shared.owner.model().map_err(SnapshotError::Restore)?.board) {
+        (crate::machine::MachineSnapshot::Dct3(dct3), crate::model::Board::Dct3(_board)) => {
+            let (flash, rest) = phone.machine.saved();
+            let stable = StableStorage {
+                version: 1,
+                model: dct3.core.identity().id.clone(),
+                fake_sim: data.sim,
+                fake_network: data.network,
+                sim: rest.sim, clock: rest.rtc,
+            };
+            let mut core = dct3.core.clone();
+            let ram = core.take_ram();
+            let machine = serde_json::to_vec(&Dct3SnapshotPart {
+                started: dct3.started(), percent: data.percent, device: data.device, core,
+            }).map_err(|_| SnapshotError::Damaged)?;
+            let binary = vec![
+                binary_section(FLASH, &flash)?,
+                binary_section(RAM, &ram)?,
+            ];
+            (stable, machine, binary)
+        }
+        (crate::machine::MachineSnapshot::Rap(rap), crate::model::Board::Rap(board)) => {
+            let (flash, rest) = phone.machine.saved();
+            let stable = StableStorage {
+                version: 1,
+                model: board.model.clone(),
+                fake_sim: data.sim,
+                fake_network: data.network,
+                sim: rest.sim, clock: rest.rtc,
+            };
+            let mut core = rap.core.clone();
+            let ram = nemu_family_rap::Snapshot::encode_ram(&core.take_ram());
+            let machine = serde_json::to_vec(&RapSnapshotPart {
+                started: rap.started(), percent: data.percent, device: data.device, core,
+            }).map_err(|_| SnapshotError::Damaged)?;
+            let base = flash_base(shared, board)?;
+            let digest: [u8; DIGEST] = Sha256::digest(&base).into();
+            let binary = vec![
+                diffed_section(&digest, &flash, &base, board.erase_block())?,
+                binary_section(RAM, &ram)?,
+            ];
+            (stable, machine, binary)
+        }
+        _ => return Err(SnapshotError::WrongModel),
     };
-    let (flash, rest) = phone.machine.saved();
-    let stable = StableStorage {
-        version: 1,
-        model: dct3.core.identity().id.clone(),
-        fake_sim: data.sim,
-        fake_network: data.network,
-        sim: rest.sim, clock: rest.rtc,
-    };
-    // The big memories leave the descriptions and become their own binary sections, so the
-    // flash is never a JSON list and the RAM is never text. The input and sound parts stay
-    // with the machine in the host's Data, and each becomes its own section here.
-    let mut core = dct3.core.clone();
-    let ram = core.take_ram();
     let parts = [
         json_section(STORAGE, &serde_json::to_vec(&stable).map_err(|_| SnapshotError::Damaged)?)?,
-        json_section(MACHINE, &serde_json::to_vec(&Dct3SnapshotPart {
-            started: dct3.started(), percent: data.percent, device: data.device, core,
-        }).map_err(|_| SnapshotError::Damaged)?)?,
+        json_section(MACHINE, &machine)?,
         json_section(INPUT, &serde_json::to_vec(&data.input).map_err(|_| SnapshotError::Damaged)?)?,
         json_section(SOUND, &serde_json::to_vec(&data.mixer).map_err(|_| SnapshotError::Damaged)?)?,
     ];
-    let binary = [
-        binary_section(FLASH, &flash)?,
-        binary_section(RAM, &ram)?,
-    ];
+    let binary = &binary;
     if display_bad(frame) { return Err(SnapshotError::Damaged); }
     let directory = storage.folder().join(DIRECTORY);
     fs::create_dir_all(&directory)?;
@@ -398,6 +490,29 @@ struct Dct3SnapshotPart {
 }
 
 nemu_core::snapshot_part!(machine_core, nemu_family_dct3::Snapshot, "MachineCorePart", 1);
+
+/// The machine section of the other family, in the same shape with its own name and core.
+#[derive(Serialize, Deserialize)]
+struct RapSnapshotPart {
+    started: bool,
+    percent: u32,
+    device: crate::device::Shown,
+    #[serde(with = "rap_core")]
+    core: nemu_family_rap::Snapshot,
+}
+
+nemu_core::snapshot_part!(rap_core, nemu_family_rap::Snapshot, "RapMachineCorePart", 1);
+
+/// The flash of a first boot of the firmware this phone runs, built once and kept for the
+/// life of the phone: every capture of it is a set of blocks that differ from here.
+fn flash_base(shared: &Arc<Shared>, board: &nemu_family_rap::Board) -> Result<Arc<[u8]>, SnapshotError> {
+    let mut held = shared.flash_base.lock().map_err(|_| SnapshotError::Restore("The phone is closing.".into()))?;
+    if let Some(base) = held.as_ref() { return Ok(base.clone()); }
+    let files = shared.owner.firmware().map_err(SnapshotError::Restore)?;
+    let base: Arc<[u8]> = Arc::from(crate::machine::first_flash(board, &files).map_err(|e| SnapshotError::Restore(format!("The firmware is damaged. {e}")))?);
+    *held = Some(base.clone());
+    Ok(base)
+}
 
 /// One pass writes the header, picture, table and every section, then the digest over all.
 fn write_file(target: &Path, owner: [u8; 16], at: u64, automatic: bool, frame: &Frame,
@@ -451,9 +566,14 @@ fn decode(envelope: &Envelope, owner: [u8; 16], shared: &Arc<Shared>, model: &Mo
     if envelope.format > FORMAT { return Err(SnapshotError::NewerFormat); }
     if envelope.format != FORMAT { return Err(SnapshotError::Damaged); }
     // A kind this Nemu does not read comes from a newer Nemu, so the file waits for it.
-    if envelope.sections.iter().any(|s| s.kind != WHOLE) { return Err(SnapshotError::NewerFormat); }
+    // The differ kind belongs to the flash section of the other family only.
+    let wrong_kind = |s: &Section| match (&model.board, &s.name, s.kind) {
+        (crate::model::Board::Rap(_), FLASH, DIFFERED) => false,
+        (_, _, WHOLE) => false,
+        _ => true,
+    };
+    if envelope.sections.iter().any(wrong_kind) { return Err(SnapshotError::NewerFormat); }
     if envelope.owner != owner { return Err(SnapshotError::WrongPhone); }
-    let Board::Dct3(board) = &model.board else { return Err(SnapshotError::WrongModel); };
     for section in &envelope.sections {
         if !section_fits(model, section) { return Err(SnapshotError::Damaged); }
     }
@@ -462,11 +582,25 @@ fn decode(envelope: &Envelope, owner: [u8; 16], shared: &Arc<Shared>, model: &Mo
     if storage_section.version != 1 { return Err(SnapshotError::Damaged); }
     let storage: StableStorage = serde_json::from_slice(
         &unpack(envelope.packed(STORAGE)?, MAX_TEXT as u64)?).map_err(|_| SnapshotError::Damaged)?;
-    if storage.model != board.model { return Err(SnapshotError::WrongModel); }
+    let board_model = |b: &crate::model::Board| match b {
+        crate::model::Board::Dct3(b) => b.model.clone(),
+        crate::model::Board::Rap(b) => b.model.clone(),
+    };
+    if storage.model != board_model(&model.board) { return Err(SnapshotError::WrongModel); }
     let machine_section = envelope.one(MACHINE)?;
     if machine_section.is_some_and(|s| s.version > part_version(MACHINE)) { return Err(SnapshotError::NewerFormat); }
-    let (machine, outcome, percent, device) = match machine_section {
-        Some(section) if section.version == part_version(MACHINE) => {
+    let whole_flash = |envelope: &Envelope, model: &Model, base: Option<&[u8]>, block: usize| -> Result<Vec<u8>, SnapshotError> {
+        let section = envelope.one(FLASH)?.ok_or(SnapshotError::Damaged)?;
+        match (section.kind, base) {
+            (WHOLE, None) => unpack(envelope.packed(FLASH)?, model.flash_size() as u64),
+            (DIFFERED, Some(base)) => apply_differed(envelope.packed(FLASH)?, base, block),
+            (DIFFERED, None) | (WHOLE, Some(_)) => Err(SnapshotError::Damaged),
+            _ => Err(SnapshotError::NewerFormat),
+        }
+    };
+    let (machine, outcome, percent, device) = match (&model.board, machine_section) {
+        // A machine section this Nemu can read gives the saved run back whole.
+        (crate::model::Board::Dct3(board), Some(section)) if section.version == part_version(MACHINE) => {
             let part: Dct3SnapshotPart = serde_json::from_slice(
                 &unpack(envelope.packed(MACHINE)?, MAX_TEXT as u64)?).map_err(|_| SnapshotError::Damaged)?;
             let mut part = part;
@@ -480,13 +614,34 @@ fn decode(envelope: &Envelope, owner: [u8; 16], shared: &Arc<Shared>, model: &Mo
             (crate::machine::MachineSnapshot::Dct3(crate::machine::Dct3Snapshot::new(part.core, part.started)),
                 RestoreOutcome::Resumed, part.percent, part.device)
         }
+        (crate::model::Board::Rap(board), Some(section)) if section.version == part_version(MACHINE) => {
+            let part: RapSnapshotPart = serde_json::from_slice(
+                &unpack(envelope.packed(MACHINE)?, MAX_TEXT as u64)?).map_err(|_| SnapshotError::Damaged)?;
+            let mut part = part;
+            let ram = nemu_family_rap::Snapshot::decode_ram(&unpack(envelope.packed(RAM)?, board.ram_size() as u64)?)
+                .map_err(|_| SnapshotError::Damaged)?;
+            let base = flash_base(shared, board)?;
+            let flash = whole_flash(envelope, model, Some(&base), board.erase_block())?;
+            part.core.install_flash(Arc::from(flash), Vec::new());
+            part.core.give_ram(ram);
+            if !part.core.fits(board) { return Err(SnapshotError::WrongModel); }
+            (crate::machine::MachineSnapshot::Rap(crate::machine::RapSnapshot::new(part.core, part.started)),
+                RestoreOutcome::Resumed, part.percent, part.device)
+        }
         // An older machine section, or one this Nemu cannot read, keeps only the storage
         // description: the phone restarts from the flash that the binary section holds.
-        _ => {
+        (board, _) => {
+            let flash = match board {
+                crate::model::Board::Rap(board) => {
+                    let base = flash_base(shared, board)?;
+                    whole_flash(envelope, model, Some(&base), board.erase_block())?
+                }
+                crate::model::Board::Dct3(_) => whole_flash(envelope, model, None, 0)?,
+            };
             let mut settings = shared.owner.settings().map_err(SnapshotError::Restore)?;
             settings.fake_sim = storage.fake_sim;
             settings.fake_network = storage.fake_network;
-            let saved = Saved { flash: unpack(envelope.packed(FLASH)?, model.flash_size() as u64)?, at: SystemTime::now(),
+            let saved = Saved { flash, at: SystemTime::now(),
                 rest: crate::storage::Rest { rtc: storage.clock, sim: storage.sim.clone() } };
             let candidate = Machine::new(model, Some(saved), || Err("The snapshot has no firmware.".into()), &settings, false, None, None)
                 .map_err(SnapshotError::Restore)?;
@@ -569,7 +724,13 @@ fn answer(envelope: &Envelope, model: &Model) -> Result<Option<SnapshotError>, S
     if envelope.format > FORMAT { return Ok(Some(SnapshotError::NewerFormat)); }
     if envelope.format != FORMAT { return Ok(Some(SnapshotError::Damaged)); }
     // A kind this Nemu does not read comes from a newer Nemu, so the file waits for it.
-    if envelope.sections.iter().any(|s| s.kind != WHOLE) { return Ok(Some(SnapshotError::NewerFormat)); }
+    // The differ kind belongs to the flash section of the other family only.
+    let wrong_kind = |s: &Section| match (&model.board, &s.name, s.kind) {
+        (crate::model::Board::Rap(_), FLASH, DIFFERED) => false,
+        (_, _, WHOLE) => false,
+        _ => true,
+    };
+    if envelope.sections.iter().any(wrong_kind) { return Ok(Some(SnapshotError::NewerFormat)); }
     for section in &envelope.sections {
         if !section_fits(model, section) { return Ok(Some(SnapshotError::Damaged)); }
     }
