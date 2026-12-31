@@ -59,7 +59,6 @@ internal fun TunePage(pages: Pages, store: Store, ways: Ways) {
     var sending by remember { mutableStateOf(false) }
     var playing by remember { mutableStateOf(false) }
     var sounding by remember { mutableIntStateOf(-1) }
-    val scope = rememberCoroutineScope()
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) {
         draft.refresh()
@@ -193,9 +192,7 @@ internal fun TunePage(pages: Pages, store: Store, ways: Ways) {
                     sending = false
                     pages.work(null, "The tune was not sent") {
                         store.sendTune(entry.id, tune.text())
-                        scope.launch {
-                            if (pages.snackbar.showSnackbar("Sent to ${entry.name}", "Open") == SnackbarResult.ActionPerformed) ways.open(entry)
-                        }
+                        pages.sent(entry.name) { ways.open(entry) }
                     }
                 }.heightIn(min = 64.dp).padding(vertical = 8.dp)) {
                     Text(entry.name, style = MaterialTheme.typography.bodyLarge)

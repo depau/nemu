@@ -203,7 +203,6 @@ internal fun sendSample(sample: Sample, entry: Entry, pages: Pages, store: Store
             is Sample.Picture -> if (sample.colour) withTemporary(sample.bytes) { store.sendPhoto(entry.id, it, "") }
                 else store.sendPicture(entry.id, sample.image.width, sample.image.height, sample.dots, "")
         }
-        if (store.running(entry.id)?.status?.state?.on == true) {
-            if (pages.snackbar.showSnackbar("Sent to ${entry.name}", "Open") == SnackbarResult.ActionPerformed) ways.open(entry)
-        } else pages.say("${entry.name} gets it when it starts")
+        if (store.running(entry.id)?.status?.state?.on == true) pages.sent(entry.name) { ways.open(entry) }
+        else pages.say("${entry.name} gets it when it starts")
     }

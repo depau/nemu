@@ -294,6 +294,14 @@ class Pages(first: Page, private val scope: CoroutineScope, preferences: Prefere
         scope.launch { snackbar.showSnackbar(text) }
     }
 
+    /** Says that [name] got something. It does not hold up [work], and leaves by itself. */
+    fun sent(name: String, open: () -> Unit) {
+        scope.launch {
+            if (snackbar.showSnackbar("Sent to $name", "Open", duration = androidx.compose.material3.SnackbarDuration.Long) ==
+                androidx.compose.material3.SnackbarResult.ActionPerformed) open()
+        }
+    }
+
     suspend fun arrived(message: Message) {
         val what = if (message.kind == "file") "sent a file to Nemu" else "sent a message to 6368"
         if (snackbar.showSnackbar("${message.name.ifEmpty { "Deleted phone" }} $what", "Show") ==
