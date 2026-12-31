@@ -32,6 +32,7 @@ pub mod board;
 pub mod ccont;
 mod dsp;
 mod fbus; // the DSP's serial service, see `dsp`
+mod java;
 mod flash;
 pub mod lcd;
 pub mod mad2;
@@ -657,6 +658,61 @@ impl Dct3Machine {
     /// [`Dct3Machine::set_outputs`] is on. Only the last 1024 events are kept.
     pub fn take_outputs(&mut self) -> VecDeque<Event> {
         self.hardware.borrow_mut().mad2.outputs.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+
+    /// Put a MIDlet suite into the phone's Java storage while it is off, as a user gets
+    /// one: the JAR and, beside it, the JAD. The name comes from the descriptor, and a
+    /// JAD is made from the JAR's manifest when there is none, so the manifest must be
+    /// stored, as most build tools leave it. A suite of the same name is replaced.
+    /// The name the suite went by, or None if the phone cannot take it.
+    pub fn install(&mut self, jar: &[u8], jad: Option<&[u8]>) -> Option<String> {
+        let (name, jad) = match jad {
+            Some(jad) => (java::attribute(jad, "MIDlet-Name")?, jad.to_vec()),
+            None => {
+                let manifest = java::manifest(jar)?;
+                let name = java::attribute(manifest, "MIDlet-Name")?;
+                (name.clone(), java::jad(manifest, &name, jar.len()))
+            }
+        };
+        if name.is_empty() || !name.is_ascii() || name.len() > 40 || name.contains('/') {
+            return None;
+        }
+        let mut flash = self.flash();
+        let size = self.board.settings.size;
+        let settings = &mut flash[self.board.settings.start..];
+        // a suite of that name comes out first, so that its files are replaced
+        settings::remove(settings, size, &name);
+        let path = format!("/PMM/Java/MyApps/{name}");
+        if !settings::install(settings, size, &format!("{path}/{name}.jar"), jar) || !settings::install(settings, size, &format!("{path}/{name}.jad"), &jad) {
+            return None;
+        }
+        self.reflash(flash);
+        Some(name)
+    }
+
+    /// The applications the phone would list under Applications, by name.
+    pub fn apps(&self) -> Vec<String> {
+        let flash = self.flash();
+        settings::apps(&flash[self.board.settings.start..], self.board.settings.size).unwrap_or_default()
+    }
+
+    /// Take a MIDlet suite out of the phone's Java storage while it is off. False, and
+    /// nothing written, if there is none of that name.
+    pub fn remove(&mut self, name: &str) -> bool {
+        let mut flash = self.flash();
+        let removed = settings::remove(&mut flash[self.board.settings.start..], self.board.settings.size, name);
+        if removed {
+            self.reflash(flash);
+        }
+        removed
+    }
+
+    /// The flash back in, in the word order the machine keeps it.
+    fn reflash(&mut self, mut flash: Vec<u8>) {
+        for word in flash.as_chunks_mut::<4>().0 {
+            word.reverse();
+        }
+        self.hardware.borrow_mut().flash.array.copy_from_slice(&flash);
     }
 }
 

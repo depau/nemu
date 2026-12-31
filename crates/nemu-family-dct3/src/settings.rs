@@ -97,15 +97,26 @@ pub(crate) fn catalog(size: usize) -> Option<[u8; 0xB4]> {
 /// whether it is a directory, its parent (0xFFFF the root) and its children [H, v5.06c].
 struct Name { at: usize, instance: u16, dir: bool, parent: u16, children: Vec<u16> }
 
-/// Walk the record chain that [`catalog`] begins and say what it holds: the current name
-/// records with their names, the current table of file bytes, where a new record would go,
-/// and every instance in use of the file kinds, dead versions included. None if a record is
-/// not as the firmware writes them.
-fn catalogue(settings: &[u8]) -> Option<(Vec<(String, Name)>, Option<(usize, Vec<u8>)>, usize, [Vec<u16>; 2])> {
+/// Where the catalogue lives: one of the 64 KiB areas of the settings, wherever the
+/// firmware last wrote its name. It moves to another one, keeping only the records that
+/// are current, when the start compacts a full catalogue, and the old area loses its name
+/// \[H, v5.06c: 0x370000 and 0x3E0000 seen\].
+fn area(settings: &[u8]) -> Option<usize> {
+    (0..settings.len().checked_sub(0x20)?).step_by(0x10000).find(|&at| settings.get(at + 6..at + 12) == Some(&b"PMMCAT"[..]))
+}
+
+/// What the record chain that [`catalog`] begins holds, from `base` on: the current name
+/// records with their names, the records with files' bytes and where each is, the current
+/// table of file bytes, where a new record would go, and every instance in use of the file
+/// kinds, dead versions included. None if a record is not as the firmware writes them.
+struct Catalogue { names: Vec<(String, Name)>, contents: Vec<(usize, u16)>, table: Option<(usize, Vec<u8>)>, end: usize, used: [Vec<u16>; 2] }
+
+fn catalogue(settings: &[u8], base: usize) -> Option<Catalogue> {
     let mut names = Vec::new();
+    let mut contents = Vec::new();
     let mut table = None;
     let mut used = [Vec::new(), Vec::new()];
-    let mut at = 0x20;
+    let mut at = base + 0x20;
     while let Some((&live, rest)) = settings.get(at..).and_then(|s| s.split_first()) {
         if live == 0xFF {
             break;
@@ -136,9 +147,12 @@ fn catalogue(settings: &[u8]) -> Option<(Vec<(String, Name)>, Option<(usize, Vec
         if kind == 0x8f && live & 0x40 != 0 {
             table = Some((at, bytes.to_vec()));
         }
+        if kind == 0x90 {
+            contents.push((at, instance));
+        }
         at += 12 + length;
     }
-    Some((names, table, at, used))
+    Some(Catalogue { names, contents, table, end: at, used })
 }
 /// The bytes of a name record: the name twice the ASCII length, then the fixed part that
 /// v5.06c writes [H]. `data` is the instance of the record with the file's bytes, kept at
@@ -177,10 +191,10 @@ fn record(kind: u8, instance: u16, at: usize, data: &[u8]) -> Vec<u8> {
 /// versions of the directories that gain a child and of the table that says which bytes belong
 /// to which name, the file's name record, and its bytes. `settings` is all the flash of the
 /// settings on, `path` a file under /PMM whose parts are ASCII. False, and nothing written, if
-/// the catalogue is not as the firmware keeps it, the path is not that of a new file, or the
-/// 64 KiB it lives in have no room.
+/// there is no live catalogue, the path is not that of a new file, or the 64 KiB area the
+/// catalogue lives in has no room.
 pub(crate) fn install(settings: &mut [u8], size: usize, path: &str, content: &[u8]) -> bool {
-    if size != 0x1390 || settings.get(6..12) != Some(&b"PMMCAT"[..]) || content.is_empty() {
+    if size != 0x1390 || content.is_empty() {
         return false;
     }
     let Some(rest) = path.strip_prefix("/PMM/") else { return false };
@@ -188,7 +202,8 @@ pub(crate) fn install(settings: &mut [u8], size: usize, path: &str, content: &[u
     if parts.len() < 2 || parts.iter().any(|part| part.is_empty() || !part.is_ascii() || part.len() > 60) {
         return false;
     }
-    let Some((names, table, end, mut used)) = catalogue(settings) else { return false };
+    let Some(base) = area(settings) else { return false };
+    let Some(Catalogue { names, table, end, mut used, .. }) = catalogue(settings, base) else { return false };
     // The firmware's Java tree has fixed places [H]: the marker file that says the preinstalled
     // applications ran is 0, PMM 1, Java 2, MyApps 3 and JavaGames 4. It makes whichever are
     // missing at the next start, whatever else is there, so the host never takes their numbers.
@@ -227,8 +242,9 @@ pub(crate) fn install(settings: &mut [u8], size: usize, path: &str, content: &[u
     let Some(data) = free(&mut used, 0, 1) else { return false };
     // the new records: the directories, the file's name, its bytes, and the table
     let mut out = Vec::new();
-    fn put(out: &mut Vec<u8>, end: usize, kind: u8, instance: u16, data: &[u8]) {
-        out.extend(record(kind, instance, end + out.len(), data));
+    // the record's end offset is from the area's own start, wherever it is
+    fn put(out: &mut Vec<u8>, end: usize, base: usize, kind: u8, instance: u16, data: &[u8]) {
+        out.extend(record(kind, instance, end + out.len() - base, data));
     }
     // the directories that gain a child; one that already lists it stays as it is
     let mut tombstones = Vec::new();
@@ -243,15 +259,15 @@ pub(crate) fn install(settings: &mut [u8], size: usize, path: &str, content: &[u
             tombstones.push(old.at);
         }
         let system = part == "PMM" || matches!(part, "Java" | "MyApps" | "JavaGames");
-        put(&mut out, end, 0x91, own, &named(part, true, part == "PMM", parent, system, None, &children));
+        put(&mut out, end, base, 0x91, own, &named(part, true, part == "PMM", parent, system, None, &children));
     }
-    put(&mut out, end, 0x91, file, &named(name, false, false, parent, false, Some(data), &[]));
-    put(&mut out, end, 0x90, data, content);
+    put(&mut out, end, base, 0x91, file, &named(name, false, false, parent, false, Some(data), &[]));
+    put(&mut out, end, base, 0x90, data, content);
     let table_at = table.as_ref().map(|(at, _)| *at);
     let mut table = table.map(|(_, bytes)| bytes).unwrap_or_default();
     table.extend([0, 1, (file >> 8) as u8, file as u8, (data >> 8) as u8, data as u8, 0, 0]);
-    put(&mut out, end, 0x8f, 0, &table);
-    if end + out.len() >= 0x10000 || settings.len() < end + out.len() {
+    put(&mut out, end, base, 0x8f, 0, &table);
+    if end + out.len() - base >= 0x10000 || settings.len() < end + out.len() {
         return false;
     }
     // the old versions of what changed lose the bit that makes them current [H]
@@ -261,6 +277,91 @@ pub(crate) fn install(settings: &mut [u8], size: usize, path: &str, content: &[u
     if let Some(at) = table_at {
         settings[at] &= !0x40;
     }
+    settings[end..end + out.len()].copy_from_slice(&out);
+    true
+}
+/// The applications the phone lists under Applications: the children of MyApps, as the
+/// firmware's own walker reads them \[H\]. None if the tree is not there.
+pub(crate) fn apps(settings: &[u8], size: usize) -> Option<Vec<String>> {
+    if size != 0x1390 {
+        return None;
+    }
+    let base = area(settings)?;
+    let catalogue = catalogue(settings, base)?;
+    let directory = |parent: u16, name: &str| {
+        catalogue.names.iter().find(|(found, record)| found == name && record.parent == parent && record.dir).map(|(_, record)| record)
+    };
+    let root = directory(0xFFFF, "PMM")?;
+    let java = directory(root.instance, "Java")?;
+    let myapps = directory(java.instance, "MyApps")?;
+    myapps.children.iter().map(|child| catalogue.names.iter().find(|(_, record)| record.instance == *child).map(|(found, _)| found.clone())).collect()
+}
+
+/// Take a suite out of the Java storage, as new versions of everything that names it:
+/// the directory of the suite and every file in it lose the bit that makes them current,
+/// MyApps lists the suite no more, and the table of file bytes loses its lines. False,
+/// and nothing written, if there is no suite of that name.
+pub(crate) fn remove(settings: &mut [u8], size: usize, name: &str) -> bool {
+    if size != 0x1390 {
+        return false;
+    }
+    let Some(base) = area(settings) else { return false };
+    let Some(catalogue) = catalogue(settings, base) else { return false };
+    let directory = |parent: u16, name: &str| {
+        catalogue.names.iter().find(|(found, record)| found == name && record.parent == parent && record.dir).map(|(_, record)| record)
+    };
+    let Some(root) = directory(0xFFFF, "PMM") else { return false };
+    let Some(java) = directory(root.instance, "Java") else { return false };
+    let Some(myapps) = directory(java.instance, "MyApps") else { return false };
+    let Some(suite) = catalogue.names.iter().find(|(found, record)| found == name && record.parent == myapps.instance && record.dir).map(|(_, record)| record) else {
+        return false;
+    };
+    // every name record under the suite, with the record of each file's bytes
+    let mut kill = vec![suite.at];
+    let mut files = Vec::new();
+    let mut dirs = vec![suite.instance];
+    while let Some(dir) = dirs.pop() {
+        for child in catalogue.names.iter().filter(|(_, record)| record.parent == dir).flat_map(|(_, record)| record.children.iter()) {
+            let Some((_, record)) = catalogue.names.iter().find(|(_, found)| found.instance == *child) else { continue };
+            kill.push(record.at);
+            if record.dir {
+                dirs.push(record.instance);
+            } else {
+                files.push(record.instance);
+                // the table of file bytes says which record holds this file's bytes
+                let data = catalogue.table.as_ref().and_then(|(_, table)| table.chunks_exact(8)
+                    .find(|entry| u16::from_be_bytes([entry[2], entry[3]]) == record.instance))
+                    .map(|entry| u16::from_be_bytes([entry[4], entry[5]]));
+                if let Some((at, _)) = data.and_then(|data| catalogue.contents.iter().find(|(_, instance)| *instance == data)) {
+                    kill.push(*at);
+                }
+            }
+        }
+    }
+    // new versions without the suite: MyApps, and the table of file bytes
+    let mut out = Vec::new();
+    fn put(out: &mut Vec<u8>, end: usize, base: usize, kind: u8, instance: u16, data: &[u8]) {
+        out.extend(record(kind, instance, end + out.len() - base, data));
+    }
+    let children = myapps.children.iter().copied().filter(|child| *child != suite.instance);
+    put(&mut out, catalogue.end, base, 0x91, myapps.instance, &named("MyApps", true, false, myapps.parent, true, None, &children.collect::<Vec<_>>()));
+    let table_at = catalogue.table.as_ref().map(|(at, _)| *at);
+    if let Some(table) = catalogue.table.as_ref().map(|(_, bytes)| bytes) {
+        let kept = table.chunks_exact(8).filter(|entry| !files.contains(&u16::from_be_bytes([entry[2], entry[3]]))).flatten().copied().collect::<Vec<u8>>();
+        put(&mut out, catalogue.end, base, 0x8f, 0, &kept);
+    }
+    if catalogue.end + out.len() - base >= 0x10000 || settings.len() < catalogue.end + out.len() {
+        return false;
+    }
+    for at in kill {
+        settings[at] &= !0x40;
+    }
+    // the old versions of MyApps and of the table lose the bit that makes them current
+    settings[myapps.at] &= !0x40;
+    if let Some(at) = table_at {
+        settings[at] &= !0x40;
+    }
+    let end = catalogue.end;
     settings[end..end + out.len()].copy_from_slice(&out);
     true
 }
