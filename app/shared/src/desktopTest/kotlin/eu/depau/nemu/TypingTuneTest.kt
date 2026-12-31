@@ -18,21 +18,27 @@ import kotlin.test.*
 
 @OptIn(ExperimentalTestApi::class)
 class TypingTuneTest {
-    /** The dots of the display, with the border that the app's picture of a 3310 has around them. */
+    /** The dots of the display, with the border that the app's picture has around them. */
     private fun picture(name: String): ImageBitmap {
         val dots = javaClass.getResourceAsStream("/composer/$name.png")!!.use { it.readBytes().decodeToImageBitmap() }
-        return ImageBitmap(92, 52).also {
+        return ImageBitmap(dots.width + 8, dots.height + 4).also {
             val canvas = Canvas(it)
             canvas.drawRect(0f, 0f, it.width.toFloat(), it.height.toFloat(), Paint().apply { color = Color.White })
             canvas.drawImage(dots, Offset(4f, 2f), Paint())
         }
     }
 
+    private fun read(screen: ComposerScreen, name: String) = composerReadout(picture(name), screen)
+
     @Test fun measuredReadoutsIncludeTheSavedTuneAndItsFirstNewNote() {
-        assertEquals(ComposerReadout(50, null, null), composerReadout(picture("empty")))
-        assertEquals(ComposerReadout(49, 4, 1), composerReadout(picture("first")))
-        assertEquals(ComposerReadout(48, 8, 3), composerReadout(picture("occupied")))
-        assertEquals(ComposerReadout(47, 8, 3), composerReadout(picture("appended")))
+        assertEquals(ComposerReadout(50, null, null), read(COMPOSER_3310, "empty"))
+        assertEquals(ComposerReadout(49, 4, 1), read(COMPOSER_3310, "first"))
+        assertEquals(ComposerReadout(48, 8, 3), read(COMPOSER_3310, "occupied"))
+        assertEquals(ComposerReadout(47, 8, 3), read(COMPOSER_3310, "appended"))
+        assertEquals(ComposerReadout(50, null, null), read(COMPOSER_3410, "3410-empty"))
+        assertEquals(ComposerReadout(49, 4, 1), read(COMPOSER_3410, "3410-first"))
+        assertEquals(ComposerReadout(49, 32, 2), read(COMPOSER_3410, "3410-short"))
+        assertEquals(ComposerReadout(41, 4, 1), read(COMPOSER_3410, "3410-third"))
     }
 
     /** Independent model of the phone's keys, including the length and octave that survive a pause. */

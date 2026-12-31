@@ -266,7 +266,7 @@ fun PhoneScreen(
         val taken = if (docked) with(LocalDensity.current) { (width - screen.panel.requireOffset()).toDp() } else 0.dp
         Column(Modifier.fillMaxSize().padding(end = taken)) {
             val state = phone.status.state
-            phone.typing?.takeIf { it.error == null }?.let { typing -> TypingCard(typing) { typing.stop(); phone.typing = null } }
+            phone.typing?.takeIf { it.error == null }?.let { typing -> TypingCard(typing, phone.model.composer.way) { typing.stop(); phone.typing = null } }
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (screen.piano && state.awake) PianoScreen(phone, screen.pianoPad) { screen.showPiano(false) } else Face(screen, skins)
                 if (!screen.piano && phone.typing?.done != false && state.awake && phone.status.composer) {

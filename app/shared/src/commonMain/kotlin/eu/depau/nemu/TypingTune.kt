@@ -20,21 +20,52 @@ import kotlinx.coroutines.flow.first
 /** The counter and the last visible note, read from the same display that the user sees. */
 internal data class ComposerReadout(val left: Int, val length: Int?, val octave: Int?)
 
-// The 3310's two digit sizes. These are pixel masks, not firmware addresses or language-dependent text.
-private val COUNTER_DIGITS = listOf(
-    listOf(14,27,27,27,27,14), listOf(6,14,6,6,6,6), listOf(30,3,3,14,24,31), listOf(30,3,14,3,3,30),
-    listOf(3,7,11,31,3,3), listOf(30,24,30,3,3,30), listOf(14,24,30,27,27,14), listOf(31,3,6,12,12,12),
-    listOf(14,27,14,27,27,14), listOf(14,27,27,15,3,14),
-)
-private val NOTE_DIGITS = mapOf(
-    1 to listOf(3,7,3,3,3,3,3), 2 to listOf(30,3,3,14,24,24,31), 3 to listOf(30,3,3,14,3,3,30),
-    4 to listOf(3,7,11,19,31,3,3), 6 to listOf(14,24,30,27,27,27,14), 8 to listOf(14,27,27,14,27,27,14),
+/** Where a phone's composer shows what, in dots, and the shapes of its digits: rows of bits, nothing that depends
+ * on the language or the version of the firmware. [way] are the keys that open it. */
+internal class ComposerScreen(
+    val width: Int, val height: Int, val way: List<String>,
+    /** The left ends of the counter's two digits, and how wide they are. */
+    val tens: Int, val units: Int, val digit: Int,
+    val counter: List<List<Int>>,
+    /** The upper ends of the lines of notes, the last first. */
+    val lines: List<Int>,
+    val notes: Map<Int, List<Int>>,
 )
 
-internal fun composerReadout(picture: ImageBitmap): ComposerReadout? {
-    // The same empty border at both sides of the 84 x 48 dots, and above and below.
-    val left = (picture.width - 84) / 2
-    val top = (picture.height - 48) / 2
+internal val COMPOSER_3310 = ComposerScreen(
+    84, 48, listOf("Menu", "5", "4"), 72, 78, 5,
+    listOf(
+        listOf(14,27,27,27,27,14), listOf(6,14,6,6,6,6), listOf(30,3,3,14,24,31), listOf(30,3,14,3,3,30),
+        listOf(3,7,11,31,3,3), listOf(30,24,30,3,3,30), listOf(14,24,30,27,27,14), listOf(31,3,6,12,12,12),
+        listOf(14,27,14,27,27,14), listOf(14,27,27,15,3,14),
+    ),
+    listOf(28, 18, 8),
+    mapOf(
+        1 to listOf(3,7,3,3,3,3,3), 2 to listOf(30,3,3,14,24,24,31), 3 to listOf(30,3,3,14,3,3,30),
+        4 to listOf(3,7,11,19,31,3,3), 6 to listOf(14,24,30,27,27,27,14), 8 to listOf(14,27,27,14,27,27,14),
+    ),
+)
+
+internal val COMPOSER_3410 = ComposerScreen(
+    96, 65, listOf("Menu", "9", "5"), 86, 91, 4,
+    listOf(
+        listOf(6,9,9,9,9,9,6), listOf(2,6,2,2,2,2,2), listOf(14,1,1,6,8,8,15), listOf(14,1,1,6,1,1,14),
+        listOf(1,3,5,9,15,1,1), listOf(14,8,14,1,1,1,14), listOf(6,8,14,9,9,9,6), listOf(15,1,2,2,4,4,4),
+        listOf(6,9,9,6,9,9,6), listOf(6,9,9,9,7,1,6),
+    ),
+    listOf(36, 23, 10),
+    mapOf(
+        1 to listOf(3,7,15,3,3,3,3,3,3), 2 to listOf(30,51,3,3,14,24,48,48,63), 3 to listOf(30,51,3,3,14,3,3,51,30),
+        4 to listOf(3,7,15,27,51,63,3,3,3), 6 to listOf(30,48,48,62,51,51,51,51,30), 8 to listOf(30,51,51,51,30,51,51,51,30),
+    ),
+)
+
+internal val Model.composer get() = if (id == "NHM-2") COMPOSER_3410 else COMPOSER_3310
+
+internal fun composerReadout(picture: ImageBitmap, screen: ComposerScreen): ComposerReadout? {
+    // The same empty border at both sides of the dots, and above and below.
+    val left = (picture.width - screen.width) / 2
+    val top = (picture.height - screen.height) / 2
     if (left < 0 || top < 0) return null
     val pixels = picture.toPixelMap()
     fun dark(x: Int, y: Int) = pixels[left + x, top + y].red < 0.4f
@@ -43,12 +74,15 @@ internal fun composerReadout(picture: ImageBitmap): ComposerReadout? {
         for (x in from until to) bits = (bits shl 1) or if (dark(x, row)) 1 else 0
         bits
     }
-    val tens = COUNTER_DIGITS.indexOf(mask(72, 77, 0, 6)).takeIf { it >= 0 } ?: if ((72..76).all { x -> (0..5).none { dark(x,it) } }) 0 else return null
-    val units = COUNTER_DIGITS.indexOf(mask(78, 83, 0, 6)).takeIf { it >= 0 } ?: return null
+    fun counter(at: Int) = mask(at, at + screen.digit, 0, screen.counter[0].size)
+    val first = counter(screen.tens)
+    val tens = if (first.all { it == 0 }) 0 else screen.counter.indexOf(first).takeIf { it >= 0 } ?: return null
+    val units = screen.counter.indexOf(counter(screen.units)).takeIf { it >= 0 } ?: return null
     val room = tens * 10 + units
-    for (y in listOf(28, 18, 8)) {
+    val height = screen.notes.getValue(1).size
+    for (y in screen.lines) {
         // A blinking cursor is taller than a digit. Leave it out, even when it touches the last digit.
-        val columns = (0..83).filter { x -> !dark(x, y - 1) && (y until y + 7).any { dark(x,it) } }
+        val columns = (0 until screen.width).filter { x -> !dark(x, y - 1) && (y until y + height).any { dark(x,it) } }
         if (columns.isEmpty()) continue
         val lastGap = columns.zipWithNext().indexOfLast { (a,b) -> b - a > 3 }
         val token = columns.drop(lastGap + 1)
@@ -57,8 +91,8 @@ internal fun composerReadout(picture: ImageBitmap): ComposerReadout? {
         var end = start
         for (x in token.drop(1) + (token.last() + 2)) {
             if (x != end + 1) {
-                val rows = mask(start, end + 1, y, 7)
-                glyphs += NOTE_DIGITS.entries.firstOrNull { it.value == rows }?.key
+                val rows = mask(start, end + 1, y, height)
+                glyphs += screen.notes.entries.firstOrNull { it.value == rows }?.key
                 start = x
             }
             end = x
@@ -72,10 +106,10 @@ internal fun composerReadout(picture: ImageBitmap): ComposerReadout? {
 
 /** The first readout that is [wanted]: the display follows its keys, and the opening composer, a moment later. */
 private suspend fun readout(phone: Phone, wanted: (ComposerReadout) -> Boolean) = withTimeoutOrNull(4000) {
-    var read = composerReadout(phone.picture)
+    var read = composerReadout(phone.picture, phone.model.composer)
     while (read == null || !wanted(read)) {
         delay(40)
-        read = composerReadout(phone.picture)
+        read = composerReadout(phone.picture, phone.model.composer)
     }
     read
 }
@@ -146,7 +180,7 @@ class TypingTune internal constructor(internal val tune: WrittenTune) {
 }
 
 @Composable
-internal fun TypingCard(typing: TypingTune, cancel: () -> Unit) {
+internal fun TypingCard(typing: TypingTune, way: List<String>, cancel: () -> Unit) {
     val large = LocalDensity.current.fontScale > 1.3f
     Surface(Modifier.fillMaxWidth().padding(12.dp).height(if (large) 168.dp else 104.dp), RoundedCornerShape(16.dp), MaterialTheme.colorScheme.surfaceContainerHigh) {
         Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 12.dp), verticalArrangement = Arrangement.Center) {
@@ -161,7 +195,7 @@ internal fun TypingCard(typing: TypingTune, cancel: () -> Unit) {
                 Text("${typing.count} of ${typing.tune.notes.size}", Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodySmall)
                 LinearProgressIndicator({ typing.count.toFloat() / typing.tune.notes.size }, Modifier.fillMaxWidth().padding(top = 8.dp, end = 8.dp))
             } else if (!typing.done) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                for (key in listOf("Menu", "5", "4")) Surface(shape = RoundedCornerShape(6.dp), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)) {
+                for (key in way) Surface(shape = RoundedCornerShape(6.dp), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)) {
                     Text(key, Modifier.padding(horizontal = 8.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall)
                 }
                 Text("then choose an empty place", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
