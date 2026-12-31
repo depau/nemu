@@ -297,15 +297,15 @@ fun KeyboardDialog(models: List<Model>, snapshots: Boolean, close: () -> Unit) {
                 if (!onComputer) Keys("Open and close the panel", "_press _the _left _stick")
                 HorizontalDivider()
                 Section("Nemu")
+                if (snapshots) {
+                    Keys("Save a snapshot", "F2")
+                    Keys("Go back to the newest snapshot", "F4")
+                }
                 Keys("Pause or resume", "$command _+ P")
                 Keys("Restart", "$command _+ R")
                 Keys("Turn off", "$command _+ T")
                 Keys("Speed: half, normal, double, highest", "$command _+ 1 _to 4")
                 if (LocalShortcuts.current != null) Keys("Close Nemu", "$command _+ Q")
-                if (snapshots) {
-                    Keys("Save a snapshot", "F2")
-                    Keys("Go back to the newest snapshot", "F4")
-                }
                 Keys("This list", "F1")
             }
         },

@@ -265,7 +265,7 @@ fun PhoneScreen(
                     NoteButton(Modifier.align(Alignment.TopEnd)) { screen.showPiano(true) }
                 }
                 if (screen.overlay && (state.awake || state == PhoneState.STARTING)) Overlay(phone.status, preferences)
-                if (phone.canSnapshot && preferences.boolean(SNAPSHOT_OVERLAY, false)) SnapshotOverlay(
+                if (phone.canSnapshot && preferences.snapshotOverlay) SnapshotOverlay(
                     preferences, state.on, phone.snapshots.value.any { !it.automatic && !it.damaged },
                     { scope.launch { screen.saveSnapshot() } }, { scope.launch { screen.goBack() } },
                 )

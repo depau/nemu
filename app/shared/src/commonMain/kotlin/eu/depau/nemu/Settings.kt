@@ -61,10 +61,8 @@ fun Settings(pages: Pages, store: Store, ways: Ways) = SettingsPage("Settings", 
             swipe = it
             preferences.set(SWIPE, it)
         }
-        var overlay by remember { mutableStateOf(preferences.boolean(SNAPSHOT_OVERLAY, false)) }
-        Toggle("Snapshot overlay", "Save and Go back over the phone.", overlay) {
-            overlay = it
-            preferences.set(SNAPSHOT_OVERLAY, it)
+        Toggle("Snapshot overlay", "Save and Go back over the phone.", preferences.snapshotOverlay) {
+            preferences.snapshotOverlay = it
         }
         Leads("Keyboard and game controller") { showKeys = true }
         Toggle("Sharp display", "All dots of the phone's display have the same size. The phone may get smaller.", preferences.sharpDisplay) {

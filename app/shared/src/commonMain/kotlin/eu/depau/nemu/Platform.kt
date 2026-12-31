@@ -41,6 +41,9 @@ internal expect fun dayTitle(at: Long): String
 
 expect fun ImageBitmap.png(): ByteArray
 
+/** An image of [width] x [height] dots, each three bytes: red, green and blue. */
+expect fun newRgb(width: Int, height: Int, rgb: ByteArray): ImageBitmap
+
 /** Not Android. */
 expect val onComputer: Boolean
 

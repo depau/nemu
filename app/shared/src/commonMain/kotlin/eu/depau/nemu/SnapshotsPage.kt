@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -22,6 +23,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -29,17 +31,22 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.Canvas
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 
 /** The name of the setting for whether the two buttons stand over the phone, see Settings. */
 const val SNAPSHOT_OVERLAY = "snapshot_overlay"
+private val overlayChanges = mutableIntStateOf(0)
+
+/** Whether the two buttons stand over the phone, see Settings. On a computer the settings are in another
+ *  window than the phone, which has to follow at once. */
+var Preferences.snapshotOverlay: Boolean
+    get() = overlayChanges.intValue.let { boolean(SNAPSHOT_OVERLAY, false) }
+    set(on) {
+        set(SNAPSHOT_OVERLAY, on)
+        overlayChanges.intValue++
+    }
 
 /** All snapshots of one phone, newest first, with a heading for each day, open or not. [reopen] opens
  *  the phone when it is not open; its window is brought to the user. [close] leads back from them. */
@@ -49,7 +56,6 @@ fun SnapshotsPage(
     reopen: (Entry) -> Unit, close: () -> Unit,
 ) {
     var deleting by remember { mutableStateOf<Snapshot?>(null) }
-    var overlay by remember { mutableStateOf(preferences.boolean(SNAPSHOT_OVERLAY, false)) }
     var all by remember(id) { mutableStateOf(emptyList<Snapshot>()) }
     // An open phone tells of every change; a closed one is read, then again whenever that changes.
     LaunchedEffect(id, store.running(id)) {
@@ -60,11 +66,21 @@ fun SnapshotsPage(
         Column(Modifier.widthIn(max = 600.dp).fillMaxSize()) {
             PageBar("Snapshots", close) {}
             Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp + LocalBelow.current)) {
-                PageGroup(null) { Toggle("Snapshot overlay", "Save and Go back over the phone.", overlay) {
-                    overlay = it
-                    preferences.set(SNAPSHOT_OVERLAY, it)
+                PageGroup(null) { Toggle("Snapshot overlay", null, preferences.snapshotOverlay) {
+                    preferences.snapshotOverlay = it
                 } }
-                if (all.isEmpty()) Empty(Icons.BackInTime, "No snapshots", "The snapshots of this phone show up here.")
+                if (all.isEmpty()) {
+                    val running = store.running(id) != null
+                    // The open phone can save a snapshot at once; one that is closed cannot until it is open.
+                    val save = {
+                        val live = store.running(id)
+                        if (live != null) pages.work(null, FAILED) {
+                            live.saveSnapshot()
+                            pages.say("Snapshot saved")
+                        }
+                    }
+                    Empty(Icons.BackInTime, "No snapshots yet", null, below = { if (running) Button(save) { Text("Save a snapshot") } })
+                }
                 else all.groupBy { dayTitle(it.at) }.forEach { (day, ofDay) ->
                     PageGroup(day) { ofDay.forEach { shot -> ShotRow(shot, store, id, pages, reopen, close) { deleting = it } } }
                 }
@@ -92,7 +108,7 @@ private fun ShotRow(
         val width = 72.dp
         val height = if (shot.width > 0 && shot.height > 0) width * shot.height / shot.width else width
         val picture = remember(shot) {
-            if (!shot.damaged && shot.picture.size >= 3 * shot.width * shot.height) pictureOf(shot) else null
+            if (!shot.damaged && shot.picture.size >= 3 * shot.width * shot.height) newRgb(shot.width, shot.height, shot.picture) else null
         }
         Surface(
             Modifier.size(width, height).clip(RoundedCornerShape(4.dp)), shape = RoundedCornerShape(4.dp),
@@ -131,17 +147,3 @@ private suspend fun reopened(store: Store, id: String, reopen: (Entry) -> Unit):
     throw Refused("the phone was not opened")
 }
 
-/** The dots of a snapshot's picture, as an image. */
-private fun pictureOf(shot: Snapshot): ImageBitmap {
-    val image = ImageBitmap(shot.width, shot.height)
-    val all = Canvas(image)
-    val paint = Paint()
-    for (row in 0 until shot.height) for (column in 0 until shot.width) {
-        val at = (row * shot.width + column) * 3
-        paint.color = if (at + 2 < shot.picture.size)
-            Color(shot.picture[at].toInt() and 0xFF, shot.picture[at + 1].toInt() and 0xFF, shot.picture[at + 2].toInt() and 0xFF)
-        else Color.Black
-        all.drawRect(Rect(column.toFloat(), row.toFloat(), column + 1f, row + 1f), paint)
-    }
-    return image
-}

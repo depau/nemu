@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asComposeImageBitmap
 import androidx.compose.ui.graphics.asSkiaBitmap
 import androidx.compose.ui.platform.ClipEntry
 import kotlin.js.ExperimentalWasmJsInterop
@@ -32,6 +33,15 @@ internal actual suspend fun withTemporary(bytes: ByteArray, use: suspend (String
 }
 actual fun now() = hereAndNow().replace('T', ' ').replace(':', '.')
 actual fun ImageBitmap.png(): ByteArray = Image.makeFromBitmap(asSkiaBitmap()).encodeToData()!!.bytes
+
+actual fun newRgb(width: Int, height: Int, rgb: ByteArray): ImageBitmap {
+    val made = org.jetbrains.skia.Bitmap()
+    made.allocN32Pixels(width, height)
+    // Each dot is red, green and blue, with the byte that Skia wants in front.
+    val rgba = ByteArray(rgb.size / 3 * 4) { i -> if (i % 4 == 3) 255.toByte() else rgb[i / 4 * 3 + i % 4] }
+    made.installPixels(rgba)
+    return made.asComposeImageBitmap()
+}
 actual val onComputer = true
 actual val networkHere = false
 actual val serialHere = false

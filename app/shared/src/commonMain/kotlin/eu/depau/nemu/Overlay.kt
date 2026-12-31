@@ -13,7 +13,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -33,6 +34,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.text.TextStyle
@@ -124,11 +126,12 @@ private fun Cell(text: String, widest: String, style: TextStyle) {
     Text(text, Modifier.width(width), style = style, textAlign = TextAlign.Center, maxLines = 1, softWrap = false)
 }
 
-/** The snapshot overlay: two buttons over the phone, Save and Go back, in a chip that can be dragged; its place
- *  is kept as a share of the free space, like the performance overlay's. */
+/** The snapshot overlay: two buttons over the phone, Save and Go back, as white icons on a dark chip that lets
+ *  the phone show through; the chip can be dragged, and its place is kept as a share of the free space, like
+ *  the performance overlay's. */
 @Composable
 fun SnapshotOverlay(preferences: Preferences, enabled: Boolean, back: Boolean, save: () -> Unit, goBack: () -> Unit) {
-    var x by remember { mutableFloatStateOf(preferences.float(SNAPSHOT_X, 1f)) }
+    var x by remember { mutableFloatStateOf(preferences.float(SNAPSHOT_X, 0f)) }
     var y by remember { mutableFloatStateOf(preferences.float(SNAPSHOT_Y, 0f)) }
     var dragged by remember { mutableStateOf(false) }
     var free by remember { mutableStateOf(0f to 0f) }
@@ -137,7 +140,6 @@ fun SnapshotOverlay(preferences: Preferences, enabled: Boolean, back: Boolean, s
         preferences.set(SNAPSHOT_Y, y)
     }
 
-    val sp = with(LocalDensity.current) { 1.sp.toDp() }
     val scheme = MaterialTheme.colorScheme
     val ground = Color.Black.copy(alpha = 0.65f)
     // The space that the chip can be dragged to, within the margin of the whole area.
@@ -151,7 +153,7 @@ fun SnapshotOverlay(preferences: Preferences, enabled: Boolean, back: Boolean, s
             Row(
                 Modifier
                     .onSizeChanged { chip = it }
-                    .background(if (dragged) scheme.onSurface.copy(alpha = 0.16f).compositeOver(ground) else ground, RoundedCornerShape(8.dp))
+                    .background(if (dragged) scheme.onSurface.copy(alpha = 0.16f).compositeOver(ground) else ground, RoundedCornerShape(50))
                     .pointerInput(Unit) {
                         detectDragGestures(
                             onDragStart = { dragged = true },
@@ -163,11 +165,15 @@ fun SnapshotOverlay(preferences: Preferences, enabled: Boolean, back: Boolean, s
                             if (free.first > 0) x = (x + by.x / free.first).coerceIn(0f, 1f)
                             if (free.second > 0) y = (y + by.y / free.second).coerceIn(0f, 1f)
                         }
-                    }.height(sp * 32),
+                    },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TextButton(save, enabled = enabled) { Text("Save", style = MaterialTheme.typography.labelLarge) }
-                TextButton(goBack, enabled = back) { Text("Go back", style = MaterialTheme.typography.labelLarge) }
+                IconButton(save, Modifier.size(24.dp).semantics { contentDescription = "Save a snapshot" }, enabled = enabled) {
+                    Icon(Icons.Save, null, Modifier.size(18.dp), tint = Color.White)
+                }
+                IconButton(goBack, Modifier.size(24.dp).semantics { contentDescription = "Go back" }, enabled = back) {
+                    Icon(Icons.BackInTime, null, Modifier.size(18.dp), tint = Color.White)
+                }
             }
         }
     }
