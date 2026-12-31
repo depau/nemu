@@ -73,8 +73,9 @@ jobs:
           out=app/desktop/build/compose/binaries/main
           case $RUNNER_OS in
             Linux)
-              dpkg-deb -x $out/deb/*.deb /tmp/root
-              app=/tmp/root/opt/nemu/bin/nemu
+              # with what it says it needs
+              sudo apt-get install -y ./$out/deb/*.deb
+              app=nemu
               Xvfb :77 & export DISPLAY=:77 HOME=/tmp ;;
             macOS)
               # Without a valid signature macOS calls the app damaged, and offers no way to open it.

@@ -94,11 +94,11 @@ nucleus.application {
             // versions, and cut users of the systems below off.
             debDepends = listOf(
                 "libc6 (>= 2.39)", "libasound2t64 | libasound2", "libudev1", "libfontconfig1",
-                "libgl1", "libx11-6", "libxext6", "libxi6", "libxrender1", "libxtst6",
+                "libgl1", "libegl1", "libx11-6", "libxext6", "libxi6", "libxrender1", "libxtst6",
             )
             rpmRequires = listOf(
                 "libc.so.6(GLIBC_2.39)(64bit)", "alsa-lib", "systemd-libs", "fontconfig",
-                "libglvnd", "libX11", "libXext", "libXi", "libXrender", "libXtst",
+                "libGL.so.1()(64bit)", "libEGL.so.1()(64bit)", "libX11", "libXext", "libXi", "libXrender", "libXtst",
             )
         }
     }
