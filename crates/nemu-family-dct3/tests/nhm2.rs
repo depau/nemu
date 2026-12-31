@@ -1,6 +1,7 @@
 //! Stock 3410 v5.06c. The image is optional and is never checked into the repository.
 //! Fresh synthetic factory data reaches Insert SIM, or standby and menus with a SIM.
 
+use nemu_core::Output;
 use nemu_family_dct3::{Board, Dct3Machine};
 
 const MS: u64 = 4815;
@@ -106,6 +107,41 @@ fn a_text_comes_in() {
     });
     phone.run(15_000 * MS).unwrap();
     assert_eq!(phone.with_cell(|cell| cell.take_delivered()), Some(Some(Ok(()))), "the message arrives");
+    assert_eq!(phone.reboots(), 0);
+}
+
+/// General must start with the firmware's factory profile, not erased sound fields.
+#[test]
+fn keys_click_and_calls_ring_the_buzzer_and_vibrate() {
+    let Some(mut phone) = phone() else { return };
+    phone.insert_fake_sim(None);
+    phone.start_network(nemu_family_dct3::Network::default());
+    phone.set_outputs(true);
+    phone.run(15_000 * MS).unwrap();
+    phone.take_outputs();
+    tap(&mut phone, "5", 500);
+    assert!(phone.take_outputs().iter().any(|event| matches!(event.output,
+        Output::Tone { level: 1.., quarter_hz } if quarter_hz.contains(&3080) && quarter_hz.contains(&5344))),
+        "5 sounds the standard 770/1336 Hz DTMF pair");
+    tap(&mut phone, "soft_right", 500);
+    assert!(phone.take_outputs().iter().any(|event| matches!(event.output,
+        Output::Tone { level: 1.., quarter_hz: [3600, 0, 0, 0] })), "Clear clicks at 900 Hz");
+    phone.with_cell(|cell| { cell.take_calls(); cell.call("6368"); });
+    phone.run(5000 * MS).unwrap();
+    let outputs = phone.take_outputs();
+    let pitches: std::collections::BTreeSet<_> = outputs.iter().filter_map(|event| match &event.output {
+        Output::Wave { quarter_hz, wave } if wave.iter().any(|sample| sample.unsigned_abs() > 100) => Some(*quarter_hz),
+        _ => None,
+    }).collect();
+    assert!(pitches.len() >= 4, "a ringing melody, not the erased-profile 425 Hz fallback");
+    assert!(outputs.iter().any(|event| matches!(event.output, Output::Vibra { level: 1.. })));
+    tap(&mut phone, "call", 1000);
+    let events = phone.with_cell(|cell| std::iter::from_fn(|| cell.take_call()).collect::<Vec<_>>()).unwrap();
+    assert!(events.contains(&nemu_gsm::CallEvent::Answers), "the ringing phone answers: {events:?}");
+    phone.take_outputs();
+    phone.run(500 * MS).unwrap();
+    assert!(!phone.take_outputs().iter().any(|event| matches!(event.output,
+        Output::Wave { .. } | Output::Vibra { level: 1.. })), "ringing ends when the call connects");
     assert_eq!(phone.reboots(), 0);
 }
 

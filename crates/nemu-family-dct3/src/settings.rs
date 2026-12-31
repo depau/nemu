@@ -34,6 +34,17 @@ const PROFILES: [[u8; 12]; 6] = [
     [8, 1, 0x3A, 1, 4, 1, 1, 0x19, 0, 0, 0x0E, 0],
 ];
 
+/// The 3410's six profiles, as its v5.06c "Restore factory settings" writes them [H].
+/// The first eight fields match the 3310's. Two additional bytes precede the name identifier.
+const NHM2_PROFILES: [[u8; 14]; 6] = [
+    [9, 1, 0x3A, 1, 4, 1, 1, 0x19, 0, 0, 0, 0x14, 0, 0],
+    [6, 4, 0x3A, 0xFF, 0xFF, 0, 0, 0x19, 0, 1, 0, 0x15, 0, 0],
+    [6, 2, 0x3A, 0, 0xFF, 1, 3, 0x19, 0, 1, 0, 0x16, 0, 0],
+    [10, 1, 0x3A, 2, 4, 1, 2, 0x19, 0, 1, 0, 0x17, 0, 0],
+    [8, 1, 0x83, 1, 4, 1, 1, 0x19, 0, 1, 0, 0x18, 0, 0],
+    [8, 1, 0x3A, 1, 4, 1, 1, 0x19, 0, 0, 0, 0x14, 0, 0],
+];
+
 /// The operator's logo that a phone shows in Nemu's network instead of its number, 72 x 14 dots.
 const LOGO: [&[u8; 35]; 10] = [
     b"##...##............................",
@@ -183,6 +194,12 @@ pub(crate) fn new_phone(size: usize, firmware: &[u8]) -> Vec<u8> {
             let at = place(firmware, number, length, usual).min(size - length as usize);
             eeprom[at..at + length as usize].fill(0);
         }
+        // Erased profiles select no melody or key tones. The 425 Hz fallback heard on
+        // incoming calls is not this phone's ringing sound.
+        let profiles = place(firmware, 0x755, 14, 0xFE0).min(size - NHM2_PROFILES.as_flattened().len());
+        eeprom[profiles..][..NHM2_PROFILES.as_flattened().len()].copy_from_slice(NHM2_PROFILES.as_flattened());
+        let names = place(firmware, 0x756, 20, 0xD34).min(size - 5 * 20);
+        eeprom[names..names + 5 * 20].fill(0);
         let identity = eeprom[..0x11C].iter().fold(0u16, |sum, &b| sum.wrapping_add(b.into()));
         eeprom[0x11C..0x120].copy_from_slice(&u32::from(identity).to_be_bytes());
         let tuning = eeprom[0x120..0x154].iter().chain(&eeprom[0x156..0x252])
