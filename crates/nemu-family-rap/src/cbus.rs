@@ -133,6 +133,22 @@ const ALARM: u16 = 1 << 5;
 /// unset and asks for date and time (0xF016CE36, 0xF016CEDC) \[M\].
 const SETTLE: u64 = 3;
 
+/// JSON has only texts as the keys of a map.
+mod pairs {
+    use super::BTreeMap;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    type Registers = BTreeMap<(u32, u32), u16>;
+
+    pub fn serialize<S: Serializer>(map: &Registers, to: S) -> Result<S::Ok, S::Error> {
+        to.collect_seq(map)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Registers, D::Error> {
+        Ok(Vec::deserialize(from)?.into_iter().collect())
+    }
+}
+
 /// Clock and flash as they were before the firmware began to change both.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Unsettled {
@@ -151,6 +167,7 @@ pub struct CbusState {
     /// itself; nemu skips the pin's own registers.
     chips: PowerChips,
     /// Last value written, by (device, register).
+    #[serde(with = "pairs")]
     regs: BTreeMap<(u32, u32), u16>,
     data: u32,
     /// Current time, in retired instructions.
@@ -188,6 +205,7 @@ pub struct CbusState {
     /// Enable the reader's waiting-time timer only for Nemu's card.
     pub(crate) sim_reader: bool,
     /// Transactions by (device, register, is-write): count and last value.
+    #[serde(skip)]
     pub log: BTreeMap<(u32, u32, bool), (u64, u16)>,
 }
 

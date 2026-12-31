@@ -155,22 +155,14 @@ enum Proving {
 
 /// A fixed-size name, written out and read back as bytes: serde's own array limits stop at 32.
 mod name_bytes {
+    use serde::{de::Error, Deserialize, Serialize};
+
     pub(super) fn serialize<S: serde::Serializer>(name: &[u8; 248], s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_bytes(name)
+        name[..].serialize(s)
     }
 
     pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[u8; 248], D::Error> {
-        struct Name;
-        impl<'de> serde::de::Visitor<'de> for Name {
-            type Value = [u8; 248];
-            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("the name, 248 bytes")
-            }
-            fn visit_bytes<E: serde::de::Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
-                bytes.try_into().map_err(|_| E::invalid_length(bytes.len(), &"248 bytes"))
-            }
-        }
-        d.deserialize_bytes(Name)
+        Vec::deserialize(d)?.try_into().map_err(|all: Vec<u8>| D::Error::invalid_length(all.len(), &"248 bytes"))
     }
 }
 
@@ -270,7 +262,7 @@ pub struct Controller {
 pub struct Snapshot {
     address: Address,
     settings: Settings,
-    queue: BTreeMap<(Time, u64), Vec<u8>>,
+    queue: Vec<((Time, u64), Vec<u8>)>, // as JSON has only texts as the keys of a map
     queued: u64,
     inquiry: Option<Inquiry>,
     links: Vec<Link>,
@@ -279,7 +271,7 @@ pub struct Snapshot {
 impl Controller {
     pub fn snapshot(&self) -> Snapshot {
         let Self { address, settings, queue, queued, inquiry, links, peers: _, air: _ } = self;
-        Snapshot { address: *address, settings: settings.clone(), queue: queue.clone(),
+        Snapshot { address: *address, settings: settings.clone(), queue: queue.clone().into_iter().collect(),
             queued: *queued, inquiry: inquiry.clone(), links: links.clone() }
     }
 
@@ -288,7 +280,7 @@ impl Controller {
     pub fn restore(&mut self, snapshot: &Snapshot, now: Time) {
         let air = self.links.iter().map(|l| (l.peer, Air::Hangup { reason: LINK_LOST })).collect();
         let Snapshot { address, settings, queue, queued, inquiry, links } = snapshot;
-        *self = Self { address: *address, settings: settings.clone(), queue: queue.clone(),
+        *self = Self { address: *address, settings: settings.clone(), queue: queue.iter().cloned().collect(),
             queued: *queued, inquiry: inquiry.clone(), links: links.clone(),
             peers: BTreeMap::new(), air };
         self.queue.retain(|_, packet| packet.first() != Some(&2));

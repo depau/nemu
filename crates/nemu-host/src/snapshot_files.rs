@@ -19,7 +19,7 @@
 //! - The section kind `1` is the data itself. The kind `2` holds only the blocks of the
 //!   flash that differ from a base capture named by its own SHA-256 digest, for the phones
 //!   whose flash is too big to write whole. It begins with the 32-byte digest of the base,
-//!   then the number of blocks, then alternating block index and the differing block's
+//!   then alternating block index and the differing block's
 //!   bytes. Only the flash section uses it; a file of the whole-flash 3310 never does.
 //!   The base is the flash of a first boot of the firmware the phone runs, made once per
 //!   start and kept in memory; a file made from another base says so and stays closed.
@@ -43,7 +43,8 @@ const HEADER: usize = 64;
 const DIGEST: usize = 32;
 const NAME: usize = 12;
 const ENTRY: usize = NAME + 4 + 1 + 8 + 3;
-const MAX_PICTURE: usize = 256 * 256 * 3;
+const MAX_SIDE: usize = 1024;
+const MAX_PICTURE: usize = 1 << 20;
 const MAX_FILE: u64 = 48 << 20;
 const MAX_TEXT: usize = 4 << 20;
 /// How many sections the table may hold. A file with more is damage, so a lie never gets big.
@@ -178,11 +179,6 @@ impl Section {
     }
 }
 
-/// Is this phone one whose flash section holds differing blocks against a first boot?
-fn is_rap(model: &Model) -> bool {
-    matches!(model.board, crate::model::Board::Rap(_))
-}
-
 /// The version of a JSON part, as the table records it, straight from its saved wrapper.
 fn part_version(name: &[u8; NAME]) -> u32 {
     match name {
@@ -251,7 +247,7 @@ fn head(file: &mut File, bytes: u64) -> Result<Envelope, SnapshotError> {
     let (format, at) = (u32_at(8), u64_at(12));
     let display = [u32_at(36) as usize, u32_at(40) as usize];
     let (picture, count) = (u64_at(48) as usize, u32_at(56) as usize);
-    if bytes > MAX_FILE || display.iter().any(|&v| v > 256) || picture > MAX_PICTURE
+    if bytes > MAX_FILE || display.iter().any(|&v| v > MAX_SIDE) || picture > MAX_PICTURE
         || picture != display[0] * display[1] * 3 || count as usize > MAX_SECTIONS
         || top[44] > 1 || top[45..48] != [0; 3] || top[60..64] != [0; 4]
         || picture as u64 + count as u64 * ENTRY as u64 + DIGEST as u64 > bytes.saturating_sub(HEADER as u64)
@@ -297,22 +293,12 @@ fn envelope(storage: &Storage, id: &str) -> Result<Envelope, SnapshotError> {
 /// The limits that the model puts on a section, so a small phone never allocates a big lie.
 /// The limits come from the model that runs now, never from the file.
 fn section_fits(model: &Model, section: &Section) -> bool {
-    let rap_base = is_rap(model).then(|| model).and_then(|m| match &m.board {
-        crate::model::Board::Rap(b) => Some(b),
-        _ => None,
-    });
-    let rap_block_count = |b: &nemu_family_rap::Board| b.flash_size().div_ceil(b.erase_block()) as u64;
+    let rap = match &model.board { crate::model::Board::Rap(board) => Some(board), _ => None };
     match (&section.name, section.kind) {
         (STORAGE, WHOLE) | (MACHINE, WHOLE) | (INPUT, WHOLE) | (SOUND, WHOLE) => section.length <= MAX_TEXT as u64,
-        (FLASH, WHOLE) if rap_base.is_none() => section.length as u64 <= pack_limit(model.flash_size() as u64),
-        (FLASH, DIFFERED) => section.length as u64 <= match rap_base {
-            Some(b) => pack_limit(32 + 8 + 16 * rap_block_count(b)),
-            None => 0,
-        },
-        (RAM, WHOLE) => section.length as u64 <= pack_limit(match rap_base {
-            Some(b) => b.ram_size() as u64,
-            None => model.ram_size() as u64,
-        }),
+        (FLASH, WHOLE) if rap.is_none() => section.length <= pack_limit(model.flash_size() as u64),
+        (FLASH, DIFFERED) => rap.is_some_and(|b| section.length <= pack_limit(differed_limit(b.flash_size(), b.erase_block()))),
+        (RAM, WHOLE) => section.length <= pack_limit(rap.map_or(model.ram_size() as u64, ram_limit)),
         // from a later Nemu, and never opened
         _ => true,
     }
@@ -324,7 +310,7 @@ fn pack_limit(size: u64) -> u64 {
 }
 
 fn display_bad(frame: &Frame) -> bool {
-    frame.size.iter().any(|&v| v > 256) || frame.size[0] * frame.size[1] * 3 != frame.pixels.len()
+    frame.size.iter().any(|&v| v > MAX_SIDE) || frame.size[0] * frame.size[1] * 3 != frame.pixels.len()
         || frame.pixels.len() > MAX_PICTURE
 }
 
@@ -355,47 +341,42 @@ fn binary_section(name: &[u8; NAME], bytes: &[u8]) -> Result<(Section, Vec<u8>),
     Ok((Section::whole(name, 1, packed.len() as u64), packed))
 }
 
-/// One row of the table for the flash blocks that differ from the first boot's flash.
-/// The base's digest leads, so the reader refuses a file made from another one.
-fn diffed_section(digest: &[u8; DIGEST], flash: &[u8], base: &[u8], block: usize) -> Result<(Section, Vec<u8>), SnapshotError> {
-    let mut bytes = Vec::with_capacity(DIGEST + 8 + flash.len() / block * 9);
-    bytes.extend_from_slice(digest);
-    let count = flash.len().div_ceil(block);
-    bytes.extend_from_slice(&(count as u64).to_le_bytes());
-    for (index, whole) in flash.chunks(block).enumerate() {
-        let start = index * block;
-        if base.get(start..start + whole.len()) != Some(whole) {
-            bytes.extend_from_slice(&(start as u64).to_le_bytes());
-            bytes.extend_from_slice(whole);
+/// The flash as the blocks that differ from the first boot's, after the digest of that one:
+/// so a file that belongs to another firmware can be told from a damaged one.
+fn diffed_section(flash: &[u8], base: &FlashBase, block: usize) -> Result<(Section, Vec<u8>), SnapshotError> {
+    let mut bytes = base.digest.to_vec();
+    for (index, (now, first)) in flash.chunks(block).zip(base.bytes.chunks(block)).enumerate() {
+        if now != first {
+            bytes.extend_from_slice(&(index as u64).to_le_bytes());
+            bytes.extend_from_slice(now);
         }
     }
     let packed = pack(&bytes)?;
     Ok((Section { name: *FLASH, version: 1, kind: DIFFERED, length: packed.len() as u64 }, packed))
 }
 
-/// The blocks of a differed flash section, applied over `base`. A wrong digest is not
-/// damage: the file was made from another firmware's first boot and only says so.
-fn apply_differed(packed: &[u8], base: &[u8], block: usize) -> Result<Vec<u8>, SnapshotError> {
-    let bytes = unpack(packed, pack_limit(base.len() as u64))?;
-    let mut rest = &bytes[..];
-    let (digest, _) = rest.split_at(DIGEST.min(rest.len()));
-    if digest != &Sha256::digest(base)[..] { return Err(SnapshotError::NeedsFirmware); }
-    let word = |rest: &mut &[u8]| -> Result<u64, SnapshotError> {
-        let (word, tail) = rest.split_at(8.min(rest.len()));
-        if word.len() != 8 { return Err(SnapshotError::Damaged); }
-        *rest = tail;
-        Ok(u64::from_le_bytes(word.try_into().unwrap()))
-    };
-    let count = word(&mut rest)? as usize;
-    let mut flash = base.to_vec();
-    for _ in 0..count {
-        let start = word(&mut rest)? as usize;
-        let end = start.checked_add(block).filter(|&end| end <= flash.len()).ok_or(SnapshotError::Damaged)?;
-        let (piece, tail) = rest.split_at(end - start);
-        flash[start..end].copy_from_slice(piece);
-        rest = tail;
+fn apply_differed(packed: &[u8], base: &FlashBase, block: usize) -> Result<Vec<u8>, SnapshotError> {
+    let bytes = unpack(packed, differed_limit(base.bytes.len(), block))?;
+    let (digest, blocks) = bytes.split_at_checked(DIGEST).ok_or(SnapshotError::Damaged)?;
+    if digest != base.digest { return Err(SnapshotError::NeedsFirmware); }
+    let mut flash = base.bytes.to_vec();
+    for entry in blocks.chunks(8 + block) {
+        let (index, now) = entry.split_at_checked(8).ok_or(SnapshotError::Damaged)?;
+        let start = usize::try_from(u64::from_le_bytes(index.try_into().unwrap())).ok().and_then(|i| i.checked_mul(block));
+        start.and_then(|start| flash.get_mut(start..start.checked_add(block)?))
+            .filter(|_| now.len() == block).ok_or(SnapshotError::Damaged)?.copy_from_slice(now);
     }
-    if rest.is_empty() { Ok(flash) } else { Err(SnapshotError::Damaged) }
+    Ok(flash)
+}
+
+/// Every block has changed.
+fn differed_limit(flash: usize, block: usize) -> u64 {
+    (DIGEST + flash + flash.div_ceil(block) * 8) as u64
+}
+
+/// Every page is in use, each with its place and length.
+fn ram_limit(board: &nemu_family_rap::Board) -> u64 {
+    (board.ram_size() + board.ram_size() / 64 + 1024) as u64
 }
 
 pub(super) fn save(storage: &Storage, shared: &Arc<Shared>, phone: &Machine, snapshot: &Snapshot, frame: &Frame, automatic: bool) -> Result<SnapshotInfo, SnapshotError> {
@@ -448,9 +429,8 @@ pub(super) fn save(storage: &Storage, shared: &Arc<Shared>, phone: &Machine, sna
                 started: rap.started(), percent: data.percent, device: data.device, core,
             }).map_err(|_| SnapshotError::Damaged)?;
             let base = flash_base(shared, board)?;
-            let digest: [u8; DIGEST] = Sha256::digest(&base).into();
             let binary = vec![
-                diffed_section(&digest, &flash, &base, board.erase_block())?,
+                diffed_section(&flash, &base, board.erase_block())?,
                 binary_section(RAM, &ram)?,
             ];
             (stable, machine, binary)
@@ -503,13 +483,17 @@ struct RapSnapshotPart {
 
 nemu_core::snapshot_part!(rap_core, nemu_family_rap::Snapshot, "RapMachineCorePart", 1);
 
-/// The flash of a first boot of the firmware this phone runs, built once and kept for the
-/// life of the phone: every capture of it is a set of blocks that differ from here.
-fn flash_base(shared: &Arc<Shared>, board: &nemu_family_rap::Board) -> Result<Arc<[u8]>, SnapshotError> {
-    let mut held = shared.flash_base.lock().map_err(|_| SnapshotError::Restore("The phone is closing.".into()))?;
-    if let Some(base) = held.as_ref() { return Ok(base.clone()); }
+/// The flash as a first boot of this phone's firmware finds it, and its digest.
+pub(crate) struct FlashBase { bytes: Arc<[u8]>, digest: [u8; DIGEST] }
+
+/// It is made once for as long as the phone is open.
+fn flash_base(shared: &Arc<Shared>, board: &nemu_family_rap::Board) -> Result<Arc<FlashBase>, SnapshotError> {
+    let mut held = shared.flash_base.lock().unwrap();
+    if let Some(base) = &*held { return Ok(base.clone()); }
     let files = shared.owner.firmware().map_err(SnapshotError::Restore)?;
-    let base: Arc<[u8]> = Arc::from(crate::machine::first_flash(board, &files).map_err(|e| SnapshotError::Restore(format!("The firmware is damaged. {e}")))?);
+    let bytes = crate::machine::first_flash(board, &files)
+        .map_err(|e| SnapshotError::Restore(format!("The firmware is damaged. {e}")))?;
+    let base = Arc::new(FlashBase { digest: Sha256::digest(&bytes).into(), bytes });
     *held = Some(base.clone());
     Ok(base)
 }
@@ -589,7 +573,7 @@ fn decode(envelope: &Envelope, owner: [u8; 16], shared: &Arc<Shared>, model: &Mo
     if storage.model != board_model(&model.board) { return Err(SnapshotError::WrongModel); }
     let machine_section = envelope.one(MACHINE)?;
     if machine_section.is_some_and(|s| s.version > part_version(MACHINE)) { return Err(SnapshotError::NewerFormat); }
-    let whole_flash = |envelope: &Envelope, model: &Model, base: Option<&[u8]>, block: usize| -> Result<Vec<u8>, SnapshotError> {
+    let whole_flash = |envelope: &Envelope, model: &Model, base: Option<&FlashBase>, block: usize| -> Result<Vec<u8>, SnapshotError> {
         let section = envelope.one(FLASH)?.ok_or(SnapshotError::Damaged)?;
         match (section.kind, base) {
             (WHOLE, None) => unpack(envelope.packed(FLASH)?, model.flash_size() as u64),
@@ -618,7 +602,7 @@ fn decode(envelope: &Envelope, owner: [u8; 16], shared: &Arc<Shared>, model: &Mo
             let part: RapSnapshotPart = serde_json::from_slice(
                 &unpack(envelope.packed(MACHINE)?, MAX_TEXT as u64)?).map_err(|_| SnapshotError::Damaged)?;
             let mut part = part;
-            let ram = nemu_family_rap::Snapshot::decode_ram(&unpack(envelope.packed(RAM)?, board.ram_size() as u64)?)
+            let ram = nemu_family_rap::Snapshot::decode_ram(&unpack(envelope.packed(RAM)?, ram_limit(board))?)
                 .map_err(|_| SnapshotError::Damaged)?;
             let base = flash_base(shared, board)?;
             let flash = whole_flash(envelope, model, Some(&base), board.erase_block())?;

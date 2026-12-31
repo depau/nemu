@@ -190,31 +190,8 @@ impl fmt::Display for BluetoothAddress {
 }
 
 /// Exactly `N` bytes other than 0: the firmware refuses anything else (0xF04738D8) \[M\].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Serial<const N: usize>([u8; N]);
-
-impl<const N: usize> serde::Serialize for Serial<N> {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        // Builtin array serde stops at 32, and the length differs per field.
-        s.serialize_bytes(&self.0)
-    }
-}
-
-impl<'de, const N: usize> serde::Deserialize<'de> for Serial<N> {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct Of<const N: usize>;
-        impl<'de, const N: usize> serde::de::Visitor<'de> for Of<N> {
-            type Value = Serial<N>;
-            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                write!(f, "the serial number, {N} bytes")
-            }
-            fn visit_bytes<E: serde::de::Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
-                bytes.try_into().map(Serial).map_err(|_| E::invalid_length(bytes.len(), &self))
-            }
-        }
-        d.deserialize_bytes(Of::<N>)
-    }
-}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Serial<const N: usize>(#[serde(with = "nemu_core::serde_array")] [u8; N]);
 
 impl<const N: usize> Serial<N> {
     pub(crate) fn bytes(&self) -> &[u8] {

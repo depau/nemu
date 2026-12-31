@@ -6,7 +6,7 @@ use std::sync::Weak;
 use super::*;
 
 #[path = "snapshot_files.rs"]
-mod files;
+pub(crate) mod files;
 pub use files::{RestoreOutcome, SnapshotError, SnapshotInfo};
 
 /// The running 3310. Cloning this in-memory handle does not copy its memory.

@@ -641,3 +641,110 @@ fn host_snapshot_closed_phone_returns_not_running() {
     phone.close();
     assert!(phone.take_snapshot().err().unwrap().contains("not running"));
 }
+
+/// The folder with the newest firmware for the 2700, as the app's owner has it.
+fn rm561_firmware() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../firmware/rm561/files")
+}
+
+/// A 2700 with real firmware, ready to take captures. The folder holds no saved flash,
+/// as a phone that nobody ever closed: a snapshot must work anyway, right from its boot.
+fn open_rm561(folder: &Path) -> (Phone, Arc<OwnerState>) {
+    let model = model::known("RM-561").unwrap();
+    let state = Arc::new(OwnerState {
+        settings: Mutex::new(Settings::read(folder).unwrap().unwrap_or_else(settings)),
+        model: Mutex::new(model.clone()),
+        number: Mutex::new(None),
+        firmware: Mutex::new(Some(rm561_firmware())),
+    });
+    let storage = Storage::open(folder).unwrap();
+    let phone = Phone::of(model, storage, Files::default(), Box::new(TestOwner(state.clone()))).unwrap();
+    phone.start();
+    (phone, state)
+}
+
+/// Until the phone has started, and then it stands still.
+fn started(phone: &Phone) {
+    let (until, mut seen) = (Instant::now() + Duration::from_secs(240), 0);
+    while !phone.status().state.awake() {
+        assert!(Instant::now() < until, "the 2700 starts: {:?}", phone.status());
+        seen = phone.wait_for_change(seen, Duration::from_millis(100)).unwrap();
+    }
+    phone.pause(true);
+    inspect(phone, |_| ());
+}
+
+#[test]
+fn rap_snapshot_file_round_trip_in_a_new_process() {
+    if !rm561_firmware().exists() { return println!("skipped: retail firmware not present"); }
+    let temp = Temp::new("rap-snapshot-process");
+    for stage in ["save", "restore", "list"] {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "phone::snapshot::tests::rap_snapshot_file_process_child", "--nocapture"])
+            .env("NEMU_SNAPSHOT_FILE_DIR", &temp.0).env("NEMU_SNAPSHOT_FILE_STAGE", stage).status().unwrap();
+        assert_eq!(status.code(), Some(0), "{stage}");
+    }
+}
+
+#[test]
+fn rap_snapshot_file_process_child() {
+    let Some(folder) = std::env::var_os("NEMU_SNAPSHOT_FILE_DIR") else { return };
+    let folder = PathBuf::from(folder);
+    let (phone, _) = open_rm561(&folder);
+    if std::env::var("NEMU_SNAPSHOT_FILE_STAGE").unwrap() == "save" {
+        started(&phone);
+        let before = stored(&phone);
+        let expected = inspect(&phone, |p| serde_json::to_vec(&p.snapshot().unwrap()).unwrap());
+        std::fs::write(folder.join("expected-machine"), expected).unwrap();
+        std::fs::write(folder.join("expected-flash"), &before.0).unwrap();
+        let start = Instant::now();
+        let saved = phone.save_snapshot().unwrap();
+        eprintln!("rap snapshot file: {} bytes, save {:.3} ms", saved.bytes, start.elapsed().as_secs_f64() * 1000.0);
+        assert!(saved.bytes < 2 << 20, "a first-boot diff stays small, not {}", saved.bytes);
+        std::fs::write(folder.join("capture-id"), saved.id).unwrap();
+        return;
+    }
+    if std::env::var("NEMU_SNAPSHOT_FILE_STAGE").unwrap() == "list" {
+        started(&phone);
+        let saved = phone.save_snapshot().unwrap();
+        for n in 0..49 { std::fs::copy(folder.join(format!("snapshots/{}.snap", saved.id)),
+            folder.join(format!("snapshots/{n:016x}-{}.snap", &saved.id[17..]))).unwrap(); }
+        let start = Instant::now();
+        let list = phone.snapshots().unwrap();
+        eprintln!("rap snapshot list of {}: {:.3} ms", list.len(), start.elapsed().as_secs_f64() * 1000.0);
+        assert_eq!(list.len(), 51);
+        assert!(list.iter().all(|s| s.unavailable.is_none()));
+        return;
+    }
+    started(&phone);
+    let id = std::fs::read_to_string(folder.join("capture-id")).unwrap();
+    let start = Instant::now();
+    assert_eq!(phone.restore_snapshot_file(&id, false).unwrap(), RestoreOutcome::Resumed);
+    eprintln!("rap snapshot file: restore with durable undo {:.3} ms", start.elapsed().as_secs_f64() * 1000.0);
+    let restored = inspect(&phone, |p| serde_json::to_vec(&p.snapshot().unwrap()).unwrap());
+    let expected = std::fs::read(folder.join("expected-machine")).unwrap();
+    if restored != expected {
+        let n = restored.iter().zip(&expected).position(|(a, b)| a != b).unwrap_or(0);
+        panic!("guest state differs at {n}: restored {}, expected {}",
+            String::from_utf8_lossy(&restored[n.saturating_sub(80)..(n+80).min(restored.len())]),
+            String::from_utf8_lossy(&expected[n.saturating_sub(80)..(n+80).min(expected.len())]));
+    }
+    assert!(stored(&phone).0 == std::fs::read(folder.join("expected-flash")).unwrap());
+    let list = phone.snapshots().unwrap();
+    assert_eq!(list.len(), 2);
+    assert!(list[0].automatic && !list[1].automatic);
+    assert!(list.iter().all(|s| s.unavailable.is_none() && !s.picture.is_empty()));
+    phone.pause(false);
+    let until = Instant::now() + Duration::from_secs(2);
+    let count = inspect(&phone, |p| p.machine.icount());
+    while inspect(&phone, |p| p.machine.icount()) == count {
+        assert!(Instant::now() < until, "the restored 2700 runs on");
+        std::thread::yield_now();
+    }
+    assert!(phone.status().state.awake());
+    phone.pause(true);
+    inspect(&phone, |_| ());
+    phone.delete_snapshot(&id).unwrap();
+    assert!(phone.snapshots().unwrap().iter().all(|s| s.id != id));
+    assert_eq!(phone.delete_snapshot("../phone.txt"), Err(SnapshotError::InvalidId));
+}

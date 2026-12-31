@@ -40,42 +40,13 @@ use crate::MmioLog;
 /// The firmware rejects line numbers from 226 up \[M\].
 pub const LINES: usize = 226;
 
-/// Lines and enables, as the bits of words: serde's own array limits stop at 32.
-mod bool_lines {
-    pub(super) fn serialize<S: serde::Serializer>(lines: &[bool; super::LINES], s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(&lines.iter().map(|&on| if on { '1' } else { '0' }).collect::<String>())
-    }
-
-    pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[bool; super::LINES], D::Error> {
-        struct Set;
-        impl<'de> serde::de::Visitor<'de> for Set {
-            type Value = [bool; super::LINES];
-            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("the lines, 226 bits")
-            }
-            fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<Self::Value, E> {
-                let mut lines = [false; super::LINES];
-                let bytes = text.as_bytes();
-                for (line, bit) in lines.iter_mut().zip(bytes) {
-                    *line = *bit == b'1';
-                }
-                if bytes.len() != super::LINES || bytes.iter().any(|b| !matches!(b, b'0' | b'1')) {
-                    return Err(E::custom("not the 226 bits of the lines"));
-                }
-                Ok(lines)
-            }
-        }
-        d.deserialize_str(Set)
-    }
-}
-
 /// Shared controller state: reached from the register file, from devices that
 /// raise lines, and from the machine's run loop.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct IntcState {
-    #[serde(with = "bool_lines")]
+    #[serde(with = "nemu_core::serde_array")]
     lines: [bool; LINES],
-    #[serde(with = "bool_lines")]
+    #[serde(with = "nemu_core::serde_array")]
     enabled: [bool; LINES],
     /// How often all IRQs are masked, whatever the lines say.
     masked: u32,
