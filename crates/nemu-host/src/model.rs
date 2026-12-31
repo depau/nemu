@@ -229,7 +229,7 @@ mod tests {
             assert_eq!(keys(model).count(), model.keys().count(), "{}", model.model);
         }
         let shows = can(&known("NHM-5").unwrap());
-        assert_eq!((&first().model[..], shows), ("RM-561", vec!["fakeSim", "fakeNetwork", "charger", "serial", "composer"]));
+        assert_eq!((&first().model[..], shows), ("RM-561", vec!["fakeSim", "fakeNetwork", "charger", "serial", "composer", "snapshots"]));
         assert!(can(&first()).contains(&"camera"));
         assert!(Key::ALL.iter().map(|k| k.name()).eq(nemu_profile::KEYS));
     }
