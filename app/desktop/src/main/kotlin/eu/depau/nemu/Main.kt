@@ -39,6 +39,7 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import java.awt.Desktop
 import java.awt.Dimension
+import java.awt.EventQueue
 import java.awt.FileDialog
 import java.awt.Frame
 import java.io.File
@@ -53,6 +54,7 @@ import java.nio.channels.SocketChannel
 import java.nio.file.Files
 import javax.swing.JOptionPane
 import kotlin.concurrent.thread
+import kotlin.coroutines.resume
 import kotlin.system.exitProcess
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -61,6 +63,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import org.jetbrains.skiko.MainUIDispatcher
 
@@ -282,20 +285,28 @@ private class Desk(private val data: File) {
     )
 }
 
+/** Shows it and waits. It lets the windows go on, but they must not do so inside a coroutine, or Compose resumes
+ * others in the middle of it: so it is an event of its own. */
+private suspend fun FileDialog.ask() = suspendCancellableCoroutine { after ->
+    EventQueue.invokeLater {
+        isVisible = true // returns when it is closed
+        after.resume(files.map { it.path })
+    }
+}
+
 /** The system's dialog for opening files. */
-private fun pick(several: Boolean): List<String> {
-    val dialog = FileDialog(null as Frame?, "Nemu", FileDialog.LOAD)
-    dialog.isMultipleMode = several
-    dialog.isVisible = true // returns when it is closed, and lets the other windows go on
-    return dialog.files.map { it.path }
+private suspend fun pick(several: Boolean) = FileDialog(null as Frame?, "Nemu", FileDialog.LOAD).run {
+    isMultipleMode = several
+    ask()
 }
 
 /** The system's dialog for saving a file. */
 private suspend fun save(name: String, write: suspend (String) -> Unit): Boolean {
-    val dialog = FileDialog(null as Frame?, "Nemu", FileDialog.SAVE)
-    dialog.file = name
-    dialog.isVisible = true
-    write((dialog.files.firstOrNull() ?: return false).path)
+    val path = FileDialog(null as Frame?, "Nemu", FileDialog.SAVE).run {
+        file = name
+        ask()
+    }.firstOrNull() ?: return false
+    write(path)
     return true
 }
 
