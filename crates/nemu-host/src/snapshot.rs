@@ -75,6 +75,11 @@ pub(super) struct Prepared {
 }
 
 impl Phone {
+    /// Whether snapshots work for this phone's family.
+    pub fn can_snapshot(&self) -> bool {
+        matches!(self.model.board, crate::model::Board::Dct3(_))
+    }
+
     /// Capture the running phone to a durable, independently versioned file.
     pub fn save_snapshot(&self) -> Result<SnapshotInfo, SnapshotError> {
         let (done, result) = mpsc::channel();
@@ -87,7 +92,7 @@ impl Phone {
         let storage = self.storage.lock().unwrap();
         let storage = storage.as_ref().ok_or(SnapshotError::NotRunning)?;
         let model = self.shared.owner.model().map_err(SnapshotError::Restore)?;
-        files::list(storage, &self.shared, &model)
+        files::list(storage, &model)
     }
 
     /// Go back by id. Keep the existing automatic capture for repeated quick restores, or

@@ -31,7 +31,8 @@ use jni::sys::{jboolean, jint, jlong, jsize};
 use jni::JNIEnv;
 use nemu_host::{
     contact_request, contacts, copy_apps, known_firmware, list_apps, new_identity, reason, Cable, End, Identity, Key, Legacy,
-    Oddity, Offer, Phone, Phones, Place, Plane, Progress, RangeProblem, Request, State, Stopped, Store,
+    Oddity, Offer, Phone, Phones, Place, Plane, Progress, RangeProblem, Request, RestoreOutcome, SnapshotError,
+    State, Stopped, Store,
 };
 use serde_json::{json, Map, Value};
 
@@ -54,6 +55,12 @@ impl From<jni::errors::Error> for Fault {
 impl From<String> for Fault {
     fn from(text: String) -> Self {
         Fault::User(text)
+    }
+}
+
+impl From<SnapshotError> for Fault {
+    fn from(e: SnapshotError) -> Self {
+        Fault::User(e.to_string())
     }
 }
 
@@ -893,6 +900,38 @@ fn cardSpace(env, id: JString<'l>, out: JLongArray<'l>) -> () {
     let id = text(env, &id)?;
     let (size, free) = list()?.card_space(&id)?.unwrap_or((0, Some(0)));
     Ok(env.set_long_array_region(&out, 0, &[size as jlong, free.map_or(-1, |f| f as jlong)])?)
+}
+fn canSnapshot(env, id: JString<'l>) -> jboolean {
+    let id = text(env, &id)?;
+    Ok(list()?.can_snapshot(&id)?.into())
+}
+
+fn saveSnapshot(env, phone: jlong) -> () {
+    open(phone)?.save_snapshot()?;
+    Ok(())
+}
+
+fn snapshots(env, id: JString<'l>) -> JString<'l> {
+    let id = text(env, &id)?;
+    let shown: Vec<Value> = list()?.snapshots(&id)?.iter().map(|s| {
+        json!({
+            "id": s.id, "at": s.at, "width": s.display[0], "height": s.display[1],
+            "picture": s.picture.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+            "automatic": s.automatic, "damaged": s.unavailable.is_some(),
+        })
+    }).collect();
+    Ok(env.new_string(Value::from(shown).to_string())?)
+}
+
+fn goBack(env, phone: jlong, id: JString<'l>, keepAutomatic: jboolean) -> jboolean {
+    let id = text(env, &id)?;
+    let restarted = matches!(open(phone)?.restore_snapshot_file(&id, keepAutomatic != 0)?, RestoreOutcome::Restarted);
+    Ok(restarted.into())
+}
+
+fn deleteSnapshot(env, id: JString<'l>, snapshot: JString<'l>) -> () {
+    let (id, snapshot) = (text(env, &id)?, text(env, &snapshot)?);
+    Ok(list()?.delete_snapshot(&id, &snapshot)?)
 }
 
 fn waitForPhones(env, seen: jlong, millis: jint) -> jlong {

@@ -255,6 +255,13 @@ internal object Native {
         for (i in 0..1) out[i] = longAt(sizes, i).toLong()
     }
 
+    suspend fun canSnapshot(id: String): Boolean = (reply("canSnapshot", "boolean", arrayOf(id)).value as JsBoolean).toBoolean()
+    suspend fun saveSnapshot(phone: Long) = act("saveSnapshot", phone)
+    suspend fun snapshots(id: String) = text("snapshots", id)
+    suspend fun goBack(phone: Long, id: String, keepAutomatic: Boolean): Boolean =
+        (reply("goBack", "boolean", arrayOf(phone, id, keepAutomatic)).value as JsBoolean).toBoolean()
+    suspend fun deleteSnapshot(id: String, snapshot: String) = act("deleteSnapshot", id, snapshot)
+
     /** The samples of the app's own tune, as the 3310's buzzer plays it, at 24 kHz. */
     suspend fun tunePcm(tune: String, size: Int): JsAny = reply("tunePcm", "int", arrayOf(tune, shorts(size))).outs[0]!!
 

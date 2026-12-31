@@ -39,7 +39,7 @@ use crate::storage::{open_card, reason, Saved, Settings, SnapshotSettings, Stora
 use crate::{Key, Mixer, Recording};
 
 #[path = "snapshot.rs"]
-mod snapshot;
+pub(crate) mod snapshot;
 pub use snapshot::{RestoreOutcome, Snapshot, SnapshotError, SnapshotInfo};
 use snapshot::{Input, Source};
 

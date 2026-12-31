@@ -693,6 +693,34 @@ internal object Native {
     @Throws(IOException::class)
     external fun cardSpace(id: String, out: LongArray)
 
+    /** Whether snapshots work for this phone, open or not. Slow. */
+    @Throws(IOException::class)
+    external fun canSnapshot(id: String): Boolean
+
+    /**
+     * Save this open, running phone to a new snapshot file. Slow.
+     */
+    @Throws(IOException::class)
+    external fun saveSnapshot(phone: Long)
+
+    /**
+     * This phone's snapshots, newest first, as a JSON list with each `id`, `at` (ms), `width`, `height`,
+     * `picture` (RGB as hex), `automatic` and `damaged`. Slow.
+     */
+    @Throws(IOException::class)
+    external fun snapshots(id: String): String
+
+    /**
+     * Bring this open phone back to snapshot [id]; with [keepAutomatic], the automatic one survives.
+     * Returns true if the phone had to be restarted, so what was open is lost.
+     */
+    @Throws(IOException::class)
+    external fun goBack(phone: Long, id: String, keepAutomatic: Boolean): Boolean
+
+    /** Delete this phone's snapshot file [snapshot]. Slow. */
+    @Throws(IOException::class)
+    external fun deleteSnapshot(id: String, snapshot: String)
+
     /**
      * Copy a raw image into this phone's own card, replacing it only after the copy succeeds.
      * The old card stays on failure or cancellation. A running phone sees the replacement at once.

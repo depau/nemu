@@ -651,7 +651,7 @@ fn decode(envelope: &Envelope, owner: [u8; 16], shared: &Arc<Shared>, model: &Mo
     Ok(Loaded { snapshot: Snapshot(Arc::new(Checkpoint { owner: Arc::downgrade(shared), data })), outcome })
 }
 
-pub(super) fn list(storage: &Storage, _shared: &Arc<Shared>, model: &Model) -> Result<Vec<SnapshotInfo>, SnapshotError> {
+pub(crate) fn list(storage: &Storage, model: &Model) -> Result<Vec<SnapshotInfo>, SnapshotError> {
     let _held = storage.hold();
     let directory = match fs::read_dir(storage.folder().join(DIRECTORY)) {
         Ok(directory) => directory,
@@ -740,7 +740,7 @@ fn outcome_of(envelope: &Envelope, _model: &Model) -> RestoreOutcome {
     }
 }
 
-pub(super) fn delete(storage: &Storage, id: &str) -> Result<(), SnapshotError> {
+pub(crate) fn delete(storage: &Storage, id: &str) -> Result<(), SnapshotError> {
     let _held = storage.hold();
     fs::remove_file(path(storage, id)?)?;
     crate::storage::sync_folder(&storage.folder().join(DIRECTORY))?;

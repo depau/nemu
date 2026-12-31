@@ -37,6 +37,7 @@ use crate::firmware::{Added, Firmware, From, Store};
 use crate::model::{self, known, models, Board, Model};
 use crate::Key;
 use crate::storage::{self, complete, new_identity, reason, saved_dir, Settings, Storage};
+use crate::phone::{SnapshotError, SnapshotInfo};
 
 mod calls;
 mod export;
@@ -929,6 +930,38 @@ impl Phones {
         })?;
         self.refresh();
         Ok(())
+    }
+
+    /// Whether snapshots work for this phone, open or not.
+    pub fn can_snapshot(&self, id: &str) -> Result<bool, String> {
+        let dir = self.folder.dir(id)?;
+        let d = read(&dir).ok_or("its description is damaged")?;
+        Ok(self.folder.model(&d).is_ok_and(|m| matches!(m.board, Board::Dct3(_))))
+    }
+
+    /// This phone's snapshot files, newest first, newest first also when it is closed. For one
+    /// that is open, the open phone knows them with its storage; a closed one opens the
+    /// folder's storage in its place, like [Phones::send_settings] does.
+    pub fn snapshots(&self, id: &str) -> Result<Vec<SnapshotInfo>, SnapshotError> {
+        if let Some(phone) = self.phone(self.handle(id)) {
+            return phone.snapshots();
+        }
+        let dir = self.folder.dir(id).map_err(SnapshotError::Restore)?;
+        let (storage, model) = Storage::open(&dir).map_err(SnapshotError::Restore).and_then(|storage| {
+            let d = read(&dir).ok_or_else(|| SnapshotError::Restore("its description is damaged".into()))?;
+            Ok((storage, self.folder.model(&d).map_err(SnapshotError::Restore)?))
+        })?;
+        crate::phone::snapshot::files::list(&storage, &model)
+    }
+
+    /// Delete one of this phone's snapshot files, open or not.
+    pub fn delete_snapshot(&self, id: &str, snapshot: &str) -> Result<(), SnapshotError> {
+        if let Some(phone) = self.phone(self.handle(id)) {
+            return phone.delete_snapshot(snapshot);
+        }
+        let dir = self.folder.dir(id).map_err(SnapshotError::Restore)?;
+        let storage = Storage::open(&dir).map_err(SnapshotError::Restore)?;
+        crate::phone::snapshot::files::delete(&storage, snapshot)
     }
 
     /// Size and free space of the phone's memory card in bytes; the second is `None` if it cannot be
