@@ -62,7 +62,7 @@ abstract class Licences @Inject constructor(private val exec: ExecOperations) : 
                 fun all(what: String) = lines.lines().filter { it.startsWith("- $what: ") }.map { it.substringAfter(": ") }
                 val licence = all("Licence").first()
                 // Of those that only taught us something there is nothing here that a licence could be for.
-                val texts = if (title == "Thanks") emptyList() else if (licence.startsWith("GPL")) listOf(gpl) else if (licence.startsWith("OFL")) listOf(ofl) else if (licence.startsWith("MIT")) listOf(shared("MIT")) else throw GradleException("no text for the licence of $name")
+                val texts = if (title == "Thanks") emptyList() else if (licence.startsWith("GPL")) listOf(gpl) else if (licence.startsWith("OFL")) listOf(ofl) else if (licence.startsWith("MIT")) listOf(shared("MIT")) else if (licence.startsWith("Apache-2.0")) listOf(shared("Apache-2.0")) else throw GradleException("no text for the licence of $name")
                 entry(name, licence, texts, plain(all("What").joinToString(" ")), all("Link"), all("Copyright").joinToString(" "))
             })
         }
