@@ -18,6 +18,8 @@ pub(super) struct OwnerState {
     settings: Mutex<Settings>,
     model: Mutex<Arc<Model>>,
     number: Mutex<Option<String>>,
+    /// A folder with firmware, for the phones of the other family.
+    firmware: Mutex<Option<std::path::PathBuf>>,
 }
 
 struct TestOwner(Arc<OwnerState>);
@@ -32,7 +34,14 @@ impl Owner for TestOwner {
         Ok(settings.clone())
     }
     fn model(&self) -> Result<Arc<Model>, String> { Ok(self.0.model.lock().unwrap().clone()) }
-    fn firmware(&self) -> Result<Vec<PathBuf>, String> { Err("test phone already has storage".into()) }
+    fn firmware(&self) -> Result<Vec<PathBuf>, String> {
+        let folder = self.0.firmware.lock().unwrap().clone();
+        let model = self.0.model.lock().unwrap().clone();
+        match folder {
+            Some(folder) => crate::firmware::newest_in(&folder, &model),
+            None => Err("test phone already has storage".into()),
+        }
+    }
     fn jit(&self) -> bool { false }
     fn quick_start(&self) -> bool { false }
     fn number(&self) -> Option<String> { self.0.number.lock().unwrap().clone() }
@@ -65,7 +74,7 @@ pub(super) fn open(folder: &Path) -> (Phone, Arc<OwnerState>) {
 /// It never stops starting without a picture, see [`ready`].
 fn boot(folder: &Path) -> (Phone, Arc<OwnerState>) {
     let model = model::known("NHM-5").unwrap();
-    let state = Arc::new(OwnerState { settings: Mutex::new(Settings::read(folder).unwrap().unwrap_or_else(settings)), model: Mutex::new(model.clone()), number: Mutex::new(None) });
+    let state = Arc::new(OwnerState { settings: Mutex::new(Settings::read(folder).unwrap().unwrap_or_else(settings)), model: Mutex::new(model.clone()), number: Mutex::new(None), firmware: Mutex::new(None) });
     let storage = Storage::open(folder).unwrap();
     let phone = Phone::of(model, storage, Files::default(), Box::new(TestOwner(state.clone()))).unwrap();
     phone.start();
@@ -627,7 +636,7 @@ fn host_snapshot_closed_phone_returns_not_running() {
     let temp = Temp::new("host-snapshot-not-running");
     let model = model::known("RM-561").unwrap();
     let storage = Storage::open(&temp.0).unwrap();
-    let state = Arc::new(OwnerState { settings: Mutex::new(settings()), model: Mutex::new(model.clone()), number: Mutex::new(None) });
+    let state = Arc::new(OwnerState { settings: Mutex::new(settings()), model: Mutex::new(model.clone()), number: Mutex::new(None), firmware: Mutex::new(None) });
     let phone = Phone::of(model, storage, Files::default(), Box::new(TestOwner(state))).unwrap();
     phone.close();
     assert!(phone.take_snapshot().err().unwrap().contains("not running"));

@@ -10,7 +10,7 @@ repository.workspace = true
 nemu-bluetooth = { path = "../nemu-bluetooth" }
 nemu-core = { path = "../nemu-core" }
 nemu-cpu-arm926 = { path = "../nemu-cpu-arm926" }
-nemu-family-rap = { path = "../nemu-family-rap" }
+nemu-family-rap = { path = "../nemu-family-rap", features = ["snapshot-schema"] }
 nemu-family-dct3 = { path = "../nemu-family-dct3" }
 nemu-firmware = { path = "../nemu-firmware" }
 nemu-group = { path = "../nemu-group" }
