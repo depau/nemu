@@ -1,5 +1,8 @@
 package eu.depau.nemu
 
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
@@ -15,12 +18,13 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 
 /** Saving and going back, from the panel, the list and the buttons over the phone. */
-@OptIn(ExperimentalTestApi::class)
+@OptIn(ExperimentalTestApi::class, androidx.compose.ui.InternalComposeUiApi::class)
 class SnapshotScreensTest {
     private val entry = Entry("old", "Old phone", NHM5, LARGE_KEYS)
     private val store = FakeStore(entry)
@@ -83,6 +87,16 @@ class SnapshotScreensTest {
         waitForIdle()
         assertEquals(listOf("save"), phone.log)
         preferences.snapshotOverlay = false
+    }
+
+    @Test fun f2SavesAndF4GoesBack() = runDesktopComposeUiTest(1000, 900) {
+        val screen = PhoneScreenState(phone, preferences, Haptics.None).also { it.pages = pages }
+        pages.go(Page.Running)
+        val controls = Controls(screen, pages)
+        setContent { NemuTheme { WithControls(controls, screen) { PhoneScreen(screen, NoSkins, { true }, {}, {}, {}, {}, null, { _, _ -> true }) } } }
+        waitForIdle()
+        for (key in listOf(Key.F2, Key.F4)) { assertTrue(controls.key(KeyEvent(key, KeyEventType.KeyDown, 0), false)); waitForIdle() }
+        assertEquals(listOf("save", "back new false"), phone.log)
     }
 
     @Test fun theListGoesBackInThePhonesWindow() {

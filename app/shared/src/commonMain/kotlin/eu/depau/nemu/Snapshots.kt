@@ -27,12 +27,13 @@ class Snapshots(private val clock: () -> Long) {
 
     private fun moment(at: Long) = if (at >= midnight()) localTime(at) else "${localDay(at)} ${localTime(at)}"
 
-    internal fun said(snapshot: Snapshot, back: WentBack, video: Boolean): String {
+    internal fun said(snapshot: Snapshot, back: WentBack, video: Boolean, card: Boolean = false): String {
         val more = buildList {
             if (back.restarted) add("The phone restarts.")
             if (back.sim != back.simBefore) add("The SIM card is ${if (back.sim) "on" else "off"}.")
             if (back.network != back.networkBefore) add("The phone network is ${if (back.network) "on" else "off"}.")
             if (video) add("The video ended.")
+            if (card) add("The memory card was put in again.")
         }
         val first = "Went back to ${moment(snapshot.at)}" + if (back.restarted) ", but what was open is lost" else ""
         return if (more.isEmpty()) first else "$first. ${more.joinToString(" ")}"
@@ -42,7 +43,7 @@ class Snapshots(private val clock: () -> Long) {
 /** Go back to [target]. A phone that is off starts, and goes back at once. Its window then says so. */
 suspend fun Phone.goBackTo(target: Snapshot? = shots.target(snapshots.value)) {
     target ?: return
-    val video = status.recordingMs > 0
+    val (video, card) = status.run { (recordingMs > 0) to card }
     if (!status.state.on) start()
-    shots.wentBack(shots.said(target, goBack(target.id, shots.keepAutomatic()), video))
+    shots.wentBack(shots.said(target, goBack(target.id, shots.keepAutomatic()), video, card))
 }

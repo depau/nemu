@@ -303,10 +303,14 @@ private fun Control(icon: ImageVector, label: String, enabled: Boolean, modifier
 private fun SnapshotsCard(phone: Phone, status: PhoneStatus, actions: PanelActions) {
     Section("Snapshots", Modifier.padding(start = 16.dp, top = 8.dp))
     PanelCard(0.dp) {
-        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
-            Hint("Save (F2)") { Control(Icons.Save, "Save", status.state.on, Modifier.weight(1f), actions.save) }
-            Hint("Go back (F4)") {
-                Control(Icons.BackInTime, "Go back", phone.snapshots.value.any { !it.automatic && !it.damaged }, Modifier.weight(1f), actions.goBack)
+        Row(Modifier.padding(16.dp, 16.dp, 16.dp, 4.dp), Arrangement.spacedBy(8.dp)) {
+            Box(Modifier.weight(1f)) {
+                Hint("Save (F2)") { Control(Icons.Save, "Save", status.state.on, Modifier.fillMaxWidth(), actions.save) }
+            }
+            Box(Modifier.weight(1f)) {
+                Hint("Go back (F4)") {
+                    Control(Icons.BackInTime, "Go back", phone.shots.target(phone.snapshots.value) != null, Modifier.fillMaxWidth(), actions.goBack)
+                }
             }
         }
         Leads("All snapshots", open = actions.allSnapshots)

@@ -75,8 +75,10 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -537,7 +539,9 @@ private fun BoxScope.PanelLayer(
     }
     // Whoever opens it with keys goes on in it.
     val focus = remember { FocusRequester() }
-    if (visible && !docked) LaunchedEffect(Unit) { focus.requestFocus() }
+    // With a finger only the slider can have the focus, and the panel would scroll there.
+    val touched = LocalInputModeManager.current.inputMode == InputMode.Touch
+    if (visible && !docked && !touched) LaunchedEffect(Unit) { focus.requestFocus() }
     val place = Modifier.focusRequester(focus).focusGroup().align(Alignment.CenterEnd).fillMaxHeight().graphicsLayer { translationX = panel.requireOffset() }.then(drag)
     if (visible && shotPage != null && screen.store != null && screen.pages != null && screen.ways != null)
     Surface(place.width(pane), color = MaterialTheme.colorScheme.surfaceContainerLow) {

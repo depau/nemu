@@ -54,6 +54,12 @@ class SnapshotsTest {
         )
     }
 
+    @Test fun aMemoryCardIsNamedToo() {
+        val at = midnight()
+        assertEquals("Went back to ${localTime(at)}. The memory card was put in again.",
+            Snapshots({ time }).said(shot("t", at), WentBack(false, true, true, true, true), video = false, card = true))
+    }
+
     @Test fun yesterdayAndTheLastYearStandInFrontOfTheMoment() {
         val yesterday = midnight() - 1
         val lastYear = midnight() - 366L * 24 * 60 * 60_000

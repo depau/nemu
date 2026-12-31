@@ -1549,7 +1549,6 @@ impl Runner {
                         match prepared {
                             Err(error) => { let _ = done.send(Err(error)); }
                             Ok(snapshot::Prepared { snapshot, candidate, undo, outcome }) => {
-                                self.shared.set(State::Paused);
                                 saver.quiesce();
                                 // The live phone sees its memory card leave before the commit, so
                                 // nothing of it is written past this point.
@@ -1601,7 +1600,6 @@ impl Runner {
                                             s.recording = 0;
                                             s.needs_restart = false;
                                             s.error.take_if(|e| e.starts_with("Could not go back:"));
-                                            s.notice = Some("The phone went back. Newer messages are gone.".into());
                                         });
                                         self.shared.set(if user || resting { State::Paused } else { phone.state() });
                                         let _ = done.send(Ok((undo, outcome)));
