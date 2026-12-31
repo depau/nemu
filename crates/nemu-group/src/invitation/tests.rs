@@ -483,7 +483,8 @@ fn no_order_of_answers_and_messages_gives_the_key_away() {
                 }
             }
             // and nothing more
-            assert!(other.poll(&mut Budget::new()).is_ok_and(|heard| heard.is_empty()), "sent without a reason");
+            let more = other.poll(&mut Budget::new());
+            assert!(matches!(&more, Ok(heard) if heard.is_empty()), "sent without a reason: {more:?}");
         }
     }
 }
