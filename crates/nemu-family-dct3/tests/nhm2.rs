@@ -316,6 +316,40 @@ fn keys_click_and_calls_ring_the_buzzer_and_vibrate() {
     assert_eq!(phone.reboots(), 0);
 }
 
+/// A ringing tone over port 0x1581 arrives, is announced, and plays on the buzzer.
+#[test]
+fn a_tune_arrives_is_announced_and_plays() {
+    let Some(mut phone) = phone() else { return };
+    phone.insert_fake_sim(None);
+    phone.start_network(nemu_family_dct3::Network::default());
+    phone.set_outputs(true);
+    phone.run(15_000 * MS).unwrap();
+    let tune = |p: &mut Dct3Machine, name: &str| {
+        let message = nemu_gsm::text::Text::to_port(nemu_gsm::smart::TUNE,
+            &nemu_gsm::smart::tune_from_text(name).unwrap(), 0)
+            .unwrap().remove(0).deliver("6368", (1_800_000_000, 4));
+        p.with_cell(|cell| cell.deliver(message));
+        p.run(5000 * MS).unwrap();
+    };
+    tune(&mut phone, "A:d=4,o=5,b=112:4c,4c,4g,4g,4a,4a,4g");
+    assert_eq!(phone.with_cell(|cell| cell.take_delivered()), Some(Some(Ok(()))), "the tune arrives");
+    let shown = phone.lcd().to_string();
+    assert!(shown.contains("▄▄▄▄   ▄▄▄▄▄  ▄▄               ▄▄                   ▄▄")
+        && shown.contains("████   ██  ██ ▄▄ ▄▄▄▄▄   ▄▄▄▄▄ ▄▄ ▄▄▄▄▄   ▄▄▄▄▄    ▄██▄  ▄▄▄▄  ▄▄▄▄▄   ▄▄▄▄"),
+        "Ringing tone received: {shown}");
+    phone.take_outputs();
+    // Options / Playback: the note's tune sounds on the buzzer.
+    tap(&mut phone, "soft_left", 1500);
+    tap(&mut phone, "soft_left", 1500);
+    assert!(phone.take_outputs().iter().any(|event| matches!(event.output, Output::Wave { .. })),
+        "playback reaches the buzzer");
+    let playing = phone.lcd().to_string();
+    assert!(playing.contains("▄█▀████▄") && playing.contains("██▀▀█▄ ██               ▀▀                   ██"),
+        "Playing tone / A: {playing}");
+    assert_eq!(phone.reboots(), 0);
+}
+
+
 /// A call goes out, and one comes in.
 #[test]
 fn calls_go_out_and_in() {
