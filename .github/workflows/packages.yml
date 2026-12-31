@@ -71,12 +71,23 @@ jobs:
         run: |
           set -eu
           out=app/desktop/build/compose/binaries/main
+          stays() {
+            "$@" > "$RUNNER_TEMP/nemu.log" 2>&1 & pid=$!
+            sleep 20
+            cat "$RUNNER_TEMP/nemu.log"
+            kill -0 $pid
+            kill $pid
+            if grep -q UnsatisfiedLinkError "$RUNNER_TEMP/nemu.log"; then exit 1; fi
+          }
           case $RUNNER_OS in
             Linux)
               # with what it says it needs
               sudo apt-get install -y ./$out/deb/*.deb
-              app=nemu
-              Xvfb :77 & export DISPLAY=:77 HOME=/tmp ;;
+              flatpak remote-add --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+              flatpak install --user -y $out/*.flatpak
+              Xvfb :77 & export DISPLAY=:77
+              stays dbus-run-session flatpak run eu.depau.nemu
+              app=nemu ;;
             macOS)
               # Without a valid signature macOS calls the app damaged, and offers no way to open it.
               hdiutil attach $out/dmg/*.dmg -mountpoint /tmp/dmg
@@ -85,12 +96,7 @@ jobs:
             Windows)
               app=$(find $out/app -maxdepth 2 -name '*.exe' | head -1) ;;
           esac
-          "$app" > "$RUNNER_TEMP/nemu.log" 2>&1 & pid=$!
-          sleep 20
-          cat "$RUNNER_TEMP/nemu.log"
-          kill -0 $pid
-          kill $pid
-          if grep -q UnsatisfiedLinkError "$RUNNER_TEMP/nemu.log"; then exit 1; fi
+          stays "$app"
       - name: check and gather
         shell: bash
         run: |
@@ -100,7 +106,8 @@ jobs:
             -o -name '*.tar.gz' -o -name '*.msi' -o -name '*.zip' -o -name '*.dmg' \) -exec cp {} packages/ \;
           test "$(ls packages | wc -l)" -ne 0 || { echo "::error::no package was built"; exit 1; }
           for f in packages/*; do
-            to=$(echo "$f" | sed -E 's/-(amd64|x64)\./-x86_64./; s/(linux.*)-arm64\./\1-aarch64./')
+            # Apple's own version numbers begin with 1, see build.gradle.kts
+            to=$(echo "$f" | sed -E 's/nemu-1\.(.*)-mac/nemu-0.\1-mac/; s/-(amd64|x64)\./-x86_64./; s/(linux.*)-arm64\./\1-aarch64./')
             [ "$f" = "$to" ] || mv "$f" "$to"
           done
           # No firmware ever: it would sit in the app image's resources, as rm561__*/ppm_*/image_* files or .mcusw/.fls.
