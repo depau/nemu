@@ -416,6 +416,15 @@ impl Board {
     pub fn flash_size(&self) -> usize {
         self.flash.size as usize
     }
+    /// The size of the RAM in bytes.
+    pub fn ram_size(&self) -> usize {
+        self.ram.1 as usize
+    }
+
+    /// The size of one erase block of the flash, in bytes.
+    pub fn erase_block(&self) -> usize {
+        self.flash.block as usize
+    }
 
     pub fn card_slot(&self) -> bool {
         self.matrix.card.is_some()

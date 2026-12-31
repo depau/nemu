@@ -295,6 +295,55 @@ impl Snapshot {
         self.ram = ram;
     }
 
+    /// The RAM windows as the host's file format keeps them: per window its base and length,
+    /// then per nonzero page its offset and bytes. Zero pages have no bytes in the file.
+    pub fn encode_ram(ram: &[Ram]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&(ram.len() as u64).to_le_bytes());
+        for window in ram {
+            bytes.extend_from_slice(&(window.base as u64).to_le_bytes());
+            bytes.extend_from_slice(&(window.length as u64).to_le_bytes());
+            bytes.extend_from_slice(&(window.pages.len() as u64).to_le_bytes());
+            for (start, page) in &window.pages {
+                bytes.extend_from_slice(&(*start as u64).to_le_bytes());
+                bytes.extend_from_slice(&(page.len() as u64).to_le_bytes());
+                bytes.extend_from_slice(page);
+            }
+        }
+        bytes
+    }
+
+    /// The pages of the section that [`Self::encode_ram`] writes, cut to the model's memory.
+    pub fn decode_ram(bytes: &[u8]) -> Result<Vec<Ram>, String> {
+        fn word(bytes: &[u8], at: &mut usize) -> Result<u64, String> {
+            let end = (*at).checked_add(8).filter(|&end| end <= bytes.len())
+                .ok_or("the RAM section ends in a number")?;
+            *at = end;
+            Ok(u64::from_le_bytes(bytes[end - 8..end].try_into().unwrap()))
+        }
+        let mut at = 0;
+        let count = word(bytes, &mut at)? as usize;
+        if count > 16 { return Err("the RAM section has too many windows".into()); }
+        let windows = (0..count).map(|_| {
+            let base = u32::try_from(word(bytes, &mut at)?).map_err(|_| "the RAM window's address is out of range")?;
+            let length = usize::try_from(word(bytes, &mut at)?).map_err(|_| "the RAM window is too big")?;
+            let pages = word(bytes, &mut at)? as usize;
+            if pages > 16_384 { return Err("the RAM section has too many pages".into()); }
+            let pages = (0..pages).map(|_| {
+                let start = word(bytes, &mut at)? as usize;
+                let len = word(bytes, &mut at)? as usize;
+                let end = start.checked_add(len).filter(|&end| end <= length)
+                    .ok_or("a RAM page is outside its window")?;
+                let page = bytes.get(at..at + len).ok_or("the RAM section ends in a page")?;
+                at += len;
+                Ok((start, Box::from(page)))
+            }).collect::<Result<Vec<_>, String>>()?;
+            Ok(Ram { base, length, pages })
+        }).collect::<Result<Vec<_>, String>>()?;
+        if at != bytes.len() { return Err("the RAM section has bytes after its last page".into()); }
+        Ok(windows)
+    }
+
     /// Install a whole flash, as [`RapMachine::snapshot`] would have shared it. The host calls
     /// this when it reads a file whose flash section holds a base digest and changed blocks.
     pub fn install_flash(&mut self, image: Arc<[u8]>, blocks: Vec<(usize, Box<[u8]>)>) {

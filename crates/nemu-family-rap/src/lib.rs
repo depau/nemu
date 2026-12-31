@@ -67,6 +67,16 @@ pub mod tuner;
 mod tearing;
 mod snapshot;
 pub use snapshot::Snapshot;
+
+#[cfg(feature = "snapshot-schema")]
+pub fn snapshot_schema(tracer: &mut serde_reflection::Tracer) {
+    nemu_core::event::snapshot_schema(tracer);
+    nemu_cpu_arm926::snapshot_schema(tracer);
+    nemu_gsm::snapshot_schema(tracer);
+    nemu_bluetooth::snapshot_schema(tracer);
+    tracer.trace_simple_type::<Snapshot>().unwrap();
+}
+
 pub mod udc;
 
 use std::cell::{Cell, Ref, RefCell};

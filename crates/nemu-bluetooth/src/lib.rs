@@ -20,6 +20,13 @@ pub mod peer;
 
 pub use adapter::{Adapter, Parts};
 
+#[cfg(feature = "snapshot-schema")]
+pub fn snapshot_schema(tracer: &mut serde_reflection::Tracer) {
+    tracer.trace_simple_type::<State>().unwrap();
+    tracer.trace_simple_type::<Air>().unwrap();
+    tracer.trace_simple_type::<Snapshot>().unwrap();
+}
+
 use std::collections::{BTreeMap, VecDeque};
 
 /// A device address, last byte first, as HCI writes it.

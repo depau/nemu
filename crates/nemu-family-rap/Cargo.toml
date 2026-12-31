@@ -6,6 +6,9 @@ version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+snapshot-schema = ["dep:serde-reflection", "nemu-core/snapshot-schema", "nemu-cpu-arm926/snapshot-schema", "nemu-gsm/snapshot-schema", "nemu-bluetooth/snapshot-schema"]
+
 [dependencies]
 nemu-bluetooth = { path = "../nemu-bluetooth" }
 nemu-core = { path = "../nemu-core" }
@@ -17,6 +20,7 @@ nemu-profile = { path = "../nemu-profile" }
 amr-nb = "0.2.4"
 chacha20 = { workspace = true }
 serde = { workspace = true }
+serde-reflection = { version = "0.7", default-features = false, optional = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]

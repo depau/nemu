@@ -1941,6 +1941,7 @@ name = "nemu-bluetooth"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "serde-reflection",
 ]
 
 [[package]]
@@ -1990,6 +1991,7 @@ dependencies = [
  "nemu-sim",
  "nemu-usb",
  "serde",
+ "serde-reflection",
  "thiserror 2.0.24",
 ]
 

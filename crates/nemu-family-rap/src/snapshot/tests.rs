@@ -64,6 +64,31 @@ fn a_snapshot_of_a_booted_phone_restores_the_same_state() {
 }
 
 #[test]
+fn the_ram_section_round_trips_the_sparse_windows() {
+    let mut machine = booted();
+    let mut snapshot = machine.snapshot();
+    let ram = snapshot.take_ram();
+    assert!(!ram.is_empty(), "a booted phone has RAM windows with pages");
+    let back = Snapshot::decode_ram(&Snapshot::encode_ram(&ram)).unwrap();
+    assert_eq!(back.len(), ram.len());
+    for (window, rebuilt) in ram.iter().zip(&back) {
+        assert_eq!((window.base, window.length, &window.pages), (rebuilt.base, rebuilt.length, &rebuilt.pages));
+    }
+    snapshot.give_ram(back);
+    machine.run(30_000_000).unwrap();
+    machine.restore(&snapshot).unwrap();
+    machine.run(10_000_000).unwrap();
+    // A section cut short, and a page outside its window, are damage.
+    let section = Snapshot::encode_ram(&ram);
+    for damage in [&section[..4], &section[..0]] {
+        assert!(Snapshot::decode_ram(damage).is_err());
+    }
+    let mut trailing = section.clone();
+    trailing.extend_from_slice(&8u64.to_le_bytes());
+    assert!(Snapshot::decode_ram(&trailing).is_err());
+}
+
+#[test]
 fn restore_returns_the_snapshot_undone_again() {
     let mut machine = booted();
     let snapshot = machine.snapshot();
