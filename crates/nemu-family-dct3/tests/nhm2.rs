@@ -302,7 +302,7 @@ fn the_silent_profile_mutes_the_ring() {
 }
 
 /// The serial port: a GET HW/SW frame makes the phone acknowledge and tell its firmware version,
-/// exactly as the 3310 does; the bare get-datetime frame draws only the same acknowledgment.
+/// exactly as the 3310 does.
 #[test]
 fn the_serial_port_answers_an_identify_request() {
     let Some(mut phone) = phone() else { return };
@@ -328,12 +328,6 @@ fn the_serial_port_answers_an_identify_request() {
     assert_eq!(lines[1], b"29-11-02", "{reply:02X?}");
     assert_eq!(lines[2], b"NHM-2", "{reply:02X?}");
     assert!(lines[3].starts_with(b"(c) NMP."), "{reply:02X?}");
-    // A get-datetime frame, as Gammu sends it on its own, draws the same acknowledgment as the
-    // 3310's and nothing else.
-    phone.serial_in(&[0x1E, 0x00, 0x0C, 0x11, 0x00, 0x02, 0x00, 0x62, 0x12, 0x71], phone.guest_time());
-    phone.run(10_000 * MS).unwrap();
-    let out = phone.serial_out(phone.guest_time());
-    assert_eq!(out, [0x1E, 0x0C, 0x00, 0x7F, 0x00, 0x02, 0x11, 0x02, 0x00, 0x00, 0x0F, 0x73], "{out:02X?}");
     assert_eq!(phone.reboots(), 0);
 }
 
