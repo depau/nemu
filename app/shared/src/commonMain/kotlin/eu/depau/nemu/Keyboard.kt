@@ -178,6 +178,11 @@ class Controls(private val screen: PhoneScreenState, private val pages: Pages) {
             showKeys = true
             return true
         }
+        if (screen.phone.canSnapshot && pages.page == Page.Running && (event.key == Button.F2 || event.key == Button.F4)) {
+            if (!screen.docked) openPanel(false)
+            scope?.launch { if (event.key == Button.F2) screen.saveSnapshot() else screen.goBack() }
+            return true
+        }
         if (pages.page != Page.Running) return false
         if (event.key == Button.Escape && (screen.covered || inPanel)) {
             if (screen.covered) openPanel(false)
@@ -254,7 +259,7 @@ fun WithControls(controls: Controls, screen: PhoneScreenState, content: @Composa
 
 /** What the keys do on phones of these models. */
 @Composable
-fun KeyboardDialog(models: List<Model>, close: () -> Unit) {
+fun KeyboardDialog(models: List<Model>, snapshots: Boolean, close: () -> Unit) {
     val command = LocalShortcuts.current ?: "Ctrl"
     AlertDialog(
         close,
@@ -297,6 +302,10 @@ fun KeyboardDialog(models: List<Model>, close: () -> Unit) {
                 Keys("Turn off", "$command _+ T")
                 Keys("Speed: half, normal, double, highest", "$command _+ 1 _to 4")
                 if (LocalShortcuts.current != null) Keys("Close Nemu", "$command _+ Q")
+                if (snapshots) {
+                    Keys("Save a snapshot", "F2")
+                    Keys("Go back to the newest snapshot", "F4")
+                }
                 Keys("This list", "F1")
             }
         },

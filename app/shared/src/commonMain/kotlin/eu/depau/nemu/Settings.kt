@@ -61,6 +61,11 @@ fun Settings(pages: Pages, store: Store, ways: Ways) = SettingsPage("Settings", 
             swipe = it
             preferences.set(SWIPE, it)
         }
+        var overlay by remember { mutableStateOf(preferences.boolean(SNAPSHOT_OVERLAY, false)) }
+        Toggle("Snapshot overlay", "Save and Go back over the phone.", overlay) {
+            overlay = it
+            preferences.set(SNAPSHOT_OVERLAY, it)
+        }
         Leads("Keyboard and game controller") { showKeys = true }
         Toggle("Sharp display", "All dots of the phone's display have the same size. The phone may get smaller.", preferences.sharpDisplay) {
             preferences.sharpDisplay = it
@@ -87,7 +92,7 @@ fun Settings(pages: Pages, store: Store, ways: Ways) = SettingsPage("Settings", 
 
     PageGroup(null) { Leads("About Nemu") { pages.go(Page.About) } }
 
-    if (showKeys) KeyboardDialog(store.models) { showKeys = false }
+    if (showKeys) KeyboardDialog(store.models, store.models.any { "snapshots" in it.can }) { showKeys = false }
 }
 
 @Composable

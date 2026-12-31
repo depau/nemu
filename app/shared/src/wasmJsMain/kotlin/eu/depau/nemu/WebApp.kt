@@ -355,7 +355,7 @@ private fun Content(app: WebApp) {
             }
         }
     }
-    if (controls?.showKeys == true) KeyboardDialog(listOf(phone!!.model)) { controls.showKeys = false }
+    if (controls?.showKeys == true) KeyboardDialog(listOf(phone!!.model), "snapshots" in phone!!.model.can) { controls.showKeys = false }
     asked?.let { entry ->
         Ask("Start ${entry.name}?", "Only one phone runs at a time, so ${phone?.name ?: "the other one"} is turned off. Open apps and unfinished text there are lost.", "Start", { asked = null }) { app.begin(entry) }
     }

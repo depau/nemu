@@ -2,8 +2,10 @@ package eu.depau.nemu
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -11,6 +13,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -22,7 +25,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -116,6 +123,58 @@ private fun Cell(text: String, widest: String, style: TextStyle) {
     val width = with(LocalDensity.current) { remember(style, this) { measurer.measure(widest, style).size.width.toDp() } }
     Text(text, Modifier.width(width), style = style, textAlign = TextAlign.Center, maxLines = 1, softWrap = false)
 }
+
+/** The snapshot overlay: two buttons over the phone, Save and Go back, in a chip that can be dragged; its place
+ *  is kept as a share of the free space, like the performance overlay's. */
+@Composable
+fun SnapshotOverlay(preferences: Preferences, enabled: Boolean, back: Boolean, save: () -> Unit, goBack: () -> Unit) {
+    var x by remember { mutableFloatStateOf(preferences.float(SNAPSHOT_X, 1f)) }
+    var y by remember { mutableFloatStateOf(preferences.float(SNAPSHOT_Y, 0f)) }
+    var dragged by remember { mutableStateOf(false) }
+    var free by remember { mutableStateOf(0f to 0f) }
+    fun keep() {
+        preferences.set(SNAPSHOT_X, x)
+        preferences.set(SNAPSHOT_Y, y)
+    }
+
+    val sp = with(LocalDensity.current) { 1.sp.toDp() }
+    val scheme = MaterialTheme.colorScheme
+    val ground = Color.Black.copy(alpha = 0.65f)
+    // The space that the chip can be dragged to, within the margin of the whole area.
+    var chip by remember { mutableStateOf(IntSize.Zero) }
+    Box(
+        Modifier.fillMaxSize().padding(12.dp).onSizeChanged { inside ->
+            free = (inside.width - chip.width).coerceAtLeast(0).toFloat() to (inside.height - chip.height).coerceAtLeast(0).toFloat()
+        },
+    ) {
+        Box(Modifier.align(Alignment.TopStart).offset { IntOffset((x * free.first).roundToInt(), (y * free.second).roundToInt()) }) {
+            Row(
+                Modifier
+                    .onSizeChanged { chip = it }
+                    .background(if (dragged) scheme.onSurface.copy(alpha = 0.16f).compositeOver(ground) else ground, RoundedCornerShape(8.dp))
+                    .pointerInput(Unit) {
+                        detectDragGestures(
+                            onDragStart = { dragged = true },
+                            onDragEnd = { dragged = false; keep() },
+                            onDragCancel = { dragged = false; keep() },
+                        ) { change, by ->
+                            change.consume()
+                            // No room to move means a share of nothing: it keeps the old one.
+                            if (free.first > 0) x = (x + by.x / free.first).coerceIn(0f, 1f)
+                            if (free.second > 0) y = (y + by.y / free.second).coerceIn(0f, 1f)
+                        }
+                    }.height(sp * 32),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(save, enabled = enabled) { Text("Save", style = MaterialTheme.typography.labelLarge) }
+                TextButton(goBack, enabled = back) { Text("Go back", style = MaterialTheme.typography.labelLarge) }
+            }
+        }
+    }
+}
+
+private const val SNAPSHOT_X = "snapshot_overlay_x"
+private const val SNAPSHOT_Y = "snapshot_overlay_y"
 
 @Composable
 private fun Line(colour: Color) {

@@ -373,7 +373,7 @@ private fun NemuWindow(window: NemuWindow, desk: Desk) {
         Nemu(window, desk) {
             val ways = remember { desk.ways(window.pages) }
             PagesScreen(window.pages, desk.phones, ways, null, Modifier.takesDroppedFiles(window.pages, desk.phones, ways)) {}
-            if (showKeys) KeyboardDialog(desk.phones.models) { showKeys = false }
+            if (showKeys) KeyboardDialog(desk.phones.models, desk.phones.models.any { "snapshots" in it.can }) { showKeys = false }
         }
     }
 }
@@ -470,7 +470,7 @@ private fun PhoneWindow(window: PhoneWindow, desk: Desk) {
                     if (answer == SnackbarResult.ActionPerformed) window.controls.showKeys = true
                 }
             }
-            if (window.controls.showKeys) KeyboardDialog(listOf(phone.model)) { window.controls.showKeys = false }
+            if (window.controls.showKeys) KeyboardDialog(listOf(phone.model), "snapshots" in phone.model.can) { window.controls.showKeys = false }
 
             if (window.stops) Ask("Close Nemu?", "Copying stops.", "Close", { window.stops = false }) { screen.closing = true }
             window.error?.let { error ->

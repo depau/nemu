@@ -175,6 +175,37 @@ class PhoneScreenState(val phone: Phone, val preferences: Preferences, haptics: 
         preferences.set(OVERLAY, on)
     }
 
+    /** Save this phone as it is now, and say so. */
+    suspend fun saveSnapshot() {
+        try {
+            phone.saveSnapshot()
+            snackbar.showSnackbar("Snapshot saved")
+        } catch (e: Refused) {
+            pages?.fail("The snapshot was not saved", reason(e.reason))
+        }
+    }
+
+    /** Bring the phone back to its newest usable snapshot, with Undo. */
+    suspend fun goBack() {
+        val target = shots.target(phone.snapshots.value) ?: return
+        val keep = shots.keepAutomatic()
+        val video = phone.status.recordingMs > 0
+        try {
+            // A phone that is off starts, then at once goes back.
+            if (phone.status.state == PhoneState.OFF) phone.start()
+            val back = phone.goBack(target.id, keep)
+            shots.wentBack()
+            snackbar.currentSnackbarData?.dismiss()
+            if (snackbar.showSnackbar(
+                    shots.said(target, back.restarted, video, back.sim, back.simBefore, back.network, back.networkBefore),
+                    "Undo", duration = SnackbarDuration.Long,
+                ) == SnackbarResult.ActionPerformed
+            ) shots.undo(phone.snapshots.value)?.let { phone.goBack(it.id, true) } // Undo says nothing.
+        } catch (e: Refused) {
+            pages?.fail("Nemu could not go back", reason(e.reason))
+        }
+    }
+
     fun pauseOrResume() {
         val paused = phone.status.state == PhoneState.PAUSED
         if (!paused) keypad.releaseAll()
@@ -248,6 +279,10 @@ fun PhoneScreen(
                     NoteButton(Modifier.align(Alignment.TopEnd)) { screen.showPiano(true) }
                 }
                 if (screen.overlay && (state.awake || state == PhoneState.STARTING)) Overlay(phone.status, preferences)
+                if (phone.canSnapshot && preferences.boolean(SNAPSHOT_OVERLAY, false)) SnapshotOverlay(
+                    preferences, state.on, phone.snapshots.value.any { !it.automatic && !it.damaged },
+                    { scope.launch { screen.saveSnapshot() } }, { scope.launch { screen.goBack() } },
+                )
             }
         }
         val picture: () -> Unit = {
@@ -490,30 +525,11 @@ private fun BoxScope.PanelLayer(
     // The panel's snapshot buttons. Failures go to the pages, like every failure of Nemu.
     fun save() = launch {
         if (!screen.docked) open(false)
-        try {
-            phone.saveSnapshot()
-            screen.snackbar.showSnackbar("Snapshot saved")
-        } catch (e: Refused) {
-            screen.pages?.fail("The snapshot was not saved", reason(e.reason))
-        }
+        screen.saveSnapshot()
     }
     fun back() = launch {
         if (!screen.docked) open(false)
-        val shots = screen.shots
-        val target = shots.target(phone.snapshots.value) ?: return@launch
-        val keep = shots.keepAutomatic()
-        val video = phone.status.recordingMs > 0
-        try {
-            // A phone that is off starts, then at once goes back.
-            if (phone.status.state == PhoneState.OFF) phone.start()
-            val back = phone.goBack(target.id, keep)
-            shots.wentBack()
-            screen.snackbar.currentSnackbarData?.dismiss()
-            if (screen.snackbar.showSnackbar(shots.said(target, back.restarted, video, back.sim, back.simBefore, back.network, back.networkBefore), "Undo", duration = SnackbarDuration.Long) == SnackbarResult.ActionPerformed)
-                shots.undo(phone.snapshots.value)?.let { phone.goBack(it.id, true) } // Undo says nothing.
-        } catch (e: Refused) {
-            screen.pages?.fail("Nemu could not go back", reason(e.reason))
-        }
+        screen.goBack()
     }
     // Whoever opens it with keys goes on in it.
     val focus = remember { FocusRequester() }

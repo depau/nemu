@@ -368,7 +368,7 @@ class PagesTest {
 
     @Test fun theKeyboardListKnowsWhichKeysAPhoneHas() = runComposeUiTest {
         val old = Model("NHM-5", "Nokia 3310", 84, 48, RM561.keys - Key.CENTRE + (Key.MENU to 21))
-        setContent { NemuTheme { KeyboardDialog(listOf(old)) {} } }
+        setContent { NemuTheme { KeyboardDialog(listOf(old), false) {} } }
         onNodeWithText("Menu key").assertIsDisplayed()
         onNodeWithText("Call").assertDoesNotExist()
     }

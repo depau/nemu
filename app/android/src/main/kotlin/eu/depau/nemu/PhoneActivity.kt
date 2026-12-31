@@ -443,7 +443,7 @@ class PhoneActivity : NemuActivity() {
                 "Start", { askStart = null },
             ) { openPhone(entry, true) }
         }
-        controls?.takeIf { it.showKeys }?.let { KeyboardDialog(listOf(phone!!.model)) { it.showKeys = false } }
+        controls?.takeIf { it.showKeys }?.let { KeyboardDialog(listOf(phone!!.model), "snapshots" in phone!!.model.can) { it.showKeys = false } }
         BackHandler(true) {
             if (screen?.covered == true) scope.launch { screen.openPanel(false) } else moveTaskToBack(true)
         }
