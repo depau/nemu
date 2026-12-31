@@ -4,7 +4,7 @@ One KDL file for each model of phone. Nemu builds the phone from it. What belong
 
 - [rm561.kdl](rm561.kdl): Nokia 2700 classic
 - [nhm5.kdl](nhm5.kdl): Nokia 3310
-- [nhm2.kdl](nhm2.kdl): Nokia 3410, experimental (SIM prompt, standby and menus)
+- [nhm2.kdl](nhm2.kdl): Nokia 3410, not offered in the app yet
 - [downloads.json](downloads.json): where firmware for them can be downloaded, see below
 - [stations.json](stations.json): what the radio receives, see below
 

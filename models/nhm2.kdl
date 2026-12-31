@@ -46,9 +46,10 @@ model "NHM-2" format=1 family="dct3" name="Nokia 3410" {
     // decides which of them it sees.
     component "lcd" width=96 height=65 evidence="H" {
         controller "pcd8544"
-        // Estimates from photographs; nobody has measured this module.
-        pixel-shape 3 4 evidence="I"
-        border 4 3 evidence="I"
+        // From photographs of an opened phone, 0.306 by 0.332 mm (docs/design/nhm2.md); nobody
+        // has measured this module.
+        pixel-shape 12 13 evidence="I"
+        border 7 7 evidence="I"
         colours-unlit 0x8A9184 0x1F251C evidence="I"
         colours-lit 0xC7DB7A 0x1C2A14 evidence="I"
     }

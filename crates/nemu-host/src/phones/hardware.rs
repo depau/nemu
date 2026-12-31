@@ -8,9 +8,9 @@ impl Folder {
         Catalog(self.data.join("models"))
     }
 
-    /// The codes of all models, Nemu's own first.
+    /// The codes of all models that a user can add, Nemu's own first. The 3410 is not ready yet.
     pub(super) fn codes(&self) -> Vec<String> {
-        let mut codes: Vec<_> = models().iter().map(|m| m.model.clone()).collect();
+        let mut codes: Vec<_> = models().iter().map(|m| m.model.clone()).filter(|m| m != "NHM-2").collect();
         let more: Vec<_> = self.catalog().models().into_iter().filter(|code| !codes.contains(code)).collect();
         codes.extend(more);
         codes
