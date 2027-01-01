@@ -90,7 +90,8 @@ class Draft(models: List<Model>, model: Model) {
         when (it) {
             Step.PHONE -> several
             Step.HARDWARE -> model.files.size + (if (model.builtIn) 1 else 0) > 1
-            Step.CHOOSE_FIRMWARE -> !lacked && model.firmwares.size > 1
+            // Also with one: another one can be added there.
+            Step.CHOOSE_FIRMWARE -> !lacked
             Step.ADD_FIRMWARE -> lacked
             Step.NAME -> true
         }

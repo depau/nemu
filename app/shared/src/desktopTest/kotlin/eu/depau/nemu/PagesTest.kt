@@ -201,14 +201,16 @@ class PagesTest {
         }
     }
 
-    @Test fun withOneModelAddingIsOnePage() = show(Page.Home) {
+    @Test fun withOneModelAndOneFirmwareAnotherOneCanBeAdded() = show(Page.Home) {
         onNodeWithText("Add a phone").performClick()
         waitForIdle()
-        onNodeWithText("Step 1 of", substring = true).assertDoesNotExist()
+        onNodeWithText("Step 1 of 2").assertIsDisplayed()
+        onNodeWithText("Add firmware").assertIsDisplayed()
+        onNodeWithText("Next").performClick()
         onNodeWithText("Nokia 2700 classic 2").assertIsDisplayed()
         onNodeWithText("Add").performClick()
         waitForIdle()
-        assertEquals(listOf("add RM-561 null Nokia 2700 classic 2 $LARGE_KEYS"), store.log)
+        assertEquals(listOf("add RM-561 a Nokia 2700 classic 2 $LARGE_KEYS"), store.log)
         assertEquals(Page.Home, pages.page)
     }
 
@@ -503,6 +505,8 @@ class PagesTest {
             onNodeWithText("Which hardware?").assertIsDisplayed()
             onNodeWithText("Differs in: memory, processor\nMissing: memory card").assertIsDisplayed()
             onNodeWithText("test.kdl").performClick()
+            onNodeWithText("Next").performClick()
+            waitForIdle()
             onNodeWithText("Next").performClick()
             waitForIdle()
             onNodeWithText("Add").performClick()
