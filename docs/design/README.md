@@ -63,6 +63,7 @@ app grows.
 | `key_soft_left`, `key_soft_right` | Selection keys (white dashes). |
 | `key_call` | Send key, green handset. |
 | `key_power` | The power key of phones that have one besides the end key. A skin may leave it out. |
+| `key_volume_up`, `key_volume_down` | The two halves of a volume key at the side. A skin may leave them out. |
 | `key_end` | End key, red handset; also the power key where there is no `key_power`. On the power chip, not in the keypad matrix. Held, it switches the phone off, so the app gives a long press no meaning of its own. |
 | `key_dpad` | The scroll key artwork (chrome ring and centre key). Not a touch region itself. |
 | `key_up`, `key_down`, `key_left`, `key_right`, `key_centre` | The five touch regions of the scroll key, nested in `key_dpad`. |

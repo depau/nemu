@@ -114,6 +114,8 @@ private fun Keypad.phoneKey(event: KeyEvent): Key? = when (event.key) {
     Button.Enter, Button.NumPadEnter, Button.DirectionCenter -> Key.CENTRE
     Button.Backspace -> Key.SOFT_RIGHT
     Button.Escape -> Key.END
+    Button.PageUp -> Key.VOLUME_UP
+    Button.PageDown -> Key.VOLUME_DOWN
     // By what they write, so that they are right in every layout.
     else -> when (val c = event.utf16CodePoint.toChar().lowercaseChar()) {
         in '0'..'9' -> Key.of(c.toString())
@@ -270,11 +272,12 @@ fun KeyboardDialog(models: List<Model>, snapshots: Boolean, close: () -> Unit) {
                 for (model in models) {
                     Section(if (models.size == 1) "Phone" else model.name)
                     Keys("0 to 9, * and #", "0 _to 9 * #", "Also on the number pad. / works as # too.")
-                    if (Key.CENTRE in model.keys) {
-                        Keys("Scroll key, centre", "← ↑ ↓ → Enter")
+                    if (Key.MENU !in model.keys) {
+                        if (Key.CENTRE in model.keys) Keys("Scroll key, centre", "← ↑ ↓ → Enter") else Keys("Up and down", "↑ ↓")
                         Keys("Left and right selection key", "Q _, E _or Backspace")
                         Keys("Call", "C")
-                        Keys("End. Hold to switch the phone off", "Esc")
+                        if (Key.VOLUME_UP in model.keys) Keys("Volume", "PgUp PgDn")
+                        Keys(if (Key.POWER in model.keys) "End" else "End. Hold to switch the phone off", "Esc")
                     } else {
                         Keys("Up and down", "↑ ↓")
                         Keys("Menu key", "Enter _or E")

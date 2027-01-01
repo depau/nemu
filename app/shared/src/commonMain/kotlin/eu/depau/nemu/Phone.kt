@@ -44,7 +44,10 @@ enum class Key(val id: String, val label: String) {
     /** Also the power key, on phones that have no other. */
     END("end", "End key"),
     MENU("menu", "Menu key"), CLEAR("clear", "Clear key"),
-    POWER("power", "Power key");
+    POWER("power", "Power key"),
+
+    /** The two halves of the key at the side. */
+    VOLUME_UP("volume_up", "Volume up key"), VOLUME_DOWN("volume_down", "Volume down key");
 
     companion object {
         private val byId = entries.associateBy { it.id }
@@ -74,7 +77,7 @@ class Model(
     val links: List<Link> = emptyList(),
     /** The shape of one pixel, width to height. */
     val pixel: Float = 1f,
-    /** What else it has: "card", "cable", "bluetooth", "composer", "fakeSim", "fakeNetwork", "snapshots". */
+    /** What else it has: "card", "cable", "bluetooth", "composer", "tunes", "fakeSim", "fakeNetwork", "snapshots". */
     val can: Set<String> = emptySet(),
     /** Nemu has a model file for it. If not, it is there because of the user's. */
     val builtIn: Boolean = true,

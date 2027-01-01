@@ -108,7 +108,7 @@ pub enum Key {
 
 impl Key {
     /// All of them, at the number that they have outside.
-    pub const ALL: [Key; 24] = [
+    pub const ALL: [Key; 26] = [
         Key::Digit(0),
         Key::Digit(1),
         Key::Digit(2),
@@ -133,16 +133,23 @@ impl Key {
         Key::Menu,
         Key::Clear,
         Key::POWER,
+        Key::VOLUME_UP,
+        Key::VOLUME_DOWN,
     ];
 
     /// The power key of phones that have one besides the end key. Not a case of its own: that would change the
     /// format of released snapshots, which have the keys that are held.
     pub const POWER: Key = Key::Digit(10);
+    /// The two halves of a key at the side, in the same way.
+    pub const VOLUME_UP: Key = Key::Digit(11);
+    pub const VOLUME_DOWN: Key = Key::Digit(12);
 
     /// As skins call it.
     pub fn name(self) -> String {
         match self {
             Key::POWER => "power",
+            Key::VOLUME_UP => "volume_up",
+            Key::VOLUME_DOWN => "volume_down",
             Key::Digit(n) => return n.to_string(),
             Key::Star => "star",
             Key::Hash => "hash",

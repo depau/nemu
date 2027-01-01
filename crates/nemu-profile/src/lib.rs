@@ -28,9 +28,10 @@ pub const NHM2: &str = include_str!("../../../models/nhm2.kdl");
 pub const RM561: &str = include_str!("../../../models/rm561.kdl");
 
 /// The keys that a phone can have, by what they mean. Skins use the same names.
-pub const KEYS: [&str; 24] = [
+pub const KEYS: [&str; 26] = [
     "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "star", "hash", "up", "down", "left", "right", "centre",
     "soft_left", "soft_right", "call", "end", "menu", "clear", "power",
+    "volume_up", "volume_down",
 ];
 
 /// The version of the format, `format` of a model.

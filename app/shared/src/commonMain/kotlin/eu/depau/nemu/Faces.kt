@@ -281,6 +281,12 @@ fun LargeKeys(
         if (menu) FlatKey(Key.END, keypad, onDown, Modifier.align(Alignment.End).fillMaxWidth(1 / 3f).height(48.dp)) {
             Icon(Icons.Power, null, tint = KeyText)
         }
+        // So are these, and the volume keys at its side.
+        if (Key.VOLUME_UP in phone.model.keys) Row(Modifier.fillMaxWidth().height(48.dp)) {
+            FlatKey(Key.VOLUME_DOWN, keypad, onDown, Modifier.weight(1f)) { KeyLabel("Vol −") }
+            FlatKey(Key.VOLUME_UP, keypad, onDown, Modifier.weight(1f)) { KeyLabel("Vol +") }
+            FlatKey(Key.POWER, keypad, onDown, Modifier.weight(1f)) { Icon(Icons.Power, null, tint = KeyText) }
+        }
         Box(Modifier.weight(1f).fillMaxWidth(), if (menu) Alignment.Center else Alignment.TopCenter) {
             Box(
                 Modifier.displaySize(phone.model, sharp).isDisplay()

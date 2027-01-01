@@ -24,6 +24,9 @@ val BUILT_IN_SKINS = mapOf(
 )
 private const val FORMAT = 1
 
+/** They are on the edges of a phone, so a picture of its front can do without them. */
+private val EDGE_KEYS = setOf(Key.POWER, Key.VOLUME_UP, Key.VOLUME_DOWN)
+
 /** A skin package: a manifest, skin.json, and its pictures. The format is described in
  *  docs/design/README.md. */
 class Skin(
@@ -135,7 +138,7 @@ fun readManifest(text: String, model: Model): Pair<Skin?, List<String>> {
             val area = value.area(front)
             if (area != null) put(key, area)
             else if (value != null) bad += "keys.${key.id}"
-            else if (key != Key.POWER && (key != Key.END || !endLeftOut)) missing += key.label.replaceFirstChar(Char::lowercase)
+            else if (key !in EDGE_KEYS && (key != Key.END || !endLeftOut)) missing += key.label.replaceFirstChar(Char::lowercase)
         }
     }
 
