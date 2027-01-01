@@ -629,6 +629,20 @@ mod tests {
         }
     }
 
+    /// The archive that Nemu names for the 8210. It also has settings of a phone, which are no firmware.
+    #[test]
+    fn the_8210_is_as_listed() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../firmware/nsm3/files/noki8210.zip");
+        let Ok(file) = File::open(path) else { return eprintln!("skipped: no firmware") };
+        let test = Test::new("package-real-8210");
+        let package = test.phones.open_package(file, "noki8210.zip", &Progress::default()).unwrap();
+        let added = test.add(&package, &["*"]).unwrap();
+        let listed = &downloads::known_firmware("NSM-3")[0];
+        assert_eq!((added.added.len(), &added.problems[..]), (1, &[][..]));
+        let added = &added.added[0];
+        assert_eq!((&added.model[..], json!(added.version), json!(added.speaks)), ("NSM-3", listed["version"].clone(), listed["languages"].clone()));
+    }
+
     #[test]
     fn damaged_files_are_refused_and_leave_nothing() {
         let test = Test::new("package-damaged");

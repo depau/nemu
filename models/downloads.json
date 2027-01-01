@@ -2500,6 +2500,26 @@
           ]
         }
       ]
+    },
+    "NSM-3": {
+      "suggested": ["5.31"],
+      "note": "5.31 is the newest that we know of. Nemu is tested with it, 2027-01-01. Nokia's own installer of 5.27, with all language packs, is at https://archive.org/details/Nokia_DCT3_firmwares (nsm-3_v5.27.exe), but Nemu cannot read it.",
+      "versions": {"5.31": {"date": "2002-03-08"}},
+      "pages": [
+        {"address": "https://archive.org/details/MAME_0.224_ROMs_merged", "label": "Internet Archive: \"noki8210.zip\", 1.2 MB, no account", "note": "Looked at on 2027-01-01. A very long list of files."}
+      ],
+      "sources": [
+        {
+          "address": "https://archive.org/download/MAME_0.224_ROMs_merged/{file}",
+          "label": "Internet Archive, no account",
+          "note": "Looked at on 2027-01-01. The .zip has the program with language pack C, and the settings of a phone, which Nemu leaves out.",
+          "files": [
+            {"name": "noki8210.zip", "size": 1223192, "crc": "8351b059", "variants": [
+              {"version": "5.31", "languages": ["en", "de", "fr", "it", "nl", "tr", "es"]}
+            ]}
+          ]
+        }
+      ]
     }
   }
 }

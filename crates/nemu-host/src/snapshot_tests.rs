@@ -968,13 +968,17 @@ fn host_snapshot_restores_right_after_a_start_while_it_boots() {
     phone.close();
 }
 
-/// The firmware of the 3410 or 3330, one .fls with the program and its language pack.
+/// The firmware of the 3410, 3330 or 8210, one .fls with the program and its language pack.
 fn dct3_firmware(model: &str) -> PathBuf {
-    let file = if model == "NHM-6" { "nhm6/files/3330.fls" } else { "nhm2/files/3410_5-06c.fls" };
+    let file = match model {
+        "NHM-6" => "nhm6/files/3330.fls",
+        "NSM-3" => "nsm3/files/8210_5.31ppm_c.fls",
+        _ => "nhm2/files/3410_5-06c.fls",
+    };
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../firmware").join(file)
 }
 
-/// The host knows the 3410 and the 3330: the file is one whole firmware, and a phone of it starts, comes to its
+/// The host knows the 3410, the 3330 and the 8210: the file is one whole firmware, and a phone of it starts, comes to its
 /// home screen, answers a key, and a save brings it back. The later stages read the folder that
 /// the earlier ones left, so each runs whole in its own process.
 fn comes_home_answers_a_key_and_starts_again(model: &str) {
@@ -998,6 +1002,11 @@ fn the_3410_comes_home_answers_a_key_and_starts_again() {
 #[test]
 fn the_3330_comes_home_answers_a_key_and_starts_again() {
     comes_home_answers_a_key_and_starts_again("NHM-6");
+}
+
+#[test]
+fn the_8210_comes_home_answers_a_key_and_starts_again() {
+    comes_home_answers_a_key_and_starts_again("NSM-3");
 }
 
 /// One round of the tests above, in its own process. Stage 0 starts the new phone; stage 1 the one
