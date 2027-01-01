@@ -41,7 +41,7 @@ fn record(kind: u8, payload: &[u8]) -> Vec<u8> {
     record
 }
 
-fn client_flight(server_random: u8, plain: &[u8]) -> Vec<u8> {
+fn client_parts(server_random: u8, first: &[u8], later: &[u8]) -> (Vec<u8>, Vec<u8>) {
     let (key, cert) = identity();
     let mut server = Connection::new(key.clone(), cert).unwrap();
     server.randoms[32..].fill(server_random);
@@ -71,12 +71,22 @@ fn client_flight(server_random: u8, plain: &[u8]) -> Vec<u8> {
     flight.extend_from_slice(&[20, 3, 1, 0, 1, 1]);
     cipher.seal(22, &mut message).unwrap();
     flight.extend_from_slice(&record(22, &message));
-    if !plain.is_empty() {
-        let mut data = plain.to_vec();
+    if !first.is_empty() {
+        let mut data = first.to_vec();
         cipher.seal(23, &mut data).unwrap();
         flight.extend_from_slice(&record(23, &data));
     }
-    flight
+    let mut rest = Vec::new();
+    if !later.is_empty() {
+        let mut data = later.to_vec();
+        cipher.seal(23, &mut data).unwrap();
+        rest.extend_from_slice(&record(23, &data));
+    }
+    (flight, rest)
+}
+
+fn client_flight(server_random: u8, plain: &[u8]) -> Vec<u8> {
+    client_parts(server_random, plain, &[]).0
 }
 
 fn sealed_records(payloads: &[&[u8]]) -> Vec<u8> {
@@ -106,6 +116,24 @@ fn handshake_takes_the_whole_client_flight_and_its_plaintext_in_one_chunk() {
     assert_eq!(plain, b"GET / HTTP/1.0\r\n\r\n");
     assert!(leftover.is_empty());
     assert!(server.is_open());
+}
+
+#[test]
+fn a_failed_site_reads_the_request_before_its_page() {
+    let (key, cert) = identity();
+    let mut server = Connection::new(key, cert).unwrap();
+    server.randoms[32..].fill(11);
+    let (flight, later) = client_parts(11, b"", b"GET / HTTP/1.0\r\n\r\n");
+    let (to_worker, from_worker) = std::sync::mpsc::sync_channel(8);
+    let (to_phone, _from_phone) = std::sync::mpsc::sync_channel(100);
+    to_worker.send(flight).unwrap();
+    let cancel = crate::https::Cancel::default();
+    let (plain, leftover) = crate::internet::handshake(&mut server, &from_worker, &to_phone, &cancel).unwrap();
+    assert!(plain.is_empty());
+    to_worker.send(later).unwrap();
+    let discarded = crate::internet::discard_request(&mut server, &from_worker, &to_phone, leftover, plain, &cancel).unwrap();
+    assert_eq!(discarded, b"GET / HTTP/1.0\r\n\r\n");
+    assert!(from_worker.try_recv().is_err(), "the request was read");
 }
 
 #[test]

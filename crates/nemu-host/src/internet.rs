@@ -725,6 +725,38 @@ pub(crate) fn handshake(
     Ok((plaintext, pending_in))
 }
 
+/// Read and throw away the phone's request so that it does not see a reset when the page is sent.
+pub(crate) fn discard_request(
+    phone: &mut crate::legacy_tls::Connection, from_phone: &Receiver<Vec<u8>>, to_phone: &SyncSender<Vec<u8>>,
+    mut pending_in: Vec<u8>, mut plaintext: Vec<u8>, cancel: &crate::https::Cancel,
+) -> Result<Vec<u8>, ()> {
+    let deadline = WallInstant::now() + PICK_UP;
+    loop {
+        if plaintext.windows(4).any(|window| window == b"\r\n\r\n") || phone.is_closed() || cancel.stopped() || WallInstant::now() >= deadline {
+            return Ok(plaintext);
+        }
+        let mut progress = false;
+        if !pending_in.is_empty() {
+            match exchange(phone, &pending_in, to_phone, &mut |data| { plaintext.extend_from_slice(data); true }) {
+                Ok(used) => { if used > 0 { pending_in.drain(..used); progress = true; } }
+                Err(()) => return Ok(plaintext),
+            }
+        } else if !phone.outgoing().is_empty() {
+            match drain(phone, to_phone) {
+                Ok(all) => progress |= all,
+                Err(()) => return Ok(plaintext),
+            }
+        } else {
+            match from_phone.recv_timeout(Duration::from_millis(100)) {
+                Ok(bytes) => { pending_in = bytes; progress = true; }
+                Err(RecvTimeoutError::Timeout) => {}
+                _ => return Ok(plaintext),
+            }
+        }
+        if !progress { thread::sleep(Duration::from_millis(1)); }
+    }
+}
+
 /// Answer the phone's TLS 1.0 with a leaf of our own, after the site's certificate has been checked.
 /// If the check fails, the phone still gets its page, saying why; nothing is sent to the site.
 fn secure(name: String, address: Ipv4Addr, authority: Arc<Authority>, allowed: fn(Ipv4Addr) -> bool,
@@ -741,6 +773,7 @@ fn secure(name: String, address: Ipv4Addr, authority: Arc<Authority>, allowed: f
 
     match upstream {
         Err(error) => {
+            let _ = discard_request(&mut phone, &from_phone, &to_phone, pending_in, handshake_plaintext, cancel);
             let page = match error {
                 SecureError::Certificate(fault) => unsafe_page(fault),
                 SecureError::Timeout => unreachable_page(504),
