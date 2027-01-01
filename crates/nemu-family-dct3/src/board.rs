@@ -23,6 +23,8 @@ pub struct Board {
     /// Read-only completion bits of the DSP reset request (register 2, bit 2).
     pub(crate) dsp_reset_ready: u8,
     pub(crate) dsp_ping_pong: bool,
+    /// The version of the DSP's mask ROM, which a small program tells before the real one is loaded; 0 if nothing asks.
+    pub(crate) dsp_rom: u8,
     pub(crate) flash: u32,
     /// Manufacturer and device.
     pub(crate) flash_ids: [u16; 2],
@@ -78,6 +80,11 @@ impl Board {
         Self::load(nemu_profile::NHM2).expect("a test loads it")
     }
 
+    /// The Nokia 8210.
+    pub fn nsm3() -> Self {
+        Self::load(nemu_profile::NSM3).expect("a test loads it")
+    }
+
     pub fn new(mut p: Profile) -> Result<Self, ProfileError> {
         if p.family != "dct3" {
             return error(p.line, format!("the family must be \"dct3\", not \"{}\"", p.family));
@@ -88,6 +95,7 @@ impl Board {
         let version = c.number("version", 0..=0xFF)? as u8;
         let dsp_reset_ready = if c.has("dsp-reset-ready") { c.number("dsp-reset-ready", 0..=0xFF)? as u8 } else { 0 };
         let dsp_ping_pong = if c.has("dsp-ping-pong") { c.flag("dsp-ping-pong")? } else { false };
+        let dsp_rom = if c.has("dsp-rom") { c.number("dsp-rom", 1..=0xFF)? as u8 } else { 0 };
         c.finish()?;
 
         let mut c = p.take("nor-flash")?;
@@ -201,7 +209,7 @@ impl Board {
         let (model, name) = (p.model.clone(), p.name.clone());
         let firmware_links = std::mem::take(&mut p.firmware_links);
         p.finish()?;
-        Ok(Board { model, name, firmware_links, version, dsp_reset_ready, dsp_ping_pong, flash, flash_ids, flash_blocks, settings, ram, row_lines, column_lines, keys, power_key, adc, colours, pixel_shape, border, lcd_width, lcd_height, voltage_channel: channels[0], buzzer })
+        Ok(Board { model, name, firmware_links, version, dsp_reset_ready, dsp_ping_pong, dsp_rom, flash, flash_ids, flash_blocks, settings, ram, row_lines, column_lines, keys, power_key, adc, colours, pixel_shape, border, lcd_width, lcd_height, voltage_channel: channels[0], buzzer })
     }
 
     /// The size of the flash in bytes.
@@ -217,6 +225,11 @@ impl Board {
     /// It keeps MIDlet suites for its Applications menu, as the 3410 does.
     pub fn java(&self) -> bool {
         self.settings.size == 0x1390
+    }
+
+    /// It has an editor for ringing tones. The 8210 has none; it takes them only in messages \[H, 5.31\].
+    pub fn composer(&self) -> bool {
+        self.settings.size != crate::settings::NSM3
     }
 
     /// How much of the flash belongs to the firmware. After it come the settings of the user.

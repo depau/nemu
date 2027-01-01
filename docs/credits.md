@@ -125,7 +125,7 @@ No code of these projects is in Nemu. What it knows from them is named where it 
 
 - Link: https://github.com/g3gg0/mados
 - Licence: LGPL-2.1
-- What: a free operating system for the 3310: the first program that ran on Nemu's 3310, and facts on lights, buzzer and battery
+- What: a free operating system for the 3310: the first program that ran on Nemu's 3310, and facts on lights, buzzer and battery; where the keys of the 8210 are
 
 ### Project Blacksphere
 
@@ -321,6 +321,18 @@ No code of these projects is in Nemu. What it knows from them is named where it 
 - Link: https://pitsidianak.is/blog/posts/2025-08-25_emulating_aarch64_in_software_using_JIT_compilation.html
 - Licence: EUPL-1.2
 - What: an example of an emulator that translates with Cranelift
+
+### Nokia's service manual of the 8210
+
+- Link: https://www.manualslib.com/manual/925012/Nokia-Nsm-3.html and https://www.manualslib.com/manual/2181665/Nokia-Nsm-3-Series.html, visited 2027-01-01
+- Licence: none stated; Nokia's copyright
+- What: the keys, memory and battery of the 8210. Only facts, no drawing or text
+
+### Legacy Portable Computing Wiki
+
+- Link: https://lpcwiki.miraheze.org/wiki/Nokia_8210, visited 2027-01-01
+- Licence: CC BY-SA 4.0
+- What: which memory chip the 8210 has, and its games. The chip's own facts are from Sharp's data sheet of the LRS1341
 
 ### Photographs on Wikimedia Commons
 

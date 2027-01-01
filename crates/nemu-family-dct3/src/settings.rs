@@ -45,6 +45,21 @@ const NHM2_PROFILES: [[u8; 14]; 6] = [
     [8, 1, 0x3A, 1, 4, 1, 1, 0x19, 0, 0, 0, 0x14, 0, 0],
 ];
 
+/// The size of the 8210's EEPROM.
+pub(crate) const NSM3: usize = 0x8000;
+
+/// The 8210's seven profiles, as "Restore factory settings" of its 5.31 writes them \[H\]: the fields of
+/// the 3310's from the second on, and 0x16 is Nokia's tune.
+const NSM3_PROFILES: [[u8; 12]; 7] = [
+    [0, 9, 1, 0x16, 1, 4, 1, 1, 0, 0, 0xFF, 0xFF],
+    [0, 6, 4, 0x16, 0xFF, 0xFF, 1, 0, 0, 0, 0xFF, 0xFF],
+    [0, 6, 2, 0x16, 0, 0xFF, 0, 3, 0, 0, 0xFF, 0xFF],
+    [0, 10, 1, 0x16, 2, 4, 1, 2, 0, 0, 0xFF, 0xFF],
+    [0, 10, 4, 0x16, 1, 4, 1, 4, 0, 0, 0xFF, 0xFF],
+    [1, 8, 1, 0x16, 1, 4, 0, 1, 0, 0, 0xFF, 0xFF],
+    [0, 9, 1, 0x16, 1, 4, 1, 1, 0, 0, 0xFF, 0xFF],
+];
+
 /// The operator's logo that a phone shows in Nemu's network instead of its number, 72 x 14 dots.
 const LOGO: [&[u8; 35]; 10] = [
     b"##...##............................",
@@ -403,11 +418,11 @@ fn charging(firmware: &[u8], size: usize) -> Vec<(usize, Vec<u8>)> {
     const STARTS: [[u8; 5]; 2] = [[100, 75, 100, 100, 100], [100, 94, 86, 82, 78]];
     let table = firmware.windows(0x52).step_by(4).find(|table| table.starts_with(&STARTS[0]) && table[8..].starts_with(&STARTS[1]));
     // Directory 0203/0202/0201 in v5.06c [H]; the 3310 keeps the same tables later.
-    let [levels, current, activities] = if size == 0x1390 { [0x32C, 0x333, 0x35C] } else { [0x354, 0x35B, 0x384].map(|at| moved(size, at)) };
+    let [levels, current, activities] = if size == 0x1390 { [0x32C, 0x333, 0x35C] } else if size == NSM3 { [0x358, 0x35F, 0x388] } else { [0x354, 0x35B, 0x384].map(|at| moved(size, at)) };
     let parts = table.map(|table| [
         (levels, table[..7].to_vec()),
         (current, table[8..0x30].to_vec()),
-        (activities, [&table[0x30..], &[100]].concat()),
+        (activities, [&table[0x30..if size == NSM3 { 0x50 } else { 0x52 }], &[100]].concat()),
     ]);
     [(charging_place(size), CALIBRATION.to_vec())].into_iter().chain(parts.into_iter().flatten()).collect()
 }
@@ -482,6 +497,8 @@ fn unused(firmware: &[u8], size: usize) -> Vec<(usize, Vec<u8>)> {
         &[(0x71C, 3, 0x6B6), (0x71D, 3, 0x6BC), (0x71E, 3, 0x6C2), (0x71F, 3, 0x6C8), (0x74E, 3, 0xB18), (0x74F, 40, 0xB1C)]
     } else if size == NHM6 {
         &[(0x71C, 4, 0x6B0), (0x71D, 4, 0x6B8), (0x71E, 4, 0x6C0), (0x71F, 4, 0x6C8)]
+    } else if size == NSM3 {
+        &[] // every 8210 of Nemu's has them
     } else {
         &[(0x719, 4, 0x6A8), (0x71A, 4, 0x6B0), (0x71B, 4, 0x6B8), (0x71C, 4, 0x6C0)]
     };
@@ -505,7 +522,7 @@ pub(crate) fn set_date(journal: &mut [u8], size: usize, local: u64) {
     let mut sum = 0u8;
     let rest = [0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0x05, 0xAA];
     // Directory 0403: the same retained-clock record, at 0x46C in v5.06c [H].
-    let start = if size == 0x1390 { 0x46C } else { moved(size, 0x498) };
+    let start = if size == 0x1390 { 0x46C } else if size == NSM3 { 0x47C } else { moved(size, 0x498) };
     for (at, new) in (start..).zip(date.to_be_bytes().into_iter().chain(rest)) {
         let old = std::mem::replace(&mut journal[(HEADER.len() + 6 + at) ^ 3], new);
         sum = sum.wrapping_add(new).wrapping_sub(old);
@@ -566,6 +583,9 @@ pub(crate) fn new_phone(size: usize, firmware: &[u8]) -> Vec<u8> {
             .fold(0u16, |sum, &b| sum.wrapping_add(b.into()));
         eeprom[0x252..0x254].copy_from_slice(&tuning.to_be_bytes());
         return journal(&eeprom);
+    }
+    if size == NSM3 {
+        return journal(&nsm3(firmware, not_locked));
     }
     let nhm6 = size == NHM6;
     let to = |at| moved(size, at);
@@ -633,10 +653,54 @@ pub(crate) fn new_phone(size: usize, firmware: &[u8]) -> Vec<u8> {
     journal(&eeprom)
 }
 
+/// The EEPROM of a new 8210. The places are those of 5.31's directory (0x334236) \[H\]. What the factory
+/// writes and the firmware has no default for is what the 3310 has at its own places; the rest is what
+/// "Restore factory settings" writes, and nothing where the user has not stored anything \[H, by trying\].
+fn nsm3(firmware: &[u8], not_locked: u16) -> Vec<u8> {
+    let mut eeprom = vec![0xFF; NSM3];
+    for (at, bytes) in charging(firmware, NSM3) {
+        eeprom[at..][..bytes.len()].copy_from_slice(&bytes);
+    }
+    // the volume of calls and accessories
+    eeprom[0x470..0x479].copy_from_slice(&[9, 5, 5, 5, 0, 0, 0, 0, 1]);
+    // no Net Monitor, no wrong security code so far, and not locked
+    (eeprom[0x560], eeprom[0x56C]) = (0, 0);
+    eeprom[0x56E..0x570].copy_from_slice(&not_locked.to_be_bytes());
+    // what the phone notes of itself, such as the lengths of calls, then texts, pictures and messages
+    eeprom[0x5A0..0x5F8].fill(0);
+    eeprom[0x600..0x604].fill(0);
+    eeprom[0x6A8..0x33F4].fill(0);
+    eeprom[0x3674..0x5F74].fill(0);
+    eeprom[0x6AF0..0x7AED].fill(0);
+    eeprom[0x580..0x582].fill(0);
+    eeprom[0x587..0x58C].copy_from_slice(&[0, 0, 0, 1, 0]);
+    eeprom[0x591] = 0;
+    eeprom[0x599..0x59D].copy_from_slice(&[0, 0, 30, 0]);
+    for set in 0..10 {
+        let set_at = 0x604 + 16 * set;
+        (eeprom[set_at], eeprom[set_at + 10]) = (0, 0);
+        eeprom[set_at + 13..][..3].copy_from_slice(&[if set == 0 { 2 } else { u8::from(set == 5) }, 0, 0]);
+    }
+    eeprom[0x6A4..0x6A8].copy_from_slice(&[1, 0, 0, 0]);
+    eeprom[0x978..][..0x88].copy_from_slice(&logo());
+    eeprom[0xA00..0xA0C].copy_from_slice(&[0x31, 0, 0x46, 0xC0, 0, 0, 0x7F, 0xF0, 0, 0, 7, 0x4A]);
+    eeprom[0x6AF0..][..84].copy_from_slice(NSM3_PROFILES.as_flattened());
+    let sum = |eeprom: &[u8]| eeprom.iter().fold(0u16, |sum, &b| sum.wrapping_add(b.into()));
+    let identity = sum(&eeprom[..0x11C]);
+    eeprom[0x11C..0x120].copy_from_slice(&u32::from(identity).to_be_bytes());
+    let tuning = sum(&eeprom[0x120..0x154]).wrapping_add(sum(&eeprom[0x156..0x254]));
+    eeprom[0x254..0x256].copy_from_slice(&tuning.to_be_bytes());
+    eeprom
+}
+
 fn journal(eeprom: &[u8]) -> Vec<u8> {
     let check = eeprom.iter().fold(0u8, |sum, &b| sum.wrapping_add(b));
     let record = [&[0, check][..], &(eeprom.len() as u16).to_be_bytes(), &[0, 0]].concat();
-    [&HEADER[..], &record, eeprom].concat()
+    let mut journal = [&HEADER[..], &record, eeprom].concat();
+    if eeprom.len() == NSM3 {
+        journal[0x19] = 0x64; // its own version
+    }
+    journal
 }
 
 #[cfg(test)]

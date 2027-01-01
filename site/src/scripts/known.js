@@ -40,12 +40,14 @@ export const families = {
       channels: { 'voltage-adc': 'battery-voltage-channel', 'type-adc': 'battery-type-channel', 'temperature-adc': 'battery-temperature-channel' },
       // MADos, and `set_battery_voltage` in ccont.rs.
       voltage: adc => volts((adc + 22) * 6.25),
-      // 150 kOhm to 2.8 V, and a reference of 1.5 V: 2026-12-27-3310-implementation-research.md, from bitplane's 5510.
+      // To 2.8 V, and a reference of 1.5 V. 150 kOhm: 2026-12-27-3310-implementation-research.md, from bitplane's 5510; for
+      // the phones with a BLB-2 it is 100 kOhm: 2027-01-01-8210.md.
       type: adc => {
-        const input = adc / 1023 * 1.5, ohm = 150000 * input / (2.8 - input)
-        // 2026-12-26-3310-hardware.md, 2.12: [LPC-BLC2], [SYS] p17.
-        const pack = [[75000, 'BLC-2'], [5600, 'BMC-3']].find(([wanted]) => Math.abs(ohm / wanted - 1) < .05)
-        return kilo(ohm) + (pack ? ` (${pack[1]})` : '')
+        const input = adc / 1023 * 1.5, ohm = pull => pull * input / (2.8 - input)
+        // 2026-12-26-3310-hardware.md, 2.12: [LPC-BLC2], [SYS] p17; 2027-01-01-8210.md.
+        const pack = [[150000, 75000, 'BLC-2'], [150000, 5600, 'BMC-3'], [100000, 68000, 'BLB-2']]
+          .find(([pull, wanted]) => Math.abs(ohm(pull) / wanted - 1) < .05)
+        return kilo(ohm(pack ? pack[0] : 150000)) + (pack ? ` (${pack[2]})` : '')
       },
       // The thermistor has 47 kOhm at 25 degrees, against 100 kOhm (same places). Its curve is not known, so other
       // resistances stay what they are.
@@ -126,6 +128,7 @@ export const flashChips = [
   [0x89, 0x8890, 'Intel 28F160B3T', '16 Mbit, ×16, top boot'], // jedec_probe.c of Linux, flash.h of U-Boot
   [0x89, 0x88C2, 'Intel 28F160C3T', '16 Mbit, ×16, top boot'], // the same
   [0x89, 0x88C4, 'Intel 28F320C3T', '32 Mbit, ×16, top boot'], // flash.h of U-Boot
+  [0xB0, 0x48, 'Sharp LRS1341', '16 Mbit, ×16, top boot, with 2 Mbit of SRAM'], // its data sheet; that the 8210 has it: 2027-01-01-8210.md
   [0x89, 0x8982, 'Intel NU48F512', '512 Mbit, ×16'], // flashing log of an RM-561, 2026-12-26-2700-classic.md, 2.3
 ]
 

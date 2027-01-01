@@ -58,6 +58,9 @@ pub(crate) struct Dsp {
     /// Board-selected loader protocol; reapplied on restore, not guest state.
     #[serde(skip)]
     ping_pong: bool,
+    /// See [`crate::Board`]; reapplied like the one before.
+    #[serde(skip)]
+    rom: u8,
     /// When it looks at the memory next.
     due: u64,
     /// Packets that did not go into the ring yet, in halfwords.
@@ -75,11 +78,20 @@ nemu_core::snapshot_part!(radio_part, Option<Radio>, "RadioPart", 1);
 
 impl Dsp {
     pub(crate) fn new() -> Self {
-        Dsp { memory: vec![0; 0x1000], ping_pong: false, due: u64::MAX, waiting: VecDeque::new(), search: None, radio: None, fbus: None }
+        Dsp { memory: vec![0; 0x1000], ping_pong: false, rom: 0, due: u64::MAX, waiting: VecDeque::new(), search: None, radio: None, fbus: None }
     }
 
     pub(crate) fn configure(&mut self, board: &crate::Board) {
         self.ping_pong = board.dsp_ping_pong;
+        self.rom = board.dsp_rom;
+    }
+
+    /// The phone lets the DSP run. One that wants to know the version of its ROM has put a program
+    /// there which says it, and waits until it is no longer 0xFFFF \[H, NSM-3 5.31: 0x2CAC80\].
+    pub(crate) fn released(&mut self) {
+        if self.rom != 0 && self.word(4) == 0xFFFF {
+            self.set(4, self.rom.into());
+        }
     }
 
     pub(crate) fn disconnect(&mut self, now: u64) {

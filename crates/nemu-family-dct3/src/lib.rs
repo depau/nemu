@@ -192,6 +192,9 @@ impl Hardware {
             let first = at as u8 ^ (4 - size as u8);
             for (register, &byte) in (first..=u8::MAX).zip(bytes.iter().rev()) {
                 self.mad2.write(register, byte, self.now);
+                if register == 2 && byte & 1 != 0 {
+                    self.dsp.released();
+                }
             }
             return Ok(());
         }

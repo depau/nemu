@@ -5,6 +5,7 @@ One KDL file for each model of phone. Nemu builds the phone from it. What belong
 - [rm561.kdl](rm561.kdl): Nokia 2700 classic
 - [nhm5.kdl](nhm5.kdl): Nokia 3310
 - [nhm2.kdl](nhm2.kdl): Nokia 3410
+- [nsm3.kdl](nsm3.kdl): Nokia 8210
 - [downloads.json](downloads.json): where firmware for them can be downloaded, see below
 - [stations.json](stations.json): what the radio receives, see below
 
@@ -64,18 +65,20 @@ Pins 0 to 0x1F are GPIO bank 0, 0x20 to 0x3F bank 1, 0x40 to 0x4F bank 2. "Must"
 | `camera` | `address` on I2C, `width` and `height` as it is mounted, lying (640x480 to 4000x4000, multiples of 4). The sensor is Nemu's own and shows what the camera of the device sees |
 | `usb`, `vibra` | none |
 
-Names of keys: `0` to `9`, `star`, `hash`, `up`, `down`, `left`, `right`, `centre`, `soft_left`, `soft_right`, `call`, `end`, `menu`, `clear`.
+Names of keys: `0` to `9`, `star`, `hash`, `up`, `down`, `left`, `right`, `centre`, `soft_left`, `soft_right`, `call`, `end`, `menu`, `clear`, `power`, `volume_up`, `volume_down`.
 
 ## The family `dct3`
 
-The 3310 and 3410 share MAD2, CCONT and the DSP transport. Memory sizes, display dimensions,
+The 3310, 3410 and 8210 share MAD2, CCONT and the DSP transport. Memory sizes, display dimensions,
 key matrix and factory journal location come from the profile. The 3410 is experimental:
 stock v5.06c reaches Insert SIM without a card, or standby and menus with Nemu's SIM.
 Its offline menu navigation is tested. Java, WAP and network services are not yet qualified.
 
 The `soc` component's optional `dsp-reset-ready` supplies the read-only status mask for
 register 2's bit-2 reset request (zero when absent). `dsp-ping-pong`, false when absent,
-selects alternating DSP loader buffers instead of the 3310's ready-word handshake.
+selects alternating DSP loader buffers instead of the 3310's ready-word handshake. `dsp-rom` is the
+version of the DSP's mask ROM, 1 to 255, for a firmware that asks for it before it loads the DSP, as that
+of the 8210 does; without it nothing answers.
 
 ## Where firmware can be downloaded: `downloads.json`
 

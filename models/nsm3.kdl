@@ -1,0 +1,103 @@
+// Nokia 8210 (NSM-3, NSM-3NX). The format: README.md in this folder.
+//
+// Same chipset as the 3310; nhm5.kdl has the facts that they share and their sources. This file states
+// what differs. What is only copied from the 3310 says so, and is [I]. Sources:
+// "schematic" and "manual": Nokia's NSM-3 service manual, issues 1 to 4 (1999 to 2002),
+//   https://www.manualslib.com/manual/925012/Nokia-Nsm-3.html (circuit diagram of the UI: page 26) and
+//   https://www.manualslib.com/manual/2181665/Nokia-Nsm-3-Series.html (system module), read, no licence stated
+// "MADos": github.com/g3gg0/mados (LGPL-2.1), its tables for the 8210
+// "data sheet": Sharp LRS1341/LRS1342; that the 8210 has the LRS1341 is from
+//   https://lpcwiki.miraheze.org/wiki/Nokia_8210
+// "5.31": the phone's own firmware of 2002-03-08, as it runs here. All visited on 2027-01-01.
+model "NSM-3" format=1 family="dct3" name="Nokia 8210" {
+    component "soc" evidence="H" {
+        // MAD2WD1: v9 and v11, later v18 with ROM5 and v16 with ROM6 in the DSP (parts lists of the manual).
+        // What register 0 reads is from the documents of djr's emulator; nobody has shown a real one.
+        version 0xA2 evidence="I"
+        // 5.31 asks for it before it loads the DSP, and takes 5 and 6; with another it stops with
+        // "DSP ROM n, SW<->ASIC MISMATCH" (0x2CAC80, 0x24395E).
+        dsp-rom 6
+    }
+
+    // ---- Memory ----
+
+    // 16 Mbit of flash and 2 Mbit of RAM in one case (manual), the LRS1341. 5.31 knows it, and also Sharp
+    // 0x00E8, ST 0x0020 with 0x0090 and Intel 0x0089 with 0x8890 and 0x88C2 (its table at 0x30DA20).
+    component "nor-flash" size=0x200000 evidence="H" {
+        manufacturer-id 0x00B0
+        device-id 0x0048
+        // Number and size, from the start of the chip (data sheet).
+        erase-blocks 31 0x10000 8 0x2000
+    }
+
+    // As the 3310's, but a larger EEPROM. 5.31 writes its first journal to 0x1D0000 or 0x1E0000, always
+    // with 0x8000 bytes, and gives the eight small blocks from 0x1F0000 on to a storage named PMM.
+    component "settings" evidence="H" {
+        offset 0x1D0000
+        journal-offset 0x1E0000
+        eeprom-size 0x8000
+    }
+
+    component "sram" size=0x40000 evidence="H"
+
+    // ---- Off-chip parts ----
+
+    component "lcd" width=84 height=48 evidence="H" {
+        // The manual names no controller. The commands of 5.31 are those of the 3310.
+        controller "pcd8544"
+        // Nobody has measured this module: all four are the 3310's.
+        pixel-shape 4 5 evidence="I"
+        border 4 2 evidence="I"
+        colours-unlit 0x7B866A 0x1F251C evidence="I"
+        colours-lit 0xA9C53F 0x1C2A14 evidence="I"
+    }
+
+    // The schematic has COL0 to COL4, bits of register 0x28, and ROW0 to ROW4, bits of 0x2A; ours are
+    // called the other way round, as in nhm5.kdl. MADos has the same places for all 21 keys, and every
+    // one was pressed with 5.31.
+    component "keypad" evidence="H" {
+        row-lines 1 2 3 4
+        // The first one is that of the power key.
+        column-lines 4 3 2 1 0
+        // A line for each column, with its keys by row.
+        keys \
+            "3" "6" "9" "hash" \
+            "2" "5" "8" "0" \
+            "1" "4" "7" "star" \
+            "soft_left" "up" "down" "soft_right" \
+            "volume_down" "call" "end" "volume_up"
+    }
+
+    component "ccont" evidence="H" {
+        // On top of the phone. At its own input, and through two diodes at ROW4 (schematic, MADos).
+        power-key "power"
+        battery-voltage-channel 2
+        battery-type-channel 3
+        battery-temperature-channel 4
+    }
+
+    // BLB-2, Li-ion, 650 mAh.
+    component "battery" evidence="H" {
+        // As the 3310's: 3.9 V, nearly full.
+        voltage-adc 602 evidence="I"
+        // 68 kOhm against 100 kOhm to 2.8 V (manual), and the ADC compares with 1.5 V. 5.31 reckons
+        // 678 mAh from it. It charges only with 173 to 317 or from 685 on (0x2FD66C); the 3310's 636
+        // is between them, and the phone says "Not charging".
+        type-adc 773
+        // 25 degrees: a thermistor of 47 kOhm against 100 kOhm to 1.5 V (manual).
+        temperature-adc 327
+    }
+
+    // Nobody has measured it in this case: the response is the 3310's.
+    component "buzzer" evidence="I" {
+        response 500 49 630 42 800 40 1000 31 1250 27 1400 26 1600 21 1800 14 2000 9 2200 5 \
+            2500 3 2800 0 3150 4 3500 6 4000 8 4500 5 5000 0 5600 0 6300 7 7100 15 8000 20 9000 22 \
+            10000 24 12500 36
+    }
+
+    // Buzzer, motor and lights hang on a driver of their own (UISWITCH), but at the same registers as in
+    // the 3310. One line, KBLIGHTS, switches the lights of the display and of the keys.
+    //
+    // Not used yet:
+    // - The infrared port. 5.31 reaches it over the DSP, see docs/research/2027-01-01-8210.md.
+}
