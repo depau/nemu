@@ -14,6 +14,9 @@ const roles = ["primary", "onPrimary", "primaryContainer", "onPrimaryContainer",
   "surfaceContainerLowest", "surfaceDim", "primaryFixed", "primaryFixedDim", "onPrimaryFixed", "onPrimaryFixedVariant", "secondaryFixed",
   "secondaryFixedDim", "onSecondaryFixed", "onSecondaryFixedVariant", "tertiaryFixed", "tertiaryFixedDim", "onTertiaryFixed", "onTertiaryFixedVariant"];
 
+// The one exception: the light green on a light page is the mint of the website itself.
+const own = { light: { primaryContainer: "#c9f2d5" }, dark: {} };
+
 for (const [name, isDark] of [["light", false], ["dark", true]]) {
   const scheme = new DynamicScheme({
     sourceColorHct: forest, variant: Variant.TONAL_SPOT, contrastLevel: 0, isDark, specVersion: "2021",
@@ -21,6 +24,6 @@ for (const [name, isDark] of [["light", false], ["dark", true]]) {
     neutralPalette: TonalPalette.fromHueAndChroma(forest.hue, 4), neutralVariantPalette: TonalPalette.fromHueAndChroma(forest.hue, 8),
   });
   console.log(`internal val ${name}Colours = ${name}ColorScheme(`);
-  for (const role of roles) console.log(`    ${role} = Color(0xFF${hexFromArgb(Roles[role].getArgb(scheme)).slice(1).toUpperCase()}),`);
+  for (const role of roles) console.log(`    ${role} = Color(0xFF${(own[name][role] ?? hexFromArgb(Roles[role].getArgb(scheme))).slice(1).toUpperCase()}),`);
   console.log(")");
 }

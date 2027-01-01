@@ -52,6 +52,12 @@ class ThemeTest {
         }
     }
 
+    /** Not one of Material's tones, see colours.mjs. */
+    @Test fun theLightGreenIsTheMintOfTheWebsite() {
+        assertEquals(Color(0xFFC9F2D5), lightColours.primaryContainer)
+        check("mint", 7f, listOf(Triple("onPrimaryContainer", lightColours.onPrimaryContainer, lightColours.primaryContainer)))
+    }
+
     @Test fun aRunningPhoneIsOnlyALittleStronger() {
         for (scheme in listOf(lightColours, darkColours)) assertTrue(contrast(scheme.card(true), scheme.card(false)) in 1.2f..1.6f)
     }

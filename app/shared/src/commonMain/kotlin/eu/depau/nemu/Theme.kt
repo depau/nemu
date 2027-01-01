@@ -34,11 +34,11 @@ internal fun warning(dark: Boolean) = if (dark) Color(0xFFECC15C) else Color(0xF
 /** Whether its surfaces are dark. */
 val ColorScheme.isDark get() = surface.luminance() < 0.5f
 
-// Made by colours.mjs.
+// Made by colours.mjs. Only the light primaryContainer is not one of Material's tones: it is the mint of the website.
 internal val lightColours = lightColorScheme(
     primary = Color(0xFF286A48),
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFADF2C6),
+    primaryContainer = Color(0xFFC9F2D5),
     onPrimaryContainer = Color(0xFF065232),
     inversePrimary = Color(0xFF92D5AB),
     secondary = Color(0xFF805066),
