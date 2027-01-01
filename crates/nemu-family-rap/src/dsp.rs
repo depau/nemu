@@ -7,8 +7,8 @@
 //! | PA | Meaning |
 //! |---|---|
 //! | `0x20032D18` | write 1: start the DSP (0xF0454404) |
-//! | `0x20040284` | doorbell to the DSP: 0x01 message sent, 0x04 message taken, 0x10 link line seen |
-//! | `0x20040288` | write 1 to clear a line: 0x02 = 19, 0x08 = 21, 0x20 = 23 |
+//! | `0x20040284` | doorbell to the DSP: 0x01 message sent, 0x04 message taken, 0x10 link line seen; to the CPU itself: 0x4000 = line 32, 0x8000 = line 33 |
+//! | `0x20040288` | write 1 to clear a line: 0x02 = 19, 0x08 = 21, 0x20 = 23, 0x4000 = 32, 0x8000 = 33 |
 //! | `0x08003800` | ring to the DSP: header word, then 16 cells of 16 bytes |
 //! | `0x08003C00` | ring from the DSP, same layout |
 //!
@@ -21,6 +21,7 @@
 //! | 19 | the DSP sent a message |
 //! | 21 | room again in the ring to the DSP; never raised, nemu empties it at once |
 //! | 23 | twice after the start: the boot code runs, then the rings may be set up |
+//! | 32, 33 | an interrupt handler has left work in a queue, for after the interrupt (0xF044B16C, 0xF044B1D2 in 07.15) |
 //!
 //! Bytes 10 and 11 of a cell are its kind:
 //!
@@ -97,8 +98,10 @@ const BELL_LINK: u32 = 0x10;
 
 const MESSAGE: u32 = 0x02;
 const LINK: u32 = 0x20;
+/// The CPU rings for itself with these.
+const TO_ITSELF: u32 = 1 << 14 | 1 << 15;
 /// Bits of the clear register and their interrupt lines \[M\].
-const LINES: [(u32, u32); 2] = [(MESSAGE, 19), (LINK, 23)];
+const LINES: [(u32, u32); 4] = [(MESSAGE, 19), (LINK, 23), (1 << 14, 32), (1 << 15, 33)];
 
 /// The rings, at fixed offsets in the 16 KB of IRAM (0xF04542DE) \[M\].
 const TO_DSP: u32 = 0x0800_3800;
@@ -757,6 +760,8 @@ impl Component for Dsp {
                 if value & BELL_LINK != 0 {
                     s.link_at = Some(soon);
                 }
+                s.raised |= value & TO_ITSELF;
+                s.update_irq(&mut self.intc.lock().unwrap());
             }
             CLEAR => {
                 s.raised &= !value;
@@ -805,6 +810,21 @@ mod tests {
         };
         assert_eq!(block(0x24, 0x0E, -0x7FFF), Some(Output::Vibra { level: -0x7FFF }));
         assert_eq!(block(0x1D, 0x0C, 3), None);
+    }
+
+    /// As the interrupt handlers of 07.15 pass on their work.
+    #[test]
+    fn the_cpu_rings_for_itself() {
+        let intc = Arc::new(Mutex::new(IntcState::default()));
+        let mut dsp = Dsp { base: MDI_BASE, state: Default::default(), timers: Default::default(), intc: intc.clone(), log: Default::default() };
+        let lines = || [32, 33].map(|line| intc.lock().unwrap().line(line));
+        dsp.write(4, 0x8000, Width::Word);
+        assert_eq!(lines(), [false, true]);
+        dsp.write(4, 0x4000, Width::Word);
+        dsp.write(8, 0x8000, Width::Word);
+        assert_eq!(lines(), [true, false]);
+        dsp.write(8, 0x4000, Width::Word);
+        assert_eq!(lines(), [false, false]);
     }
 
     #[test]

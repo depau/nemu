@@ -125,7 +125,7 @@ The doorbell block sits at PA 0x20040280. It is two registers with different job
 
 | Register | Meaning |
 |---|---|
-| 0x20040284 | doorbell to the DSP: 0x01 message sent, 0x04 message taken, 0x10 link line seen |
+| 0x20040284 | doorbell to the DSP: 0x01 message sent, 0x04 message taken, 0x10 link line seen; and to the CPU itself: 0x4000 and 0x8000 |
 | 0x20040288 | write a bit to clear an interrupt line back into the CPU |
 
 The clear register's bits and their lines [M: `crates/nemu-family-rap/src/dsp.rs`, header comment]:
@@ -135,6 +135,7 @@ The clear register's bits and their lines [M: `crates/nemu-family-rap/src/dsp.rs
 | 0x02 | 19 | a message is in the ring |
 | 0x08 | 21 | room again in the ring to the DSP |
 | 0x20 | 23 | link setup |
+| 0x4000, 0x8000 | 32, 33 | the CPU rang for itself: an interrupt handler has left a call in a queue, which runs after the interrupt [M: mcusw 07.15, 0xF044B16C and 0xF044B1D2] |
 
 Line 21 is the one whose absence once silenced a 5300. It says "room again in the CPU's ring", and the phone's pump waits for exactly that line after it has given the DSP's buffers back, [the nap of chapter 04](04-kernel.md#the-nap-giving-buffers-back-and-waiting-for-room) [H: RM-146 round 9b]. An emulator that empties the ring and never raises line 21 reproduces that fault exactly [H: RM-146 round 9b]. Raising it after every batch is too much, and [the right rule is open](04-kernel.md#the-nap-giving-buffers-back-and-waiting-for-room).
 

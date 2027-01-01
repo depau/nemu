@@ -9,6 +9,16 @@ the path of the `.mcusw` if it is not in `firmware/`). It goes on from the state
 last run left in `target/`; the first line it prints says where. Delete that directory for a
 first boot, which is what the entries before "settings survive" describe.
 
+## 2027-01-02: 7.15 sees a headset
+
+**Result:** 7.15 shows the sign of a headset when one is plugged in, as 7.80 and later did before \[H\].
+
+- **Cause:** at its start the firmware asks the headset socket what is in it, and Nemu did not report that nobody answered.
+  7.15 waits for that before it watches the socket; see `accessory.rs`. The report goes through an interrupt that the CPU
+  raises for itself, which was missing as well; see `dsp.rs`.
+- **The reference is new:** the `java` run ends with state hash 000071060cafb87c instead of
+  f70cfda48a00a4b1, because the firmware is done with the socket sooner.
+
 ## 2026-12-27 (night): videos
 
 **Result:** the phone records videos and plays them, both without sound \[H\]. Before, "Stop" never ended a recording.

@@ -67,6 +67,10 @@ The I2C controller of the RAP chip is an OMAP-style block [M: boot log, I2C OMAP
 
 The RM-146 has a helper chip for the camera on this bus, and its FM radio is on the CBUS instead [M: service schematics RM-146, version 1.0, 2006-08-14, pages 6 and 9]. All differences are on [the page that compares both phones](02b-2700-and-5300.md).
 
+### The bus in the headset socket
+
+An accessory in the headset socket can say what it is, over a block at PA 0x20032000 with line 110 [M: `crates/nemu-family-rap/src/accessory.rs`]. The phone asks at each start, also with an empty socket, and after a headset goes in. Without an answer, the block has to report that nobody is there. 07.15 begins to watch for headsets only after that report; 07.80 and later also go on after 200 ms [M: mcusw 07.15, 0xF011C33E; mcusw 07.80, 0xF011C476].
+
 ### GPIO
 
 Two GPIO banks, each 32 pins, registers at PA 0x20031CC4 and PA 0x20031D80 [M: `crates/nemu-family-rap/src/keypad.rs`]. Bank 1 carries the keypad matrix (chapter 07), the memory-card switch on pin 0x2E, and the FM radio pin 0x3D [M: `crates/nemu-family-rap/src/keypad.rs`]. Bank 0 carries the display's tearing signal on pin 0x19 [M: `docs/research/2026-12-27-rm561-camera.md`].

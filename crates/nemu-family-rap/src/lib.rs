@@ -41,6 +41,7 @@
 //!   0xF04217B4, lines 0x8F to 0x93) waits 2 s for a card, tries twice, then reports "no SIM"
 //!   \[M\].
 
+mod accessory;
 pub mod bluetooth;
 pub mod board;
 pub mod bootinfo;
@@ -108,6 +109,7 @@ use nemu_firmware::FpsxImage;
 pub use nemu_gsm::{Network, HOST, LONGEST, PHONE};
 pub use nemu_profile::ProfileError;
 
+use accessory::AccessoryBus;
 use bluetooth::{Bluetooth, BtState};
 pub use board::{Board, Hz, FIRMWARE_PARTS};
 use board::overlap;
@@ -182,10 +184,10 @@ impl Pace {
 /// at MCUSW+0x5500 \[M\]. The trace port takes the data of channel n at base + (n << 12), short
 /// ones at + 0x800; the FIQ dispatcher writes to channel 0xED. Names say what is known to live inside. The table's
 /// 0x20020000 window is split around the camera and the display controller, the 0x20030000
-/// window around the CBUS and I2C controllers, the GPIO banks and the DSP's
+/// window around the CBUS, accessory bus and I2C controllers, the GPIO banks and the DSP's
 /// start bit, the 0x20040000 window around the semaphore block, the DSP's
 /// doorbell and the DMA controller.
-pub const PERIPHERALS: [(&str, u32, u32); 43] = [
+pub const PERIPHERALS: [(&str, u32, u32); 45] = [
     ("block-14000000", 0x1400_0000, 0x1000),
     ("block-20010000", 0x2001_0000, 0x1000),
     ("block-20020000", 0x2002_0000, 0x700),
@@ -207,7 +209,9 @@ pub const PERIPHERALS: [(&str, u32, u32); 43] = [
     ("gpio-0", tearing::BASE, 0x40),
     ("keypad", keypad::INPUT_BASE, 0x40),
     ("gpio-2", gpio::INPUT_BASE, 0x40),
-    ("pin-mux (0x20031C00)", 0x2003_1E00, 0x400),
+    ("pin-mux (0x20031C00)", 0x2003_1E00, 0x200),
+    ("accessory-bus", accessory::BASE, accessory::SIZE),
+    ("pin-mux (0x20031C00)", 0x2003_2020, 0x1E0),
     ("i2c", i2c::BASE, 0x40),
     ("clock", 0x2003_2240, 0x4C0),
     ("mmc", mmc::BASE, mmc::SIZE),
@@ -683,6 +687,7 @@ impl PhysBus {
                     log: log.clone(),
                 }),
                 "mmc" => Box::new(Mmc { state: mmc.clone(), intc: intc.clone(), log: log.clone() }),
+                "accessory-bus" => Box::new(AccessoryBus { intc: intc.clone(), log: log.clone() }),
                 "reset" => Box::new(ResetRegister { written: reset.clone() }),
                 "usb" => Box::new(Udc { state: udc.clone(), intc: intc.clone() }),
                 "gpio-2" => Box::new(Gpio {

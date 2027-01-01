@@ -65,6 +65,11 @@ impl IntcState {
         format!("  lines {:?} enabled {:?} masked {}", list(&self.lines), list(&self.enabled), self.masked)
     }
 
+    /// Does the source of this line ask for an interrupt?
+    pub(crate) fn line(&self, line: u32) -> bool {
+        self.lines[line as usize]
+    }
+
     /// Assert or de-assert an IRQ input line.
     pub fn set_line(&mut self, line: u32, on: bool) {
         self.lines[line as usize] = on;
