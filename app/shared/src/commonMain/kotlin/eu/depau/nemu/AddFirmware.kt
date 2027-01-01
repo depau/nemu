@@ -58,8 +58,8 @@ import androidx.compose.ui.unit.dp
 /** No file of a firmware is larger. */
 private const val LARGEST = 256L shl 20
 
-/** Games that were made for any phone and are whole in every variant that has them. */
-private val WHOLE = setOf("Snake III", "Rally 3D", "Sudoku")
+/** Games that are whole in every variant that has them. */
+private val WHOLE = setOf("Snake III", "Rally 3D", "Sudoku", "Diamond Rush")
 
 /** What the pages for adding firmware know, as long as the user is on one of them. */
 @Stable
@@ -354,9 +354,8 @@ private fun Rest(one: Variant, sayUnpack: Boolean, withCode: Boolean) {
     }
     if (one.note.isNotEmpty()) Dim(one.note)
     if (one.games.isNotEmpty()) {
-        // Nokia's own games are whole; of the others only those that say "(demo)" are known.
-        val whole = one.games.all { it in WHOLE || it.endsWith(" (demo)") }
-        Small((if (whole) "" else "Games, some are demos: ") + one.games.joinToString())
+        val known = one.games.all { it in WHOLE || "demo" in it.lowercase() }
+        Small((if (known) "" else "Games, some are demos: ") + one.games.joinToString())
     }
     if (withCode) {
         val colour = one.colour.replaceFirstChar { it.uppercase() }

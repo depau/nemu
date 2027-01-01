@@ -3,7 +3,8 @@
 //! The content is a FAT16 file system on flash. Each erase block of 128 KB begins with 8 bytes, and
 //! then has sectors, each behind 8 more bytes: `F0 FF FF FF` and its number (little-endian). Nokia's
 //! games are in the folder `predefjava/predefgames`: in Java each with a `.jad`, a text with its name, or in
-//! Flash Lite as a `.nfl`.
+//! Flash Lite as a `.nfl`. Those of Gameloft that are only to try have `more_games_status: on` there,
+//! and the address of a shop.
 
 use crate::fat16::{entries, Entry, Files};
 
@@ -20,11 +21,10 @@ impl Files<'_> {
     /// The name of a game, if this file has one.
     fn name(&self, file: &Entry) -> Option<String> {
         let (stem, ending) = file.name.rsplit_once('.')?;
-        let name = if ending.eq_ignore_ascii_case("jad") {
+        let name: String = if ending.eq_ignore_ascii_case("jad") {
             let mut text = self.read(file.cluster);
             text.truncate(file.size);
-            let text = String::from_utf8_lossy(&text);
-            title(text.lines().find_map(|line| line.trim_start_matches('\u{FEFF}').strip_prefix("MIDlet-Name:"))?.trim())?.to_owned()
+            return described(&String::from_utf8_lossy(&text));
         } else if ending.eq_ignore_ascii_case("nfl") {
             // Sudoku is one in Flash Lite, and has only the name of its file
             let mut letters = stem.chars();
@@ -32,7 +32,7 @@ impl Files<'_> {
         } else {
             return None;
         };
-        (!name.is_empty()).then(|| name.chars().filter(|c| !c.is_control()).take(40).collect())
+        clean(&name)
     }
 
     fn games(&self) -> Option<Vec<String>> {
@@ -45,6 +45,19 @@ impl Files<'_> {
         games.dedup();
         Some(games)
     }
+}
+
+/// A name that can be shown.
+fn clean(name: &str) -> Option<String> {
+    (!name.is_empty()).then(|| name.chars().filter(|c| !c.is_control()).take(40).collect())
+}
+
+/// The name in the text of a `.jad`.
+fn described(jad: &str) -> Option<String> {
+    let value = |key| jad.lines().find_map(|line| line.trim_start_matches('\u{FEFF}').strip_prefix(key)).map(str::trim);
+    let name = clean(title(value("MIDlet-Name:")?)?)?;
+    let demo = value("more_games_status:") == Some("on") && !name.to_lowercase().contains("demo");
+    Some(if demo { name + " (demo)" } else { name })
 }
 
 /// As people know the games of the 2700 whose files say it in another way. `None`: it is no game.
@@ -99,6 +112,15 @@ mod tests {
     #[test]
     fn the_names_are_in_the_files_of_the_games() {
         assert_eq!(games(&content()), ["Snake III", "Sudoku"]);
+    }
+
+    #[test]
+    fn a_game_to_try_says_so() {
+        let jad = |name, more| described(&format!("MIDlet-Name: {name}\r\nMIDlet-Vendor: Nokia\r\n{more}"));
+        assert_eq!(jad("Diamond Rush", "").as_deref(), Some("Diamond Rush"));
+        assert_eq!(jad("Asphalt4 Elite Racing", "more_games_status: on\r\n").as_deref(), Some("Asphalt 4: Elite Racing (demo)"));
+        assert_eq!(jad("Asphalt 4 DEMO", "more_games_status: on\r\n").as_deref(), Some("Asphalt 4 Demo"));
+        assert_eq!(jad("Tetris", "more_games_status: off\r\n").as_deref(), Some("Tetris"));
     }
 
     #[test]
