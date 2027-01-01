@@ -57,31 +57,34 @@ footer > * { display: flex; align-items: center; min-height: 48px }
 
 /* ---- Start page: first screen ---- */
 .hero { overflow: hidden }
-/* The arms reach far beyond the edge of the picture, for any width of the window. */
-.scene { width: 1441px; height: 634px; margin: -66px 0 0 calc(50% - 720px); overflow: visible }
-.intro { position: relative; display: grid; grid-template-columns: 1fr 440px; gap: 70px; align-items: end; margin-top: -6px; padding: 0 var(--side) 64px }
+/* The arms reach far beyond the edge of the picture, for any width of the window. It is as high as the window leaves
+   room for beside the words, so that the button is seen at once. */
+.scene { --h: clamp(340px, calc(111.6svh - 490px), 634px); width: calc(var(--h) * 2.273); height: var(--h); margin: calc(var(--h) * -.104) 0 0 calc(50% - var(--h) * 1.1364); overflow: visible }
+.intro { position: relative; display: grid; grid-template-columns: 1fr 440px; gap: 70px; align-items: end; margin-top: -6px; padding: 0 var(--side) clamp(34px, 6.4svh, 64px) }
 .act { display: flex; flex-direction: column; gap: 14px }
 .act p { margin-bottom: 8px }
 .act .less { margin: 2px 0 0; font-size: 18px }
 
 /* ---- The 3310 with its pointers ---- */
-.star { padding: 76px 0 64px; text-align: center }
-.plate { position: relative; width: 1240px; height: 790px; margin: 40px auto 0 }
-.phone { position: absolute; left: 460px; top: 0; width: 320px }
+/* --u is a pixel of the drawing, smaller in a low window, so that the whole phone fits. The words keep their size. */
+.star { --u: clamp(.66px, calc((83svh - 62px) / 790), 1px); padding: clamp(40px, 7svh, 76px) 0 clamp(34px, 6svh, 64px); text-align: center }
+.plate { position: relative; width: 1240px; height: calc(790 * var(--u)); margin: clamp(18px, 3.6svh, 40px) auto 0 }
+.phone { position: absolute; left: calc(620px - 160 * var(--u)); top: 0; width: calc(320 * var(--u)) }
 .phone > svg { width: 100%; height: auto }
 .phone .ring { position: absolute; left: -32px; top: calc(81.9% - 37px); width: 44px; height: 74px; overflow: visible }
 .phone span { display: none }
-.plate li { position: absolute; top: var(--y); width: 290px; text-align: left }
+.plate li { position: absolute; top: calc((var(--y) + 19) * var(--u) - 19px); width: 290px; text-align: left }
 .plate h3 { margin-bottom: 5px; font-size: 30px }
 .plate p { font-size: 19px; line-height: 1.4; text-wrap: balance }
-.plate .l { left: 0 }
-.plate .r { right: 0; width: 270px }
-.plate li::before { content: ""; position: absolute; top: 14px; width: var(--l); height: 5px; border-radius: 3px; background: var(--bark) }
+/* A line ends at its point on the phone, which is nearer to the middle on a smaller one. */
+.plate .l { left: 0; --reach: calc(408px - (408 - var(--l)) * var(--u)) }
+.plate .r { right: 0; width: 270px; --reach: calc(334px - (334 - var(--l)) * var(--u)) }
+.plate li::before { content: ""; position: absolute; top: 14px; width: var(--reach); height: 5px; border-radius: 3px; background: var(--bark) }
 .plate li::after { content: ""; position: absolute; top: 5px; width: 23px; height: 23px; border-radius: 50%; border: 5px solid var(--bark); background: var(--pink) }
 .plate .l::before { left: 210px }
-.plate .l::after { left: calc(198px + var(--l)) }
+.plate .l::after { left: calc(198px + var(--reach)) }
 .plate .r::before { right: calc(100% + 14px) }
-.plate .r::after { right: calc(100% + 2px + var(--l)) }
+.plate .r::after { right: calc(100% + 2px + var(--reach)) }
 
 /* ---- Supported phones, two in a row. Each card is a link ---- */
 .models { padding: 12px var(--side) 84px }
@@ -177,7 +180,7 @@ td svg.yes { stroke: var(--forest) }
 @media (max-width: 1279px) {
   :root { --side: clamp(22px, 6vw, 100px) }
   h1 { font-size: clamp(54px, 7.2vw, 92px) }
-  .scene { margin-top: 0 }
+  .scene { --h: clamp(340px, calc(100svh - 440px), 634px); margin-top: 0 }
   .intro { gap: 40px }
   /* The pointers become numbers, and the texts a list beside the phone. */
   .plate { display: grid; grid-template-columns: 280px 1fr; gap: 60px; align-items: center; width: auto; max-width: 760px; height: auto; padding: 0 var(--side) }
