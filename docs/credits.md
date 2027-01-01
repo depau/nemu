@@ -87,6 +87,13 @@ Parts of these projects are in Nemu. Their licences ask to be named.
 - Copyright: Davide Depau
 - What: the human hand and green mitten shaking hands, `packaging/logo.svg`, `packaging/icon.svg` and `site/public/icon.svg`, and the icons made from them with `packaging/make-icons.py`
 
+### Loak
+
+- Link: https://github.com/loakapp/loak
+- Licence: GPL-3.0-or-later
+- Copyright: Davide Depau
+- What: how the nightly builds are made and published, in `.github/workflows/nightly.yml` and `.github/scripts`
+
 ## Thanks
 
 No code of these projects is in Nemu. What it knows from them is named where it is used.

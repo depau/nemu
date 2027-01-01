@@ -37,6 +37,21 @@ Without this key no update can be installed over the app, so keep a copy of the 
 app that is still signed with the debug key is changed once with `rotate.sh`, which proves to Android that both keys belong
 together; its phones stay. After that every release installs over it, and the published ones need no proof.
 
+## Nightly builds
+
+Each time the tests pass on `main`, the workflow `nightly` builds "Nemu Nightly" and puts it in place of the one before, in the
+pre-release [nightly](https://github.com/depau/nemu/releases/tag/nightly). One build runs at a time, and the next one takes the
+newest commit. A system whose build failed has no files there until the next one.
+
+- It is an app of its own, `eu.depau.nemu.nightly` or `nemu-nightly`, with its own phones, in `~/.local/share/nemu-nightly` on
+  Linux. Here: `-Pnemu.channel=nightly` with any task.
+- Its version is like `0.8.0-nightly.20270102.e47b5e67`, with the day and the name of the commit. Android and the packages
+  compare the number of commits, which only grows: 661, and 0.8.661. So never take commits away from `main`.
+- It reports no problems. With a DSN its environment would be `nightly`.
+- Its key is not that of the releases. It is in the environment `nightly` of the repository, which only `main` may use:
+  the secrets `ANDROID_NIGHTLY_KEYSTORE` (a PKCS#12 file with the key "nemu", in base64) and `ANDROID_NIGHTLY_KEYSTORE_PASSWORD`,
+  and the variable `ANDROID_NIGHTLY_CERTIFICATE`, the SHA-256 of its certificate. Keep a copy of this key, too.
+
 ## Problem reports
 
 Crashes, errors and feedback go to a project at [Sentry](https://sentry.io), if the build has its DSN; without
@@ -47,7 +62,8 @@ it, Nemu has no switch for them and sends nothing.
 3. After each `:android:assembleRelease`, run `./upload-mapping.sh` with `SENTRY_AUTH_TOKEN`, `SENTRY_ORG` and
    `SENTRY_PROJECT` set, or nobody can read the names in the traces of that release.
 
-The environment is `private` for builds with firmware, `development` for debug builds and `:desktop:run`, else `production`.
+The environment is `private` for builds with firmware, `nightly` for nightly builds, `development`
+for debug builds and `:desktop:run`, else `production`.
 The user can switch reports off in "About Nemu"; feedback works all the same, and then holds only what he chose to send.
 
 **What must never leave the device** goes through `Censor.kt`: rules for everything that looks like a number, name of a file,

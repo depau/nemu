@@ -9,7 +9,9 @@ permissions: { contents: read }
 
 concurrency:
   group: tests-${{ github.ref }}
-  cancel-in-progress: true
+  # On main the tests come to their end, however often somebody pushes: nightly.yml waits for that. Then the newest
+  # commit is next.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   CARGO_INCREMENTAL: '0'

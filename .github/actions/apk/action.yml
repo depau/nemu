@@ -1,0 +1,68 @@
+name: APK
+description: The app for Android, built without firmware, signed and checked. The jobs of release.yml and nightly.yml have the key.
+
+inputs:
+  version: { description: 'The versionName it must have, of a release', default: '' }
+  nightly: { description: '"true" for Nemu Nightly', default: 'false' }
+  file: { description: 'Name for the APK', required: true }
+  keystore: { description: 'PKCS#12 file with the key "nemu", in base64', required: true }
+  password: { description: 'Its password', required: true }
+  certificate: { description: 'SHA-256 of its certificate. Android takes updates only from this key', required: true }
+  sentry-dsn: { description: 'Where problem reports go', default: '' }
+
+runs:
+  using: composite
+  steps:
+    - name: key
+      shell: bash
+      env:
+        KEYSTORE: ${{ inputs.keystore }}
+        PASSWORD: ${{ inputs.password }}
+      run: |
+        umask 077
+        base64 -d <<< "$KEYSTORE" > "$RUNNER_TEMP/nemu.p12"
+        keytool -list -keystore "$RUNNER_TEMP/nemu.p12" -storepass:env PASSWORD -alias nemu > /dev/null ||
+          { echo "::error::the password in this environment does not open the key"; exit 1; }
+        mkdir -p ~/.gradle
+        { echo "nemu.keystore=$RUNNER_TEMP/nemu.p12"; echo "nemu.keystorePassword=${PASSWORD//\\/\\\\}"; } >> ~/.gradle/gradle.properties
+    - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
+      with: { targets: aarch64-linux-android }
+    # rsvg-convert and resvg: the skins that are drawn into the APK
+    - shell: bash
+      run: sudo apt-get update && sudo apt-get install -y librsvg2-bin && cargo install --locked resvg
+    - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+      with: { distribution: temurin, java-version: '21' }
+    # No cache: nothing that another run has left goes into what users get.
+    - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      with: { cache-disabled: true }
+    - name: build
+      shell: bash
+      working-directory: app
+      env:
+        SENTRY_DSN: ${{ inputs.sentry-dsn }}
+        CHANNEL: ${{ inputs.nightly == 'true' && 'nightly' || 'release' }}
+      run: ./gradlew --no-build-cache :android:assembleRelease "-Pnemu.sentryDsn=$SENTRY_DSN" "-Pnemu.channel=$CHANNEL"
+    - name: check
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        NIGHTLY: ${{ inputs.nightly }}
+        APK: ${{ inputs.file }}
+        CERTIFICATE: ${{ inputs.certificate }}
+      run: |
+        mv app/android/build/outputs/apk/release/android-release.apk "$APK"
+        id=eu.depau.nemu
+        if [ "$NIGHTLY" = true ]; then
+          id=eu.depau.nemu.nightly
+          VERSION=$(sed -n 's/.*NIGHTLY = "\(.*\)"/\1/p' app/shared/build/buildInfo/BuildInfo.kt)
+        fi
+        tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+        "$tools/apksigner" verify --print-certs "$APK" | tee certificate.txt
+        grep -qx ".*certificate SHA-256 digest: ${CERTIFICATE:?is missing in this environment}" certificate.txt
+        "$tools/aapt2" dump badging "$APK" > badging.txt
+        grep -q "^package: name='$id' .*versionName='${VERSION:?}'" badging.txt
+        # No firmware: it would be in assets/firmware.
+        if unzip -l "$APK" | grep -E 'assets/(firmware|bundled)|\.(mcusw|fls|image_|ppm_)'; then exit 1; fi
+    - if: always()
+      shell: bash
+      run: rm -f "$RUNNER_TEMP/nemu.p12" ~/.gradle/gradle.properties

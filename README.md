@@ -38,6 +38,8 @@ For computers, the [releases](https://github.com/depau/nemu/releases) have packa
 
 The phones stay in `~/.local/share/nemu` when a package is removed.
 
+[Nemu Nightly](https://github.com/depau/nemu/releases/tag/nightly) has the newest changes. It is installed beside Nemu, on every system, and has its own phones.
+
 ## Running it
 
 The app for Android and computers is in [app/](app/); [app/README.md](app/README.md) says how to build it. From this folder:
@@ -73,7 +75,7 @@ The [website](https://depau.github.io/nemu/handbook/) has them too, with search.
 
 ## CI
 
-[.github/workflows](.github/workflows) is for GitHub Actions: tests for each change, on Linux, Windows, macOS and in Node, packages without firmware for each tag, the website and the web version for each change, and by hand the release for Android. Tests that need firmware skip and say so.
+[.github/workflows](.github/workflows) is for GitHub Actions: tests for each change, on Linux, Windows, macOS and in Node, Nemu Nightly for all systems when the tests have passed, the website and the web version for each change, and by hand the release. Tests that need firmware skip and say so.
 
 ## License
 

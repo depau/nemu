@@ -1,0 +1,70 @@
+# "Nemu Nightly", an app of its own beside the release, from the newest commit on main whose tests passed. Its files are in
+# the pre-release "nightly". See app/README.md.
+name: nightly
+
+on:
+  workflow_run:
+    workflows: [tests]
+    types: [completed]
+    branches: [main]
+
+permissions: { contents: read }
+
+# One at a time, and then the newest that waits: GitHub drops those before it. A run with nothing to do stays out of this
+# group, or it would push out one that waits.
+concurrency:
+  group: ${{ github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && 'nightly' || format('nothing-{0}', github.run_id) }}
+  cancel-in-progress: false
+
+jobs:
+  packages:
+    # The branch of a pull request may be called main, too.
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    uses: ./.github/workflows/packages.yml
+    with:
+      nightly: true
+      ref: ${{ github.event.workflow_run.head_sha }}
+
+  android:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # It has a key that is not that of the releases, and only for main.
+    environment: nightly
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0 # its version is the number of commits
+      # Without a DSN: a nightly build reports nothing.
+      - uses: ./.github/actions/apk
+        with:
+          nightly: 'true'
+          file: nemu-nightly.apk
+          keystore: ${{ secrets.ANDROID_NIGHTLY_KEYSTORE }}
+          password: ${{ secrets.ANDROID_NIGHTLY_KEYSTORE_PASSWORD }}
+          certificate: ${{ vars.ANDROID_NIGHTLY_CERTIFICATE }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: nemu-android, path: nemu-nightly.apk }
+      # To read a trace of this build.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: mapping, path: app/android/build/outputs/mapping/release/mapping.txt }
+
+  # A system whose build failed holds up nothing: its files are missing then.
+  publish:
+    if: ${{ !cancelled() && needs.packages.result != 'skipped' }}
+    needs: [packages, android]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0 # for the notes
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: 'nemu-*', path: packages, merge-multiple: true }
+      - run: .github/scripts/publish-nightly.sh packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
