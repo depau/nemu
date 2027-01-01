@@ -1,5 +1,5 @@
 //! Nemu's own page and the content it points to, per model. The page comes from here, and the
-//! 3410 will reuse the same content with WML. Nothing in the data is a file of another's: only
+//! gateway of `wap.rs` makes WML of it for the 3410. Nothing in the data is a file of another's: only
 //! links. Nemu fetches each one itself, with the phone's internet. Nothing that is not right is
 //! shown, and an address that is not in the data is not asked for.
 
@@ -26,6 +26,14 @@ struct Item {
 struct Jad {
     source: String,
     file: String,
+}
+
+/// A site of somebody else that the phone can show.
+#[derive(Clone, Deserialize)]
+struct Link {
+    name: String,
+    about: String,
+    address: String,
 }
 
 /// The kinds the page shows.
@@ -67,6 +75,8 @@ pub(super) struct Model {
     /// The code of another model whose content this one has, too.
     #[serde(default)]
     like: String,
+    #[serde(default)]
+    links: Vec<Link>,
     #[serde(default)]
     games: Vec<Item>,
     #[serde(default)]
@@ -150,10 +160,12 @@ pub(super) fn entry(code: &str, on: bool) -> Vec<u8> {
         "The internet is switched off for this phone. Turn it on in the settings of the phone."
     };
     let phone = model(code).map(|m| m.name.as_str()).unwrap_or("the phone");
-    let frogfind = if on { "<p><a href=\"http://frogfind.com/\">FrogFind</a>, a search engine for old browsers</p>" } else { "" };
+    let links: String = model(code).filter(|_| on).map_or(String::new(), |m| m.links.iter().map(|link| {
+        format!("<p><a href=\"{}\">{}</a>, {}</p>", link.address, link.name, link.about)
+    }).collect());
     let body = format!(
-        "<h1>Nemu</h1><p>For {phone}. This page comes from Nemu, not from Nokia.</p><ul>{kinds}</ul>{frogfind}<p>{state}</p>",
-        phone = phone, kinds = kinds.join(""), frogfind = frogfind, state = state
+        "<h1>Nemu</h1><p>For {phone}. This page comes from Nemu, not from Nokia.</p><ul>{kinds}</ul>{links}<p>{state}</p>",
+        phone = phone, kinds = kinds.join(""), links = links, state = state
     );
     html(&body)
 }
@@ -259,6 +271,9 @@ mod tests {
         assert!(!CONTENT.is_empty());
         assert!(CONTENT.iter().any(|m| m.code == "RM-561"));
         for model in &*CONTENT {
+            for link in &model.links {
+                assert!(url::Url::parse(&link.address).is_ok() && !link.name.contains(['<', '&']) && !link.about.contains(['<', '&']), "{}", link.name);
+            }
             for &(kind, _, _) in KINDS {
                 for item in model.list(kind) {
                     assert!(item.source.starts_with("https://") && item.source.len() < 256, "{} {}", model.code, item.name);

@@ -1,10 +1,13 @@
 {
   "format": 1,
-  "note": "Content for Nemu's own page, shown at the phone's home address. Links only: Nemu carries no file of another's, and fetches each one itself with the phone's internet. One file per model. The 3410 comes later with WML; the page is made from this, not the other way. Licence and author-permission sources are recorded with each item and are not shown on the phone's page.",
+  "note": "Content for Nemu's own page, shown at the phone's home address. Links only: Nemu carries no file of another's, and fetches each one itself with the phone's internet. The 3410 gets the same page as WML. Licence and author-permission sources are recorded with each item and are not shown on the phone's page.",
   "models": {
     "RM-561": {
       "name": "Nokia 2700 classic",
       "note": "Games from the MIT-licensed J2ME Game Archive; MidpSSH from its maker; themes freely offered by their authors, linked without redistribution; public-domain MIDI from Mutopia; freely licensed photographs from Wikimedia Commons.",
+      "links": [
+        { "name": "FrogFind", "about": "a search engine for old browsers", "address": "http://frogfind.com/" }
+      ],
       "games": [
         { "id": "retro-snake", "name": "Retro Snake", "size": 17756, "source": "https://github.com/agneay/j2me-100-games/releases/download/game-001-v1.0.0/RetroSnake.jar", "file": "RetroSnake.jar", "jad": { "source": "https://github.com/agneay/j2me-100-games/releases/download/game-001-v1.0.0/RetroSnake.jad", "file": "RetroSnake.jad" }, "licence": "MIT; Agneay B Nair and the J2ME Game Archive contributors; https://github.com/agneay/j2me-100-games/blob/main/LICENSE" },
         { "id": "block-fall", "name": "Block Fall", "size": 18847, "source": "https://github.com/agneay/j2me-100-games/releases/download/game-003-v1.0.0/BlockFall.jar", "file": "BlockFall.jar", "jad": { "source": "https://github.com/agneay/j2me-100-games/releases/download/game-003-v1.0.0/BlockFall.jad", "file": "BlockFall.jad" }, "licence": "MIT; Agneay B Nair and the J2ME Game Archive contributors; https://github.com/agneay/j2me-100-games/blob/main/LICENSE" },
@@ -42,6 +45,19 @@
     "RM-495": {
       "name": "Nokia 5130 XpressMusic",
       "like": "RM-561"
+    },
+    "NHM-2": {
+      "name": "Nokia 3410",
+      "note": "WML sites that answered on 2027-01-01. Games need MIDP 1.0 and at most 49 KB; those of the J2ME Game Archive are for 240x320.",
+      "links": [
+        { "name": "FrogFind", "about": "search the web", "address": "http://wap.frogfind.com/" },
+        { "name": "15pmm01", "about": "weather, news and Wikipedia", "address": "http://wap.15pmm01.com/" },
+        { "name": "WapElements", "about": "the chemical elements", "address": "https://www.webelements.com/wapelements/index.wml" },
+        { "name": "Bs0Dd", "about": "a fan of old phones", "address": "http://wap.bs0dd.net/" }
+      ],
+      "games": [
+        { "id": "reversi", "name": "jtReversi", "size": 23571, "source": "https://raw.githubusercontent.com/asalamon74/jtreversi/e8499450fe8966acaa7d2b3e1458300cb1527968/bin/jtReversi.jar", "file": "jtReversi.jar", "jad": { "source": "https://raw.githubusercontent.com/asalamon74/jtreversi/e8499450fe8966acaa7d2b3e1458300cb1527968/bin/jtReversi.jad", "file": "jtReversi.jad" }, "licence": "GPL-2.0; András Salamon and Richárd Szabó; https://github.com/asalamon74/jtreversi/blob/master/COPYING" }
+      ]
     }
   }
 }
