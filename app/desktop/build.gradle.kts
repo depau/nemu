@@ -105,8 +105,8 @@ nucleus.application {
     }
 }
 
-// The Linux packages replace the launcher that the packager made with nemu.sh, which keeps a
-// class archive in the user's cache and makes later starts of the app about twice as fast.
+// On Linux nemu.sh replaces the launcher that the packager made, which aborts at its end: it writes to its log when
+// that is gone already. nemu.sh keeps a class archive in the user's cache, and later starts are about twice as fast.
 // That needs a base archive and a `java` of the app's own, which its jlink step leaves out.
 if (System.getProperty("os.name") == "Linux") {
     val script = file("nemu.sh")
@@ -140,8 +140,9 @@ if (System.getProperty("os.name") == "Linux") {
     tasks.matching {
         it.name in setOf(
             "packageDeb", "packageReleaseDeb", "packageRpm", "packageReleaseRpm",
-            "packageTar", "packageReleaseTar", "packageAppImage", "packageReleaseAppImage",
+            "packageTar", "packageReleaseTar", "packageAppImage", "packageReleaseAppImage", "runDistributable",
         )
     }.configureEach { dependsOn(replaceLinuxLauncher) }
+    tasks.matching { it.name == "createDistributable" }.configureEach { finalizedBy(replaceLinuxLauncher) }
     replaceLinuxLauncher { mustRunAfter(tasks.named("createDistributable")) }
 }
