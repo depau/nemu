@@ -606,7 +606,12 @@ function heading(name, stem) {
   const step = (card, way, label) => card && element('a', { href: card.link.getAttribute('href'), rel: way, 'aria-label': `${label}: ${card.name}` },
     way === 'prev' ? `← ${card.name}` : `${card.name} →`)
   title.textContent = name
-  steps.replaceChildren(...[element('a', { href: './' }, 'All phones'), at > 0 && step(cards[at - 1], 'prev', 'Previous'), at >= 0 && step(cards[at + 1], 'next', 'Next')].filter(Boolean))
+  steps.replaceChildren(...[
+    element('a', { href: './' }, 'All phones'),
+    page.dataset.firmware.split(' ').includes(stem) && element('a', { href: `../firmware-links/${stem}/` }, 'Firmware downloads'),
+    at > 0 && step(cards[at - 1], 'prev', 'Previous'),
+    at >= 0 && step(cards[at + 1], 'next', 'Next'),
+  ].filter(Boolean))
   steps.hidden = false
   gallery.hidden = true
   document.documentElement.classList.remove('one')
@@ -757,7 +762,8 @@ async function go() {
 
 document.addEventListener('click', event => {
   const link = event.target.closest?.('#gallery a, #steps a')
-  if (!link || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+  if (!link || link.origin !== location.origin || link.pathname !== location.pathname ||
+      event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
   event.preventDefault()
   history.pushState(null, '', link.href)
   Promise.resolve(go()).then(() => {

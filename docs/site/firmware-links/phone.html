@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>@NAME@ firmware downloads - Nemu</title>
+  <meta name="description" content="Firmware downloads for @NAME@, with versions, languages and games. Nemu only links to the files.">
+  <meta name="theme-color" content="#f5b8d2">
+  <link rel="icon" href="../../icon.svg" type="image/svg+xml">
+  <link rel="preload" href="../../fonts/fredoka.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="../../site.css">
+  <link rel="stylesheet" href="../../specs/specs.css">
+  <link rel="stylesheet" href="../firmware.css">
+  <script src="../firmware.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#all">Skip to all versions</a>
+<header class="pink">
+  <div class="top"><a class="name" href="../../"><img src="../../icon.svg" alt="">Nemu - Nokia emulator</a><nav aria-label="Main"><a href="../../specs/">Phones</a><a href="../../download/">Download</a><a href="https://github.com/depau/nemu">Source code</a></nav></div>
+  <div class="choice">
+    <h1>@NAME@<span>Firmware downloads</span></h1>
+    <nav class="pick" aria-label="On this page"><a href="../../specs/?phone=@STEM@">Tech specs</a><a href="#all">All versions</a></nav>
+  </div>
+</header>
+<main class="firmware">
+  <p class="about">Firmware is Nokia's own software for the phone. Nemu only links to it.</p>
+  <section aria-labelledby="suggested">
+    <h2 id="suggested">Suggested downloads</h2>
+    <ul class="suggestions">@SUGGESTED@</ul>
+  </section>
+  <section id="all" aria-labelledby="versions">
+    <h2 id="versions">All versions</h2>
+    @ABOUT@
+    <form class="filters" role="search" hidden>
+      <label>Search<input type="search" id="search" placeholder="Product code or word" autocomplete="off" aria-controls="version-list"></label>
+      <label>Language<select id="language" aria-controls="version-list"><option value="">All languages</option>@LANGUAGES@</select></label>
+      <button type="reset">Clear</button>
+      <p id="results" role="status" aria-live="polite" aria-atomic="true"></p>
+    </form>
+    <div id="version-list">@VERSIONS@</div>
+  </section>
+</main>
+<footer><a href="../../specs/?phone=@STEM@">@NAME@ tech specs</a><a href="https://github.com/depau/nemu/issues">Report a fault</a><p>Not affiliated with Nokia</p></footer>
+</body>
+</html>

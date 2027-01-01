@@ -27,7 +27,7 @@
 </header>
 
 <main>
-  <noscript><div class="plain"><p>This page needs JavaScript to show the specs. The files that they come from:</p><ul>@FILES@</ul></div></noscript>
+  <noscript><div class="plain"><p>This page needs JavaScript to show the specs. The files that they come from:</p><ul>@FILES@</ul><h2>Firmware downloads</h2><ul>@FIRMWARE_FILES@</ul></div></noscript>
   <div id="message" aria-live="polite"></div>
   <section id="gallery" aria-label="Phones">
     <p class="own">Nemu builds each phone from a KDL file. To see the specs of your own, open it or drop it on this page. It is read on your device and not sent anywhere. <a href="https://github.com/depau/nemu/blob/main/models/README.md">How to write one</a></p>
@@ -40,7 +40,7 @@
 @PHONES@
     </ul>
   </section>
-  <div id="phone" data-skins="@SKINS@" hidden></div>
+  <div id="phone" data-skins="@SKINS@" data-firmware="@FIRMWARE@" hidden></div>
 </main>
 <footer><a href="https://github.com/depau/nemu/blob/main/docs/phones-as-data.md">Add a phone to Nemu</a><a href="https://github.com/depau/nemu/issues">Report a fault</a><p>Not affiliated with Nokia</p></footer>
 </body>

@@ -1,0 +1,40 @@
+/* Firmware uses the quiet paper and type of the technical specs. */
+.choice h1 > span { display: block; margin-top: 8px; font-size: .55em; font-weight: 600; letter-spacing: 0 }
+.pick { justify-content: flex-start; gap: 0 28px }
+.pick a { display: inline-flex; align-items: center; min-height: 48px; font: 600 18px/1.2 var(--display) }
+.firmware .about { max-width: 700px; margin-bottom: 32px }
+.firmware section + section { margin-top: 44px }
+.firmware h2 { margin-bottom: 20px; font-size: 30px }
+.suggestions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px }
+.suggestions > li { padding: 22px 24px; border: 1px solid var(--thin); border-radius: 20px; background: #fff }
+.suggestions h3 { margin-bottom: 8px; font-size: 26px }
+.badge { display: inline-block; vertical-align: middle; padding: 4px 9px; border-radius: 10px; background: var(--mint); font: 500 13px/1.2 var(--text) }
+.firmware li p { margin-top: 4px; overflow-wrap: anywhere }
+.firmware .quiet, .games { font-size: 15px }
+.languages { font-weight: 500 }
+.get-file { display: flex; flex-wrap: wrap; align-items: center; gap: 0 18px }
+.get-file a { display: inline-flex; align-items: center; min-height: 44px; font-weight: 500 }
+.get-file span { white-space: nowrap; color: var(--soft); font-size: 15px }
+.firmware .file-name { margin-top: -3px; font-size: 13px }
+.filters:not([hidden]) { display: flex; flex-wrap: wrap; gap: 14px 20px; align-items: flex-end; margin: 18px 0 22px }
+.filters label { display: grid; flex: 1 1 220px; gap: 5px; max-width: 360px; color: var(--soft); font-size: 15px }
+.filters input, .filters select, .filters button { width: 100%; min-height: 48px; padding: 8px 14px; border: 2px solid var(--soft); border-radius: 12px; background: #fff; color: var(--ink); font: 400 17px var(--text) }
+.filters button { width: auto; cursor: pointer }
+.filters input:focus-visible, .filters select:focus-visible, .filters button:focus-visible { outline: 3px solid var(--bark); outline-offset: 3px }
+#results { flex-basis: 100%; color: var(--soft); font-size: 15px }
+.version { border-top: 1px solid var(--thin) }
+.version:last-child { border-bottom: 1px solid var(--thin) }
+.version > summary { min-height: 68px; padding: 18px 4px; list-style-position: outside; margin-left: 20px; width: calc(100% - 20px) }
+.version > summary h3 { display: inline; font-size: 25px; line-height: 1.3 }
+.version > summary h3 span { display: block; margin: 4px 0 0 2px; color: var(--soft); font: 400 15px/1.4 var(--text) }
+.version > ul { padding: 0 24px 12px }
+.version li { padding: 18px 0; border-top: 1px solid var(--thin) }
+.version li[hidden], .version[hidden] { display: none }
+@media (max-width: 700px) {
+  .suggestions { grid-template-columns: minmax(0, 1fr); gap: 12px }
+  .suggestions > li { padding: 18px 20px }
+  .firmware .about { margin-bottom: 26px }
+  .firmware h2 { font-size: 28px }
+  .filters label { max-width: none; flex-basis: 100% }
+  .version > ul { padding-right: 4px; padding-left: 4px }
+}
