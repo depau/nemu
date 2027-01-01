@@ -126,6 +126,19 @@ class PagesPictures {
         draw("large-piano", Page.Running, 411, 915, 1.6f, oldPhone = true, piano = true)
     }
 
+    @Test fun firmware() {
+        val known = listOf(
+            Variant("0587071 7.15", "0587071", "7.15", "EURO-AE CTV UK BLACK", "black", listOf("English", "French", "German", "Italian"), listOf("Rally 3D", "Snake III", "Sudoku"), 58019879, false, emptyList(), Download("https://archive.org/x", "archive.org", true, "rm561_CareDP_4.40_07.15.exe", false, 1, null), "2009-06-04", "Shows the time while it sleeps"),
+            Variant("0579321 7.15", "0579321", "7.15", "MENA MENA B BLAC URDU MENA6", "black", listOf("English", "Arabic", "Urdu", "Persian", "Pashto"), listOf("Rally 3D", "Snake III", "Sudoku"), 21930880, false, emptyList(), Download("https://pakistanmobiles.weebly.com/x", "pakistanmobiles.weebly.com", false, "nokia_2700c_v7.15.rar", true, 2, null), "2009-06-04", "Shows the time while it sleeps"),
+            Variant("0581007 9.97", "0581007", "9.97", "EURO AE GRAY LATIN AUSTRI", "grey", listOf("English", "German", "Italian", "Turkish"), listOf("Diamond Rush (demo)", "Rally 3D", "Snake III", "Sudoku"), 129214454, false, emptyList(), Download("https://archive.org/x", "archive.org", true, "x.exe", false, 0, null), "2010-06-18"),
+        )
+        for ((kind, width, text) in listOf(Triple("narrow", 411, 1f), Triple("wide", 1100, 1f))) {
+            draw("$kind-addfirmware", Page.AddFirmware("RM-561"), width, 1500, text, change = { it.known = known })
+            draw("$kind-versions", Page.AllVersions("RM-561"), width, 1500, text, change = { it.known = known })
+            draw("$kind-oneversion", Page.AllVersions("RM-561"), width, 1500, text, setup = { _, pages -> pages.versions("7.15") }, change = { it.known = known })
+        }
+    }
+
     @Test fun waiting() {
         val waiting = listOf(
             Waiting("text", "Nokia 3310", 1_800_000_000_000),
