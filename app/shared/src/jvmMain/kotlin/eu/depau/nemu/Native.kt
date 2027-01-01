@@ -1051,7 +1051,7 @@ internal object Native {
      * [{"model": "RM-561", "name": "Nokia 2700 classic", "width": 240, "height": 320, "pixelShape": [1, 1],
      *   "keys": {"0": 0, …, "9": 9, "star": 10, "hash": 11, "up": 12, "down": 13, "left": 14, "right": 15,
      *            "centre": 16, "soft_left": 17, "soft_right": 18, "call": 19, "end": 20},
-     *   "can": ["card", "cable", "bluetooth", "camera", "fakeSim", "fakeNetwork", "internet", "httpsProxy", "simplifyPages", "charger", "headset", "signal", "serial"],
+     *   "can": ["card", "cable", "bluetooth", "camera", "fakeSim", "fakeNetwork", "internet", "wap", "httpsProxy", "simplifyPages", "charger", "headset", "signal", "serial"],
      *   "battery": {"least": 2580, "most": 5250, "off": 3299, "noStart": 3299, "offAfter": 30},
      *   "identifiers": ["imei", "bluetooth", "serial", "longSerial"],
      *   "firmwares": [{"id": "5f0c13aa", "version": "9.98", "date": "2010-09-06", "languages": "MH",

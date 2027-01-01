@@ -198,7 +198,8 @@ fun PhoneSettings(entry: Entry, pages: Pages, store: Store, ways: Ways) {
 @Composable
 fun InternetSwitch(entry: Entry, pages: Pages, store: Store) {
     val network = entry.fakeNetwork && entry.fakeSim
-    Toggle("Internet", null, entry.internet && network, network) {
+    val reads = if ("wap" in entry.model.can) "Nemu opens the pages for this phone, so it can read them." else null
+    Toggle("Internet", reads, entry.internet && network, network) {
         pages.work(null, FAILED) { store.change(entry.copy(internet = it)) }
     }
 }
