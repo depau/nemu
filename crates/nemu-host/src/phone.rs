@@ -711,6 +711,23 @@ impl Phone {
         read()
     }
 
+    /// Change the saved phone while it is off, and save what it returns. Refuses while it is on,
+    /// and nothing starts it or writes it meanwhile.
+    pub(crate) fn change_saved<T>(&self, work: impl FnOnce(&mut Saved) -> Result<(T, bool), String>) -> Result<T, String> {
+        if self.with_status(|s| s.state.on()) {
+            return Err("The phone is on. Turn it off first.".into());
+        }
+        let held = self.hold()?;
+        let storage = self.storage.lock().unwrap();
+        let storage = storage.as_ref().ok_or("the phone has no storage")?;
+        if self.with_status(|s| s.state.on()) {
+            return Err("The phone is on. Turn it off first.".into());
+        }
+        let result = storage.change(work);
+        drop(held);
+        result
+    }
+
     /// Does it run with these settings and this hardware? Only the internet can be switched off at
     /// once. On again, it waits for the next start like everything else.
     pub(crate) fn compare(&self, settings: &Settings, model: Option<&Model>) {

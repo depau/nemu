@@ -45,8 +45,10 @@ mod card_image;
 mod hardware;
 mod packages;
 mod mail;
+mod midlets;
 
 pub use export::{Progress, Stopped};
+pub use midlets::Apps;
 pub(crate) use export::stop;
 pub use packages::list_installers;
 pub(crate) use mail::Mail;

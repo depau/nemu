@@ -209,6 +209,11 @@ impl Board {
         self.ram as usize
     }
 
+    /// It keeps MIDlet suites for its Applications menu, as the 3410 does.
+    pub fn java(&self) -> bool {
+        self.settings.size == 0x1390
+    }
+
     /// How much of the flash belongs to the firmware. After it come the settings of the user.
     pub fn firmware_size(&self) -> usize {
         self.settings.start

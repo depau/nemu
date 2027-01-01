@@ -375,10 +375,28 @@ impl Storage {
     /// `at` is when the clock was read, and `learned` what the JIT says, or nothing.
     pub fn save(&self, flash: &[u8], rest: &Rest, at: SystemTime, learned: &[u8]) -> Result<(), String> {
         let _held = self.hold();
+        self.save_held(flash, rest, at, learned)
+    }
+
+    fn save_held(&self, flash: &[u8], rest: &Rest, at: SystemTime, learned: &[u8]) -> Result<(), String> {
         apply_snapshot_settings(&self.folder).map_err(|e| reason(&e))?;
         save(flash, rest, at, &self.folder.join("state"), false, None).map_err(|e| reason(&e))?;
         keep_learned(&self.folder, learned);
         Ok(())
+    }
+
+    /// Change the saved phone while nothing else reads or writes it. `work` sees it and returns
+    /// whether its flash changed, which is saved with the rest as it was. A phone that has not
+    /// started has nothing saved yet.
+    pub(crate) fn change<T>(&self, work: impl FnOnce(&mut Saved) -> Result<(T, bool), String>) -> Result<T, String> {
+        let _held = self.hold();
+        let Some(mut saved) = self.load()? else { return Err("Start the phone once first.".into()) };
+        let (value, changed) = work(&mut saved)?;
+        if changed {
+            let learned = self.learned().unwrap_or_default();
+            self.save_held(&saved.flash, &saved.rest, saved.at, &learned)?;
+        }
+        Ok(value)
     }
 
     /// Commit the restored storage before its machine can be installed. Use the same

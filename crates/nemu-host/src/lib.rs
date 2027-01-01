@@ -69,7 +69,7 @@ pub use nemu_usb::{contacts, Offer};
 pub use network::addresses;
 pub use phone::{Files, Frame, Phone, RestoreOutcome, Snapshot, SnapshotError, SnapshotInfo, State, Status};
 pub use downloads::known_firmware;
-pub use phones::{list_installers, Legacy, Phones, Progress, Stopped};
+pub use phones::{list_installers, Apps, Legacy, Phones, Progress, Stopped};
 pub use range::{InRange, RangeProblem, Waiting};
 pub use record::Recording;
 pub use sharing::Sharing;
