@@ -17,7 +17,7 @@ val buildInfo = tasks.register("buildInfo") {
         commandLine("git", "rev-parse", "--short", "HEAD")
         isIgnoreExitValue = true
     }.standardOutput.asText.map { it.trim().ifEmpty { "unknown" } }
-    val values = mapOf("SENTRY_DSN" to property("nemu.sentryDsn").map { if (it.startsWith("https://")) it else "" }, "SOURCE" to property("nemu.source"), "COMMIT" to commit)
+    val values = mapOf("SENTRY_DSN" to property("nemu.sentryDsn").map { if (it.startsWith("https://")) it else "" }, "SOURCE" to property("nemu.source"), "COMMIT" to commit, "NIGHTLY" to provider { rootProject.extra["nightlyVersion"] as String })
     val private = providers.gradleProperty("nemu.firmware").map { true }.orElse(false)
     for ((name, value) in values) inputs.property(name, value)
     inputs.property("private", private)

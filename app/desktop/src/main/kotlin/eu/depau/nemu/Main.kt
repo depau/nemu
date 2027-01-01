@@ -72,6 +72,8 @@ import org.jetbrains.skiko.MainUIDispatcher
 
 private val mac = System.getProperty("os.name").startsWith("Mac")
 private val COMMAND = if (mac) "⌘" else "Ctrl"
+/** Not the phones of the release. nemu.sh has it too. */
+internal val FOLDER = if (NIGHTLY) "nemu-nightly" else "nemu"
 private const val KEYBOARD_KNOWN = "keyboard_known"
 
 /** Where programs keep the user's data. */
@@ -82,14 +84,14 @@ private fun dataFolder(): File {
         System.getProperty("os.name").startsWith("Windows") -> System.getenv("LOCALAPPDATA")
         else -> System.getenv("XDG_DATA_HOME")?.takeIf { it.isNotEmpty() } ?: "$home/.local/share"
     }
-    return File(base, "nemu")
+    return File(base, FOLDER)
 }
 
 /** Where programs keep what they can make again, on Linux. Nemu needs one only there. */
 private fun cacheFolder(): File? {
     if (System.getProperty("os.name") != "Linux") return null
     val base = System.getenv("XDG_CACHE_HOME")?.takeIf { it.startsWith("/") } ?: "${System.getProperty("user.home")}/.cache"
-    return File(base, "nemu")
+    return File(base, FOLDER)
 }
 
 fun main(arguments: Array<String>) {
@@ -111,7 +113,7 @@ fun main(arguments: Array<String>) {
         runBlocking(MainUIDispatcher) { desk.open(bundled, start) }
     } catch (e: Refused) {
         System.err.println("nemu: ${e.reason}")
-        JOptionPane.showMessageDialog(null, "Nemu cannot start: ${e.reason}.", "Nemu", JOptionPane.ERROR_MESSAGE)
+        JOptionPane.showMessageDialog(null, "Nemu cannot start: ${e.reason}.", APP_NAME, JOptionPane.ERROR_MESSAGE)
         exitProcess(1)
     }
     // The end of the session, or a signal.
@@ -296,14 +298,14 @@ private suspend fun FileDialog.ask() = suspendCancellableCoroutine { after ->
 }
 
 /** The system's dialog for opening files. */
-private suspend fun pick(several: Boolean) = FileDialog(null as Frame?, "Nemu", FileDialog.LOAD).run {
+private suspend fun pick(several: Boolean) = FileDialog(null as Frame?, APP_NAME, FileDialog.LOAD).run {
     isMultipleMode = several
     ask()
 }
 
 /** The system's dialog for saving a file. */
 private suspend fun save(name: String, write: suspend (String) -> Unit): Boolean {
-    val path = FileDialog(null as Frame?, "Nemu", FileDialog.SAVE).run {
+    val path = FileDialog(null as Frame?, APP_NAME, FileDialog.SAVE).run {
         file = name
         ask()
     }.firstOrNull() ?: return false
@@ -392,7 +394,7 @@ private val KeyEvent.command get() = if (mac) isMetaPressed else isCtrlPressed
 @Composable
 private fun NemuWindow(window: NemuWindow, desk: Desk) {
     var showKeys by remember { mutableStateOf(false) }
-    Window({ desk.nemu = null }, rememberSize(desk.preferences, "nemu"), title = "Nemu", icon = painterResource("icon.png"), onPreviewKeyEvent = {
+    Window({ desk.nemu = null }, rememberSize(desk.preferences, "nemu"), title = APP_NAME, icon = painterResource("icon.png"), onPreviewKeyEvent = {
         val quit = it.command && it.key == Key.Q
         if (it.type == KeyEventType.KeyDown) if (quit) desk.closeAll() else if (it.key == Key.F1) showKeys = true
         quit || it.key == Key.F1
@@ -473,7 +475,7 @@ private fun PhoneWindow(window: PhoneWindow, desk: Desk) {
     val gone = { desk.windows -= window }
     val state = rememberSize(preferences, phone.id)
     Window(
-        window::close, state, title = "${phone.name} – Nemu", icon = painterResource("icon.png"),
+        window::close, state, title = "${phone.name} – $APP_NAME", icon = painterResource("icon.png"),
         onPreviewKeyEvent = { window.key(it, desk::closeAll) },
         onKeyEvent = { it.back && window.pages.page != Page.Running && window.pages.back() },
     ) {

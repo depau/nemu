@@ -355,7 +355,7 @@ class PhoneActivity : NemuActivity() {
                     }
                 }
                 LaunchedEffect(phone?.name) {
-                    val label = phone?.name ?: "Nemu"
+                    val label = phone?.name ?: APP_NAME
                     setTaskDescription(
                         if (Build.VERSION.SDK_INT >= 33) ActivityManager.TaskDescription.Builder().setLabel(label).build()
                         else @Suppress("DEPRECATION") ActivityManager.TaskDescription(label),

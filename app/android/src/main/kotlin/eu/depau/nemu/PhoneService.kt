@@ -123,7 +123,7 @@ class PhoneService : Service() {
     }
 
     private fun emptyNotification() = Notification.Builder(this, RUNNING)
-        .setSmallIcon(R.drawable.ic_notification).setColor(COLOUR).setContentTitle("Nemu").setContentText("No phones are on").build()
+        .setSmallIcon(R.drawable.ic_notification).setColor(COLOUR).setContentTitle(APP_NAME).setContentText("No phones are on").build()
 
     private fun show() {
         if (!app.away.needsService) {

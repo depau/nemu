@@ -12,6 +12,18 @@ dependencies {
     testImplementation(kotlin("test"))
 }
 
+/** See ../build.gradle.kts. */
+val appVersion: String by rootProject.extra
+val nightlyVersion: String by rootProject.extra
+val nightlyNumber: Int by rootProject.extra
+val nightly = nightlyVersion.isNotEmpty()
+
+val app = if (nightly) "nemu-nightly" else "nemu"
+val start = if (nightly) "eu.depau.nemu.Nightly" else "eu.depau.nemu.MainKt"
+val icons = file(if (nightly) "../../packaging/nightly" else "../../packaging")
+// 0.8.661 for the 661st commit, after 0.8.0: more than numbers Windows does not take.
+val packaged = if (nightly) "${appVersion.substringBeforeLast('.')}.$nightlyNumber" else appVersion
+
 val native = layout.buildDirectory.dir("native")
 
 /** The Rust side of the app. */
@@ -36,14 +48,12 @@ extra["licences.target"] = providers.exec { commandLine("rustc", "--print", "hos
 extra["licences.classpath"] = "runtimeClasspath"
 extra["licences.file"] = native.get().file("common/licences.json").asFile
 apply(from = "../licences.gradle.kts")
-tasks.named<Copy>("processResources") { from("../../packaging/icon.png") }
+tasks.named<Copy>("processResources") { from(icons.resolve("icon.png")) }
 tasks.named("licences") { dependsOn(cargo) }
 tasks.configureEach { if (name == "prepareAppResources") dependsOn(cargo, firmware, "licences") }
 
-val appVersion = Regex("versionName = \"(.*)\"").find(file("../android/build.gradle.kts").readText())!!.groupValues[1]
-
 nucleus.application {
-    mainClass = "eu.depau.nemu.MainKt"
+    mainClass = start
     // It starts faster and takes 100 MB less than with the defaults, which are for servers.
     jvmArgs("-XX:+UseSerialGC", "-Xms32m", "-Xmx256m", "-XX:TieredStopAtLevel=1")
     nativeDistributions {
@@ -54,27 +64,28 @@ nucleus.application {
             TargetFormat.Msi, TargetFormat.Dmg, TargetFormat.Zip,
         )
         // Files like nemu-0.4.0-linux-x86_64.AppImage.
-        artifactName = "nemu-\${version}-\${os}-\${arch}.\${ext}"
+        artifactName = "nemu-${if (nightly) "nightly" else "\${version}"}-\${os}-\${arch}.\${ext}"
         appResourcesRootDir = native
         // For the memory of the computer in problem reports.
         modules("java.desktop", "java.logging", "jdk.crypto.ec", "jdk.unsupported", "java.management", "jdk.management")
-        packageName = "nemu"
-        packageVersion = appVersion
+        packageName = app
+        if (nightly) appName = "Nemu Nightly"
+        packageVersion = packaged
         description = "Emulator of old Nokia phones"
         vendor = "Davide Depau"
         homepage = "https://github.com/depau/nemu"
         licenseFile = file("../../LICENSE")
         windows {
-            iconFile = file("../../packaging/icon.ico")
+            iconFile = icons.resolve("icon.ico")
             menu = true
             msi { perMachine = false }
-            upgradeUuid = "0b39bf87-f290-4423-9f83-dd9fe78d4df0"
+            upgradeUuid = if (nightly) "7b68632d-0033-4d0c-992d-e015137365c4" else "0b39bf87-f290-4423-9f83-dd9fe78d4df0"
         }
         macOS {
-            iconFile = file("../../packaging/icon.icns")
-            bundleID = "eu.depau.nemu"
+            iconFile = icons.resolve("icon.icns")
+            bundleID = if (nightly) "eu.depau.nemu.nightly" else "eu.depau.nemu"
             // Apple wants no version below 1.
-            packageVersion = "1" + appVersion.removePrefix("0")
+            packageVersion = "1" + packaged.removePrefix("0")
             infoPlist {
                 extraKeysRawXml = """
                     <key>NSCameraUsageDescription</key>
@@ -85,10 +96,10 @@ nucleus.application {
             }
         }
         linux {
-            startupWMClass = "eu-depau-nemu-MainKt"
+            startupWMClass = start.replace('.', '-')
             appCategory = "Game;Emulator"
             debMaintainer = "Davide Depau <davide@depau.eu>"
-            iconFile = file("../../packaging/icon.png")
+            iconFile = icons.resolve("icon.png")
             // What the native library and the bundled Java runtime need; the packager
             // would not guess these from the payload it ships. The floor is the system the
             // packages are built on: newer tool chains bind the very symbols to newer
@@ -110,14 +121,17 @@ nucleus.application {
 // That needs a base archive and a `java` of the app's own, which its jlink step leaves out.
 if (System.getProperty("os.name") == "Linux") {
     val script = file("nemu.sh")
+    val launcher = app
+    val words = mapOf("NAME" to launcher, "VERSION" to packaged, "MAIN" to start)
     val modules = listOf(
         "java.base", "java.datatransfer", "java.xml", "java.prefs", "java.desktop",
         "java.logging", "jdk.crypto.ec", "java.management", "jdk.management", "jdk.unsupported",
     )
     val javaHome = System.getProperty("java.home")
-    val image = layout.buildDirectory.dir("compose/binaries/main/app/nemu")
+    val image = layout.buildDirectory.dir("compose/binaries/main/app/$app")
     val replaceLinuxLauncher = tasks.register("replaceLinuxLauncher") {
         inputs.file(script)
+        inputs.property("words", words)
         inputs.property("modules", modules)
         inputs.property("javaHome", javaHome)
         outputs.dir(image)
@@ -133,7 +147,10 @@ if (System.getProperty("os.name") == "Linux") {
             }
             // The other one is for a heap of more than 32 GB.
             File(app, "lib/runtime/lib/server/classes_nocoops.jsa").delete()
-            script.copyTo(File(app, "bin/nemu"), overwrite = true).setExecutable(true, false)
+            File(app, "bin/$launcher").apply {
+                writeText(words.entries.fold(script.readText()) { text, (word, its) -> text.replace("@$word@", its) })
+                setExecutable(true, false)
+            }
             File(app, "lib/libapplauncher.so").delete()
         }
     }

@@ -27,6 +27,10 @@ import eu.depau.nemu.resources.icon
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.painterResource
 
+/** A nightly build is an app of its own, with its own phones. */
+val NIGHTLY = BuildInfo.NIGHTLY.isNotEmpty()
+val APP_NAME = if (NIGHTLY) "Nemu Nightly" else "Nemu"
+
 /** What the platform knows about this app. [licences] reads the file that licences.gradle.kts has made. */
 class App(val version: String, val reports: Reports? = null, val licences: suspend () -> String = { "" })
 
@@ -39,7 +43,10 @@ fun About(pages: Pages, preferences: Preferences) = SettingsPage("About Nemu", p
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     val links = LocalUriHandler.current
-    val build = "Nemu ${app.version}\nBuild: ${if (BuildInfo.PRIVATE) "private, with firmware" else "without firmware"}\nCommit: ${BuildInfo.COMMIT}"
+    // 0.8.0-nightly.20270102.e47b5e67
+    val (number, day) = if (NIGHTLY) BuildInfo.NIGHTLY.split("-nightly.") else listOf(app.version, "")
+    val date = if (NIGHTLY) "${day.take(4)}-${day.substring(4, 6)}-${day.substring(6, 8)}, " else ""
+    val build = "$APP_NAME $number\nBuild: $date${if (BuildInfo.PRIVATE) "private, with firmware" else "without firmware"}\nCommit: ${BuildInfo.COMMIT}"
     Row(
         Modifier.fillMaxWidth().clickable(onClickLabel = "Copy", role = Role.Button) {
             scope.launch {

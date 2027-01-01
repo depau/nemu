@@ -3,7 +3,7 @@ package eu.depau.nemu
 import java.io.File
 
 val HELP = """
-    Usage: nemu [FIRMWARE] [--phone NAME [--model CODE]] [--card FILE] [--no-jit] [--quick-start]
+    Usage: $FOLDER [FIRMWARE] [--phone NAME [--model CODE]] [--card FILE] [--no-jit] [--quick-start]
 
       FIRMWARE        a file or folder with firmware, which is added to Nemu
       --phone NAME    open and start this phone, made if there is none of that name. Without it, Nemu
@@ -16,8 +16,8 @@ val HELP = """
       --quick-start   start without the startup tune
       --help          this text
 
-    The phones are in ~/.local/share/nemu on Linux, ~/Library/Application Support/nemu on macOS, and
-    %LOCALAPPDATA%\\nemu on Windows. F1 in the window shows the keys.
+    The phones are in ~/.local/share/$FOLDER on Linux, ~/Library/Application Support/$FOLDER on macOS, and
+    %LOCALAPPDATA%\$FOLDER on Windows. F1 in the window shows the keys.
 """.trimIndent()
 
 /** What the command line asks for. */

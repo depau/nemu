@@ -3,7 +3,7 @@
 #
 #   dist/nemu-<version>-linux-<arch>.flatpak
 #
-# Usage: packaging/flatpak/build-bundle.sh --version VERSION [--app-image DIR] [--output FILE]
+# Usage: packaging/flatpak/build-bundle.sh --version VERSION [--nightly] [--app-image DIR] [--output FILE]
 #
 # The app image is the jpackage tree at app/desktop/build/compose/binaries/main/app/nemu,
 # the same one the deb and the rpm use, and its launcher is the shell script that keeps
@@ -15,6 +15,7 @@ set -euo pipefail
 trap 'echo "build-bundle.sh: line $LINENO: \"$BASH_COMMAND\" failed (exit $?)" >&2' ERR
 
 APP_ID=eu.depau.nemu
+ICONS=icons
 LAUNCHER_NAME=nemu
 DISPLAY_NAME=Nemu
 RUNTIME_VERSION=26.08
@@ -24,11 +25,14 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 
 VERSION=""
-APP_IMAGE="$ROOT/app/desktop/build/compose/binaries/main/app/nemu"
+APP_IMAGE=""
 OUTPUT=""
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--version) VERSION="${2:?--version needs a value}"; shift 2 ;;
+		--nightly)
+			APP_ID=eu.depau.nemu.nightly; LAUNCHER_NAME=nemu-nightly; DISPLAY_NAME="Nemu Nightly"; ICONS=icons-nightly
+			shift ;;
 		--app-image) APP_IMAGE="${2:?--app-image needs a value}"; shift 2 ;;
 		--output) OUTPUT="${2:?--output needs a value}"; shift 2 ;;
 		-h | --help) sed -n '2,14p' "$0"; exit 0 ;;
@@ -36,6 +40,7 @@ while [ $# -gt 0 ]; do
 	esac
 done
 [ -n "$VERSION" ] || { echo "error: --version is required" >&2; exit 2; }
+APP_IMAGE="${APP_IMAGE:-$ROOT/app/desktop/build/compose/binaries/main/app/$LAUNCHER_NAME}"
 
 case "$(uname -m)" in
 	x86_64 | amd64) ARCH=x86_64 ;;
@@ -70,9 +75,15 @@ install -Dm644 "$HERE/eu.depau.nemu.desktop" "$BUILD/files/share/applications/$A
 install -Dm644 "$HERE/eu.depau.nemu.metainfo.xml" "$BUILD/files/share/metainfo/$APP_ID.metainfo.xml"
 sed -i -e "s/@VERSION@/$VERSION/" -e "s/@DATE@/$(date -u +%Y-%m-%d)/" \
 	"$BUILD/files/share/metainfo/$APP_ID.metainfo.xml"
-install -Dm644 "$HERE/icons/256x256.png" \
+if [ "$LAUNCHER_NAME" != nemu ]; then
+	sed -i -e "s/^Name=.*/Name=$DISPLAY_NAME/" -e "s/^Exec=.*/Exec=$LAUNCHER_NAME/" -e "s/^Icon=.*/Icon=$APP_ID/" \
+		-e "s/^StartupWMClass=.*/StartupWMClass=eu-depau-nemu-Nightly/" "$BUILD/files/share/applications/$APP_ID.desktop"
+	sed -i -e "s|<id>eu.depau.nemu</id>|<id>$APP_ID</id>|" -e "s|<name>Nemu</name>|<name>$DISPLAY_NAME</name>|" \
+		-e "s|eu.depau.nemu.desktop|$APP_ID.desktop|" "$BUILD/files/share/metainfo/$APP_ID.metainfo.xml"
+fi
+install -Dm644 "$HERE/$ICONS/256x256.png" \
 	"$BUILD/files/share/icons/hicolor/256x256/apps/$APP_ID.png"
-install -Dm644 "$HERE/icons/512x512.png" \
+install -Dm644 "$HERE/$ICONS/512x512.png" \
 	"$BUILD/files/share/icons/hicolor/512x512/apps/$APP_ID.png"
 
 # `flatpak build-bundle` embeds the AppStream catalog and icons from share/app-info
@@ -104,9 +115,9 @@ catalog = (
 with gzip.open(target, "wb") as catalog_file:
 	catalog_file.write(catalog.encode())
 PY
-install -Dm644 "$HERE/icons/64x64.png" \
+install -Dm644 "$HERE/$ICONS/64x64.png" \
 	"$BUILD/files/share/app-info/icons/flatpak/64x64/$APP_ID.png"
-install -Dm644 "$HERE/icons/128x128.png" \
+install -Dm644 "$HERE/$ICONS/128x128.png" \
 	"$BUILD/files/share/app-info/icons/flatpak/128x128/$APP_ID.png"
 
 cat >"$BUILD/metadata" <<EOF
@@ -114,7 +125,7 @@ cat >"$BUILD/metadata" <<EOF
 name=$APP_ID
 runtime=org.freedesktop.Platform/$ARCH/$RUNTIME_VERSION
 sdk=org.freedesktop.Sdk/$ARCH/$RUNTIME_VERSION
-command=nemu
+command=$LAUNCHER_NAME
 EOF
 
 # build-export only accepts a finalized build directory; build-finish writes the [Context]
@@ -134,8 +145,8 @@ REPO="$WORK/repo"
 ostree --repo="$REPO" init --mode=archive-z2
 flatpak build-export \
 	--arch="$ARCH" \
-	--subject="Nemu $VERSION" \
-	--body="Nemu $VERSION for Linux ($ARCH)" \
+	--subject="$DISPLAY_NAME $VERSION" \
+	--body="$DISPLAY_NAME $VERSION for Linux ($ARCH)" \
 	"$REPO" "$BUILD" stable
 flatpak build-bundle \
 	--arch="$ARCH" \

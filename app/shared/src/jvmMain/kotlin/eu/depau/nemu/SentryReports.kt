@@ -37,8 +37,8 @@ import io.sentry.protocol.Feedback as SentryFeedback
 
 /** The version of Nemu, and what this build is, for whoever reads a report. */
 class Build(val version: String, private val released: Boolean, val platform: String) {
-    /** Private builds, which have firmware in them, and those of developers are kept apart from the others. */
-    val environment get() = if (BuildInfo.PRIVATE) "private" else if (released) "production" else "development"
+    /** Private builds, which have firmware in them, nightly builds and those of developers are kept apart from the others. */
+    val environment get() = if (BuildInfo.PRIVATE) "private" else if (NIGHTLY) "nightly" else if (released) "production" else "development"
 }
 
 /** Reports through Sentry, with their switch and rules. [begin] starts the SDK of the platform with

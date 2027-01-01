@@ -10,6 +10,11 @@ plugins {
     alias(libs.plugins.compose.compiler)
 }
 
+/** See ../build.gradle.kts. */
+val nightlyVersion: String by rootProject.extra
+val nightlyNumber: Int by rootProject.extra
+val nightly = nightlyVersion.isNotEmpty()
+
 val native = layout.buildDirectory.dir("native")
 val bundled = layout.buildDirectory.dir("bundled")
 
@@ -60,6 +65,7 @@ android {
         jniLibs.directories += native.get().asFile.path
         assets.directories += bundled.get().asFile.path
         assets.directories += about.get().asFile.path
+        if (nightly) res.directories += "src/nightly/res"
     }
     defaultConfig {
         applicationId = "eu.depau.nemu"
@@ -67,6 +73,13 @@ android {
         targetSdk = 36
         versionCode = 31
         versionName = "0.8.0"
+        if (nightly) {
+            applicationIdSuffix = ".nightly"
+            versionCode = nightlyNumber
+            versionName = nightlyVersion
+        }
+        manifestPlaceholders["label"] = if (nightly) "Nemu Nightly" else "Nemu"
+        manifestPlaceholders["icon"] = if (nightly) "ic_launcher_nightly" else "ic_launcher"
         // The firmware is not ours to give away.
         if (providers.gradleProperty("nemu.firmware").isPresent) versionNameSuffix = "-private"
         ndk { abiFilters += abi }

@@ -13,8 +13,8 @@ import java.util.Locale
 
 /** This app, with its reports if the build has a DSN. [resources] is the folder of the files that come with it. */
 fun describeApp(resources: File, preferences: Preferences): App {
-    // Only a package has a version.
-    val version = System.getProperty("jpackage.app-version")
+    // Only a package has a version, and that of a nightly build only has numbers.
+    val version = BuildInfo.NIGHTLY.ifEmpty { System.getProperty("jpackage.app-version") }
     val build = Build(version ?: "development", version != null, "Desktop")
     val reports = SentryReports.start(build, preferences, canShake = false, ::describeComputer) { configure -> Sentry.init { configure(it) } }
     return App(build.version, reports) { File(resources, "licences.json").readText() }

@@ -228,7 +228,7 @@ class PhoneDocuments : DocumentsProvider() {
         follow
         return MatrixCursor(projection ?: ROOT_COLUMNS).apply {
             newRow().add(Root.COLUMN_ROOT_ID, Documents.ROOT).add(Root.COLUMN_DOCUMENT_ID, Documents.ROOT)
-                .add(Root.COLUMN_TITLE, "Nemu")
+                .add(Root.COLUMN_TITLE, APP_NAME)
                 .add(Root.COLUMN_ICON, R.drawable.documents)
                 .add(Root.COLUMN_FLAGS, Root.FLAG_LOCAL_ONLY or Root.FLAG_SUPPORTS_CREATE or Root.FLAG_SUPPORTS_IS_CHILD)
         }
@@ -259,7 +259,7 @@ class PhoneDocuments : DocumentsProvider() {
     private fun MatrixCursor.phone(phone: NativePhone) = folder(phone.id, phone.name)
 
     override fun queryDocument(id: String, projection: Array<String>?): Cursor = MatrixCursor(projection ?: COLUMNS).apply {
-        if (id == Documents.ROOT) return@apply folder(Documents.ROOT, "Nemu")
+        if (id == Documents.ROOT) return@apply folder(Documents.ROOT, APP_NAME)
         val at = at(id)
         if (at.place == null) return@apply phone(at.phone)
         if (at.top) folder(id, item(at).name, Document.FLAG_DIR_SUPPORTS_CREATE) else item(id, item(at))

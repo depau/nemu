@@ -8,6 +8,9 @@ crops the middle 72 of 108 units), the apple-touch-icon and the maskable web ico
 site/public/icon.svg is the rounded icon with the brown edge: desktop, Windows, Linux,
 macOS with margins, favicons, the "any" web icons and the picture in About.
 
+Nightly builds have the same drawing at night, with a moon over stripes, in
+packaging/nightly, packaging/flatpak/icons-nightly and app/android/src/nightly.
+
 Needs rsvg-convert. The Android monochrome layer is checked in; it was cut once
 with Inkscape from the same shapes. Run this after changing either source.
 """
@@ -22,7 +25,16 @@ ROOT = Path(__file__).resolve().parent.parent
 PACK = ROOT / "packaging"
 ICON = PACK / "icon.svg"
 ROUNDED = ROOT / "site/public/icon.svg"
+RES = ROOT / "app/android/src/main/res"
+NIGHTLY_RES = ROOT / "app/android/src/nightly/res"
 TMP = Path(tempfile.mkdtemp(prefix="nemu-icons-"))
+
+# What nightly builds have behind the hands, in the 108 units of the artwork.
+NIGHT = [
+    ("#3b2d63", "M0 0h108v108H0z"),
+    ("#5a4792", "".join(f"M{x} 0h9L{x - 99} 108h-9Z" for x in range(0, 216, 18))),
+]
+MOON = ("#ffe9a8", "M37.93 27.00A5.5 5.5 0 1 0 41.50 34.42A4.68 4.68 0 0 1 37.93 27.00Z")
 
 # --- SVG paths, for the Android foreground vector ------------------------------
 
@@ -197,13 +209,23 @@ def mac_svg(svg_text):
     )
 
 
-def make_desktop():
-    render(ROUNDED, 512, PACK / "icon.png")
+def nightly_svg():
+    """The rounded icon of nightly builds."""
+    paths = "".join(f'<path fill="{fill}" d="{d}"/>' for fill, d in [*NIGHT, MOON])
+    text, n = re.subn(r'<path fill="#f5b8d2" [^>]*/>', paths, ROUNDED.read_text())
+    assert n == 1, "the background of the icon"
+    out = TMP / "nightly.svg"
+    out.write_text(text)
+    return out
 
-    write_ico(PACK / "icon.ico", [(s, png_bytes(ROUNDED, s)) for s in (16, 24, 32, 48, 64, 128, 256)])
 
-    macfile = TMP / "icon-mac.svg"
-    macfile.write_text(mac_svg(ROUNDED.read_text()))
+def make_desktop(icon, folder):
+    render(icon, 512, folder / "icon.png")
+
+    write_ico(folder / "icon.ico", [(s, png_bytes(icon, s)) for s in (16, 24, 32, 48, 64, 128, 256)])
+
+    macfile = TMP / f"{icon.stem}-mac.svg"
+    macfile.write_text(mac_svg(icon.read_text()))
     mac_sizes = {size: png_bytes(macfile, size) for size in (16, 32, 64, 128, 256, 512, 1024)}
     chunks = [
         ("icp4", mac_sizes[16]),
@@ -219,12 +241,12 @@ def make_desktop():
         ("ic14", mac_sizes[512]),
     ]
     body = b"".join(kind.encode() + struct.pack(">I", 8 + len(png)) + png for kind, png in chunks)
-    (PACK / "icon.icns").write_bytes(b"icns" + struct.pack(">I", 8 + len(body)) + body)
+    (folder / "icon.icns").write_bytes(b"icns" + struct.pack(">I", 8 + len(body)) + body)
 
 
-def make_flatpak():
+def make_flatpak(icon, folder):
     for size in (64, 128, 256, 512):
-        render(ROUNDED, size, PACK / "flatpak" / "icons" / f"{size}x{size}.png")
+        render(icon, size, folder / f"{size}x{size}.png")
 
 
 def make_web():
@@ -267,6 +289,38 @@ def android_path(attrs, d):
     return "    <path " + "\n        ".join(parts) + " />"
 
 
+def android_vector(paths):
+    return (
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<vector xmlns:android="http://schemas.android.com/apk/res/android"\n'
+        '    android:width="108dp"\n'
+        '    android:height="108dp"\n'
+        '    android:viewportWidth="108"\n'
+        '    android:viewportHeight="108">\n'
+        + "\n".join(paths)
+        + "\n</vector>\n"
+    )
+
+
+def make_android_nightly():
+    """Its background has the moon; the layer for themed icons has one in the free corner."""
+    drawable, mipmap = NIGHTLY_RES / "drawable", NIGHTLY_RES / "mipmap-anydpi-v26"
+    drawable.mkdir(parents=True, exist_ok=True)
+    mipmap.mkdir(parents=True, exist_ok=True)
+    (drawable / "ic_launcher_nightly_background.xml").write_text(
+        android_vector([android_path({"fill": argb(fill)}, d) for fill, d in [*NIGHT, MOON]]))
+    plain = (RES / "drawable/ic_launcher_monochrome.xml").read_text()
+    moon = android_path({"fill": "#FF000000"}, MOON[1])
+    (drawable / "ic_launcher_nightly_monochrome.xml").write_text(plain.replace("</vector>", f"{moon}\n</vector>"))
+    for name in ("ic_launcher", "ic_launcher_round"):
+        text = (RES / f"mipmap-anydpi-v26/{name}.xml").read_text()
+        for old, new in (("@color/ic_launcher_background", "@drawable/ic_launcher_nightly_background"),
+                         ("@drawable/ic_launcher_monochrome", "@drawable/ic_launcher_nightly_monochrome")):
+            assert old in text, old
+            text = text.replace(old, new)
+        (mipmap / f"{name.replace('launcher', 'launcher_nightly')}.xml").write_text(text)
+
+
 def make_android_foreground(elements):
     out = []
     for el in elements:
@@ -278,27 +332,21 @@ def make_android_foreground(elements):
         else:
             attrs = {"fill": fill, "stroke": stroke, "width": el["width"], "cap": el["cap"], "join": el["join"]}
             out.append(android_path(attrs, d))
-    xml = (
-        '<?xml version="1.0" encoding="utf-8"?>\n'
-        '<vector xmlns:android="http://schemas.android.com/apk/res/android"\n'
-        '    android:width="108dp"\n'
-        '    android:height="108dp"\n'
-        '    android:viewportWidth="108"\n'
-        '    android:viewportHeight="108">\n'
-        + "\n".join(out)
-        + "\n</vector>\n"
-    )
-    (ROOT / "app/android/src/main/res/drawable/ic_launcher_foreground.xml").write_text(xml)
+    (RES / "drawable/ic_launcher_foreground.xml").write_text(android_vector(out))
 
 
 def main():
     if not ICON.exists() or not ROUNDED.exists():
         raise SystemExit("packaging/icon.svg and site/public/icon.svg must exist")
-    make_desktop()
-    make_flatpak()
+    nightly = nightly_svg()
+    make_desktop(ROUNDED, PACK)
+    make_desktop(nightly, PACK / "nightly")
+    make_flatpak(ROUNDED, PACK / "flatpak/icons")
+    make_flatpak(nightly, PACK / "flatpak/icons-nightly")
     make_web()
     make_apps()
     make_android_foreground(flatten_icon(ICON.read_text()))
+    make_android_nightly()
     print("icons written")
 
 

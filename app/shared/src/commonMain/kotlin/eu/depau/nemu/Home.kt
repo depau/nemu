@@ -56,7 +56,7 @@ fun Home(pages: Pages, store: Store, ways: Ways) {
         // Smaller than the sides leaves no room for a column; the grid dies below zero.
         val columns = GridCells.Adaptive(max(64.dp, min(360.dp, maxWidth - side * 2)))
         Column {
-            Row(Modifier.padding(start = side - 16.dp)) { PageBar("Nemu", null) {} }
+            Row(Modifier.padding(start = side - 16.dp)) { PageBar(APP_NAME, null) {} }
             if (phones.isEmpty()) Box(Modifier.fillMaxSize(), Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     Text("No phones yet", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)

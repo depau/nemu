@@ -205,8 +205,9 @@ class MainActivity : NemuActivity() {
         }
         app.scope.launch {
             app.ready.await()
+            val own = listOf(null, "$packageName.documents", "$packageName.opened")
             val chosen = withContext(Dispatchers.IO) {
-                files.filterNotNull().filter { it.scheme == "content" && it.authority?.startsWith(packageName) == false }.take(20)
+                files.filterNotNull().filter { it.scheme == "content" && it.authority !in own }.take(20)
                     .mapNotNull { runCatching { UriChosen(applicationContext, it, SHARED) }.getOrNull() }
             }
             if (chosen.isEmpty() && (files.isNotEmpty() || text.isBlank())) return@launch app.pages.say("Nemu cannot read what was shared.")
