@@ -85,10 +85,42 @@ td.at, .readings td.at { width: 46px; padding-left: 8px; padding-right: 0; text-
 summary { display: list-item; width: fit-content; padding: 10px 0; cursor: pointer; color: var(--ink) }
 summary:focus-visible, .scroll:focus-visible, pre:focus-visible { outline: 3px solid var(--bark); outline-offset: 2px }
 .numbers { font-size: 15px }
-.map { display: flex; gap: 2px; height: 26px; border-radius: 8px; overflow: hidden }
-.map i { flex: 1 1 0; background: var(--mint); min-width: 3px }
+.map { display: flex; gap: 2px; margin: 4px 0 }
+.map button { flex: 1 1 0; min-width: 68px; min-height: 44px; padding: 4px 8px; border: 0; background: var(--mint); color: var(--ink); font: 500 13px var(--text); cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.map button:first-of-type { border-radius: 8px 0 0 8px }
+.map button:last-of-type { border-radius: 0 8px 8px 0 }
+.map button:only-of-type { border-radius: 8px }
 .map .settings { background: var(--pink) }
-.map .journal { background: var(--bark) }
+.map .journal { background: var(--bark); color: var(--paper) }
+.map button:focus-visible, .region-bar:focus-visible { outline: 3px solid var(--bark); outline-offset: 3px }
+.map button:hover, .region-bar:hover { box-shadow: inset 0 0 0 2px var(--bark) }
+#map-tip { position: fixed; z-index: 20; box-sizing: border-box; width: max-content; max-width: min(360px, calc(100vw - 16px)); max-height: calc(100dvh - 16px); overflow: auto; padding: 12px 16px; border: 2px solid var(--bark); border-radius: 12px; background: #fff; color: var(--ink); box-shadow: 0 4px 16px #17191f26; font: 400 14px/1.45 var(--text); overflow-wrap: anywhere }
+.map-tip-title { display: block; margin-bottom: 8px; font-size: 16px; font-weight: 600 }
+#map-tip dl { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 4px 10px }
+#map-tip dt { color: var(--soft) }
+#map-tip dd { margin: 0; min-width: 0 }
+.map-tip-note, .map-tip-sources { margin-top: 10px; font-size: 13px }
+.map-tip-sources a { display: inline-block; margin-right: 10px }
+.memory-drawing { margin-top: 20px }
+.memory-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 28px; align-items: start }
+.memory h3 { margin: 0 0 16px 78px; font-size: 19px }
+.memory-regions { list-style: none; padding: 0; margin: 0 }
+.memory-region { display: grid; grid-template-columns: 74px minmax(0, 1fr) 26px; gap: 0 4px; min-width: 0; position: relative }
+.region-address, .region-end { color: var(--soft); font: 400 11px/1.4 ui-monospace, "DejaVu Sans Mono", monospace }
+.region-address { padding-top: 2px }
+.region-end { display: block; padding-top: 2px }
+.region-bar { display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 3px; width: 100%; padding: 8px; border: 1px solid var(--forest); border-radius: 0; background: var(--mint); color: var(--ink); font: 400 14px/1.3 var(--text); text-align: center; cursor: pointer; overflow-wrap: anywhere }
+.region-bar strong { font-weight: 500 }
+.region-size { font-size: 13px }
+.memory-flags { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 0; padding-top: 3px }
+.memory-flags .evidence { display: flex; align-items: center; gap: 2px }
+.memory-flags .mark { width: 10px; height: 10px }
+.memory-flags .at { display: block; max-width: 100% }
+.memory-flags .at a { min-width: 0; max-width: 100%; font-size: 10px; line-height: 1.2; overflow-wrap: anywhere }
+.memory-region.unknown .region-bar { padding: 2px 6px; border-color: var(--thin); background: repeating-linear-gradient(135deg, var(--paper) 0 4px, #e4e6df 4px 6px); color: var(--soft); font-size: 12px }
+.memory-region.landmark .region-bar { border-style: dashed; background: #fff }
+.memory-region.overlap .region-bar { border: 2px solid var(--bark) }
+.overlap-flag { color: var(--bark); font-weight: 700 }
 .links a { display: inline-flex; align-items: center; min-height: 40px }
 .source { margin-top: 34px }
 .source pre { padding: 14px 0; border: 1px solid var(--thin); border-radius: 14px; background: #fff; overflow-x: auto; font-size: 15px }
@@ -160,7 +192,7 @@ legend { padding: 0 0 4px; color: var(--soft); font-size: 15px }
 @media print {
   body, main, header.pink { background: #fff }
   * { print-color-adjust: exact }
-  .top nav, .pick, .source, footer, .part details, .at { display: none }
+  .top nav, .pick, .source, footer, .part details, .at, #map-tip { display: none }
   .choice, main { padding: 12px 0 }
   .choice h1 { font-size: 34px }
   main, .facts th, .facts td, .readings th, .readings td, .part h3, .matrix caption { font-size: 10pt }

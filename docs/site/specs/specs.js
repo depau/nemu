@@ -25,7 +25,7 @@ const colour = number => '#' + number.toString(16).toUpperCase().padStart(6, '0'
 function bytes(count) {
   for (const [size, unit] of [[2 ** 20, 'MB'], [2 ** 10, 'KB']])
     if (count >= size) return `${+(count / size).toFixed(2)}\u00A0${unit}`
-  return `${count} bytes`
+  return `${count} byte${count === 1 ? '' : 's'}`
 }
 
 // ---- How a fact is shown. Each gets the values, and gives null if they are not what it expects. ----
@@ -116,16 +116,234 @@ function response(facts) {
       points.map(([hz, db]) => element('span', { class: 'item' }, `${hz}\u00A0Hz `, quiet(db ? `−${db}\u00A0dB` : '0\u00A0dB'))))))
 }
 
-/** Where the settings are in the flash chip. */
+// ---- Address charts: one tooltip for mouse, keyboard and touch ----
+
+const ADDRESS_SPACE = 2 ** 32
+const hex = n => `0x${n.toString(16).toUpperCase().padStart(8, '0')}`
+const numberFact = (facts, name) => numbers(facts?.get(name)?.values ?? [], 1)?.[0]
+const weakest = tags => tags.includes('I') ? 'I' : tags.includes('M') ? 'M' : tags.every(tag => tag === 'H') ? 'H' : null
+const amount = n => n >= 1024 ? `${bytes(n)} (${n.toLocaleString('en')} bytes)` : bytes(n)
+const percent = (size, total) => {
+  const share = 100 * size / total
+  return share > 0 && share < .1 ? 'under 0.1 %' : `${share.toLocaleString('en', { maximumFractionDigits: 1 })} %`
+}
+const range = region => region.size == null ? `${hex(region.start)}; end not known` : `${hex(region.start)}–${hex(region.start + region.size - 1)}`
+const regionWords = (region, total) => `${region.name}. ${region.space ? `${region.space} addresses. ` : ''}${range(region)}. ${
+  region.size == null ? 'Size not known.' : `${amount(region.size)}.`}${total !== ADDRESS_SPACE && region.size != null
+  ? ` ${percent(region.size, total)} of the chip.` : ''}${region.overlap ? ' Overlapping ranges.' : ''}${region.note ? ` ${region.note}` : ''}`
+const sourceLink = ([path, label]) => element('a', { href: `https://github.com/depau/nemu/blob/main/${path}` }, label)
+
+const mapTip = element('div', { id: 'map-tip', role: 'tooltip', hidden: '' })
+document.body.append(mapTip)
+let tipTarget = null, tipPinned = false, tipTimer
+function closeTip() {
+  clearTimeout(tipTimer)
+  tipTarget?.removeAttribute('aria-describedby')
+  tipTarget = null
+  tipPinned = false
+  mapTip.hidden = true
+}
+function placeTip() {
+  if (!tipTarget) return
+  const box = tipTarget.getBoundingClientRect()
+  if (!tipTarget.isConnected || box.bottom < 0 || box.top > innerHeight) return closeTip()
+  const width = mapTip.offsetWidth, height = mapTip.offsetHeight
+  const left = Math.max(8, Math.min(box.left + box.width / 2 - width / 2, innerWidth - width - 8))
+  const below = box.bottom + 8
+  const top = below + height <= innerHeight - 8 ? below : Math.max(8, box.top - height - 8)
+  mapTip.style.left = `${left}px`
+  mapTip.style.top = `${top}px`
+}
+function openTip(button, region, total, pinned = false) {
+  clearTimeout(tipTimer)
+  tipTarget?.removeAttribute('aria-describedby')
+  tipTarget = button
+  tipPinned = pinned
+  const lines = [...new Set(region.lines)]
+  const row = (label, value) => [element('dt', {}, label), element('dd', {}, value)]
+  mapTip.replaceChildren(...[
+    element('h4', { class: 'map-tip-title' }, region.name),
+    element('dl', {},
+      row(region.space ? `${region.space} range` : 'Range', code(range(region))),
+      row('Size', region.size == null ? 'Not known' : amount(region.size)),
+      total !== ADDRESS_SPACE && region.size != null ? row('Share', percent(region.size, total)) : null),
+    region.overlap ? element('p', { class: 'map-tip-note' }, 'Overlapping ranges; priority is not known.') : null,
+    region.note ? element('p', { class: 'map-tip-note' }, region.note) : null,
+    region.context ? element('p', { class: 'map-tip-note' }, region.context) : null,
+    region.source || lines.length ? element('p', { class: 'map-tip-sources' },
+      region.source ? sourceLink(region.source) : null,
+      lines.map(line => [' ', element('a', { href: `#L${line}` }, `File line ${line}`)])) : null].filter(Boolean))
+  // Keep the shared popup beside its button in the tab order, so its sources are reachable.
+  button.after(mapTip)
+  mapTip.hidden = false
+  button.setAttribute('aria-describedby', 'map-tip')
+  placeTip()
+}
+function leaveTip() {
+  clearTimeout(tipTimer)
+  tipTimer = setTimeout(() => {
+    if (!tipPinned && document.activeElement !== tipTarget && !mapTip.contains(document.activeElement) && !mapTip.matches(':hover')) closeTip()
+  }, 120)
+}
+mapTip.addEventListener('pointerenter', () => clearTimeout(tipTimer))
+mapTip.addEventListener('pointerleave', leaveTip)
+mapTip.addEventListener('focusout', event => {
+  if (!mapTip.contains(event.relatedTarget) && event.relatedTarget !== tipTarget) closeTip()
+})
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape') return
+  if (mapTip.contains(document.activeElement)) tipTarget?.focus()
+  closeTip()
+})
+document.addEventListener('click', event => {
+  if (tipTarget && !tipTarget.contains(event.target) && !mapTip.contains(event.target)) closeTip()
+})
+addEventListener('resize', placeTip)
+addEventListener('scroll', placeTip, { capture: true, passive: true })
+
+function regionButton(region, total, attributes, ...children) {
+  const words = regionWords(region, total)
+  // The full label remains available even when touch is used with a screen reader.
+  const button = element('button', { type: 'button', 'aria-label': words, ...attributes }, ...children)
+  button.addEventListener('pointerenter', event => {
+    if (event.pointerType === 'mouse') openTip(button, region, total)
+  })
+  button.addEventListener('pointerleave', leaveTip)
+  button.addEventListener('focus', () => openTip(button, region, total))
+  button.addEventListener('blur', event => {
+    if (tipTarget === button && !mapTip.contains(event.relatedTarget)) closeTip()
+  })
+  button.addEventListener('click', () => {
+    if (tipTarget === button && tipPinned) closeTip()
+    else openTip(button, region, total, true)
+  })
+  return button
+}
+
+/** Areas bounded by the file's offsets, not a guessed firmware partition table. */
 function flashMap(facts, phone) {
-  const [total, start, journal] = [[phone.parts.find(p => p.kind === 'nor-flash')?.facts, 'size'], [facts, 'offset'], [facts, 'journal-offset']]
-    .map(([from, name]) => numbers(from?.get(name)?.values ?? [], 1)?.[0])
-  if (!total || !(start < total) || !(journal == null || (journal >= start && journal < total))) return null
-  const share = (from, to) => `flex-grow: ${(to - from) / total}`
-  return element('figure', {}, element('div', { class: 'map', 'aria-hidden': 'true' },
-    element('i', { style: share(0, start) }), element('i', { class: 'settings', style: share(start, journal ?? total) }),
-    journal != null && element('i', { class: 'journal', style: share(journal, total) })),
-  element('figcaption', {}, `Flash map: firmware ${bytes(start)}, EEPROM area ${bytes((journal ?? total) - start)}${journal != null ? `, journal to end of chip ${bytes(total - journal)}` : ''}`))
+  const total = numberFact(facts, 'size')
+  if (!(total > 0 && total <= ADDRESS_SPACE)) return null
+  const settings = phone.parts.filter(p => p.kind === 'settings')
+  const offsets = settings.length === 1 ? settings[0].facts : null
+  const start = numberFact(offsets, 'offset'), journal = numberFact(offsets, 'journal-offset')
+  const valid = start != null && start < total && (!offsets.has('journal-offset') || (journal >= start && journal < total))
+  if (!valid) return null
+  const regions = [
+    { name: 'Before settings', start: 0, size: start },
+    { name: 'EEPROM area', label: 'EEPROM', start, size: (journal ?? total) - start, kind: 'settings' },
+    journal != null && { name: 'Journal to end of chip', label: 'Journal', start: journal, size: total - journal, kind: 'journal' },
+  ].filter(region => region && region.size > 0)
+  const lines = [facts.get('size').line, offsets.get('offset').line, ...offsets.has('journal-offset') ? [offsets.get('journal-offset').line] : []]
+  return element('figure', { class: 'flash-map' },
+    element('div', { class: 'map', 'aria-label': 'Flash map' }, regions.map(region =>
+      regionButton({ ...region, lines }, total, { class: region.kind, style: `flex-grow: ${region.size / total}` }, region.label ?? region.name))),
+    element('figcaption', {}, 'Flash map · Not to scale ', derived('Calculated from the flash size and settings offsets in the KDL file.')))
+}
+
+/** A sparse CPU map: gaps mean unknown, never unused. Chip extents come only from the file. */
+function memoryMap(phone) {
+  const known = families[phone.family]?.memory
+  if (!known) return element('section', { class: 'group memory', id: 'memory' }, element('h2', {}, 'Memory map'),
+    element('p', { class: 'note' }, 'Not known'))
+  const physical = [], virtual = [], notes = []
+  const add = (into, region) => {
+    if (!Number.isInteger(region.start) || region.start < 0 || region.start >= ADDRESS_SPACE ||
+        (region.size != null && (!Number.isInteger(region.size) || region.size <= 0 || region.start + region.size > ADDRESS_SPACE))) {
+      notes.push(`${region.name}: this extent cannot be placed in a 32-bit address space.`)
+      return
+    }
+    into.push(region)
+  }
+  for (const [start, size, name, evidence, note, source = known.source] of known.fixed)
+    add(physical, { start, size, name, evidence, note, source })
+  for (const part of phone.parts) {
+    if (!['nor-flash', 'sram', 'sdram'].includes(part.kind)) continue
+    const sizeFact = part.facts.get('size'), size = numberFact(part.facts, 'size')
+    const baseFact = part.facts.get('base')
+    const where = part.kind === 'nor-flash' ? known.flash : part.kind === 'sram' ? known.sram : null
+    const start = where?.base ?? (part.kind === 'sdram' ? numberFact(part.facts, 'base') : null)
+    const name = `${kinds[part.kind].title}${part.id === part.kind ? '' : ` (${part.id})`}`
+    if (start == null || size == null || size === 0) {
+      notes.push(`${name}: ${start == null ? 'base address' : 'size'} not known or not usable in this file.`)
+      continue
+    }
+    const source = where?.source ?? known.source
+    const evidence = weakest([sizeFact.evidence, where?.evidence ?? baseFact?.evidence])
+    const region = { start, size, name, evidence, source, lines: [sizeFact.line, ...baseFact ? [baseFact.line] : []],
+      note: where?.note ?? (part.kind === 'sdram' && baseFact?.evidence === 'I'
+        ? 'Base address is inferred or a placeholder in the KDL file, not verified on the hardware.'
+        : 'Chip size from the KDL file; base from the file or the family address table.') }
+    if (where?.window && size > where.window) {
+      notes.push(`${name}: chip size exceeds the family’s ${bytes(where.window)} flash window; mapping not known.`)
+    } else {
+      add(physical, region)
+      // Only the 2 MB mirror is established by the hardware sources; odd chip sizes do not
+      // justify copying Nemu's modulo-address decoding as a new claim about the hardware.
+      if (part.kind === 'nor-flash' && where?.window && size === 0x200000)
+        add(physical, { ...region, start: start + size, name: 'NOR flash mirror',
+          note: 'Second mapping of the same chip, not extra flash capacity.' })
+    }
+    if (part.kind === 'nor-flash' && known.virtualFlash)
+      add(virtual, { ...region, start: known.virtualFlash.base, name: 'NOR virtual window',
+        evidence: weakest([sizeFact.evidence, known.virtualFlash.evidence]),
+        source: known.virtualFlash.source, note: known.virtualFlash.note })
+  }
+  if (!phone.parts.some(p => p.kind === 'nor-flash')) notes.push('NOR flash size: not known.')
+  if (!phone.parts.some(p => ['sram', 'sdram'].includes(p.kind))) notes.push('External RAM size and extent: not known.')
+  const program = phone.parts.find(p => p.kind === 'firmware')?.facts.get('program-va')
+  if (known.virtualFlash && program) {
+    const start = numbers(program.values, 1)?.[0]
+    if (start != null) add(virtual, { start, size: null, name: 'Program link address', evidence: program.evidence, lines: [program.line],
+      note: 'Virtual start from program-va. Program length, flash offset and physical translation are not given in the KDL file.' })
+  }
+  for (const [start, size, name, evidence, note, source] of known.landmarks ?? [])
+    add(virtual, { start, size, name, evidence, note, source })
+  const withGaps = regions => {
+    regions.sort((a, b) => a.start - b.start)
+    let cursor = 0, furthest = null
+    const rows = []
+    const gap = end => rows.push({ start: cursor, size: end - cursor, name: 'Not known', kind: 'unknown',
+      note: 'Unlisted addresses are not known here, not necessarily unused.' })
+    for (const region of regions) {
+      if (region.start > cursor) gap(region.start)
+      if (region.size != null && region.start < cursor) {
+        region.overlap = true
+        if (furthest) furthest.overlap = true
+      }
+      rows.push(region)
+      if (region.size == null) cursor = Math.max(cursor, region.start)
+      else if (region.start + region.size > cursor) {
+        cursor = region.start + region.size
+        furthest = region
+      }
+    }
+    if (cursor < ADDRESS_SPACE) gap(ADDRESS_SPACE)
+    return rows
+  }
+  const column = (regions, space) => {
+    const rows = withGaps(regions), context = notes.join(' ')
+    const row = region => {
+      const height = region.kind === 'unknown' ? 28 : 44 + Math.round(4 * Math.log2(1 + (region.size ?? 0) / 256))
+      return element('li', { class: `memory-region ${region.kind ?? ''}${region.size == null ? ' landmark' : ''}${region.overlap ? ' overlap' : ''}` },
+        element('span', { class: 'region-address', 'aria-hidden': 'true' }, hex(region.start)),
+        regionButton({ ...region, space, context }, ADDRESS_SPACE, { class: 'region-bar', style: `min-height: ${height}px` },
+          element('strong', {}, region.name),
+          region.kind === 'unknown' ? null : element('span', { class: 'region-size' }, region.size == null ? 'Size not known' : bytes(region.size))),
+        region.kind === 'unknown' ? null : element('span', { class: 'memory-flags' },
+          element('span', { class: 'evidence' }, derived('Derived from the KDL file and the sourced family table.'), mark(region.evidence)),
+          region.overlap ? element('span', { class: 'overlap-flag', role: 'img', 'aria-label': 'Overlapping ranges' }, '!') : null,
+          [...new Set(region.lines)].map(line => element('span', { class: 'at' }, lineLink(line)))))
+    }
+    return element('div', { class: 'memory-column' }, element('h3', {}, space),
+      element('ol', { class: 'memory-regions', 'aria-label': `${space} memory map` }, rows.map(row)),
+      element('span', { class: 'region-end', 'aria-hidden': 'true' }, hex(ADDRESS_SPACE - 1)))
+  }
+  return element('section', { class: 'group memory', id: 'memory' },
+    element('h2', {}, 'Memory map'),
+    element('figure', { class: 'memory-drawing' },
+      element('div', { class: 'memory-columns' }, column(physical, 'Physical'), virtual.length ? column(virtual, 'Virtual') : null),
+      element('figcaption', {}, 'Not to scale')))
 }
 
 /** Width and height in one line. */
@@ -180,10 +398,10 @@ const kinds = {
   cpu: { group: core, title: 'CPU', facts: { 'clock-hz': ['Clock', clock] } },
   sram: { group: core, title: 'SRAM', facts: { size: ['Size', size] } },
   sdram: { group: core, title: 'SDRAM', facts: { size: ['Size', size], base: ['Base address', plain] } },
-  'nor-flash': { group: core, title: 'Flash', facts: {
+  'nor-flash': { group: core, title: 'Flash', draw: flashMap, facts: {
     size: ['Size', size], 'manufacturer-id': ['Manufacturer ID', maker], 'device-id': ['Device ID', plain], 'erase-blocks': ['Erase blocks', blocks],
     'erase-block-size': ['Erase block size', size], 'command-set': ['Command set', plain] } },
-  settings: { group: core, title: 'EEPROM', draw: flashMap, facts: {
+  settings: { group: core, title: 'EEPROM', facts: {
     offset: ['Offset', plain], 'journal-offset': ['Journal offset', plain], 'eeprom-size': ['Size', size] } },
   battery: { group: 'Power', title: 'Battery', note: 'Readings that the emulated battery gives to the firmware', draw: readings,
     drawn: ['voltage-adc', 'lower-voltage-adc', 'type-adc', 'temperature-adc'], marked: true, facts: {
@@ -404,6 +622,7 @@ async function show(source, { stem = null, own }) {
   const silent = Object.keys(families[phone.family]?.always ?? {}).filter(kind => !phone.parts.some(part => part.kind === kind))
     .map(kind => ({ kind, id: kind, facts: new Map() }))
   const parts = [...phone.parts, ...silent].sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind))
+  closeTip()
   page.replaceChildren(
     element('aside', { 'aria-label': 'Overview' }, element('figure', { class: 'preview' }, known ?? front(phone),
       known ? null : element('figcaption', {}, 'Schematic front, generated from the file')), summary(phone)),
@@ -414,9 +633,10 @@ async function show(source, { stem = null, own }) {
       groups.map(group => {
         const inside = parts.filter(part => (kinds[part.kind]?.group ?? OTHER) === group)
         const links = group === 'Firmware' ? phone.links : []
-        return inside.length || links.length ? element('section', { class: 'group' }, element('h2', {}, group), inside.map(part => section(part, phone)),
+        return [inside.length || links.length ? element('section', { class: 'group' }, element('h2', {}, group), inside.map(part => section(part, phone)),
           links.length ? element('section', { class: 'part' }, element('h3', {}, 'Downloads'), element('ul', { class: 'links' }, links.map(link =>
-            element('li', {}, element('a', { href: link.address, rel: 'noreferrer nofollow' }, link.label), ' ', quiet(link.host))))) : null) : null
+            element('li', {}, element('a', { href: link.address, rel: 'noreferrer nofollow' }, link.label), ' ', quiet(link.host))))) : null) : null,
+          group === core ? memoryMap(phone) : null]
       }),
       element('details', { class: 'source', id: 'source' }, element('summary', {}, 'KDL source'), element('pre', { tabindex: '0', 'aria-label': 'KDL source' }, element('code', {}, paint(source, true))))))
   page.hidden = false
@@ -466,6 +686,7 @@ async function open(file) {
 /** All phones. Those without a skin get a front made from their file. */
 function showGallery() {
   latest++
+  closeTip()
   document.title = 'Tech specs - Nemu'
   title.textContent = 'Tech specs'
   message.replaceChildren()

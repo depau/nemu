@@ -8,6 +8,21 @@ const volts = millivolts => `${(millivolts / 1000).toFixed(2)}\u00A0V`
 export const families = {
   dct3: {
     name: 'DCT3',
+    memory: {
+      // Address windows, not the sizes of the chips. BS-MEM, MAME and djr agree:
+      // docs/research/2026-12-26-3310-hardware.md §2.3; lib.rs::Hardware::memory.
+      source: ['docs/research/2026-12-26-3310-hardware.md#23-memory-map', 'DCT3 memory-map sources'],
+      fixed: [
+        [0x00000000, 0x10000, 'Boot ROM / low SRAM alias', 'H', 'Boot ROM window at reset; after boot, an alias of the start of SRAM.'],
+        [0x00010000, 0x1000, 'DSP shared RAM', 'H', 'Memory shared by the ARM CPU and the DSP.'],
+        [0x00011000, 0x1000, 'DSP upload alias', 'M', 'Alias used for bulk uploads; research §2.2.'],
+        [0x00020000, 0x100, 'MAD2 I/O registers', 'H', 'Peripheral registers, not general-purpose RAM.'],
+        [0x00030000, 2, 'DSP interface', 'H', 'DSP interrupt and interface control.'],
+        [0x00040000, 4, 'MCU interface', 'H', 'Chip selects, wait states, bus width and byte order.'],
+      ],
+      sram: { base: 0x00100000, evidence: 'H' },
+      flash: { base: 0x00200000, window: 0x400000, evidence: 'H' },
+    },
     // 2026-12-26-3310-hardware.md, 2.1 and 2.2: schematic, service manual of the 3210, System Module manual of the NPB-1. Which
     // MAD2 it is differs (MAD2WD1, MAD2PR1), so it is not named. ARMv4T: ARM's manual of the ARM7TDMI, DDI 0210.
     // Clock: `mad2::CLOCK` in crates/nemu-family-dct3.
@@ -42,6 +57,36 @@ export const families = {
   },
   rap: {
     name: 'BB5, RAP',
+    memory: {
+      source: ['crates/nemu-family-rap/src/lib.rs#L180-L232', 'Firmware MMU table and Nemu address map'],
+      // Broad, contiguous windows from the firmware's static MMU table. Names do not imply that
+      // every register in the window is understood.
+      fixed: [
+        [0x08000000, 0x4000, 'Internal RAM', 'I', 'Nemu’s boot tag supplies this base and size, from a reference harness; the hardware extent is not independently verified here.',
+          ['docs/research/2026-12-26-c3emu-core-porting-inventory.md#L93-L106', 'Reference-harness IRAM mapping']],
+        [0x14000000, 0x1000, 'Peripheral window (function not known)', 'M', 'Mapped by the firmware; the device is not identified.'],
+        [0x20010000, 0x1000, 'Peripheral window (function not known)', 'M', 'Mapped by the firmware; the device is not identified.'],
+        [0x20020000, 0x3000, 'Camera and display window', 'M', 'Includes unidentified registers around the camera and display controllers.'],
+        [0x20030000, 0x7000, 'Peripheral and clock window', 'M', 'Includes CBUS, GPIO, keypad, I²C, clocks, SIM, memory card and USB.'],
+        [0x20040000, 0x4000, 'Timers, DSP link and DMA window', 'M', 'Includes semaphores and unidentified registers.'],
+        [0x20050000, 0x3000, 'Peripheral window (function not known)', 'M', 'Mapped by the firmware; the device is not identified.'],
+        [0x20100000, 0x100000, 'Trace-port window', 'M', 'Firmware trace channels.'],
+        [0x40000000, 0x1000, 'Interrupt controller', 'M', 'Physical controller window from the firmware MMU table.'],
+      ],
+      // The boot loader is not emulated. Do not promote its constructed boot-info layout to a
+      // verified physical map of the real phone, even though the firmware runs with it.
+      flash: { base: 0, evidence: 'I',
+        source: ['crates/nemu-family-rap/src/lib.rs#L20-L39', 'Nemu boot-map assumptions'],
+        note: 'Physical NOR at zero is Nemu’s boot-info mapping, based on a reference harness; not verified on the hardware.' },
+      virtualFlash: { base: 0xC0000000, evidence: 'I',
+        source: ['crates/nemu-family-rap/src/lib.rs#L20-L39', 'Nemu boot-map assumptions'],
+        note: 'NOR virtual window in Nemu’s boot map; its real boot-loader translation is not verified.' },
+      landmarks: [
+        [0xFFFF0000, null, 'Secure-ROM / high-vectors landmark', 'I',
+          'Secure-ROM location is a proxy from another BB5 model, not a measured ROM extent. The firmware later maps RAM here for high exception vectors.',
+          ['docs/research/2026-12-26-2700-classic.md#23-memory-map--flash-key-new-evidence', 'BB5 proxy and secure-ROM evidence']],
+      ],
+    },
     // 2026-12-26-2700-classic.md, 2.2. Whether the chip is a RAPGSM or a RAPS is disputed, so it is not named.
     // ARMv5TEJ: ARM's manual of the ARM926EJ-S, DDI 0198. Byte order: as crates/nemu-cpu-arm926 runs the firmware.
     always: { cpu: [['Core', 'ARM926EJ-S'], ['Architecture', 'ARMv5TEJ, little-endian']] },
