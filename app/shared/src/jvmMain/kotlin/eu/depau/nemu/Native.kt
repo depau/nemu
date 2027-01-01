@@ -676,6 +676,10 @@ internal object Native {
      * - `cardFile`: the image that the user has chosen as the card, or "" for the phone's own.
      * - `cardSize`: the bytes that the card, that file or its own, really takes on this disk, 0 without one: about
      *   what it adds to [exportPhone]. On Windows the size of the whole card.
+     * - `waiting`: one entry for each message that waits for the phone while it is off, as
+     *   `{"kind": "text", "from": "Nemu", "time": …}`, with `kind` one of "text", "picture", "tune"
+     *   and "photo", `from` the sender's name or number, and the time in milliseconds. Never what it
+     *   says. The parts of one long text are one entry.
      * - `batteryLevel`, `batteryVoltage`, `batteryTemperature`, `charger`, `signal`, `signalLevel`: what its user has chosen
      *   for it, or null = as this device, see [change].
      * - `ownCard`: there is a card that is kept with the phone, and deleted with it. Name it in the question

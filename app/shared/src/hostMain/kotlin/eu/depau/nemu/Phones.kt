@@ -115,6 +115,9 @@ private fun entry(json: JsonObject, models: List<Model>) = Entry(
         json.intOrNull("batteryLevel"), json.intOrNull("batteryVoltage"), json.intOrNull("batteryTemperature"),
         (json["charger"] as? JsonPrimitive)?.booleanOrNull, json.intOrNull("signal"), json.intOrNull("signalLevel"),
     ),
+    waiting = json.list("waiting").map {
+        Waiting(it.jsonObject.text("kind"), it.jsonObject.text("from"), it.jsonObject.long("time"))
+    },
 )
 
 private fun net(json: JsonObject) = Net(

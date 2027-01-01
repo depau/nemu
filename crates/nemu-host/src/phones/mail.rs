@@ -10,7 +10,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::AtomicU32;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use nemu_gsm::text::{Sent, Text};
 use nemu_gsm::{smart, Cell};
@@ -57,6 +57,11 @@ const REAL_RATE: (usize, Duration) = (25, Duration::from_secs(3600));
 const REAL_WAIT: Duration = Duration::from_secs(25);
 /// How many wait for the app at most.
 const WAITING_APP: usize = 20;
+/// The port that the notices of multimedia messages go to, as texts. Such a text is not a
+/// message of its own: the multimedia folder has what it tells of.
+const WAP: u16 = 2948;
+/// While a phone is on, what waits less than this does not count: it is on its way in already.
+const STILL_THERE: u64 = 5;
 /// Between two looks for new messages.
 const LOOK: Duration = Duration::from_secs(1);
 /// The cause "memory capacity exceeded", and when to try again.
@@ -879,6 +884,63 @@ impl Phones {
         self.folder.send(phone, Text::to_port(smart::PICTURE, &picture.ok_or("this is not a picture")?, part_number()))
     }
 
+    /// What waits for the phone with this id, for the list of phones: one entry per message,
+    /// never what it says. The parts of one long text or picture message are one entry. A
+    /// delivery report is not a message, and a text that only carries the notice of a
+    /// multimedia message or its report is none either: the multimedia folder has the message
+    /// itself. This runs at every refresh of the list, so the folders are read again only when
+    /// they changed since the last time.
+    pub(crate) fn waiting(&self, id: &str) -> Value {
+        let Ok(dir) = self.folder.dir(id) else { return json!([]) };
+        let now = crate::system::now().timestamp().max(0) as u64;
+        let on = self.handle(&id) != 0 || is_open(&dir);
+        // Taking or putting a message changes the folder itself, so its time is enough to know
+        // by. While the phone is on, what counts changes with the clock, so nothing is kept.
+        let stamp = |box_dir: &Path| fs::metadata(box_dir).and_then(|m| m.modified()).map_or(0, |t| t.duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0));
+        let stamp = stamp(&dir.join(BOX)) ^ stamp(&dir.join(multimedia::BOX));
+        if !on && self.folder.waiting.lock().unwrap().get(id).is_some_and(|(was, _)| *was == stamp) {
+            return self.folder.waiting.lock().unwrap()[id].1.clone();
+        }
+        let name = |from: &str| match self.folder.with_number(from) {
+            Some((_, _, d)) => text(&d, "name").to_owned(),
+            None if from == NEMU => "Nemu".to_owned(),
+            None => from.to_owned(),
+        };
+        let mut waiting: Vec<Value> = vec![];
+        // The parts of one message belong together, by its number and sender, exactly as the
+        // phone puts them together.
+        let mut parts: Vec<(u16, String)> = vec![];
+        for file in files(&dir.join(BOX)) {
+            let Some(Message { from, at, content: Content::Text(text, _), .. }) = Message::read(&file) else { continue };
+            let port = text.read_header().port;
+            if port == Some(WAP) { continue; }
+            let kind = match port {
+                Some(smart::TUNE) => "tune",
+                Some(smart::PICTURE | 0x1582) => "picture",
+                _ => "text",
+            };
+            // The parts of one message are one entry, wherever in the folder count they are.
+            let together = text.read_header().part.filter(|&(_, count, _)| count > 1).map(|(number, ..)| (number, from.clone()));
+            if let Some(one) = &together {
+                if parts.contains(one) { continue; }
+                parts.push(one.clone());
+            }
+            waiting.push(json!({"kind": kind, "from": name(&from), "time": at.0 * 1000}));
+        }
+        for message in multimedia::waiting(&self.folder, &dir) {
+            waiting.push(message);
+        }
+        let mut shown = json!(waiting);
+        if on {
+            // Nothing flickers onto the card while the phone is taking it, but what it cannot
+            // take comes back into sight as soon as it is old enough.
+            shown.as_array_mut().unwrap().retain(|w| w["time"].as_u64().unwrap_or_default() <= now.saturating_sub(STILL_THERE));
+        } else {
+            self.folder.waiting.lock().unwrap().insert(id.into(), (stamp, shown.clone()));
+        }
+        shown
+    }
+
     /// The texts waiting to go out through the real SIM, the oldest first, every field that
     /// `SmsManager` needs. See `Leaving::json` for what one looks like.
     pub fn real_send_list(&self) -> Value {
@@ -1322,5 +1384,40 @@ mod tests {
         phones.send_picture(&b, [8, 1], "ff", "").unwrap();
         assert!(phones.send_tune(&b, "x").is_err() && phones.send_picture(&b, [8, 2], "ff", "").is_err() && phones.send_text(&b, "").is_err());
         assert_eq!(waiting(&phones, &temp, &b).len(), 5);
+    }
+
+    #[test]
+    fn the_list_of_phones_shows_what_waits_and_it_goes_when_taken() {
+        let temp = Temp::new("waiting");
+        let phones = phones(&temp);
+        let (a, b) = (add(&phones, "A"), add(&phones, "B"));
+        // One long text in three parts, a tune, a picture message, and two texts: 5 entries.
+        phones.send_text(&b, &"y".repeat(300)).unwrap();
+        phones.send_tune(&b, "A:d=4,o=5,b=63:a").unwrap();
+        phones.send_picture(&b, [8, 1], "ff", "").unwrap();
+        phones.send_text(&b, "one").unwrap();
+        phones.send_text(&b, "two").unwrap();
+        // A delivery report and the notice of a multimedia message are not messages of their own.
+        let report = Message { from: number(&phones, &a), at: time(), content: Content::Arrived(5, time()), remote: None };
+        put(&dir(&temp, &b).join(BOX), &report, (WAITING, FROM_ONE));
+        let notice = Message { from: NEMU.into(), at: time(), content: Content::Text(nemu_gsm::mms::push(b"").unwrap().remove(0), None), remote: None };
+        put(&dir(&temp, &b).join(BOX), &notice, (WAITING, FROM_ONE));
+        // A damaged file is quietly looked over.
+        fs::write(dir(&temp, &b).join(BOX).join("broken.json"), "{").unwrap();
+        let shown = phones.waiting(&b);
+        assert_eq!(
+            shown.as_array().unwrap().iter().map(|w| (w["kind"].as_str().unwrap(), w["from"].as_str().unwrap())).collect::<Vec<_>>(),
+            vec![("text", "Nemu"), ("tune", "Nemu"), ("picture", "Nemu"), ("text", "Nemu"), ("text", "Nemu")],
+            "the parts of the long text are one entry: {shown}"
+        );
+        assert!(shown.as_array().unwrap().iter().all(|w| w["time"].as_u64().is_some()));
+
+        // When the phone takes a message, its entry is gone.
+        let mut of_b = mail(&phones, &b);
+        let file = files(&dir(&temp, &b).join(BOX)).into_iter().find(|f| {
+            matches!(Message::read(f), Some(Message { content: Content::Text(t, _), .. }) if t.read().is_some_and(|t| t == "one"))
+        }).unwrap();
+        of_b.arrived(Ok(()), &file, &Message::read(&file).unwrap());
+        assert_eq!(phones.waiting(&b).as_array().unwrap().len(), 4, "the taken text is gone");
     }
 }

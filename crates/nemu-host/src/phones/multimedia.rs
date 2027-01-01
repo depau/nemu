@@ -238,6 +238,20 @@ impl Centre {
 pub(super) fn list(folder: &Folder) -> Vec<Value> {
     files(&folder.data.join(BOX)).iter().filter_map(|f| Multimedia::read(f)).map(|m| m.show(folder, false)).collect()
 }
+
+/// The multimedia messages that wait in the box of the phone in this folder, one entry each for
+/// the list of phones, never what they say. A message that was noticed already is the same file
+/// under another ending.
+pub(in crate::phones) fn waiting(folder: &Folder, dir: &Path) -> Vec<Value> {
+    let mut ids: Vec<String> = vec![];
+    files(&dir.join(BOX)).into_iter().filter_map(|f| {
+        let message = Multimedia::read(&f)?;
+        if ids.contains(&message.id) { return None; }
+        ids.push(message.id.clone());
+        let name = folder.with_number(&message.from).map_or_else(|| message.from.clone(), |(_, _, d)| text(&d, "name").to_owned());
+        Some(json!({"kind": "photo", "from": name, "time": message.at * 1000}))
+    }).collect()
+}
 pub(super) fn show(folder: &Folder, id: &str) -> Option<Value> { Some(find(&folder.data.join(BOX), id)?.1.show(folder, true)) }
 pub(super) fn delete(folder: &Folder, id: &str) -> Option<Result<(), String>> {
     let _lock = lock(folder)?;

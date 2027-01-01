@@ -212,6 +212,19 @@ data class Entry(
     /** The USB Bluetooth adapter that it uses, "" for none. */
     val adapter: String = "",
     val power: Power = Power(),
+    /** What waits for it while it is off, newest last. */
+    val waiting: List<Waiting> = emptyList(),
+)
+
+/** One message that waits for a phone. Never what it says. */
+@Immutable
+data class Waiting(
+    /** "text", "picture", "tune" or "photo". */
+    val kind: String,
+    /** The sender's name, or its number. */
+    val from: String,
+    /** Milliseconds since 1970, 0 = unknown. */
+    val at: Long,
 )
 
 /** One network of this device, and whether phones may use it. */

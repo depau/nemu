@@ -337,6 +337,9 @@ struct Folder {
     sharing: Arc<Sharing>,
     /// For calls between the phones here.
     exchange: Arc<calls::Exchange>,
+    /// What waits for each phone, from the last time the list was asked for, and what its mail
+    /// folder looked like then. Read again only when that changed.
+    waiting: Mutex<HashMap<String, (u64, Value)>>,
 }
 
 impl Folder {
@@ -643,6 +646,7 @@ impl Phones {
             code: cache.and_then(code::Cache::new).map(Arc::new),
             sharing: Sharing::new(data.into()),
             exchange: Arc::default(),
+            waiting: Mutex::new(HashMap::new()),
         };
         let lock = folder.lock()?;
         let (firmware, before) = (data.join("firmware").join(&model::first().model), data.join("app_firmware"));
@@ -847,6 +851,7 @@ impl Phones {
             shown["cardFile"] = file.as_deref().unwrap_or(Path::new("")).to_string_lossy().into();
             shown["ownCard"] = own_card(&dir).exists().into();
             shown["cardSize"] = fs::metadata(file.unwrap_or_else(|| own_card(&dir))).map_or(0, |m| used(&m)).into();
+            shown["waiting"] = self.waiting(&id);
             shown
         };
         phones.into_iter().map(show).collect()

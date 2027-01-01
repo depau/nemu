@@ -125,4 +125,17 @@ class PagesPictures {
         draw("wide-piano", Page.Running, 1280, 800, oldPhone = true, piano = true)
         draw("large-piano", Page.Running, 411, 915, 1.6f, oldPhone = true, piano = true)
     }
+
+    @Test fun waiting() {
+        val waiting = listOf(
+            Waiting("text", "Nokia 3310", 1_800_000_000_000),
+            Waiting("photo", "Nemu", 1_790_000_000_000),
+            Waiting("tune", "Nemu", 1_780_000_000_000),
+        )
+        for ((kind, width, text) in listOf(Triple("narrow", 411, 1f), Triple("wide", 1100, 1f), Triple("large", 411, 1.6f))) {
+            draw("$kind-waiting", Page.Home, width, 1500, text, change = {
+                it.all = it.all.map { e -> if (e.id == "snake") e.copy(waiting = waiting) else e }
+            })
+        }
+    }
 }
