@@ -238,14 +238,26 @@ impl Text {
     /// Data for a program of the phone, in as many messages as it takes.
     pub fn to_port(port: u16, data: &[u8], number: u8) -> Option<Vec<Text>> {
         let [high, low] = port.to_be_bytes();
-        let address = [5, 4, high, low, high, low];
+        // 8-bit port: 0xF5, for the phone, not for the card
+        Text::addressed(&[5, 4, high, low, high, low], number, data, 0xF5)
+    }
+
+    /// The answer to a program of the phone: data for the port that it listens to, as the
+    /// games that buy. Letters the same way for any length: 0x04, as the settings that
+    /// reach the phone; the phones of Series 40 hand them to their programs.
+    pub fn answer_port(port: u16, data: &[u8], number: u8) -> Option<Vec<Text>> {
+        let [high, low] = port.to_be_bytes();
+        Text::addressed(&[5, 4, high, low, high, low], number, data, 0x04)
+    }
+
+    /// The message with a port `address` header, in as many messages as it takes.
+    fn addressed(address: &[u8], number: u8, data: &[u8], coding: u8) -> Option<Vec<Text>> {
         let parts: Vec<_> = if data.len() <= LONGEST - 7 { vec![data] } else { data.chunks(LONGEST - 12).collect() };
         let count = u8::try_from(parts.len()).ok().filter(|&count| count <= PARTS)?;
         let text = |(part, i): (&[u8], u8)| {
             let more: &[u8] = if count == 1 { &[] } else { &[0, 3, number, count, i] };
-            let data = [&[6 + more.len() as u8][..], &address, more, part].concat();
-            // 0xF5: for the phone, not for the card
-            Text { protocol: 0, coding: 0xF5, header: true, length: data.len() as u8, data }
+            let data = [&[address.len() as u8 + more.len() as u8][..], address, more, part].concat();
+            Text { protocol: 0, coding, header: true, length: data.len() as u8, data }
         };
         Some(parts.into_iter().zip(1..).map(text).collect())
     }
@@ -464,6 +476,17 @@ mod tests {
         assert!(parts.iter().all(|p| p.fits() && p.read_header().port == Some(0x1581)));
         assert_eq!(parts.iter().flat_map(|p| p.content()).copied().collect::<Vec<_>>(), data);
         assert_eq!(Text::to_port(0x1581, &data[..133], 9).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_program_replies_on_a_port() {
+        // as the purchase library of the games answers: 8-bit letters, the port of the question
+        let data: Vec<u8> = (0..250).collect();
+        let parts = Text::answer_port(1820, &data, 9).unwrap();
+        assert!(parts.iter().all(|p| p.fits() && p.read_header().port == Some(1820)));
+        assert!(parts.iter().all(|p| p.coding == 0x04));
+        assert_eq!(parts.iter().flat_map(|p| p.content()).copied().collect::<Vec<_>>(), data);
+        assert_eq!(Text::answer_port(1820, &data[..133], 9).unwrap().len(), 1);
     }
 
     #[test]
