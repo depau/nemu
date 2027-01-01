@@ -54,6 +54,12 @@ def card(stem):
         f'<b>{names[stem]}</b> <span>{said(stem, chr(34) + "([^" + chr(34) + "]+)")}</span> <span class="family">{family}</span></a></li>')
 
 
+page = to / "index.html"
+text = page.read_text()
+strange = [stem for stem in re.findall(r'href="specs/\?phone=([^"]+)"', text) if stem not in models]
+if strange:
+    sys.exit(f"{page}: no such phone: {', '.join(strange)}")
+page.write_text(text.replace("@COUNT@", str(len(models))))
 page = to / "specs" / "index.html"
 page.write_text(page.read_text()
     .replace("@PHONES@", "\n".join(map(card, names)))

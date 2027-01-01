@@ -36,7 +36,7 @@
 </svg>
 
 <header class="hero pink">
-  <div class="top"><span class="name"><img src="icon.svg" alt="">Nemu - Nokia emulator</span><nav aria-label="Main"><a href="download/">Download</a><a href="https://github.com/depau/nemu">Source code</a></nav></div>
+  <div class="top"><span class="name"><img src="icon.svg" alt="">Nemu - Nokia emulator</span><nav aria-label="Main"><a href="specs/">Phones</a><a href="download/">Download</a><a href="https://github.com/depau/nemu">Source code</a></nav></div>
   <svg class="scene" viewBox="-215 -176 750 330" role="img" aria-label="A green mitten holds a smartphone with a Nokia 3310 on it, and a finger presses a key">
       <image href="art/hero-back.svg" x="-220" y="-240" width="1990" height="440"/>
       <g transform="translate(160 -40) rotate(-5) scale(.9032) translate(-62 -127)">
@@ -76,11 +76,13 @@
 </section>
 
 <section class="models mint" id="phones">
-  <header><h2>All phones</h2><p>They ring and text each other. Texts also reach a phone on another device in your network. More phones are planned.</p></header>
+  <header><h2>Supported phones</h2><p>They ring and text each other. Texts also reach a phone on another device in your network. More phones are planned.</p></header>
+  <!-- At most six. The last card leads to all of them; site.py fills in their number. -->
   <ul>
-    <li><svg viewBox="0 0 148 148" preserveAspectRatio="xMidYMin meet" aria-hidden="true"><use href="#p3310" x="22" y="16" width="104" height="247.9"/></svg><div><h3>Nokia 3310<i></i>2000</h3><p>One colour, 84 by 48 dots, and its own composer.</p></div></li>
-    <li><svg viewBox="0 0 148 148" preserveAspectRatio="xMidYMin meet" aria-hidden="true"><use href="#p3410" x="22" y="16" width="104" height="247.1"/></svg><div><h3>Nokia 3410<i></i>2002</h3><p>Five games, an editor for picture messages, and room for your own Java apps.</p></div></li>
-    <li><svg viewBox="0 0 148 148" preserveAspectRatio="xMidYMin meet" aria-hidden="true"><use href="#p2700" x="22" y="16" width="104" height="246.9"/></svg><div><h3>Nokia 2700 classic<i></i>2009</h3><p>Colour, Snake III, a camera, a memory card, Bluetooth and the internet.</p></div></li>
+    <li><a href="specs/?phone=nhm5"><svg viewBox="0 0 148 148" preserveAspectRatio="xMidYMin meet" aria-hidden="true"><use href="#p3310" x="22" y="16" width="104" height="247.9"/></svg><div><h3><span>Nokia 3310</span><i></i>2000</h3><p>One colour, 84 by 48 dots, and its own composer.</p></div></a></li>
+    <li><a href="specs/?phone=nhm2"><svg viewBox="0 0 148 148" preserveAspectRatio="xMidYMin meet" aria-hidden="true"><use href="#p3410" x="22" y="16" width="104" height="247.1"/></svg><div><h3><span>Nokia 3410</span><i></i>2002</h3><p>Five games, an editor for picture messages, and room for your own Java apps.</p></div></a></li>
+    <li><a href="specs/?phone=rm561"><svg viewBox="0 0 148 148" preserveAspectRatio="xMidYMin meet" aria-hidden="true"><use href="#p2700" x="22" y="16" width="104" height="246.9"/></svg><div><h3><span>Nokia 2700 classic</span><i></i>2009</h3><p>Colour, Snake III, a camera, a memory card, Bluetooth and the internet.</p></div></a></li>
+    <li><a class="every" href="specs/"><svg viewBox="0 0 148 148" aria-hidden="true"><path d="M44 74h58M78 48l26 26-26 26" fill="none" stroke="#6d3620" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/></svg><div><h3><span>All @COUNT@ phones</span></h3><p>Tech specs in detail. You can also open a KDL file of your own there.</p></div></a></li>
   </ul>
 </section>
 
@@ -130,6 +132,6 @@
   </div>
 </section>
 </main>
-<footer><a href="https://github.com/depau/nemu">Source code on GitHub</a><a href="https://github.com/depau/nemu/issues">Report a fault</a><p>Not affiliated with Nokia</p></footer>
+<footer><a href="specs/">Phones</a><a href="https://github.com/depau/nemu">Source code on GitHub</a><a href="https://github.com/depau/nemu/issues">Report a fault</a><p>Not affiliated with Nokia</p></footer>
 </body>
 </html>

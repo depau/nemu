@@ -16,12 +16,12 @@
 <body>
 <!-- The phones and their files are filled in from models/ by .github/scripts/site.py. The rest is made in specs.js. -->
 <header class="pink">
-  <div class="top"><a class="name" href="../"><img src="../icon.svg" alt="">Nemu - Nokia emulator</a><nav aria-label="Main"><a href="https://github.com/depau/nemu">Source code</a></nav></div>
+  <div class="top"><a class="name" href="../"><img src="../icon.svg" alt="">Nemu - Nokia emulator</a><nav aria-label="Main"><a href="./" aria-current="true">Phones</a><a href="../download/">Download</a><a href="https://github.com/depau/nemu">Source code</a></nav></div>
   <div class="choice">
     <h1 id="name" tabindex="-1">Tech specs</h1>
     <div class="pick">
       <nav id="steps" aria-label="Phones" hidden></nav>
-      <label class="open"><input type="file" id="file" accept=".kdl"><span>Open a file</span></label>
+      <label class="open"><input type="file" id="file" accept=".kdl"><span>Open a KDL file</span></label>
     </div>
   </div>
 </header>
@@ -30,6 +30,7 @@
   <noscript><div class="plain"><p>This page needs JavaScript to show the specs. The files that they come from:</p><ul>@FILES@</ul></div></noscript>
   <div id="message" aria-live="polite"></div>
   <section id="gallery" aria-label="Phones">
+    <p class="own">Nemu builds each phone from a KDL file. To see the specs of your own, open it or drop it on this page. It is read on your device and not sent anywhere. <a href="https://github.com/depau/nemu/blob/main/models/README.md">How to write one</a></p>
     <form id="filter" role="search" hidden>
       <label class="search">Search <input type="search" name="search" autocomplete="off" placeholder="Name or model code"></label>
       <fieldset><legend>Family</legend><div id="families"></div></fieldset>
@@ -41,6 +42,6 @@
   </section>
   <div id="phone" data-skins="@SKINS@" hidden></div>
 </main>
-<footer><a href="https://github.com/depau/nemu/blob/main/docs/phones-as-data.md">How to write such a file</a><a href="https://github.com/depau/nemu/issues">Report a fault</a><p>Not affiliated with Nokia</p></footer>
+<footer><a href="https://github.com/depau/nemu/blob/main/docs/phones-as-data.md">Add a phone to Nemu</a><a href="https://github.com/depau/nemu/issues">Report a fault</a><p>Not affiliated with Nokia</p></footer>
 </body>
 </html>
