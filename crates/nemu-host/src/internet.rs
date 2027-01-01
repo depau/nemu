@@ -690,6 +690,41 @@ pub(crate) fn send_all(phone: &mut crate::legacy_tls::Connection, bytes: &[u8], 
     }
 }
 
+/// Run the phone's handshake and return what it already said in plaintext, and any bytes of its
+/// last chunk that could not be fed yet.
+pub(crate) fn handshake(
+    phone: &mut crate::legacy_tls::Connection, from_phone: &Receiver<Vec<u8>>, to_phone: &SyncSender<Vec<u8>>,
+    cancel: &crate::https::Cancel,
+) -> Result<(Vec<u8>, Vec<u8>), ()> {
+    let start = WallInstant::now();
+    let mut pending_in: Vec<u8> = Vec::new();
+    let mut plaintext: Vec<u8> = Vec::new();
+    while !phone.is_open() && !phone.is_closed() && !cancel.stopped() {
+        let mut progress = false;
+        if pending_in.is_empty() {
+            match from_phone.recv_timeout(Duration::from_millis(100)) {
+                Ok(bytes) => { pending_in = bytes; progress = true; }
+                Err(RecvTimeoutError::Timeout) if start.elapsed() < PICK_UP => {}
+                _ => return Err(()),
+            }
+        }
+        if !pending_in.is_empty() {
+            match exchange(phone, &pending_in, to_phone, &mut |data| { plaintext.extend_from_slice(data); true }) {
+                Ok(used) => { if used > 0 { pending_in.drain(..used); progress = true; } }
+                Err(()) => return Err(()),
+            }
+        } else if !phone.outgoing().is_empty() {
+            match drain(phone, to_phone) {
+                Ok(all) => progress |= all,
+                Err(()) => return Err(()),
+            }
+        }
+        if !progress { thread::sleep(Duration::from_millis(1)); }
+    }
+    if phone.is_closed() || cancel.stopped() { return Err(()); }
+    Ok((plaintext, pending_in))
+}
+
 /// Answer the phone's TLS 1.0 with a leaf of our own, after the site's certificate has been checked.
 /// If the check fails, the phone still gets its page, saying why; nothing is sent to the site.
 fn secure(name: String, address: Ipv4Addr, authority: Arc<Authority>, allowed: fn(Ipv4Addr) -> bool,
@@ -699,31 +734,10 @@ fn secure(name: String, address: Ipv4Addr, authority: Arc<Authority>, allowed: f
     let upstream = crate::https::connect_secure(&name, SocketAddrV4::new(address, 443), allowed, crate::https::roots(), cancel);
 
     // The phone's handshake is answered only after the site's certificate is known to be good.
-    let start = WallInstant::now();
-    let mut pending_in: Vec<u8> = Vec::new();
-    while !phone.is_open() && !phone.is_closed() && !cancel.stopped() {
-        let mut progress = false;
-        if pending_in.is_empty() {
-            match from_phone.recv_timeout(Duration::from_millis(100)) {
-                Ok(bytes) => { pending_in = bytes; progress = true; }
-                Err(RecvTimeoutError::Timeout) if start.elapsed() < PICK_UP => {}
-                _ => return,
-            }
-        }
-        if !pending_in.is_empty() {
-            match exchange(&mut phone, &pending_in, &to_phone, &mut |_| true) {
-                Ok(used) => { if used > 0 { pending_in.drain(..used); progress = true; } }
-                Err(()) => return,
-            }
-        } else if !phone.outgoing().is_empty() {
-            match drain(&mut phone, &to_phone) {
-                Ok(all) => progress |= all,
-                Err(()) => return,
-            }
-        }
-        if !progress { thread::sleep(Duration::from_millis(1)); }
-    }
-    if phone.is_closed() || cancel.stopped() { return; }
+    let (handshake_plaintext, mut pending_in) = match handshake(&mut phone, &from_phone, &to_phone, cancel) {
+        Ok(done) => done,
+        Err(()) => return,
+    };
 
     match upstream {
         Err(error) => {
@@ -754,6 +768,7 @@ fn secure(name: String, address: Ipv4Addr, authority: Arc<Authority>, allowed: f
         Ok(mut stream) => {
             let _ = stream.sock.set_read_timeout(Some(Duration::from_millis(100)));
             let _ = stream.sock.set_write_timeout(Some(PICK_UP));
+            if !handshake_plaintext.is_empty() && stream.write_all(&handshake_plaintext).is_err() { return; }
             let mut buffer = vec![0; 16 * 1024];
             let mut pending_upstream: Vec<u8> = Vec::new();
             loop {

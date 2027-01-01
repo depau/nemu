@@ -34,6 +34,51 @@ fn hex(text: &str) -> Vec<u8> {
     text.as_bytes().chunks_exact(2).map(|p| u8::from_str_radix(std::str::from_utf8(p).unwrap(), 16).unwrap()).collect()
 }
 
+fn record(kind: u8, payload: &[u8]) -> Vec<u8> {
+    let mut record = vec![kind, 3, 1];
+    record.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+    record.extend_from_slice(payload);
+    record
+}
+
+fn client_flight(server_random: u8, plain: &[u8]) -> Vec<u8> {
+    let (key, cert) = identity();
+    let mut server = Connection::new(key.clone(), cert).unwrap();
+    server.randoms[32..].fill(server_random);
+    let hello = hello();
+    assert_eq!(server.feed(&hello).unwrap(), hello.len());
+    let sent = server.outgoing().len();
+    server.sent(sent);
+    let mut premaster = vec![3, 1];
+    premaster.extend_from_slice(&[7; 46]);
+    let ciphertext = key.to_public_key().pkcs1v15_encrypt(&premaster).unwrap();
+    let mut body = Vec::new();
+    body.extend_from_slice(&(ciphertext.len() as u16).to_be_bytes());
+    body.extend_from_slice(&ciphertext);
+    let mut exchange = vec![16];
+    put24(&mut exchange, body.len()).unwrap();
+    exchange.extend_from_slice(&body);
+    let exchange = record(22, &exchange);
+    assert_eq!(server.feed(&exchange).unwrap(), exchange.len());
+    let finished = server.finished(b"client finished").unwrap();
+    let mut message = vec![20];
+    put24(&mut message, finished.len()).unwrap();
+    message.extend_from_slice(&finished);
+    let read = server.read.as_ref().unwrap();
+    let mut cipher = Cipher { mac: read.mac, key: read.key, iv: read.iv, sequence: read.sequence };
+    let mut flight = hello;
+    flight.extend_from_slice(&exchange);
+    flight.extend_from_slice(&[20, 3, 1, 0, 1, 1]);
+    cipher.seal(22, &mut message).unwrap();
+    flight.extend_from_slice(&record(22, &message));
+    if !plain.is_empty() {
+        let mut data = plain.to_vec();
+        cipher.seal(23, &mut data).unwrap();
+        flight.extend_from_slice(&record(23, &data));
+    }
+    flight
+}
+
 fn sealed_records(payloads: &[&[u8]]) -> Vec<u8> {
     let mut cipher = Cipher { mac: [0x33; 20], key: [0x22; 16], iv: [0x44; 16], sequence: 0 };
     let mut wire = vec![];
@@ -45,6 +90,22 @@ fn sealed_records(payloads: &[&[u8]]) -> Vec<u8> {
         wire.extend_from_slice(&data);
     }
     wire
+}
+
+#[test]
+fn handshake_takes_the_whole_client_flight_and_its_plaintext_in_one_chunk() {
+    let (key, cert) = identity();
+    let mut server = Connection::new(key, cert).unwrap();
+    server.randoms[32..].fill(11);
+    let flight = client_flight(11, b"GET / HTTP/1.0\r\n\r\n");
+    let (to_worker, from_worker) = std::sync::mpsc::sync_channel(4);
+    let (to_phone, _from_phone) = std::sync::mpsc::sync_channel(100);
+    to_worker.send(flight).unwrap();
+    let cancel = crate::https::Cancel::default();
+    let (plain, leftover) = crate::internet::handshake(&mut server, &from_worker, &to_phone, &cancel).unwrap();
+    assert_eq!(plain, b"GET / HTTP/1.0\r\n\r\n");
+    assert!(leftover.is_empty());
+    assert!(server.is_open());
 }
 
 #[test]
