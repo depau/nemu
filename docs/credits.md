@@ -369,7 +369,7 @@ No code of these projects is in Nemu. What it knows from them is named where it 
 - GSMArena: https://www.gsmarena.com/nokia_8210-19.php
 - Licence: copyright GSMArena, no open licence stated
 - What: external dimensions, with uncertainty recorded in `docs/design/nsm3.md`
-- Legends: Liberation Sans Regular (OFL-1.1); wordmark source as already credited for `nhm5.svg`
+- Legends: Noto Sans Medium (OFL-1.1); wordmark source as already credited for `nhm5.svg`
 
 ### LegacyProxy
 

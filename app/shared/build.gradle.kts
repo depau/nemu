@@ -96,7 +96,7 @@ val renderSkins = tasks.register("renderSkins") {
     val to = layout.buildDirectory.dir("skins")
     val script = file("render-skin.sh")
     val clipart = file("src/commonMain/composeResources/files/samples/clipart")
-    inputs.files(drawings.resolve("rm561.svg"), drawings.resolve("nhm5.svg"), drawings.resolve("nhm5-red.svg"), drawings.resolve("nhm2.svg"), drawings.resolve("nhm6.svg"), script)
+    inputs.files(drawings.resolve("rm561.svg"), drawings.resolve("nhm5.svg"), drawings.resolve("nhm5-red.svg"), drawings.resolve("nhm2.svg"), drawings.resolve("nhm6.svg"), drawings.resolve("nsm3.svg"), script)
     inputs.dir(clipart)
     outputs.dir(to)
     outputs.cacheIf { true }
@@ -110,6 +110,7 @@ val renderSkins = tasks.register("renderSkins") {
         render("nhm5-red.svg", "eu.depau.nemu.nhm5-red", "NHM-5", "3310 Vesuvius Red", "screen_frame")
         render("nhm2.svg", "eu.depau.nemu.nhm2-blue", "NHM-2", "3410 Light Blue", "screen_frame")
         render("nhm6.svg", "eu.depau.nemu.nhm6-silver", "NHM-6", "3330 Arctic Silver", "screen_frame")
+        render("nsm3.svg", "eu.depau.nemu.nsm3-blue", "NSM-3", "8210 Blue", "screen_frame")
         val pictures = to.get().dir("files/samples/clipart").asFile.apply { mkdirs() }
         for (drawing in clipart.listFiles().orEmpty().filter { it.extension == "svg" }) {
             exec.exec { commandLine("rsvg-convert", "-w", "240", "-h", "240", drawing, "-o", pictures.resolve("${drawing.nameWithoutExtension}.png")) }

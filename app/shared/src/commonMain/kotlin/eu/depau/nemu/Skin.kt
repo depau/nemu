@@ -22,6 +22,7 @@ val BUILT_IN_SKINS = mapOf(
     "NHM-5" to listOf("eu.depau.nemu.nhm5-blue", "eu.depau.nemu.nhm5-red"),
     "NHM-2" to listOf("eu.depau.nemu.nhm2-blue"),
     "NHM-6" to listOf("eu.depau.nemu.nhm6-silver"),
+    "NSM-3" to listOf("eu.depau.nemu.nsm3-blue"),
 )
 private const val FORMAT = 1
 

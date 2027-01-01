@@ -38,19 +38,21 @@ or a photographic estimate rather than a manufacturer's dimension.
 References were viewed and measured, never traced. No source pictures, Nokia
 schematics, firmware or phone software are distributed. The wordmark is the
 same public-domain source already used by Nemu's `nhm5.svg`; Nokia retains its
-trademark. Key legends are outlined Liberation Sans Regular (OFL-1.1), not
+trademark. Key legends are outlined Noto Sans Medium (OFL-1.1), not
 lettering extracted from a source image. Rendering needs no fonts.
 
 ## Geometry and controls
 
-10 units = 1 mm. `viewBox="0 0 445 1029"` includes a 445 × 1015 shell and
-14 units above it for the top power key. The front projection of power and
-side volume buttons is exaggerated for touch; the real side faces are not
-visible in a straight front view. No key or named live geometry has a
-transform, except `nokia`.
+10 units = 1 mm. `viewBox="0 0 445 1015"` is the 44.5 × 101.5 mm shell.
+Its sides bow out towards the middle, narrow gently towards the top and
+finish in broad rounded lower corners. There is no grey outline around the
+blue body. The silver border curves continuously into the call/end V.
+Power has a separate invisible top-edge touch region, with no protrusion.
+Only the side volume buttons have an exaggerated front projection for touch.
+No key or named live geometry has a transform.
 
-`screen` is `[70, 266, 305, 220]`, for the 84 × 48 display. Its slightly
-arched glass and shallow point at the bottom are preserved by `screen_frame`.
+`screen` is `[70, 252, 305, 220]`, for the 84 × 48 display. Its slightly
+arched glass and shallow wave at the bottom are preserved by `screen_frame`.
 The physical window size, dot aspect and inactive margins are **I**: no lit,
 straight-on reference establishes them. The skin does not invent a new
 emulator dot configuration to hide that uncertainty.
@@ -62,15 +64,15 @@ a five-way D-pad: there are no left, right or centre controls.
 | Key | Touch rectangle `[x, y, width, height]` |
 | --- | --- |
 | `power` | `[150, 0, 145, 30]` |
-| `volume_up` | `[0, 184, 26, 60]` |
-| `volume_down` | `[0, 248, 26, 60]` |
-| `soft_left`, `soft_right` | `[78, 497, 91, 74]`, `[276, 497, 91, 74]` |
-| `up`, `down` | `[170, 530, 105, 54]`, `[173, 602, 99, 53]` |
-| `call`, `end` | `[64, 579, 106, 76]`, `[275, 579, 106, 76]` |
-| `1`, `2`, `3` | `[33, 669, 112, 60]`, `[166.5, 675, 112, 60]`, `[300, 669, 112, 60]` |
-| `4`, `5`, `6` | `[32, 732, 112, 60]`, `[166.5, 738, 112, 60]`, `[301, 732, 112, 60]` |
-| `7`, `8`, `9` | `[34, 794, 112, 60]`, `[166.5, 801, 112, 60]`, `[299, 794, 112, 60]` |
-| `star`, `0`, `hash` | `[38, 855, 112, 60]`, `[166.5, 863, 112, 60]`, `[295, 855, 112, 60]` |
+| `volume_up` | `[0, 170, 26, 60]` |
+| `volume_down` | `[0, 234, 26, 60]` |
+| `soft_left`, `soft_right` | `[76, 469, 100, 77]`, `[269, 469, 100, 77]` |
+| `up`, `down` | `[179, 486, 87, 72]`, `[176, 576, 93, 55]` |
+| `call`, `end` | `[64, 565, 106, 76]`, `[275, 565, 106, 76]` |
+| `1`, `2`, `3` | `[26, 655, 126, 60]`, `[159.5, 661, 126, 60]`, `[293, 655, 126, 60]` |
+| `4`, `5`, `6` | `[25, 718, 126, 60]`, `[159.5, 724, 126, 60]`, `[294, 718, 126, 60]` |
+| `7`, `8`, `9` | `[27, 780, 126, 60]`, `[159.5, 787, 126, 60]`, `[292, 780, 126, 60]` |
+| `star`, `0`, `hash` | `[31, 841, 126, 60]`, `[159.5, 849, 126, 60]`, `[288, 841, 126, 60]` |
 
 The 21 names agree with the NSM-3 profile's control contract, including
 separate power and volume buttons. Touch regions do not overlap; gaps are
@@ -84,7 +86,8 @@ All colour samples are **I**, chosen by eye, not calibrated paint values.
 | --- | --- |
 | Blue cover | `#4855a5` at centre, `#26316c` at edges |
 | Black window | `#292c32` |
-| Silver border and keys | `#f2f1e7` to `#a8aaa4` |
+| Nearly white silver border | `#fafbf5` to `#e8e9df`, soft inner shadow |
+| Silver keys | `#f2f1e7` to `#a8aaa4` |
 | Scroll and selection keys | `#424448` to `#080b10` |
 | Numeric print | `#1d2524` |
 | Selection strokes | `#75b2bf` |
@@ -103,16 +106,19 @@ No photograph here proves the strength or exact distribution of illumination.
 app/shared/render-skin.sh docs/design/nsm3.svg eu.depau.nemu.nsm3-blue NSM-3 '8210 Blue' screen_frame OUTPUT
 ```
 
-This produces idle, pressed, overlay, lit and `skin.json`. When NSM-3 is not
-registered in the app, review these rendered sheets rather than applying the
-skin to a 3310. Package name: `8210 Blue`.
+This produces idle, pressed, overlay, lit and `skin.json`. The build and
+built-in picker registry name it `8210 Blue` for NSM-3. Until that model is
+available, review these rendered sheets rather than applying the skin to a 3310.
 
 The 900 and 300 px comparisons use a crop of the museum front, uniformly
 scaled to the same height as the render. I saw the same long black window,
 silver U-border, blue foot, tilted number columns and separate selection
-keys. Iteration removed an overly narrow bezel and corrected the key curves
-and slant of the legends. The drawing remains flatter than the real moulded
-plastic, with a more regular scroll rocker and no wear.
+keys. The final leaf keys are larger and tilted only 5° in the outer columns,
+with rounded shoulders and close-set legends, reduced by 12% and centred with
+even margins. The nearly white silver V narrows before the call/end keys.
+Black selection wings meet one waisted rocker with equally wide upper and
+lower halves. The drawing remains flatter
+than the real moulded plastic, with more regular key relief and no wear.
 
 ## Uncertainties
 
@@ -121,4 +127,4 @@ plastic, with a more regular scroll rocker and no wear.
 - Physical LCD pixel pitch and inactive glass margins; 84 × 48 is the frame,
   not a claim that all of the window is active.
 - Exact key illumination; this skin uses a clearly marked green estimate.
-- Front-visible size of top and side buttons, deliberately enlarged for touch.
+- Front-visible size of the side volume buttons, deliberately enlarged for touch.
