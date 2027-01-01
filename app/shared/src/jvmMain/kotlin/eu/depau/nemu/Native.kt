@@ -718,6 +718,24 @@ internal object Native {
     external fun deleteSnapshot(id: String, snapshot: String)
 
     /**
+     * This phone's Java apps and the bytes free for more, as JSON `{"names": [...], "free": ...}`.
+     * Only while the phone is off. Slow.
+     */
+    @Throws(IOException::class)
+    external fun apps(id: String): String
+
+    /**
+     * Add the Java suites in [paths]: a JAR, with a JAD of the same name beside it or among [paths].
+     * All go in or none. Returns their names, as JSON. Only while the phone is off. Slow.
+     */
+    @Throws(IOException::class)
+    external fun addApp(id: String, paths: Array<String>): String
+
+    /** Take the app [name] out of the phone. Only while the phone is off. Slow. */
+    @Throws(IOException::class)
+    external fun deleteApp(id: String, name: String)
+
+    /**
      * Copy a raw image into this phone's own card, replacing it only after the copy succeeds.
      * The old card stays on failure or cancellation. A running phone sees the replacement at once.
      * [from] is a local path. Returns a job as [exportPhone] does.

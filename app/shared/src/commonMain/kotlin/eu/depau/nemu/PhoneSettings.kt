@@ -87,6 +87,9 @@ fun PhoneSettings(entry: Entry, pages: Pages, store: Store, ways: Ways) {
                     if (entry.model.battery != null) Leads(powerTitle(entry.model), entry.power.said) { pages.go(Page.Battery(entry.id)) }
                     if (hardware) PhoneHardware(entry, pages, store)
                 }
+                if ("apps" in can) PageGroup("Phone contents") {
+                    Act(Icons.Chip, "Apps", null) { pages.go(Page.Apps(entry.id)) }
+                }
                 PageGroup("Network") {
                     if (entry.fakeNetwork && entry.fakeSim && entry.number.isNotEmpty()) PhoneNumber(entry, pages)
                     Toggle("SIM card", "No real calls, including emergency calls.", entry.fakeSim) { on ->

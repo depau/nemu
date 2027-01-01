@@ -260,6 +260,9 @@ internal object Native {
     suspend fun goBack(phone: Long, id: String, keepAutomatic: Boolean): Boolean =
         (reply("goBack", "boolean", arrayOf(phone, id, keepAutomatic)).value as JsBoolean).toBoolean()
     suspend fun deleteSnapshot(id: String, snapshot: String) = act("deleteSnapshot", id, snapshot)
+    suspend fun apps(id: String) = text("apps", id)
+    suspend fun addApp(id: String, paths: Array<String>) = text("addApp", id, paths)
+    suspend fun deleteApp(id: String, name: String) = act("deleteApp", id, name)
 
     /** The samples of the app's own tune, as the 3310's buzzer plays it, at 24 kHz. */
     suspend fun tunePcm(tune: String, size: Int): JsAny = reply("tunePcm", "int", arrayOf(tune, shorts(size))).outs[0]!!

@@ -18,6 +18,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
 
+/** The Java apps of a phone that is off, and the bytes free for more of them. */
+data class PhoneApps(val names: List<String>, val free: Long)
+
 /** A Java app on a phone. */
 class PhoneApp(
     val id: String,

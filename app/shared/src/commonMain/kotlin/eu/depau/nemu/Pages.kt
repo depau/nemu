@@ -109,6 +109,9 @@ sealed interface Page {
 
     /** Everyone of one phone, newest first, see [Phone.snapshots]. */
     data class Snapshots(val id: String) : Page
+
+    /** The Java apps of a phone that is off, see [Store.apps]. */
+    data class Apps(val id: String) : Page
     data object About : Page
     data object Licences : Page
     data class OneLicence(val name: String) : Page
@@ -520,6 +523,7 @@ fun PagesScreen(
                         is Page.Snapshots -> SnapshotsPage(
                             store, page.id, pages, ways.preferences, ways.open,
                         ) { pages.back() }
+                        is Page.Apps -> AppsPage(store, page.id, pages, ways) { pages.back() }
                         Page.About -> About(pages, ways.preferences)
                         Page.Licences -> LicencesPage(pages)
                         is Page.OneLicence -> OneLicence(page.name, pages)

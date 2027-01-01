@@ -338,6 +338,16 @@ class Phones(private val scope: CoroutineScope) : Store {
         open[id]?.deleteSnapshot(snapshot) ?: slowly { Native.deleteSnapshot(id, snapshot) }
     }
 
+    override suspend fun apps(id: String): PhoneApps {
+        val json = Json.parseToJsonElement(slowly { Native.apps(id) }).jsonObject
+        return PhoneApps(json.list("names").map { it.jsonPrimitive.content }, json.long("free"))
+    }
+
+    override suspend fun addApp(id: String, paths: List<String>): List<String> =
+        Json.parseToJsonElement(slowly { Native.addApp(id, paths.toTypedArray()) }).jsonArray.map { it.jsonPrimitive.content }
+
+    override suspend fun removeApp(id: String, name: String) = slowly { Native.deleteApp(id, name) }
+
     override fun skins(model: Model) = skins.getOrPut(model.id) { skinsFor(model) }
 
     /** The one started last, with which the app opens, or null if nothing should start by itself. */

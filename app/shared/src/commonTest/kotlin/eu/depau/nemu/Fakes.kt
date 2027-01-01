@@ -18,6 +18,9 @@ val RM561 = Model("RM-561", "Nokia 2700 classic", 240, 320, (Key.entries - Key.M
 val NHM5 = Model("NHM-5", "Nokia 3310", 84, 48, (Key.entries - setOf(Key.LEFT, Key.RIGHT, Key.CENTRE, Key.SOFT_LEFT, Key.SOFT_RIGHT, Key.CALL)).associateWith { it.ordinal },
     can = setOf("serial", "composer", "snapshots"), battery = BatteryLimits(140..6500, 3100, 3200, 480))
 
+val NHM2 = Model("NHM-2", "Nokia 3410", 96, 64, (Key.entries - setOf(Key.LEFT, Key.RIGHT, Key.CENTRE, Key.SOFT_LEFT, Key.SOFT_RIGHT, Key.CALL)).associateWith { it.ordinal },
+    can = setOf("serial", "composer", "snapshots", "apps"), battery = BatteryLimits(140..6500, 3100, 3200, 480))
+
 /** Nemu's own stations, as the host knows them. */
 val nemuStations = listOf(
     RadioStation(88.7, "BBC WS", "http://stream.live.vc.bbcmedia.co.uk/bbc_world_service"),
@@ -292,7 +295,7 @@ class FakeStore(vararg entries: Entry) : Store {
 
     private fun work(what: String) {
         log += what
-        refuses?.let { throw Refused(it) }
+        refuses?.let { refuses = null; throw Refused(it) }
     }
 
     override fun running(id: String) = on[id]
@@ -308,6 +311,26 @@ class FakeStore(vararg entries: Entry) : Store {
     override suspend fun deleteSnapshot(id: String, snapshot: String) {
         log += "delete snapshot $id $snapshot"
         lists[id] = lists[id].orEmpty().filterNot { it.id == snapshot }
+    }
+
+    /** The apps of the phones, by id. */
+    val appsOf = mutableMapOf<String, PhoneApps>()
+
+    /** What the next add says went in. */
+    var addedApps = listOf("Nemu")
+    override suspend fun apps(id: String): PhoneApps {
+        work("apps $id")
+        return appsOf[id] ?: PhoneApps(emptyList(), 48 * 1024)
+    }
+    override suspend fun addApp(id: String, paths: List<String>): List<String> {
+        work("add app $id $paths")
+        val now = appsOf[id] ?: PhoneApps(emptyList(), 48 * 1024)
+        appsOf[id] = PhoneApps(now.names + addedApps, now.free - 4096)
+        return addedApps
+    }
+    override suspend fun removeApp(id: String, name: String) {
+        work("remove app $id $name")
+        appsOf[id]?.let { appsOf[id] = it.copy(names = it.names - name) }
     }
 
     var skinsOf: (Model) -> Skins = { NoSkins }

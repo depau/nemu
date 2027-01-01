@@ -374,6 +374,15 @@ interface Store {
     /** Delete one of its snapshots, also when it is not open. */
     suspend fun deleteSnapshot(id: String, snapshot: String)
 
+    /** The Java apps of one of [all], also when it is not open. Only while the phone is off. */
+    suspend fun apps(id: String): PhoneApps
+
+    /** Add the Java suites in these files. All go in or none. Returns their names. */
+    suspend fun addApp(id: String, paths: List<String>): List<String>
+
+    /** Take the app of this name out. */
+    suspend fun removeApp(id: String, name: String)
+
     fun skins(model: Model): Skins
 
     /** Returns when it is in [all]. Without a [firmware] it gets the newest, without a [file] Nemu's own hardware. */
