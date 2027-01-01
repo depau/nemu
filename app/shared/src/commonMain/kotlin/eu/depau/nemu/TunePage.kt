@@ -186,8 +186,8 @@ internal fun TunePage(pages: Pages, store: Store, ways: Ways) {
         { sending = false }, confirmButton = { TextButton({ sending = false }) { Text("Cancel") } }, title = { Text("Send to") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                val takers = store.all.filter { "composer" in it.model.can }
-                if (takers.isEmpty()) Text("Add a phone with a composer first.")
+                val takers = store.all.filter { "tunes" in it.model.can }
+                if (takers.isEmpty()) Text("Add a phone that takes ringing tones first.")
                 for (entry in takers) Column(Modifier.fillMaxWidth().clickable(role = Role.Button) {
                     sending = false
                     pages.work(null, "The tune was not sent") {
