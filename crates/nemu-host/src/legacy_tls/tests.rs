@@ -57,30 +57,47 @@ fn exchange_takes_every_record_in_a_chunk_and_one_byte_at_a_time() {
         let mut plain = vec![];
         let mut read = |bytes: &[u8]| { plain.extend_from_slice(bytes); true };
         if whole {
-            assert!(crate::internet::exchange(&mut connection, &wire, &to_phone, &mut read));
+            assert_eq!(crate::internet::exchange(&mut connection, &wire, &to_phone, &mut read).unwrap(), wire.len());
         } else {
             for byte in &wire {
-                assert!(crate::internet::exchange(&mut connection, &[*byte], &to_phone, &mut read));
+                assert_eq!(crate::internet::exchange(&mut connection, &[*byte], &to_phone, &mut read).unwrap(), 1);
             }
         }
         assert_eq!(plain, b"GET /one HTTP/1.0\r\n\r\nGET /two HTTP/1.0\r\n\r\n");
     }
 }
 
-#[test]
-fn send_all_seals_more_than_one_record() {
-    let (key, cert) = identity();
+fn sending(key: Arc<PrivateKey>, cert: Arc<[u8]>) -> Connection {
     let mut connection = Connection::new(key, cert).unwrap();
     connection.phase = Phase::Open;
     connection.writing = true;
     connection.write = Some(Cipher { mac: [0x55; 20], key: [0x66; 16], iv: [0x77; 16], sequence: 0 });
+    connection
+}
+
+#[test]
+fn send_all_seals_more_than_one_record() {
+    let (key, cert) = identity();
+    let mut connection = sending(key, cert);
     let (to_phone, from_phone) = std::sync::mpsc::sync_channel(8);
     let data = vec![b'x'; 40_000];
-    assert!(crate::internet::send_all(&mut connection, &data, &to_phone));
+    assert_eq!(crate::internet::send_all(&mut connection, &data, &to_phone).unwrap(), data.len());
     let mut wire = vec![];
     while let Ok(chunk) = from_phone.try_recv() { wire.extend_from_slice(&chunk); }
     assert!(wire.len() > 16 * 1024);
     assert!(connection.outgoing().is_empty());
+}
+
+#[test]
+fn send_all_does_not_wait_when_the_phone_is_not_reading() {
+    let (key, cert) = identity();
+    let mut connection = sending(key, cert);
+    let (to_phone, _from_phone) = std::sync::mpsc::sync_channel(1);
+    to_phone.try_send(vec![9]).unwrap();
+    let start = Instant::now();
+    assert_eq!(crate::internet::send_all(&mut connection, &[b'x'; 100], &to_phone).unwrap(), 100);
+    assert!(start.elapsed() < Duration::from_secs(1));
+    assert!(!connection.outgoing().is_empty());
 }
 
 #[test]

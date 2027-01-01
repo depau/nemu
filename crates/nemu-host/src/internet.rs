@@ -13,7 +13,7 @@
 use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpStream, ToSocketAddrs, UdpSocket};
-use std::sync::mpsc::{channel, sync_channel, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
+use std::sync::mpsc::{channel, sync_channel, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError, TrySendError};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -217,6 +217,8 @@ struct Answer {
 struct SecureJob {
     /// Raw bytes from the phone to the thread that speaks to the site.
     to_thread: SyncSender<Vec<u8>>,
+    /// One chunk of the phone's bytes that did not fit in the channel yet.
+    to_thread_pending: Vec<u8>,
     /// Raw bytes from the thread to the phone.
     from_thread: Receiver<Vec<u8>>,
     /// What is still to go to the phone, and how much of it has gone.
@@ -438,7 +440,7 @@ impl Internet {
             if thread::Builder::new().name("nemu-secure".into()).spawn(work).is_err() {
                 return;
             }
-            Peer::Secure(SecureJob { to_thread, from_thread, pending: vec![], sent: 0, cancel })
+            Peer::Secure(SecureJob { to_thread, to_thread_pending: vec![], from_thread, pending: vec![], sent: 0, cancel })
         } else if self.on && self.proxy == Some(to.port()) && (self.allowed)(*to.ip()) || self.web.is_some() && *to.ip() == NEMU && to.port() == crate::web::PORT {
             Peer::ProxyRequest { request: vec![], to, allowed: self.allowed, threads: self.threads.clone(), web: self.web.clone() }
         } else if self.on && Arc::strong_count(&self.threads) <= THREADS && (self.allowed)(*to.ip()) {
@@ -551,49 +553,72 @@ impl Internet {
     }
 }
 
-/// Feed `bytes` to the phone's TLS connection until all of them are used, draining what it says
-/// and what it decrypted after every record. False if the connection ended or the phone went away.
+/// Feed `bytes` to the phone's TLS connection, draining what it says and what it decrypted
+/// whenever that can go now. Returns how many bytes of `bytes` were used; the rest waits while
+/// the phone is not taking its own bytes. Err means the connection or the phone ended.
 pub(crate) fn exchange(
     phone: &mut crate::legacy_tls::Connection, bytes: &[u8], to_phone: &SyncSender<Vec<u8>>,
     plaintext: &mut dyn FnMut(&[u8]) -> bool,
-) -> bool {
+) -> Result<usize, ()> {
     let mut used = 0;
-    while used < bytes.len() {
+    loop {
+        if !phone.outgoing().is_empty() {
+            let out = phone.outgoing().to_vec();
+            match to_phone.try_send(out.clone()) {
+                Ok(()) => phone.sent(out.len()),
+                Err(TrySendError::Full(_)) => return Ok(used),
+                Err(TrySendError::Disconnected(_)) => return Err(()),
+            }
+        }
+        if !phone.plaintext().is_empty() {
+            let plain = phone.plaintext().to_vec();
+            phone.consumed(plain.len());
+            if !plaintext(&plain) { return Err(()); }
+        }
+        if used == bytes.len() { return Ok(used); }
         let step = match phone.feed(&bytes[used..]) {
+            Ok(0) => {
+                if phone.outgoing().is_empty() && phone.plaintext().is_empty() { return Ok(used); }
+                0
+            }
             Ok(step) => step,
-            Err(_) => return drain(phone, to_phone) && false,
+            Err(_) => {
+                // send the alert that feed left, then end
+                let _ = drain(phone, to_phone);
+                return Err(());
+            }
         };
         used += step;
-        if !drain(phone, to_phone) { return false; }
-        let plain = phone.plaintext().to_vec();
-        phone.consumed(plain.len());
-        if !plain.is_empty() && !plaintext(&plain) { return false; }
     }
-    true
 }
 
-/// Send everything the phone's TLS connection has to say to it.
-fn drain(phone: &mut crate::legacy_tls::Connection, to_phone: &SyncSender<Vec<u8>>) -> bool {
+/// Send what the connection has for the phone, as far as the phone takes it now.
+/// Ok(true) if none is left, Ok(false) if the phone's channel is full.
+fn drain(phone: &mut crate::legacy_tls::Connection, to_phone: &SyncSender<Vec<u8>>) -> Result<bool, ()> {
     while !phone.outgoing().is_empty() {
         let out = phone.outgoing().to_vec();
-        if to_phone.send(out.clone()).is_err() { return false; }
-        phone.sent(out.len());
+        match to_phone.try_send(out.clone()) {
+            Ok(()) => phone.sent(out.len()),
+            Err(TrySendError::Full(_)) => return Ok(false),
+            Err(TrySendError::Disconnected(_)) => return Err(()),
+        }
     }
-    true
+    Ok(true)
 }
 
-/// Seal all of `bytes` for the phone, in as many records as it takes.
-pub(crate) fn send_all(phone: &mut crate::legacy_tls::Connection, bytes: &[u8], to_phone: &SyncSender<Vec<u8>>) -> bool {
+/// Seal all of `bytes` that can go now, in as many records as it takes. Returns how many bytes
+/// were sealed; the rest waits while the phone's channel is full.
+pub(crate) fn send_all(phone: &mut crate::legacy_tls::Connection, bytes: &[u8], to_phone: &SyncSender<Vec<u8>>) -> Result<usize, ()> {
     let mut sent = 0;
-    while sent < bytes.len() {
-        if !drain(phone, to_phone) { return false; }
+    loop {
+        if !drain(phone, to_phone)? { return Ok(sent); }
+        if sent == bytes.len() { return Ok(sent); }
         match phone.send(&bytes[sent..]) {
             Ok(0) => {}
             Ok(count) => sent += count,
-            Err(_) => return drain(phone, to_phone) && false,
+            Err(_) => { let _ = drain(phone, to_phone); return Err(()); }
         }
     }
-    drain(phone, to_phone)
 }
 
 /// Answer the phone's TLS 1.0 with a leaf of our own, after the site's certificate has been checked.
@@ -606,44 +631,103 @@ fn secure(name: String, address: Ipv4Addr, authority: Arc<Authority>, allowed: f
 
     // The phone's handshake is answered only after the site's certificate is known to be good.
     let start = WallInstant::now();
+    let mut pending_in: Vec<u8> = Vec::new();
     while !phone.is_open() && !phone.is_closed() && !cancel.stopped() {
-        let bytes = match from_phone.recv_timeout(Duration::from_millis(100)) {
-            Ok(bytes) => bytes,
-            Err(RecvTimeoutError::Timeout) if start.elapsed() < PICK_UP => continue,
-            _ => return,
-        };
-        if !exchange(&mut phone, &bytes, &to_phone, &mut |_| true) { return; }
+        let mut progress = false;
+        if pending_in.is_empty() {
+            match from_phone.recv_timeout(Duration::from_millis(100)) {
+                Ok(bytes) => { pending_in = bytes; progress = true; }
+                Err(RecvTimeoutError::Timeout) if start.elapsed() < PICK_UP => {}
+                _ => return,
+            }
+        }
+        if !pending_in.is_empty() {
+            match exchange(&mut phone, &pending_in, &to_phone, &mut |_| true) {
+                Ok(used) => { if used > 0 { pending_in.drain(..used); progress = true; } }
+                Err(()) => return,
+            }
+        } else if !phone.outgoing().is_empty() {
+            match drain(&mut phone, &to_phone) {
+                Ok(all) => progress |= all,
+                Err(()) => return,
+            }
+        }
+        if !progress { thread::sleep(Duration::from_millis(1)); }
     }
     if phone.is_closed() || cancel.stopped() { return; }
 
     match upstream {
         Err(reason) => {
             let page = unsafe_page(&reason);
-            if !send_all(&mut phone, page.as_bytes(), &to_phone) { return; }
+            let mut left = page.as_bytes();
+            let deadline = WallInstant::now() + PICK_UP;
+            while (!left.is_empty() || !phone.outgoing().is_empty()) && WallInstant::now() < deadline && !cancel.stopped() {
+                match send_all(&mut phone, left, &to_phone) {
+                    Ok(used) => { left = &left[used..]; }
+                    Err(()) => return,
+                }
+                if !left.is_empty() || !phone.outgoing().is_empty() { thread::sleep(Duration::from_millis(1)); }
+            }
             let _ = phone.close();
-            if !drain(&mut phone, &to_phone) { return; }
+            let deadline = WallInstant::now() + PICK_UP;
+            while !phone.outgoing().is_empty() && WallInstant::now() < deadline && !cancel.stopped() {
+                match drain(&mut phone, &to_phone) {
+                    Ok(true) => break,
+                    Ok(false) => thread::sleep(Duration::from_millis(1)),
+                    Err(()) => return,
+                }
+            }
         }
         Ok(mut stream) => {
             let _ = stream.sock.set_read_timeout(Some(Duration::from_millis(100)));
             let _ = stream.sock.set_write_timeout(Some(PICK_UP));
             let mut buffer = vec![0; 16 * 1024];
+            let mut pending_upstream: Vec<u8> = Vec::new();
             loop {
                 if cancel.stopped() || phone.is_closed() { break; }
-                while let Ok(bytes) = from_phone.try_recv() {
-                    let stream = &mut stream;
-                    if !exchange(&mut phone, &bytes, &to_phone, &mut |plain| stream.write_all(plain).is_ok()) { return; }
+                let mut progress = false;
+                match drain(&mut phone, &to_phone) {
+                    Ok(all) => progress |= all,
+                    Err(()) => return,
                 }
-                match stream.read(&mut buffer) {
-                    Ok(0) => break,
-                    Ok(count) => {
-                        if !send_all(&mut phone, &buffer[..count], &to_phone) { break; }
+                if !pending_in.is_empty() {
+                    let stream_ref = &mut stream;
+                    match exchange(&mut phone, &pending_in, &to_phone, &mut |plain| stream_ref.write_all(plain).is_ok()) {
+                        Ok(used) => { if used > 0 { pending_in.drain(..used); progress = true; } }
+                        Err(()) => break,
                     }
-                    Err(e) if e.kind() == ErrorKind::WouldBlock => {}
-                    Err(_) => break,
+                } else {
+                    match from_phone.try_recv() {
+                        Ok(bytes) => { pending_in = bytes; progress = true; }
+                        Err(TryRecvError::Disconnected) => break,
+                        Err(TryRecvError::Empty) => {}
+                    }
                 }
+                if !pending_upstream.is_empty() {
+                    match send_all(&mut phone, &pending_upstream, &to_phone) {
+                        Ok(used) => { if used > 0 { pending_upstream.drain(..used); progress = true; } }
+                        Err(()) => break,
+                    }
+                }
+                if pending_upstream.is_empty() && phone.outgoing().is_empty() {
+                    match stream.read(&mut buffer) {
+                        Ok(0) => break,
+                        Ok(count) => { pending_upstream.extend_from_slice(&buffer[..count]); progress = true; }
+                        Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+                        Err(_) => break,
+                    }
+                }
+                if !progress { thread::sleep(Duration::from_millis(1)); }
             }
             let _ = phone.close();
-            if !drain(&mut phone, &to_phone) { return; }
+            let deadline = WallInstant::now() + PICK_UP;
+            while !phone.outgoing().is_empty() && WallInstant::now() < deadline && !cancel.stopped() {
+                match drain(&mut phone, &to_phone) {
+                    Ok(true) => break,
+                    Ok(false) => thread::sleep(Duration::from_millis(1)),
+                    Err(()) => return,
+                }
+            }
         }
     }
 }
@@ -728,11 +812,31 @@ impl Peer {
                 }
             }
             Peer::Secure(job) => {
-                while socket.can_recv() {
-                    let _ = socket.recv(|data| {
-                        let _ = job.to_thread.send(data.to_vec());
-                        (data.len(), ())
-                    });
+                if !job.to_thread_pending.is_empty() {
+                    match job.to_thread.try_send(std::mem::take(&mut job.to_thread_pending)) {
+                        Ok(()) => {}
+                        Err(TrySendError::Full(data)) => job.to_thread_pending = data,
+                        Err(TrySendError::Disconnected(_)) => {
+                            socket.close();
+                            *self = Peer::Gone;
+                            return;
+                        }
+                    }
+                }
+                if job.to_thread_pending.is_empty() && socket.can_recv() {
+                    let mut chunk = Vec::new();
+                    let _ = socket.recv(|data| { chunk.extend_from_slice(data); (data.len(), ()) });
+                    if !chunk.is_empty() {
+                        match job.to_thread.try_send(chunk) {
+                            Ok(()) => {}
+                            Err(TrySendError::Full(data)) => job.to_thread_pending = data,
+                            Err(TrySendError::Disconnected(_)) => {
+                                socket.close();
+                                *self = Peer::Gone;
+                                return;
+                            }
+                        }
+                    }
                 }
                 if job.sent == job.pending.len() {
                     match job.from_thread.try_recv() {
