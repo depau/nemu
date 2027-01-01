@@ -48,8 +48,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
@@ -57,9 +55,6 @@ import androidx.compose.ui.unit.dp
 
 /** No file of a firmware is larger. */
 private const val LARGEST = 256L shl 20
-
-/** Games that are whole in every variant that has them. */
-private val WHOLE = setOf("Snake III", "Rally 3D", "Sudoku", "Diamond Rush")
 
 /** What the pages for adding firmware know, as long as the user is on one of them. */
 @Stable
@@ -347,16 +342,13 @@ private fun Suggestion(one: Variant, pages: Pages, first: Boolean, sayUnpack: Bo
 
 /** The last lines about a firmware, whether as a suggestion or in a list. */
 @Composable
-private fun Rest(one: Variant, sayUnpack: Boolean, withCode: Boolean) {
+private fun Rest(one: Variant, sayUnpack: Boolean, withCode: Boolean, note: Boolean = true) {
     one.download?.changed?.let { (by, from) ->
         Dim("By $by" + if (from == one.version) "" else ", from $from")
         Small(one.description)
     }
-    if (one.note.isNotEmpty()) Dim(one.note)
-    if (one.games.isNotEmpty()) {
-        val known = one.games.all { it in WHOLE || "demo" in it.lowercase() }
-        Small((if (known) "" else "Games, some are demos: ") + one.games.joinToString())
-    }
+    if (note && one.note.isNotEmpty()) Dim(one.note)
+    if (one.games.isNotEmpty()) Small(one.games.joinToString())
     if (withCode) {
         val colour = one.colour.replaceFirstChar { it.uppercase() }
         // The letter of a language pack says nothing to anybody.
@@ -404,10 +396,6 @@ private fun <T> VariantPage(
     val search = rememberTextFieldState()
     var language by remember { mutableStateOf<String?>(null) }
     var colour by remember { mutableStateOf<String?>(null) }
-    val focus = remember { FocusRequester() }
-    // Nobody reads through that many.
-    val many = all.size > 50
-    LaunchedEffect(many) { if (many) focus.requestFocus() }
     val typed = search.text.toString()
     val shown = remember(all, typed, language, colour) {
         all.filter { of(it).let { v -> (language == null || language in v.languages) && (colour == null || v.colour == colour) && fits(v, typed) } }
@@ -418,7 +406,7 @@ private fun <T> VariantPage(
     ListPage(title, pages, bottom) {
         Column(Modifier.padding(horizontal = 16.dp)) {
             if (about != null) Dim(about, Modifier.padding(bottom = 12.dp))
-            SearchField(search, Modifier.focusRequester(focus))
+            SearchField(search)
             // Those of a 3310 have none.
             if (remember(all) { all.any { of(it).product.length > 1 } }) Dim("The product code is under the battery: seven digits.", Modifier.padding(top = 8.dp))
             Chips(remember(all) { all.map(of) }, store.language, language, { language = it }, colour) { colour = it }
@@ -448,8 +436,8 @@ private fun <T> VariantPage(
 }
 
 @Composable
-private fun SearchField(state: TextFieldState, modifier: Modifier) = OutlinedTextField(
-    state, modifier.fillMaxWidth(), placeholder = { Text("Product code or word") }, lineLimits = TextFieldLineLimits.SingleLine,
+private fun SearchField(state: TextFieldState) = OutlinedTextField(
+    state, Modifier.fillMaxWidth(), placeholder = { Text("Product code or word") }, lineLimits = TextFieldLineLimits.SingleLine,
     leadingIcon = { Icon(Icons.Search, null) },
     trailingIcon = if (state.text.isEmpty()) null else ({ Sign(Icons.Close, "Clear") { state.clearText() } }),
 )
@@ -480,11 +468,11 @@ private fun Chips(
 
 /** What stands in a row of a list of variants, before what is at its end. */
 @Composable
-private fun RowScope.About(one: Variant, language: String?) {
+private fun RowScope.About(one: Variant, language: String?, note: Boolean = true) {
     Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
         // Without languages, the description is all that there is.
         if (one.languages.isNotEmpty()) Text(languages(one.languages, language), style = MaterialTheme.typography.bodyLarge)
-        Rest(one, sayUnpack = true, withCode = true)
+        Rest(one, sayUnpack = true, withCode = true, note)
     }
     Text(size(one.size), style = MaterialTheme.typography.titleSmall)
 }
@@ -512,8 +500,8 @@ fun AllVersions(model: Model, pages: Pages, store: Store) {
                             val names = all.filter { it.version == one.version }.flatMap { it.languages }.distinct().sorted()
                             Dim(listOfNotNull(
                                 month(one.date).ifEmpty { null },
-                                languages(names).ifEmpty { "${names.size} languages" },
                                 one.note.ifEmpty { null },
+                                if (names.size > 6) "${names.size} languages" else names.joinToString(),
                             ).joinToString(" · "))
                         }
                         Icon(Icons.Next, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -522,9 +510,9 @@ fun AllVersions(model: Model, pages: Pages, store: Store) {
                 before = one.version
             }
         }
-    } else VariantPage(pages.version!!, null, chosen, { it }, pages, store, null, null, {}) { one, language ->
+    } else VariantPage(pages.version!!, chosen.firstOrNull()?.note?.ifEmpty { null }, chosen, { it }, pages, store, null, null, {}) { one, language ->
         Row(Modifier.fillMaxWidth().leadsTo(one, pages).padding(vertical = 12.dp), Arrangement.spacedBy(12.dp)) {
-            About(one, language)
+            About(one, language, note = false)
             Out()
         }
     }

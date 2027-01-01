@@ -383,6 +383,7 @@ impl Folder {
         for (id, dir) in dirs.iter().filter(|d| is_phone(&d.1)) {
             let time = |name| fs::metadata(dir.join(name)).and_then(|m| m.modified()).ok();
             (id, time(FILE), time("state/rtc.bin"), is_open(dir), own_card(dir).exists()).hash(&mut h);
+            (time(mail::BOX), time(mail::multimedia::BOX)).hash(&mut h); // what waits for it
         }
         for code in self.codes() {
             self.store().list(&code).iter().for_each(|f| (&f.id, f.products.len()).hash(&mut h));

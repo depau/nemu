@@ -290,7 +290,7 @@ class PagesTest {
         )
         show(Page.AllVersions("RM-561")) {
             onNodeWithText("9.98").assertIsDisplayed()
-            onNodeWithText("Sep 2010 · English, Hindi, Italian · What is new").assertExists()
+            onNodeWithText("Sep 2010 · What is new · English, Hindi, Italian").assertExists()
             onNodeWithText("7.15").performScrollTo().performClick()
             waitForIdle()
             onNodeWithText("English, Arabic").assertIsDisplayed()
@@ -298,7 +298,7 @@ class PagesTest {
             onNodeWithText("English, Hindi").assertDoesNotExist()
             onNodeWithContentDescription("Back").performClick()
             waitForIdle()
-            onNodeWithText("Sep 2010 · English, Hindi, Italian · What is new").assertExists()
+            onNodeWithText("Sep 2010 · What is new · English, Hindi, Italian").assertExists()
         }
     }
 

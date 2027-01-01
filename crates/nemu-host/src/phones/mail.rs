@@ -1391,12 +1391,15 @@ mod tests {
         let temp = Temp::new("waiting");
         let phones = phones(&temp);
         let (a, b) = (add(&phones, "A"), add(&phones, "B"));
+        let seen = phones.wait(0, Duration::ZERO);
+        assert_eq!(phones.wait(seen, Duration::ZERO), seen);
         // One long text in three parts, a tune, a picture message, and two texts: 5 entries.
         phones.send_text(&b, &"y".repeat(300)).unwrap();
         phones.send_tune(&b, "A:d=4,o=5,b=63:a").unwrap();
         phones.send_picture(&b, [8, 1], "ff", "").unwrap();
         phones.send_text(&b, "one").unwrap();
         phones.send_text(&b, "two").unwrap();
+        assert_ne!(phones.wait(seen, Duration::ZERO), seen, "the app hears of it");
         // A delivery report and the notice of a multimedia message are not messages of their own.
         let report = Message { from: number(&phones, &a), at: time(), content: Content::Arrived(5, time()), remote: None };
         put(&dir(&temp, &b).join(BOX), &report, (WAITING, FROM_ONE));
