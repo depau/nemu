@@ -1185,6 +1185,7 @@ impl Runner {
         if let (Board::Dct3(board), Some(saved)) = (&model.board, &mut saved) {
             self.mend_charging(board, saved);
             nemu_family_dct3::mend_unused(board, &mut saved.flash);
+            nemu_family_dct3::mend_modem(board, &mut saved.flash);
         }
         let authorities = if matches!(model.board, Board::Rap(_)) { self.shared.owner.authorities() } else { None };
         if let (true, Some(saved), Some(profile)) = (was_off, &mut saved, &authorities) {
@@ -1214,10 +1215,10 @@ impl Runner {
         if !settings.internet {
             self.storage.set_offered(false);
         }
-        if !self.storage.was_mms_offered() || settings.internet && !self.storage.was_offered() {
-            if let Some(machine) = phone.machine.rap_mut().filter(|_| settings.fake_sim && settings.fake_network) {
-                machine.send_settings("http://nemu/");
-            }
+        // A phone for WAP does without MMS.
+        let offers = !model.wap() && !self.storage.was_mms_offered() || settings.internet && !self.storage.was_offered();
+        if offers && model.internet() && settings.fake_sim && settings.fake_network {
+            phone.machine.send_settings();
         }
         let adapter = settings.adapter.filter(|_| model.bluetooth()).zip(phone.machine.rap());
         let mut radio = adapter.map(|(id, machine)| Radio::new(id, self.radio.take(), machine));
@@ -1518,7 +1519,7 @@ impl Runner {
         }
         let mut looks = false;
         let mut dating = phone.machine.rap().is_some() && self.shared.owner.needs_date();
-        let mut offering = phone.machine.rap().is_some_and(|m| m.is_sending_settings());
+        let mut offering = phone.machine.is_sending_settings();
         // The start of the second over which the speeds are measured.
         let (mut second, mut time_then, mut work_then) = (wall, 0, 0);
         loop {
@@ -1614,10 +1615,10 @@ impl Runner {
                     }
                     Ok(Order::Offline) => phone.switch_off_internet(),
                     Ok(Order::SendSettings) => {
-                        if let Some(machine) = phone.machine.rap_mut() {
-                            machine.send_settings("http://nemu/");
-                            machine.take_texts();
-                            offering = machine.is_sending_settings();
+                        if self.model.borrow().internet() {
+                            phone.machine.send_settings();
+                            phone.machine.rap_mut().map(RapMachine::take_texts);
+                            offering = phone.machine.is_sending_settings();
                         }
                     }
                     Ok(Order::Pause(on)) => user = on && phone.state().awake(),
@@ -1959,7 +1960,7 @@ impl Runner {
                 hub.step(machine, &self.shared.files);
             }
             let machine = &mut phone.machine;
-            if offering && !machine.rap().is_some_and(|m| m.is_sending_settings()) {
+            if offering && !machine.is_sending_settings() {
                 offering = false;
                 // Those that came for MMS, with the internet off, may be long dismissed when it is switched on.
                 let internet = self.shared.booted.lock().unwrap().as_ref().is_some_and(|b| b.0.internet);

@@ -119,6 +119,16 @@ impl Model {
         matches!(&self.board, Board::Rap(b) if b.bluetooth())
     }
 
+    /// It can reach the internet, over Nemu's network.
+    pub fn internet(&self) -> bool {
+        self.fake_sim && (matches!(self.board, Board::Rap(_)) || self.wap())
+    }
+
+    /// It gets its pages from Nemu's gateway.
+    pub fn wap(&self) -> bool {
+        matches!(&self.board, Board::Dct3(b) if b.wap())
+    }
+
     pub fn camera(&self) -> bool {
         matches!(&self.board, Board::Rap(b) if b.camera())
     }
@@ -186,7 +196,8 @@ pub(crate) fn can(model: &Model) -> Vec<&'static str> {
         ("fakeSim", model.fake_sim),
         // a phone without a SIM does not look for one
         ("fakeNetwork", model.fake_sim),
-        ("internet", model.fake_sim && matches!(model.board, Board::Rap(_))), // over that network
+        ("internet", model.internet()),
+        ("wap", model.wap()), // Nemu opens its pages
         ("charger", true),
         ("headset", matches!(&model.board, Board::Rap(b) if b.headset)),
         ("signal", matches!(model.board, Board::Rap(_))), // and the temperature of the battery
@@ -233,7 +244,8 @@ mod tests {
         let shows = can(&known("NHM-5").unwrap());
         assert_eq!((&first().model[..], shows), ("RM-561", vec!["fakeSim", "fakeNetwork", "charger", "serial", "composer", "tunes", "snapshots"]));
         assert!(can(&first()).contains(&"camera"));
-        assert!(can(&known("NHM-2").unwrap()).contains(&"apps"));
+        let shows = can(&known("NHM-2").unwrap());
+        assert!(["apps", "internet", "wap"].iter().all(|c| shows.contains(c)) && !shows.contains(&"httpsProxy"));
         assert!(!can(&known("NHM-5").unwrap()).contains(&"apps"));
         assert!(!can(&known("NSM-3").unwrap()).contains(&"composer"));
         assert!(Key::ALL.iter().map(|k| k.name()).eq(nemu_profile::KEYS));

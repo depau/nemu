@@ -141,6 +141,20 @@ impl AnyMachine {
         }
     }
 
+    /// Bring the phone its operator's message with the settings for the internet, if it has a network.
+    pub fn send_settings(&mut self) {
+        const HOME: &str = "http://nemu/";
+        match self {
+            Rap(m) => m.send_settings(HOME),
+            Dct3(m) => drop(m.with_cell(|cell| cell.send_browser_settings(HOME))),
+        }
+    }
+
+    /// Has the phone not received all of [`AnyMachine::send_settings`] yet?
+    pub fn is_sending_settings(&mut self) -> bool {
+        self.with_cell(|cell| cell.is_sending()).unwrap_or(false)
+    }
+
     /// Its network, for text messages, if it has one.
     pub fn with_cell<T>(&mut self, f: impl FnOnce(&mut Cell) -> T) -> Option<T> {
         match self {
