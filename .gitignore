@@ -8,3 +8,4 @@ firmware/
 /site/dist/
 /site/.astro/
 /site/release.json
+docs/os/*/examples/out/
