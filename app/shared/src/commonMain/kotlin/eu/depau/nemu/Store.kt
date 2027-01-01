@@ -51,6 +51,10 @@ class Variant(
     /** The parts that are neither in the package nor here. It cannot be added then. */
     val missing: List<String> = emptyList(),
     val download: Download? = null,
+    /** The day the maker finished the version, as "2009-06-04", or "". */
+    val date: String = "",
+    /** One line of what is different about the version, or "". */
+    val note: String = "",
 )
 
 /** Where a firmware can be downloaded. */

@@ -88,7 +88,7 @@ private fun hardware(json: JsonObject, models: List<Model>): Model {
 private fun variant(json: JsonObject, there: Boolean, download: Download? = null) = Variant(
     json.text("id"), json.text("product"), json.text("version"), json.text("description"), json.text("colour"),
     languageNames(json.texts("languages")), json.texts("games").sortedBy { !it.startsWith("Snake") }, json.long("size"), there,
-    json.texts("missing"), download,
+    json.texts("missing"), download, json.text("date"), json.text("note"),
 )
 
 private fun download(json: JsonObject) = Download(
