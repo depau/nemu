@@ -67,7 +67,9 @@ fn name((name, number): &(String, String)) -> [u8; NAME] {
     // the letters that the phones' alphabet has in the same place as ASCII
     let plain = |c: char| c.is_ascii_alphanumeric() || " !\"#%&'()*+,-./:;<=>?".contains(c);
     let letters: Vec<u8> = if name.chars().all(plain) {
-        shortened(name.bytes().collect(), 18, b'-')
+        // the 3310 and the 3410 show 16 letters of the 18, and the end is what tells two phones apart
+        let short = if name.len() > 16 { name.strip_prefix("Nokia ").unwrap_or(name) } else { name };
+        shortened(short.bytes().collect(), 16, b'-')
     } else {
         std::iter::once(0x80).chain(shortened(name.encode_utf16().collect(), 8, '-' as u16).into_iter().flat_map(u16::to_be_bytes)).collect()
     };
@@ -404,11 +406,13 @@ mod tests {
         let record = *place(&mut card, 0);
         assert_eq!((&record[..5], &record[18..23]), (&b"Nemu\xFF"[..], &[3, 0x81, 0x36, 0x86, 0xFF][..]));
         let record = *place(&mut card, 1);
-        assert_eq!((&record[..18], &record[18..25]), (&b"Nokia 2700-ng name"[..], &[5, 0x91, 0x21, 0x43, 0x65, 0xF7, 0xFF][..]));
+        assert_eq!((&record[..18], &record[18..25]), (&b"2700 cla-ng name\xFF\xFF"[..], &[5, 0x91, 0x21, 0x43, 0x65, 0xF7, 0xFF][..]));
         assert_eq!(place(&mut card, 2)[..10], [0x80, 0, b'C', 0, b'a', 0, b'f', 0, 0xE9, 0xFF]);
         let short = |text: &str| name(&entry(text, "1"));
-        assert_eq!(&short("Nokia 2700 classic 9.98")[..18], b"Nokia 2700-ic 9.98");
-        assert_eq!(&short("Nokia 2700 classic")[..18], b"Nokia 2700 classic");
+        assert_eq!(&short("Nokia 2700 classic 9.98")[..18], b"2700 cla-ic 9.98\xFF\xFF");
+        assert_eq!(&short("Nokia 2700 classic 2")[..18], b"2700 classic 2\xFF\xFF\xFF\xFF");
+        assert_eq!(&short("Nokia 2700 classic")[..18], b"2700 classic\xFF\xFF\xFF\xFF\xFF\xFF");
+        assert_eq!(&short("Nokia 3310")[..18], b"Nokia 3310\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF");
         assert_eq!(short("Caf\u{e9} number 2")[..17], short("Caf\u{e9}-r 2")[..17]);
         let mut card = again(&card);
         card.update_names(&first);
