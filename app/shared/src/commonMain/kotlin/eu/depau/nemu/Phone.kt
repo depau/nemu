@@ -47,7 +47,8 @@ enum class Key(val id: String, val label: String) {
     POWER("power", "Power key"),
 
     /** The two halves of the key at the side. */
-    VOLUME_UP("volume_up", "Volume up key"), VOLUME_DOWN("volume_down", "Volume down key");
+    VOLUME_UP("volume_up", "Volume up key"), VOLUME_DOWN("volume_down", "Volume down key"),
+    REWIND("rewind", "Back key of the music"), PLAY("play", "Play and pause key"), FORWARD("forward", "Forward key of the music");
 
     companion object {
         private val byId = entries.associateBy { it.id }

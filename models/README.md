@@ -3,6 +3,7 @@
 One KDL file for each model of phone. Nemu builds the phone from it. What belongs in one, how to write one and how to add a phone: [phones-as-data.md](../docs/phones-as-data.md). The files here are part of the program.
 
 - [rm561.kdl](rm561.kdl): Nokia 2700 classic
+- [rm495.kdl](rm495.kdl): Nokia 5130 XpressMusic
 - [nhm5.kdl](nhm5.kdl): Nokia 3310
 - [nhm6.kdl](nhm6.kdl): Nokia 3330
 - [nhm2.kdl](nhm2.kdl): Nokia 3410
@@ -64,9 +65,10 @@ Pins 0 to 0x1F are GPIO bank 0, 0x20 to 0x3F bank 1, 0x40 to 0x4F bank 2. "Must"
 | `bcm2048` | `manufacturer-id`, `version-id`, `reset-pin`, `host-wake-pin`, `cts-pin`: Bluetooth |
 | `card-slot` | `detect-pin`: high = card in |
 | `camera` | `address` on I2C, `width` and `height` as it is mounted, lying (640x480 to 4000x4000, multiples of 4). The sensor is Nemu's own and shows what the camera of the device sees |
+| `stw5210` | `address` on I2C, `irq-pin`: the audio converter between the DSP and the headset, on phones where the music for a headset goes through it |
 | `usb`, `vibra` | none |
 
-Names of keys: `0` to `9`, `star`, `hash`, `up`, `down`, `left`, `right`, `centre`, `soft_left`, `soft_right`, `call`, `end`, `menu`, `clear`, `power`, `volume_up`, `volume_down`.
+Names of keys: `0` to `9`, `star`, `hash`, `up`, `down`, `left`, `right`, `centre`, `soft_left`, `soft_right`, `call`, `end`, `menu`, `clear`, `power`, `volume_up`, `volume_down`, `play`, `forward`, `rewind`.
 
 ## The family `dct3`
 

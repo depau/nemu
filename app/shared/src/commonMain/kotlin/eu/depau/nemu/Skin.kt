@@ -19,6 +19,7 @@ const val LARGE_KEYS = "large_keys"
 /** The skins that come with the app for a model. A new phone wears the first. */
 val BUILT_IN_SKINS = mapOf(
     "RM-561" to listOf("eu.depau.nemu.rm561-onyx"),
+    "RM-495" to listOf("eu.depau.nemu.rm495-red"),
     "NHM-5" to listOf("eu.depau.nemu.nhm5-blue", "eu.depau.nemu.nhm5-red"),
     "NHM-2" to listOf("eu.depau.nemu.nhm2-blue"),
     "NHM-6" to listOf("eu.depau.nemu.nhm6-silver"),
@@ -27,7 +28,7 @@ val BUILT_IN_SKINS = mapOf(
 private const val FORMAT = 1
 
 /** They are on the edges of a phone, so a picture of its front can do without them. */
-private val EDGE_KEYS = setOf(Key.POWER, Key.VOLUME_UP, Key.VOLUME_DOWN)
+private val EDGE_KEYS = setOf(Key.POWER, Key.VOLUME_UP, Key.VOLUME_DOWN, Key.REWIND, Key.PLAY, Key.FORWARD)
 
 /** A skin package: a manifest, skin.json, and its pictures. The format is described in
  *  docs/design/README.md. */

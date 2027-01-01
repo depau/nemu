@@ -285,7 +285,12 @@ fun LargeKeys(
         if (Key.VOLUME_UP in phone.model.keys) Row(Modifier.fillMaxWidth().height(48.dp)) {
             FlatKey(Key.VOLUME_DOWN, keypad, onDown, Modifier.weight(1f)) { KeyLabel("Vol −") }
             FlatKey(Key.VOLUME_UP, keypad, onDown, Modifier.weight(1f)) { KeyLabel("Vol +") }
-            FlatKey(Key.POWER, keypad, onDown, Modifier.weight(1f)) { Icon(Icons.Power, null, tint = KeyText) }
+            if (Key.POWER in phone.model.keys) FlatKey(Key.POWER, keypad, onDown, Modifier.weight(1f)) { Icon(Icons.Power, null, tint = KeyText) }
+        }
+        if (Key.PLAY in phone.model.keys) Row(Modifier.fillMaxWidth().height(48.dp)) {
+            FlatKey(Key.REWIND, keypad, onDown, Modifier.weight(1f)) { KeyLabel("«") }
+            FlatKey(Key.PLAY, keypad, onDown, Modifier.weight(1f)) { KeyLabel("Play") }
+            FlatKey(Key.FORWARD, keypad, onDown, Modifier.weight(1f)) { KeyLabel("»") }
         }
         Box(Modifier.weight(1f).fillMaxWidth(), if (menu) Alignment.Center else Alignment.TopCenter) {
             Box(

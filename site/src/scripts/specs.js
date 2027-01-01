@@ -69,6 +69,7 @@ const registers = values => values.length % 2 || !numbers(values) ? null
 const keyNames = {
   star: '*', hash: '#', up: 'Up', down: 'Down', left: 'Left', right: 'Right', centre: 'Centre', soft_left: 'Left soft key',
   soft_right: 'Right soft key', call: 'Call', end: 'End', menu: 'Menu', clear: 'C', power: 'Power',
+  volume_up: 'Volume up', volume_down: 'Volume down', rewind: 'Music back', play: 'Play', forward: 'Music forward',
 }
 const keyName = key => keyNames[key] ?? key
 

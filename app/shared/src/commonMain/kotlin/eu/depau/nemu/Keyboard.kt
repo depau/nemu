@@ -125,6 +125,9 @@ private fun Keypad.phoneKey(event: KeyEvent): Key? = when (event.key) {
         'q' -> if (Key.SOFT_LEFT in keys) Key.SOFT_LEFT else Key.CLEAR
         'e' -> if (Key.SOFT_RIGHT in keys) Key.SOFT_RIGHT else Key.MENU
         'c' -> Key.CALL
+        'p' -> Key.PLAY
+        ',' -> Key.REWIND
+        '.' -> Key.FORWARD
         else -> null
     }
 }
@@ -277,6 +280,7 @@ fun KeyboardDialog(models: List<Model>, snapshots: Boolean, close: () -> Unit) {
                         Keys("Left and right selection key", "Q _, E _or Backspace")
                         Keys("Call", "C")
                         if (Key.VOLUME_UP in model.keys) Keys("Volume", "PgUp PgDn")
+                        if (Key.PLAY in model.keys) Keys("Music: back, play, forward", ", P .")
                         Keys(if (Key.POWER in model.keys) "End" else "End. Hold to switch the phone off", "Esc")
                     } else {
                         Keys("Up and down", "↑ ↓")
