@@ -36,21 +36,24 @@ credited in `nhm5.md`. Nokia's name and wordmark remain its trademarks.
 
 ## Dimensions and regions
 
-10 units = 1 mm. `viewBox="0 0 480 1144"`: the shell is 480 × 1130;
-the top 14 units expose the top-edge power key for touch, as on the 3310.
-`body` fills the viewBox, transparent outside the shell. No named live geometry
-has a transform, except the wordmark. Each `key_*` starts with its permanent,
-invisible touch rectangle. Artwork and pressed states remain inside it.
+10 units = 1 mm. `viewBox="0 0 480 1130"` is the 48 × 113 mm shell, with
+no added top protrusion. Power has an invisible touch region along the top
+edge; it does not draw an antenna or an exaggerated power button.
+`body` fills the viewBox, transparent outside the shell. Named live geometry
+has no transforms. Each `key_*` starts with its permanent invisible touch
+rectangle. Artwork and pressed states remain inside it.
 
 The shared keymat and display assembly justify reusing the 3310 layout;
 exact cover curves and optical margins remain **I**. `screen` is
-`[72, 314, 336, 234]`, and `screen_frame` is `[70, 312, 340, 238]`.
+`[72, 300, 336, 234]`, and `screen_frame` is `[70, 298, 340, 238]`.
 The frame covers only the edge of the glass. The assumed 84 × 48 dots,
 non-square dot shape, four horizontal border cells and two vertical border
 cells are inherited from `nhm5.md`, not newly measured on a lit 3330.
 
-Touch rectangles are exactly the 3310 table in `nhm5.md`: `menu`, `clear`,
-`up`, `down`, top power named `end`, `0`–`9`, `star`, `hash` (17 total).
+Touch rectangles follow the 3310 table in `nhm5.md`, with 14 subtracted from
+each y-coordinate to remove its extra top margin. Power remains
+`[132, 0, 216, 44]`. The names are `menu`, `clear`, `up`, `down`, top power
+named `end`, `0`–`9`, `star`, `hash` (17 total).
 This is the single-Navi-key arrangement, not the 3410's two selection keys.
 `end` is the current DCT3 power-key name, not a drawn red call-end key.
 
@@ -69,9 +72,8 @@ This is the single-Navi-key arrangement, not the 3410's two selection keys.
 
 Idle has no key illumination. Pressed keys darken and their faces appear
 slightly recessed; `lit` illuminates only legends and small key gaps. The
-first touch rect never becomes visible. The top power key is accessible in
-all states. Its front projection is deliberately exaggerated, not a physical
-extension of the real phone.
+first touch rect never becomes visible. The separate top power touch region
+is accessible in all states, without a front-visible protrusion.
 
 ## Render and checks
 
@@ -81,9 +83,10 @@ Use the existing tool, without changing its format:
 app/shared/render-skin.sh docs/design/nhm6.svg eu.depau.nemu.nhm6-silver NHM-6 '3330 Arctic Silver' screen_frame OUTPUT
 ```
 
-This produces idle, pressed, overlay, lit and `skin.json`. Without an NHM-6
-model in the app, use these sheets for review rather than attaching the skin
-to the wrong model. Its package name is `3330 Arctic Silver`.
+This produces idle, pressed, overlay, lit and `skin.json`. The build and
+built-in picker registry name it `3330 Arctic Silver` for NHM-6. Until the
+NHM-6 model is available, review these sheets rather than attaching the skin
+to the wrong model.
 
 Uniformly scaled comparisons at 900 and 300 px show the narrow lower shell,
 twelve staggered ovals, navy bowl and five holes. The render is flatter and
