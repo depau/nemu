@@ -26,6 +26,35 @@
   --sl-color-hairline: var(--thin);
   --sl-color-hairline-shade: var(--thin);
 }
+/* Dark, with the colours that the app has then. Paper stays light, and so does a page without JavaScript if the system is light. */
+@media screen and (scripting: enabled), screen and (prefers-color-scheme: dark) {
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --ink: #e6ebe6;
+    --paper: #111412;
+    --thin: #3b423d;
+    --soft: #b0b9b1;
+    --bark: #f2b5cf;
+    --forest: #92d5ab;
+    --mint: #2b4a37;
+    --sl-color-gray-1: #dde3dd;
+    --sl-color-gray-2: #ccd3cd;
+    --sl-color-gray-4: #7f8981;
+    --sl-color-gray-6: #262c28;
+    --sl-color-gray-7: #1f2421;
+    --sl-color-black: #1a1e1b;
+    --sl-color-accent: #92d5ab;
+    --sl-color-accent-high: #b9f0cc;
+    --sl-color-text-accent: #92d5ab;
+    --sl-color-text-invert: #0d1f14;
+    --sl-color-bg-nav: #4c2337;
+    --sl-color-bg-inline-code: #262c28;
+    --sl-color-banner-bg: var(--mint);
+    --sl-color-banner-text: var(--ink);
+  }
+  /* The drawings are made for light paper. */
+  :root[data-theme="dark"] :is(.sl-markdown-content img, .diagram > div) { padding: 1rem; border-radius: 1rem; background: #f6fbf7 }
+}
 h1, .sl-markdown-content :is(h1, h2, h3, h4, h5, h6) { font-family: var(--display) }
 .sl-markdown-content img { margin-inline: auto }
 /* A diagram keeps a size in which its text is easy to read, and scrolls if that is wider than the page. */
@@ -33,3 +62,4 @@ h1, .sl-markdown-content :is(h1, h2, h3, h4, h5, h6) { font-family: var(--displa
 .diagram > div { overflow-x: auto }
 .diagram svg { display: block; min-width: var(--least); max-width: 100%; height: auto; margin-inline: auto }
 .diagram text { font-family: var(--text) }
+starlight-theme-select label { --sl-select-width: 7.5em !important } /* room for "System" */

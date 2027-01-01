@@ -24,4 +24,4 @@ The web version of the app, under `app/`, is not part of this build.
 - **Diagrams**: a block with ` ```mermaid ` or ` ```dot ` (Graphviz) in a document becomes a picture in the colours of the site, and one with a fault stops the build. GitHub draws only Mermaid itself. See [src/diagrams.js](src/diagrams.js).
 - **Phones and firmware**: the KDL files and `downloads.json` in [models](../models), the skins in [docs/design](../docs/design). A new phone appears by itself. A new generation of the handbook needs a line in [src/phones.js](src/phones.js).
 - **Start page and download page**: [src/pages](src/pages), with the versions and sizes of `release.json`.
-- **Colours and fonts**: [src/styles/look.css](src/styles/look.css), for all pages.
+- **Colours and fonts**: [src/styles/look.css](src/styles/look.css), for all pages. Only the docs have a dark theme, its colours are in [src/styles/docs.css](src/styles/docs.css).

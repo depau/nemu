@@ -34,11 +34,13 @@ export default defineConfig({
       MarkdownContent: './src/components/docs/MarkdownContent.astro',
       PageFrame: './src/components/docs/PageFrame.astro',
       Sidebar: './src/components/docs/Sidebar.astro',
-      ThemeProvider: './src/components/docs/ThemeProvider.astro',
     },
     disable404Route: true,
     editLink: { baseUrl: 'https://github.com/depau/nemu/edit/main/site/' },
-    expressiveCode: { themes: ['github-light'] },
+    expressiveCode: {
+      themes: ['github-dark', 'github-light'],
+      styleOverrides: { codeBackground: 'var(--sl-color-black)', frames: { terminalBackground: 'var(--sl-color-black)', terminalTitlebarBackground: 'var(--sl-color-gray-6)' } },
+    },
     sidebar: [
       { label: 'Handbook', items: [
         { slug: 'handbook', label: 'About the handbook' },

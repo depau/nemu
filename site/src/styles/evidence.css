@@ -6,7 +6,7 @@
 .mark:hover { box-shadow: 0 0 0 3px var(--mint) }
 .mark:focus-visible { outline: 3px solid var(--bark); outline-offset: 3px }
 .whole { white-space: nowrap }
-.tip { inset: auto 8px 8px; margin: 0 auto; width: max-content; max-width: min(360px, calc(100vw - 16px)); max-height: 60vh; overflow: auto; padding: 12px 16px; border: 2px solid var(--bark); border-radius: 12px; background: #fff; color: var(--ink); box-shadow: 0 4px 16px #17191f26; font: 400 15px/1.45 var(--text); text-align: left; white-space: normal; overflow-wrap: anywhere }
+.tip { inset: auto 8px 8px; margin: 0 auto; width: max-content; max-width: min(360px, calc(100vw - 16px)); max-height: 60vh; overflow: auto; padding: 12px 16px; border: 2px solid var(--bark); border-radius: 12px; background: var(--sl-color-black); color: var(--ink); box-shadow: 0 4px 16px #17191f26; font: 400 15px/1.45 var(--text); text-align: left; white-space: normal; overflow-wrap: anywhere }
 .tip b { display: block; font-weight: 500 }
 @supports (position-area: bottom) {
   .tip { inset: auto; margin: 8px; position-area: bottom; position-try-fallbacks: flip-block }

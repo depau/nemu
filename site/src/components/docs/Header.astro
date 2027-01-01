@@ -1,10 +1,17 @@
 ---
 import Search from 'virtual:starlight/components/Search'
+import ThemeSelect from 'virtual:starlight/components/ThemeSelect'
 import SiteHeader from '../SiteHeader.astro'
 ---
-<SiteHeader><div class="search"><Search /></div></SiteHeader>
+<SiteHeader><div class="search"><Search /></div><div class="theme" slot="end"><ThemeSelect /></div></SiteHeader>
 
 <style>
   .search { display: flex; justify-content: flex-end }
-  @media (min-width: 50rem) { .search { flex: 0 1 15rem } }
+  @media (min-width: 50rem) { .search { flex: 0 1 15rem; min-width: 0 } }
+  /* Only the sign of the theme, and no key for the search, where there is no room. */
+  @media (max-width: 79.99rem) {
+    .theme :global(select) { width: 2.5rem; color: transparent }
+    .theme :global(.caret), .search :global(button > kbd) { display: none }
+  }
+  .theme :global(label) { --sl-label-icon-size: 1rem; color: var(--ink) }
 </style>

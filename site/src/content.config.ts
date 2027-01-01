@@ -2,7 +2,8 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { relative, resolve } from 'node:path'
 import { defineCollection } from 'astro:content'
-import { docsSchema } from '@astrojs/starlight/schema'
+import { i18nLoader } from '@astrojs/starlight/loaders'
+import { docsSchema, i18nSchema } from '@astrojs/starlight/schema'
 import { glob } from 'astro/loaders'
 import { page } from './markdown.js'
 import { generations } from './phones.js'
@@ -41,4 +42,5 @@ export const collections = {
     loader: { ...files, load: context => files.load({ ...context, parseData: entry => context.parseData({ ...entry, data: { ...about(entry.filePath!), ...entry.data } as any }) }) },
     schema: docsSchema(),
   }),
+  i18n: defineCollection({ loader: i18nLoader(), schema: i18nSchema() }),
 }
