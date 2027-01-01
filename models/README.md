@@ -87,6 +87,7 @@ One file for all models. It is part of the program now, and is to come from the 
   "models": {
     "RM-561": {
       "suggested": ["0581007 9.97"],
+      "versions": {"9.97": {"date": "2010-06-18", "note": "What is new about it"}},
       "pages": [{"address": "https://example.org/", "label": "Example, 1 GB, free account"}],
       "sources": [{
         "address": "https://example.org/files/{file}", "label": "free account needed",
@@ -100,6 +101,7 @@ One file for all models. It is part of the program now, and is to come from the 
 ```
 
 - `suggested`: what "Add firmware" shows first, in this order: product code, a space and version, or only the version if there is no code. Each must be in one of the files.
+- `versions`: what is known about a whole version of a model, by its number. `date` is the day the maker finished it, as "2009-06-04"; `note` is one line of what is different about it. Both can be left out, and so can the whole `versions`.
 - `pages`: for looking around. `sources`: where single files are. The name of the file goes to the place of `{file}` in the address, encoded; twice if there is a `?` before it. Only `https://`.
 - `label`: what the user reads beside the name of the host, up to 100 letters. Say whether an account is needed.
 - `account` in a source: `true` if only people with an account there get the files.

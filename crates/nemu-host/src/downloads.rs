@@ -25,9 +25,21 @@ struct Model {
     code: String,
     /// Ids, the first one first.
     suggested: Vec<String>,
+    /// What is known about a whole version, by its number.
+    versions: Vec<Version>,
     /// For a user who wants to look around.
     pages: Vec<Link>,
     files: Vec<Installer>,
+}
+
+/// What stands under every variant of one version. None of it is there for every version.
+struct Version {
+    /// The number of the version, as "7.15".
+    number: String,
+    /// The day the maker finished it, as "2009-06-04".
+    date: Option<String>,
+    /// One line of what is different about it.
+    note: Option<String>,
 }
 
 /// One file, mostly an installer. It has no variants if there is no firmware in it, or if it is damaged.
@@ -70,14 +82,22 @@ fn files() -> impl Iterator<Item = &'static Installer> {
 }
 
 /// `None`: another format, or nothing that can be read.
-fn parse(text: &str) -> Option<Vec<Model>> {
-    let index: Value = serde_json::from_str(text).ok()?;
+fn parse(raw: &str) -> Option<Vec<Model>> {
+    let index: Value = serde_json::from_str(raw).ok()?;
     if index["format"] != FORMAT {
         return None;
     }
+    let day = |v: &Value| text(&v["date"]).filter(|d| d.len() == 10 && d.as_bytes()[4] == b'-' && d.as_bytes()[7] == b'-');
     let model = |(code, v): (&String, &Value)| Model {
         code: code.clone(),
         suggested: texts(&v["suggested"]),
+        versions: v["versions"].as_object().map_or(Vec::new(), |all| {
+            all.iter().map(|(version, v)| Version {
+                number: version.clone(),
+                date: day(v),
+                note: text(&v["note"]),
+            }).collect()
+        }),
         pages: list(&v["pages"]).filter_map(link).collect(),
         files: list(&v["sources"]).flat_map(|source| files_of(source, code)).collect(),
     };
@@ -201,11 +221,13 @@ pub fn known_firmware(model: &str) -> Value {
 }
 
 fn rows(model: &Model) -> Value {
+    let about = |v: &&Variant| model.versions.iter().find(|one| one.number == v.version);
     let row = |(v, i): (&Variant, &Installer)| {
         let id = id(v);
         json!({
             "product": v.product, "version": v.version, "description": v.description, "colour": v.colour(),
             "languages": v.languages, "games": v.games, "suggested": model.suggested.iter().position(|s| *s == id).map_or(0, |at| at + 1),
+            "date": about(&v).and_then(|one| one.date.clone()), "note": about(&v).and_then(|one| one.note.clone()),
             "changed": i.changed.as_ref().map(Changed::to_json), "unpack": i.name.ends_with(".rar"),
             "installer": i.name, "size": i.size, "address": address(&i.source, &i.name), "host": i.source.host(), "label": i.source.label, "account": i.account, "id": id,
         })
@@ -223,7 +245,9 @@ mod tests {
 
     fn index(files: Value) -> Value {
         let source = json!({"address": "https://a.org/x/{file}", "label": "no account", "files": files});
-        json!({"format": 1, "models": {"RM-1": {"suggested": ["02 10.0"], "sources": [source]}}})
+        json!({"format": 1, "models": {"RM-1": {"suggested": ["02 10.0"], "versions": {
+            "10.0": {"date": "2001-02-03", "note": "What is new about it"}, "9.80": {"date": "wrong"}, "8.0": {"date": 9}
+        }, "sources": [source]}}})
     }
 
     #[test]
@@ -236,6 +260,8 @@ mod tests {
         assert_eq!(shown, [["02 10.0", "old.exe", "https://a.org/x/old.exe"], ["01 9.80", "new[1].exe", "https://a.org/x/new%5B1%5D.exe"]]);
         assert_eq!((&rows[0]["suggested"], &rows[1]["suggested"], &rows[0]["languages"]), (&json!(1), &json!(0), &json!(["en", "de"])));
         assert!(models[0].files[2].variants.is_empty() && models[0].files[2].crc == 0xFD);
+        assert_eq!((&rows[0]["date"], &rows[0]["note"]), (&json!("2001-02-03"), &json!("What is new about it")));
+        assert!(rows[1]["date"].is_null() && rows[1]["note"].is_null(), "a wrong date is left out");
     }
 
     #[test]
