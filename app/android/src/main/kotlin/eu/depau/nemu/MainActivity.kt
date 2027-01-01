@@ -132,7 +132,7 @@ class MainActivity : NemuActivity() {
                     PagesScreen(
                         pages, app.phones, ways, null,
                         Modifier.background(MaterialTheme.colorScheme.surface).windowInsetsPadding(edges),
-                        phones = running,
+                        open = running,
                     ) {}
                     askStart?.let { entry ->
                         Ask(

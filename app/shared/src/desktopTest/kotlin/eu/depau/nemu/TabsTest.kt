@@ -1,8 +1,10 @@
 package eu.depau.nemu
 
 import androidx.compose.ui.test.ComposeUiTest
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -21,12 +23,14 @@ class TabsTest {
     private val log = mutableListOf<String>()
     private lateinit var pages: Pages
 
+    private var open = emptyList<RunningPhone>()
+
     private fun show(first: Page, test: suspend ComposeUiTest.() -> Unit) = runComposeUiTest {
         pages = Pages(first, CoroutineScope(Dispatchers.Unconfined), FakePreferences())
         val ways = Ways({ log += "start ${it.id}" }, { log += "open ${it.id}" }, { pages.go(Page.Home) }, { log += "restart ${it.id}" },
             { listOf("/a.bin") }, { listOf<Chosen>(FakeChosen("a.bin")) }, { log += "forget" },
             { name, write -> write("/$name"); true }, { name, _ -> log += "view $name" }, FakePreferences(), Haptics.None, { log += "quick $it" })
-        setContent { NemuTheme { PagesScreen(pages, store, ways, null) {} } }
+        setContent { NemuTheme { PagesScreen(pages, store, ways, null, open = open) {} } }
         waitForIdle()
         test()
     }
@@ -68,5 +72,20 @@ class TabsTest {
         assertEquals(true, pages.back())
         assertEquals(Page.Settings, pages.page)  // a subpage leads back to the tab that opened it
         onNodeWithText("Phones").assertIsDisplayed() // with the tabs back
+    }
+
+    @Test fun aPhoneThatIsOffLeavesTheBarAlsoIfItsScreenIsOpen() {
+        val phones = List(2) { FakePhone() }
+        open = phones.mapIndexed { i, phone -> RunningPhone(phone) { log += "bar $i" } }
+        show(Page.Home) {
+            onAllNodesWithText("Running").assertCountEquals(2)
+            phones[0].status = phones[0].status.copy(state = PhoneState.OFF)
+            onAllNodesWithText("Running").assertCountEquals(1)
+            onNodeWithText("Open").performClick()
+            assertEquals(listOf("bar 1"), log)
+            phones[1].status = phones[1].status.copy(state = PhoneState.OFF)
+            onNodeWithText("Running").assertDoesNotExist()
+            onNodeWithText("Open").assertDoesNotExist()
+        }
     }
 }

@@ -460,10 +460,11 @@ class LocationWays(
 @Composable
 fun PagesScreen(
     pages: Pages, store: Store, ways: Ways, phone: Phone?, modifier: Modifier = Modifier,
-    phones: List<RunningPhone> = emptyList(), running: @Composable () -> Unit,
+    open: List<RunningPhone> = emptyList(), running: @Composable () -> Unit,
 ) {
     val reports = LocalApp.current.reports
     LaunchedEffect(pages.page) { reports?.saw(pages.page) }
+    val phones = open.filter { it.phone.status.state.on } // one that is off can still have its screen open
     // One snackbar for each message, also while a phone runs behind it.
     var told by androidx.compose.runtime.remember { mutableStateOf(emptySet<String>()) }
     androidx.compose.runtime.LaunchedEffect(store.newMessages) {
