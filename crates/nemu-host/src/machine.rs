@@ -558,7 +558,7 @@ impl Machine {
                     machine.advance_clock(lag.take());
                 }
                 machine.set_outputs(true);
-                return Ok(Self { machine: Dct3(Box::new(machine)), internet: Internet::new(settings.internet), started: false, received: u64::MAX, lag });
+                return Ok(Self { machine: Dct3(Box::new(machine)), internet: Internet::with_secure(settings.internet, false, false, None, model.model.clone()), started: false, received: u64::MAX, lag });
             }
         };
         let (flash, clock, sim) = match saved {
