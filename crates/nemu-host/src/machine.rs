@@ -149,6 +149,44 @@ impl AnyMachine {
         }
     }
 
+    /// Has the phone a data connection?
+    fn is_connected(&self) -> bool {
+        match self {
+            Rap(m) => m.is_connected(),
+            Dct3(m) => m.is_connected(),
+        }
+    }
+
+    fn take_packet(&mut self) -> Option<Vec<u8>> {
+        match self {
+            Rap(m) => m.take_packet(),
+            Dct3(m) => m.take_packet(),
+        }
+    }
+
+    /// Has it room for another packet?
+    fn has_packet_room(&self) -> bool {
+        match self {
+            Rap(m) => m.has_packet_room(),
+            Dct3(m) => m.has_packet_room(),
+        }
+    }
+
+    fn send_packet(&mut self, packet: &[u8]) {
+        match self {
+            Rap(m) => m.send_packet(packet),
+            Dct3(m) => m.send_packet(packet),
+        }
+    }
+
+    /// The phone's time since its start.
+    fn duration(&self) -> Duration {
+        match self {
+            Rap(m) => m.duration(m.guest_time()),
+            Dct3(m) => Duration::from_nanos((u128::from(m.guest_time()) * 1_000_000_000 / u128::from(nemu_family_dct3::mad2::CLOCK)) as u64),
+        }
+    }
+
     /// Execute for this long. The error is for the user.
     pub fn run(&mut self, count: u64) -> Result<(), String> {
         let result = match self {
@@ -520,7 +558,7 @@ impl Machine {
                     machine.advance_clock(lag.take());
                 }
                 machine.set_outputs(true);
-                return Ok(Self { machine: Dct3(Box::new(machine)), internet: Internet::new(false), started: false, received: u64::MAX, lag });
+                return Ok(Self { machine: Dct3(Box::new(machine)), internet: Internet::new(settings.internet), started: false, received: u64::MAX, lag });
             }
         };
         let (flash, clock, sim) = match saved {
@@ -596,11 +634,11 @@ impl Machine {
 
     /// Pass on what the phone sends and gets over its data connection. After every run.
     pub fn exchange_packets(&mut self) {
-        let Rap(machine) = &mut self.machine else { return };
+        let machine = &mut self.machine;
         if !machine.is_connected() {
             return self.internet.reset();
         }
-        let now = machine.duration(machine.guest_time());
+        let now = machine.duration();
         while let Some(packet) = machine.take_packet() {
             self.internet.from_phone(now, packet);
         }
