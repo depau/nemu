@@ -19,8 +19,6 @@ const OWN: &str = "http://nemu:81";
 /// With at most 64 parts each, some 5 MB.
 const PAGES: usize = 8;
 const COOKIES: usize = 256;
-/// Wikipedia wants to know who asks.
-const AGENT: &str = "Nemu (https://github.com/depau/nemu)";
 
 struct Page {
     id: String,
@@ -200,7 +198,7 @@ impl Session {
                 _ => return Err(GONE),
             }
         };
-        let mut request = Request { method: "GET".into(), url: picture, headers: vec![("User-Agent".into(), AGENT.into())], body: vec![] };
+        let mut request = Request { method: "GET".into(), url: picture, headers: vec![], body: vec![] };
         let opened = https::open(&mut request, None, way.allowed, https::roots(), way.cancel, Some(&self.cookies));
         let small = opened.and_then(|o| o.whole("GET")).ok().and_then(|(_, _, body)| simple::picture(&body).ok());
         Ok(response("image/jpeg", &small.ok_or("Nemu could not load this picture.")?))

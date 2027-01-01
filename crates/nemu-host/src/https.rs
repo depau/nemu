@@ -16,6 +16,7 @@ const BODY: usize = 4 * 1024 * 1024;
 pub(crate) const LONGEST: usize = HEADER + BODY;
 const TIME: Duration = Duration::from_secs(20);
 const REDIRECTS: usize = 8;
+const USER_AGENT: &str = concat!("Nemu/", env!("CARGO_PKG_VERSION"), " (+https://github.com/depau/nemu)");
 
 #[derive(Default)]
 pub(crate) struct Cancel {
@@ -335,6 +336,9 @@ fn send(request: &Request, stream: &mut dyn Stream) -> io::Result<()> {
     let mut path = request.url.path().to_owned();
     if let Some(query) = request.url.query() { path.push('?'); path.push_str(query); }
     write!(stream, "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nAccept-Encoding: identity\r\nContent-Length: {}\r\n", request.method, path, host, request.body.len())?;
+    if !request.headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("user-agent")) {
+        write!(stream, "User-Agent: {USER_AGENT}\r\n")?;
+    }
     for (name, value) in &request.headers {
         write!(stream, "{name}: ")?;
         stream.write_all(value)?;
@@ -353,7 +357,7 @@ pub(crate) fn stream(mut url: Url, allowed: fn(Ipv4Addr) -> bool, cancel: &Cance
         let path = &url[url::Position::BeforePath..url::Position::AfterQuery];
         let host = &url[url::Position::BeforeHost..url::Position::AfterPort];
         // 1.0: not in chunks
-        stream.write_all(format!("GET {path} HTTP/1.0\r\nHost: {host}\r\nUser-Agent: Nemu\r\nAccept: */*\r\nConnection: close\r\n\r\n").as_bytes())?;
+        stream.write_all(format!("GET {path} HTTP/1.0\r\nHost: {host}\r\nUser-Agent: {USER_AGENT}\r\nAccept: */*\r\nConnection: close\r\n\r\n").as_bytes())?;
         stream.flush()?;
         let mut stream = io::BufReader::new(stream);
         let mut data = Vec::new();
@@ -582,6 +586,23 @@ mod tests {
 
     fn get() -> Request {
         request(b"GET / HTTP/1.1\r\nHost: first.test\r\n\r\n").unwrap().unwrap()
+    }
+
+    #[test]
+    fn requests_identify_nemu_without_replacing_the_phone_identity() {
+        for supplied in [None, Some("Nokia2700c/9.98")] {
+            let mut request = get();
+            if let Some(agent) = supplied {
+                request.headers.push(("uSeR-aGeNt".into(), agent.as_bytes().into()));
+            }
+            let mut wire = io::Cursor::new(Vec::new());
+            send(&request, &mut wire).unwrap();
+            let text = String::from_utf8(wire.into_inner()).unwrap();
+            let agents: Vec<_> = text.lines().filter_map(|line| line.split_once(':'))
+                .filter(|(name, _)| name.eq_ignore_ascii_case("user-agent"))
+                .map(|(_, value)| value.trim()).collect();
+            assert_eq!(agents, vec![supplied.unwrap_or(USER_AGENT)]);
+        }
     }
 
     #[test]

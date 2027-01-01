@@ -214,7 +214,6 @@ fn get(source: &str, allowed: fn(Ipv4Addr) -> bool, cancel: &https::Cancel) -> R
         headers: vec![
             ("Accept".to_owned(), b"*/*".to_vec()),
             ("Accept-Encoding".to_owned(), b"identity".to_vec()),
-            ("User-Agent".to_owned(), b"Nemu/0.1 (+https://github.com/depau/nemu)".to_vec()),
         ],
         body: vec![],
     };
