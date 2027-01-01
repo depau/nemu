@@ -229,6 +229,11 @@ impl Board {
 
     /// It has a browser for WAP, which reaches its gateway by a call of data.
     pub fn wap(&self) -> bool {
+        matches!(self.settings.size, 0x1390 | crate::settings::NHM6)
+    }
+
+    /// It can take the settings for that from a message. The 3330 ignores it \[H, 4.50\].
+    pub fn takes_settings(&self) -> bool {
         self.settings.size == 0x1390
     }
 

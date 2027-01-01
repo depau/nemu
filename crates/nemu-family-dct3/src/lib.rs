@@ -424,7 +424,9 @@ impl Dct3Machine {
 
     /// Put it into a GSM network, before the first [`Dct3Machine::run`].
     pub fn start_network(&mut self, network: Network) {
-        self.hardware.borrow_mut().dsp.radio = Some(Radio::new(network));
+        let hardware = &mut *self.hardware.borrow_mut();
+        hardware.dsp.radio = Some(Radio::new(network));
+        hardware.dsp.configure(&self.board);
     }
 
     /// The time that the network tells: seconds since 1970 in UTC, and the time zone in quarters of
@@ -821,7 +823,7 @@ pub fn mend_unused(board: &Board, flash: &mut [u8]) -> bool {
     settings::mend_unused(settings, board.settings.size, firmware)
 }
 
-/// Give a saved 3410 that Nemu made before 2027-01-03 the settings of its modem, without which its browser gets
+/// Give a saved 3410 that Nemu made before 2027-01-02 the settings of its modem, without which its browser gets
 /// no page. False, and nothing is changed, if it has some.
 pub fn mend_modem(board: &Board, flash: &mut [u8]) -> bool {
     let Some((firmware, settings)) = flash.split_at_mut_checked(board.settings.start) else { return false };

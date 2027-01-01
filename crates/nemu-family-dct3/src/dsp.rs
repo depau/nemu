@@ -88,6 +88,9 @@ impl Dsp {
     pub(crate) fn configure(&mut self, board: &crate::Board) {
         self.ping_pong = board.dsp_ping_pong;
         self.rom = board.dsp_rom;
+        if let Some(radio) = self.radio.as_mut().filter(|_| board.wap()) {
+            radio.cell.take_data();
+        }
     }
 
     /// The phone lets the DSP run. One that wants to know the version of its ROM has put a program

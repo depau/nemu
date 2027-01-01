@@ -92,7 +92,10 @@ pub(crate) fn logo() -> [u8; 0x88] {
 /// A file has a 12-byte header: live flags, kind, instance, 0x55, padding, length, end offset.
 /// Its data is 0x001E, the three-byte network, four unused bytes, the 126-byte bitmap and a pad.
 /// The 3310 has five unused bytes instead. The rest of the catalogue is made by the firmware.
-pub(crate) fn catalog(size: usize) -> Option<[u8; 0xB4]> {
+pub(crate) fn catalog(size: usize) -> Option<Vec<u8>> {
+    if size == NHM6 {
+        return Some(services());
+    }
     if size != 0x1390 {
         return None;
     }
@@ -106,8 +109,47 @@ pub(crate) fn catalog(size: usize) -> Option<[u8; 0xB4]> {
     let picture = logo();
     saved[46..49].copy_from_slice(&picture[..3]);
     saved[53..179].copy_from_slice(&picture[8..134]);
-    Some(saved)
+    Some(saved.into())
 }
+
+/// The storage of a new 3330 with its five sets of settings for Services, as the firmware makes it, but the first
+/// set leads to Nemu's gateway: this phone has no use for an operator's message with them. The firmware adds the
+/// rest, but not what is missing of these \[H, 4.50: an empty phone, and one after the settings were typed in\].
+fn services() -> Vec<u8> {
+    let mut storage = vec![0xFF; 32];
+    storage[..16].copy_from_slice(&[0xF0, 0xF0, 0xFF, 0xF8, 0, 2, b'P', b'M', b'M', 0, 0, 0x11, 0, 0, 0, 1]);
+    (storage[16..18]).fill(0);
+    storage[24..26].copy_from_slice(&[0, 1]);
+    // Like those of the 3410, but the two bytes before the length are the sum of the data, which begins with 3.
+    let mut put = |kind: u8, instance: u8, data: &[u8]| {
+        let data = [&[3], data].concat();
+        let mut record = record(kind, instance.into(), storage.len(), &data);
+        record[6..8].copy_from_slice(&data.iter().map(|&b| u16::from(b)).sum::<u16>().to_be_bytes());
+        storage.extend(record);
+    };
+    // the set that counts
+    put(6, 0, &[1, 0, 0, 0]);
+    for set in 0..5 {
+        // its texts for the start page and the name, and whether it has the first
+        put(7, set, &[1, u8::from(set == 0), 0, 2 * set, 0, 2 * set + 1, 0, 0]);
+        put(9, 30 + 2 * set, &[0, 0, 0, 70 + 6 * set, 0, 71 + 6 * set, 0, 72 + 6 * set]);
+        put(9, 31 + 2 * set, &[0, 0, 0, 73 + 6 * set, 0, 74 + 6 * set, 0, 75 + 6 * set]);
+    }
+    // two ways to connect for each: a text message, or a data call with address, number, user and password
+    for way in 0..10 {
+        put(8, way, &[0, 1, 0, 0]);
+        let text = 10 + 6 * way;
+        put(9, 3 * way, &[0, text, 0, text + 1]);
+        put(9, 3 * way + 1, &[0, 1, 0, 1, 0, text + 2, 0, text + 3, 0, text + 4, 0, text + 5]);
+        put(9, 3 * way + 2, &[0; 4]);
+    }
+    for text in 0..100 {
+        let words = match text { 0 => "http://nemu", 1 => "Nemu", 18 => "10.0.0.1", 19 => "6368", _ => "" };
+        put(10, text, &words.encode_utf16().flat_map(u16::to_be_bytes).collect::<Vec<_>>());
+    }
+    storage
+}
+
 /// A name record of the catalogue, the 0x91 kind: which one of its kind it is, where it is,
 /// whether it is a directory, its parent (0xFFFF the root) and its children [H, v5.06c].
 struct Name { at: usize, instance: u16, dir: bool, parent: u16, children: Vec<u16> }
@@ -524,7 +566,7 @@ pub(crate) fn mend_unused(settings: &mut [u8], size: usize, firmware: &[u8]) -> 
     unused(firmware, size).into_iter().fold(false, |mended, value| fill_erased(settings, size, &[value]) || mended)
 }
 
-/// Give a 3410 from before 2027-01-03 the settings of its [`modem`], if it has none, as [`mend_charging`] does.
+/// Give a 3410 from before 2027-01-02 the settings of its [`modem`], if it has none, as [`mend_charging`] does.
 pub(crate) fn mend_modem(settings: &mut [u8], size: usize, firmware: &[u8]) -> bool {
     size == 0x1390 && fill_erased(settings, size, &modem(firmware))
 }
@@ -550,7 +592,7 @@ pub(crate) fn set_date(journal: &mut [u8], size: usize, local: u64) {
 }
 
 /// The size of the 3330's EEPROM.
-const NHM6: usize = 0x3800;
+pub(crate) const NHM6: usize = 0x3800;
 
 /// Where the 3330 keeps what is at this place in the 3310's EEPROM, up to 0xCC0: four bytes further
 /// on, and from 0x65C on eight \[H, the directories of 5.79 and of the 3330's 4.16 and 4.50\].

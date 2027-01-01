@@ -324,32 +324,17 @@ fn the_power_key_switches_off() {
     assert!(phone.powered_off());
 }
 
-/// The user can fill in a set of settings for Services by hand, and then the browser dials.
+/// Services needs no settings: a new phone goes online when it is asked for its home page. Its other sets are there.
 #[test]
-fn services_dial_with_settings_typed_in() {
+fn services_go_online_at_once() {
     let Some(mut phone) = phone(true) else { return };
-    // Services, Settings, Connection settings, Set 1, Edit, Homepage
-    tap(&mut phone, "menu up menu down down menu menu menu down menu menu");
-    for letter in ["6 6", "3 3", "6", "8 8"] {
-        for key in letter.split(' ') {
-            phone.set_key(key, true);
-            wait(&mut phone, 200);
-            phone.set_key(key, false);
-            wait(&mut phone, 250);
-        }
-        wait(&mut phone, 1500);
-    }
-    tap(&mut phone, "menu");
-    wait(&mut phone, 2000);
-    // Dial-up number 6368, and the next one, IP address 10.0.0.1
-    for keys in ["down down down down menu 6 3 6 8 menu", "down menu 1 0 star 0 star 0 star 1 menu"] {
-        tap(&mut phone, keys);
-        wait(&mut phone, 2000);
-    }
-    // back, Activate, back, Home
-    tap(&mut phone, "clear menu menu");
-    wait(&mut phone, 2000);
-    tap(&mut phone, "clear clear clear clear menu up menu menu");
-    wait(&mut phone, 3000);
-    assert_eq!(phone.with_cell(|cell| cell.take_call()), Some(Some(CallEvent::Dials("6368".into()))), "{}", phone.lcd());
+    // Services, Settings, Connection settings: the first two sets
+    let sets = tap(&mut phone, "menu up menu down down menu menu");
+    assert!(sets.contains("██  █▄  █  ▄▄▄█  █  █  █  █  ██") && sets.contains("▀█▄  ▄█▀█▄ ██▀     ▄▄█▀"), "Nemu and Set 2: {sets}");
+    tap(&mut phone, "clear clear up up menu");
+    wait(&mut phone, 20_000);
+    assert!(phone.is_connected(), "{}", phone.lcd());
+    let packet = phone.take_packet().expect("it asks for the page");
+    assert_eq!((packet[9], &packet[16..20], &packet[22..24]), (17, &[10, 0, 0, 1][..], &9201u16.to_be_bytes()[..]), "WSP to the gateway");
+    assert_eq!((phone.with_cell(|cell| cell.take_call()), phone.reboots()), (Some(None), 0));
 }
