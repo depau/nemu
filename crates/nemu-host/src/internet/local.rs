@@ -268,11 +268,17 @@ mod tests {
         let address = match listener.local_addr().unwrap() { std::net::SocketAddr::V4(a) => a, _ => unreachable!() };
         let handle = std::thread::spawn(move || {
             if let Ok((mut stream, _)) = listener.accept() {
-                let mut data = [0; 4096];
-                let _ = stream.read(&mut data);
+                // To its end, in however many parts it comes: closing with unread data would cut off the answer.
+                let (mut request, mut part) = (Vec::new(), [0; 4096]);
+                while !request.ends_with(b"\r\n\r\n") {
+                    match stream.read(&mut part) {
+                        Ok(n) if n > 0 => request.extend_from_slice(&part[..n]),
+                        _ => return,
+                    }
+                }
                 let _ = stream.write_all(reply.as_bytes());
                 if reply.starts_with("HTTP/1.1 200") { let _ = stream.write_all(&body); }
-                let _ = stream.read(&mut data);
+                let _ = stream.read(&mut part);
             }
         });
         (address, handle)
