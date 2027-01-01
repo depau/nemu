@@ -2114,6 +2114,7 @@ dependencies = [
  "nemu-usb",
  "nusb",
  "pulseaudio",
+ "rand_core",
  "rcgen",
  "rsa",
  "rustix 1.1.7",
@@ -2128,6 +2129,7 @@ dependencies = [
  "url",
  "webpki-roots",
  "windows-sys 0.61.2",
+ "yasna",
  "zeroize",
  "zip",
 ]
