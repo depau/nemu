@@ -370,7 +370,7 @@ fn the_serial_port_answers_an_identify_request() {
     );
     phone.run(3000 * MS).unwrap();
     let out = phone.serial_out(phone.guest_time());
-    let ack = [0x1E, 0x0C, 0x00, 0x7F, 0x00, 0x02, 0xD1, 0x00, 0x00, 0x00, 0xCF, 0x71];
+    let ack = [0x1E, 0x0C, 0x00, 0x7F, 0x00, 0x02, 0xD1, 0x00, 0xCF, 0x71];
     assert!(out.starts_with(&ack), "{out:02X?}");
     let reply = &out[ack.len()..];
     // Its answer: the version, the date, the model and the copyright.

@@ -119,7 +119,8 @@ impl Fbus {
         if !good {
             return;
         }
-        let frame = wire(posted);
+        // some records are longer than their frame
+        let frame = wire(&posted[..HEADER + body]);
         let words = frame.len() / 2;
         if self.sending.len() + words > WORDS {
             return; // the wire is full: a listener that has gone must not stop the phone
