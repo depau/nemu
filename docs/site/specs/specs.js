@@ -135,7 +135,7 @@ const sourceLink = ([path, label]) => element('a', { href: `https://github.com/d
 
 const mapTip = element('div', { id: 'map-tip', role: 'tooltip', hidden: '' })
 document.body.append(mapTip)
-let tipTarget = null, tipPinned = false, tipTimer
+let tipTarget = null, tipPinned = false, tipTimer, tipX = null // where the mouse came in
 function closeTip() {
   clearTimeout(tipTimer)
   tipTarget?.removeAttribute('aria-describedby')
@@ -148,14 +148,16 @@ function placeTip() {
   const box = tipTarget.getBoundingClientRect()
   if (!tipTarget.isConnected || box.bottom < 0 || box.top > innerHeight) return closeTip()
   const width = mapTip.offsetWidth, height = mapTip.offsetHeight
-  const left = Math.max(8, Math.min(box.left + box.width / 2 - width / 2, innerWidth - width - 8))
-  const below = box.bottom + 8
-  const top = below + height <= innerHeight - 8 ? below : Math.max(8, box.top - height - 8)
+  const left = Math.max(8, Math.min((tipX ?? box.left + box.width / 2) - width / 2, innerWidth - width - 8))
+  // It overlaps the button, so that the mouse gets to its links without crossing another area.
+  const below = box.bottom - 6
+  const top = below + height <= innerHeight - 8 ? below : Math.max(8, box.top - height + 6)
   mapTip.style.left = `${left}px`
   mapTip.style.top = `${top}px`
 }
-function openTip(button, region, total, pinned = false) {
+function openTip(button, region, total, pinned = false, x = null) {
   clearTimeout(tipTimer)
+  tipX = x
   tipTarget?.removeAttribute('aria-describedby')
   tipTarget = button
   tipPinned = pinned
@@ -183,7 +185,7 @@ function leaveTip() {
   clearTimeout(tipTimer)
   tipTimer = setTimeout(() => {
     if (!tipPinned && document.activeElement !== tipTarget && !mapTip.contains(document.activeElement) && !mapTip.matches(':hover')) closeTip()
-  }, 120)
+  }, 200)
 }
 mapTip.addEventListener('pointerenter', () => clearTimeout(tipTimer))
 mapTip.addEventListener('pointerleave', leaveTip)
@@ -206,7 +208,11 @@ function regionButton(region, total, attributes, ...children) {
   // The full label remains available even when touch is used with a screen reader.
   const button = element('button', { type: 'button', 'aria-label': words, ...attributes }, ...children)
   button.addEventListener('pointerenter', event => {
-    if (event.pointerType === 'mouse') openTip(button, region, total)
+    if (event.pointerType !== 'mouse' || tipPinned) return
+    clearTimeout(tipTimer)
+    if (tipTarget === button) return
+    // An open one stays for a moment, as the mouse may be on its way to it.
+    tipTimer = setTimeout(() => openTip(button, region, total, false, event.clientX), tipTarget ? 200 : 0)
   })
   button.addEventListener('pointerleave', leaveTip)
   button.addEventListener('focus', () => openTip(button, region, total))
@@ -215,7 +221,7 @@ function regionButton(region, total, attributes, ...children) {
   })
   button.addEventListener('click', () => {
     if (tipTarget === button && tipPinned) closeTip()
-    else openTip(button, region, total, true)
+    else openTip(button, region, total, true, tipTarget === button ? tipX : null)
   })
   return button
 }
@@ -633,11 +639,11 @@ async function show(source, { stem = null, own }) {
       groups.map(group => {
         const inside = parts.filter(part => (kinds[part.kind]?.group ?? OTHER) === group)
         const links = group === 'Firmware' ? phone.links : []
-        return [inside.length || links.length ? element('section', { class: 'group' }, element('h2', {}, group), inside.map(part => section(part, phone)),
+        return inside.length || links.length ? element('section', { class: 'group' }, element('h2', {}, group), inside.map(part => section(part, phone)),
           links.length ? element('section', { class: 'part' }, element('h3', {}, 'Downloads'), element('ul', { class: 'links' }, links.map(link =>
-            element('li', {}, element('a', { href: link.address, rel: 'noreferrer nofollow' }, link.label), ' ', quiet(link.host))))) : null) : null,
-          group === core ? memoryMap(phone) : null]
+            element('li', {}, element('a', { href: link.address, rel: 'noreferrer nofollow' }, link.label), ' ', quiet(link.host))))) : null) : null
       }),
+      memoryMap(phone),
       element('details', { class: 'source', id: 'source' }, element('summary', {}, 'KDL source'), element('pre', { tabindex: '0', 'aria-label': 'KDL source' }, element('code', {}, paint(source, true))))))
   page.hidden = false
   toLine()
