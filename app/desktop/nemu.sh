@@ -16,6 +16,16 @@ cache=${XDG_CACHE_HOME:-$HOME/.cache}/nemu
 mkdir -p -m 700 "$cache" 2>/dev/null
 find "$cache/classes.jsa" -size -20M -delete 2>/dev/null
 
+# Java waits for the window manager to put its windows into frames, and until then ignores the sizes they get. On
+# Wayland only the relatives of GNOME's Mutter have frames for X11 programs. Where there are some, this must not be
+# set: Java would take places inside the frame for places on the screen.
+if [ -n "$WAYLAND_DISPLAY" ]; then
+  case $XDG_CURRENT_DESKTOP in
+    *GNOME* | *Cinnamon* | *Pantheon*) ;;
+    *) export _JAVA_AWT_WM_NONREPARENTING=1 ;;
+  esac
+fi
+
 exec "$dir/lib/runtime/bin/java" \
   -XX:+AutoCreateSharedArchive "-XX:SharedArchiveFile=$cache/classes.jsa" \
   "-Dcompose.application.resources.dir=$dir/lib/app/resources" \
