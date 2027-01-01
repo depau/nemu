@@ -4,6 +4,7 @@ One KDL file for each model of phone. Nemu builds the phone from it. What belong
 
 - [rm561.kdl](rm561.kdl): Nokia 2700 classic
 - [nhm5.kdl](nhm5.kdl): Nokia 3310
+- [nhm6.kdl](nhm6.kdl): Nokia 3330
 - [nhm2.kdl](nhm2.kdl): Nokia 3410
 - [nsm3.kdl](nsm3.kdl): Nokia 8210
 - [downloads.json](downloads.json): where firmware for them can be downloaded, see below
@@ -69,7 +70,7 @@ Names of keys: `0` to `9`, `star`, `hash`, `up`, `down`, `left`, `right`, `centr
 
 ## The family `dct3`
 
-The 3310, 3410 and 8210 share MAD2, CCONT and the DSP transport. Memory sizes, display dimensions,
+The 3310, 3330, 3410 and 8210 share MAD2, CCONT and the DSP transport. Memory sizes, display dimensions,
 key matrix and factory journal location come from the profile. The 3410 is experimental:
 stock v5.06c reaches Insert SIM without a card, or standby and menus with Nemu's SIM.
 Its offline menu navigation is tested. Java, WAP and network services are not yet qualified.

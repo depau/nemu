@@ -113,13 +113,19 @@ No code of these projects is in Nemu. What it knows from them is named where it 
 
 - Link: https://github.com/defteame/ngfxe
 - Licence: MPL-2.0
-- What: phones described as data with evidence for each fact, facts on firmware files and on the 3310, and the design of its translator
+- What: phones described as data with evidence for each fact, facts on firmware files, on the 3310 and, before its manual was read, on the 3330 (its record of NHM-6, read 2027-01-01), and the design of its translator
 
 ### MAME
 
 - Link: https://github.com/mamedev/mame
 - Licence: BSD-3-Clause (the driver `nokia_3310.cpp`)
-- What: registers, keys and clocks of the 3310; the 3410's flash chip and screen size, and where its firmware came from: the ROM set `noki3410` of version 0.224. MAD2 decodes 24 address bits: [`src/mame/nokia/nokia_3310.cpp:625`](https://github.com/mamedev/mame/blob/master/src/mame/nokia/nokia_3310.cpp#L625), `map.global_mask(0x00ffffff)`. The 3410 v5.06c battery callback at `0x3B57F8` uses the tagged pointer `0x0312E55C` for RAM at `0x0012E55C`; its animation counter needs the same alias.
+- What: registers, keys and clocks of the 3310; the place of the 3330's settings, whose ROM set `noki3330` of the same version was compared with Nemu's own (visited 2027-01-01); the 3410's flash chip and screen size, and where its firmware came from: the ROM set `noki3410` of version 0.224. MAD2 decodes 24 address bits: [`src/mame/nokia/nokia_3310.cpp:625`](https://github.com/mamedev/mame/blob/master/src/mame/nokia/nokia_3310.cpp#L625), `map.global_mask(0x00ffffff)`. The 3410 v5.06c battery callback at `0x3B57F8` uses the tagged pointer `0x0312E55C` for RAM at `0x0012E55C`; its animation counter needs the same alias.
+
+### Nokia's service documents
+
+- Link: https://archive.org/download/Nokia_Service_Documents/
+- Licence: copyright Nokia, all rights reserved. Nothing of them is in the repository; visited 2027-01-01
+- What: facts from the service manual and the schematics for the 3310, 3330, 3350 and 3410: the 3330's memories, chips, display and keys
 
 ### MADos
 
