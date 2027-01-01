@@ -223,6 +223,20 @@ mod tests {
     }
 
     #[test]
+    fn another_key_takes_the_place_of_the_old_root() {
+        let mut flash = store(false, true);
+        let old = b"the old certificate".to_vec();
+        let new = b"the new certificate".to_vec();
+        let record = record(NAME);
+        assert_eq!(add_authority(&mut flash, NAME, &old, &record), Some(true));
+        assert_eq!(add_authority(&mut flash, NAME, &new, &record), Some(true));
+        let files = Files::new(&flash).unwrap();
+        assert_eq!(files.file(&PATH).unwrap(), new);
+        let index = files.file(&["predefhiddenfolder", "certificates", "auth", INDEX]).unwrap();
+        assert!(!index.windows(old.len()).any(|w| w == old), "the old root is gone");
+    }
+
+    #[test]
     fn a_full_store_changes_nothing() {
         let mut flash = store(true, true);
         let before = flash.clone();

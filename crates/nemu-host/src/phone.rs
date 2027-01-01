@@ -21,6 +21,7 @@ use serde_json::Value;
 use crate::adapter::{AdapterState, Radio};
 use crate::code;
 use crate::cable::{Cable, End, Plugged};
+use crate::certificates::Authority;
 use crate::complain::complain;
 use crate::device::{Chosen, Shown};
 use crate::files::{answer, Job, Jobs, Part};
@@ -582,10 +583,15 @@ impl Phone {
         });
         let (orders, inbox) = mpsc::channel();
         let storage = Arc::new(storage);
+        // The key is made here, while the phone is only opened, so that starting it is not held up.
+        let authority = matches!(model.board, crate::model::Board::Rap(_))
+            .then(|| Authority::open(storage.folder()).ok())
+            .flatten();
         let runner = Runner {
             model: RefCell::new(model.clone()),
             shared: shared.clone(),
             storage: storage.clone(),
+            authority,
             inbox,
             end: Cell::new(End::Nothing),
             carries: Cell::new(false),
@@ -1003,6 +1009,8 @@ struct Runner {
     model: RefCell<Arc<Model>>,
     shared: Arc<Shared>,
     storage: Arc<Storage>,
+    /// Nemu's own certificate authority, if this phone's model has a store for roots.
+    authority: Option<Authority>,
     inbox: Receiver<Order>,
     /// Where the user has plugged in the cable.
     end: Cell<End>,
@@ -1147,6 +1155,7 @@ impl Runner {
     }
 
     fn boot(&self) -> Result<Ended, String> {
+        let was_off = self.shared.status.lock().unwrap().state == State::Off;
         // `boots` changes the description, and it must not be compared with the start before.
         *self.shared.booted.lock().unwrap() = None;
         self.shared.update(|s| {
@@ -1167,6 +1176,9 @@ impl Runner {
         }
         if let (Board::Dct3(board), Some(saved)) = (&model.board, &mut saved) {
             self.mend_charging(board, saved);
+        }
+        if was_off && settings.https_proxy {
+            if let Some(saved) = saved.as_mut() { self.add_root(saved); }
         }
         *self.shared.booted.lock().unwrap() = Some((settings.clone(), model.clone()));
         *self.model.borrow_mut() = model.clone();
@@ -1200,6 +1212,20 @@ impl Runner {
             self.radio.replace(radio);
         }
         Ok(ended)
+    }
+
+    /// Put Nemu's own root into the phone while it is off, in place of an older one of ours.
+    fn add_root(&self, saved: &mut Saved) {
+        let Some(authority) = &self.authority else { return };
+        let Ok(record) = authority.record() else { return };
+        let certificate = authority.certificate();
+        let mut flash: Arc<[u8]> = saved.flash.clone().into();
+        if nemu_firmware::add_authority(&mut flash, crate::certificates::NAME, &certificate, &record) != Some(true) {
+            return;
+        }
+        if self.storage.save(&flash, &saved.rest, saved.at, &[]).is_ok() {
+            saved.flash = flash.to_vec();
+        }
     }
 
     /// Once: an old 3310 of Nemu's learns to charge. It stays as it is if the copy or the new save fails.

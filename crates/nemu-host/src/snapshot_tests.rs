@@ -1056,3 +1056,76 @@ fn a_snapshot_has_no_private_key() {
     assert!(!file.windows(key.len()).any(|w| w == key), "the key is not in the snapshot");
     phone.close();
 }
+
+/// A start with the secure-pages switch on puts our root in, in place of an older one of ours.
+#[test]
+fn a_start_puts_our_root_in_place_of_an_old_one() {
+    use crate::certificates::{Authority, KEY_FILE, NAME};
+
+    if !rm561_firmware().exists() { return println!("skipped: retail firmware not present"); }
+    let temp = Temp::new("https-root");
+
+    // One start of the real firmware makes the phone's certificate store.
+    let (phone, _) = open_rm561(&temp.0);
+    let until = Instant::now() + Duration::from_secs(60);
+    while !phone.status().state.awake() {
+        assert!(Instant::now() < until, "the 2700 starts: {:?}", phone.status());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    phone.save_state().unwrap();
+    phone.close();
+
+    // The switch was off for that start, so our root is not in the phone yet.
+    let none = Authority::open(&temp.0).unwrap();
+    let none_certificate = none.certificate();
+    let none_record = none.record().unwrap();
+    let storage = Storage::open(&temp.0).unwrap();
+    let mut saved = storage.load().unwrap().unwrap();
+    let mut without: std::sync::Arc<[u8]> = saved.flash.clone().into();
+    assert_eq!(
+        nemu_firmware::add_authority(&mut without, NAME, &none_certificate, &none_record),
+        Some(true),
+        "with the switch off, no root was added",
+    );
+
+    // Put an older root of ours in, as a duplicate or a snapshot from another device would.
+    let old_folder = temp.0.join("old");
+    std::fs::create_dir_all(&old_folder).unwrap();
+    let old = Authority::open(&old_folder).unwrap();
+    let old_certificate = old.certificate();
+    let old_record = old.record().unwrap();
+    let mut flash: std::sync::Arc<[u8]> = saved.flash.clone().into();
+    assert_eq!(nemu_firmware::add_authority(&mut flash, NAME, &old_certificate, &old_record), Some(true));
+    saved.flash = flash.to_vec();
+    storage.save(&saved.flash, &saved.rest, saved.at, &[]).unwrap();
+    drop(storage);
+
+    // A start with the switch on replaces it with the root of this phone's own key.
+    let model = model::known("RM-561").unwrap();
+    let state = Arc::new(OwnerState {
+        settings: Mutex::new(settings()), model: Mutex::new(model.clone()), number: Mutex::new(None), firmware: Mutex::new(None),
+    });
+    state.settings.lock().unwrap().https_proxy = true;
+    let storage = Storage::open(&temp.0).unwrap();
+    let start = Instant::now();
+    let phone = Phone::of(model, storage, Files::default(), Box::new(TestOwner(state))).unwrap();
+    let opened = start.elapsed();
+    phone.start();
+    let until = Instant::now() + Duration::from_secs(60);
+    while !phone.status().state.awake() {
+        assert!(Instant::now() < until, "the 2700 starts again: {:?}", phone.status());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    phone.close();
+    assert!(opened < Duration::from_secs(5), "opening the phone took {opened:?}");
+
+    let new = Authority::open(&temp.0).unwrap();
+    let new_certificate = new.certificate();
+    let new_record = new.record().unwrap();
+    let flash = Storage::open(&temp.0).unwrap().load().unwrap().unwrap().flash;
+    let mut after: std::sync::Arc<[u8]> = flash.clone().into();
+    assert_eq!(nemu_firmware::add_authority(&mut after, NAME, &new_certificate, &new_record), Some(false), "the new root is in the phone");
+    let mut old_copy: std::sync::Arc<[u8]> = flash.clone().into();
+    assert_eq!(nemu_firmware::add_authority(&mut old_copy, NAME, &old_certificate, &old_record), Some(true), "the old root is gone");
+    assert!(temp.0.join(KEY_FILE).exists(), "the key is in the phone's folder");
+}
