@@ -4,7 +4,7 @@
   "models": {
     "RM-561": {
       "note": "Suggested, for different languages: two of 7.15, which shows the time while it sleeps and which the newer ones cannot do; Europe, black, six games; Europe, the newest there; the most games, with German and Turkish; Russian; Arabic and Spanish; and two of 9.98, which is only for Asia: Chinese and Filipino, and Hindi. All were tried on 2026-12-27, the first two on 2027-01-01.",
-      "suggested": ["0587071 7.15", "0579321 7.15", "0590823 9.95", "0581007 9.97", "0589277 9.97", "0591322 9.80", "059G4J0 9.97", "0588537 9.98", "0579811 9.98"],
+      "suggested": ["0590823 9.95", "0587071 7.15", "0581007 9.97", "0589277 9.97", "0591322 9.80", "059G4J0 9.97", "0588537 9.98", "0579811 9.98", "0579321 7.15"],
       "versions": {
         "9.98": {"date": "2010-09-06"},
         "9.97": {"date": "2010-06-18"},
