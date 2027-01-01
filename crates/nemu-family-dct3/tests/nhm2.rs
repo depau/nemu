@@ -630,6 +630,55 @@ fn a_picture_message_arrives_is_shown_and_saved() {
     assert_eq!(phone.reboots(), 0);
 }
 
+/// With the operator's settings saved, a phone goes online as it is asked for its home page. So does one
+/// from before its modem had settings, once it is mended.
+#[test]
+fn a_new_phone_and_a_mended_one_go_online_with_the_operators_settings() {
+    for old in [false, true] {
+        let Some(mut phone) = phone() else { return };
+        if old {
+            let mut flash = phone.flash();
+            const TABLE: [u8; 11] = [0, 0, b'+', b'\r', b'\n', 8, 0, 60, 2, 0, 100];
+            let at = 0x37_0000 + flash[0x37_0000..].windows(11).position(|w| w == TABLE).unwrap();
+            // one byte before the two sets; the sum of the EEPROM is ahead of it
+            let values = &mut flash[at - 1..][..0x63];
+            let less = values.iter().fold(0u8, |sum, v| sum.wrapping_add(0xFF - v));
+            values.fill(0xFF);
+            flash[at - 0x1035 - 5] = flash[at - 0x1035 - 5].wrapping_add(less);
+            let mut used = Dct3Machine::new(Board::nhm2(), &flash);
+            used.insert_fake_sim(None);
+            used.set_first_clock(1_798_461_240);
+            used.run(15_000 * MS).unwrap();
+            let mut flash = used.flash();
+            assert!(nemu_family_dct3::mend_modem(&Board::nhm2(), &mut flash));
+            assert!(!nemu_family_dct3::mend_modem(&Board::nhm2(), &mut flash), "once");
+            phone = Dct3Machine::new(Board::nhm2(), &flash);
+            phone.set_clock(used.clock());
+        }
+        phone.insert_fake_sim(None);
+        if !old {
+            phone.set_first_clock(1_798_461_240);
+        }
+        phone.start_network(nemu_family_dct3::Network::default());
+        phone.with_cell(|cell| cell.send_browser_settings("http://nemu/"));
+        phone.run(20_000 * MS).unwrap();
+        assert_eq!(phone.with_cell(|cell| cell.is_sending()), Some(false));
+        let shown = phone.lcd().to_string();
+        assert!(shown.contains("███     ▄▄▄▄  ▄▄▄▄  ▄██▄ ▄██▄ ▄▄ ▄▄▄▄▄   ▄▄▄▄▄  ▄▄▄▄"), "Service settings received: {shown}");
+        // Options / Save, then Menu / Services / Home
+        tap(&mut phone, "soft_left", 900);
+        tap(&mut phone, "down", 700);
+        tap(&mut phone, "soft_left", 6000);
+        for (key, ms) in [("soft_left", 900), ("up", 900), ("soft_left", 1200), ("soft_left", 20_000)] {
+            tap(&mut phone, key, ms);
+        }
+        assert!(phone.is_connected(), "old: {old}, {}", phone.lcd());
+        let packet = phone.take_packet().expect("it asks for the page");
+        assert_eq!((packet[9], &packet[16..20]), (17, &[10, 0, 0, 1][..]), "UDP to the gateway");
+        assert_eq!(phone.reboots(), 0);
+    }
+}
+
 /// A call goes out, and one comes in.
 #[test]
 fn calls_go_out_and_in() {

@@ -12,6 +12,7 @@
 //! | 0x03 | stop listening |
 //! | 0x0C | at 2 the reference of an access burst, or 0 |
 //! | 0x1B | at 1 the kind of channel, from 2 on a block to send |
+//! | 0x50 | in a call of data: a flag, the kind of channel, a frame of RLP without its check \[H\] |
 //!
 //! | From the DSP | |
 //! |---|---|
@@ -22,10 +23,11 @@
 //! | 0x89 | tuned; 1 for the phone's own channel, but not for speech |
 //! | 0x8A, 0x8F | no cell on this channel; on no other channel |
 //! | 0x8B | 40 channels with their strength |
+//! | 0x9C | in a call of data: kind of channel, 1 if it is damaged, a frame of RLP \[H\] |
 
 use std::collections::VecDeque;
 
-use nemu_gsm::{next_frame, Cell, Channel, Event, Network, Time, Tuned, ARFCN, BSIC, LEVEL};
+use nemu_gsm::{next_frame, ppp::Ppp, rlp, Cell, Channel, Event, Network, Time, Tuned, ARFCN, BSIC, LEVEL};
 
 use crate::mad2::CLOCK;
 
@@ -34,9 +36,11 @@ const SCH: u8 = 0x40;
 const BCCH: u8 = 0x50;
 const CCCH: u8 = 0x60;
 const SDCCH: u8 = 0x80;
-/// Messages on a channel for speech, and that channel itself (dsp_interface.md and network_scouting.md).
+/// Messages on a channel for speech or data, and the two kinds of that channel (dsp_interface.md and
+/// network_scouting.md; that for data \[H\]).
 const FACCH: u8 = 0xB0;
 const TCH: u8 = 0xC1;
+const DATA: u8 = 0xD9;
 
 /// Cycles in a microsecond.
 const CYCLES: u64 = CLOCK / 1_000_000;
@@ -54,6 +58,12 @@ pub(crate) struct Radio {
     waiting: VecDeque<(u64, Vec<u8>)>,
     /// What to tune to, and when.
     tuning: Option<(u64, Tuned)>,
+    /// The link of a call of data. Not saved: the call ends when the phone goes back, see
+    /// [`Radio::disconnect`].
+    #[serde(skip)]
+    link: rlp::Link,
+    #[serde(skip)]
+    pub(crate) ppp: Ppp,
 }
 
 /// A block that was received, in the frame that is over now.
@@ -65,7 +75,7 @@ fn block(kind: u8, frame: u32, data: &[u8]) -> Vec<u8> {
 
 impl Radio {
     pub(crate) fn new(network: Network) -> Self {
-        Radio { cell: Cell::new(network), waiting: VecDeque::new(), tuning: None }
+        Radio { cell: Cell::new(network), waiting: VecDeque::new(), tuning: None, link: rlp::Link::default(), ppp: Ppp::default() }
     }
 
     /// The other end cannot go back with the phone. Drop old blocks and tell the firmware
@@ -73,6 +83,7 @@ impl Radio {
     pub(crate) fn disconnect(&mut self, now: u64) {
         let releasing = self.cell.disconnect();
         self.waiting.clear();
+        (self.link, self.ppp) = Default::default();
         self.tuning = None;
         if !releasing {
             // DOWNLINK_SIGNALLING_FAIL is bodyless. 0x8F ends a power-scan list instead.
@@ -93,6 +104,21 @@ impl Radio {
         if self.waiting.len() < WAITING {
             self.waiting.push_back((at, packet));
         }
+    }
+
+    /// Has the phone a connection for packets?
+    pub(crate) fn is_connected(&self) -> bool {
+        self.cell.data_call() && self.ppp.is_open()
+    }
+
+    /// And room for another one?
+    pub(crate) fn has_packet_room(&self) -> bool {
+        self.is_connected() && self.link.has_room()
+    }
+
+    pub(crate) fn send_packet(&mut self, packet: &[u8]) {
+        self.ppp.send_packet(packet);
+        self.link.write(&self.ppp.take());
     }
 
     fn tune(&mut self, now: u64, tuned: Tuned) {
@@ -119,10 +145,13 @@ impl Radio {
                 }
             }
             // from the one channel of its own to the other
-            0x02 if body.get(8) == Some(&TCH) || body.get(8) == Some(&SDCCH) && self.cell.on_speech() => {
-                let speech = body[8] == TCH;
-                self.cell.change_channel((now + TUNE) / CYCLES, speech);
-                self.send(now + TUNE, [&[0x89, u8::from(!speech)][..], &[0; 7]].concat());
+            0x02 if matches!(body.get(8), Some(&(TCH | DATA))) || body.get(8) == Some(&SDCCH) && self.cell.on_traffic() => {
+                let kind = body[8];
+                self.cell.change_channel((now + TUNE) / CYCLES, kind != SDCCH);
+                if kind == DATA {
+                    (self.link, self.ppp) = Default::default();
+                }
+                self.send(now + TUNE, [&[0x89, u8::from(kind == SDCCH)][..], &[0; 7]].concat());
             }
             0x02 => {
                 let tuned = match body.get(8) {
@@ -149,7 +178,16 @@ impl Radio {
             0x1B => {
                 if let (Some(&(SDCCH | FACCH)), Some(data)) = (body.get(1), body.get(2..).and_then(|b| b.first_chunk())) {
                     self.cell.from_phone(now / CYCLES, Channel::Sdcch, data);
-                    self.cell.assign_speech();
+                    self.cell.assign_channel();
+                }
+            }
+            // [H] NHM-2 v5.42, 0x308044: a flag, the channel and a frame of RLP, whose check is
+            // left to the DSP. The phone sends one for each that it gets.
+            0x50 if body.get(1) == Some(&DATA) => {
+                let Some(frame) = body.get(2..).and_then(|b| b.first_chunk()) else { return true };
+                if let Some(frame) = rlp::decode(&rlp::checked(*frame)) {
+                    self.ppp.hear(&self.link.hear(&frame));
+                    self.link.write(&self.ppp.take());
                 }
             }
             _ => return false,
@@ -169,13 +207,13 @@ impl Radio {
             return Some(packet);
         }
         while let Some(event) = self.cell.to_phone(now / CYCLES) {
-            let speech = self.cell.on_speech();
+            let traffic = self.cell.on_traffic();
             let kind = |channel| match channel {
-                Channel::Sdcch if speech => Some(FACCH),
+                Channel::Sdcch if traffic => Some(FACCH),
                 Channel::Bcch => Some(BCCH),
                 Channel::Ccch => Some(CCCH),
                 Channel::Sdcch => Some(SDCCH),
-                Channel::Sacch | Channel::Packet => None,
+                Channel::Sacch | Channel::Packet | Channel::Tch => None,
             };
             match event {
                 Event::Block { channel, frame, data } => {
@@ -186,6 +224,12 @@ impl Radio {
                     return Some(block(kind, frame, &[&data[..], &[0]].concat()));
                 }
                 Event::Turn(channel) => {
+                    // In a call of data the phone answers each frame of RLP with its own.
+                    if channel == Channel::Tch {
+                        // [H] NHM-2 v5.42, 0x3E3758: the channel, then bit 0 set if the frame
+                        // came damaged. A block 0x80 on this channel is dropped.
+                        return Some([&[0x9C, DATA, 0][..], &self.link.turn()].concat());
+                    }
                     let Some(kind) = kind(channel) else { continue };
                     return Some([&[0x86, kind][..], &[0; 7]].concat());
                 }
@@ -260,6 +304,17 @@ mod tests {
 
         radio.hear(now, 0x03, &[]);
         assert!(until(&mut radio, &mut now, 12 * SECOND).len() <= 1, "it listens no more");
+    }
+
+    /// The first frames of NHM-2 v5.42 on a call of data: it is idle, then asks for the link.
+    #[test]
+    fn answers_the_link_of_a_call_of_data() {
+        let mut radio = Radio::new(Network::default());
+        let said = |flag: u8, header: [u8; 2]| [&[flag, DATA][..], &header, &[0; 28]].concat();
+        assert!(radio.hear(0, 0x50, &said(1, [0xF8, 0x3D])));
+        assert_eq!(radio.link.turn(), rlp::unnumbered(true, false, rlp::NULL));
+        assert!(radio.hear(0, 0x50, &said(0, [0xF9, 0x1F])));
+        assert_eq!(radio.link.turn(), rlp::unnumbered(false, true, rlp::UA));
     }
 
     #[test]

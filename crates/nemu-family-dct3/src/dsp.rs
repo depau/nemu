@@ -105,7 +105,7 @@ impl Dsp {
         // Packets not yet delivered by these connections must not become stale replies.
         self.waiting.retain(|packet| {
             let kind = packet.first().copied().unwrap_or(0) as u8;
-            !(radio && matches!(kind, 0x80 | 0x83 | 0x84 | 0x86 | 0x89..=0x8C | 0x8F)
+            !(radio && matches!(kind, 0x80 | 0x83 | 0x84 | 0x86 | 0x89..=0x8C | 0x8F | 0x9C)
                 || (serial || light) && matches!(kind, 0x8D | 0x8E | infrared::RECEIVED))
         });
         if let Some(radio) = &mut self.radio {

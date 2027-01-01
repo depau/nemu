@@ -227,6 +227,11 @@ impl Board {
         self.settings.size == 0x1390
     }
 
+    /// It has a browser for WAP, which reaches its gateway by a call of data.
+    pub fn wap(&self) -> bool {
+        self.settings.size == 0x1390
+    }
+
     /// It has an editor for ringing tones. The 8210 has none; it takes them only in messages \[H, 5.31\].
     pub fn composer(&self) -> bool {
         self.settings.size != crate::settings::NSM3

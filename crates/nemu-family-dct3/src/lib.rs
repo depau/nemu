@@ -456,6 +456,31 @@ impl Dct3Machine {
         self.hardware.borrow_mut().dsp.radio.as_mut().map(|radio| f(&mut radio.cell))
     }
 
+    /// The next IP packet that the phone sends over its call of data. Between two calls of
+    /// [`Dct3Machine::run`]. The network itself leads nowhere: what becomes of the packets is up
+    /// to the caller.
+    pub fn take_packet(&mut self) -> Option<Vec<u8>> {
+        self.hardware.borrow_mut().dsp.radio.as_mut()?.ppp.take_packet()
+    }
+
+    /// Has the phone a call of data, and an address?
+    pub fn is_connected(&self) -> bool {
+        self.hardware.borrow().dsp.radio.as_ref().is_some_and(Radio::is_connected)
+    }
+
+    /// The same, with room for another packet? The radio is slow.
+    pub fn has_packet_room(&self) -> bool {
+        self.hardware.borrow().dsp.radio.as_ref().is_some_and(Radio::has_packet_room)
+    }
+
+    /// Send the phone an IP packet, to the address [`nemu_gsm::PHONE`] and of at most
+    /// [`nemu_gsm::LONGEST`] octets. An input like a key press.
+    pub fn send_packet(&mut self, packet: &[u8]) {
+        if let Some(radio) = &mut self.hardware.borrow_mut().dsp.radio {
+            radio.send_packet(packet);
+        }
+    }
+
     /// Has the phone registered with the network?
     pub fn is_registered(&self) -> bool {
         self.hardware.borrow().dsp.radio.as_ref().is_some_and(Radio::registered)
@@ -794,6 +819,13 @@ pub fn mend_charging(board: &Board, flash: &mut [u8]) -> bool {
 pub fn mend_unused(board: &Board, flash: &mut [u8]) -> bool {
     let Some((firmware, settings)) = flash.split_at_mut_checked(board.settings.start) else { return false };
     settings::mend_unused(settings, board.settings.size, firmware)
+}
+
+/// Give a saved 3410 that Nemu made before 2027-01-03 the settings of its modem, without which its browser gets
+/// no page. False, and nothing is changed, if it has some.
+pub fn mend_modem(board: &Board, flash: &mut [u8]) -> bool {
+    let Some((firmware, settings)) = flash.split_at_mut_checked(board.settings.start) else { return false };
+    settings::mend_modem(settings, board.settings.size, firmware)
 }
 
 /// Put a file into the Java storage of a phone that is switched off, as its own file writer would:

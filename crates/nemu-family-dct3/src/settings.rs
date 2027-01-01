@@ -427,6 +427,19 @@ fn charging(firmware: &[u8], size: usize) -> Vec<(usize, Vec<u8>)> {
     [(charging_place(size), CALIBRATION.to_vec())].into_iter().chain(parts.into_iter().flatten()).collect()
 }
 
+/// The settings of the modem in a 3410, and where they belong: the one in use, and two sets. The firmware has
+/// them as a table, which it copies only for a service command \[H, v5.06c: 0x308474\]. With erased memory here
+/// the phone offers a data call a link without a window or a second try, and no page ever comes.
+fn modem(firmware: &[u8]) -> Vec<(usize, Vec<u8>)> {
+    const START: [u8; 11] = [0, 0, b'+', b'\r', b'\n', 8, 0, 60, 2, 0, 100];
+    const LINK: [u8; 5] = [1, 61, 61, 48, 6];
+    let table = firmware.windows(0x31).find(|table| table.starts_with(&START) && table[0x29..].starts_with(&LINK));
+    let Some(table) = table else { return Vec::new() };
+    let mut all = vec![(place(firmware, 0xA01, 1, 0x1034), vec![0])];
+    all.extend([(0xA02, 0x1035), (0xA03, 0x1066)].map(|(number, usual)| (place(firmware, number, 0x31, usual), table.to_vec())));
+    all
+}
+
 fn charging_place(size: usize) -> usize {
     // v5.06c's directory 0004 moved four bytes along with the tuning checksum [H].
     if size == 0x1390 { 0x260 } else { CHARGING }
@@ -511,6 +524,11 @@ pub(crate) fn mend_unused(settings: &mut [u8], size: usize, firmware: &[u8]) -> 
     unused(firmware, size).into_iter().fold(false, |mended, value| fill_erased(settings, size, &[value]) || mended)
 }
 
+/// Give a 3410 from before 2027-01-03 the settings of its [`modem`], if it has none, as [`mend_charging`] does.
+pub(crate) fn mend_modem(settings: &mut [u8], size: usize, firmware: &[u8]) -> bool {
+    size == 0x1390 && fill_erased(settings, size, &modem(firmware))
+}
+
 /// Write the date into what [`new_phone`] made, as the user does in "Date setting": the start of
 /// the day on which the power chip counted 0 days, in seconds before the year 2050. After it are the
 /// alarm (none), what the firmware expects in the power chip's registers 0xD and 0xF (its upper
@@ -577,6 +595,9 @@ pub(crate) fn new_phone(size: usize, firmware: &[u8]) -> Vec<u8> {
         eeprom[profiles..][..NHM2_PROFILES.as_flattened().len()].copy_from_slice(NHM2_PROFILES.as_flattened());
         let names = place(firmware, 0x756, 20, 0xD34).min(size - 5 * 20);
         eeprom[names..names + 5 * 20].fill(0);
+        for (at, bytes) in modem(firmware) {
+            eeprom[at..][..bytes.len()].copy_from_slice(&bytes);
+        }
         let identity = eeprom[..0x11C].iter().fold(0u16, |sum, &b| sum.wrapping_add(b.into()));
         eeprom[0x11C..0x120].copy_from_slice(&u32::from(identity).to_be_bytes());
         let tuning = eeprom[0x120..0x154].iter().chain(&eeprom[0x156..0x252])
