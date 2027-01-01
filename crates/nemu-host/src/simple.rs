@@ -1,5 +1,5 @@
 //! A page of today's web as one that an old browser reads well: [`read`] finds what is in it, [`write`] makes HTML of
-//! that, in parts. Another writer can make WML of a [`Document`]. Nothing here opens an address or runs a script.
+//! that, in parts. `wap/pages.rs` makes WML of a [`Document`]. Nothing here opens an address or runs a script.
 //!
 //! Pages are not trusted. What is too much is left out, and the rest is shown.
 use std::borrow::Cow;
@@ -59,7 +59,7 @@ impl Kind {
     }
 
     /// Does it begin on a line of its own?
-    fn is_block(self) -> bool {
+    pub(crate) fn is_block(self) -> bool {
         matches!(self, Kind::Main | Kind::Division | Kind::Paragraph | Kind::Heading(_) | Kind::List(_) | Kind::Item | Kind::Table | Kind::Row | Kind::Pre | Kind::Form)
     }
 
@@ -77,7 +77,7 @@ impl Kind {
     }
 }
 
-type Attributes = Vec<(LocalName, String)>;
+pub(crate) type Attributes = Vec<(LocalName, String)>;
 
 #[derive(Debug)]
 pub(crate) enum Block {
@@ -86,10 +86,10 @@ pub(crate) enum Block {
 }
 
 pub(crate) struct Document {
-    title: String,
-    url: Url,
-    base: Url,
-    blocks: Vec<Block>,
+    pub title: String,
+    pub url: Url,
+    pub base: Url,
+    pub blocks: Vec<Block>,
     /// The places in pages that links on this one name.
     targets: HashSet<String>,
 }
@@ -104,7 +104,7 @@ fn attribute<'a>(tag: &'a Tag, name: &str) -> Option<&'a str> {
     tag.attrs.iter().find(|a| &*a.name.local == name).map(|a| a.value.as_ref())
 }
 
-fn value<'a>(attributes: &'a Attributes, name: &str) -> Option<&'a str> {
+pub(crate) fn value<'a>(attributes: &'a Attributes, name: &str) -> Option<&'a str> {
     attributes.iter().find(|(n, _)| &**n == name).map(|(_, v)| v.as_str())
 }
 
@@ -131,7 +131,7 @@ impl TokenSink for Meta {
     }
 }
 
-fn decode<'a>(bytes: &'a [u8], content_type: &str) -> Cow<'a, str> {
+pub(crate) fn decode<'a>(bytes: &'a [u8], content_type: &str) -> Cow<'a, str> {
     let declared = || {
         let tokenizer = Tokenizer::new(Meta::default(), TokenizerOpts::default());
         let queue = BufferQueue::default();
@@ -169,7 +169,7 @@ struct Building {
     friendly: bool,
 }
 
-fn is_blank(block: &Block) -> bool {
+pub(crate) fn is_blank(block: &Block) -> bool {
     matches!(block, Block::Text(text) if text.trim().is_empty())
 }
 
@@ -326,8 +326,14 @@ pub(crate) fn plain(place: &str) -> String {
     url::form_urlencoded::parse(place.replace('+', "%2B").as_bytes()).next().map_or(String::new(), |(name, _)| name.into_owned())
 }
 
-fn address(base: &Url, target: &str) -> Option<Url> {
+pub(crate) fn address(base: &Url, target: &str) -> Option<Url> {
     base.join(target.trim()).ok().filter(|u| matches!(u.scheme(), "http" | "https") && u.username().is_empty() && u.password().is_none())
+}
+
+pub(crate) fn picture_address(doc: &Document, attributes: &Attributes) -> Option<Url> {
+    // Nemu cannot draw SVG, and a script would replace the others.
+    let usable = |u: &Url| !u.path().ends_with(".svg") && !u.path().contains("placeholder");
+    value(attributes, "src").and_then(|s| address(&doc.base, s)).filter(usable)
 }
 
 fn take_main(blocks: &mut [Block]) -> Option<Vec<Block>> {
@@ -340,6 +346,12 @@ fn take_main(blocks: &mut [Block]) -> Option<Vec<Block>> {
 
 /// None: leave it as it is. It is for old phones already, or it is not HTML, whatever its server says.
 pub(crate) fn read(bytes: &[u8], content_type: &str, url: &Url) -> Option<Document> {
+    let (doc, change) = parse(bytes, content_type, url);
+    change.then_some(doc)
+}
+
+/// Also whether it needs to be changed for an old browser of HTML.
+pub(crate) fn parse(bytes: &[u8], content_type: &str, url: &Url) -> (Document, bool) {
     let began = Instant::now();
     let text = decode(bytes, content_type);
     let page = Frame { name: "".into(), kind: Kind::Main, attributes: vec![], children: vec![], hidden: false };
@@ -354,12 +366,12 @@ pub(crate) fn read(bytes: &[u8], content_type: &str, url: &Url) -> Option<Docume
     }
     tokenizer.end();
     let mut built = tokenizer.sink.0.into_inner();
-    if built.old || !built.any_tag || built.friendly && bytes.len() <= MOBILE { return None; }
+    let change = !built.old && built.any_tag && !(built.friendly && bytes.len() <= MOBILE);
     while built.stack.len() > 1 { built.close(); }
-    let mut blocks = built.stack.pop()?.children;
+    let mut blocks = built.stack.pop().map_or(vec![], |page| page.children);
     let blocks = take_main(&mut blocks).unwrap_or(blocks);
     let base = built.base.and_then(|b| address(url, &b)).unwrap_or_else(|| url.clone());
-    Some(Document { title: built.title.trim().to_owned(), url: url.clone(), base, blocks, targets: built.targets })
+    (Document { title: built.title.trim().to_owned(), url: url.clone(), base, blocks, targets: built.targets }, change)
 }
 
 fn escape_into(c: char, out: &mut String) {
@@ -559,9 +571,7 @@ impl<F: FnMut(&Url, Kind) -> Option<String>> Writer<'_, F> {
                 }
                 Kind::Picture => {
                     let alt = value(attributes, "alt").unwrap_or_default();
-                    // Nemu cannot draw SVG, and a script would replace the others.
-                    let usable = |u: &Url| !u.path().ends_with(".svg") && !u.path().contains("placeholder");
-                    match value(attributes, "src").and_then(|s| address(&self.doc.base, s)).filter(usable).and_then(|u| (self.rewrite)(&u, kind)) {
+                    match picture_address(self.doc, attributes).and_then(|u| (self.rewrite)(&u, kind)) {
                         Some(to) => self.element(format!("<img src=\"{}\" alt=\"{}\">", escape(&to), escape(alt)), "", &[], pre)?,
                         None => self.text(alt, false)?,
                     }
@@ -605,6 +615,13 @@ pub(crate) fn write(doc: &Document, part: &str, rewrite: &mut impl FnMut(&Url, K
 
 /// A picture that fits on the display, as JPEG. The first one if it moves.
 pub(crate) fn picture(bytes: &[u8]) -> image::ImageResult<Vec<u8>> {
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 65).encode_image(&shrink(bytes, SHOWN)?)?;
+    Ok(out)
+}
+
+/// A picture that is at most as large as `size`.
+pub(crate) fn shrink(bytes: &[u8], size: (u32, u32)) -> image::ImageResult<image::RgbImage> {
     let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(PIXELS);
@@ -612,16 +629,14 @@ pub(crate) fn picture(bytes: &[u8]) -> image::ImageResult<Vec<u8>> {
     limits.max_alloc = Some(PIXEL_BYTES);
     reader.limits(limits);
     let mut whole = reader.decode()?;
-    if whole.width() > SHOWN.0 || whole.height() > SHOWN.1 { whole = whole.thumbnail(SHOWN.0, SHOWN.1); }
+    if whole.width() > size.0 || whole.height() > size.1 { whole = whole.thumbnail(size.0, size.1); }
     // what is transparent is white, as the page is
     let mut small = whole.into_rgba8();
     for p in small.pixels_mut() {
         let a = u16::from(p[3]);
         for c in 0..3 { p[c] = ((u16::from(p[c]) * a + 255 * (255 - a)) / 255) as u8; }
     }
-    let mut out = Vec::new();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 65).encode_image(&image::DynamicImage::ImageRgba8(small).into_rgb8())?;
-    Ok(out)
+    Ok(image::DynamicImage::ImageRgba8(small).into_rgb8())
 }
 
 #[cfg(test)]

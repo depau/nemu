@@ -36,6 +36,7 @@ mod https;
 mod legacy_tls;
 mod certificates;
 mod simple;
+mod wap;
 mod web;
 #[cfg(test)]
 mod fuzz;

@@ -227,6 +227,12 @@ fn get(source: &str, allowed: fn(Ipv4Addr) -> bool, cancel: &https::Cancel) -> R
     }
 }
 
+/// A listed file, as the phone is to get it.
+pub(crate) fn file(ask: &crate::home::Ask, allowed: fn(Ipv4Addr) -> bool, cancel: &https::Cancel) -> Result<Vec<u8>, &'static str> {
+    let body = get(ask.source(), allowed, cancel)?;
+    Ok(if ask.jad() { rewrite_jad(&body, ask.target()) } else { body })
+}
+
 /// The download is answered, with the header the phone keeps it by, and the description is
 /// fixed to point at Nemu, and not at its maker.
 fn answer_file(ask: &crate::home::Ask, body: &[u8]) -> Vec<u8> {

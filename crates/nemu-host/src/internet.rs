@@ -26,6 +26,7 @@ use smoltcp::socket::tcp::{self, Socket, SocketBuffer};
 use smoltcp::time::Instant;
 use smoltcp::wire::{HardwareAddress, IpAddress, IpCidr, IpListenEndpoint, IpProtocol, Ipv4Packet, Ipv4Repr, TcpPacket, UdpPacket, UdpRepr};
 
+use crate::wap::{self, Gateway};
 use crate::web::{Session, Way};
 use crate::certificates::Authority;
 use crate::https::{CertificateFault, SecureError};
@@ -63,7 +64,7 @@ const ANSWERS: usize = 32;
 /// How long the other side may take to pick up, and either side to say nothing at all.
 const PICK_UP: Duration = Duration::from_secs(20);
 const SILENCE: Duration = Duration::from_secs(300);
-mod local;
+pub(crate) mod local;
 use crate::if_addrs;
 use crate::phones::Centre;
 
@@ -283,6 +284,8 @@ pub(crate) struct Internet {
     talks: Vec<Talk>,
     /// Answers about names, as packets for the phone.
     answers: (Sender<Answer>, Receiver<Answer>),
+    /// For a browser that does not know the web.
+    wap: Gateway,
     /// One may still come.
     asked: bool,
     /// Each of the [`THREADS`] has a copy.
@@ -325,6 +328,7 @@ impl Internet {
             calls: vec![],
             talks: vec![],
             answers: channel(),
+            wap: Gateway::default(),
             asked: false,
             threads: Arc::default(),
             allowed: is_public,
@@ -337,10 +341,10 @@ impl Internet {
 
     /// The phone's connection has ended: hang up everywhere.
     pub fn reset(&mut self) {
-        if self.asked || !self.calls.is_empty() || !self.talks.is_empty() || !self.wire.to_phone.is_empty() {
+        if self.asked || !self.wap.is_idle() || !self.calls.is_empty() || !self.talks.is_empty() || !self.wire.to_phone.is_empty() {
             let (authority, secure, names, next_name, code) = (self.authority.clone(), self.secure, std::mem::take(&mut self.names), self.next_name, self.code.clone());
             *self = Internet { centre: self.centre.take(), threads: self.threads.clone(), allowed: self.allowed, proxy: self.proxy,
-                authority, secure, names, next_name, web: self.web.clone(), code, ..Internet::new(self.on) };
+                authority, secure, names, next_name, web: self.web.clone(), code, wap: std::mem::take(&mut self.wap).hang_up(), ..Internet::new(self.on) };
         }
     }
 
@@ -361,12 +365,12 @@ impl Internet {
     pub fn switch_off(&mut self) {
         let (authority, secure, names, next_name, code) = (self.authority.clone(), self.secure, std::mem::take(&mut self.names), self.next_name, self.code.clone());
         *self = Internet { centre: self.centre.take(), threads: self.threads.clone(), allowed: self.allowed,
-            authority, secure, names, next_name, code, ..Internet::new(false) };
+            authority, secure, names, next_name, code, wap: std::mem::take(&mut self.wap).hang_up(), ..Internet::new(false) };
     }
 
-    /// A packet from the phone. `now` is the phone's time since its start.
-    pub fn from_phone(&mut self, now: Duration, packet: Vec<u8>) {
-        let now = instant(now);
+    /// A packet from the phone. `time` is the phone's, since its start.
+    pub fn from_phone(&mut self, time: Duration, packet: Vec<u8>) {
+        let now = instant(time);
         let Ok(ip) = Ipv4Packet::new_checked(&packet[..]) else { return };
         if self.wire.to_phone.len() >= ANSWERS || ip.src_addr() != THE_PHONE || ip.more_frags() || ip.frag_offset() != 0 {
             return;
@@ -386,6 +390,8 @@ impl Internet {
                 let (port, to) = (udp.src_port(), SocketAddrV4::new(to, udp.dst_port()));
                 if *to.ip() == NEMU && to.port() == DNS {
                     self.question(port, udp.payload());
+                } else if matches!(to.port(), wap::PLAIN | wap::SESSION) {
+                    self.wap.from_phone(time, port, to, udp.payload(), &self.code, self.on, self.allowed);
                 } else {
                     self.talk(now, port, to, udp.payload());
                 }
@@ -401,6 +407,10 @@ impl Internet {
 
     /// Move what has come in on this computer's sockets. Often, as long as the phone runs.
     pub fn poll(&mut self, now: Duration) {
+        while self.wire.to_phone.len() < PACKETS {
+            let Some((from, port, data)) = self.wap.poll(now) else { break };
+            self.wire.to_phone.push_back(datagram(from, port, &data));
+        }
         let now = instant(now);
         while let Ok(answer) = self.answers.1.try_recv() {
             let addresses = if answer.addresses.is_empty() {
@@ -1576,6 +1586,102 @@ mod tests {
         phone.internet.switch_off();
         assert!(phone.internet.web.is_none());
         assert!(Internet::with_proxy(false, false, true).web.is_none());
+    }
+
+    /// What a 3410 does. Returns what WTP brings, without its headers.
+    fn wap(phone: &mut Phone, id: u8, pdu: &[u8]) -> Vec<u8> {
+        let to = SocketAddrV4::new(NEMU, wap::SESSION);
+        // Class 2, and it knows segments: up to 2800 octets at once.
+        phone.send(to, &[&[0x8A, 0, id, 2, 0x13, 4, 0x0A, 0xF0][..], pdu].concat());
+        let (mut all, mut next) = (vec![], 0);
+        for _ in 0..60_000 {
+            phone.step();
+            for packet in std::mem::take(&mut phone.heard) {
+                assert_eq!(packet[1..3], [0x80, id]);
+                let (segment, data) = match packet[0] >> 3 { 2 => (0, &packet[3..]), 6 => (packet[3], &packet[4..]), 3 => continue, _ => panic!("{packet:x?}") };
+                if segment == next {
+                    all.extend(data);
+                    next = next.wrapping_add(1);
+                }
+                // the end of a group or of all
+                if packet[0] & 6 != 0 { phone.send(to, &[0x98, 0, id, 0x19, segment]); }
+                if packet[0] & 2 != 0 { return all; }
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        panic!("no answer");
+    }
+
+    fn wap_connect(phone: &mut Phone) {
+        // The longest answer is 65535 octets. Accept-Charset: utf-8, and the name of the phone.
+        let reply = wap(phone, 1, b"\x01\x10\x05\x19\x04\x80\x83\xFF\x7F\x81\xEA\xA9Nokia3410/1.0 (05.06)\0");
+        assert_eq!(reply, [2, 1, 0, 0]);
+    }
+
+    /// The status and the headers, and the content.
+    fn wap_get(phone: &mut Phone, id: u8, url: &str) -> (Vec<u8>, Vec<u8>) {
+        assert!(url.len() < 128);
+        let mut answer = wap(phone, id, &[&[0x40, url.len() as u8], url.as_bytes()].concat());
+        let body = answer.split_off(3 + usize::from(answer[2]));
+        (answer, body)
+    }
+
+    #[test]
+    fn a_wap_phone_opens_pages_and_loads_a_program() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = server.local_addr().unwrap();
+        let program: Vec<u8> = (0..48_000u32).map(|i| (i % 251) as u8).collect();
+        let bodies = [("text/html", b"<title>Hi</title><p>A <a href='/x'>page</a>".to_vec()), ("application/java-archive", program.clone())];
+        let worker = thread::spawn(move || bodies.map(|(kind, body)| {
+            let (mut stream, _) = server.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+            let (mut request, mut byte) = (vec![], [0]);
+            while !request.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap() > 0 { request.push(byte[0]); }
+            stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n", body.len()).as_bytes()).unwrap();
+            stream.write_all(&body).unwrap();
+            String::from_utf8(request).unwrap()
+        }));
+        let mut phone = Phone::new(true);
+        phone.internet.code = "NHM-2".into();
+        phone.internet.allowed = |_| true;
+        wap_connect(&mut phone);
+        for home in ["http://nemu/", "http://wap.nemu"] {
+            let (head, body) = wap_get(&mut phone, 2 + home.len() as u8, home);
+            assert_eq!(head, [0x04, 0x20, 3, 0x94, 0x88, 0x80]);
+            let deck = wap::show(&body).unwrap();
+            assert!(deck.starts_with("<wml><card title=\"Nemu\">") && deck.contains("For Nokia 3410.") && deck.contains("http://nemu/games") && deck.contains("http://wap.frogfind.com/"), "{deck}");
+        }
+        let (_, body) = wap_get(&mut phone, 50, "http://nemu/games");
+        assert!(wap::show(&body).unwrap().contains("<a href=\"http://nemu/jad/games/reversi\">jtReversi</a>"));
+        let (_, body) = wap_get(&mut phone, 51, &format!("http://{at}/"));
+        assert!(wap::show(&body).unwrap().contains(&format!("<p>A <a href=\"http://{at}/x\">page</a>")));
+        let (head, body) = wap_get(&mut phone, 52, &format!("http://{at}/a.jar"));
+        assert_eq!(head, [&[0x04, 0x20, 25][..], b"application/java-archive\0"].concat());
+        assert!(body == program);
+        assert!(worker.join().unwrap().iter().all(|request| request.contains("User-Agent: Nokia3410/1.0 (05.06) Nemu")));
+        // what is not public is not asked
+        phone.internet.allowed = |_| false;
+        let (_, body) = wap_get(&mut phone, 53, &format!("http://{at}/"));
+        assert!(wap::show(&body).unwrap().contains("Nemu could not load this page."));
+        phone.internet.switch_off();
+        let (_, body) = wap_get(&mut phone, 54, "http://example.org/");
+        assert!(wap::show(&body).unwrap().contains("switched off"));
+    }
+
+    /// Prints what a 3410 gets for addresses of the real web:
+    /// `WAP='http://nemu/ http://wap.frogfind.com/' cargo test -p nemu-host browse_as_a_3410 -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs the internet"]
+    fn browse_as_a_3410() {
+        let pages = std::env::var("WAP").unwrap_or_else(|_| "http://nemu/ http://wap.frogfind.com/".into());
+        let mut phone = Phone::new(true);
+        phone.internet.code = "NHM-2".into();
+        wap_connect(&mut phone);
+        for (i, url) in pages.split_whitespace().enumerate() {
+            let (head, body) = wap_get(&mut phone, 2 + i as u8, url);
+            println!("\n{url}: {:02x?}, {} octets\n{}", &head[..2], body.len(), wap::show(&body).unwrap_or_else(|| String::from_utf8_lossy(&head[3..]).into_owned()));
+            if let Ok(folder) = std::env::var("WAP_OUT") { std::fs::write(format!("{folder}/{i}.wmlc"), &body).unwrap(); }
+        }
     }
 
     #[test]

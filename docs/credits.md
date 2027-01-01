@@ -403,6 +403,24 @@ No code of these projects is in Nemu. What it knows from them is named where it 
 - Licence: none stated for the picture
 - What: size, proportions and colours of `docs/design/rm495.svg`, drawn independently
 
+### WAP Forum specifications
+
+- Link: https://www.openmobilealliance.org/specifications/affiliates/wap-forum
+- Licence: to be read and implemented, copyright Wireless Application Protocol Forum, Ltd.
+- What: WSP (WAP-230), WTP (WAP-224), WBXML (WAP-192), WML (WAP-191) and WBMP (WAP-237), after which the gateway for the 3410 was written: `crates/nemu-host/src/wap.rs` and `wap/`. Two tests use examples from them
+
+### Kannel
+
+- Link: https://www.kannel.org/
+- Licence: Kannel Software License 1.0, like Apache-1.1 and not compatible with the GPL
+- What: only looked at for how a gateway writes a `$` in a compiled page. No code was taken
+
+### libwbxml
+
+- Link: https://github.com/libwbxml/libwbxml
+- Licence: LGPL-2.1-or-later
+- What: its `wbxml2xml` read the pages that the gateway makes, as a check. It is not in Nemu
+
 ### LegacyProxy
 
 - Link: https://github.com/zenwheel/legacyproxy
