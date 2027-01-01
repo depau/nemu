@@ -642,7 +642,7 @@ impl Dct3Machine {
     /// Bytes that the other end of the serial cable says came from it, at the phone's cycle
     /// `now`. Without a cable they are lost.
     pub fn serial_in(&mut self, bytes: &[u8], now: u64) {
-        self.hardware.borrow_mut().dsp.fbus.as_mut().map(|fbus| fbus.feed(bytes, now));
+        self.hardware.borrow_mut().dsp.serial_in(bytes, now);
     }
 
     /// The bytes that the phone has put on the serial wire by the cycle `now`.

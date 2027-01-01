@@ -130,6 +130,14 @@ impl Dsp {
         }
     }
 
+    /// Bytes came over the serial cable. Without a network nothing else makes the DSP look.
+    pub(crate) fn serial_in(&mut self, bytes: &[u8], now: u64) {
+        if let Some(fbus) = &mut self.fbus {
+            fbus.feed(bytes, now);
+            self.due = self.due.min(fbus.next().unwrap_or(u64::MAX));
+        }
+    }
+
     /// The phone wrote to the interface at 0x30000.
     pub(crate) fn command(&mut self, value: u16) {
         if value & 4 != 0 {
