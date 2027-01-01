@@ -277,7 +277,7 @@ private fun Connection(cable: CableState) {
     val connected = status.cable == Cable.CONNECTED
     SignLine(
         if (none) Icons.Info else if (connected) Icons.Dot else null, if (none) scheme.onSurfaceVariant else scheme.primary,
-        AnnotatedString(cable.said), MaterialTheme.typography.titleSmall, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        AnnotatedString(cable.said), MaterialTheme.typography.labelLarge, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
     )
     if (none) Dim("Connect to Wi-Fi to use a computer.")
     val now = addresses.find { it.address == status.lent?.address }.takeUnless { none }

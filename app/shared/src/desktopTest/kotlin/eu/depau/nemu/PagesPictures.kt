@@ -16,7 +16,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 
-/** Writes a picture of each page to `build/pictures`, to look at. */
+/** Writes two pictures of each page, light and dark, to `build/pictures`, to look at. */
 @OptIn(ExperimentalTestApi::class)
 class PagesPictures {
     private val can = RM561.can + "headset"
@@ -32,7 +32,11 @@ class PagesPictures {
         Message("b", "345678", "Nokia 3310", "28 Dec · 09:02", "tune", "Ode to Joy"),
     )
 
-    private fun draw(name: String, page: Page, width: Int, height: Int, text: Float = 1f, setup: (FakeStore, Pages) -> Unit = { _, _ -> }, change: (FakeStore) -> Unit = {}, sent: Boolean = false, tap: String? = null, oldPhone: Boolean = false, piano: Boolean = false) = runDesktopComposeUiTest(width, height) {
+    private fun draw(name: String, page: Page, width: Int, height: Int, text: Float = 1f, setup: (FakeStore, Pages) -> Unit = { _, _ -> }, change: (FakeStore) -> Unit = {}, sent: Boolean = false, tap: String? = null, oldPhone: Boolean = false, piano: Boolean = false) {
+        for (look in listOf(Look.LIGHT, Look.DARK)) draw("$name-${look.name.lowercase()}", look, page, width, height, text, setup, change, sent, tap, oldPhone, piano)
+    }
+
+    private fun draw(name: String, look: Look, page: Page, width: Int, height: Int, text: Float, setup: (FakeStore, Pages) -> Unit, change: (FakeStore) -> Unit, sent: Boolean, tap: String?, oldPhone: Boolean, piano: Boolean) = runDesktopComposeUiTest(width, height) {
         val store = if (oldPhone) FakeStore(old, snake) else FakeStore(snake, old)
         val entry = if (oldPhone) old else snake
         val phone = FakePhone(model = entry.model).apply {
@@ -64,7 +68,7 @@ class PagesPictures {
         setup(store, pages)
         setContent {
             CompositionLocalProvider(LocalDensity provides Density(1f, text)) {
-                NemuTheme { PagesScreen(pages, store, ways, null) {
+                NemuTheme(look) { PagesScreen(pages, store, ways, null) {
                     PhoneScreen(screen, NoSkins, { !piano || it.width >= 800.dp }, {}, {}, {}, {}, null, { _, _ -> true }, live = { hardware -> LiveCards(store.all[0], phone, pages, store, hardware) })
                 } }
             }

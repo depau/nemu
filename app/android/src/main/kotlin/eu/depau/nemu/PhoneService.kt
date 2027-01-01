@@ -72,7 +72,7 @@ class Notifications(private val context: Context) {
     fun notice(phone: String, name: String, text: String) = manager.notify(noticeId(slot(phone)), about(RUNNING, name, text, phone).build())
 }
 
-private const val COLOUR = 0xFF9ECAFC.toInt()
+private const val COLOUR = 0xFF286A48.toInt()
 
 private fun button(label: String, does: PendingIntent) = Notification.Action.Builder(null as Icon?, label, does).build()
 

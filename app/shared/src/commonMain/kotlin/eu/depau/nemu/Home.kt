@@ -21,6 +21,8 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -75,6 +77,13 @@ fun Home(pages: Pages, store: Store, ways: Ways) {
     }
 }
 
+/** All cards are pink, and that of a phone that is on a little more. */
+internal fun ColorScheme.card(on: Boolean) = when {
+    isDark -> if (on) secondaryContainer else onSecondary
+    on -> secondaryFixedDim
+    else -> secondaryContainer
+}
+
 @Composable
 private fun PhoneCard(entry: Entry, pages: Pages, store: Store, ways: Ways, modifier: Modifier) {
     val scheme = MaterialTheme.colorScheme
@@ -83,9 +92,9 @@ private fun PhoneCard(entry: Entry, pages: Pages, store: Store, ways: Ways, modi
     val on = status.state.on
     val skins = store.skins(entry.model)
     Surface(
-        modifier.fillMaxWidth(), RoundedCornerShape(12.dp), if (on) scheme.secondaryContainer else scheme.surfaceContainer,
-        contentColor = scheme.onSurface,
+        modifier.fillMaxWidth(), RoundedCornerShape(12.dp), scheme.card(on), contentColor = scheme.onSurface,
     ) {
+        val text = ButtonDefaults.textButtonColors(contentColor = scheme.onPrimaryContainer) // the other green is too light on pink
         Row(Modifier.padding(16.dp, 16.dp, 12.dp, 12.dp), Arrangement.spacedBy(16.dp)) {
             Box(Modifier.heightIn(min = 152.dp)) {
                 SmallPhone(allSkins(skins).find { it.id == entry.skin }, skins::preview, 64.dp, phone.takeIf { on })
@@ -103,7 +112,7 @@ private fun PhoneCard(entry: Entry, pages: Pages, store: Store, ways: Ways, modi
                         Icons.Error, scheme.error, AnnotatedString("Its model file is missing."), MaterialTheme.typography.bodyMedium,
                         Modifier.padding(top = 8.dp),
                     )
-                    TextButton({ pages.addModelFile(store, ways) {} }) { Text("Add a model file") }
+                    TextButton({ pages.addModelFile(store, ways) {} }, colors = text) { Text("Add a model file") }
                 }
                 val problem = status.startError?.let { "The phone could not start: $it." } ?: status.saveError?.let { "Could not save: $it." }
                 if (problem != null) SignLine(
@@ -115,10 +124,11 @@ private fun PhoneCard(entry: Entry, pages: Pages, store: Store, ways: Ways, modi
                     if (on) Button({ ways.open(entry) }, Modifier.semantics { contentDescription = "Open ${entry.name}" }) { Text("Open") }
                     else FilledTonalButton(
                         { ways.start(entry) }, Modifier.semantics { contentDescription = "Start ${entry.name}" }, entry.canStart,
+                        colors = ButtonDefaults.filledTonalButtonColors(scheme.primaryContainer, scheme.onPrimaryContainer),
                     ) { Text("Start") }
                     TextButton(
                         { pages.go(Page.PhoneSettings(entry.id)) },
-                        Modifier.semantics { contentDescription = "Phone settings of ${entry.name}" },
+                        Modifier.semantics { contentDescription = "Phone settings of ${entry.name}" }, colors = text,
                     ) { Text("Phone settings") }
                 }
             }

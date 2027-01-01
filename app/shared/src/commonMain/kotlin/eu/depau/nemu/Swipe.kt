@@ -99,7 +99,7 @@ internal fun Modifier.swipe(keypad: Keypad) = composed {
         // Dark below bright, so that it shows on every picture.
         for ((width, colour) in listOf(4.dp to Color.Black.copy(alpha = 0.5f), 2.dp to Color.White))
             drawCircle(colour, radius, middle, style = Stroke(width.toPx()))
-        if (key != null) for ((width, colour) in listOf(8.dp to Color.Black.copy(alpha = 0.5f), 5.dp to Color(0xFF9ECAFC))) drawArc(
+        if (key != null) for ((width, colour) in listOf(8.dp to Color.Black.copy(alpha = 0.5f), 5.dp to darkColours.primary)) drawArc(
             colour, DIRECTIONS.indexOf(key) * 90f - 42, 84f, false, middle - Offset(radius, radius), Size(radius * 2, radius * 2),
             style = Stroke(width.toPx(), cap = StrokeCap.Round),
         )

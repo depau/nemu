@@ -1,6 +1,7 @@
 package eu.depau.nemu
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -35,6 +36,12 @@ fun Settings(pages: Pages, store: Store, ways: Ways) = SettingsPage("Settings", 
     var quick by remember { mutableStateOf(preferences.boolean(QUICK_START, false)) }
     var showKeys by remember { mutableStateOf(false) }
     val haptics = ways.haptics
+    PageGroup("Appearance") {
+        Column(Modifier.selectableGroup()) {
+            for (look in Look.entries) Option(look.label, look == preferences.look) { preferences.look = look }
+        }
+        if (systemScheme(false) != null) Toggle("System colours", null, preferences.systemColours) { preferences.systemColours = it }
+    }
     PageGroup("Keys and display") {
         if (haptics.there) Toggle("Key vibration", null, vibrates) {
             vibrates = it

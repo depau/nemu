@@ -19,11 +19,9 @@ import android.util.Rational
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.WindowManager
-import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.ReportDrawnWhen
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -54,7 +52,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.Constraints
@@ -341,13 +338,14 @@ class PhoneActivity : NemuActivity() {
                 launch { listen() }
             }
         }
-        val clear = SystemBarStyle.dark(Color.Transparent.toArgb())
-        enableEdgeToEdge(clear, clear)
+        bars(true)
         volumeControlStream = android.media.AudioManager.STREAM_MUSIC
         val start = savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0 && intent.action == START
         app.scope.launch { ensure(start) }
         setContent {
-            NemuTheme {
+            NemuTheme(app.preferences.look, app.preferences.systemColours) {
+                val dark = pages.page == Page.Running || MaterialTheme.colorScheme.isDark
+                LaunchedEffect(dark) { bars(dark) }
                 val open = app.opened(phoneId)
                 val phone = open?.phone
                 val screen = remember(phone) {
@@ -423,7 +421,8 @@ class PhoneActivity : NemuActivity() {
         var docks by remember { mutableStateOf(width >= 600) }
         if (!small) docks = width >= 600
         val edges = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
-        PagesScreen(pages, app.phones, ways, phone, Modifier.background(Color.Black).windowInsetsPadding(edges)) {
+        val around = if (pages.page == Page.Running) Color.Black else MaterialTheme.colorScheme.surface
+        PagesScreen(pages, app.phones, ways, phone, Modifier.background(around).windowInsetsPadding(edges)) {
             if (screen == null) return@PagesScreen
             ReportDrawnWhen { screen.drawn } // so that Android learns what to prepare for a start
             WithControls(controls!!, screen) {

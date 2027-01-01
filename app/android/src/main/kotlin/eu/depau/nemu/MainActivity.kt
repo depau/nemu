@@ -1,5 +1,6 @@
 package eu.depau.nemu
 
+import android.app.UiModeManager
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -9,10 +10,8 @@ import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.MotionEvent
-import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -33,8 +32,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
 import androidx.core.content.IntentCompat
 import androidx.core.content.edit
 import kotlinx.coroutines.Dispatchers
@@ -92,8 +89,7 @@ class MainActivity : NemuActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         controllers.listen(true)
-        val clear = SystemBarStyle.dark(Color.Transparent.toArgb())
-        enableEdgeToEdge(clear, clear)
+        bars(resources.configuration.isNightModeActive)
         app.scope.launch { app.setUp(intent.getBooleanExtra("jit", true)) }
         linkOf(intent)
         if (savedInstanceState == null) {
@@ -101,7 +97,20 @@ class MainActivity : NemuActivity() {
             shareOf(intent)
         }
         setContent {
-            NemuTheme {
+            val look = app.preferences.look
+            // Then Android draws the app's start as the app itself.
+            if (Build.VERSION.SDK_INT >= 31) LaunchedEffect(look) {
+                getSystemService(UiModeManager::class.java).setApplicationNightMode(
+                    when (look) {
+                        Look.SYSTEM -> UiModeManager.MODE_NIGHT_AUTO
+                        Look.LIGHT -> UiModeManager.MODE_NIGHT_NO
+                        Look.DARK -> UiModeManager.MODE_NIGHT_YES
+                    },
+                )
+            }
+            NemuTheme(look, app.preferences.systemColours) {
+                val dark = MaterialTheme.colorScheme.isDark
+                LaunchedEffect(dark) { bars(dark) }
                 WithApp(app.about, app.preferences) {
                     val scope = rememberCoroutineScope()
                     var askStart by remember { mutableStateOf<Entry?>(null) }

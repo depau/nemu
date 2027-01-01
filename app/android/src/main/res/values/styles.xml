@@ -1,6 +1,10 @@
 <resources>
-    <!-- Black until the first picture is there. -->
-    <style name="App" parent="android:Theme.Material.NoActionBar">
+    <!-- Until the first picture is there. -->
+    <style name="App" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/surface</item>
+    </style>
+    <!-- Around a phone everything is black. -->
+    <style name="Phone" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@android:color/black</item>
     </style>
 </resources>

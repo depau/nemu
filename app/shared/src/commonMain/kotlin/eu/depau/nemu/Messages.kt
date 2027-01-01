@@ -359,7 +359,7 @@ internal fun SendingCard(card: Sending, paused: Boolean = false, resume: () -> U
     Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
         Row(Modifier.padding(start = 16.dp, top = 8.dp, end = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("${card.name} → ${card.phone}", style = MaterialTheme.typography.titleSmall)
+                Text("${card.name} → ${card.phone}", style = MaterialTheme.typography.labelLarge)
                 when {
                     // there is no limit on how long it waits while the phone rests or is paused
                     paused -> Text("The phone is paused.")
@@ -407,7 +407,7 @@ private fun FileRow(message: Message, size: Long, problem: String? = null) =
 /** A multimedia message: subject and texts, then each part. A picture that cannot be decoded is a line instead. */
 @Composable
 private fun Multimedia(message: Message, parts: List<Attachment>?) {
-    if (message.subject.isNotEmpty()) Text(message.subject, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleSmall)
+    if (message.subject.isNotEmpty()) Text(message.subject, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.labelLarge)
     if (message.text.isNotEmpty()) Text(message.text, Modifier.padding(vertical = 8.dp))
     parts?.forEach { part ->
         when (part) {

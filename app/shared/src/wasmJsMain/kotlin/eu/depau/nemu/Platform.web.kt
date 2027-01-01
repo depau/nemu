@@ -4,6 +4,7 @@ import org.jetbrains.skia.ImageInfo
 import org.jetbrains.skia.ColorType
 import org.jetbrains.skia.ColorAlphaType
 import org.jetbrains.skia.Bitmap
+import androidx.compose.material3.ColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -20,6 +21,10 @@ import org.jetbrains.skia.Image
 import org.jetbrains.skia.Rect
 import org.jetbrains.skia.SamplingMode
 import org.jetbrains.skia.Surface
+
+/** A browser does not tell them. */
+@Composable
+actual fun systemScheme(dark: Boolean): ColorScheme? = null
 
 actual fun Modifier.excludeSystemGestures() = this
 

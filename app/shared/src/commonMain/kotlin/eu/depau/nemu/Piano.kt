@@ -211,6 +211,9 @@ internal fun PianoScreen(phone: Phone, pad: PianoPad, gone: () -> Unit) {
     }
 }
 
+/** The white keys are white in either look. */
+private val White = Color(0xFFF0F1ED)
+
 /** One octave. [sent] holds the notes being sent now. */
 @Composable
 fun Piano(label: String, sent: Set<String>, modifier: Modifier = Modifier, enabled: Boolean = true, onNote: (String) -> Unit) {
@@ -221,15 +224,16 @@ fun Piano(label: String, sent: Set<String>, modifier: Modifier = Modifier, enabl
                 val white = RoundedCornerShape(bottomStart = 8.dp, bottomEnd = 8.dp)
                 Box(
                     Modifier.weight(1f).fillMaxHeight().clip(white)
-                        .background(if (note.name in sent) scheme.primary else scheme.inverseSurface)
+                        .background(if (note.name in sent) scheme.primary else White)
+                        .border(1.dp, scheme.outline, white)
                         .clickable(enabled = enabled, role = Role.Button, onClickLabel = note.description) { onNote(note.name) }
                         .semantics { contentDescription = note.description },
                     contentAlignment = Alignment.BottomCenter,
                 ) {
                     Text(
                         note.name, Modifier.padding(bottom = 8.dp),
-                        color = if (note.name in sent) scheme.onPrimary else scheme.inverseOnSurface,
-                        style = MaterialTheme.typography.titleMedium,
+                        color = if (note.name in sent) scheme.onPrimary else Color.Black,
+                        style = MaterialTheme.typography.bodyLarge,
                     )
                 }
             }

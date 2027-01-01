@@ -187,7 +187,7 @@ internal fun TypingCard(typing: TypingTune, way: List<String>, cancel: () -> Uni
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (typing.done) Icon(Icons.Done, null, tint = MaterialTheme.colorScheme.primary)
                 Text(when { typing.done -> "Save or send it in Options"; typing.active -> typing.tune.name; else -> "Open the composer" },
-                    Modifier.weight(1f).padding(start = if (typing.done) 12.dp else 0.dp), style = MaterialTheme.typography.titleSmall)
+                    Modifier.weight(1f).padding(start = if (typing.done) 12.dp else 0.dp), style = MaterialTheme.typography.labelLarge)
                 if (typing.done) Sign(Icons.Close, "Close", cancel)
                 else TextButton(if (typing.active) typing::stop else cancel) { Text(if (typing.active) "Stop" else "Cancel") }
             }

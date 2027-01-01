@@ -8,6 +8,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.v2.runComposeUiTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -66,7 +67,7 @@ class TabsTest {
     }
 
     @Test fun aTabIsKeptWhileItsSubpagesAreOpen() = show(Page.Settings) {
-        onNodeWithText("Models and firmware").performClick()
+        onNodeWithText("Models and firmware").performScrollTo().performClick()
         assertNotEquals(Page.Settings, pages.page) // a subpage, not a tab, opened and its content replaced the tab
         onNodeWithText("Settings", useUnmergedTree = true).assertDoesNotExist() // no tabs beside a subpage
         assertEquals(true, pages.back())

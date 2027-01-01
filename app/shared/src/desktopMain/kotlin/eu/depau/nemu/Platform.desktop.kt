@@ -4,6 +4,8 @@ import org.jetbrains.skia.ImageInfo
 import org.jetbrains.skia.ColorType
 import org.jetbrains.skia.ColorAlphaType
 import org.jetbrains.skia.Bitmap
+import androidx.compose.material3.ColorScheme
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
@@ -13,6 +15,10 @@ import androidx.compose.ui.platform.ClipEntry
 import java.awt.datatransfer.DataFlavor
 import java.awt.datatransfer.StringSelection
 import org.jetbrains.skia.Image
+
+/** Systems have a single colour at most, which is no scheme. */
+@Composable
+actual fun systemScheme(dark: Boolean): ColorScheme? = null
 
 actual fun Modifier.excludeSystemGestures() = this
 @OptIn(ExperimentalComposeUiApi::class)

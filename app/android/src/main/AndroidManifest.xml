@@ -63,6 +63,7 @@
         <activity android:name=".PhoneActivity" android:exported="false"
             android:documentLaunchMode="intoExisting"
             android:taskAffinity=""
+            android:theme="@style/Phone"
             android:supportsPictureInPicture="true"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode|keyboard|keyboardHidden|navigation" />
         <!-- Android's file picker, which has this permission, is the only one that can ask for anything. It gives other

@@ -336,7 +336,7 @@ private fun Suggestion(one: Variant, pages: Pages, first: Boolean, sayUnpack: Bo
         Text(languages(one.languages), style = MaterialTheme.typography.bodyMedium)
         Rest(one, sayUnpack, withCode = false)
     }
-    Text(size(one.size), style = MaterialTheme.typography.titleSmall)
+    Text(size(one.size), style = MaterialTheme.typography.labelLarge)
     Out()
 }
 
@@ -474,7 +474,7 @@ private fun RowScope.About(one: Variant, language: String?, note: Boolean = true
         if (one.languages.isNotEmpty()) Text(languages(one.languages, language), style = MaterialTheme.typography.bodyLarge)
         Rest(one, sayUnpack = true, withCode = true, note)
     }
-    Text(size(one.size), style = MaterialTheme.typography.titleSmall)
+    Text(size(one.size), style = MaterialTheme.typography.labelLarge)
 }
 
 /** All that is known to be on the internet for a model: first the versions, then the variants of one. */

@@ -1,5 +1,6 @@
 package eu.depau.nemu
 
+import androidx.compose.ui.awt.ComposeWindow
 import com.sun.management.OperatingSystemMXBean
 import io.sentry.Sentry
 import io.sentry.SentryEvent
@@ -17,6 +18,13 @@ fun describeApp(resources: File, preferences: Preferences): App {
     val build = Build(version ?: "development", version != null, "Desktop")
     val reports = SentryReports.start(build, preferences, canShake = false, ::describeComputer) { configure -> Sentry.init { configure(it) } }
     return App(build.version, reports) { File(resources, "licences.json").readText() }
+}
+
+/** Make the title bar of a window that is on the screen [dark] or light. On Linux the desktop decides itself. */
+fun titleBar(window: ComposeWindow, dark: Boolean) {
+    val system = System.getProperty("os.name")
+    if (system.startsWith("Mac")) window.rootPane.putClientProperty("apple.awt.windowAppearance", if (dark) "NSAppearanceNameDarkAqua" else "NSAppearanceNameAqua")
+    else if (system.startsWith("Windows")) Native.darkTitle(window.windowHandle, dark)
 }
 
 /** The system and the computer, which the SDK for Android finds by itself. Nothing here says whose it is. */

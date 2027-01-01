@@ -24,6 +24,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
@@ -221,7 +222,7 @@ private fun PhoneCard(phone: Phone, status: PhoneStatus, actions: PanelActions) 
             IconButton(actions.record, Modifier.offset(12.dp, (-12).dp), !status.videoSaving && (!status.dark || recording)) {
                 Icon(
                     Icons.Record, if (recording) "Stop and save the video" else "Record a video",
-                    Modifier.size(24.dp), if (recording) MaterialTheme.colorScheme.error else Color.Unspecified,
+                    Modifier.size(24.dp), if (recording) MaterialTheme.colorScheme.error else LocalContentColor.current,
                 )
             }
         }
@@ -391,7 +392,7 @@ fun speedLine(target: Int, speed: Int, clock: Int): String {
 fun SpeedRing(percent: Int, modifier: Modifier, small: Boolean = false, track: Color = MaterialTheme.colorScheme.outlineVariant) {
     val arc = MaterialTheme.colorScheme.primary
     val measurer = rememberTextMeasurer()
-    val style = MaterialTheme.typography.titleMedium.copy(MaterialTheme.colorScheme.onSurface, 16.sp, fontFeatureSettings = "tnum")
+    val style = MaterialTheme.typography.bodyLarge.copy(MaterialTheme.colorScheme.onSurface, 16.sp, FontWeight.Medium, fontFeatureSettings = "tnum")
     Spacer(modifier.drawBehind {
         val unit = size.width / 72
         val r = 31 * unit

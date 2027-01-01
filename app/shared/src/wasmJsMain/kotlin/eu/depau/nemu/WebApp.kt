@@ -22,6 +22,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.key.Key as Button
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
@@ -91,6 +93,14 @@ private fun stored(name: String): String? = js("localStorage.getItem('nemu.' + n
 private fun store(name: String, value: String) { js("localStorage.setItem('nemu.' + name, value)") }
 @OptIn(ExperimentalWasmJsInterop::class)
 private fun loaded() { js("document.getElementById('loading')?.remove()") }
+/** What the browser draws around the page. index.html does it before Nemu is there. */
+@OptIn(ExperimentalWasmJsInterop::class)
+private fun frame(dark: Boolean, bar: String) {
+    js("""{
+        document.documentElement.style.colorScheme = dark ? "dark" : "light";
+        document.querySelector("meta[name=theme-color]").content = bar;
+    }""")
+}
 
 private object WebPreferences : Preferences {
     override fun boolean(name: String, default: Boolean) = stored(name)?.toBooleanStrictOrNull() ?: default
@@ -301,14 +311,19 @@ fun nemuInBrowser() {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     val app = WebApp(scope)
     scope.launch { app.begin() }
-    ComposeViewport("nemu") { NemuTheme { WithApp(App("web") { licences().await<JsString>().toString() }, WebPreferences) { CompositionLocalProvider(LocalShortcuts provides "Alt") { Content(app) } } } }
+    ComposeViewport("nemu") { NemuTheme(WebPreferences.look) {
+        val scheme = MaterialTheme.colorScheme
+        val bar = if (app.pages.page == Page.Running) Color.Black else scheme.surface
+        LaunchedEffect(scheme, bar) { frame(scheme.isDark, "#" + (bar.toArgb() and 0xFFFFFF).toString(16).padStart(6, '0')) }
+        WithApp(App("web") { licences().await<JsString>().toString() }, WebPreferences) { CompositionLocalProvider(LocalShortcuts provides "Alt") { Content(app) } }
+    } }
     loaded()
 }
 
 @Composable
 private fun Content(app: WebApp) {
     app.failure?.let {
-        return Surface(Modifier.fillMaxSize()) { Box(Modifier.padding(32.dp), Alignment.Center) { Text(it, style = MaterialTheme.typography.titleMedium) } }
+        return Surface(Modifier.fillMaxSize()) { Box(Modifier.padding(32.dp), Alignment.Center) { Text(it, style = MaterialTheme.typography.bodyLarge) } }
     }
     if (!app.ready) return Surface(Modifier.fillMaxSize()) { }
     val pages = app.pages

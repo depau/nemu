@@ -50,7 +50,7 @@ fun RingingPhone(screen: PhoneScreenState, skins: Skins, unlock: () -> Unit, mod
             clipRect(at.left, at.top, at.right, at.bottom, ClipOp.Difference) { drawRect(Color.Black, alpha = 0.6f) }
         },
     )
-    Column(
+    OnBlack { Column(
         Modifier.align(Alignment.BottomCenter).padding(24.dp).widthIn(max = 480.dp), Arrangement.spacedBy(12.dp),
     ) {
         val keys = screen.phone.model.keys
@@ -64,5 +64,5 @@ fun RingingPhone(screen: PhoneScreenState, skins: Skins, unlock: () -> Unit, mod
             Button({ press(Key.SOFT_RIGHT) }, Modifier.weight(1f).heightIn(min = 64.dp)) { Text("Stop") }
         }
         FilledTonalButton(unlock, Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Unlock to use the phone") }
-    }
+    } }
 }

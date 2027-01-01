@@ -264,7 +264,7 @@ fun PhoneScreen(
         }
         // Docked, the phone gets the space that the panel leaves.
         val taken = if (docked) with(LocalDensity.current) { (width - screen.panel.requireOffset()).toDp() } else 0.dp
-        Column(Modifier.fillMaxSize().padding(end = taken)) {
+        OnBlack { Column(Modifier.fillMaxSize().padding(end = taken)) {
             val state = phone.status.state
             phone.typing?.takeIf { it.error == null }?.let { typing -> TypingCard(typing, phone.model.composer.way) { typing.stop(); phone.typing = null } }
             Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -278,7 +278,7 @@ fun PhoneScreen(
                     { scope.launch { screen.saveSnapshot() } }, { scope.launch { screen.goBack() } },
                 )
             }
-        }
+        } }
         val picture: () -> Unit = {
             scope.launch {
                 try {
@@ -308,11 +308,13 @@ fun PhoneScreen(
             screen, all, skins, shown, pane, leaving(home), leaving(settings), leaving(nemu), leaving(library), show, allShots, picture, record, live,
             { scope.launch(block = it) }, shots,
         )
-        SnackbarHost(
-            screen.snackbar,
-            // It leaves the handle free.
-            Modifier.align(Alignment.BottomStart).padding(start = 4.dp, end = taken + 44.dp).widthIn(max = 380.dp),
-        )
+        OnBlack {
+            SnackbarHost(
+                screen.snackbar,
+                // It leaves the handle free.
+                Modifier.align(Alignment.BottomStart).padding(start = 4.dp, end = taken + 44.dp).widthIn(max = 380.dp),
+            )
+        }
     }
 
     val typing = phone.typing
@@ -568,10 +570,12 @@ private fun BoxScope.PanelLayer(
         },
         docked, place, live,
     )
-    Handle(
-        panel.targetValue, { open(!panel.targetValue) },
-        Modifier.align(Alignment.CenterEnd).graphicsLayer { translationX = panel.requireOffset() - width }.then(drag),
-    )
+    OnBlack {
+        Handle(
+            panel.targetValue, { open(!panel.targetValue) },
+            Modifier.align(Alignment.CenterEnd).graphicsLayer { translationX = panel.requireOffset() - width }.then(drag),
+        )
+    }
 }
 
 /** Material's vertical drag handle. A tap toggles the panel, a drag moves it. */

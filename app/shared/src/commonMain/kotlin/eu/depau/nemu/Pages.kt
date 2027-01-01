@@ -38,8 +38,10 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -639,18 +641,22 @@ private fun Tabs(pages: Pages, store: Store, wide: Boolean) {
         }
     }
 
-    if (wide) NavigationRail(content = {
-        tab(Page.Home, "Phones", Icons.Phone) { chosen, go, sign, tell, say -> NavigationRailItem(chosen, go, sign, tell, label = say) }
-        if (networkHere) tab(Page.LinkedDevices, "Linked devices", Icons.Devices) { chosen, go, sign, tell, say -> NavigationRailItem(chosen, go, sign, tell, label = say) }
-        tab(Page.Messages, "Hub", Icons.Chat) { chosen, go, sign, tell, say -> NavigationRailItem(chosen, go, sign, tell, label = say) }
-        tab(Page.Settings, "Settings", Icons.Gear) { chosen, go, sign, tell, say -> NavigationRailItem(chosen, go, sign, tell, label = say) }
-    })
-    else NavigationBar(content = {
-        tab(Page.Home, "Phones", Icons.Phone) { chosen, go, sign, tell, say -> NavigationBarItem(chosen, go, sign, tell, label = say) }
-        if (networkHere) tab(Page.LinkedDevices, "Linked devices", Icons.Devices) { chosen, go, sign, tell, say -> NavigationBarItem(chosen, go, sign, tell, label = say) }
-        tab(Page.Messages, "Hub", Icons.Chat) { chosen, go, sign, tell, say -> NavigationBarItem(chosen, go, sign, tell, label = say) }
-        tab(Page.Settings, "Settings", Icons.Gear) { chosen, go, sign, tell, say -> NavigationBarItem(chosen, go, sign, tell, label = say) }
-    })
+    @Composable fun tabs(item: @Composable (Boolean, () -> Unit, @Composable () -> Unit, Modifier, @Composable () -> Unit) -> Unit) {
+        tab(Page.Home, "Phones", Icons.Phone, item)
+        if (networkHere) tab(Page.LinkedDevices, "Linked devices", Icons.Devices, item)
+        tab(Page.Messages, "Hub", Icons.Chat, item)
+        tab(Page.Settings, "Settings", Icons.Gear, item)
+    }
+
+    // Green, because the cards of the phones are pink.
+    val scheme = MaterialTheme.colorScheme
+    if (wide) {
+        val colours = NavigationRailItemDefaults.colors(scheme.onPrimaryContainer, scheme.onSurface, indicatorColor = scheme.primaryContainer)
+        NavigationRail(content = { tabs { chosen, go, sign, tell, say -> NavigationRailItem(chosen, go, sign, tell, label = say, colors = colours) } })
+    } else {
+        val colours = NavigationBarItemDefaults.colors(scheme.onPrimaryContainer, scheme.onSurface, indicatorColor = scheme.primaryContainer)
+        NavigationBar(content = { tabs { chosen, go, sign, tell, say -> NavigationBarItem(chosen, go, sign, tell, label = say, colors = colours) } })
+    }
 }
 
 /** The way back to the phone. All of it is one button. */
@@ -664,7 +670,7 @@ private fun PhoneBar(phone: Phone, store: Store, open: () -> Unit) = Surface(ope
                 SmallPhone(allSkins(skins).find { it.id == phone.skin }, skins::preview, 20.dp, phone)
             }
             Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
-                Text(phone.name, overflow = TextOverflow.Ellipsis, maxLines = 1, style = MaterialTheme.typography.labelLarge)
+                Text(phone.name, overflow = TextOverflow.Ellipsis, maxLines = 1, style = MaterialTheme.typography.titleSmall)
                 Condition(phone.status.said)
             }
             FilledTonalButton(open) { Text("Open") }
@@ -699,7 +705,7 @@ private fun PhoneStrip(phones: List<RunningPhone>, store: Store) = Surface(color
                             SmallPhone(allSkins(skins).find { it.id == phone.skin }, skins::preview, 20.dp, phone)
                         }
                         Column(Modifier.weight(1f).padding(start = 10.dp)) {
-                            Text(phone.name, overflow = TextOverflow.Ellipsis, maxLines = 3, style = MaterialTheme.typography.labelLarge)
+                            Text(phone.name, overflow = TextOverflow.Ellipsis, maxLines = 3, style = MaterialTheme.typography.titleSmall)
                             Condition(phone.status.said)
                         }
                     }

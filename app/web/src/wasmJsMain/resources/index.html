@@ -8,11 +8,19 @@
   <link rel="icon" href="favicon.ico" sizes="any">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
   <link rel="manifest" href="manifest.json">
-  <meta name="theme-color" content="#101418">
+  <meta name="theme-color" content="#f8faf5">
   <style>
-    html, body, #nemu { margin: 0; height: 100%; background: #101418; color: #e0e2e8; overflow: hidden }
+    :root { color-scheme: light dark }
+    html, body, #nemu { margin: 0; height: 100%; background: light-dark(#f8faf5, #111412); color: light-dark(#191c1a, #e1e3de); overflow: hidden }
     #loading { position: fixed; inset: 0; display: grid; place-items: center; font: 16px sans-serif }
   </style>
+  <script>
+    // As chosen in Settings, or as the system is.
+    const look = localStorage.getItem("nemu.look");
+    const dark = look === "dark" || look !== "light" && matchMedia("(prefers-color-scheme: dark)").matches;
+    document.documentElement.style.colorScheme = dark ? "dark" : "light";
+    if (dark) document.querySelector("meta[name=theme-color]").content = "#111412";
+  </script>
 </head>
 <body>
   <div id="nemu"></div>

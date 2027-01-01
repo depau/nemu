@@ -58,7 +58,7 @@ Parts of these projects are in Nemu. Their licences ask to be named.
 - Link: https://github.com/hafontia/Fredoka-One
 - Licence: OFL-1.1
 - Copyright: Copyright 2016 The Fredoka Project Authors
-- What: the headings of the website. The text of the licence is in `docs/licenses/OFL-1.1-Fredoka.txt`
+- What: the headings of the app and of the website. The text of the licence is in `app/shared/src/commonMain/composeResources/files/fredoka_ofl.txt` and `docs/licenses/OFL-1.1-Fredoka.txt`
 
 ### Material Symbols and Material Design Icons
 

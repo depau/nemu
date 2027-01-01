@@ -6,6 +6,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -383,7 +384,11 @@ class PagesTest {
 
     @Test fun settingsAreKeptAndLeadStraightToTheOnlyModel() = show(Page.Settings) {
         onNodeWithText("Key vibration").assertDoesNotExist() // not on a computer
-        onNodeWithText("Quick start").performClick()
+        onNodeWithText("System colours").assertDoesNotExist()
+        onNodeWithText("Follow system").assertIsSelected()
+        onNodeWithText("Dark").performClick().assertIsSelected()
+        assertEquals(Look.DARK, preferences.look)
+        onNodeWithText("Quick start").performScrollTo().performClick()
         assertEquals(listOf("quick true"), log)
         assertEquals(true, preferences.boolean(QUICK_START, false))
         onNodeWithText("Models and firmware").performScrollTo().performClick()
@@ -405,7 +410,7 @@ class PagesTest {
         onNodeWithText("Picture-in-picture").performClick()
         runOnIdle { leaving.may(window = false, notify = false) }
         waitForIdle()
-        onNodeWithText("Android does not allow notifications for Nemu.").assertIsDisplayed()
+        onNodeWithText("Android does not allow notifications for Nemu.").performScrollTo().assertIsDisplayed()
         onNodeWithText("Picture-in-picture").assertIsOff().performClick()
         assertEquals(listOf("allow window"), log)
         assertEquals(true, leaving.window) // it counts again once it is allowed

@@ -64,12 +64,14 @@ fun Modifier.isDisplay(): Modifier {
 @Composable
 fun SmallDisplay(phone: Phone, modifier: Modifier = Modifier) = Box(modifier.fillMaxSize().background(Unlit), Alignment.Center) {
     Box(Modifier.aspectRatio(phone.model.shape).fillMaxSize().drawBehind { display(phone, Rect(Offset.Zero, size)) })
-    val scheme = MaterialTheme.colorScheme
-    when (phone.status.state.takeUnless { phone.status.shows }) {
-        PhoneState.PAUSED -> Icon(Icons.Pause, "Paused", Modifier.size(32.dp), scheme.onSurface)
-        PhoneState.SLEEPING -> Icon(Icons.Moon, "Sleeping", Modifier.size(32.dp), scheme.onSurfaceVariant)
-        PhoneState.STARTING, PhoneState.SAVING -> CircularProgressIndicator(Modifier.size(32.dp), strokeWidth = 3.dp)
-        else -> Unit
+    OnBlack {
+        val scheme = MaterialTheme.colorScheme
+        when (phone.status.state.takeUnless { phone.status.shows }) {
+            PhoneState.PAUSED -> Icon(Icons.Pause, "Paused", Modifier.size(32.dp), scheme.onSurface)
+            PhoneState.SLEEPING -> Icon(Icons.Moon, "Sleeping", Modifier.size(32.dp), scheme.onSurfaceVariant)
+            PhoneState.STARTING, PhoneState.SAVING -> CircularProgressIndicator(Modifier.size(32.dp), strokeWidth = 3.dp)
+            else -> Unit
+        }
     }
 }
 

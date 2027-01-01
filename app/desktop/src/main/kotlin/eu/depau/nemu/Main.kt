@@ -3,6 +3,7 @@ package eu.depau.nemu
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.draganddrop.dragAndDropTarget
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
@@ -16,6 +17,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draganddrop.DragAndDropEvent
@@ -368,7 +370,16 @@ private fun FrameWindowScope.Nemu(window: Front, desk: Desk, content: @Composabl
         window.awt = this@Nemu.window
         this@Nemu.window.minimumSize = SMALLEST
     }
-    CompositionLocalProvider(LocalShortcuts provides COMMAND) { NemuTheme { WithApp(desk.about, desk.preferences, content) } }
+    CompositionLocalProvider(LocalShortcuts provides COMMAND) {
+        NemuTheme(desk.preferences.look) {
+            val dark = MaterialTheme.colorScheme.isDark
+            LaunchedEffect(dark) {
+                withFrameNanos {} // by then the window is there
+                titleBar(this@Nemu.window, dark)
+            }
+            WithApp(desk.about, desk.preferences, content)
+        }
+    }
 }
 
 private val KeyEvent.back get() = type == KeyEventType.KeyDown && key == Key.Escape

@@ -5,6 +5,7 @@ import android.app.ActivityManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.location.LocationManager
 import android.net.Uri
 import android.os.Build
@@ -12,6 +13,8 @@ import android.provider.DocumentsContract
 import android.provider.Settings
 import android.webkit.MimeTypeMap
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
@@ -30,6 +33,12 @@ import kotlinx.coroutines.withContext
 /** What the windows of Nemu have in common: files that the user chooses, and permissions. */
 abstract class NemuActivity : ComponentActivity() {
     protected val app get() = application as NemuApp
+
+    /** The signs in the bars of the system: light ones over something [dark]. */
+    protected fun bars(dark: Boolean) {
+        val style = Color.TRANSPARENT.let { if (dark) SystemBarStyle.dark(it) else SystemBarStyle.light(it, it) }
+        enableEdgeToEdge(style, style)
+    }
 
     /** For a message of the window. */
     protected open val snack: SnackbarHostState? get() = null
