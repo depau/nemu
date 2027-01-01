@@ -327,6 +327,36 @@ Other documents refer to these numbers.
     - One switch closes Nemu to all networks and keeps the devices added.
       Built in `nemu-host`, `sharing.rs` and `network.rs`; the design is in
       section 8 of `docs/research/2026-12-27-rm561-bluetooth.md`.
+16. **2027-01-01, user — feature-flag switches, not a raw editor.** The
+    firmware features that a service tool could switch on a real phone (the
+    product-profile flags, the "OS crack") are offered in Nemu as named
+    switches, one row per verified flag; no raw profile editor. Each switch
+    reproduces the configuration of a phone as sold that way (an operator
+    variant), not a procedure, and is off by default — stock behaviour.
+    - A flag only appears for phones that have the feature in firmware but
+      were sold with it off. The 2700 classic gets "background apps for every
+      program" (profile entry 48, value 2, S40v5). A DCT3 phone has its own
+      factory-only switches instead — the net monitor, for example — even
+      where emulation makes them no more useful than they are fun; access to
+      what the firmware can do, for research and for play, is the point
+      (user, 2027-01-01).
+    - The switches live in the per-phone settings in a group of their own,
+    and apply on the next start, like the other settings that change the
+    flash. The flash change is made before the start with a backup, as the
+    charging mend does; nothing is changed while the phone runs. A switch
+    may need no flash change at all: what a factory or service tool feeds a
+    phone through its own settings channel can be fed the same way, and
+    then nothing is written.
+    - A raw editor over the on-flash profile is refused until the format is
+    measured; the era tools wrote through the phone's own service channel,
+    and the retail 9.98 package ships no profile file, so the write target
+    comes out of a firmware reading, which stays an internal detail. Research
+    base: `docs/research/2027-01-01-rm561-nokia-j2me-apis.md`, and the
+    setting becomes real only after the target is found.
+    - The system files that a phone shows over USB keep the design of
+    `docs/research/2026-12-27-rm561-usb.md` §12: browsing behind a warning,
+    no editing until a file's format is known. The switches above do not
+    depend on it.
 
 
 ## Validation plan
