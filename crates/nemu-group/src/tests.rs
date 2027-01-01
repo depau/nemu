@@ -99,6 +99,39 @@ fn texts_reach_saved_phones_with_bluetooth_off() {
     });
 }
 
+/// Light reaches every phone whose own is as fast, and no other one.
+#[test]
+fn light_reaches_all_that_look() {
+    let key = Key::random();
+    let mut phones = [1, 2, 3, 4].map(|n| phone(&key, "", n));
+    let entry = |n| PhoneEntry { id: [n; 16], number: "234561".into(), ..Default::default() };
+    for (n, p) in phones.iter_mut().enumerate() {
+        p.bluetooth.power_off();
+        p.group.set_directory(vec![entry(n as u8 + 1)]);
+    }
+    let speeds = [Some(9600), Some(9600), Some(9600), Some(115_200)];
+    let mut seen = [0; 4];
+    let [a, b, c, d] = &mut phones;
+    until(&mut [a, b, c, d], |p| {
+        for (i, p) in p.iter_mut().enumerate() {
+            p.group.shine(speeds[i], if i == 0 { &[7] } else { &[] });
+            seen[i] += p.group.take_light().len();
+        }
+        seen[1] > 5 && seen[2] > 5
+    });
+    assert_eq!((seen[0], seen[3]), (0, 0));
+    // one switches its light off
+    a.group.shine(Some(9600), &[1; 5000]);
+    b.group.shine(None, &[]);
+    for _ in 0..50 {
+        for p in [&mut *a, b, c] {
+            p.group.step(&mut p.bluetooth, 0);
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(b.group.take_light().is_empty() && !c.group.take_light().is_empty());
+}
+
 #[test]
 fn texts_work_on_a_phone_that_never_had_bluetooth() {
     let key = Key::random();

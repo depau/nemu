@@ -26,7 +26,7 @@ use crate::complain::complain;
 use crate::device::{Chosen, Shown};
 use crate::files::{answer, Job, Jobs, Part};
 use crate::firmware::newest_in;
-use crate::machine::{local_time, Machine};
+use crate::machine::{AnyMachine, local_time, Machine};
 use crate::phones::{Hub, Mail, Sending};
 use crate::model::{self, Board, Model};
 use crate::phones::described;
@@ -1376,10 +1376,10 @@ impl Runner {
             }
             self.shared.owner.met(range.elsewhere());
         }
-        let waits = match phone.machine.rap() {
-            Some(machine) => range.step(machine, paused),
-            None => {
-                range.step_texts(paused);
+        let waits = match &mut phone.machine {
+            AnyMachine::Rap(machine) => range.step(machine, paused),
+            AnyMachine::Dct3(machine) => {
+                range.step_dct3(machine, paused);
                 false
             }
         };
@@ -1511,7 +1511,7 @@ impl Runner {
                 let now = phone.machine.guest_time();
                 // Not only for a moment, see `range`.
                 let still = paused || self.shared.status.lock().unwrap().waiting.is_some();
-                let talks = mail.as_ref().is_some_and(Mail::in_call) || hub.as_ref().is_some_and(Hub::is_busy);
+                let talks = mail.as_ref().is_some_and(Mail::in_call) || hub.as_ref().is_some_and(Hub::is_busy) || phone.machine.infrared();
                 if self.rest.get() && !resting && (still || !talks && self.may_rest(&mut phone, &mut times, behind)) {
                     (paused, resting) = (true, true);
                     behind += phone.late();
@@ -1958,7 +1958,7 @@ impl Runner {
             let connected = phone.machine.rap().is_some_and(|m| {
                 m.with_adapter(|a| a.is_on()).unwrap_or_else(|| m.with_bluetooth(|b, _| b.needs_real_time()))
             });
-            let target = if connected { target.min(100) } else { target };
+            let target = if connected || phone.machine.infrared() { target.min(100) } else { target };
             if governor.slice(guest - before, work, took, target) {
                 phone.machine.set_cpu_speed(governor.percent);
             }

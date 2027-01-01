@@ -117,6 +117,11 @@ impl AnyMachine {
         if let Rap(m) = self { Some(m) } else { None }
     }
 
+    /// Is its infrared light on?
+    pub fn infrared(&self) -> bool {
+        matches!(self, Dct3(m) if m.infrared().is_some())
+    }
+
     pub fn rap_mut(&mut self) -> Option<&mut RapMachine> {
         if let Rap(m) = self { Some(m) } else { None }
     }

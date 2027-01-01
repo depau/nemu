@@ -46,6 +46,8 @@ const PHONES: usize = 32;
 const DIRECTORY: usize = 128;
 const SAVED: usize = 1024;
 const TEXTS: usize = 256;
+/// Bytes of light that come at once, and those that wait for the phone.
+const LIGHT: usize = 4096;
 /// One text message as JSON. MMS gets its own kind and limits later.
 const TEXT: usize = 4096;
 /// With those that are still new, on either side.
@@ -148,6 +150,9 @@ struct Status {
     paused: bool,
     /// The phones that it is linked to.
     links: Vec<Address>,
+    /// How fast its infrared light is, in bits a second, or 0. A Nemu from before this does not say it, and
+    /// does not see it: it would hang up at a message that it does not know.
+    light: u32,
 }
 
 /// Why a phone has to stop although its own user has not paused it.
@@ -213,6 +218,9 @@ pub struct Participant {
     /// All saved phones on this device, and messages for its message centre.
     directory: Vec<PhoneEntry>,
     texts: Vec<TextEvent>,
+    /// The phone's infrared light as in [`Status`], and what it sees of the others.
+    light: u32,
+    seen_light: Vec<u8>,
     places: HashMap<SocketAddrV4, Place>,
     dialling: Vec<(SocketAddrV4, JoinHandle<Option<TcpStream>>)>,
     looked: Option<Instant>,
@@ -237,6 +245,8 @@ impl Participant {
             calls: Vec::new(),
             directory: Vec::new(),
             texts: Vec::new(),
+            light: 0,
+            seen_light: Vec::new(),
             places: HashMap::new(),
             dialling: Vec::new(),
             looked: None,
@@ -319,6 +329,26 @@ impl Participant {
     /// Take what arrived since the last call.
     pub fn take_texts(&mut self) -> Vec<TextEvent> {
         std::mem::take(&mut self.texts)
+    }
+
+    /// The phone's infrared light: how fast it is, if it is on, and what it says. All phones in range with a
+    /// light that is as fast see it. Before [`Participant::step`].
+    pub fn shine(&mut self, speed: Option<u32>, bytes: &[u8]) {
+        let speed = speed.unwrap_or(0);
+        if self.light != speed {
+            self.light = speed;
+            self.seen_light.clear();
+        }
+        if speed != 0 {
+            for peer in self.peers.iter_mut().filter(|p| p.greeted && !p.replaced && p.status.light == speed) {
+                bytes.chunks(LIGHT).for_each(|part| peer.say(&Message::Light(speed, part.to_vec())));
+            }
+        }
+    }
+
+    /// What the phone has seen of the others' light since the last call.
+    pub fn take_light(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.seen_light)
     }
 
     /// Exchange directories and text messages on a phone without Bluetooth.
@@ -433,7 +463,7 @@ impl Participant {
                 None => self.lose(self.turn, bluetooth, now),
             }
         }
-        let status = Status { paused: self.paused, links: bluetooth.links().collect() };
+        let status = Status { paused: self.paused, links: bluetooth.links().collect(), light: self.light };
         let own = bluetooth.state();
         let away = !bluetooth.is_on() || self.same_address(own.address).is_some() || self.paused && status.links.is_empty();
         let own = if away { State::default() } else { own };
@@ -728,6 +758,11 @@ impl Participant {
                 }
                 (Message::Air(_), Some(state)) if state.address == bluetooth.state().address => {}
                 (Message::Air(message), Some(state)) => bluetooth.from_air(now, state.address, message),
+                (Message::Light(speed, bytes), _) => {
+                    if speed == self.light && self.seen_light.len() + bytes.len() <= LIGHT {
+                        self.seen_light.extend(bytes);
+                    }
+                }
                 (Message::Alive, _) => {}
                 (Message::Addresses(addresses), _) => {
                     peer.addresses = addresses.into_iter().filter(|a| local(*a) && !a.is_loopback()).collect();
@@ -813,6 +848,8 @@ enum Message {
     Directory(Vec<PhoneEntry>, bool),
     Text(TextPacket),
     Accepted { id: [u8; 16], to: [u8; 16] },
+    /// Infrared light at this speed.
+    Light(u32, Vec<u8>),
 }
 
 impl Message {
@@ -838,7 +875,11 @@ impl Message {
             Message::Air(Air::Authenticated { status }) => vec![13, *status],
             Message::Air(Air::Encrypted(on)) => vec![14, (*on).into()],
             Message::Alive => vec![7],
-            Message::Status(s) => [&[8, s.paused.into()], s.links.as_flattened()].concat(),
+            // The light is less than an address, so a Nemu that does not know it overlooks it.
+            Message::Status(s) => {
+                let light = Some(s.light.to_be_bytes()).filter(|_| s.light != 0 && s.links.len() < LINKS);
+                [&[8, s.paused.into()], s.links.as_flattened(), light.as_slice().as_flattened()].concat()
+            }
             Message::Addresses(all) => [vec![15], all.iter().flat_map(Ipv4Addr::octets).collect()].concat(),
             Message::Others(others) => {
                 let one = |(id, at): &(Id, SocketAddrV4)| [&id[..], &at.ip().octets(), &at.port().to_be_bytes()].concat();
@@ -850,6 +891,7 @@ impl Message {
             }
             Message::Text(packet) => [&[17], &packet.id[..], &packet.from[..], &packet.to[..], &packet.body[..]].concat(),
             Message::Accepted { id, to } => [&[18], &id[..], &to[..]].concat(),
+            Message::Light(speed, bytes) => [&[19], &speed.to_be_bytes()[..], bytes].concat(),
         }
     }
 
@@ -890,7 +932,9 @@ impl Message {
             (14, &[on]) => Message::Air(Air::Encrypted(on != 0)),
             (7, []) => Message::Alive,
             (8, [paused, links @ ..]) if links.len() <= LINKS * size_of::<Address>() => {
-                Message::Status(Status { paused: *paused != 0, links: links.as_chunks().0.to_vec() })
+                let (links, light) = links.as_chunks();
+                let light = light.try_into().map_or(0, u32::from_be_bytes);
+                Message::Status(Status { paused: *paused != 0, links: links.to_vec(), light })
             }
             (15, all) if all.len() <= ADDRESSES * 4 => {
                 Message::Addresses(all.as_chunks::<4>().0.iter().map(|a| (*a).into()).collect())
@@ -933,6 +977,10 @@ impl Message {
                 let (&id, rest) = rest.split_first_chunk()?;
                 let (&to, _) = rest.split_first_chunk()?;
                 Message::Accepted { id, to }
+            }
+            (19, rest) if rest.len() <= 4 + LIGHT => {
+                let (&speed, bytes) = rest.split_first_chunk()?;
+                Message::Light(u32::from_be_bytes(speed), bytes.to_vec())
             }
             _ => return None,
         })
@@ -1070,7 +1118,7 @@ mod tests {
             wire.flush().unwrap();
         }
         std::thread::sleep(Duration::from_millis(20));
-        b.send(&Message::Status(Status { paused: true, links: vec![] }).write());
+        b.send(&Message::Status(Status { paused: true, ..Status::default() }).write());
         b.flush().unwrap();
         let mut steps = 0;
         while !a.members(&bluetooth).any(|m| m.paused) {
@@ -1085,7 +1133,7 @@ mod tests {
 
     #[test]
     fn lists_are_short() {
-        let status = |n| Message::Status(Status { paused: false, links: vec![[1; 6]; n] }).write();
+        let status = |n| Message::Status(Status { links: vec![[1; 6]; n], ..Status::default() }).write();
         let others = |n| Message::Others(vec![([1; 8], "10.0.0.1:28470".parse().unwrap()); n]).write();
         let state = |n| Message::State(State { access_codes: vec![[1; 3]; n], ..State::default() }).write();
         let addresses = |n| Message::Addresses(vec![[10, 0, 0, 1].into(); n]).write();
@@ -1138,7 +1186,9 @@ mod tests {
             Message::Air(Air::Encrypted(true)),
             Message::Alive,
             Message::Addresses(vec![[10, 0, 0, 1].into(), [100, 64, 0, 7].into()]),
-            Message::Status(Status { paused: true, links: vec![[1; 6], [2; 6]] }),
+            Message::Status(Status { paused: true, links: vec![[1; 6], [2; 6]], light: 0 }),
+            Message::Status(Status { paused: false, links: vec![[1; 6]], light: 115_200 }),
+            Message::Light(9600, vec![0xC0, 1, 0xC1]),
             Message::Others(vec![([3; 8], "192.168.1.20:28470".parse().unwrap()), ([4; 8], "10.0.0.1:1".parse().unwrap())]),
             Message::Directory(vec![PhoneEntry { id: [3; 16], name: "Anna".into(), number: "234567".into(), device: String::new() }], true),
             Message::Text(TextPacket { id: [4; 16], from: [3; 16], to: [5; 16], body: b"message".to_vec() }),
@@ -1159,7 +1209,8 @@ mod tests {
         let valid = [
             Message::Hello { id: [7; 8], port: 28471, started: u64::MAX, names: Names::default() },
             Message::State(state.clone()),
-            Message::Status(Status { paused: true, links: vec![B; 2] }),
+            Message::Status(Status { paused: true, links: vec![B; 2], light: 9600 }),
+            Message::Light(9600, vec![7; 20]),
             Message::Others(vec![([3; 8], "192.168.1.20:28470".parse().unwrap()); 2]),
             Message::Addresses(vec![[100, 64, 0, 7].into(); 2]),
             Message::Air(Air::Page { secure: true }),

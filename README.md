@@ -19,7 +19,7 @@ Targets:
 | **Nokia 3310** (NHM-5, DCT3) | 2000 | DCT3 | TI MAD2WD1: big-endian ARM7TDMI @ 13 MHz + TMS320C54x DSP | Boots with sound, calls and messages |
 | **Nokia 3330** (NHM-6, DCT3) | 2001 | DCT3 | TI MAD2WD1: big-endian ARM7TDMI @ 13 MHz + TMS320C54x DSP | Boots with sound, calls, messages, clock, alarm and its five games |
 | **Nokia 3410** (NHM-2, DCT3) | 2002 | DCT3 | TI MAD2WD1: big-endian ARM7TDMI @ 13 MHz + TMS320C54x DSP | Boots with sound, calls, messages, clock, alarm, its five games and Java apps |
-| **Nokia 8210** (NSM-3, DCT3) | 1999 | DCT3 | TI MAD2WD1: big-endian ARM7TDMI @ 13 MHz + TMS320C54x DSP | Boots with sound, calls, messages, clock, alarm and its four games. No infrared yet |
+| **Nokia 8210** (NSM-3, DCT3) | 1999 | DCT3 | TI MAD2WD1: big-endian ARM7TDMI @ 13 MHz + TMS320C54x DSP | Boots with sound, calls, messages, clock, alarm and its four games. Infrared between phones in Nemu: Snake for two, and names |
 | **Nokia 2700 classic** (RM-561, BB5) | 2009 | Series 40 5th Ed. FP1 | RAPGSM-class (RAP3Gv3 service family): ARM926EJ-S @ ~200 MHz, DSP in RAP | Boots with calls, messages, internet, Bluetooth, games and sound |
 
 Core idea: **one emulator, phones as data** (memory maps, LCD geometry, keypad matrices, ADC defaults, firmware entry points per model profile), Rust implementation, high-fidelity Android haptics (physical-feeling button clicks; firmware-driven vibration rendered faithfully).

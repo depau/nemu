@@ -1,12 +1,13 @@
 //! Which other phones are in Bluetooth range: the running ones of this device, in this process
 //! or another one, and those of the devices that the user has added, see [`crate::Sharing`]. All that
 //! share a key are in range of each other; what they see of each other is up to their own
-//! Bluetooth.
+//! Bluetooth. The infrared light of an 8210 goes the same way.
 
 use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use nemu_family_dct3::Dct3Machine;
 use nemu_family_rap::RapMachine;
 use nemu_group::{Names, Participant, PhoneEntry, TextEvent, TextPacket};
 
@@ -88,6 +89,8 @@ pub(crate) struct Range {
     looked: Instant,
     /// Since when the phone waits.
     waits: Option<Instant>,
+    /// Its infrared light was on at the last step.
+    lit: bool,
 }
 
 impl Range {
@@ -97,7 +100,7 @@ impl Range {
         let mut group = Participant::new(place.key.clone(), names.clone());
         group.set_reach(place.reach.clone());
         group.set_directory(local.clone());
-        Range { group, place, names, own, phones: local, book: Vec::new(), view: View::default(), elsewhere: Vec::new(), looked: Instant::now(), waits: None }
+        Range { group, place, names, own, phones: local, book: Vec::new(), view: View::default(), elsewhere: Vec::new(), looked: Instant::now(), waits: None, lit: false }
     }
 
     /// The user may have changed something. With another key the phone loses its connections; with
@@ -140,6 +143,20 @@ impl Range {
             self.look(Some(machine));
         }
         since.is_some()
+    }
+
+    /// The same for a phone without Bluetooth. It sees the infrared light of the others, if it has its own on.
+    pub fn step_dct3(&mut self, machine: &mut Dct3Machine, paused: bool) {
+        let (speed, light) = machine.light_out(machine.guest_time());
+        if speed.is_some() && !self.lit {
+            let mut random = [0; 4];
+            let _ = getrandom::fill(&mut random); // without, it is as before
+            machine.stir_random(u32::from_ne_bytes(random));
+        }
+        self.lit = speed.is_some();
+        self.group.shine(speed.filter(|_| !paused), &light);
+        self.step_texts(paused);
+        machine.light_in(&self.group.take_light(), machine.guest_time());
     }
 
     /// A phone without Bluetooth still takes part in directories and text messages.
@@ -256,5 +273,87 @@ impl Range {
     /// End the connection with the phone that this one waits for.
     pub fn continue_alone(&mut self, machine: &RapMachine) {
         machine.with_bluetooth(|bluetooth, now| self.group.stop_waiting(bluetooth, now));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nemu_family_dct3::Board;
+    use nemu_group::{Key, Reach};
+    use std::collections::BTreeSet;
+
+    /// Instructions in 1 ms.
+    const MS: u64 = 4815;
+
+    /// Two 8210s of two hosts find each other by infrared and play Snake for two; one ends it, and the other's
+    /// link goes with a restored snapshot.
+    #[test]
+    fn two_8210_play_snake() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../firmware/nsm3/files/8210_5.31ppm_c.fls");
+        let Ok(image) = std::fs::read(path) else { return eprintln!("skipped: no {path}") };
+        let key = Key::random();
+        let mut phones = [1u8, 2].map(|n| {
+            let place = Membership { key: key.clone(), device: n.to_string(), reach: Reach::default() };
+            let entry = PhoneEntry { id: [n; 16], name: n.to_string(), number: format!("23456{n}"), device: String::new() };
+            let range = Range::new(place, n.to_string(), "NSM-3".into(), [n; 16], vec![entry]);
+            let mut machine = Dct3Machine::new(Board::nsm3(), &image);
+            machine.insert_fake_sim(None);
+            // both do the same at the same time: without random numbers of their own they never begin
+            machine.run(15_000 * MS).unwrap();
+            (machine, range)
+        });
+        let begin = Instant::now();
+        while phones.iter().any(|(_, range)| range.remote_phones().is_empty()) {
+            assert!(begin.elapsed() < Duration::from_secs(10), "the hosts do not find each other");
+            phones.iter_mut().for_each(|(_, range)| range.step_texts(false));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let run = |phones: &mut [(Dct3Machine, Range); 2], ms: u64| for _ in 0..ms / 5 {
+            for (machine, range) in phones.iter_mut() {
+                machine.run(5 * MS).unwrap();
+                range.step_dct3(machine, false);
+            }
+            std::thread::sleep(Duration::from_micros(500)); // what one says is there when the other looks
+        };
+        let tap = |phones: &mut [(Dct3Machine, Range); 2], keys: [&str; 2], wait: u64| for (down, ms) in [(true, 120), (false, wait)] {
+            for (phone, key) in phones.iter_mut().zip(keys) {
+                assert!(key.is_empty() || phone.0.set_key(key, down));
+            }
+            run(phones, ms);
+        };
+        // Games, Snake, 2 players
+        for key in ["soft_left", "6", "soft_left", "down", "soft_left", "down", "soft_left"] {
+            tap(&mut phones, [key; 2], 700);
+        }
+        // the dots of the field, which has 83 x 47 with its frame, if it is there
+        let field = |phone: &(Dct3Machine, Range)| {
+            let picture = phone.0.lcd().to_string();
+            let dots = picture.lines().enumerate().flat_map(|(y, line)| line.chars().enumerate().flat_map(move |(x, c)| {
+                [(x, 2 * y, "█▀".contains(c)), (x, 2 * y + 1, "█▄".contains(c))]
+            }));
+            let dots: BTreeSet<_> = dots.filter(|d| d.2).map(|d| (d.0, d.1)).collect();
+            (0..83).all(|x| dots.contains(&(x, 0)) && dots.contains(&(x, 46))).then_some(dots)
+        };
+        let begin = phones[0].0.guest_time();
+        while !phones.iter().all(|p| field(p).is_some()) {
+            assert!(phones[0].0.guest_time() - begin < 15 * 13_000_000, "no game:\n{}{}", phones[0].0.lcd(), phones[1].0.lcd());
+            run(&mut phones, 100);
+        }
+        // both show the same, each from its side, and the snakes go on: one step of theirs takes 0.6 s
+        let mut steps = BTreeSet::new();
+        for _ in 0..80 {
+            run(&mut phones, 50);
+            let [a, b] = phones.each_ref().map(field);
+            steps.extend(a.filter(|a| Some(a) == b.as_ref().map(|b| b.iter().map(|&(x, y)| (82 - x, 46 - y)).collect()).as_ref()));
+        }
+        assert!(steps.len() >= 4, "{} steps:\n{}{}", steps.len(), phones[0].0.lcd(), phones[1].0.lcd());
+
+        // a snapshot has no link, and both phones come back to their menus
+        let snapshot = phones[0].0.snapshot();
+        phones[0].0.restore(&snapshot).unwrap();
+        assert_eq!(phones[0].0.infrared(), None);
+        run(&mut phones, 20_000);
+        assert!(phones.iter().all(|p| field(p).is_none() && p.0.reboots() == 0));
     }
 }
