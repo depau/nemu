@@ -2,6 +2,9 @@ use super::*;
 use crate::machine::AnyMachine;
 use crate::storage::{Rest, testing::{self, Temp}};
 
+/// For what has to happen at some time: no test is about how long it takes, and the computer may have much else to do.
+const PATIENCE: Duration = Duration::from_secs(60);
+
 fn image() -> Vec<u8> {
     let mut image = vec![0xFF; 2 << 20];
     // b . : no firmware or private phone contents are needed for storage transactions.
@@ -50,7 +53,7 @@ impl Owner for TestOwner {
 pub(super) fn inspect<T: Send + 'static>(phone: &Phone, inspect: impl FnOnce(&mut Machine) -> T + Send + 'static) -> T {
     let (done, result) = mpsc::channel();
     phone.order(Order::Inspect(Box::new(move |machine| { let _ = done.send(inspect(machine)); })));
-    result.recv_timeout(Duration::from_secs(5)).expect("the runner answers")
+    result.recv_timeout(PATIENCE).expect("the runner answers")
 }
 
 fn stored(phone: &Phone) -> (Vec<u8>, Rest) {
@@ -90,7 +93,7 @@ fn ready(phone: &Phone) {
             machine.cpu.bus_mut().write8(0x2_0000 + (register ^ 3), value).unwrap();
         }
     });
-    let until = Instant::now() + Duration::from_secs(3);
+    let until = Instant::now() + PATIENCE;
     let mut seen = 0;
     while !phone.status().state.awake() {
         assert!(Instant::now() < until, "the synthetic phone starts: {:?}", phone.status());
@@ -119,7 +122,7 @@ fn a_key_while_starting_is_one_short_press() {
     let waiting = phone.take_snapshot().unwrap();
     assert!(!waiting.input().keys.is_empty() && waiting.input().held.is_empty());
     // Each is let go by itself.
-    let (until, mut seen) = (Instant::now() + Duration::from_secs(10), 0);
+    let (until, mut seen) = (Instant::now() + 5 * PATIENCE, 0);
     loop {
         let now = phone.take_snapshot().unwrap();
         if now.input().keys.is_empty() && now.input().pressed.is_empty() { break; }
@@ -267,7 +270,7 @@ fn snapshot_file_process_child() {
     assert_eq!(list.iter().filter(|s| s.automatic).count(), 1);
     let count = inspect(&phone, |p| p.machine.icount());
     phone.pause(false);
-    let until = Instant::now() + Duration::from_secs(2);
+    let until = Instant::now() + PATIENCE;
     while inspect(&phone, |p| p.machine.icount()) == count {
         assert!(Instant::now() < until, "restored execution advances");
         std::thread::yield_now();
@@ -358,7 +361,7 @@ fn host_snapshot_restores_storage_and_returns_undo() {
     assert_eq!(restored.1, before.1);
     let count = inspect(&phone, |phone| phone.machine.icount());
     phone.pause(false);
-    let until = Instant::now() + Duration::from_secs(2);
+    let until = Instant::now() + PATIENCE;
     let mut seen = 0;
     while inspect(&phone, |phone| phone.machine.icount()) == count {
         assert!(Instant::now() < until, "the restored phone goes on without stale host clock anchors");
@@ -586,7 +589,7 @@ fn host_snapshot_stops_recording_normally_only_after_success() {
     let snapshot = phone.take_snapshot().unwrap();
     phone.record(true);
     phone.pause(false);
-    let until = Instant::now() + Duration::from_secs(2);
+    let until = Instant::now() + PATIENCE;
     let mut seen = 0;
     while phone.status().recording == 0 {
         assert!(Instant::now() < until, "the ordinary recording path starts");
@@ -649,7 +652,7 @@ fn open_rm561(folder: &Path) -> (Phone, Arc<OwnerState>) {
 
 /// Until the phone has started, and then it stands still.
 fn started(phone: &Phone) {
-    let (until, mut seen) = (Instant::now() + Duration::from_secs(240), 0);
+    let (until, mut seen) = (Instant::now() + 5 * PATIENCE, 0);
     while !phone.status().state.awake() {
         assert!(Instant::now() < until, "the 2700 starts: {:?}", phone.status());
         seen = phone.wait_for_change(seen, Duration::from_millis(100)).unwrap();
@@ -719,7 +722,7 @@ fn rap_snapshot_file_process_child() {
     assert!(list[0].automatic && !list[1].automatic);
     assert!(list.iter().all(|s| s.unavailable.is_none() && !s.picture.is_empty()));
     phone.pause(false);
-    let until = Instant::now() + Duration::from_secs(2);
+    let until = Instant::now() + PATIENCE;
     let count = inspect(&phone, |p| p.machine.icount());
     while inspect(&phone, |p| p.machine.icount()) == count {
         assert!(Instant::now() < until, "the restored 2700 runs on");
@@ -844,7 +847,7 @@ fn rap_snapshot_restore_puts_the_memory_card_back_in() {
     // as if the card had been taken out for a moment.
     phone.insert_card(true);
     phone.pause(false);
-    let (until, mut seen) = (Instant::now() + Duration::from_secs(20), 0);
+    let (until, mut seen) = (Instant::now() + 5 * PATIENCE, 0);
     while !phone.status().card {
         assert!(Instant::now() < until, "the card is in: {:?}", phone.status().card_error);
         seen = phone.wait_for_change(seen, Duration::from_millis(100)).unwrap();
@@ -856,7 +859,7 @@ fn rap_snapshot_restore_puts_the_memory_card_back_in() {
     assert_eq!(phone.restore_snapshot_file(&saved.id, false), Ok(RestoreOutcome::Resumed));
     // The runner gives the phone the moment without a card on the guest's clock, then puts
     // it back while the phone is running.
-    let (until, mut seen) = (Instant::now() + Duration::from_secs(30), 0);
+    let (until, mut seen) = (Instant::now() + 5 * PATIENCE, 0);
     while !phone.status().card || !phone.status().state.awake() {
         assert!(Instant::now() < until, "the restored 2700 has its card back: {:?}", phone.status());
         seen = phone.wait_for_change(seen, Duration::from_millis(100)).unwrap();
@@ -876,7 +879,7 @@ fn rap_snapshot_go_back_can_be_undone_to_the_later_phone() {
     // Walk the menus until the display no longer shows what the capture kept.
     phone.pause(false);
     let mut presses = 0;
-    let (walk_until, mut seen) = (Instant::now() + Duration::from_secs(120), 0);
+    let (walk_until, mut seen) = (Instant::now() + 5 * PATIENCE, 0);
     let mut later = Vec::new();
     for _ in 0..40 {
         phone.key(Key::Down, true);
@@ -902,7 +905,7 @@ fn rap_snapshot_go_back_can_be_undone_to_the_later_phone() {
     let undo = phone.snapshots().unwrap().into_iter().find(|s| s.automatic).unwrap();
     assert_eq!(phone.restore_snapshot_file(&undo.id, true), Ok(RestoreOutcome::Resumed));
     phone.pause(false);
-    let (until, mut seen) = (Instant::now() + Duration::from_secs(30), 0);
+    let (until, mut seen) = (Instant::now() + 5 * PATIENCE, 0);
     while phone.frame().pixels != later {
         assert!(Instant::now() < until, "the undone 2700 shows the later screen");
         seen = phone.wait_for_change(seen, Duration::from_millis(100)).unwrap();
@@ -959,7 +962,7 @@ fn host_snapshot_restores_right_after_a_start_while_it_boots() {
     // The saved moment was paused; the restored phone goes on from there.
     phone.pause(false);
     let count = inspect(&phone, |p| p.machine.icount());
-    let until = Instant::now() + Duration::from_secs(3);
+    let until = Instant::now() + PATIENCE;
     while inspect(&phone, |p| p.machine.icount()) == count {
         assert!(Instant::now() < until, "the restored phone runs on");
         std::thread::yield_now();
@@ -1026,7 +1029,7 @@ fn dct3_child() {
     let phone = Phone::of(model, storage, Files::default(), Box::new(TestOwner(state))).unwrap();
     phone.start();
     // The home screen offers Menu, and it stays when nothing changes.
-    let until = Instant::now() + Duration::from_secs(if stage == "0" { 180 } else { 60 });
+    let until = Instant::now() + 5 * PATIENCE;
     let (mut seen, mut home) = (String::new(), false);
     let banner = "███▄███ ▄█▀█▄ ██▀█▄ ██ ██"; // Menu, as the phone draws it
     while !home {
@@ -1047,7 +1050,7 @@ fn dct3_child() {
     let menu = if code == "NHM-6" { Key::Menu } else { Key::SoftLeft };
     phone.key(menu, true);
     phone.key(menu, false);
-    let until = Instant::now() + Duration::from_secs(20);
+    let until = Instant::now() + 5 * PATIENCE;
     while screen().contains(banner) {
         assert!(Instant::now() < until, "a key works");
         std::thread::sleep(Duration::from_millis(100));
@@ -1101,7 +1104,7 @@ fn opening_does_not_wait_for_the_key() {
     assert!(opened < Duration::from_millis(500), "opening waited {opened:?} for the key");
     assert!(!temp.0.join(KEY_FILE).exists(), "the key is still being made");
 
-    let until = Instant::now() + Duration::from_secs(5);
+    let until = Instant::now() + PATIENCE;
     while !temp.0.join(KEY_FILE).exists() {
         assert!(Instant::now() < until, "the key is made in the background");
         std::thread::sleep(Duration::from_millis(20));
@@ -1119,7 +1122,7 @@ fn a_start_puts_our_root_in_place_of_an_old_one() {
 
     // One start of the real firmware makes the phone's certificate store.
     let (phone, _) = open_rm561(&temp.0);
-    let until = Instant::now() + Duration::from_secs(60);
+    let until = Instant::now() + 5 * PATIENCE;
     while !phone.status().state.awake() {
         assert!(Instant::now() < until, "the 2700 starts: {:?}", phone.status());
         std::thread::sleep(Duration::from_millis(50));
@@ -1163,7 +1166,7 @@ fn a_start_puts_our_root_in_place_of_an_old_one() {
     let storage = Storage::open(&temp.0).unwrap();
     let phone = Phone::of(model, storage, Files::default(), Box::new(TestOwner(state))).unwrap();
     phone.start();
-    let until = Instant::now() + Duration::from_secs(60);
+    let until = Instant::now() + 5 * PATIENCE;
     while !phone.status().state.awake() {
         assert!(Instant::now() < until, "the 2700 starts again: {:?}", phone.status());
         std::thread::sleep(Duration::from_millis(50));
