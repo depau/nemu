@@ -24,6 +24,7 @@ const PICTURE: &str = "██▄█▀ ██ ██   ██  ██ ██ █
 const RINGING: &str = "██▄█▀ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██";
 const PLAYING: &str = "██ ██ ██  ▀▀█▄ ██ ██ ██ ██▀█▄ ▄█▀██";
 const MISSED: &str = "██▀██▀█▄ ██ ▄█▀▀ ▄█▀▀ ▄█▀█▄ ▄█▀██";
+const BUSINESS: &str = "██ ██ ██ ██ ██▄▄ ██ ██ ██ ██▄██ ██▄▄ ██▄▄";
 const SILENT: &str = "██   ▄▄ ██  ▄▄▄  ▄▄▄▄  ██▄";
 
 fn image() -> Option<Vec<u8>> {
@@ -403,4 +404,37 @@ fn the_serial_port_tells_the_version() {
     phone.run(1000 * MS).unwrap();
     let out = phone.serial_out(phone.guest_time());
     assert!(out.windows(30).any(|w| w == b"V  5.31\n08-03-02\nNSM-3\n(c) NMP"), "{out:02X?}");
+}
+
+/// "Send via IR" and "Infrared": the two phones find each other at 9600, go on at 115200, and a name goes over.
+#[test]
+fn a_business_card_goes_by_infrared() {
+    let (Some(a), Some(mut b)) = (phone(false), phone(false)) else { return };
+    b.run(137 * MS).unwrap(); // or both take the same random numbers
+    let mut phones = [a, b];
+    let taps = |phones: &mut [Dct3Machine; 2], who: usize, keys: &str| for key in keys.split(' ') {
+        for (down, ms) in [(true, 150), (false, 800)] {
+            assert!(key == "-" || phones[who].set_key(key, down), "{key}");
+            for _ in 0..ms / 5 {
+                let light = phones.each_mut().map(|phone| {
+                    phone.run(5 * MS).unwrap();
+                    phone.light_out(phone.guest_time())
+                });
+                for (to, (speed, bytes)) in light.into_iter().enumerate().map(|(from, light)| (1 - from, light)) {
+                    if speed.is_some() && phones[to].infrared() == speed {
+                        let now = phones[to].guest_time();
+                        phones[to].light_in(&bytes, now);
+                    }
+                }
+            }
+        }
+    };
+    // a name for 555; then the other one waits for it
+    taps(&mut phones, 0, "5 5 5 soft_left 2 - - soft_left - - end");
+    taps(&mut phones, 1, "soft_left 9 soft_left");
+    assert_eq!(phones.each_ref().map(|p| p.infrared()), [None, Some(9600)]);
+    taps(&mut phones, 0, "soft_right soft_left soft_left - soft_left soft_left - down down down down soft_left");
+    taps(&mut phones, 0, "- - - - -");
+    shows(&phones[1], BUSINESS);
+    assert!(phones.iter().all(|p| p.reboots() == 0));
 }

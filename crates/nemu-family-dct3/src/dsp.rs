@@ -21,7 +21,8 @@
 
 use std::collections::VecDeque;
 
-use crate::fbus::Fbus;
+use crate::fbus::{self, Fbus};
+use crate::infrared::{self, Infrared};
 use crate::{mad2::CLOCK, radio::{Radio, WAITING}};
 
 const TO_DSP: u32 = 0x0A4;
@@ -72,13 +73,16 @@ pub(crate) struct Dsp {
     pub(crate) radio: Option<Radio>,
     /// `None`: no serial port is plugged in.
     pub(crate) fbus: Option<Fbus>,
+    /// Not saved: who was on the other side is not there any more.
+    #[serde(skip, default = "Infrared::new")]
+    pub(crate) infrared: Infrared,
 }
 
 nemu_core::snapshot_part!(radio_part, Option<Radio>, "RadioPart", 1);
 
 impl Dsp {
     pub(crate) fn new() -> Self {
-        Dsp { memory: vec![0; 0x1000], ping_pong: false, rom: 0, due: u64::MAX, waiting: VecDeque::new(), search: None, radio: None, fbus: None }
+        Dsp { memory: vec![0; 0x1000], ping_pong: false, rom: 0, due: u64::MAX, waiting: VecDeque::new(), search: None, radio: None, fbus: None, infrared: Infrared::new() }
     }
 
     pub(crate) fn configure(&mut self, board: &crate::Board) {
@@ -95,13 +99,14 @@ impl Dsp {
     }
 
     pub(crate) fn disconnect(&mut self, now: u64) {
+        let light = std::mem::replace(&mut self.infrared, Infrared::new()).speed().is_some();
         let serial = self.fbus.take().is_some();
         let radio = self.radio.is_some();
         // Packets not yet delivered by these connections must not become stale replies.
         self.waiting.retain(|packet| {
             let kind = packet.first().copied().unwrap_or(0) as u8;
             !(radio && matches!(kind, 0x80 | 0x83 | 0x84 | 0x86 | 0x89..=0x8C | 0x8F)
-                || serial && matches!(kind, 0x8D | 0x8E))
+                || (serial || light) && matches!(kind, 0x8D | 0x8E | infrared::RECEIVED))
         });
         if let Some(radio) = &mut self.radio {
             radio.disconnect(now);
@@ -148,6 +153,12 @@ impl Dsp {
             fbus.feed(bytes, now);
             self.due = self.due.min(fbus.next().unwrap_or(u64::MAX));
         }
+    }
+
+    /// Infrared light came.
+    pub(crate) fn light_in(&mut self, bytes: &[u8], now: u64) {
+        self.infrared.feed(bytes, now);
+        self.due = self.due.min(self.infrared.next().unwrap_or(u64::MAX));
     }
 
     /// The phone wrote to the interface at 0x30000.
@@ -209,8 +220,14 @@ impl Dsp {
                 // "Set the service up", shorter than a frame, needs no answer either.
                 0x05 if length as usize >= BODY_MIN => {
                     let posted: Vec<u8> = (1..size).flat_map(|i| self.word(at(i)).to_be_bytes()).take(length.into()).collect();
-                    self.fbus.as_mut().map(|fbus| fbus.transmit(&posted, now));
+                    match &mut self.fbus {
+                        _ if posted[0] == fbus::LIGHT => self.infrared.transmit(&posted, now),
+                        Some(fbus) => fbus.transmit(&posted, now),
+                        None => {}
+                    }
                 }
+                0x4C => self.infrared.set(&body, now),
+                0x4E => self.infrared.transmit_irda(&body, now),
                 // the others set something up and want no answer
                 _ => {}
             }
@@ -228,7 +245,8 @@ impl Dsp {
         // the frames that the serial port has taken whole go to the firmware as they come; what
         // its ring cannot take now waits on the wire
         let room = WAITING.saturating_sub(self.waiting.len());
-        let came = self.fbus.as_mut().map_or(Vec::new(), |fbus| fbus.records(now, room));
+        let mut came = self.fbus.as_mut().map_or(Vec::new(), |fbus| fbus.records(now, room));
+        came.extend(self.infrared.records(now, room - came.len()));
         for record in came {
             self.waiting.push_back(record);
             self.due = self.due.min(now + DELAY);
@@ -240,8 +258,8 @@ impl Dsp {
         } else if let Some((at, _)) = self.search {
             self.due = at;
         }
-        if let Some(fbus) = &self.fbus {
-            self.due = self.due.min(fbus.next().unwrap_or(u64::MAX));
+        for next in self.fbus.iter().filter_map(Fbus::next).chain(self.infrared.next()) {
+            self.due = self.due.min(next);
         }
         if let Some(radio) = &self.radio {
             self.due = self.due.min(radio.due(now));

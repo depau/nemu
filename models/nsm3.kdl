@@ -98,6 +98,5 @@ model "NSM-3" format=1 family="dct3" name="Nokia 8210" {
     // Buzzer, motor and lights hang on a driver of their own (UISWITCH), but at the same registers as in
     // the 3310. One line, KBLIGHTS, switches the lights of the display and of the keys.
     //
-    // Not used yet:
-    // - The infrared port. 5.31 reaches it over the DSP, see docs/research/2027-01-01-8210.md.
+    // The infrared port is not here: 5.31 reaches it over the DSP, see docs/research/2027-01-01-8210.md.
 }

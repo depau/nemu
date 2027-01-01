@@ -32,6 +32,7 @@ pub mod board;
 pub mod ccont;
 mod dsp;
 mod fbus; // the DSP's serial service, see `dsp`
+mod infrared;
 mod java;
 mod flash;
 pub mod lcd;
@@ -651,6 +652,40 @@ impl Dct3Machine {
     /// The bytes that the phone has put on the serial wire by the cycle `now`.
     pub fn serial_out(&mut self, now: u64) -> Vec<u8> {
         self.hardware.borrow_mut().dsp.fbus.as_mut().map_or(Vec::new(), |fbus| fbus.take(now))
+    }
+
+    /// How fast the phone's infrared light is now, in bits a second. `None`: it is off, or the phone has none.
+    pub fn infrared(&self) -> Option<u32> {
+        self.hardware.borrow().dsp.infrared.speed()
+    }
+
+    /// Change the firmware's random numbers, which are the same after every start. Two phones that find each
+    /// other by infrared draw one each, the higher one leads, and with the same number twice they never begin
+    /// \[H, NSM-3 5.31: 0x2B70A8\]. To be called when the light goes on.
+    pub fn stir_random(&mut self, random: u32) {
+        /// ARM's generator, a shift register of 33 bits. The address of its number is behind it.
+        const GENERATOR: [u32; 10] = [
+            0xE59F_3020, 0xE593_0000, 0xE111_00A1, 0xE1B0_2060, 0xE0A1_1001,
+            0xE022_2600, 0xE022_0A22, 0xE583_0000, 0xE1A0_08A0, 0xE12F_FF1E,
+        ];
+        let hardware = &mut *self.hardware.borrow_mut();
+        let words = hardware.flash.array.as_chunks().0;
+        let Some(at) = words.windows(GENERATOR.len()).position(|w| w.iter().zip(GENERATOR).all(|(w, g)| *w == g.to_le_bytes())) else { return };
+        let Some(address) = words.get(at + GENERATOR.len()).map(|w| u32::from_le_bytes(*w)) else { return };
+        let number = address.checked_sub(RAM).and_then(|at| hardware.ram.get_mut(at as usize..)?.first_chunk_mut());
+        if let Some(number) = number {
+            *number = (u32::from_le_bytes(*number) ^ random).max(1).to_le_bytes();
+        }
+    }
+
+    /// The bytes that the light of the phone has carried by the cycle `now`, and at which speed, if it was on.
+    pub fn light_out(&mut self, now: u64) -> (Option<u32>, Vec<u8>) {
+        self.hardware.borrow_mut().dsp.infrared.take(now)
+    }
+
+    /// Light of another device that is as fast as [`Dct3Machine::infrared`]. The phone does not see its own.
+    pub fn light_in(&mut self, bytes: &[u8], now: u64) {
+        self.hardware.borrow_mut().dsp.light_in(bytes, now);
     }
 
     /// The volume that the user chose for calls, 0 to 9.

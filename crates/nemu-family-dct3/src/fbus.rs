@@ -21,6 +21,8 @@ const GAP: u64 = CLOCK / 10;
 
 /// The first byte of a frame.
 const FRAME: u8 = 0x1E;
+/// The same by infrared light.
+pub(crate) const LIGHT: u8 = 0x1C;
 /// A sync byte: it takes wire time but says nothing.
 const SYNC: u8 = 0x55;
 /// Header, body, pad and checksum: the bytes that every frame has at least.
@@ -39,7 +41,7 @@ const RECEIVED: u8 = 0x8E;
 const REFUSED: u8 = 0x8D;
 
 /// The first word of a record: the length of its body and its kind.
-fn head(length: usize, kind: u8) -> u16 {
+pub(crate) fn head(length: usize, kind: u8) -> u16 {
     u16::from_be_bytes([(length as u16).min(u8::MAX as u16) as u8, kind])
 }
 
@@ -86,6 +88,9 @@ pub(crate) struct Fbus {
     /// The frames that have come in, each with the record for the firmware and the cycle at
     /// which it is whole on the wire.
     came: VecDeque<(u64, Vec<u16>)>,
+    /// It is the infrared light, whose frames begin with another byte.
+    #[serde(skip)]
+    light: bool,
 }
 
 impl Fbus {
@@ -100,7 +105,16 @@ impl Fbus {
             wanted: 0,
             free: 0,
             came: VecDeque::new(),
+            light: false,
         }
+    }
+
+    pub(crate) fn light() -> Self {
+        Fbus { light: true, ..Self::new() }
+    }
+
+    fn lead(&self) -> u8 {
+        if self.light { LIGHT } else { FRAME }
     }
 
     /// A frame that the firmware wants on the wire, as it posted it: the frame without its
@@ -113,7 +127,7 @@ impl Fbus {
         }
         let body = usize::from(posted[4]) * 256 + usize::from(posted[5]);
         let good = posted.len() >= HEADER
-            && posted[0] == FRAME
+            && posted[0] == self.lead()
             && body <= WIRE_BODY
             && (body..=body + 1).contains(&(posted.len() - HEADER));
         if !good {
@@ -158,7 +172,7 @@ impl Fbus {
         if !self.coming.is_empty() && at.saturating_sub(self.last) > GAP {
             self.coming.clear();
         }
-        if byte != FRAME && self.coming.is_empty() {
+        if byte != self.lead() && self.coming.is_empty() {
             // a sync byte takes wire time but says nothing
             if byte == SYNC {
                 self.free = self.free.max(at) + BYTE_TICKS;
