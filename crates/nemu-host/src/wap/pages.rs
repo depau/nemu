@@ -411,13 +411,23 @@ impl Writer<'_> {
         self.blocks(children, false);
         let Some(mut form) = self.form.take() else { return };
         if form.buttons.is_empty() { form.buttons.push(("Send".into(), None)); }
+        // The same for every button, and a page may have a lot of both.
+        let mut fields = Encoder::part(self.charset);
+        for (name, value, variable) in &form.fields {
+            if fields.len() > self.limit { break; }
+            fields.postfield(name, if *variable { Value::Variable(value) } else { Value::Text(value) });
+        }
+        let fields = fields.finish();
+        let fits = fields.len() + form.to.len() <= self.limit;
         for (words, own) in &form.buttons {
             self.line();
+            if self.full { return; }
+            if !fits { return self.text("[This form does not work here.]", false); }
             let mut piece = Encoder::part(self.charset);
             piece.begin("anchor", &[], false);
             piece.text(words);
             piece.begin("go", &[("accept-charset", "utf-8"), ("method", if form.post { "post" } else { "get" }), ("href", &form.to)], false);
-            for (name, value, variable) in &form.fields { piece.postfield(name, if *variable { Value::Variable(value) } else { Value::Text(value) }); }
+            piece.raw(&fields);
             if let Some((name, value)) = own { piece.postfield(name, Value::Text(value)); }
             piece.end();
             piece.end();
@@ -531,6 +541,29 @@ mod tests {
             <postfield name=\"q\" value=\"$(v0123_0)\"/><postfield name=\"key\" value=\"$x\"/><postfield name=\"c\" value=\"on\"/><postfield name=\"n\" value=\"$(v0123_1)\"/><postfield name=\"p\" value=\"$(v0123_2)\"/>\
             <postfield name=\"after\" value=\"z\"/><postfield name=\"go\" value=\"Go\"/></go></anchor><br/>");
         assert!(body("<form method=post action=x><input type=hidden name=a></form>").contains("<anchor>Send<go accept-charset=\"utf-8\" method=\"post\" href=\"http://example.org:443/dir/x\"><postfield name=\"a\" value=\"\"/></go></anchor>"));
+    }
+
+    /// As much as Nemu loads, made to take as long as possible.
+    #[test]
+    fn hostile_pages_take_no_time() {
+        const MOST: usize = 4 << 20;
+        let url = Url::parse("http://example.org/").unwrap();
+        let fill = |start: &str, part: &str, end: &str| format!("{start}{}{end}", part.repeat((MOST - start.len() - end.len()) / part.len()));
+        let half = |part: &str| part.repeat(MOST / 2 / part.len());
+        let (buttons, fields) = ("<input type=submit>", "<input type=hidden name=a value=b>");
+        for (kind, page) in [
+            ("text/vnd.wap.wml", fill("<wml><card><p><a href='http://", ".com/", "'>x</a></p></card></wml>")),
+            ("text/vnd.wap.wml", fill("<wml><card><p>", "$(a", "</p></card></wml>")),
+            ("text/html", format!("<form>{}{}</form>", half(buttons), half(fields))),
+            ("text/html", format!("<form><input type=hidden name=a value={}>{}</form>", half("b"), half(buttons))),
+            ("text/html", format!("<form action='/{}'>{}</form>", half("b"), half(buttons))),
+        ] {
+            let began = std::time::Instant::now();
+            let answer = Web::default().convert(200, kind, page.into_bytes(), &url, false, &request("GET", 60_000));
+            let took = began.elapsed();
+            eprintln!("{kind}: {took:?}");
+            assert!(wml::show(&answer.body).is_some() && took.as_secs() < 5, "{kind}: {took:?}");
+        }
     }
 
     #[test]

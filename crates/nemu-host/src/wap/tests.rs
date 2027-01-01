@@ -196,6 +196,14 @@ fn without_a_session() {
 }
 
 #[test]
+fn a_packet_that_asks_for_everything_again_and_again_gets_little() {
+    let (mut gateway, _) = sending(20_000, Some(GROUP));
+    let all = [&[0][..], &[4, NACK << 3, 0, 7, 0].repeat(290)].concat();
+    let sent = tell(&mut gateway, 1, &all).len();
+    assert!((GROUP..=WAITING + GROUP).contains(&sent), "{sent}");
+}
+
+#[test]
 fn nonsense_does_no_harm() {
     let mut gateway = Gateway::default();
     let mut seed = 1u32;

@@ -41,6 +41,8 @@ const SEGMENT: usize = 1400;
 const GROUP: usize = 4;
 const SESSIONS: usize = 4;
 const TRANSACTIONS: usize = 16;
+/// More packets than all of them send at once do not wait for the phone: it can ask again.
+const WAITING: usize = 2 * TRANSACTIONS * GROUP;
 
 // The times for IP over a circuit switched call, WAP-224 appendix A.
 const HOLD_ON: Duration = Duration::from_secs(2);
@@ -355,6 +357,7 @@ impl Gateway {
 
     /// One packet of WTP.
     fn packet(&mut self, now: Duration, from: (u16, SocketAddrV4), data: &[u8], phone: &Phone) -> Option<()> {
+        if self.out.len() > WAITING { return None; }
         let mut bytes = Bytes(data);
         let first = bytes.byte()?;
         let id = u16::from_be_bytes([bytes.byte()?, bytes.byte()?]);

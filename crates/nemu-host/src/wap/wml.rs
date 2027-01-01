@@ -19,6 +19,8 @@ const CONTENT: u8 = 0x40;
 const ATTRIBUTES: u8 = 0x80;
 /// How deep elements go. What is deeper is left out.
 const DEPTH: usize = 64;
+/// No phone takes a deck of this size. The time for a hostile one grows with its square.
+const SOURCE: usize = 64 << 10;
 
 const TAGS: &[(&str, u8)] = &[
     ("a", 0x1C), ("td", 0x1D), ("tr", 0x1E), ("table", 0x1F), ("p", 0x20), ("postfield", 0x21), ("anchor", 0x22), ("access", 0x23),
@@ -82,8 +84,10 @@ impl Encoder {
         Encoder { out: vec![], charset, in_string: false }
     }
 
-    pub(super) fn piece(&mut self, piece: Encoder) {
-        let piece = piece.finish();
+    pub(super) fn piece(&mut self, piece: Encoder) { self.raw(&piece.finish()); }
+
+    /// What [`Encoder::finish`] gave for a piece.
+    pub(super) fn raw(&mut self, piece: &[u8]) {
         self.close_string();
         self.out.extend(piece);
     }
@@ -233,7 +237,7 @@ impl Compiler<'_> {
     fn innermost(&self) -> &str { self.open.iter().rev().find(|(_, written)| *written).map_or("", |(name, _)| name) }
 
     /// Nothing of the head is for the reader.
-    fn is_hidden(&self) -> bool { self.open.len() == DEPTH || self.open.iter().any(|(name, _)| name == "head") }
+    fn is_hidden(&self) -> bool { self.open.len() >= DEPTH || self.open.iter().any(|(name, _)| name == "head") }
 
     fn flush(&mut self) {
         let text = std::mem::take(&mut self.text);
@@ -321,10 +325,11 @@ impl TokenSink for Reader<'_> {
     fn adjusted_current_node_present_but_not_in_html_namespace(&self) -> bool { true }
 }
 
-/// None if it is no deck. `link` may give another address for one in an attribute.
+/// None if it is no deck, or far too long for one. `link` may give another address for one in an attribute.
 ///
 /// It is not as strict as WAP-191 wants it: what is wrong is left out, as few would look for the mistake today.
 pub(super) fn compile(source: &str, charset: Charset, link: &dyn Fn(&str) -> Option<String>) -> Option<Vec<u8>> {
+    if source.len() > SOURCE { return None; }
     let compiler = Compiler { deck: Encoder::new(charset), link, open: vec![], text: String::new(), space: true, cards: 0 };
     let tokenizer = Tokenizer::new(Reader(RefCell::new(compiler)), TokenizerOpts::default());
     let queue = BufferQueue::default();
@@ -436,6 +441,9 @@ mod tests {
             "<wml><card id=\"a\"><p>Hi <b>you</b><br/>all </p><p>new &lt;&amp;&gt; </p><do type=\"prev\"><prev/></do><p>x</p></card><card id=\"b\"><p/></card></wml>");
         for none in ["", "<html><p>x</html>", "<wml></wml>", "text", "<card>x</card>"] { assert!(compile(none, Charset::Utf8, &|_| None).is_none(), "{none}"); }
         let deep = format!("<wml><card><p>{}x", "<b>".repeat(100_000));
-        assert!(compile(&deep, Charset::Utf8, &|_| None).unwrap().len() < 200);
+        assert!(compile(&deep[..SOURCE], Charset::Utf8, &|_| None).unwrap().len() < 200);
+        // one paragraph more than what may be open
+        let deep = format!("<wml><card>{}x<b>y</b><i>z</i>", "<blink>".repeat(DEPTH - 2));
+        assert!(show(&compile(&deep, Charset::Utf8, &|_| None).unwrap()).is_some());
     }
 }
