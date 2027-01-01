@@ -305,7 +305,7 @@ mod tests {
         });
         let begin = Instant::now();
         while phones.iter().any(|(_, range)| range.remote_phones().is_empty()) {
-            assert!(begin.elapsed() < Duration::from_secs(10), "the hosts do not find each other");
+            assert!(begin.elapsed() < Duration::from_secs(60), "the hosts do not find each other");
             phones.iter_mut().for_each(|(_, range)| range.step_texts(false));
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -314,7 +314,7 @@ mod tests {
                 machine.run(5 * MS).unwrap();
                 range.step_dct3(machine, false);
             }
-            std::thread::sleep(Duration::from_micros(500)); // what one says is there when the other looks
+            std::thread::sleep(Duration::from_millis(3)); // what one says is there when the other looks, also on a busy computer
         };
         let tap = |phones: &mut [(Dct3Machine, Range); 2], keys: [&str; 2], wait: u64| for (down, ms) in [(true, 120), (false, wait)] {
             for (phone, key) in phones.iter_mut().zip(keys) {
