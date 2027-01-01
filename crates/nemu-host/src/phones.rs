@@ -1139,7 +1139,7 @@ impl Phones {
                 "products": set.products.iter().map(|p| &p.0).collect::<Vec<_>>(),
                 "descriptions": set.products.iter().map(|p| &p.1).collect::<Vec<_>>(),
                 "colour": set.products.iter().map(|p| colour(&p.1)).find(|c| !c.is_empty()).unwrap_or_default(),
-                "bundled": set.bundled, "phones": made.map(|p| &p.0).collect::<Vec<_>>(),
+                "bundled": set.bundled, "file": set.file, "added": set.added, "phones": made.map(|p| &p.0).collect::<Vec<_>>(),
             })
         };
         self.folder.store().list(model).into_iter().map(show).collect()

@@ -19,6 +19,7 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use nemu_firmware::{about_file, about_fls, about_service, is_fls, is_service, load_fpsx, About, Part, Variant};
 use serde_json::{json, Value};
@@ -54,6 +55,11 @@ pub struct Firmware {
     pub products: Vec<(String, String)>,
     /// It came with the app.
     pub bundled: bool,
+    /// The name of the file that the user chose, or of the first one that was not there yet. Empty if it came with
+    /// the app, or was added before Nemu kept this.
+    pub file: String,
+    /// When he added it, in milliseconds since 1970. 0 without a name.
+    pub added: u64,
     /// CRC-32 of each part, in the order of [`Part::ALL`].
     parts: Vec<u32>,
     /// CRC-32 of the product profile, which has the certificates of a new phone. Files that came
@@ -77,6 +83,8 @@ impl Firmware {
             content: files.get(2).map(|f| f.about.name.clone()).unwrap_or_default(),
             products,
             bundled: false,
+            file: String::new(),
+            added: 0,
             parts,
             profile: None,
         }
@@ -100,6 +108,8 @@ impl Firmware {
                 v["products"].as_array()?.iter().enumerate().filter_map(product).collect()
             },
             bundled: v["bundled"] == true,
+            file: text("file").unwrap_or_default(),
+            added: v["added"].as_u64().unwrap_or_default(),
             parts: parts.collect::<Option<Vec<_>>>().filter(|parts| !parts.is_empty())?,
             profile: v["profile"].as_str().and_then(|p| u32::from_str_radix(p, 16).ok()),
         })
@@ -129,7 +139,8 @@ impl Firmware {
         json!({
             "version": self.version, "date": self.date, "languages": self.languages, "speaks": self.speaks, "games": self.games, "content": self.content,
             "products": self.products.iter().map(|p| &p.0).collect::<Vec<_>>(),
-            "descriptions": self.products.iter().map(|p| &p.1).collect::<Vec<_>>(), "bundled": self.bundled, "parts": self.parts.iter().map(|&crc| name(crc)).collect::<Vec<_>>(),
+            "descriptions": self.products.iter().map(|p| &p.1).collect::<Vec<_>>(), "bundled": self.bundled,
+            "file": self.file, "added": self.added, "parts": self.parts.iter().map(|&crc| name(crc)).collect::<Vec<_>>(),
             "profile": self.profile.map(name),
         })
     }
@@ -487,6 +498,15 @@ impl Added {
     }
 }
 
+/// The name that tells this set of the user's files from others: that of the first one that is in no
+/// other set, such as the one that he has changed.
+fn name_for(files: &[&Found], chosen: &[u32], known: &[Firmware]) -> String {
+    let mut his = files.iter().filter(|f| chosen.contains(&f.crc));
+    let first = his.clone().next();
+    let file = his.find(|f| known.iter().all(|k| !k.parts.contains(&f.crc))).or(first);
+    file.and_then(|f| f.path.file_name()).unwrap_or_default().to_string_lossy().into_owned()
+}
+
 /// Where files come from.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum From {
@@ -537,11 +557,11 @@ impl Store {
 
     /// Add the sets in these files and folders, together with the files that are here already.
     pub fn add(&self, paths: &[PathBuf], from: From) -> Result<Added, String> {
-        self.add_listed(paths, from, Vec::new())
+        self.add_listed(paths, from, Vec::new(), "")
     }
 
-    /// The same with lists that are in no file.
-    pub fn add_listed(&self, paths: &[PathBuf], from: From, lists: Vec<Variant>) -> Result<Added, String> {
+    /// The same with lists that are in no file. `package` is the name of the file that all this was in.
+    pub fn add_listed(&self, paths: &[PathBuf], from: From, lists: Vec<Variant>, package: &str) -> Result<Added, String> {
         let mut look = Look::at(&self.models, paths);
         look.lists.extend(lists);
         let new: Vec<u32> = look.files.iter().map(|f| f.crc).collect();
@@ -560,6 +580,7 @@ impl Store {
         sets.retain(|s| s.1.iter().any(|f| new.contains(&f.crc)));
         for (mut set, files) in sets {
             set.bundled = from == From::App && files.iter().all(|f| new.contains(&f.crc));
+            set.file = if from == From::User { name_for(&files, &new, &known) } else { package.into() };
             if let Some(before) = known.iter().find(|k| k.id == set.id) {
                 for product in &before.products {
                     match set.products.iter_mut().find(|p| p.0 == product.0) {
@@ -570,11 +591,22 @@ impl Store {
                 }
                 set.products.sort();
                 set.bundled |= before.bundled;
-                set.profile = set.profile.or(before.profile);
-                if set == *before {
-                    done.known.push(set);
-                    continue;
+                if !before.file.is_empty() {
+                    (set.file, set.added) = (before.file.clone(), before.added);
                 }
+                set.profile = set.profile.or(before.profile);
+            }
+            if set.bundled {
+                set.file.clear();
+            }
+            if set.file.is_empty() {
+                set.added = 0;
+            } else if set.added == 0 {
+                set.added = crate::phone::milliseconds(SystemTime::now());
+            }
+            if known.contains(&set) {
+                done.known.push(set);
+                continue;
             }
             for file in files {
                 self.store(file, from == From::Own).map_err(|e| reason(&e))?;
@@ -915,6 +947,34 @@ mod tests {
     }
 
     #[test]
+    fn a_firmware_says_from_which_file_it_is() {
+        let temp = Temp::new("firmware-file");
+        let (chosen, store) = (temp.0.join("chosen"), store(&temp));
+        let named = |store: &Store, model| store.list(model).into_iter().map(|f| (f.file, f.added > 0)).collect::<Vec<_>>();
+        let wormy = image(&chosen.join("wormy.fls"), "5.79", 1);
+        store.add(&[wormy.clone()], From::User).unwrap();
+        assert_eq!(named(&store, "NHM-5"), [("wormy.fls".into(), true)]);
+        // the same again with another name is no other firmware
+        fs::rename(&wormy, chosen.join("copy.fls")).unwrap();
+        assert_eq!(store.add(&[chosen.join("copy.fls")], From::User).unwrap().known.len(), 1);
+        assert_eq!(named(&store, "NHM-5"), [("wormy.fls".into(), true)]);
+
+        // of several files the first that was not there, and for a package its own name
+        store.add(&set(&chosen, "9.98", "black"), From::User).unwrap();
+        let grey = part(&chosen, "grey.image", Part::Content, MODEL, "9.98", "grey");
+        store.add(&[chosen.join("9.98.mcusw"), chosen.join("9.98.ppm"), grey], From::User).unwrap();
+        store.add_listed(&[part(&chosen, "red.image", Part::Content, MODEL, "9.98", "red")], From::Own, Vec::new(), "red.zip").unwrap();
+        assert_eq!(named(&store, MODEL), ["9.98.mcusw", "grey.image", "red.zip"].map(|name| (name.to_owned(), true)));
+
+        // one from before says nothing
+        let path = store.folder("NHM-5").join(format!("{}.json", store.list("NHM-5")[0].id));
+        let mut old: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        old.as_object_mut().unwrap().retain(|key, _| key != "file" && key != "added");
+        fs::write(&path, old.to_string()).unwrap();
+        assert_eq!(named(&store, "NHM-5"), [(String::new(), false)]);
+    }
+
+    #[test]
     fn a_3310_can_come_in_two_halves() {
         let temp = Temp::new("firmware-halves");
         let (chosen, store) = (temp.0.join("chosen"), store(&temp));
@@ -984,6 +1044,7 @@ mod tests {
         assert_eq!(shown(&store).len(), 2);
         let grey = store.list(MODEL).pop().unwrap();
         assert!(grey.bundled && !store.list(MODEL)[0].bundled);
+        assert!(store.list(MODEL).iter().all(|f| f.file.is_empty() && f.added == 0));
         store.remove(MODEL, &grey.id).unwrap();
         store.take_bundled(&app).unwrap();
         assert_eq!(shown(&store), [pair("9.98", "black")], "it does not come back");

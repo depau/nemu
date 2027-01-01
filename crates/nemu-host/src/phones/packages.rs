@@ -30,6 +30,8 @@ struct Package {
     /// It was closed while something still ran.
     closed: AtomicBool,
     folder: Temporary,
+    /// What the user calls it.
+    name: String,
 }
 
 struct Inside {
@@ -123,7 +125,7 @@ impl Inside {
 }
 
 impl Phones {
-    /// Look into a file that the user has chosen; `name` is for messages. Returns by the names of
+    /// Look into a file that the user has chosen; `name` is its own. Returns by the names of
     /// `Native.kt` which installers there are, or which variants. `package` is 0 if it is no
     /// package at all, which takes no time to find out.
     pub fn open_package(&self, file: File, name: &str, progress: &Progress) -> Result<Value, Stopped> {
@@ -144,6 +146,7 @@ impl Phones {
             inside: Mutex::new(Inside { contents, chosen: None, variants: Vec::new(), known: Vec::new() }),
             closed: AtomicBool::new(false),
             folder: Temporary::new(&self.folder.data)?,
+            name: name.into(),
         });
         let mut inside = package.inside.lock().unwrap();
         let is_zip = matches!(inside.contents, Contents::Zip(_));
@@ -328,15 +331,15 @@ impl Phones {
             source.read(&wanted, &tick, &mut |name, _, from| unpack(&folder, name, from))
         };
         let _ = fs::remove_file(folder.join(".part"));
-        let added = self.take(&folder, chosen);
+        let added = self.take(&folder, chosen, &package.name);
         let _ = fs::remove_dir_all(&folder);
         done?;
         Ok(added?)
     }
 
-    fn take(&self, folder: &Path, lists: Vec<Variant>) -> Result<Added, String> {
+    fn take(&self, folder: &Path, lists: Vec<Variant>, package: &str) -> Result<Added, String> {
         let _lock = self.folder.lock()?;
-        let added = self.folder.store().add_listed(&[folder.into()], From::Own, lists)?;
+        let added = self.folder.store().add_listed(&[folder.into()], From::Own, lists, package)?;
         self.folder.recognise_all();
         self.folder.look();
         Ok(added)

@@ -1053,7 +1053,7 @@ internal object Native {
      *   "battery": {"least": 2580, "most": 5250, "off": 3299, "noStart": 3299, "offAfter": 30},
      *   "identifiers": ["imei", "bluetooth", "serial", "longSerial"],
      *   "firmwares": [{"id": "5f0c13aa", "version": "9.98", "date": "2010-09-06", "languages": "MH",
-     *                  "content": "mh_black", "products": ["0579811"], "bundled": true, "phones": ["…"]}, …],
+     *                  "content": "mh_black", "products": ["0579811"], "bundled": true, "file": "", "added": 0, "phones": ["…"]}, …],
      *   "firmwareLinks": [{"address": "https://…", "host": "archive.org", "label": "Internet Archive, …"}, …],
      *   "builtIn": true,
      *   "files": [{"name": "rm561-test.kdl", "differs": ["memory", "processor"], "missing": ["memory card"], "phones": ["…"],
@@ -1091,6 +1091,8 @@ internal object Native {
      *   - `changed`: who changed it, as in [knownFirmware], or null if Nemu knows of nobody.
      *   - `colour`: from these descriptions, as in [openPackage], or "".
      *   - `bundled`: it came with the app.
+     *   - `file`, `added`: the name of the file that the user chose, and when, in ms since 1970. "" and 0 if it came
+     *     with the app, or was added before Nemu kept this.
      *   - `phones`: the ids of the phones that were made with it, and are to start with it once they are erased.
      */
     external fun models(): String

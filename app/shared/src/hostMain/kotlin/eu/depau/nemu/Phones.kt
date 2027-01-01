@@ -59,7 +59,7 @@ private fun model(json: JsonObject, file: String = ""): Model = Model(
         Firmware(
             firmware.text("id"), firmware.text("version"), firmware.text("content"), firmware.boolean("bundled"),
             firmware.texts("phones"), languageNames(firmware.texts("speaks")), firmware.texts("products").zip(firmware.texts("descriptions")),
-            (firmware["changed"] as? JsonObject)?.text("by"),
+            (firmware["changed"] as? JsonObject)?.text("by"), firmware.text("file"), firmware.long("added"),
         )
     }.sortedBy { !it.bundled },
     json.list("identifiers").map { it.jsonPrimitive.content }.toSet(),

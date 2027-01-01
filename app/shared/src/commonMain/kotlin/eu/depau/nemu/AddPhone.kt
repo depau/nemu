@@ -258,7 +258,7 @@ private fun ColumnScope.ChooseFirmware(draft: Draft, add: () -> Unit) {
             RadioButton(firmware.id == chosen?.id, null)
             Column {
                 Text(firmware.name, style = MaterialTheme.typography.bodyLarge)
-                AboutFirmware(firmware)
+                AboutFirmware(firmware, draft.model.firmwares)
             }
         }
     }
@@ -267,7 +267,7 @@ private fun ColumnScope.ChooseFirmware(draft: Draft, add: () -> Unit) {
 
 /** What tells it apart from others, and where it comes from. */
 @Composable
-fun AboutFirmware(firmware: Firmware) {
+fun AboutFirmware(firmware: Firmware, all: List<Firmware>) {
     if (firmware.languages.isNotEmpty()) Dim(languages(firmware.languages))
     // Some were made for dozens of codes.
     firmware.products.firstOrNull()?.let { (code, description) ->
@@ -275,7 +275,7 @@ fun AboutFirmware(firmware: Firmware) {
         Dim(listOf(code, description).filter { it.isNotEmpty() }.joinToString(" · ") + if (more > 0) " and $more more" else "")
     }
     firmware.changedBy?.let { Dim("Changed by $it") }
-    Dim(if (firmware.bundled) "Came with the app" else "Added by you")
+    Dim(firmware.origin(all))
 }
 
 @Composable

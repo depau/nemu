@@ -127,7 +127,7 @@ private fun Firmwares(model: Model, pages: Pages, store: Store) {
             Icon(Icons.Disc, null, Modifier.size(20.dp), MaterialTheme.colorScheme.onSurfaceVariant)
             Column(Modifier.weight(1f)) {
                 Text(firmware.name, style = MaterialTheme.typography.bodyLarge)
-                AboutFirmware(firmware)
+                AboutFirmware(firmware, model.firmwares)
                 users(firmware).ifEmpty { null }?.let { Dim(usedBy(it)) }
             }
             if (!firmware.bundled) Box {

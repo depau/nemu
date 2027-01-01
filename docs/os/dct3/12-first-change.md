@@ -68,10 +68,10 @@ It also corrects the sum of the chunk. If the text is in several languages, it s
 
 1. On the page **Phones**, press **Add a phone**, choose the Nokia 3310 and press **Next**.
 2. Under "Which firmware?", press **Add firmware**, then **Choose files**, and pick `wormy.fls`. Without any firmware for the 3310, this step is called "Add its firmware" and has **Choose files** at once.
-3. The list now has a "5.79" that says "Added by you", and it is chosen. Press **Next**, give the phone a name, and press **Add**.
+3. The list now has a "5.79" that says "Added by you: wormy.fls", and it is chosen. Press **Next**, give the phone a name, and press **Add**.
 4. Press **Start** on the card of the new phone. After about 20 seconds its home screen is there. Press the key under "Menu", then 8 for the games. The first one is "Wormy II" [H: seen in Nemu 0.8.0 for Android, 2027-01-01, and in the terminal].
 
-Nemu names a firmware by its version only. If you add a second changed 5.79, both look the same in the list. The one you have just added is chosen, so give each phone a name that says what is in it.
+If you add a second changed 5.79, the name of its file tells the two apart. The one you have just added is chosen.
 
 **In the terminal:**
 

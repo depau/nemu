@@ -26,8 +26,19 @@ data class Firmware(
     val products: List<Pair<String, String>> = emptyList(),
     /** Who has changed it, or null. */
     val changedBy: String? = null,
+    /** The name of the file that the user chose, and when, in ms. "" and 0 if Nemu does not know. */
+    val file: String = "",
+    val added: Long = 0,
 ) {
     val name get() = firmwareName(version, content)
+
+    /** Where it comes from. Of two files with one name among [all], the time tells which. */
+    fun origin(all: List<Firmware>) = when {
+        bundled -> "Came with the app"
+        file.isEmpty() -> "Added by you"
+        all.count { it.file == file } == 1 -> "Added by you: $file"
+        else -> "Added by you: $file · ${localDay(added)} ${localTime(added)}"
+    }
 }
 
 /** A firmware in a package, or one that can be downloaded. */

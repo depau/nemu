@@ -204,6 +204,23 @@ class PagesTest {
         }
     }
 
+    @Test fun twoFirmwaresOfOneVersionAreToldApartByTheirFiles() {
+        val at = 1_800_000_000_000
+        val all = listOf(
+            Firmware("a", "5.79", "", bundled = false, file = "wormy.fls", added = at), Firmware("b", "5.79", "", bundled = false, file = "beep.fls", added = at),
+            Firmware("c", "5.79", "", bundled = false), Firmware("d", "6.39", ""),
+        )
+        store.all = listOf(snake.copy(model = Model("NHM-5", "Nokia 3310", 84, 48, RM561.keys, all), firmware = "5.79", firmwareId = "b"))
+        settings {
+            onNodeWithText("Added by you: beep.fls").assertIsDisplayed()
+            onNodeWithText("Erase").performScrollTo().performClick()
+            for (text in listOf("Added by you: wormy.fls", "Added by you", "Came with the app")) onNodeWithText(text).assertIsDisplayed()
+        }
+        // the same name twice
+        val two = listOf(all[0], all[1].copy(file = "wormy.fls", added = at + 86_400_000))
+        assertEquals(two.map { "Added by you: wormy.fls · ${localDay(it.added)} ${localTime(it.added)}" }, two.map { it.origin(two) })
+    }
+
     @Test fun withOneModelAndOneFirmwareAnotherOneCanBeAdded() = show(Page.Home) {
         onNodeWithText("Add a phone").performClick()
         waitForIdle()

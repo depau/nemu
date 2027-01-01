@@ -65,7 +65,10 @@ fun PhoneSettings(entry: Entry, pages: Pages, store: Store, ways: Ways) {
                 val can = entry.model.can
                 PageGroup("About this phone") {
                     Fact("Model", "${entry.model.name} (${entry.model.code})")
-                    if (entry.firmware.isNotEmpty()) Fact("Firmware", entry.firmware)
+                    if (entry.firmware.isNotEmpty()) {
+                        val its = entry.model.firmwares.find { it.id == entry.firmwareId }?.takeIf { it.file.isNotEmpty() }
+                        Fact("Firmware", entry.firmware, its?.origin(entry.model.firmwares))
+                    }
                     if ("bluetooth" in can) Fact("Bluetooth name", status?.bluetoothName ?: "Shown while Bluetooth is on")
                     if (entry.model.identifiers.isNotEmpty()) Identifiers(entry) { over = it }
                 }
@@ -229,7 +232,7 @@ private fun EraseDialog(entry: Entry, close: () -> Unit, erase: (Firmware?) -> U
         if (firmwares.size > 1) Column(Modifier.selectableGroup().verticalScroll(rememberScrollState())) {
             Text("It starts again with", Modifier.padding(top = 4.dp))
             for (firmware in firmwares) Row(
-                Modifier.fillMaxWidth().selectable(firmware == chosen, role = Role.RadioButton) { chosen = firmware }.heightIn(min = 48.dp),
+                Modifier.fillMaxWidth().selectable(firmware == chosen, role = Role.RadioButton) { chosen = firmware }.heightIn(min = 48.dp).padding(vertical = 4.dp),
                 Arrangement.spacedBy(16.dp), Alignment.CenterVertically,
             ) {
                 RadioButton(firmware == chosen, null)
@@ -237,6 +240,7 @@ private fun EraseDialog(entry: Entry, close: () -> Unit, erase: (Firmware?) -> U
                     Text(firmware.name, color = MaterialTheme.colorScheme.onSurface)
                     // Those of a 3310 have the same name.
                     if (firmware.languages.isNotEmpty()) Text(languages(firmware.languages), style = MaterialTheme.typography.bodySmall)
+                    Text(firmware.origin(firmwares), style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
