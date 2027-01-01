@@ -3,6 +3,7 @@
 use std::collections::VecDeque;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use nemu_core::Event;
@@ -14,6 +15,7 @@ use nemu_gsm::Cell;
 
 use crate::code;
 use crate::internet::Internet;
+use crate::certificates::Authority;
 use crate::model::{Board, Model};
 use crate::serial;
 use crate::storage::{Rest, Saved, Settings};
@@ -471,6 +473,7 @@ impl Machine {
         jit: bool,
         learned: Option<Vec<u8>>,
         code: Option<&code::Place>,
+        authority: Option<Arc<Authority>>,
     ) -> Result<Self, String> {
         let mut lag = Lag::new(model.hz, saved.as_ref().map(|s| s.at));
         let board = match &model.board {
@@ -550,7 +553,7 @@ impl Machine {
                 }
             }
         }
-        Ok(Self { machine: Rap(Box::new(machine)), internet: Internet::with_proxy(settings.internet, settings.https_proxy, settings.simplify_pages), started: false, received: 0, lag })
+        Ok(Self { machine: Rap(Box::new(machine)), internet: Internet::with_secure(settings.internet, settings.https_proxy, settings.simplify_pages, authority), started: false, received: 0, lag })
     }
 
     pub fn set_message_centre(&mut self, centre: Option<crate::phones::Centre>) {

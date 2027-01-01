@@ -3,10 +3,13 @@
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::net::IpAddr;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+#[cfg(test)]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
+#[cfg(test)]
 use std::time::Duration;
 use rsa::{PrivateKey, pkcs1::EncodeRsaPublicKey, pkcs8::{DecodePrivateKey, EncodePrivateKey, EncodePublicKey}, traits::PublicKeyParts};
 use sha1::{Digest, Sha1};
@@ -14,6 +17,8 @@ use yasna::{DERWriter, Tag, models::ObjectIdentifier};
 use zeroize::Zeroizing;
 
 pub(crate) const KEY_FILE: &str = "tls-root.pk8";
+/// How many leaves are kept, so that a page with many names stays bounded.
+const LEAVES: usize = 64;
 pub(crate) const NAME: &str = "Nemu Internet";
 const SIGNATURE: &[u8] = &[0x30, 0x0d, 6, 9, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 5, 5, 0];
 const PURPOSES: &[u8] = &[6, 8, 0x2b, 6, 1, 5, 5, 7, 3, 1, 6, 10, 0x2b, 6, 1, 4, 1, 0x5e, 1, 0x31, 4, 1, 6, 10, 0x2b, 6, 1, 4, 1, 0x5e, 1, 0x31, 4, 2];
@@ -40,6 +45,14 @@ pub(crate) struct Authority {
     root: PrivateKey,
     certificate: Arc<[u8]>,
     subject: Vec<u8>,
+    /// Leaves that have already been made, by the name they are for.
+    leaves: Mutex<HashMap<String, Leaf>>,
+}
+
+/// A leaf key and its certificate, for one name.
+struct Leaf {
+    key: Arc<PrivateKey>,
+    certificate: Arc<[u8]>,
 }
 
 impl Authority {
@@ -60,7 +73,7 @@ impl Authority {
         };
         let subject = distinguished(NAME);
         let certificate = certificate(&root, &root, &subject, &subject, None)?.into();
-        Ok(Some(Self { root, certificate, subject }))
+        Ok(Some(Self { root, certificate, subject, leaves: Mutex::new(HashMap::new()) }))
     }
 
     /// Make the key on a thread of its own, at the lowest priority. Nothing is said when it fails:
@@ -81,11 +94,21 @@ impl Authority {
             url::Host::Ipv4(ip) => ip.to_string(),
             url::Host::Ipv6(ip) => ip.to_string(),
         };
+        let mut leaves = self.leaves.lock().unwrap();
+        if let Some(leaf) = leaves.get(&name) {
+            return Ok((leaf.key.clone(), leaf.certificate.clone()));
+        }
+        if leaves.len() == LEAVES {
+            if let Some(oldest) = leaves.keys().next().cloned() { leaves.remove(&oldest); }
+        }
         let common = if name.len() <= 64 { name.as_str() } else { "Nemu secure page" };
         let subject = distinguished(common);
         let leaf = generate()?;
         let certificate = certificate(&leaf, &self.root, &subject, &self.subject, Some(&name))?;
-        Ok((Arc::new(leaf), certificate.into()))
+        let leaf = Leaf { key: Arc::new(leaf), certificate: certificate.into() };
+        let answer = (leaf.key.clone(), leaf.certificate.clone());
+        leaves.insert(name, leaf);
+        Ok(answer)
     }
 
     /// [H] The same public fields and trust purposes as a native X.509 CA import.

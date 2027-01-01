@@ -13,7 +13,7 @@
 use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpStream, ToSocketAddrs, UdpSocket};
-use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{channel, sync_channel, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -27,6 +27,7 @@ use smoltcp::time::Instant;
 use smoltcp::wire::{HardwareAddress, IpAddress, IpCidr, IpListenEndpoint, IpProtocol, Ipv4Packet, Ipv4Repr, TcpPacket, UdpPacket, UdpRepr};
 
 use crate::web::{Session, Way};
+use crate::certificates::Authority;
 
 /// Connections that the phone can have at once: a browser of its time opens 2 to 4 for a page.
 const CALLS: usize = 32;
@@ -69,6 +70,9 @@ const NEMU: Ipv4Addr = Ipv4Addr::new(HOST[0], HOST[1], HOST[2], HOST[3]);
 const THE_PHONE: Ipv4Addr = Ipv4Addr::new(PHONE[0], PHONE[1], PHONE[2], PHONE[3]);
 const DNS: u16 = 53;
 const HTTP: u16 = 80;
+/// How many names and their addresses are remembered, so that a connection to port 443 can be
+/// tied to the name it belongs to.
+const NAMES: usize = 64;
 
 /// Is this an address on the internet, and not one in the network of this computer?
 pub(crate) fn is_public(address: Ipv4Addr) -> bool {
@@ -178,6 +182,8 @@ enum Peer {
     ProxyWaiting(ProxyJob, Vec<u8>, usize),
     ProxyAnswer(Vec<u8>, usize),
     Calling(Receiver<Option<TcpStream>>),
+    /// Nemu answers the phone's own TLS after the site's certificate has been checked.
+    Secure(SecureJob),
     Open(TcpStream),
     /// Nobody any more. What is on its way to the phone still goes there.
     Gone,
@@ -200,6 +206,30 @@ struct Call {
     app: App,
 }
 
+/// What a name asked of this computer turned out to be, for the phone and for us.
+struct Answer {
+    packet: Vec<u8>,
+    name: String,
+    addresses: Vec<Ipv4Addr>,
+}
+
+/// A secure connection of the phone, answered by Nemu after the site has been checked.
+struct SecureJob {
+    /// Raw bytes from the phone to the thread that speaks to the site.
+    to_thread: SyncSender<Vec<u8>>,
+    /// Raw bytes from the thread to the phone.
+    from_thread: Receiver<Vec<u8>>,
+    /// What is still to go to the phone, and how much of it has gone.
+    pending: Vec<u8>,
+    sent: usize,
+    /// Stops the thread when the phone goes.
+    cancel: Arc<crate::https::Cancel>,
+}
+
+impl Drop for SecureJob {
+    fn drop(&mut self) { self.cancel.stop(); }
+}
+
 struct Talk {
     port: u16,
     to: SocketAddrV4,
@@ -212,6 +242,12 @@ pub(crate) struct Internet {
     on: bool,
     /// The port on which [`https`](crate::https) follows redirects, if it may.
     proxy: Option<u16>,
+    /// Whether Nemu may answer secure pages itself.
+    secure: bool,
+    /// The authority that signs the leaves for secure pages, if the phone has one.
+    authority: Option<Arc<Authority>>,
+    /// Each address that a name asked of this computer turned out to be, and that name.
+    names: Vec<(Ipv4Addr, String)>,
     /// The pages, if they are made simple.
     web: Option<Arc<Session>>,
     centre: Option<Centre>,
@@ -221,7 +257,7 @@ pub(crate) struct Internet {
     calls: Vec<Call>,
     talks: Vec<Talk>,
     /// Answers about names, as packets for the phone.
-    answers: (Sender<Vec<u8>>, Receiver<Vec<u8>>),
+    answers: (Sender<Answer>, Receiver<Answer>),
     /// One may still come.
     asked: bool,
     /// Each of the [`THREADS`] has a copy.
@@ -237,6 +273,11 @@ impl Internet {
     }
 
     pub fn with_proxy(on: bool, proxy: bool, simplify: bool) -> Self {
+        Self::with_secure(on, proxy, simplify, None)
+    }
+
+    /// The same, with the authority that answers secure pages for this phone.
+    pub fn with_secure(on: bool, proxy: bool, simplify: bool, authority: Option<Arc<Authority>>) -> Self {
         let mut wire = Wire::default();
         let mut stack = Interface::new(Config::new(HardwareAddress::Ip), &mut wire, Instant::ZERO);
         stack.update_ip_addrs(|addresses| addresses.push(IpCidr::new(IpAddress::Ipv4(NEMU), 24)).unwrap());
@@ -246,6 +287,9 @@ impl Internet {
         Internet {
             on,
             proxy: (proxy || simplify).then_some(HTTP),
+            secure: proxy,
+            authority,
+            names: Vec::new(),
             web: (on && simplify).then(Arc::default),
             centre: None,
             wire,
@@ -267,7 +311,9 @@ impl Internet {
     /// The phone's connection has ended: hang up everywhere.
     pub fn reset(&mut self) {
         if self.asked || !self.calls.is_empty() || !self.talks.is_empty() || !self.wire.to_phone.is_empty() {
-            *self = Internet { centre: self.centre.take(), threads: self.threads.clone(), allowed: self.allowed, proxy: self.proxy, web: self.web.clone(), ..Internet::new(self.on) };
+            let (authority, secure, names) = (self.authority.clone(), self.secure, std::mem::take(&mut self.names));
+            *self = Internet { centre: self.centre.take(), threads: self.threads.clone(), allowed: self.allowed, proxy: self.proxy,
+                authority, secure, names, web: self.web.clone(), ..Internet::new(self.on) };
         }
     }
 
@@ -277,7 +323,9 @@ impl Internet {
 
     /// The phone's user does not want the internet any more: hang up, and leave only the page.
     pub fn switch_off(&mut self) {
-        *self = Internet { centre: self.centre.take(), threads: self.threads.clone(), allowed: self.allowed, ..Internet::new(false) };
+        let (authority, secure, names) = (self.authority.clone(), self.secure, std::mem::take(&mut self.names));
+        *self = Internet { centre: self.centre.take(), threads: self.threads.clone(), allowed: self.allowed,
+            authority, secure, names, ..Internet::new(false) };
     }
 
     /// A packet from the phone. `now` is the phone's time since its start.
@@ -319,7 +367,8 @@ impl Internet {
     pub fn poll(&mut self, now: Duration) {
         let now = instant(now);
         while let Ok(answer) = self.answers.1.try_recv() {
-            self.wire.to_phone.push_back(answer);
+            self.remember(&answer);
+            self.wire.to_phone.push_back(answer.packet);
         }
         let wire = &mut self.wire;
         let allowed = self.allowed;
@@ -373,6 +422,23 @@ impl Internet {
         // Without the internet, the page is everywhere and says so.
         let peer = if to.port() == HTTP && (*to.ip() == NEMU || !self.on) {
             Peer::Page(local::Local::new(*to.ip() == NEMU))
+        } else if self.on && self.secure && to.port() == 443 && (self.allowed)(*to.ip()) {
+            let Some(name) = self.names.iter().find(|(address, _)| address == to.ip()).map(|(_, name)| name.clone()) else { return };
+            let Some(authority) = self.authority.clone() else { return };
+            let Some(permit) = Worker::take() else { return };
+            let (to_thread, from_phone) = sync_channel(4);
+            let (to_phone, from_thread) = sync_channel(4);
+            let cancel = Arc::new(crate::https::Cancel::default());
+            let worker_cancel = cancel.clone();
+            let (thread, allowed, address) = (self.threads.clone(), self.allowed, *to.ip());
+            let work = move || {
+                let (_thread, _permit) = (thread, permit);
+                secure(name, address, authority, allowed, from_phone, to_phone, &worker_cancel);
+            };
+            if thread::Builder::new().name("nemu-secure".into()).spawn(work).is_err() {
+                return;
+            }
+            Peer::Secure(SecureJob { to_thread, from_thread, pending: vec![], sent: 0, cancel })
         } else if self.on && self.proxy == Some(to.port()) && (self.allowed)(*to.ip()) || self.web.is_some() && *to.ip() == NEMU && to.port() == crate::web::PORT {
             Peer::ProxyRequest { request: vec![], to, allowed: self.allowed, threads: self.threads.clone(), web: self.web.clone() }
         } else if self.on && Arc::strong_count(&self.threads) <= THREADS && (self.allowed)(*to.ip()) {
@@ -438,6 +504,18 @@ impl Internet {
         let _ = self.talks[i].socket.send(data); // it may get lost, as everywhere
     }
 
+    /// Keep which name an address belongs to, so that a connection to port 443 can be tied to it.
+    fn remember(&mut self, answer: &Answer) {
+        for address in &answer.addresses {
+            if let Some(known) = self.names.iter_mut().find(|(known, _)| known == address) {
+                known.1 = answer.name.clone();
+            } else {
+                if self.names.len() == NAMES { self.names.remove(0); }
+                self.names.push((*address, answer.name.clone()));
+            }
+        }
+    }
+
     /// The phone asks for the address of a name.
     fn question(&mut self, port: u16, query: &[u8]) {
         let Some(question) = Question::read(query) else { return };
@@ -465,10 +543,94 @@ impl Internet {
                 v4.filter(|a| allowed(*a)).take(8).collect::<Vec<_>>()
             });
             let addresses = addresses.filter(|a| !a.is_empty());
-            let _ = sender.send(datagram(from, port, &question.answer(addresses)));
+            let packet = datagram(from, port, &question.answer(addresses.clone()));
+            let addresses = addresses.unwrap_or_default();
+            let _ = sender.send(Answer { packet, name: question.name.clone(), addresses });
         };
         self.asked = thread::Builder::new().name("nemu-name".into()).spawn(look_up).is_ok() || self.asked;
     }
+}
+
+/// Answer the phone's TLS 1.0 with a leaf of our own, after the site's certificate has been checked.
+/// If the check fails, the phone still gets its page, saying why; nothing is sent to the site.
+fn secure(name: String, address: Ipv4Addr, authority: Arc<Authority>, allowed: fn(Ipv4Addr) -> bool,
+    from_phone: Receiver<Vec<u8>>, to_phone: SyncSender<Vec<u8>>, cancel: &crate::https::Cancel) {
+    let Ok((key, certificate)) = authority.leaf(&name) else { return };
+    let Ok(mut phone) = crate::legacy_tls::Connection::new(key, certificate) else { return };
+    let upstream = crate::https::connect_secure(&name, SocketAddrV4::new(address, 443), allowed, crate::https::roots(), cancel);
+
+    // The phone's handshake is answered only after the site's certificate is known to be good.
+    let start = WallInstant::now();
+    while !phone.is_open() && !phone.is_closed() && !cancel.stopped() {
+        let bytes = match from_phone.recv_timeout(Duration::from_millis(100)) {
+            Ok(bytes) => bytes,
+            Err(RecvTimeoutError::Timeout) if start.elapsed() < PICK_UP => continue,
+            _ => return,
+        };
+        let _ = phone.feed(&bytes);
+        while !phone.outgoing().is_empty() {
+            let out = phone.outgoing().to_vec();
+            if to_phone.send(out.clone()).is_err() { return; }
+            phone.sent(out.len());
+        }
+    }
+    if phone.is_closed() || cancel.stopped() { return; }
+
+    match upstream {
+        Err(reason) => {
+            let page = unsafe_page(&reason);
+            let _ = phone.send(page.as_bytes());
+            let _ = phone.close();
+            while !phone.outgoing().is_empty() {
+                let out = phone.outgoing().to_vec();
+                if to_phone.send(out.clone()).is_err() { return; }
+                phone.sent(out.len());
+            }
+        }
+        Ok(mut stream) => {
+            let _ = stream.sock.set_read_timeout(Some(Duration::from_millis(100)));
+            let _ = stream.sock.set_write_timeout(Some(PICK_UP));
+            let mut buffer = vec![0; 16 * 1024];
+            loop {
+                if cancel.stopped() || phone.is_closed() { break; }
+                while let Ok(bytes) = from_phone.try_recv() {
+                    let _ = phone.feed(&bytes);
+                    let plain = phone.plaintext().to_vec();
+                    phone.consumed(plain.len());
+                    if !plain.is_empty() && stream.write_all(&plain).is_err() { return; }
+                }
+                match stream.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(count) => {
+                        if phone.send(&buffer[..count]).is_err() { break; }
+                        while !phone.outgoing().is_empty() {
+                            let out = phone.outgoing().to_vec();
+                            if to_phone.send(out.clone()).is_err() { return; }
+                            phone.sent(out.len());
+                        }
+                    }
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+                    Err(_) => break,
+                }
+            }
+            let _ = phone.close();
+            while !phone.outgoing().is_empty() {
+                let out = phone.outgoing().to_vec();
+                if to_phone.send(out.clone()).is_err() { return; }
+                phone.sent(out.len());
+            }
+        }
+    }
+}
+
+/// The page the phone gets when the site's certificate is not in order.
+fn unsafe_page(reason: &str) -> String {
+    format!(
+        "HTTP/1.0 502 Bad Gateway\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n\
+         <html><head><title>This site is not safe</title></head><body>\
+         <h1>This site is not safe</h1><p>The certificate is {reason}.</p>\
+         </body></html>"
+    )
 }
 
 impl Peer {
@@ -538,6 +700,28 @@ impl Peer {
                 if *sent == answer.len() {
                     socket.close();
                     *self = Peer::Gone;
+                }
+            }
+            Peer::Secure(job) => {
+                while socket.can_recv() {
+                    let _ = socket.recv(|data| {
+                        let _ = job.to_thread.send(data.to_vec());
+                        (data.len(), ())
+                    });
+                }
+                if job.sent == job.pending.len() {
+                    match job.from_thread.try_recv() {
+                        Ok(next) => (job.pending, job.sent) = (next, 0),
+                        Err(TryRecvError::Disconnected) => {
+                            socket.close();
+                            *self = Peer::Gone;
+                            return;
+                        }
+                        Err(TryRecvError::Empty) => {}
+                    }
+                }
+                if socket.can_send() {
+                    if let Ok(count) = socket.send_slice(&job.pending[job.sent..]) { job.sent += count; }
                 }
             }
             Peer::Calling(result) => match result.try_recv() {
@@ -1164,5 +1348,13 @@ mod tests {
             phone.step();
         }
         assert!(phone.internet.calls.len() <= CALLS);
+    }
+
+    #[test]
+    fn the_unsafe_page_says_why() {
+        let page = unsafe_page("expired");
+        assert!(page.contains("502 Bad Gateway"), "{page}");
+        assert!(page.contains("This site is not safe"), "{page}");
+        assert!(page.contains("expired"), "{page}");
     }
 }

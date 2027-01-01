@@ -134,6 +134,36 @@ pub(crate) fn request(data: &[u8]) -> io::Result<Option<Request>> {
 trait Stream: Read + Write {}
 impl<T: Read + Write> Stream for T {}
 
+/// Connect to `first` as `https://name/` and check the site's certificate before anything is sent.
+/// The error is the reason in words for the phone: "expired", "for another site" or "unknown issuer".
+pub(crate) fn connect_secure(name: &str, first: SocketAddrV4, allowed: fn(Ipv4Addr) -> bool, roots: Arc<ClientConfig>, cancel: &Cancel) -> Result<StreamOwned<ClientConnection, TcpStream>, String> {
+    let url = Url::parse(&format!("https://{name}/")).map_err(|_| "unknown issuer".to_owned())?;
+    let host = url.host_str().ok_or("unknown issuer")?;
+    if !allowed(*first.ip()) || cancel.stopped() { return Err("unknown issuer".into()); }
+    let address = SocketAddr::V4(first);
+    let mut stream = TcpStream::connect_timeout(&address, TIME).map_err(|_| "unknown issuer".to_owned())?;
+    if !crate::internet::source_address(*first.ip()).is_some_and(|source| stream.local_addr().is_ok_and(|local| local.ip() == IpAddr::V4(source))) {
+        return Err("unknown issuer".into());
+    }
+    cancel.track(&stream).map_err(|_| "unknown issuer".to_owned())?;
+    stream.set_read_timeout(Some(TIME)).map_err(|_| "unknown issuer".to_owned())?;
+    stream.set_write_timeout(Some(TIME)).map_err(|_| "unknown issuer".to_owned())?;
+    let server = rustls::pki_types::ServerName::try_from(host.to_owned()).map_err(|_| "for another site".to_owned())?;
+    let mut tls = ClientConnection::new(roots, server).map_err(|_| "unknown issuer".to_owned())?;
+    match tls.complete_io(&mut stream) {
+        Ok(_) => Ok(StreamOwned::new(tls, stream)),
+        Err(error) => Err(reason(&error)),
+    }
+}
+
+/// The reason in words for the phone, from what the check said.
+fn reason(error: &io::Error) -> String {
+    let text = error.to_string();
+    if text.contains("Expired") || text.contains("expired") { "expired".into() }
+    else if text.contains("not valid for name") || text.contains("NotValidForName") { "for another site".into() }
+    else { "unknown issuer".into() }
+}
+
 fn connect(url: &Url, first: Option<SocketAddrV4>, allowed: fn(Ipv4Addr) -> bool, roots: Arc<ClientConfig>, cancel: &Cancel) -> io::Result<Box<dyn Stream>> {
     let port = url.port_or_known_default().ok_or_else(bad)?;
     let host = url.host_str().ok_or_else(bad)?;
@@ -406,7 +436,11 @@ mod tests {
 
     #[allow(deprecated)]
     fn pair(response: Vec<u8>) -> (u16, Arc<ClientConfig>, thread::JoinHandle<()>) {
-        let rcgen::CertifiedKey { cert, signing_key } = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        pair_for("localhost", response)
+    }
+
+    fn pair_for(name: &str, response: Vec<u8>) -> (u16, Arc<ClientConfig>, thread::JoinHandle<()>) {
+        let rcgen::CertifiedKey { cert, signing_key } = rcgen::generate_simple_self_signed(vec![name.into()]).unwrap();
         let mut roots = RootCertStore::empty();
         roots.add(cert.der().clone()).unwrap();
         let provider = Arc::new(rustls::crypto::ring::default_provider());
@@ -427,6 +461,69 @@ mod tests {
             }
         });
         (port, client, handle)
+    }
+
+    /// A server with a certificate signed by a CA of its own, so that a name that does not match
+    /// is refused for that reason and not because the leaf is no CA.
+    fn signed_pair(name: &str, response: Vec<u8>) -> (u16, Arc<ClientConfig>, thread::JoinHandle<()>) {
+        let mut ca_params = rcgen::CertificateParams::new(Vec::new()).unwrap();
+        ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let ca_key = rcgen::KeyPair::generate().unwrap();
+        let ca = ca_params.self_signed(&ca_key).unwrap();
+        let issuer = rcgen::Issuer::from_params(&ca_params, &ca_key);
+        let server = rcgen::CertificateParams::new(vec![name.into()]).unwrap();
+        let server_key = rcgen::KeyPair::generate().unwrap();
+        let server = server.signed_by(&server_key, &issuer).unwrap();
+        let mut roots = RootCertStore::empty();
+        roots.add(ca.der().clone()).unwrap();
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let client = Arc::new(ClientConfig::builder_with_provider(provider.clone()).with_safe_default_protocol_versions().unwrap().with_root_certificates(roots).with_no_client_auth());
+        let key = PrivatePkcs8KeyDer::from(server_key.serialize_der());
+        let config = Arc::new(ServerConfig::builder_with_provider(provider).with_safe_default_protocol_versions().unwrap().with_no_client_auth().with_single_cert(vec![server.der().clone()], key.into()).unwrap());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = thread::spawn(move || {
+            if let Some(socket) = accept(listener) {
+                let mut stream = StreamOwned::new(ServerConnection::new(config).unwrap(), socket);
+                let mut data = [0; 4096];
+                if stream.read(&mut data).is_ok() {
+                    let _ = stream.write_all(&response);
+                    while stream.read(&mut data).is_ok_and(|n| n > 0) {}
+                }
+            }
+        });
+        (port, client, handle)
+    }
+
+    #[test]
+    fn a_verified_site_is_connected_before_anything_is_sent() {
+        let (port, roots, server) = pair(b"HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec());
+        let first = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
+        let cancel = Cancel::default();
+        let mut stream = connect_secure("localhost", first, |_| true, roots, &cancel).unwrap();
+        stream.write_all(b"GET / HTTP/1.0\r\nHost: localhost\r\n\r\n").unwrap();
+        let expected = b"HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nok";
+        let mut answer = vec![0; expected.len()];
+        stream.read_exact(&mut answer).unwrap();
+        assert_eq!(answer, expected);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_certificate_for_another_site_is_refused_in_words() {
+        let (port, roots, server) = signed_pair("elsewhere", Vec::new());
+        let first = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
+        let cancel = Cancel::default();
+        let answer = connect_secure("localhost", first, |_| true, roots, &cancel);
+        assert_eq!(answer.err().as_deref(), Some("for another site"), "the reason says what is wrong");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn the_reasons_are_in_plain_words() {
+        assert_eq!(reason(&io::Error::other("the certificate is Expired")), "expired");
+        assert_eq!(reason(&io::Error::other("invalid certificate: NotValidForName")), "for another site");
+        assert_eq!(reason(&io::Error::other("invalid certificate: UnknownIssuer")), "unknown issuer");
     }
 
     fn redirect(location: String) -> (SocketAddrV4, thread::JoinHandle<()>) {

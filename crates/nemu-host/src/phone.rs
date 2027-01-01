@@ -1192,7 +1192,10 @@ impl Runner {
             *frame = Frame { size: [width, height], pixels: vec![0; width * height * 3], serial: frame.serial + 1 };
         }
         drop(frame);
-        let mut phone = Machine::new(&model, saved, || self.shared.owner.firmware(), &settings, self.shared.owner.jit(), self.storage.learned(), self.shared.owner.code().as_ref())?;
+        let authority = if settings.https_proxy {
+            Authority::load(self.storage.folder()).ok().flatten().map(Arc::new)
+        } else { None };
+        let mut phone = Machine::new(&model, saved, || self.shared.owner.firmware(), &settings, self.shared.owner.jit(), self.storage.learned(), self.shared.owner.code().as_ref(), authority)?;
         phone.machine.update_names(&self.shared.owner.names());
         if let Some(number) = self.shared.owner.number() { phone.machine.set_number(&number); }
         if self.shared.owner.needs_date() {
