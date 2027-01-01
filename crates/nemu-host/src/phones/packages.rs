@@ -608,17 +608,25 @@ mod tests {
         assert_ne!(test.open(&files).unwrap()["variants"][0]["firmwareId"], "");
     }
 
-    /// The archive that Nemu names as a source: its list says what is in it.
+    /// The archives that Nemu names as a source: its list says what is in them.
     #[test]
     fn the_real_language_packs_are_as_listed() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../firmware/nhm5/files/Nokia 3310 v6.39 (MCU + all PPM).zip");
-        let Ok(file) = File::open(path) else { return eprintln!("skipped: no firmware") };
-        let test = Test::new("package-real-3310");
-        let package = test.phones.open_package(file, "x", &Progress::default()).unwrap();
-        let listed = downloads::known_firmware("NHM-5");
-        let packs = |all: &Value| all.as_array().unwrap().iter().filter(|v| v["product"] != "").map(|v| (v["id"].to_string(), v["languages"].to_string())).collect::<Vec<_>>();
-        assert_eq!((packs(&package["variants"]).len(), packs(&package["variants"])), (22, packs(&listed)));
-        assert_eq!(test.add(&package, &["C 6.39", "N 6.39"]).unwrap().added.len(), 2);
+        for (model, file, count, version) in [
+            ("NHM-5", "nhm5/files/Nokia 3310 v6.39 (MCU + all PPM).zip", 22, "6.39"),
+            ("NHM-6", "nhm6/files/nhm6_416.zip", 10, "4.16"),
+        ] {
+            let path = format!("{}/../../firmware/{file}", env!("CARGO_MANIFEST_DIR"));
+            let Ok(file) = File::open(&path) else {
+                eprintln!("skipped: no {path}");
+                continue;
+            };
+            let test = Test::new(&format!("package-real-{model}"));
+            let package = test.phones.open_package(file, "x", &Progress::default()).unwrap();
+            let listed = downloads::known_firmware(model);
+            let packs = |all: &Value| all.as_array().unwrap().iter().filter(|v| v["product"] != "").map(|v| (v["id"].to_string(), v["languages"].to_string())).collect::<Vec<_>>();
+            assert_eq!((packs(&package["variants"]).len(), packs(&package["variants"])), (count, packs(&listed)));
+            assert_eq!(test.add(&package, &[&format!("C {version}"), &format!("J {version}")]).unwrap().added.len(), 2);
+        }
     }
 
     #[test]

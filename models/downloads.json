@@ -2301,6 +2301,187 @@
         }
       ]
     },
+    "NHM-6": {
+      "suggested": [
+        "4.50",
+        "B 4.16",
+        "C 4.16"
+      ],
+      "note": "Both start and were used in Nemu on 2027-01-01.",
+      "versions": {
+        "4.50": {
+          "date": "2001-10-12"
+        },
+        "4.16": {
+          "date": "2001-06-25"
+        }
+      },
+      "pages": [
+        {
+          "address": "https://archive.org/details/old_nokia_firmware",
+          "label": "Internet Archive: \"Old Nokia Firmware\", 4 MB, no account",
+          "note": "Looked at on 2027-01-01: 3330.fls is a plain 4 MiB flash image whose header says NHM-6 04.50. 3330.mod.fls beside it is changed and was not tried."
+        }
+      ],
+      "sources": [
+        {
+          "address": "https://archive.org/download/old_nokia_firmware/{file}",
+          "label": "Internet Archive, no account",
+          "note": "Looked at on 2027-01-01. The image also has the settings of a phone, which Nemu leaves out.",
+          "files": [
+            {
+              "name": "3330.fls",
+              "size": 4194304,
+              "crc": "344b2f99",
+              "variants": [
+                {
+                  "version": "4.50",
+                  "languages": [
+                    "en",
+                    "da",
+                    "sv",
+                    "nb",
+                    "fi",
+                    "tr"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "address": "https://archive.org/download/Nokia_DCT3_firmwares/{file}",
+          "label": "Internet Archive, no account",
+          "note": "Looked at on 2027-01-01. Nokia's own files, the program and a language pack for each letter. Its nhm6_450.exe has 4.50 with all packs, in an installer that Nemu cannot read.",
+          "files": [
+            {
+              "name": "nhm6_416.zip",
+              "size": 4407335,
+              "crc": "f55b3d5b",
+              "variants": [
+                {
+                  "product": "A",
+                  "version": "4.16",
+                  "languages": [
+                    "en",
+                    "da",
+                    "sv",
+                    "nb",
+                    "fi",
+                    "tr"
+                  ]
+                },
+                {
+                  "product": "B",
+                  "version": "4.16",
+                  "languages": [
+                    "en",
+                    "de",
+                    "fr",
+                    "it",
+                    "nl",
+                    "tr"
+                  ]
+                },
+                {
+                  "product": "C",
+                  "version": "4.16",
+                  "languages": [
+                    "en",
+                    "it",
+                    "es",
+                    "pt",
+                    "el"
+                  ]
+                },
+                {
+                  "product": "D",
+                  "version": "4.16",
+                  "languages": [
+                    "en",
+                    "de",
+                    "fr",
+                    "hr",
+                    "sr",
+                    "sl",
+                    "hu",
+                    "ro",
+                    "tr"
+                  ]
+                },
+                {
+                  "product": "E",
+                  "version": "4.16",
+                  "languages": [
+                    "en",
+                    "de",
+                    "fr",
+                    "ru",
+                    "bg",
+                    "uk"
+                  ]
+                },
+                {
+                  "product": "F",
+                  "version": "4.16",
+                  "languages": [
+                    "en",
+                    "de",
+                    "fr",
+                    "ar"
+                  ]
+                },
+                {
+                  "product": "G",
+                  "version": "4.16",
+                  "languages": [
+                    "en",
+                    "tl",
+                    "id",
+                    "ms"
+                  ]
+                },
+                {
+                  "product": "I",
+                  "version": "4.16",
+                  "languages": [
+                    "en",
+                    "he",
+                    "ar"
+                  ]
+                },
+                {
+                  "product": "J",
+                  "version": "4.16",
+                  "languages": [
+                    "en",
+                    "de",
+                    "lv",
+                    "lt",
+                    "et",
+                    "pl",
+                    "cs",
+                    "sk"
+                  ]
+                },
+                {
+                  "product": "O",
+                  "version": "4.16",
+                  "languages": [
+                    "en",
+                    "de",
+                    "fr",
+                    "it",
+                    "nl",
+                    "tr"
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
     "NHM-2": {
       "suggested": ["5.46"],
       "note": "5.46 passes all of Nemu's tests for 5.06, checked on 2026-12-31.",

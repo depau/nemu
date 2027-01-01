@@ -968,39 +968,50 @@ fn host_snapshot_restores_right_after_a_start_while_it_boots() {
     phone.close();
 }
 
-/// The firmware of the 3410, one .fls with the program and its language pack.
-fn nhm2_firmware() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../firmware/nhm2/files/3410_5-06c.fls")
+/// The firmware of the 3410 or 3330, one .fls with the program and its language pack.
+fn dct3_firmware(model: &str) -> PathBuf {
+    let file = if model == "NHM-6" { "nhm6/files/3330.fls" } else { "nhm2/files/3410_5-06c.fls" };
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../firmware").join(file)
 }
 
-/// The host knows the 3410: its file is one whole firmware, and a phone of it starts, comes to its
+/// The host knows the 3410 and the 3330: the file is one whole firmware, and a phone of it starts, comes to its
 /// home screen, answers a key, and a save brings it back. The later stages read the folder that
 /// the earlier ones left, so each runs whole in its own process.
-#[test]
-fn the_3410_comes_home_answers_a_key_and_starts_again() {
-    if !nhm2_firmware().exists() {
-        return eprintln!("skipped: no {}", nhm2_firmware().display());
+fn comes_home_answers_a_key_and_starts_again(model: &str) {
+    if !dct3_firmware(model).exists() {
+        return eprintln!("skipped: no {}", dct3_firmware(model).display());
     }
-    let temp = Temp::new("nhm2-host");
+    let temp = Temp::new(&format!("{model}-host"));
     for stage in 0..2 {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "phone::snapshot::tests::nhm2_child", "--nocapture"])
-            .env("NEMU_NHM2_DIR", &temp.0).env("NEMU_NHM2_STAGE", stage.to_string()).status().unwrap();
+            .args(["--exact", "phone::snapshot::tests::dct3_child", "--nocapture"])
+            .env("NEMU_DCT3_MODEL", model).env("NEMU_DCT3_DIR", &temp.0).env("NEMU_DCT3_STAGE", stage.to_string()).status().unwrap();
         assert_eq!(status.code(), Some(0), "stage {stage}");
     }
 }
 
-/// One round of the test above, in its own process. Stage 0 starts the new phone; stage 1 the one
+#[test]
+fn the_3410_comes_home_answers_a_key_and_starts_again() {
+    comes_home_answers_a_key_and_starts_again("NHM-2");
+}
+
+#[test]
+fn the_3330_comes_home_answers_a_key_and_starts_again() {
+    comes_home_answers_a_key_and_starts_again("NHM-6");
+}
+
+/// One round of the tests above, in its own process. Stage 0 starts the new phone; stage 1 the one
 /// the last round left behind.
 #[test]
-fn nhm2_child() {
-    let (Some(folder), Some(stage)) = (std::env::var_os("NEMU_NHM2_DIR"), std::env::var("NEMU_NHM2_STAGE").ok()) else { return };
+fn dct3_child() {
+    let (Some(folder), Some(stage)) = (std::env::var_os("NEMU_DCT3_DIR"), std::env::var("NEMU_DCT3_STAGE").ok()) else { return };
     let folder = PathBuf::from(folder);
-    let model = model::known("NHM-2").unwrap();
+    let code = std::env::var("NEMU_DCT3_MODEL").unwrap();
+    let model = model::known(&code).unwrap();
     let state = Arc::new(OwnerState {
         settings: Mutex::new(Settings::read(&folder).unwrap().unwrap_or_else(settings)),
         model: Mutex::new(model.clone()), number: Mutex::new(None),
-        firmware: Mutex::new(Some(nhm2_firmware().parent().unwrap().to_path_buf())),
+        firmware: Mutex::new(Some(dct3_firmware(&code).parent().unwrap().to_path_buf())),
     });
     let storage = Storage::open(&folder).unwrap();
     let phone = Phone::of(model, storage, Files::default(), Box::new(TestOwner(state))).unwrap();
@@ -1010,10 +1021,10 @@ fn nhm2_child() {
     let (mut seen, mut home) = (String::new(), false);
     let banner = "███▄███ ▄█▀█▄ ██▀█▄ ██ ██"; // Menu, as the phone draws it
     while !home {
-        assert!(Instant::now() < until, "the 3410 comes around: {:?}\n{seen}", phone.status());
+        assert!(Instant::now() < until, "the {code} comes around: {:?}\n{seen}", phone.status());
         std::thread::sleep(Duration::from_millis(500));
         let screen = inspect(&phone, |phone| {
-            let AnyMachine::Dct3(machine) = &mut phone.machine else { unreachable!("a 3410") };
+            let AnyMachine::Dct3(machine) = &mut phone.machine else { unreachable!("of this family") };
             machine.lcd().to_string()
         });
         home = screen.contains(banner) && screen == seen;
@@ -1021,11 +1032,12 @@ fn nhm2_child() {
     }
     // The keys work: Menu opens.
     let screen = || inspect(&phone, |phone| {
-        let AnyMachine::Dct3(machine) = &mut phone.machine else { unreachable!("a 3410") };
+        let AnyMachine::Dct3(machine) = &mut phone.machine else { unreachable!("of this family") };
         machine.lcd().to_string()
     });
-    phone.key(Key::SoftLeft, true);
-    phone.key(Key::SoftLeft, false);
+    let menu = if code == "NHM-6" { Key::Menu } else { Key::SoftLeft };
+    phone.key(menu, true);
+    phone.key(menu, false);
     let until = Instant::now() + Duration::from_secs(20);
     while screen().contains(banner) {
         assert!(Instant::now() < until, "a key works");
