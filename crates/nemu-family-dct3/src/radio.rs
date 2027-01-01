@@ -19,7 +19,7 @@
 //! | 0x83 | how strong the cell is, twice, at 2 |
 //! | 0x84 | an access burst went out: its reference and frame |
 //! | 0x86 | send a block, on this kind of channel |
-//! | 0x89 | tuned; 1 for the phone's own channel |
+//! | 0x89 | tuned; 1 for the phone's own channel, but not for speech |
 //! | 0x8A, 0x8F | no cell on this channel; on no other channel |
 //! | 0x8B | 40 channels with their strength |
 
@@ -34,6 +34,9 @@ const SCH: u8 = 0x40;
 const BCCH: u8 = 0x50;
 const CCCH: u8 = 0x60;
 const SDCCH: u8 = 0x80;
+/// Messages on a channel for speech, and that channel itself (dsp_interface.md and network_scouting.md).
+const FACCH: u8 = 0xB0;
+const TCH: u8 = 0xC1;
 
 /// Cycles in a microsecond.
 const CYCLES: u64 = CLOCK / 1_000_000;
@@ -115,6 +118,12 @@ impl Radio {
                     self.send(at, block(SCH, frame, &Cell::sync_burst(frame)));
                 }
             }
+            // from the one channel of its own to the other
+            0x02 if body.get(8) == Some(&TCH) || body.get(8) == Some(&SDCCH) && self.cell.on_speech() => {
+                let speech = body[8] == TCH;
+                self.cell.change_channel((now + TUNE) / CYCLES, speech);
+                self.send(now + TUNE, [&[0x89, u8::from(!speech)][..], &[0; 7]].concat());
+            }
             0x02 => {
                 let tuned = match body.get(8) {
                     Some(&SDCCH) => Tuned::Dedicated,
@@ -138,8 +147,9 @@ impl Radio {
                 }
             }
             0x1B => {
-                if let (Some(&SDCCH), Some(data)) = (body.get(1), body.get(2..).and_then(|b| b.first_chunk())) {
+                if let (Some(&(SDCCH | FACCH)), Some(data)) = (body.get(1), body.get(2..).and_then(|b| b.first_chunk())) {
                     self.cell.from_phone(now / CYCLES, Channel::Sdcch, data);
+                    self.cell.assign_speech();
                 }
             }
             _ => return false,
@@ -159,7 +169,9 @@ impl Radio {
             return Some(packet);
         }
         while let Some(event) = self.cell.to_phone(now / CYCLES) {
+            let speech = self.cell.on_speech();
             let kind = |channel| match channel {
+                Channel::Sdcch if speech => Some(FACCH),
                 Channel::Bcch => Some(BCCH),
                 Channel::Ccch => Some(CCCH),
                 Channel::Sdcch => Some(SDCCH),

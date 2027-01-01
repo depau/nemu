@@ -715,6 +715,37 @@ fn a_phone_calls_and_is_called() {
     assert!(p.cell.can_call());
 }
 
+/// What the network wants to say while the phone changes its channel comes on the new one.
+#[test]
+fn a_call_goes_on_over_the_channel_for_speech() {
+    let mut p = Phone::new(0);
+    p.cell.take_calls();
+    p.call(&REGISTER);
+    p.hear();
+    p.call(&[&[5, 0x24, 0x71], &WHO[..]].concat());
+    p.say(link::frame(1, 0x03, &[], false));
+    let mut numbers = (0, 1);
+    let setup = [3, 5, 4, 1, 0xA0, 0x5E, 2, 0x81, 0x21];
+    assert_eq!(p.say_on(0, &mut numbers, &setup), [[0x83, 2]]);
+    assert_eq!(p.cell.take_call(), Some(CallEvent::Dials("12".into())));
+    p.cell.assign_speech();
+    p.cell.assign_speech();
+    p.cell.other_rings();
+    // it goes at once, without a confirmation
+    let command = p.say(link::frame(3, numbers.1 << 5 | 1, &[], false));
+    assert_eq!(command[3..11], [6, 0x2E, 9, 0x20, 20, 5, 0x63, 1]);
+    p.cell.change_channel(p.now, true);
+    assert!(p.cell.on_speech() && p.cell.take_call().is_none());
+    assert_eq!(p.say(link::frame(1, 0x3F, &[], false))[1], 0x73);
+    let mut numbers = (0, 0);
+    assert_eq!(p.say_on(0, &mut numbers, &[6, 0x29, 0]), [[0x83, 1]]);
+    p.cell.hang_up(cause::NORMAL);
+    assert_eq!(p.say_on(0, &mut numbers, &[]), [[0x83, 0x25, 2, 0xE2, 0x90]]);
+    assert_eq!(p.say_on(0, &mut numbers, &[3, 0x2D]), [&[0x83, 0x2A][..], &messages::RELEASE]);
+    p.cell.tune(p.now, Tuned::Common);
+    assert!(!p.cell.on_speech() && p.cell.can_call());
+}
+
 #[test]
 fn a_damaged_text_message_is_refused() {
     let mut p = Phone::new(0);

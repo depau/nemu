@@ -150,7 +150,7 @@ pub struct Cell {
     /// The first frame that was not looked at yet.
     frame: u64,
     /// The parts of the system information the phone wants, one bit for each of the 8 groups of
-    /// frames; the highest is the first.
+    /// frames; the highest is the first. On a channel of its own: 1 if that is the one for speech.
     wanted: u8,
     /// Assignments, and the first frame at which each may be complete.
     assignments: VecDeque<(u64, Block)>,
@@ -246,7 +246,7 @@ impl Cell {
         // A new field must make that choice here, not inherit an unnoticed reset.
         let Self {
             network, clock, registered, identity, takes_texts, takes_calls, call,
-            tuned, frame, link, wanted: _, assignments: _, mail: _, sent: _,
+            tuned, frame, link, wanted, assignments: _, mail: _, sent: _,
             page: _, settings: _, texts: _, delivered: _, ends: _, ready: _,
             call_events: _, called: _, packets: _, gprs: _, asked: _, events: _,
         } = self;
@@ -263,6 +263,7 @@ impl Cell {
             // Keep only the LAPDm sequencing needed to finish it, never the outside call.
             next.tuned = *tuned;
             next.frame = *frame;
+            next.wanted = *wanted;
             next.link = std::mem::take(link);
             let ending = call.take().filter(|call| !call.waits()).map(|mut call| {
                 let message = call.hang_up(cause::AWAY);
@@ -438,6 +439,30 @@ impl Cell {
     pub fn call(&mut self, from: &str) {
         self.called = None;
         self.call = Some(Call::from(from));
+    }
+
+    /// Give the call a channel for speech when it is time: to be called after [`Cell::from_phone`], by a
+    /// family that knows [`Cell::change_channel`]. Without one the phones of DCT3 count no call as answered.
+    pub fn assign_speech(&mut self) {
+        if self.call.as_mut().is_some_and(Call::wants_speech) {
+            self.link.send(messages::speech());
+        }
+    }
+
+    /// The phone goes to the channel for speech that its call got, or back to the SDCCH. Its messages go on
+    /// there, for both as [`Channel::Sdcch`] and in the same frames. There is no speech in it.
+    pub fn change_channel(&mut self, now: Time, speech: bool) {
+        if self.tuned == Tuned::Dedicated {
+            self.wanted = speech.into();
+            self.frame = frames(now) + 1;
+            self.events.clear();
+            self.link = std::mem::take(&mut self.link).moved();
+        }
+    }
+
+    /// Is the phone on the channel for speech?
+    pub fn on_speech(&self) -> bool {
+        self.tuned == Tuned::Dedicated && self.wanted != 0
     }
 
     /// The phone that this one calls rings.
@@ -689,8 +714,9 @@ impl Cell {
             // CM service request for anything else, and re-establishment. The 2700 marks a text
             // message as failed then.
             (messages::MM, 0x24 | 0x28, _) => self.link.send(messages::REFUSED.to_vec()),
-            // status, a change of classmark, a pause for packets: nothing to say
-            (messages::MM, 0x31, _) | (messages::RR, 0x12 | 0x16 | 0x34, _) => return,
+            // status, a change of classmark, a pause for packets, the channel for speech taken or
+            // not: nothing to say
+            (messages::MM, 0x31, _) | (messages::RR, 0x12 | 0x16 | 0x29 | 0x2F | 0x34, _) => return,
             _ => {}
         }
         self.link.send(messages::RELEASE.to_vec());

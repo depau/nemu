@@ -195,6 +195,12 @@ pub(crate) fn assignment(reference: u8, frame: u32) -> Block {
     immediate(0, 0x20, burst(reference, frame), &[])
 }
 
+/// Assignment of a channel for speech at full rate, in time slot 1.
+pub(crate) fn speech() -> Vec<u8> {
+    let [high, low] = place();
+    vec![RR, 0x2E, 0x09, high, low, 5, 0x63, 1]
+}
+
 /// Immediate assignment of a flow from the phone.
 pub(crate) fn packet_assignment(reference: u8, frame: u32) -> Block {
     packet_channel(0x10, burst(reference, frame), &packet::rest_up())
@@ -205,7 +211,12 @@ pub(crate) fn packet_channel(kind: u8, burst: [u8; 3], rest: &[u8; 11]) -> Block
     immediate(kind, 0x08 | packet::SLOT, burst, rest)
 }
 
+/// The training sequence and the frequency of a channel.
+fn place() -> [u8; 2] {
+    ((u16::from(BSIC) & 7) << 13 | ARFCN).to_be_bytes()
+}
+
 fn immediate(kind: u8, channel: u8, [reference, a, b]: [u8; 3], rest: &[u8]) -> Block {
-    let [high, low] = ((u16::from(BSIC) & 7) << 13 | ARFCN).to_be_bytes();
+    let [high, low] = place();
     padded(&[&[0x2D, RR, 0x3F, kind, channel, high, low, reference, a, b, 0, 0], rest].concat())
 }

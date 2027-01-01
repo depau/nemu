@@ -99,6 +99,15 @@ impl Link {
         self.send(message);
     }
 
+    /// The phone goes to another channel and starts the link again there. What it was not sent yet stays.
+    pub fn moved(mut self) -> Self {
+        if self.sent {
+            let first = self.queue.iter().position(|(_, more)| !more).map_or(0, |last| last + 1);
+            self.queue.drain(..first);
+        }
+        Link { queue: self.queue, ..Default::default() }
+    }
+
     /// The next block for the phone.
     pub fn to_phone(&mut self) -> Block {
         if let Some(reply) = self.reply.take() {
@@ -141,7 +150,8 @@ impl Link {
                 if self.up && self.first == part {
                     return None; // it did not wait for the answer
                 }
-                *self = Link { point: self.point, up: true, first: part.to_vec(), reply: self.reply, ..Default::default() };
+                let queue = if self.up { VecDeque::new() } else { std::mem::take(&mut self.queue) };
+                *self = Link { point: self.point, up: true, first: part.to_vec(), reply: self.reply, queue, ..Default::default() };
                 return (!part.is_empty()).then(|| part.to_vec());
             }
             DISC => {

@@ -54,6 +54,9 @@ pub(crate) struct Call {
     /// The first octet of the network's messages: the phone's have the other top bit.
     protocol: u8,
     state: State,
+    /// It is time for a channel for speech. Only until [`Call::wants_speech`], right after the message.
+    #[serde(skip)]
+    silent: bool,
 }
 
 #[cfg(feature = "snapshot-schema")]
@@ -110,12 +113,12 @@ fn called(mut body: &[u8]) -> Option<String> {
 impl Call {
     /// The network calls the phone.
     pub fn from(number: &str) -> Self {
-        Call { protocol: CC, state: State::Coming(number.into()) }
+        Call { protocol: CC, state: State::Coming(number.into()), silent: false }
     }
 
     /// The phone calls, with the content of its "setup". `None` = nothing that can be understood.
     pub fn to(protocol: u8, body: &[u8]) -> Option<(Self, Next)> {
-        let call = Call { protocol: protocol | 0x80, state: State::On };
+        let call = Call { protocol: protocol | 0x80, state: State::On, silent: true };
         let next = Next { tell: Some(CallEvent::Dials(called(body)?)), ..says(vec![call.protocol, PROCEEDING]) };
         Some((call, next))
     }
@@ -123,6 +126,11 @@ impl Call {
     /// Does it wait for the phone to come?
     pub fn waits(&self) -> bool {
         matches!(self.state, State::Coming(_))
+    }
+
+    /// Is it time for a channel for speech? Only once.
+    pub fn wants_speech(&mut self) -> bool {
+        std::mem::take(&mut self.silent)
     }
 
     /// Has nobody hung up yet?
@@ -165,7 +173,10 @@ impl Call {
         }
         let over = |tell: u8| Some(CallEvent::Ends(tell)).filter(|_| self.state != State::Ending);
         match kind {
-            ALERTING => Next { tell: Some(CallEvent::Rings), ..Next::default() },
+            ALERTING => {
+                self.silent = true;
+                Next { tell: Some(CallEvent::Rings), ..Next::default() }
+            }
             CONNECT => Next { tell: Some(CallEvent::Answers), ..says(vec![self.protocol, CONNECTED]) },
             DISCONNECT => {
                 let next = Next { tell: over(cause_in(body)), ..says(vec![self.protocol, RELEASE]) };

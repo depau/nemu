@@ -427,8 +427,11 @@ earpiece, through the DSP: the halfwords 0xAE and 0xB0 of the shared memory are 
 loud, taken over with the next command at 0x30000. The digits have the tones of any telephone, 5 is 770 and 1336 Hz; the
 other keys 900 Hz \[H\].
 
-**Calls** need no channel for speech here. The phone rings on the channel for signalling if the setup has the element
-"signal", otherwise it waits for one for speech \[M, 6.39\]. When the call is answered, the firmware switches the sound on by
+**Calls** need a channel for speech, though Nemu sends no speech on it. The phone rings on the channel for signalling if the
+setup has the element "signal", otherwise it waits for one for speech \[M, 6.39\]. It also answers there and talks, but then
+counts the call as missed when the other side hangs up \[H, 3310, 3410 and 8210\]. So the cell assigns a full-rate channel
+when the phone rings, or has dialled. The phone asks the DSP for channel 0xC1, wants a 0 in the confirmation (0x89), and
+sends its messages with the kind 0xB0 from then on \[H, bitplane; H\]. When the call is answered, the firmware switches the sound on by
 itself: command 8 of the DSP at 0xA8, 0x860B, with the bits 0x0201 \[H, bitplane; M\]. Nemu does not look at that, it
 knows when a call is connected.
 
