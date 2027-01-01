@@ -8,6 +8,8 @@ Website and downloads: [depau.github.io/nemu](https://depau.github.io/nemu/)
 
 Found a fault, or missing something? [Tell us](https://github.com/depau/nemu/issues).
 
+**Made with AI:** AI agents wrote Nemu's code, tests and docs, and drew much of its artwork. Davide Depau decides what they build and tries the results. Nemu is tested with automatic tests and by using the emulated phones.
+
 <img src="docs/pictures/2700-classic.png" alt="Nokia 2700 classic in Nemu" width="260"> <img src="docs/pictures/3310.png" alt="Nokia 3310 in Nemu" width="260"> <img src="docs/pictures/3410.png" alt="Nokia 3410 in Nemu" width="260">
 
 Targets:
