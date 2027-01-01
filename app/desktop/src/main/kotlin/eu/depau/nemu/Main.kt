@@ -31,6 +31,7 @@ import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
@@ -214,13 +215,14 @@ private class Desk(private val data: File) {
         return ""
     }
 
-    /** Open the phone that is asked for, or the one that ran last, or Home. */
+    /** Open the phone that is asked for, or the one that ran last if there is only a card for it, or else Home. */
     private suspend fun follow(start: Start) {
         start.firmware?.let { from ->
             val found = phones.addFirmware(listOf(from.path))
             if (found.added.isEmpty() && found.known.isEmpty()) throw Refused("there is no complete firmware in $from")
         }
         val name = start.phone
+        if (name == null && start.card == null) return home()
         if (name != null && phones.all.none { it.name == name }) {
             val model = start.model?.let { code -> phones.models.find { it.id.equals(code, ignoreCase = true) } }
             if (start.model != null && model == null) {
@@ -228,11 +230,8 @@ private class Desk(private val data: File) {
             }
             phones.add(model ?: phones.models.first(), null, null, name, LARGE_KEYS)
         }
-        val phone = if (name == null) phones.last else phones.all.first { it.name == name }
-        if (phone == null) {
-            if (start.card != null) throw Refused("there is no phone for the card. Make one with --phone")
-            return home()
-        }
+        val phone = (if (name == null) phones.last else phones.all.first { it.name == name })
+            ?: throw Refused("there is no phone for the card. Make one with --phone")
         start.card?.let { phones.putCard(phone, it.path) }
         show(phone, start = true)
     }
@@ -248,7 +247,7 @@ private class Desk(private val data: File) {
 
     /** The window that was used last. */
     fun front() {
-        (nemu ?: windows.lastOrNull())?.front()
+        (windows + listOfNotNull(nemu)).maxByOrNull { it.usedAt }?.front()
     }
 
     /** Show the window of a phone, and [start] the phone if it is off. */
@@ -333,6 +332,9 @@ private suspend fun view(name: String, write: suspend (String) -> Unit) {
 private abstract class Front {
     var awt: java.awt.Window? = null
 
+    /** When it was last made the one for the keyboard, in [System.nanoTime]. */
+    var usedAt = System.nanoTime()
+
     fun front() {
         (awt as? Frame)?.apply { extendedState = extendedState and Frame.ICONIFIED.inv() }
         awt?.toFront()
@@ -370,6 +372,8 @@ private fun FrameWindowScope.Nemu(window: Front, desk: Desk, content: @Composabl
         window.awt = this@Nemu.window
         this@Nemu.window.minimumSize = SMALLEST
     }
+    val focused = LocalWindowInfo.current.isWindowFocused
+    LaunchedEffect(focused) { if (focused) window.usedAt = System.nanoTime() }
     CompositionLocalProvider(LocalShortcuts provides COMMAND) {
         NemuTheme(desk.preferences.look) {
             val dark = MaterialTheme.colorScheme.isDark

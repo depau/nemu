@@ -6,11 +6,12 @@ val HELP = """
     Usage: nemu [FIRMWARE] [--phone NAME [--model CODE]] [--card FILE] [--no-jit] [--quick-start]
 
       FIRMWARE        a file or folder with firmware, which is added to Nemu
-      --phone NAME    open and start this phone, made if there is none of that name. Without it, the
-                      phone that ran last
+      --phone NAME    open and start this phone, made if there is none of that name. Without it, Nemu
+                      opens the list of phones
       --model CODE    what a new phone is, such as NHM-2 for the Nokia 3410. Without it, RM-561, the
                       Nokia 2700 classic
-      --card FILE     put this image of a memory card in, made if it does not exist
+      --card FILE     put this image of a memory card in, made if it does not exist. Without --phone,
+                      it goes into the phone that ran last, which starts
       --no-jit        run the phones slowly, without translating their code; to try if one misbehaves
       --quick-start   start without the startup tune
       --help          this text

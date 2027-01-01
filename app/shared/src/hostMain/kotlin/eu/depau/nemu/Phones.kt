@@ -353,7 +353,7 @@ class Phones(private val scope: CoroutineScope) : Store {
 
     override fun skins(model: Model) = skins.getOrPut(model.id) { skinsFor(model) }
 
-    /** The one started last, with which the app opens, or null if nothing should start by itself. */
+    /** The one started last, or null if that one cannot start. */
     val last get() = entries.filter { it.hasStorage }.maxByOrNull { it.startedAt }?.takeIf { it.canStart && !it.failed }
 
     /** To start it, or to show that it is off. The same one if it is open already.
