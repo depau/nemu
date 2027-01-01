@@ -95,6 +95,8 @@ footer > * { display: flex; align-items: center; min-height: 48px }
 
 /* ---- Bluetooth, tune ---- */
 .bluetooth { display: grid; grid-template-columns: 430px 1fr; gap: 60px; align-items: center; padding: 70px var(--side) 0; overflow: hidden }
+/* as much space below the words as the section has above, where the hands stand on its edge */
+.bluetooth > div { padding-bottom: 70px }
 .bluetooth h2, .tune h2 { margin-bottom: 20px; font-size: 60px }
 .bluetooth p { font-size: 23px; text-wrap: pretty }
 .bluetooth p + p { margin-top: 14px }
@@ -226,6 +228,7 @@ td svg.yes { stroke: var(--forest) }
   .models h3 { gap: 7px; font-size: 22px }
   .models li p { font-size: 17px }
   .bluetooth { grid-template-columns: 1fr; gap: 30px; padding-top: 50px }
+  .bluetooth > div { padding-bottom: 0 }
   .bluetooth h2 { margin-bottom: 12px; font-size: 38px }
   .bluetooth p { font-size: 19px }
   .bluetooth svg { width: calc(100% + 28px); margin: 0 -14px }
