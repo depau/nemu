@@ -20,6 +20,8 @@ pub struct Variant {
     pub games: Vec<String>,
     /// Name and CRC-32 of the program, the texts and the content.
     pub files: Vec<(Part, String, u32)>,
+    /// The name of the product profile (`.dcp`), see [`crate::add_factory_authorities`]. Empty if there is none.
+    pub profile: String,
 }
 
 impl Variant {
@@ -46,6 +48,7 @@ impl Variant {
             languages: Vec::new(),
             games: Vec::new(),
             files: all(text, "File").filter_map(file).collect(),
+            profile: all(text, "File").find(|f| all(f, "FileType").next() == Some("Dcp")).and_then(|f| all(f, "Name").next()).unwrap_or_default().into(),
         })
     }
 
@@ -90,7 +93,7 @@ mod tests {
 
     #[test]
     fn a_list_says_what_belongs_together() {
-        let file = |name: &str, kind: &str, crc: &str| format!("<File>\n <Name>{name}</Name>\n<FileType>Binary</FileType><FileSubType>{kind}</FileSubType><Crc>{crc}</Crc></File>");
+        let file = |name: &str, kind: &str, crc: &str| format!("<File>\n <Name>{name}</Name>\n<FileType>{}</FileType><FileSubType>{kind}</FileSubType><Crc>{crc}</Crc></File>", if kind == "Dcp" { kind } else { "Binary" });
         let text = format!(
             "<Description>RM-561 EURO_AE_GRAY_LATIN_AUSTRI</Description><TypeDesignator>RM-561</TypeDesignator>\n<ProductCode>0581007</ProductCode><SwVersion>09.97</SwVersion><FileList>{}{}{}</FileList>",
             file("a.mcusw", "Mcu", "BD0153C4"),
@@ -99,7 +102,7 @@ mod tests {
         );
         let v = Variant::parse(&text).unwrap();
         assert_eq!((&v.product[..], &v.model[..], &v.version[..], v.colour()), ("0581007", "RM-561", "9.97", "grey"));
-        assert_eq!(v.description, "EURO AE GRAY LATIN AUSTRI");
+        assert_eq!((&v.description[..], &v.profile[..]), ("EURO AE GRAY LATIN AUSTRI", "a.dcp"));
         assert_eq!(v.files, [(Part::Program, "a.mcusw".into(), 0xBD01_53C4), (Part::Content, "a.image".into(), 0xFF)]);
         assert_eq!(Variant::parse(&text.replace("RM-561 EURO", "RM-561_CTR_EURO")).unwrap().description, "CTR EURO AE GRAY LATIN AUSTRI");
         assert_eq!(Variant::parse("<ProductCode>../x</ProductCode>"), None);

@@ -1,7 +1,7 @@
 //! The user-added X.509 roots in RM-561's FAT16 store [H]. No firmware instructions change.
 //! ext_info.sys is a sequence of length-prefixed records; all unrelated records are preserved.
 use std::sync::Arc;
-use crate::fat16::Files;
+use crate::fat16::{Changes, Files};
 
 const FOLDER: &[&str] = &["predefhiddenfolder", "certificates", "auth"];
 const INDEX: &str = "ext_info.sys";
@@ -15,6 +15,24 @@ fn label(record: &[u8]) -> Option<&str> {
     std::str::from_utf8(name.get(..name.len().checked_sub(1)?)?).ok()
 }
 
+/// The records of an index, or `None` if it is damaged.
+fn records(index: &[u8]) -> Option<Vec<&[u8]>> {
+    let (mut all, mut rest) = (Vec::new(), index);
+    while !rest.is_empty() {
+        let size = u32::from_le_bytes(rest.get(..4)?.try_into().ok()?) as usize;
+        if size < 114 { return None; }
+        let (record, after) = rest.split_at_checked(size)?;
+        label(record)?;
+        all.push(record);
+        rest = after;
+    }
+    Some(all)
+}
+
+fn apply(flash: &mut [u8], changes: Changes) {
+    for (at, data) in changes { flash[at..at + data.len()].copy_from_slice(&data); }
+}
+
 /// Add or refresh Nemu's own authority while the phone is off. `None` means the native
 /// import dialog is needed instead. Any failure leaves every flash byte unchanged.
 /// The caller supplies the certificate and the index record made from its public data.
@@ -25,16 +43,11 @@ pub fn add_authority(flash: &mut Arc<[u8]>, name: &str, certificate: &[u8], reco
     path.push(INDEX);
     let previous = files.file(&path)?;
     let mut index = Vec::with_capacity(previous.len() + record.len());
-    let mut from = 0;
     let mut matching = false;
-    while from < previous.len() {
-        let size = u32::from_le_bytes(previous.get(from..from.checked_add(4)?)?.try_into().ok()?) as usize;
-        if size < 114 { return None; }
-        let old = previous.get(from..from.checked_add(size)?)?;
+    for old in records(&previous)? {
         if label(old)? == name {
             matching |= old.get(12..32) == record.get(12..32);
         } else { index.extend_from_slice(old); }
-        from += size;
     }
     path.pop();
     path.push(name);
@@ -44,8 +57,34 @@ pub fn add_authority(flash: &mut Arc<[u8]>, name: &str, certificate: &[u8], reco
     }
     index.extend_from_slice(record);
     let changes = files.replace(FOLDER, &[(INDEX, &index), (name, certificate)])?;
-    let bytes = Arc::make_mut(flash);
-    for (at, data) in changes { bytes[at..at + data.len()].copy_from_slice(&data); }
+    apply(Arc::make_mut(flash), changes);
+    Some(true)
+}
+
+/// What Nokia's service program saves in every new phone after its firmware: the roots of its
+/// certificates, which are in no file of the flash [M]. Without them the phone takes no signed game,
+/// not even those in its own content: "Certificate not on phone or SIM".
+///
+/// `profile` is the text of `Certificates_….xml` in the package's `.dcp`. A phone that has one of
+/// them has been through this. `None` is a damaged profile or flash; then nothing changes.
+pub fn add_factory_authorities(flash: &mut Arc<[u8]>, profile: &str) -> Option<bool> {
+    let all = crate::profile::authorities(profile)?;
+    let path = [FOLDER, &[INDEX]].concat();
+    let previous = Files::new(flash)?.file(&path).unwrap_or_default();
+    let has = |name: &str| records(&previous).is_none_or(|all| all.iter().any(|r| label(r) == Some(name)));
+    if all.iter().any(|a| has(&a.name)) { return Some(false); }
+
+    let mut new = flash.to_vec();
+    for depth in 1..FOLDER.len() {
+        let changes = Files::new(&new)?.make_folder(&FOLDER[..depth], FOLDER[depth])?;
+        apply(&mut new, changes);
+    }
+    let mut index = previous.clone();
+    for a in &all { index.extend(&a.record); }
+    let updates: Vec<_> = all.iter().map(|a| (&a.name[..], &a.certificate[..])).chain([(INDEX, &index[..])]).collect();
+    let changes = Files::new(&new)?.replace(FOLDER, &updates)?;
+    apply(&mut new, changes);
+    *flash = new.into();
     Some(true)
 }
 
@@ -253,6 +292,45 @@ mod tests {
         let certificate = b"a certificate".to_vec();
         let new = record(NAME);
         assert_eq!(add_authority(&mut flash, NAME, &certificate, &new), None);
+        assert_eq!(flash, before);
+    }
+
+    /// A new phone has none of the folders, and a folder with many names gets longer.
+    #[test]
+    fn a_new_phone_gets_the_roots_of_the_factory_once() {
+        let mut big = boot(true);
+        big[19..21].copy_from_slice(&200u16.to_le_bytes());
+        let mut fat = vec![0; SECTOR];
+        fat[4..6].copy_from_slice(&0xFFFFu16.to_le_bytes());
+        let hidden = directory(&[long_entry("predefhiddenfolder", b"PREDEF~1   ", true, 2, 0)]);
+        let sectors: Vec<_> = [big, fat, hidden].into_iter().chain((3..200).map(|_| vec![0; SECTOR])).map(Some).collect();
+        let mut flash: Arc<[u8]> = block(&sectors).into();
+        let empty = flash.clone();
+        let names: Vec<_> = (0..20).map(|n| format!("A root with a long name, number {n}")).collect();
+        let profile = crate::profile::testing::profile(&names.iter().map(|n| &n[..]).collect::<Vec<_>>());
+
+        assert_eq!(add_factory_authorities(&mut flash, "no profile"), None);
+        assert!(flash == empty);
+        assert_eq!(add_factory_authorities(&mut flash, &profile), Some(true));
+        let files = Files::new(&flash).unwrap();
+        let file = |name| files.file(&[FOLDER, &[name]].concat()).unwrap();
+        for name in &names {
+            assert_eq!(file(name), crate::profile::testing::certificate(name));
+        }
+        let index = file(INDEX);
+        assert_eq!(records(&index).unwrap().into_iter().map(|r| label(r).unwrap()).collect::<Vec<_>>(), names);
+
+        let once = flash.clone();
+        assert_eq!(add_factory_authorities(&mut flash, &profile), Some(false));
+        assert!(flash == once);
+    }
+
+    #[test]
+    fn the_roots_of_the_factory_need_space() {
+        let mut flash = store(false, true);
+        let before = flash.clone();
+        let profile = crate::profile::testing::profile(&["A", "B", "C", "D"]);
+        assert_eq!(add_factory_authorities(&mut flash, &profile), None);
         assert_eq!(flash, before);
     }
 }

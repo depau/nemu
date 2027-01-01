@@ -543,6 +543,11 @@ impl Owner for Keeper {
         Ok(self.folder.store().files(&self.folder.firmware(&d)?))
     }
 
+    fn authorities(&self) -> Option<String> {
+        let d = read(&self.folder.dir(&self.id).ok()?)?;
+        self.folder.store().authorities(&self.folder.firmware(&d).ok()?)
+    }
+
     fn model(&self) -> Result<Arc<Model>, String> {
         self.folder.model(&read(&self.folder.dir(&self.id)?).ok_or("its description is damaged")?)
     }

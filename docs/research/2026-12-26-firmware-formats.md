@@ -303,7 +303,7 @@ Source: [S24] (H).
 | `rm561__09.98.ppm_<xx>` | Language pack |
 | `rm561__09.98.image_<xx>_<colour/variant>` | Content (user file system) |
 | `*.vpl` | XML packing list: product code, versions, files, CRC-32 |
-| `*.dcp` | A **zip** with product and variant configuration XML |
+| `*.dcp` | A **zip** with product and variant configuration XML, and the [root certificates](2027-01-01-rm561-signed-games.md) of a new phone |
 | `*_signature.bin` | XML with hex signatures for the VPL, DCP and signed files |
 | `*.spr` | "SimpleProdVerReference" |
 | `ccc_*.bin`, `hwc_*.bin` | "CccCmt" and "HwcTemplateCmt", signed |

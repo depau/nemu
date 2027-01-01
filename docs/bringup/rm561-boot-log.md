@@ -317,8 +317,8 @@ Sudoku is not Java but a Flash Lite file.
 - Sound in games. Whether Snake III has any, or has it off, was not looked into.
 - Rally 3D, Sudoku and the programs in "Collection" were not started.
 - Eating, points, Bluetooth games and leaving the game from the menu were not tried.
-- The signature in the JAD: whether the firmware checks it, or takes nemu's "success" for an
-  answer, was not read.
+- The signature in the JAD: the firmware checks it, see
+  [the note on signed games](../research/2027-01-01-rm561-signed-games.md).
 
 ### Transcript
 

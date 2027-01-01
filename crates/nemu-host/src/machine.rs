@@ -474,6 +474,7 @@ impl Machine {
         learned: Option<Vec<u8>>,
         code: Option<&code::Place>,
         authority: Option<Arc<Authority>>,
+        authorities: Option<String>,
     ) -> Result<Self, String> {
         let mut lag = Lag::new(model.hz, saved.as_ref().map(|s| s.at));
         let board = match &model.board {
@@ -509,7 +510,13 @@ impl Machine {
         };
         let (flash, clock, sim) = match saved {
             Some(saved) => (saved.flash.into(), Some(saved.rest.rtc), saved.rest.sim),
-            None => (first_flash(board, &firmware()?)?, None, None),
+            None => {
+                let mut flash = first_flash(board, &firmware()?)?;
+                if let Some(profile) = authorities {
+                    nemu_firmware::add_factory_authorities(&mut flash, &profile);
+                }
+                (flash, None, None)
+            }
         };
         let mut machine = RapMachine::new(board, flash).map_err(|e| e.to_string())?;
         if let Some(rtc) = clock {

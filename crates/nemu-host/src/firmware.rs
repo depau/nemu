@@ -7,7 +7,7 @@
 //! | In the data folder | Content |
 //! |---|---|
 //! | `firmware/RM-561/<id>.json` | one set: its files, and what a user has to know about it |
-//! | `firmware/RM-561/parts/<CRC-32>` | a file; several sets can share it |
+//! | `firmware/RM-561/parts/<CRC-32>` | a file; several sets can share it. The product profile (`.dcp`) is one, too |
 //! | `firmware/bundled` | which files that came with the app were added already |
 //!
 //! The image of a 3310 can have somebody's settings at its end, with his names and his IMEI. They
@@ -56,6 +56,9 @@ pub struct Firmware {
     pub bundled: bool,
     /// CRC-32 of each part, in the order of [`Part::ALL`].
     parts: Vec<u32>,
+    /// CRC-32 of the product profile, which has the certificates of a new phone. Files that came
+    /// without their package have none.
+    profile: Option<u32>,
 }
 
 impl Firmware {
@@ -75,6 +78,7 @@ impl Firmware {
             products,
             bundled: false,
             parts,
+            profile: None,
         }
     }
 
@@ -97,7 +101,13 @@ impl Firmware {
             },
             bundled: v["bundled"] == true,
             parts: parts.collect::<Option<Vec<_>>>().filter(|parts| !parts.is_empty())?,
+            profile: v["profile"].as_str().and_then(|p| u32::from_str_radix(p, 16).ok()),
         })
+    }
+
+    /// Was it added with everything that its package has for it?
+    pub(crate) fn is_complete(&self) -> bool {
+        self.profile.is_some() || self.parts.len() < Part::ALL.len()
     }
 
     /// Its files as in the list of a package, without a product code.
@@ -111,6 +121,7 @@ impl Firmware {
             languages: Vec::new(),
             games: Vec::new(),
             files,
+            profile: String::new(),
         }
     }
 
@@ -119,6 +130,7 @@ impl Firmware {
             "version": self.version, "date": self.date, "languages": self.languages, "speaks": self.speaks, "games": self.games, "content": self.content,
             "products": self.products.iter().map(|p| &p.0).collect::<Vec<_>>(),
             "descriptions": self.products.iter().map(|p| &p.1).collect::<Vec<_>>(), "bundled": self.bundled, "parts": self.parts.iter().map(|&crc| name(crc)).collect::<Vec<_>>(),
+            "profile": self.profile.map(name),
         })
     }
 
@@ -165,13 +177,15 @@ struct Look<'a> {
     files: Vec<Found>,
     /// The lists of packages (.vpl).
     lists: Vec<Variant>,
+    /// Product profiles (.dcp): for which variant, the CRC-32, and the file.
+    profiles: Vec<(Variant, u32, PathBuf)>,
     /// One sentence for each file that cannot be used.
     problems: Vec<String>,
 }
 
 impl<'a> Look<'a> {
     fn at(models: &'a [Arc<Model>], paths: &[PathBuf]) -> Self {
-        let mut look = Look { models, files: Vec::new(), lists: Vec::new(), problems: Vec::new() };
+        let mut look = Look { models, files: Vec::new(), lists: Vec::new(), profiles: Vec::new(), problems: Vec::new() };
         for path in paths {
             if path.is_dir() {
                 look.folder(path, DEPTH);
@@ -206,6 +220,12 @@ impl<'a> Look<'a> {
         };
         if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("vpl")) {
             self.lists.extend(fs::read_to_string(path).ok().and_then(|text| Variant::parse(&text)));
+            return;
+        }
+        if path.to_str().is_some_and(crate::package::is_profile) {
+            if let Some((variant, bytes)) = crate::package::profile(path) {
+                self.profiles.push((variant, crc32(&bytes), path.into()));
+            }
             return;
         }
         let Some(kind) = kind else {
@@ -282,7 +302,10 @@ impl<'a> Look<'a> {
                     products.sort();
                     products.dedup();
                     if !any || listed {
-                        sets.push((Firmware::new(&files, products), files.into()));
+                        let mut set = Firmware::new(&files, products);
+                        let fits = |v: &Variant| v.model == set.model && v.version == set.version && (set.products.is_empty() || set.products.iter().any(|p| p.0 == v.product));
+                        set.profile = self.profiles.iter().find(|p| fits(&p.0)).map(|p| p.1);
+                        sets.push((set, files.into()));
                     }
                 }
             }
@@ -494,6 +517,11 @@ impl Store {
         set.parts.iter().map(|&crc| self.part(&set.model, crc)).collect()
     }
 
+    /// The text with the certificates of a new phone, if its package was added as a whole.
+    pub fn authorities(&self, set: &Firmware) -> Option<String> {
+        crate::package::authorities(File::open(self.part(&set.model, set.profile?)).ok()?)
+    }
+
     /// The newest version first. Only those with all their files.
     pub fn list(&self, model: &str) -> Vec<Firmware> {
         let entries = fs::read_dir(self.folder(model)).into_iter().flatten().flatten();
@@ -542,6 +570,7 @@ impl Store {
                 }
                 set.products.sort();
                 set.bundled |= before.bundled;
+                set.profile = set.profile.or(before.profile);
                 if set == *before {
                     done.known.push(set);
                     continue;
@@ -549,6 +578,9 @@ impl Store {
             }
             for file in files {
                 self.store(file, from == From::Own).map_err(|e| reason(&e))?;
+            }
+            if let Some((_, crc, path)) = look.profiles.iter().find(|p| Some(p.1) == set.profile) {
+                fs::read(path).and_then(|bytes| storage::replace(&self.part(&set.model, *crc), &bytes)).map_err(|e| reason(&e))?;
             }
             let text = serde_json::to_vec_pretty(&set.to_json()).expect("it has only texts as keys");
             let path = self.folder(&set.model).join(format!("{}.json", set.id));
@@ -619,7 +651,7 @@ impl Store {
 
     /// Delete the files that no set needs.
     fn tidy(&self, model: &str) {
-        let needed: Vec<_> = self.list(model).iter().flat_map(|s| s.parts.clone()).map(name).collect();
+        let needed: Vec<_> = self.list(model).iter().flat_map(|s| s.parts.iter().copied().chain(s.profile)).map(name).collect();
         for entry in fs::read_dir(self.folder(model).join("parts")).into_iter().flatten().flatten() {
             if !needed.iter().any(|n| entry.file_name() == n[..]) {
                 let _ = fs::remove_file(entry.path());
@@ -808,6 +840,35 @@ mod tests {
         store.remove(MODEL, &ids[2]).unwrap();
         assert_eq!((shown(&store).len(), parts(&store)), (1, 3));
         assert!(store.remove(MODEL, "../../chosen/x").is_err());
+    }
+
+    /// A user who has the firmware already adds the package again.
+    #[test]
+    fn the_profile_of_the_product_comes_along() {
+        use std::io::Write;
+        let temp = Temp::new("firmware-profile");
+        let (chosen, store) = (temp.0.join("chosen"), store(&temp));
+        store.add(&set(&chosen, "9.98", "black"), From::User).unwrap();
+        assert!(!store.list(MODEL)[0].is_complete());
+
+        let mut zip = zip::ZipWriter::new(File::create(chosen.join("a.dcp")).unwrap());
+        let list = "<Variant><TypeDesignator>RM-561</TypeDesignator><ProductCode>0579811</ProductCode><SwVersion>09.98</SwVersion></Variant>";
+        for (name, text) in [("09.98/Certificates_Global.xml", "the roots"), ("VariantConfiguration/0579811.xml", list)] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        let added = store.add(&[chosen.clone()], From::User).unwrap();
+        assert_eq!((added.known.len(), added.added.len()), (1, 0));
+        let here = &store.list(MODEL)[0];
+        assert!(here.is_complete());
+        assert_eq!(store.authorities(here).as_deref(), Some("the roots"));
+        assert_eq!((store.files(here).len(), parts(&store)), (3, 4));
+        // files alone do not take it away
+        store.add(&set(&chosen, "9.98", "black"), From::User).unwrap();
+        assert!(store.list(MODEL)[0].is_complete());
+        store.remove(MODEL, &here.id).unwrap();
+        assert_eq!(parts(&store), 0);
     }
 
     #[test]

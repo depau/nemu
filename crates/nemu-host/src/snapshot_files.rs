@@ -627,7 +627,7 @@ fn decode(envelope: &Envelope, owner: [u8; 16], shared: &Arc<Shared>, model: &Mo
             settings.fake_network = storage.fake_network;
             let saved = Saved { flash, at: SystemTime::now(),
                 rest: crate::storage::Rest { rtc: storage.clock, sim: storage.sim.clone() } };
-            let candidate = Machine::new(model, Some(saved), || Err("The snapshot has no firmware.".into()), &settings, false, None, None, None)
+            let candidate = Machine::new(model, Some(saved), || Err("The snapshot has no firmware.".into()), &settings, false, None, None, None, None)
                 .map_err(SnapshotError::Restore)?;
             (candidate.snapshot().map_err(SnapshotError::Restore)?, RestoreOutcome::Restarted, 100, Shown::NEW)
         }

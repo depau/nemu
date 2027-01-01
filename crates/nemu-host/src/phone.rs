@@ -237,6 +237,10 @@ pub(crate) trait Owner: Send + Sync {
     fn model(&self) -> Result<Arc<Model>, String>;
     /// It has no contents: the files of its firmware.
     fn firmware(&self) -> Result<Vec<PathBuf>, String>;
+    /// The certificates that its package has for a new phone, see [`nemu_firmware::add_factory_authorities`].
+    fn authorities(&self) -> Option<String> {
+        None
+    }
     /// Translate hot code of the phone, where the computer can?
     fn jit(&self) -> bool;
     /// Start as fast as possible, in silence?
@@ -1181,6 +1185,10 @@ impl Runner {
         if let (Board::Dct3(board), Some(saved)) = (&model.board, &mut saved) {
             self.mend_charging(board, saved);
         }
+        let authorities = if matches!(model.board, Board::Rap(_)) { self.shared.owner.authorities() } else { None };
+        if let (true, Some(saved), Some(profile)) = (was_off, &mut saved, &authorities) {
+            self.add_to_flash(saved, |flash| nemu_firmware::add_factory_authorities(flash, profile));
+        }
         if was_off && settings.https_proxy {
             if let Some(saved) = saved.as_mut() { self.add_root(saved); }
         }
@@ -1195,7 +1203,7 @@ impl Runner {
         let authority = if settings.https_proxy {
             Authority::load(self.storage.folder()).ok().flatten().map(Arc::new)
         } else { None };
-        let mut phone = Machine::new(&model, saved, || self.shared.owner.firmware(), &settings, self.shared.owner.jit(), self.storage.learned(), self.shared.owner.code().as_ref(), authority)?;
+        let mut phone = Machine::new(&model, saved, || self.shared.owner.firmware(), &settings, self.shared.owner.jit(), self.storage.learned(), self.shared.owner.code().as_ref(), authority, authorities)?;
         phone.machine.update_names(&self.shared.owner.names());
         if let Some(number) = self.shared.owner.number() { phone.machine.set_number(&number); }
         if self.shared.owner.needs_date() {
@@ -1226,8 +1234,13 @@ impl Runner {
         let Ok(Some(authority)) = Authority::load(self.storage.folder()) else { return };
         let Ok(record) = authority.record() else { return };
         let certificate = authority.certificate();
+        self.add_to_flash(saved, |flash| nemu_firmware::add_authority(flash, crate::certificates::NAME, &certificate, &record));
+    }
+
+    /// Change the phone while it is off, unless there is nothing to do or it cannot be saved.
+    fn add_to_flash(&self, saved: &mut Saved, add: impl FnOnce(&mut Arc<[u8]>) -> Option<bool>) {
         let mut flash: Arc<[u8]> = saved.flash.clone().into();
-        if nemu_firmware::add_authority(&mut flash, crate::certificates::NAME, &certificate, &record) != Some(true) {
+        if add(&mut flash) != Some(true) {
             return;
         }
         if self.storage.save(&flash, &saved.rest, saved.at, &[]).is_ok() {

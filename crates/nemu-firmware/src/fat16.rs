@@ -92,6 +92,14 @@ struct Directory {
 
 pub(crate) type Changes = Vec<(usize, [u8; SECTOR])>;
 
+/// An entry without a name, of 2007-01-01 like those that the phone makes by itself [M].
+const ENTRY: [u8; 32] = {
+    let mut entry = [0; 32];
+    (entry[16], entry[17], entry[24], entry[25]) = (0x21, 0x36, 0x21, 0x36);
+    entry
+};
+const FOLDER: u8 = 0x10;
+
 impl Files<'_> {
     fn chain(&self, mut cluster: u16) -> Option<Vec<u16>> {
         let mut chain = Vec::new();
@@ -108,10 +116,7 @@ impl Files<'_> {
         let mut directory = Directory { bytes: self.root(), sectors: (self.root..self.data).collect() };
         for part in path {
             let entry = entries(&directory.bytes).into_iter().find(|e| e.folder && e.name.eq_ignore_ascii_case(part))?;
-            let sectors: Vec<usize> = self.chain(entry.cluster)?.into_iter().flat_map(|c| {
-                let first = self.data + (usize::from(c) - 2) * self.cluster;
-                first..first + self.cluster
-            }).collect();
+            let sectors: Vec<usize> = self.chain(entry.cluster)?.into_iter().flat_map(|c| self.sectors_of(c)).collect();
             let bytes = sectors.iter().flat_map(|n| self.sector(*n)).copied().collect();
             directory = Directory { bytes, sectors };
         }
@@ -135,15 +140,15 @@ impl Files<'_> {
         let boot = self.sector(0);
         if &boot[54..62] != b"FAT16   " || !(1..=2).contains(&boot[16]) { return None; }
         let mut directory = self.directory(path)?;
-        let template_entry = entries(&directory.bytes).into_iter().find(|e| !e.folder)?;
-        let template: [u8; 32] = directory.bytes.get(template_entry.at..template_entry.at + 32)?.try_into().ok()?;
-        let mut plan = Plan { files: self, sectors: std::collections::BTreeMap::new(), next_free: 2 };
+        let template = entries(&directory.bytes).into_iter().find(|e| !e.folder);
+        let template = template.and_then(|e| directory.bytes.get(e.at..e.at + 32)?.try_into().ok()).unwrap_or(ENTRY);
+        let mut plan = Plan::new(self);
         for (name, data) in updates {
             if data.len() > LONGEST { return None; }
             let entry = entries(&directory.bytes).into_iter().find(|e| !e.folder && e.name.eq_ignore_ascii_case(name));
             let (at, old_cluster) = match entry {
                 Some(entry) => (entry.at, entry.cluster),
-                None => (insert(&mut directory.bytes, name, template)?, 0),
+                None => (plan.insert(&mut directory, name, template)?, 0),
             };
             let mut chain = self.chain(old_cluster)?;
             let wanted = data.len().div_ceil(self.cluster * SECTOR);
@@ -164,10 +169,37 @@ impl Files<'_> {
             directory.bytes[at + 26..at + 28].copy_from_slice(&chain.first().copied().unwrap_or(0).to_le_bytes());
             directory.bytes[at + 28..at + 32].copy_from_slice(&(data.len() as u32).to_le_bytes());
         }
-        for (&logical, bytes) in directory.sectors.iter().zip(directory.bytes.chunks_exact(SECTOR)) {
-            if self.sector(logical) != bytes { plan.edit(logical)?.copy_from_slice(bytes); }
+        plan.write(&directory)?;
+        Some(plan.changes())
+    }
+
+    /// Plan an empty folder. Nothing changes if it is there.
+    pub fn make_folder(&self, parent: &[&str], name: &str) -> Option<Changes> {
+        let mut directory = self.directory(parent)?;
+        if entries(&directory.bytes).iter().any(|e| e.folder && e.name.eq_ignore_ascii_case(name)) { return Some(Vec::new()); }
+        // 0 stands for the root
+        let above = directory.sectors.first()?.checked_sub(self.data).map_or(0, |n| n / self.cluster + 2) as u16;
+        let mut plan = Plan::new(self);
+        let at = plan.insert(&mut directory, name, ENTRY)?;
+        let cluster = plan.allocate()?;
+        plan.fat(cluster, 0xFFFF)?;
+        directory.bytes[at + 11] = FOLDER | 6; // hidden, system
+        directory.bytes[at + 26..at + 28].copy_from_slice(&cluster.to_le_bytes());
+        let mut bytes = vec![0; self.cluster * SECTOR];
+        for (entry, (name, to)) in bytes.chunks_exact_mut(32).zip([(b".          ", cluster), (b"..         ", above)]) {
+            entry.copy_from_slice(&ENTRY);
+            entry[..11].copy_from_slice(name);
+            entry[11] = FOLDER;
+            entry[26..28].copy_from_slice(&to.to_le_bytes());
         }
-        Some(plan.sectors.into_iter().map(|(logical, bytes)| (self.sectors[logical], bytes)).collect())
+        plan.write(&Directory { bytes, sectors: self.sectors_of(cluster).collect() })?;
+        plan.write(&directory)?;
+        Some(plan.changes())
+    }
+
+    fn sectors_of(&self, cluster: u16) -> std::ops::Range<usize> {
+        let first = self.data + (usize::from(cluster) - 2) * self.cluster;
+        first..first + self.cluster
     }
 }
 
@@ -177,7 +209,37 @@ struct Plan<'f, 'a> {
     next_free: u16,
 }
 
-impl Plan<'_, '_> {
+impl<'f, 'a> Plan<'f, 'a> {
+    fn new(files: &'f Files<'a>) -> Self {
+        Plan { files, sectors: std::collections::BTreeMap::new(), next_free: 2 }
+    }
+
+    fn write(&mut self, directory: &Directory) -> Option<()> {
+        for (&logical, bytes) in directory.sectors.iter().zip(directory.bytes.chunks_exact(SECTOR)) {
+            if self.files.sector(logical) != bytes { self.edit(logical)?.copy_from_slice(bytes); }
+        }
+        Some(())
+    }
+
+    fn changes(self) -> Changes {
+        self.sectors.into_iter().map(|(logical, bytes)| (self.files.sectors[logical], bytes)).collect()
+    }
+
+    /// A new entry in a folder, which gets longer if it is full.
+    fn insert(&mut self, directory: &mut Directory, name: &str, template: [u8; 32]) -> Option<usize> {
+        loop {
+            if let Some(at) = insert(&mut directory.bytes, name, template) { return Some(at); }
+            // the root cannot grow
+            let last = directory.sectors.last()?.checked_sub(self.files.data)? / self.files.cluster + 2;
+            if directory.bytes.len() >= LONGEST { return None; }
+            let cluster = self.allocate()?;
+            self.fat(last as u16, cluster)?;
+            self.fat(cluster, 0xFFFF)?;
+            directory.sectors.extend(self.files.sectors_of(cluster));
+            directory.bytes.resize(directory.bytes.len() + self.files.cluster * SECTOR, 0);
+        }
+    }
+
     fn edit(&mut self, logical: usize) -> Option<&mut [u8; SECTOR]> {
         let at = *self.files.sectors.get(logical)?;
         self.files.flash.get(at..at.checked_add(SECTOR)?)?;

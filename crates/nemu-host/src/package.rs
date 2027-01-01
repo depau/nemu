@@ -13,6 +13,7 @@
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
+use std::path::Path;
 use std::sync::Arc;
 
 use flate2::{Decompress, FlushDecompress, Status};
@@ -30,6 +31,8 @@ const MOST_FILES: usize = 20_000;
 const MOST_IN_INSTALLER: usize = 200;
 /// A list is some 4 KB long.
 const LONGEST_LIST: u64 = 64 << 10;
+/// A product profile has 30 KB, and the certificates in it 60 KB as text.
+const LONGEST_PROFILE: u64 = 1 << 20;
 /// Nokia's file of a 3310's program has 1.2 MB.
 const LONGEST_SERVICE: u64 = 8 << 20;
 /// Of all that is unpacked from one block of a 7z, or for one choice. Nokia's have up to 270 MB.
@@ -444,6 +447,7 @@ impl Contents {
                     languages: pack.languages.clone(),
                     games: Vec::new(),
                     files: vec![(Part::Program, name.clone(), *crc), (Part::Texts, pack_name.clone(), *pack_crc)],
+                    profile: String::new(),
                 });
             }
         }
@@ -466,17 +470,42 @@ impl Contents {
         Ok(found)
     }
 
-    /// Give each file that is one of a firmware to `take`, from its start, and the lists.
+    /// Give each file that is one of a firmware to `take`, from its start, the lists and the profiles.
     pub fn firmware(&mut self, tick: Tick, take: &mut dyn FnMut(&str, &mut dyn Read) -> Result<(), Stopped>) -> Result<(), Stopped> {
         self.read(&|_| true, tick, &mut |name, size, from| {
             let mut start = Vec::new();
             from.take(START as u64).read_to_end(&mut start)?;
-            if may_be(&start, size) || is_list(name) && size <= LONGEST_LIST {
+            if may_be(&start, size) || is_list(name) && size <= LONGEST_LIST || is_profile(name) && size <= LONGEST_PROFILE {
                 take(name, &mut (&start[..]).chain(from))?;
             }
             Ok(())
         })
     }
+}
+
+/// The product profile (`.dcp`) in this file, and the variant that it is for.
+pub(crate) fn profile(path: &Path) -> Option<(Variant, Vec<u8>)> {
+    let mut bytes = Vec::new();
+    File::open(path).ok()?.take(LONGEST_PROFILE).read_to_end(&mut bytes).ok()?;
+    let text = in_profile(io::Cursor::new(&bytes), |name| name.starts_with("VariantConfiguration/") && ends(name, ".xml"))?;
+    Some((Variant::parse(&text)?, bytes))
+}
+
+/// The list of certificates in a product profile.
+pub(crate) fn authorities(profile: impl Read + Seek) -> Option<String> {
+    in_profile(profile, |name| name.rsplit('/').next().is_some_and(|n| n.starts_with("Certificates_")))
+}
+
+fn in_profile(profile: impl Read + Seek, wanted: impl Fn(&str) -> bool) -> Option<String> {
+    let mut zip = ZipArchive::new(profile).ok()?;
+    let name = zip.file_names().flatten().find(|n| wanted(n))?.into_owned();
+    let mut text = String::new();
+    zip.by_name(&name).ok()?.take(LONGEST_PROFILE).read_to_string(&mut text).ok()?;
+    Some(text)
+}
+
+pub(crate) fn is_profile(name: &str) -> bool {
+    ends(name, ".dcp")
 }
 
 pub(crate) fn is_list(name: &str) -> bool {

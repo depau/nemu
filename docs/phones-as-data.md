@@ -75,6 +75,7 @@ A firmware of the family `rap` is a set of three files, and of `dct3` a program 
 
 - The three must be for the same model and version. Several contents for one version make several firmwares, which share the other files on the disk.
 - The product code is in none of the files. It is in the list of the package (`.vpl`), and Nemu shows it if that file is added with the others. If there are several language packs, the list also says which one belongs to which content.
+- The product profile of the package (`.dcp`) has the root certificates of a new phone, and Nemu takes them from there. Without that file the phone does not open signed games: "Certificate not on phone or SIM".
 - If a network has its own content, the name of the network can stand in the place of the version. The version is then that of the preinstalled part in the same file.
 - A phone gets its firmware at its first start. After that it is in its flash, and the phone keeps it until it is erased.
 

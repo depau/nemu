@@ -213,7 +213,7 @@ impl Phones {
     /// Variants whose files are not known yet.
     fn show_known(&self, all: &[(&Variant, &Installer)]) -> Value {
         let store = self.folder.store();
-        let there: Vec<_> = self.folder.models().iter().flat_map(|m| store.list(&m.model)).collect();
+        let there: Vec<_> = self.folder.models().iter().flat_map(|m| store.list(&m.model)).filter(Firmware::is_complete).collect();
         let shown = all.iter().map(|(v, i)| {
             let same = |f: &&Firmware| f.model == v.model && f.version == v.version && f.products.iter().any(|p| p.0 == v.product);
             json!({
@@ -257,7 +257,7 @@ impl Phones {
             return Err(stop(format!("The firmware in {name} is for the {other}, which Nemu does not know.")));
         }
         let store = self.folder.store();
-        let there: Vec<_> = models.iter().flat_map(|m| store.list(&m.model)).map(|f| f.id).collect();
+        let there: Vec<_> = models.iter().flat_map(|m| store.list(&m.model)).collect();
         let sizes: HashMap<_, _> = files.iter().map(|f| (&f.0[..], f.1)).collect();
         let shown: Vec<_> = variants.iter().map(|v| {
             let find = |part: Part| v.files.iter().find(|f| f.0 == part);
@@ -268,7 +268,8 @@ impl Phones {
             json!({
                 "id": id(v), "product": v.product, "model": v.model, "version": v.version,
                 "description": v.description, "colour": v.colour(), "languages": Some(&v.languages).filter(|l| !l.is_empty()).or(downloads::known(v).map(|v| &v.languages)), "games": downloads::known(v).map(|v| &v.games), "missing": missing,
-                "firmwareId": there.iter().find(|id| **id == id_of(&crcs)).cloned().unwrap_or_default(),
+                // one from before Nemu took the product profile gets it if it is added again
+                "firmwareId": there.iter().find(|f| f.id == id_of(&crcs) && (f.is_complete() || v.profile.is_empty())).map(|f| &f.id[..]).unwrap_or_default(),
                 "size": v.files.iter().filter_map(|f| sizes.get(&f.1[..])).sum::<u64>(),
             })
         }).collect();
@@ -312,7 +313,7 @@ impl Phones {
         let needed = |v: &Variant| {
             let last = if v.files.len() == 2 { Part::Texts } else { Part::Content };
             let needed = v.files.iter().filter(|f| f.0 == last || !store.part(&v.model, f.2).is_file());
-            needed.map(|f| f.1.clone()).collect::<Vec<_>>()
+            needed.map(|f| f.1.clone()).chain([v.profile.clone()].into_iter().filter(|p| !p.is_empty())).collect::<Vec<_>>()
         };
         let names: HashSet<_> = chosen.iter().flat_map(needed).collect();
         let all = ids.iter().any(|id| id == ALL);

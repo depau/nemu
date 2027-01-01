@@ -151,6 +151,7 @@ fn variant(v: &Value, model: &str) -> Option<Variant> {
         languages: texts(&v["languages"]),
         games: texts(&v["games"]),
         files: Vec::new(),
+        profile: String::new(),
     })
 }
 
