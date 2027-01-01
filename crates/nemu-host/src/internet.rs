@@ -830,9 +830,9 @@ fn secure(name: String, address: Ipv4Addr, authority: Arc<Authority>, allowed: f
 
     match upstream {
         Err(error) => {
-            let _ = discard_request(&mut phone, &from_phone, &to_phone, pending_in, handshake_plaintext, cancel);
+            let request = discard_request(&mut phone, &from_phone, &to_phone, pending_in, handshake_plaintext, cancel).unwrap_or_default();
             let page = match error {
-                SecureError::Certificate(fault) => unsafe_page(fault),
+                SecureError::Certificate(fault) => unsafe_page(fault, reads_pages(&request)),
                 SecureError::Timeout => unreachable_page(504),
                 SecureError::Unreachable => unreachable_page(502),
             };
@@ -874,8 +874,16 @@ fn secure(name: String, address: Ipv4Addr, authority: Arc<Authority>, allowed: f
     }
 }
 
-/// The page the phone gets when the site's certificate is not in order.
-fn unsafe_page(fault: CertificateFault) -> String {
+/// Does this request come from a browser? It names the kinds of page it shows.
+fn reads_pages(request: &[u8]) -> bool {
+    String::from_utf8_lossy(request).to_ascii_lowercase().lines().any(|line| line.starts_with("accept:") && line.contains("html"))
+}
+
+/// The page the phone gets when the site's certificate is not in order. The phone's browser shows words of its own,
+/// "No gateway reply", instead of a page with an error \[H\]. A program gets the error, so that it does not take the
+/// page for what it asked for.
+fn unsafe_page(fault: CertificateFault, browser: bool) -> String {
+    let status = if browser { "200 OK" } else { "502 Bad Gateway" };
     let sentence = match fault {
         CertificateFault::Expired => "Its certificate has expired.",
         CertificateFault::ForAnotherSite => "Its certificate is for another site.",
@@ -883,7 +891,7 @@ fn unsafe_page(fault: CertificateFault) -> String {
         CertificateFault::NotValid => "Its certificate is not valid.",
     };
     format!(
-        "HTTP/1.0 502 Bad Gateway\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n\
+        "HTTP/1.0 {status}\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n\
          <html><head><title>This site is not safe</title></head><body>\
          <h1>This site is not safe</h1><p>{sentence}</p>\
          </body></html>"
@@ -1686,15 +1694,17 @@ mod tests {
 
     #[test]
     fn the_unsafe_page_says_why() {
-        let page = unsafe_page(CertificateFault::Expired);
-        assert!(page.contains("502 Bad Gateway"), "{page}");
+        let page = unsafe_page(CertificateFault::Expired, reads_pages(b"GET / HTTP/1.1\r\nHost: a\r\nAccept: text/HTML, */*\r\n\r\n"));
+        assert!(page.starts_with("HTTP/1.0 200 OK\r\n"), "{page}");
+        let program = unsafe_page(CertificateFault::Expired, reads_pages(b"GET /html HTTP/1.1\r\nAccept: */*\r\n\r\n"));
+        assert!(program.starts_with("HTTP/1.0 502 Bad Gateway\r\n"), "{program}");
         assert!(page.contains("This site is not safe"), "{page}");
         assert!(page.contains("Its certificate has expired."), "{page}");
-        let page = unsafe_page(CertificateFault::ForAnotherSite);
+        let page = unsafe_page(CertificateFault::ForAnotherSite, true);
         assert!(page.contains("Its certificate is for another site."), "{page}");
-        let page = unsafe_page(CertificateFault::UnknownIssuer);
+        let page = unsafe_page(CertificateFault::UnknownIssuer, true);
         assert!(page.contains("Its certificate comes from an unknown issuer."), "{page}");
-        let page = unsafe_page(CertificateFault::NotValid);
+        let page = unsafe_page(CertificateFault::NotValid, true);
         assert!(page.contains("Its certificate is not valid."), "{page}");
     }
 
