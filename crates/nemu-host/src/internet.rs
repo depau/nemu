@@ -551,6 +551,51 @@ impl Internet {
     }
 }
 
+/// Feed `bytes` to the phone's TLS connection until all of them are used, draining what it says
+/// and what it decrypted after every record. False if the connection ended or the phone went away.
+pub(crate) fn exchange(
+    phone: &mut crate::legacy_tls::Connection, bytes: &[u8], to_phone: &SyncSender<Vec<u8>>,
+    plaintext: &mut dyn FnMut(&[u8]) -> bool,
+) -> bool {
+    let mut used = 0;
+    while used < bytes.len() {
+        let step = match phone.feed(&bytes[used..]) {
+            Ok(step) => step,
+            Err(_) => return drain(phone, to_phone) && false,
+        };
+        used += step;
+        if !drain(phone, to_phone) { return false; }
+        let plain = phone.plaintext().to_vec();
+        phone.consumed(plain.len());
+        if !plain.is_empty() && !plaintext(&plain) { return false; }
+    }
+    true
+}
+
+/// Send everything the phone's TLS connection has to say to it.
+fn drain(phone: &mut crate::legacy_tls::Connection, to_phone: &SyncSender<Vec<u8>>) -> bool {
+    while !phone.outgoing().is_empty() {
+        let out = phone.outgoing().to_vec();
+        if to_phone.send(out.clone()).is_err() { return false; }
+        phone.sent(out.len());
+    }
+    true
+}
+
+/// Seal all of `bytes` for the phone, in as many records as it takes.
+pub(crate) fn send_all(phone: &mut crate::legacy_tls::Connection, bytes: &[u8], to_phone: &SyncSender<Vec<u8>>) -> bool {
+    let mut sent = 0;
+    while sent < bytes.len() {
+        if !drain(phone, to_phone) { return false; }
+        match phone.send(&bytes[sent..]) {
+            Ok(0) => {}
+            Ok(count) => sent += count,
+            Err(_) => return drain(phone, to_phone) && false,
+        }
+    }
+    drain(phone, to_phone)
+}
+
 /// Answer the phone's TLS 1.0 with a leaf of our own, after the site's certificate has been checked.
 /// If the check fails, the phone still gets its page, saying why; nothing is sent to the site.
 fn secure(name: String, address: Ipv4Addr, authority: Arc<Authority>, allowed: fn(Ipv4Addr) -> bool,
@@ -567,25 +612,16 @@ fn secure(name: String, address: Ipv4Addr, authority: Arc<Authority>, allowed: f
             Err(RecvTimeoutError::Timeout) if start.elapsed() < PICK_UP => continue,
             _ => return,
         };
-        let _ = phone.feed(&bytes);
-        while !phone.outgoing().is_empty() {
-            let out = phone.outgoing().to_vec();
-            if to_phone.send(out.clone()).is_err() { return; }
-            phone.sent(out.len());
-        }
+        if !exchange(&mut phone, &bytes, &to_phone, &mut |_| true) { return; }
     }
     if phone.is_closed() || cancel.stopped() { return; }
 
     match upstream {
         Err(reason) => {
             let page = unsafe_page(&reason);
-            let _ = phone.send(page.as_bytes());
+            if !send_all(&mut phone, page.as_bytes(), &to_phone) { return; }
             let _ = phone.close();
-            while !phone.outgoing().is_empty() {
-                let out = phone.outgoing().to_vec();
-                if to_phone.send(out.clone()).is_err() { return; }
-                phone.sent(out.len());
-            }
+            if !drain(&mut phone, &to_phone) { return; }
         }
         Ok(mut stream) => {
             let _ = stream.sock.set_read_timeout(Some(Duration::from_millis(100)));
@@ -594,31 +630,20 @@ fn secure(name: String, address: Ipv4Addr, authority: Arc<Authority>, allowed: f
             loop {
                 if cancel.stopped() || phone.is_closed() { break; }
                 while let Ok(bytes) = from_phone.try_recv() {
-                    let _ = phone.feed(&bytes);
-                    let plain = phone.plaintext().to_vec();
-                    phone.consumed(plain.len());
-                    if !plain.is_empty() && stream.write_all(&plain).is_err() { return; }
+                    let stream = &mut stream;
+                    if !exchange(&mut phone, &bytes, &to_phone, &mut |plain| stream.write_all(plain).is_ok()) { return; }
                 }
                 match stream.read(&mut buffer) {
                     Ok(0) => break,
                     Ok(count) => {
-                        if phone.send(&buffer[..count]).is_err() { break; }
-                        while !phone.outgoing().is_empty() {
-                            let out = phone.outgoing().to_vec();
-                            if to_phone.send(out.clone()).is_err() { return; }
-                            phone.sent(out.len());
-                        }
+                        if !send_all(&mut phone, &buffer[..count], &to_phone) { break; }
                     }
                     Err(e) if e.kind() == ErrorKind::WouldBlock => {}
                     Err(_) => break,
                 }
             }
             let _ = phone.close();
-            while !phone.outgoing().is_empty() {
-                let out = phone.outgoing().to_vec();
-                if to_phone.send(out.clone()).is_err() { return; }
-                phone.sent(out.len());
-            }
+            if !drain(&mut phone, &to_phone) { return; }
         }
     }
 }

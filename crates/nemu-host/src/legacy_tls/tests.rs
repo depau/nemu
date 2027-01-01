@@ -34,6 +34,55 @@ fn hex(text: &str) -> Vec<u8> {
     text.as_bytes().chunks_exact(2).map(|p| u8::from_str_radix(std::str::from_utf8(p).unwrap(), 16).unwrap()).collect()
 }
 
+fn sealed_records(payloads: &[&[u8]]) -> Vec<u8> {
+    let mut cipher = Cipher { mac: [0x33; 20], key: [0x22; 16], iv: [0x44; 16], sequence: 0 };
+    let mut wire = vec![];
+    for payload in payloads {
+        let mut data = payload.to_vec();
+        cipher.seal(23, &mut data).unwrap();
+        wire.extend_from_slice(&[23, 3, 1]);
+        wire.extend_from_slice(&(data.len() as u16).to_be_bytes());
+        wire.extend_from_slice(&data);
+    }
+    wire
+}
+
+#[test]
+fn exchange_takes_every_record_in_a_chunk_and_one_byte_at_a_time() {
+    let (key, cert) = identity();
+    let wire = sealed_records(&[b"GET /one HTTP/1.0\r\n\r\n", b"GET /two HTTP/1.0\r\n\r\n"]);
+    for whole in [true, false] {
+        let mut connection = receiving(key.clone(), cert.clone());
+        let (to_phone, _from_phone) = std::sync::mpsc::sync_channel(4);
+        let mut plain = vec![];
+        let mut read = |bytes: &[u8]| { plain.extend_from_slice(bytes); true };
+        if whole {
+            assert!(crate::internet::exchange(&mut connection, &wire, &to_phone, &mut read));
+        } else {
+            for byte in &wire {
+                assert!(crate::internet::exchange(&mut connection, &[*byte], &to_phone, &mut read));
+            }
+        }
+        assert_eq!(plain, b"GET /one HTTP/1.0\r\n\r\nGET /two HTTP/1.0\r\n\r\n");
+    }
+}
+
+#[test]
+fn send_all_seals_more_than_one_record() {
+    let (key, cert) = identity();
+    let mut connection = Connection::new(key, cert).unwrap();
+    connection.phase = Phase::Open;
+    connection.writing = true;
+    connection.write = Some(Cipher { mac: [0x55; 20], key: [0x66; 16], iv: [0x77; 16], sequence: 0 });
+    let (to_phone, from_phone) = std::sync::mpsc::sync_channel(8);
+    let data = vec![b'x'; 40_000];
+    assert!(crate::internet::send_all(&mut connection, &data, &to_phone));
+    let mut wire = vec![];
+    while let Ok(chunk) = from_phone.try_recv() { wire.extend_from_slice(&chunk); }
+    assert!(wire.len() > 16 * 1024);
+    assert!(connection.outgoing().is_empty());
+}
+
 #[test]
 fn prf_matches_independent_openssl_vectors_including_overlapping_secret_halves() {
     // OpenSSL TLS1-PRF with digest MD5-SHA1. The first is also the customary PRF Testvector.
