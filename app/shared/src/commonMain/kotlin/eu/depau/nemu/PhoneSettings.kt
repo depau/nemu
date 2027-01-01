@@ -112,13 +112,14 @@ fun PhoneSettings(entry: Entry, pages: Pages, store: Store, ways: Ways) {
                         entry.gameUnlocks,
                     ) { change(entry.copy(gameUnlocks = it)) }
                     val online = entry.internet && entry.fakeNetwork && entry.fakeSim
-                    if (online) Act(Icons.Chat, "Send settings again", null) {
+                    val message = online && "settingsMessage" in can
+                    if (message) Act(Icons.Chat, "Send settings again", null) {
                         pages.work(null, FAILED) {
                             store.sendSettings(entry)
                             if (status == null || !status.state.on) pages.say("They come at the next start.")
                         }
                     }
-                    if (online) GroupNote("After the next start, save the settings message on the phone.")
+                    if (message) GroupNote("After the next start, save the settings message on the phone.")
                     if (online && "simplifyPages" in can) Toggle(
                         "Simplify pages",
                         "Nemu can read pages and passwords. Counts from the next start.",

@@ -1051,7 +1051,7 @@ internal object Native {
      * [{"model": "RM-561", "name": "Nokia 2700 classic", "width": 240, "height": 320, "pixelShape": [1, 1],
      *   "keys": {"0": 0, …, "9": 9, "star": 10, "hash": 11, "up": 12, "down": 13, "left": 14, "right": 15,
      *            "centre": 16, "soft_left": 17, "soft_right": 18, "call": 19, "end": 20},
-     *   "can": ["card", "cable", "bluetooth", "camera", "fakeSim", "fakeNetwork", "internet", "wap", "httpsProxy", "simplifyPages", "charger", "headset", "signal", "serial"],
+     *   "can": ["card", "cable", "bluetooth", "camera", "fakeSim", "fakeNetwork", "internet", "wap", "settingsMessage", "httpsProxy", "simplifyPages", "charger", "headset", "signal", "serial"],
      *   "battery": {"least": 2580, "most": 5250, "off": 3299, "noStart": 3299, "offAfter": 30},
      *   "identifiers": ["imei", "bluetooth", "serial", "longSerial"],
      *   "firmwares": [{"id": "5f0c13aa", "version": "9.98", "date": "2010-09-06", "languages": "MH",
@@ -1074,7 +1074,8 @@ internal object Native {
      *   pixel in relation to each other, such as [4, 5].
      * - `keys`: the keys that it has, by the names that skins use, with the numbers for [key]. A name
      *   has the same number in all models.
-     * - `can`: what else it has, so that the app shows only that.
+     * - `can`: what else it has, so that the app shows only that. "wap": Nemu opens the pages for it, and so can
+     *   read them. "settingsMessage": it gets the settings for the internet in a message, which the user saves.
      * - `battery`: in mV, what `batteryVoltage` can be from `least` to `most`. At `off` and below the phone switches itself off
      *   within `offAfter` seconds, at `noStart` and below it does not start.
      * - `firmwareParts`: the files that a firmware for this model needs, `[{"name": "Program", "ending": ".mcusw"}, …]`.
