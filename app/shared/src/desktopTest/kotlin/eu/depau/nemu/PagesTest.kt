@@ -22,8 +22,10 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.v2.runComposeUiTest
+import androidx.compose.ui.test.v2.runDesktopComposeUiTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -49,7 +51,7 @@ class PagesTest {
         override fun allowNotifications() { log += "allow notifications" }
     }
 
-    private fun show(first: Page, phone: Phone? = null, test: suspend ComposeUiTest.() -> Unit) = runComposeUiTest {
+    private fun show(first: Page, phone: Phone? = null, height: Int = 768, test: suspend ComposeUiTest.() -> Unit) = runDesktopComposeUiTest(1024, height) {
         pages = Pages(first, CoroutineScope(Dispatchers.Unconfined), preferences)
         val ways = Ways({ log += "start ${it.id}" }, { log += "open ${it.id}" }, { pages.go(Page.Home) }, { log += "restart ${it.id}" },
             { listOf("/a.bin") }, { chosen }, { log += "forget" },
@@ -441,6 +443,23 @@ class PagesTest {
         onNodeWithText("Keep running in the background").performScrollTo().performClick()
         onNodeWithText("Keep running with the screen off").assertIsNotEnabled()
         onNodeWithText("Android does not allow notifications for Nemu.").assertDoesNotExist()
+    }
+
+    @Test fun theFloatingPhoneCoversNoButton() {
+        for ((page, button) in listOf(
+            Page.Home to "Add a phone", Page.Skins to "Add skin", Page.Stations to "Add a station", Page.AddFirmware("RM-561") to "Choose files",
+            Page.WriteTune to "Send to a phone", Page.WriteTune to "1/32",
+        )) show(page, FakePhone().apply { name = "Floating" }) {
+            val phone = onNodeWithContentDescription("Floating").fetchSemanticsNode().boundsInRoot
+            val its = onNodeWithText(button).fetchSemanticsNode().boundsInRoot
+            assertTrue(phone.bottom <= its.top, "$page: $phone is over $button, $its")
+            assertTrue(phone.top > 0, "$page: $phone")
+        }
+    }
+
+    @Test fun inALowWindowThePhoneIsInTheBar() = show(Page.Settings, FakePhone(), 400) {
+        onNodeWithText("Open").assertIsDisplayed().performClick()
+        assertEquals(Page.Running, pages.page)
     }
 
     @Test fun thePhoneFloatsOverOtherPagesOrIsInTheBar() = show(Page.Home, FakePhone()) {

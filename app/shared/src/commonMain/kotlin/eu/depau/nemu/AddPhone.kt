@@ -185,7 +185,7 @@ fun AddPhone(pages: Pages, store: Store, ways: Ways, dialog: Boolean) {
                 Step.NAME -> NameAndSkin(draft, pages, store)
             }
         }
-        Row(Modifier.fillMaxWidth().padding(side - 8.dp, 12.dp, side, 16.dp), Arrangement.SpaceBetween) {
+        Row(Modifier.fillMaxWidth().atLowerEdge().padding(side - 8.dp, 12.dp, side, 16.dp), Arrangement.SpaceBetween) {
             if (at > 0 || dialog) TextButton({ pages.back() }) { Text(if (at > 0) "Back" else "Cancel") } else Spacer(Modifier)
             if (step == Step.NAME) Button(add, enabled = draft.name.text.isNotBlank()) { Text("Add") }
             else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

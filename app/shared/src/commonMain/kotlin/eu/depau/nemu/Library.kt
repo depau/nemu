@@ -134,7 +134,7 @@ fun Library(pages: Pages, store: Store, ways: Ways) {
 /** The button of a page that adds something. */
 @Composable
 fun BoxScope.AddButton(icon: ImageVector, label: String, onClick: () -> Unit) = ExtendedFloatingActionButton(
-    onClick, Modifier.align(Alignment.BottomEnd).padding(16.dp), elevation = FloatingActionButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp),
+    onClick, Modifier.align(Alignment.BottomEnd).padding(horizontal = 16.dp).atLowerEdge().padding(bottom = 16.dp), elevation = FloatingActionButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp),
 ) {
     Icon(icon, null)
     Text(label, Modifier.padding(start = 12.dp))

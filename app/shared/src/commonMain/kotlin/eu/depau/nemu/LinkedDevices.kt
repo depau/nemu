@@ -340,7 +340,7 @@ fun LinkDevice(pages: Pages, store: Store) {
     }
     val exchange = state
     Box(Modifier.fillMaxSize(), Alignment.TopCenter) {
-        Column(Modifier.widthIn(max = 600.dp).verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
+        Column(Modifier.widthIn(max = 600.dp).verticalScroll(rememberScrollState()).padding(bottom = 16.dp + LocalBelow.current)) {
             PageBar("Link a device", { store.endExchange(); pages.back() }) {}
             if (exchange == null) return@Column
             fun end() {

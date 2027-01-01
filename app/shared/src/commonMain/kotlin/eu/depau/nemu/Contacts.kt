@@ -115,7 +115,7 @@ fun ContactList(browser: Browser) {
     val found = all.filter { c -> c.title.contains(wanted, true) || c.numbers.any { wanted.filter { it != ' ' } in it.second } }
     Column {
         Box(Modifier.padding(16.dp, 0.dp, 16.dp, 8.dp)) { Field("Name or number", search, true) }
-        LazyColumn(contentPadding = PaddingValues(bottom = 88.dp)) { // clear of the button
+        LazyColumn(contentPadding = PaddingValues(bottom = 88.dp + LocalBelow.current)) { // clear of the button
             items(found, { it.place }) { contact ->
                 val number = contact.numbers.firstOrNull()?.second
                 Entry(Icons.Person, contact.title, number.takeIf { it != contact.title }) { browser.go(Spot.Person(ContactDraft(contact))) }
@@ -140,7 +140,7 @@ fun ContactPage(browser: Browser, draft: ContactDraft) {
                 if (free) TextButton({ browser.save(draft) }, enabled = writes && draft.changed && draft.complete) { Text("Save") }
                 if (old != null) Menu("More") { done -> Choice("Export", done) { browser.export(listOf(old), fileName(old.title)) } }
             }
-            Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp, 0.dp, 16.dp, 16.dp), Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp, 0.dp, 16.dp, 16.dp + LocalBelow.current), Arrangement.spacedBy(12.dp)) {
                 if (!free) Dim("This contact has details that Nemu cannot keep, so change it on the phone.")
                 if (!browser.ready) Dim(if (phone.status.state == PhoneState.PAUSED) "The phone is paused." else "Not connected. Plug the cable into Nemu in the side panel.")
                 Field("First name", draft.first, free, NAME, KeyboardType.Text)

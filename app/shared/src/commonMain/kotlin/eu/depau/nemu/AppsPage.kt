@@ -66,7 +66,7 @@ fun AppsPage(store: Store, id: String, pages: Pages, ways: Ways, close: () -> Un
         Column(Modifier.widthIn(max = 600.dp).fillMaxSize()) {
             PageBar("Apps", close) {}
             Box(Modifier.fillMaxSize()) {
-                Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp + LocalBelow.current)) {
+                Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 88.dp + LocalBelow.current)) {
                     when {
                         on -> Empty(Icons.Chip, "The phone is on", "Turn it off to see and change its apps.")
                         !entry.hasStorage -> Empty(Icons.Chip, "No apps yet", "Start the phone once first.")

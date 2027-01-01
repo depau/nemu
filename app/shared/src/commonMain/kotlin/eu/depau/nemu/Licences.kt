@@ -4,6 +4,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -79,7 +80,7 @@ private fun Narrow(content: @Composable () -> Unit) =
 fun LicencesPage(pages: Pages) = Narrow {
     val sections = credits()
     PageBar("Licences and thanks", { pages.back() }) {}
-    LazyColumn(Modifier.fillMaxWidth()) {
+    LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(bottom = LocalBelow.current)) {
         sections?.forEach { section ->
             item {
                 Section(section.title, Modifier.padding(16.dp, 20.dp, 16.dp, 4.dp))
@@ -95,7 +96,7 @@ fun OneLicence(name: String, pages: Pages) = Narrow {
     val entry = credits()?.firstNotNullOfOrNull { section -> section.entries.find { it.name == name } }
     val links = LocalUriHandler.current
     PageBar(name, { pages.back() }) {}
-    if (entry != null) LazyColumn(Modifier.fillMaxWidth()) {
+    if (entry != null) LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(bottom = LocalBelow.current)) {
         item {
             Column(Modifier.padding(16.dp, 4.dp), Arrangement.spacedBy(8.dp)) {
                 if (entry.what.isNotEmpty()) Text(entry.what.replaceFirstChar(Char::uppercase), style = MaterialTheme.typography.bodyLarge)

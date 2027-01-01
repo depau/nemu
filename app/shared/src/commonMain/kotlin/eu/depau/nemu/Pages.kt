@@ -505,19 +505,19 @@ fun PagesScreen(
         val aboveEdge = Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
         if (page == Page.Running) return@AnimatedContent Box(aboveEdge.fillMaxSize(), propagateMinConstraints = true) { running() }
         val shown = phone?.takeIf { it.status.state.on }
-        val floats = shown != null && ways.leaving?.floats == true && !pages.windowGone
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 val wide = maxWidth >= 600.dp
-
-                // The room for a button in the corner.
-                val above = if (page == Page.Home || page == Page.Messages || page == Page.Skins || page == Page.Add) 72.dp else 0.dp
+                // In a low window it would always cover something, so there is the bar. The piano needs more room.
+                val floats = shown != null && ways.leaving?.floats == true && !pages.windowGone &&
+                    maxHeight >= if (page == Page.WriteTune) 680.dp else 480.dp
+                val above = remember { mutableStateOf(0.dp) }
 
                 val body: @Composable () -> Unit = {
                     BoxWithConstraints(Modifier.fillMaxSize()) {
                         val below = if (floats) smallWindow(shown.model, maxWidth).second + 16.dp else 0.dp
                         fun model(id: String) = store.models.find { it.id == id }
-                        CompositionLocalProvider(LocalBelow provides below) { when (page) {
+                        CompositionLocalProvider(LocalBelow provides below, LocalAbove provides above) { when (page) {
                         Page.Home -> Home(pages, store, ways)
                         is Page.PhoneSettings -> store.all.find { it.id == page.id }?.let { PhoneSettings(it, pages, store, ways) }
                         is Page.Battery -> store.all.find { it.id == page.id }?.let { BatteryPage(it, pages, store) }
@@ -556,10 +556,10 @@ fun PagesScreen(
                         is Page.Tab -> Unit
                         Page.Running -> Unit
                     } }
-                    if (floats) FloatingDisplay(shown, pages, above) { pages.go(Page.Running) }
+                    if (floats) FloatingDisplay(shown, pages, above.value) { pages.go(Page.Running) }
                     SnackbarHost(
                         pages.snackbar,
-                        Modifier.align(Alignment.BottomCenter).padding(bottom = above).widthIn(max = 600.dp),
+                        Modifier.align(Alignment.BottomCenter).padding(bottom = above.value).widthIn(max = 600.dp),
                     )
                     }
                 }

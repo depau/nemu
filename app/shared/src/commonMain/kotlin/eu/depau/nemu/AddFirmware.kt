@@ -201,7 +201,7 @@ private fun ListPage(title: String, pages: Pages, bottom: (@Composable RowScope.
         Column(Modifier.widthIn(max = 600.dp).fillMaxSize()) {
             PageBar(title, { pages.back() }) {}
             Column(Modifier.weight(1f), content = list)
-            if (bottom != null) {
+            if (bottom != null) Column(Modifier.atLowerEdge()) {
                 HorizontalDivider()
                 Row(Modifier.fillMaxWidth().padding(16.dp, 12.dp), Arrangement.End, content = bottom)
             }
@@ -214,7 +214,7 @@ fun AddFirmware(model: Model, pages: Pages, store: Store, ways: Ways) = ListPage
     Button({ pages.addFirmware(model, store, ways) }) { Text("Choose files") }
 }) {
     val scroll = rememberScrollState()
-    Column(Modifier.verticalScroll(scroll).padding(16.dp, 0.dp, 16.dp, 16.dp), Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.verticalScroll(scroll).padding(16.dp, 0.dp, 16.dp, 16.dp + LocalBelow.current), Arrangement.spacedBy(12.dp)) {
         Downloads(model, pages, store, scroll)
     }
 }
@@ -411,7 +411,7 @@ private fun <T> VariantPage(
             if (remember(all) { all.any { of(it).product.length > 1 } }) Dim("The product code is under the battery: seven digits.", Modifier.padding(top = 8.dp))
             Chips(remember(all) { all.map(of) }, store.language, language, { language = it }, colour) { colour = it }
         }
-        LazyColumn(Modifier.weight(1f), list, PaddingValues(16.dp, 0.dp, 16.dp, 16.dp)) {
+        LazyColumn(Modifier.weight(1f), list, PaddingValues(16.dp, 0.dp, 16.dp, 16.dp + LocalBelow.current)) {
             var version: String? = null
             var before: T? = null
             for (one in shown) {
@@ -486,7 +486,7 @@ fun AllVersions(model: Model, pages: Pages, store: Store) {
         Column(Modifier.padding(horizontal = 16.dp)) {
             Dim("${all.flatMap { it.languages }.distinct().size} languages", Modifier.padding(bottom = 12.dp))
         }
-        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(16.dp, 0.dp, 16.dp, 16.dp)) {
+        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(16.dp, 0.dp, 16.dp, 16.dp + LocalBelow.current)) {
             var before: String? = null
             for (one in all.distinctBy { it.version }) {
                 item {
@@ -562,7 +562,7 @@ fun Installers(model: Model, pages: Pages, store: Store) {
                     FilterChip(kind == value, { kind = value }, { Text(label) }, leadingIcon = if (kind == value) ({ Icon(Icons.Check, null, Modifier.size(18.dp)) }) else null)
             }
         }
-        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 16.dp)) {
+        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 16.dp + LocalBelow.current)) {
             installers(model, when (kind) { "n" -> nokia; "o" -> operators; else -> all }, pages, store)
         }
     }

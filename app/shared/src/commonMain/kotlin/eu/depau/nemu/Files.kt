@@ -226,7 +226,7 @@ fun Entry(icon: ImageVector, name: String, about: String?, enabled: Boolean = tr
 private fun FileList(browser: Browser, delete: (Row) -> Unit) {
     val rows = browser.rows ?: return Turns()
     if (rows.isEmpty()) return Dim("This folder is empty.", Modifier.padding(16.dp))
-    LazyColumn(contentPadding = PaddingValues(bottom = 88.dp)) { // clear of the button
+    LazyColumn(contentPadding = PaddingValues(bottom = 88.dp + LocalBelow.current)) { // clear of the button
         items(rows, { it.place.path }) { row -> FileRow(browser, row) { delete(row) } }
     }
 }
@@ -304,7 +304,7 @@ fun day(time: String): String? {
 fun fileName(name: String) = name.replace(Regex("[/\\\\:*?\"<>|\\p{Cntrl}]"), " ")
 
 @Composable
-private fun CopyingLine(what: Copying, cancel: () -> Unit) = Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
+private fun CopyingLine(what: Copying, cancel: () -> Unit) = Surface(Modifier.atLowerEdge(), color = MaterialTheme.colorScheme.surfaceContainer) {
     Column {
         val part = what.part
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {

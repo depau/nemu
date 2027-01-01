@@ -19,6 +19,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -37,6 +38,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
@@ -49,6 +51,18 @@ import kotlinx.coroutines.launch
 
 /** The empty space that a page keeps below its content, so that the small window covers nothing for good. */
 val LocalBelow = compositionLocalOf { 0.dp }
+
+/** How high that is which a page has at its lower edge, such as a button. The small window stays above it. */
+val LocalAbove = compositionLocalOf { mutableStateOf(0.dp) }
+
+/** This is at the lower edge of the page, with the space below it. */
+@Composable
+fun Modifier.atLowerEdge(): Modifier {
+    val above = LocalAbove.current
+    val density = LocalDensity.current
+    DisposableEffect(above) { onDispose { above.value = 0.dp } }
+    return onSizeChanged { above.value = with(density) { it.height.toDp() } }
+}
 
 /** Hears where the display of the phone is in the window, for whoever lets it grow out of there. */
 val LocalDisplayAt = staticCompositionLocalOf<(Rect) -> Unit> { {} }

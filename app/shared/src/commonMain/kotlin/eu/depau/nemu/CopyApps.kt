@@ -108,7 +108,7 @@ fun AppList(browser: Browser, copy: AppCopy) = Box(Modifier.fillMaxSize()) {
     val apps = copy.apps
     val others = copy.others
     val links = LocalUriHandler.current
-    LazyColumn(contentPadding = PaddingValues(bottom = 88.dp)) { // clear of the button
+    LazyColumn(contentPadding = PaddingValues(bottom = 88.dp + LocalBelow.current)) { // clear of the button
         item {
             Group("To") {
                 for (phone in others) Option(phone.name, phone === copy.target, phone.closed.orEmpty(), phone.closed == null) { copy.choose(phone) }

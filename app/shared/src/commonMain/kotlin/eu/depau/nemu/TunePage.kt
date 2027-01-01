@@ -125,10 +125,11 @@ internal fun TunePage(pages: Pages, store: Store, ways: Ways) {
                 }
             }
         }
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(16.dp, 0.dp, 16.dp, 16.dp)) {
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp)) {
             // In a short window the whole page scrolls. Otherwise only the notes scroll.
+            val below = LocalBelow.current // the small window is over the notes
             val short = maxHeight < 420.dp
-            Column(if (short) Modifier.fillMaxSize().verticalScroll(rememberScrollState()) else Modifier.fillMaxSize(), Arrangement.spacedBy(8.dp)) {
+            Column(if (short) Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 16.dp) else Modifier.fillMaxSize(), Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                     Box {
                         OutlinedButton({ tempos = true }, shape = RoundedCornerShape(8.dp)) {
@@ -143,17 +144,17 @@ internal fun TunePage(pages: Pages, store: Store, ways: Ways) {
                     Dim("${tune.notes.size} of 50 notes", Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                 }
                 Box(if (short) Modifier.fillMaxWidth().heightIn(min = 120.dp) else Modifier.fillMaxWidth().weight(1f)) {
-                    if (!hasNotes) Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (!hasNotes) Column(Modifier.align(Alignment.Center).padding(bottom = below), horizontalAlignment = Alignment.CenterHorizontally) {
                         Dim("Tap the piano to write a tune.")
                         TextButton({ open() }) { Text("Open a tune file") }
                     } else FlowRow(
-                        Modifier.fillMaxWidth().then(if (short) Modifier else Modifier.verticalScroll(rememberScrollState())).semantics { contentDescription = "Notes" },
+                        Modifier.fillMaxWidth().then(if (short) Modifier else Modifier.verticalScroll(rememberScrollState()).padding(bottom = below)).semantics { contentDescription = "Notes" },
                         horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         for ((i, note) in tune.notes.withIndex()) NoteChip(note, i == draft.current, i == sounding) { draft.select(i) }
                     }
                 }
-                Column(Modifier.widthIn(max = 560.dp).fillMaxWidth().align(Alignment.CenterHorizontally), Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.widthIn(max = 560.dp).fillMaxWidth().align(Alignment.CenterHorizontally).then(if (short) Modifier else Modifier.atLowerEdge().padding(bottom = 16.dp)), Arrangement.spacedBy(8.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         for ((i, length) in LENGTHS.withIndex()) PadKey(LENGTH_NAMES[i], if (length == 1) "1" else "1/$length", false,
                             Modifier.weight(1f), on = draft.length == length, icon = NOTE_SIGNS.getValue(length)) { draft.length(length) }
