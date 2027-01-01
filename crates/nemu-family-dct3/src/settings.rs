@@ -637,6 +637,16 @@ pub(crate) fn new_phone(size: usize, firmware: &[u8]) -> Vec<u8> {
     eeprom[profiles..][..72].copy_from_slice(PROFILES.as_flattened());
     if nhm6 {
         eeprom[0x6A2] = 0;
+        // One bit of the factory's profile of the product: with it the user can only choose among the sets
+        // of settings for Services, as operators liked it. Without it each has "Edit" and "Rename" [H, 4.50].
+        eeprom[0x153] = 0x7F;
+        // The modem in the phone, for data calls: which of two profiles counts, and the profiles. What they
+        // need are the values that 3GPP TS 24.022 has for RLP: both windows, the timer, the repetitions. With
+        // erased memory the phone asks for windows of 0, and no call of Services gets beyond that [H, 4.50].
+        eeprom[0x2924..0x2987].fill(0);
+        for profile in [0x2925, 0x2956] {
+            eeprom[profile + 42..][..4].copy_from_slice(&[61, 61, 48, 6]);
+        }
         // Its profiles lack the eighth value. What follows is one place earlier, with nothing at the end.
         for profile in eeprom[profiles..][..72].as_chunks_mut::<12>().0 {
             profile.copy_within(8..11, 7);

@@ -323,3 +323,33 @@ fn the_power_key_switches_off() {
     wait(&mut phone, 8000);
     assert!(phone.powered_off());
 }
+
+/// The user can fill in a set of settings for Services by hand, and then the browser dials.
+#[test]
+fn services_dial_with_settings_typed_in() {
+    let Some(mut phone) = phone(true) else { return };
+    // Services, Settings, Connection settings, Set 1, Edit, Homepage
+    tap(&mut phone, "menu up menu down down menu menu menu down menu menu");
+    for letter in ["6 6", "3 3", "6", "8 8"] {
+        for key in letter.split(' ') {
+            phone.set_key(key, true);
+            wait(&mut phone, 200);
+            phone.set_key(key, false);
+            wait(&mut phone, 250);
+        }
+        wait(&mut phone, 1500);
+    }
+    tap(&mut phone, "menu");
+    wait(&mut phone, 2000);
+    // Dial-up number 6368, and the next one, IP address 10.0.0.1
+    for keys in ["down down down down menu 6 3 6 8 menu", "down menu 1 0 star 0 star 0 star 1 menu"] {
+        tap(&mut phone, keys);
+        wait(&mut phone, 2000);
+    }
+    // back, Activate, back, Home
+    tap(&mut phone, "clear menu menu");
+    wait(&mut phone, 2000);
+    tap(&mut phone, "clear clear clear clear menu up menu menu");
+    wait(&mut phone, 3000);
+    assert_eq!(phone.with_cell(|cell| cell.take_call()), Some(Some(CallEvent::Dials("6368".into()))), "{}", phone.lcd());
+}
