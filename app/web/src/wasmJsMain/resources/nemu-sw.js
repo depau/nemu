@@ -15,7 +15,10 @@ self.addEventListener("fetch", (event) => {
 });
 
 async function give(request) {
-  const answer = await fetch(request);
+  // For a worker's script that is too old in its cache, WebKit itself adds the question whether it has changed, and then
+  // cannot start the worker from the answer 304. Without that question the cache of this fetch gives the whole script.
+  const asks = ["if-modified-since", "if-none-match"].some((name) => request.headers.has(name));
+  const answer = await fetch(asks ? request.url : request);
   // Only what the server says nothing about gets a header, so a server that sends the right ones stays in charge.
   const headers = answer.headers;
   if (!headers.has("cross-origin-opener-policy") && !headers.has("cross-origin-embedder-policy")) {

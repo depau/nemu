@@ -44,7 +44,7 @@ adds his own.
 ## Browsers
 
 Tried with the whole app on 2026-12-31: Chromium 161 and Firefox 162 on Linux, also as narrow as a phone, and WebKit 27.2 behind the service worker.
-Compose draws with WebGL2, without which there is only a message. WebKit (322883) needs a different worker address for every thread, see `nemu.js`.
+Compose draws with WebGL2, without which there is only a message. WebKit (322883) needs a different worker address for every thread, see `nemu.js`, and never a 304 for a worker, see `nemu-sw.js`.
 
 ## What does not work in a page
 
