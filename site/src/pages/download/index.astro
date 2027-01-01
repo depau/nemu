@@ -1,6 +1,7 @@
 ---
 import Give from '../../components/Give.astro'
 import Icon from '../../components/Icon.astro'
+import MacFirst from '../../components/MacFirst.astro'
 import No from '../../components/No.astro'
 import Yes from '../../components/Yes.astro'
 import Page from '../../layouts/Page.astro'
@@ -38,8 +39,8 @@ import { asset, date, file, size, version } from '../../release.js'
       <h2><Icon name="macos" />For your Mac</h2>
       <div class="buttons"><a class="button" href={file('-mac-arm64.dmg')}>For Apple chips</a><a class="button second" href={file('-mac-x86_64.dmg')}>For Intel</a></div>
       <p>Version {version}, {date}, {size('-mac-arm64.dmg')}</p>
-      <p>If macOS stops it: <b>System Settings › Privacy &amp; Security › Open Anyway</b>.</p>
-      <p>Nobody has tried it on a real Mac yet. <a href="https://github.com/depau/nemu/issues">Tell us how it goes</a>.</p>
+      <MacFirst />
+      <p><a href="https://github.com/depau/nemu/issues">Tell us how it goes on your Mac</a>.</p>
     </section>
     <section class="yours mint linux">
       <Give />
@@ -74,8 +75,8 @@ import { asset, date, file, size, version } from '../../release.js'
     <h3><Icon name="macos" />macOS</h3>
     <div>
       <div class="files"><a href={file('-mac-arm64.dmg')}>For Apple chips<span>DMG, {size('-mac-arm64.dmg')}</span></a><a href={file('-mac-x86_64.dmg')}>For Intel<span>DMG, {size('-mac-x86_64.dmg')}</span></a></div>
-      <p>If macOS stops it: <b>System Settings › Privacy &amp; Security › Open Anyway</b>.</p>
-      <p>Nobody has tried it on a real Mac yet. <a href="https://github.com/depau/nemu/issues">Tell us how it goes</a>.</p>
+      <MacFirst />
+      <p><a href="https://github.com/depau/nemu/issues">Tell us how it goes on your Mac</a>.</p>
     </div>
   </div>
   <div class="system" id="linux">
