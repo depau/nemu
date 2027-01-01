@@ -1,0 +1,35 @@
+---
+// The bar at the top of every page. On the pages of the docs, search is in it, and the side navigation has the links on a narrow screen.
+import { current, links } from '../site.js'
+const { menu = false } = Astro.props
+---
+<div class="site-header">
+  <a class="site-name" href="/nemu/"><img src="/nemu/icon.svg" alt="" width="40" height="40">Nemu<span>- Nokia emulator</span></a>
+  <slot />
+  <nav class="site-links" aria-label="Main">{links.map(([words, href]) => <a href={href} aria-current={current(href, Astro.url.pathname)}>{words}</a>)}</nav>
+  {menu && <details class="site-menu">
+    <summary aria-label="Menu"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M3 5h18M3 12h18M3 19h18" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg></summary>
+    <nav aria-label="Main">{links.map(([words, href]) => <a href={href} aria-current={current(href, Astro.url.pathname)}>{words}</a>)}</nav>
+  </details>}
+</div>
+
+<style>
+  .site-header { display: flex; align-items: center; gap: 1rem 1.75rem; height: 100%; color: var(--ink) }
+  .site-name { display: inline-flex; align-items: center; gap: .5rem; margin-right: auto; color: inherit; font: 700 1.75rem/1 var(--display); text-decoration: none }
+  .site-name img { width: 2.5rem; height: 2.5rem }
+  .site-name span { display: none }
+  .site-links { display: none; gap: 1.5rem }
+  .site-links a { display: flex; align-items: center; min-height: 2.5rem; color: inherit; font: 600 1.0625rem/1.2 var(--display); text-decoration: none; white-space: nowrap }
+  a:hover { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 6px }
+  .site-links [aria-current], .site-menu [aria-current] { text-decoration: underline; text-decoration-thickness: 4px; text-underline-offset: 6px }
+  summary { display: grid; place-items: center; width: 2rem; height: 2rem; padding: 0; border-radius: 50%; background: #fff; color: var(--ink); list-style: none; cursor: pointer }
+  summary::-webkit-details-marker { display: none }
+  .site-menu nav { position: absolute; z-index: 10; inset: 3.5rem 0 auto; display: grid; padding: .5rem 1rem 1rem; border-bottom: 1px solid var(--thin); background: #fff }
+  .site-menu nav a { padding: .75rem 0; color: inherit; font: 600 1.125rem/1.2 var(--display); text-decoration: none }
+  a:focus-visible, summary:focus-visible { outline: 3px solid var(--bark); outline-offset: 3px; border-radius: .5rem }
+  @media (min-width: 50rem) {
+    .site-links { display: flex }
+    .site-menu { display: none }
+  }
+  @media (min-width: 72rem) { .site-name span { display: inline } }
+</style>

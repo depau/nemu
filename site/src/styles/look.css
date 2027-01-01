@@ -1,0 +1,18 @@
+/* Colours and fonts of the whole site. They are those of the logo. */
+@font-face { font-family: Fredoka; src: url(/fonts/fredoka.woff2) format("woff2"); font-weight: 600 700; font-display: swap }
+@font-face { font-family: "Fira Sans"; src: url(/fonts/fira-sans-400.woff2) format("woff2"); font-weight: 400; font-display: swap }
+@font-face { font-family: "Fira Sans"; src: url(/fonts/fira-sans-500.woff2) format("woff2"); font-weight: 500 600; font-display: swap }
+
+:root {
+  color-scheme: only light;
+  --pink: #f5b8d2;
+  --mint: #c9f2d5;
+  --forest: #0f7a4d;  /* only for shapes, never for text on mint */
+  --bark: #6d3620;
+  --ink: #17191f;
+  --paper: #f6fbf7;
+  --thin: #d9cfc9;
+  --soft: #6a5a53;
+  --display: Fredoka, "Arial Rounded MT Bold", sans-serif;
+  --text: "Fira Sans", sans-serif;
+}

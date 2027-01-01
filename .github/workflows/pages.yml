@@ -1,11 +1,11 @@
-# GitHub Pages: the website at the root, from `docs/site`, and the web version of the app in `app/`. Never any
+# GitHub Pages: the website at the root, from `site`, `docs` and `models`, and the web version of the app in `app/`. Never any
 # firmware: the app asks the user for his own.
 name: pages
 
 on:
   push:
     branches: [main]
-    paths: ['app/**', 'crates/**', 'models/**', 'docs/design/**', 'docs/site/**', 'docs/pictures/**', 'docs/licenses/**', 'docs/credits.md', 'packaging/**', '.github/scripts/site.py', '.github/workflows/pages.yml', 'Cargo.*']
+    paths: ['app/**', 'crates/**', 'models/**', 'docs/**', 'site/**', 'packaging/**', '.github/scripts/test_site_firmware.py', '.github/workflows/pages.yml', 'Cargo.*']
   release:
     types: [published]
   workflow_dispatch:
@@ -48,6 +48,20 @@ jobs:
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0 } # the docs say when each page was last changed
+      # The site first: it takes half a minute, and finds broken links before the long build of the app.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: '24', cache: npm, cache-dependency-path: site/package-lock.json }
+      - name: the site
+        working-directory: site
+        run: |
+          gh release view --json tagName,publishedAt,assets > release.json
+          npm ci
+          npm test
+          npm run build
+          python3 ../.github/scripts/test_site_firmware.py dist
+        env:
+          GH_TOKEN: ${{ github.token }}
       - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
         with: { targets: wasm32-wasip1-threads }
       # rsvg-convert and resvg: the skins that are drawn into the app
@@ -58,17 +72,11 @@ jobs:
       - name: build
         working-directory: app
         run: ./gradlew :web:wasmJsBrowserDistribution
-      - name: the site
-        run: |
-          gh release view --json tagName,publishedAt,assets > release.json
-          .github/scripts/site.py release.json site
-          mv app/web/build/dist/wasmJs/productionExecutable site/app
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - run: mv app/web/build/dist/wasmJs/productionExecutable site/dist/app
       # The build has no firmware to take. This stops it if one gets in all the same: only these kinds of files.
       - name: check what would be published
-        run: "! find site -type f | grep -vE '\\.(css|html|ico|js|json|kdl|map|png|svg|ttf|txt|wasm|woff2)$'"
+        run: "! find site/dist -type f | grep -vE '\\.(css|html|ico|js|json|kdl|map|pagefind|pf_fragment|pf_index|pf_meta|png|svg|ttf|txt|wasm|webp|woff2|xml)$'"
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
-        with: { path: site }
+        with: { path: site/dist }
       - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
         id: deploy

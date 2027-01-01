@@ -2,7 +2,7 @@
 
 <p align="center"><img src="packaging/logo.svg" alt="Nemu: a human hand and a green mitten shaking hands" width="240"></p>
 
-nemu emulates classic Nokia mobile phones so their **real retail firmware** boots and runs unmodified. It exists for preservation and nostalgia. No firmware is or will be shipped with this project — supply your own dump, or follow a link that Nemu gives you to a place that has firmware (see docs/firmware-sourcing.md).
+nemu emulates classic and S40 Nokia mobile phones so their **real retail firmware** boots and runs unmodified. It exists for preservation and nostalgia. No firmware is or will be shipped with this project — supply your own dump, or follow a link that Nemu gives you to a place that has firmware (see docs/firmware-sourcing.md).
 
 Website and downloads: [depau.github.io/nemu](https://depau.github.io/nemu/)
 
@@ -64,6 +64,9 @@ On x86-64 and ARM64, Nemu translates the phone's code while it runs, which makes
 - [docs/firmware-sourcing.md](docs/firmware-sourcing.md) — where firmware comes from, legally
 - [docs/hardware-bringup.md](docs/hardware-bringup.md) — reviving your physical phones (batteries, cables, dumping)
 - [docs/research/](docs/research/) — raw research reports, each with sources, confidence levels and blocked URLs
+- [docs/os](docs/os/README.md) — how the phones' systems work, a handbook
+
+The [website](https://depau.github.io/nemu/handbook/) has them too, with search. How it is made: [site/README.md](site/README.md).
 
 ## CI
 

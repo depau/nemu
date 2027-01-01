@@ -1,0 +1,15 @@
+---
+import { github, links } from '../site.js'
+---
+<footer class="site-footer">
+  <nav aria-label="Site">{[...links, ['Report a fault', `${github}/issues`], ['Made with AI', `${github}#readme`]].map(([words, href]) => <a href={href}>{words}</a>)}</nav>
+  <p>Not affiliated with Nokia</p>
+</footer>
+
+<style>
+  .site-footer { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .25rem 2rem; padding: 1.5rem var(--side, 1.5rem); background: var(--ink); color: var(--mint); font: 400 1rem/1.5 var(--text) }
+  nav { display: flex; flex-wrap: wrap; gap: 0 1.5rem }
+  a { display: flex; align-items: center; min-height: 2.75rem; color: inherit; text-underline-offset: 4px }
+  a:focus-visible { outline: 3px solid currentColor; outline-offset: 2px; border-radius: .5rem }
+  p { margin: 0 }
+</style>

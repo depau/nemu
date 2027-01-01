@@ -28,7 +28,7 @@ class FirmwarePage(HTMLParser):
         if not self.all_versions:
             return
         if tag == 'li':
-            self.current = (attributes['data-version'], attributes['data-product'])
+            self.current = (attributes['data-version'], attributes['data-product'] or '')
         if tag == 'a' and self.current:
             self.rows.append((*self.current, attributes['href']))
         if tag == 'details':

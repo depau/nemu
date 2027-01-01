@@ -1,0 +1,13 @@
+---
+// On a narrow screen this is the menu, so the links of the site are in it.
+import Default from '@astrojs/starlight/components/Sidebar.astro'
+import { current, links } from '../../site.js'
+---
+<nav class="md:sl-hidden" aria-label="Main">{links.map(([words, href]) => <a href={href} aria-current={current(href, Astro.url.pathname) && 'true'}>{words}</a>)}</nav>
+<Default />
+
+<style>
+  nav { padding-bottom: 1rem; border-bottom: 1px solid var(--sl-color-hairline) }
+  a { display: block; padding: .5rem; color: var(--sl-color-white); font: 600 1.125rem/1.2 var(--display); text-decoration: none }
+  [aria-current] { text-decoration: underline; text-decoration-thickness: 4px; text-underline-offset: 6px }
+</style>

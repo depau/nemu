@@ -1,0 +1,42 @@
+---
+import Page from '../../layouts/Page.astro' // first, for its styles
+import '../../styles/specs.css'
+import Phone from '../../components/Phone.astro'
+import { firstChapter, generation, phones } from '../../phones.js'
+
+const stems = which => phones.filter(which).map(({ stem }) => stem).join(' ')
+---
+<Page title="Tech specs - Nemu" description="The hardware of every phone that Nemu emulates: chips, memory, display, key matrix, with the evidence for each fact.">
+<script is:inline slot="head">if (/[?&]phone=/.test(location.search)) document.documentElement.classList.add('one') // no gallery for a moment</script>
+<!-- The specs are made from the phone's file in specs.js. -->
+<header class="pink">
+  <div class="choice">
+    <h1 id="name" tabindex="-1">Tech specs</h1>
+    <div class="pick">
+      <nav id="steps" aria-label="Phones" hidden></nav>
+      <label class="open"><input type="file" id="file" accept=".kdl"><span>Open a KDL file</span></label>
+    </div>
+  </div>
+</header>
+
+<main>
+  <noscript><div class="plain"><p>This page needs JavaScript to show the specs. The files that they come from:</p><ul>{phones.map(({ stem, name }) => <li><a href={`models/${stem}.kdl`}>{name}</a></li>)}</ul><h2>Firmware downloads</h2><ul>{phones.filter(phone => phone.downloads).map(({ stem, name }) => <li><a href={`../firmware-links/${stem}/`}>{name} firmware</a></li>)}</ul></div></noscript>
+  <div id="message" aria-live="polite"></div>
+  <section id="gallery" aria-label="Phones">
+    <p class="own">Nemu builds each phone from a KDL file. To see the specs of your own, open it or drop it on this page. It is read on your device and not sent anywhere. <a href="../docs/phones-as-data/">How to write one</a></p>
+    <p class="own"><a href="../handbook/">How the phones work</a>: what is known about their software, from the power key to the menus.</p>
+    <form id="filter" role="search" hidden>
+      <label class="search">Search <input type="search" name="search" autocomplete="off" placeholder="Name or model code"></label>
+      <fieldset><legend>Family</legend><div id="families"></div></fieldset>
+      <p id="found" role="status"></p>
+    </form>
+    <ul id="phones">
+      {phones.map(phone => <li data-family={phone.family} data-handbook={firstChapter(phone.family)} data-generation={generation(phone.family)?.name}>
+        <Phone {phone} href={`?phone=${phone.stem}`}><span>{phone.code}</span> <span class="family">{phone.family}</span></Phone>
+      </li>)}
+    </ul>
+  </section>
+  <div id="phone" data-skins={stems(phone => phone.skin)} data-firmware={stems(phone => phone.downloads)} hidden></div>
+</main>
+</Page>
+<script src="../../scripts/specs.js"></script>

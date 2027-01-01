@@ -1,0 +1,15 @@
+---
+// The start page of the handbook has a card for each generation, after its first paragraph.
+import Default from '@astrojs/starlight/components/MarkdownContent.astro'
+import { CardGrid, LinkCard } from '@astrojs/starlight/components'
+import { firstChapter, generations, phones } from '../../phones.js'
+
+const start = Astro.locals.starlightRoute.id === 'handbook'
+const html = await Astro.slots.render('default'), end = start ? html.indexOf('</p>') + 4 : 0
+const of = (family: string) => phones.filter(phone => phone.family === family).map(phone => phone.name.replace('Nokia ', '')).join(', ')
+---
+<Default>
+  <Fragment set:html={html.slice(0, end)} />
+  {start && <CardGrid>{Object.values(generations).map(({ name, family }) => <LinkCard title={name} description={`Nokia ${of(family)}`} href={`/nemu/${firstChapter(family)}`} />)}</CardGrid>}
+  <Fragment set:html={html.slice(end)} />
+</Default>

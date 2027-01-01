@@ -1,17 +1,5 @@
-/* The website of Nemu. Colours, fonts and shapes are those of the logo. */
-@font-face { font-family: Fredoka; src: url(fonts/fredoka.woff2) format("woff2"); font-weight: 600 700; font-display: swap }
-@font-face { font-family: "Fira Sans"; src: url(fonts/fira-sans-400.woff2) format("woff2"); font-weight: 400; font-display: swap }
-@font-face { font-family: "Fira Sans"; src: url(fonts/fira-sans-500.woff2) format("woff2"); font-weight: 500; font-display: swap }
-
+/* The pages beside the docs. The colours and fonts are in look.css. */
 :root {
-  color-scheme: only light;
-  --pink: #f5b8d2;
-  --mint: #c9f2d5;
-  --forest: #0f7a4d;  /* only for shapes, never for text on mint */
-  --bark: #6d3620;
-  --ink: #17191f;
-  --display: Fredoka, "Arial Rounded MT Bold", sans-serif;
-  --text: "Fira Sans", sans-serif;
   --line: 5px;
   /* Room at the sides. On a wide screen the contents stay 1240 wide and the colours go on to the edge. */
   --side: max(100px, calc(50% - 620px));
@@ -45,18 +33,14 @@ svg, img { display: block }
 .button:hover { background: var(--bark); border-color: var(--bark); color: var(--mint) }
 .button:focus-visible { outline: var(--line) solid var(--bark); outline-offset: 4px; border-radius: 30px }
 
-/* ---- Top and foot ---- */
-.top { position: relative; z-index: 1; display: flex; justify-content: space-between; align-items: center; gap: 20px; padding: 26px 48px 0; font-size: 34px }
-.name { display: inline-flex; align-items: center; gap: .36em; font: 700 1em/1.02 var(--display); text-decoration: none }
-.name img { width: 1.75em; height: 1.75em; flex: none }
-.top nav { display: flex; gap: 34px }
-.top nav a { display: flex; align-items: center; min-height: 48px; font: 600 20px/1.2 var(--display) }
-.top nav [aria-current] { text-decoration-thickness: 5px }
-footer { display: flex; justify-content: space-between; align-items: center; gap: 24px; padding: 26px var(--side); background: var(--ink); color: var(--mint); font-size: 18px }
-footer > * { display: flex; align-items: center; min-height: 48px }
+/* ---- The bar at the top, as high and with the same room at the sides as in the docs ---- */
+.bar { --bar: 3.5rem; position: relative; z-index: 1; height: var(--bar); padding: 0 1rem }
+@media (min-width: 50rem) { .bar { --bar: 4rem; padding: 0 1.5rem } }
 
 /* ---- Start page: first screen ---- */
-.hero { overflow: hidden }
+/* The picture goes up behind the bar. */
+.bar:has(+ .hero) { background: none }
+.hero { margin-top: -4rem; padding-top: 5.25rem; overflow: hidden }
 /* The arms reach far beyond the edge of the picture, for any width of the window. It is as high as the window leaves
    room for beside the words, so that the button is seen at once. */
 .scene { --h: clamp(340px, calc(111.6svh - 490px), 634px); width: calc(var(--h) * 2.273); height: var(--h); margin: calc(var(--h) * -.104) 0 0 calc(50% - var(--h) * 1.1364); overflow: visible }
@@ -90,6 +74,7 @@ footer > * { display: flex; align-items: center; min-height: 48px }
 .models { padding: 12px var(--side) 84px }
 .models header { display: flex; justify-content: space-between; align-items: baseline; gap: 20px; border-top: var(--line) solid var(--bark); padding-top: 44px }
 .models header p { max-width: 620px; text-wrap: balance; text-align: right }
+.models header a { display: inline; border-radius: 0; text-decoration: underline; text-decoration-thickness: 2px; white-space: nowrap }
 .models ul { display: grid; grid-template-columns: 1fr 1fr; gap: 36px 72px; margin-top: 36px }
 .models a { display: grid; grid-template-columns: 148px 1fr; gap: 28px; align-items: center; border-radius: 28px; text-decoration: none }
 .models a svg { width: 148px; height: 148px; border-radius: 28px; background: var(--pink) }
@@ -220,10 +205,7 @@ td svg.yes { stroke: var(--forest) }
 @media (max-width: 700px) {
   h1 { font-size: 54px }
   h2 { font-size: 38px }
-  .top { flex-wrap: wrap; gap: 0; padding: 16px 22px 0; font-size: 22px }
-  .top nav { width: 100%; gap: 18px }
-  .top nav a { font-size: 17px }
-  footer { flex-direction: column; align-items: flex-start; gap: 0; padding: 20px 22px }
+  .hero { margin-top: -3.5rem; padding-top: 4.5rem }
   .scene { width: 891px; height: 392px; margin: -6px 0 0 calc(50% - 445px) }
   .intro { gap: 20px; margin-top: 10px; padding-bottom: 48px }
   .act { gap: 12px }

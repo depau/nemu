@@ -1,0 +1,54 @@
+---
+import Page from '../../layouts/Page.astro' // first, for its styles
+import '../../styles/specs.css'
+import '../../styles/firmware.css'
+import FirmwareFile from '../../components/FirmwareFile.astro'
+import { host, language, suggested, variants } from '../../firmware.js'
+import { phones } from '../../phones.js'
+
+export const getStaticPaths = () => phones.filter(phone => phone.downloads).map(phone => ({ params: { stem: phone.stem }, props: phone }))
+
+const { stem, name, downloads: model } = Astro.props
+const rows = variants(model), cards = suggested(model)
+const tagsOf = its => [...new Set(its.flatMap(({ variant }) => variant.languages ?? []))]
+const versions = [...new Set(rows.map(({ variant }) => variant.version))].map(version => {
+  const its = rows.filter(({ variant }) => variant.version === version), { date, note } = model.versions?.[version] ?? {}
+  return { version, its, date, count: tagsOf(its).length,
+    special: note || its.every(({ file }) => file.changed) && `Changed. ${its[0].variant.description ?? ''}` }
+})
+const day = date => new Date(date).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' })
+const choices = tagsOf(rows).map(tag => [tag, language(tag)]).sort(([, a], [, b]) => a < b ? -1 : 1)
+const accounts = [...new Set(rows.filter(({ source }) => source.account).map(({ source }) => host(source)))].sort()
+const about = [accounts.length && `Files from ${accounts.join(' and ')} need a free account there.`,
+  rows.some(({ file }) => /\.exe$/i.test(file.name)) && 'An .exe is a Windows program. Nemu only reads it.'].filter(Boolean).join(' ')
+---
+<Page title={`${name} firmware downloads - Nemu`} description={`Firmware downloads for ${name}, with versions, languages and games. Nemu only links to the files.`} skip={['#all', 'Skip to all versions']}>
+<header class="pink">
+  <div class="choice">
+    <h1>{name}<span>Firmware downloads</span></h1>
+    <nav class="pick" aria-label="This phone"><a href={`../../specs/?phone=${stem}`}>Tech specs</a><a href="#all">All versions</a></nav>
+  </div>
+</header>
+<main class="firmware">
+  <p class="about">Firmware is Nokia's own software for the phone. Nemu only links to it.</p>
+  {cards.length > 0 && <section aria-labelledby="suggested">
+    <h2 id="suggested">Suggested downloads</h2>
+    <ul class="suggestions">{cards.map((row, i) => <FirmwareFile {row} {model} card badge={i === 0 && 'Suggested'} />)}</ul>
+  </section>}
+  <section id="all" aria-labelledby="versions">
+    <h2 id="versions">All versions</h2>
+    {about && <p class="quiet">{about}</p>}
+    <form class="filters" role="search" hidden>
+      <label>Search<input type="search" id="search" placeholder="Product code or word" autocomplete="off" aria-controls="version-list"></label>
+      <label>Language<select id="language" aria-controls="version-list"><option value="">All languages</option>{choices.map(([tag, words]) => <option value={tag}>{words}</option>)}</select></label>
+      <button type="reset">Clear</button>
+      <p id="results" role="status" aria-live="polite" aria-atomic="true"></p>
+    </form>
+    <div id="version-list">{versions.map(({ version, its, date, count, special }) => <details class="version">
+      <summary><h3>{version}<span>{date ? <time datetime={date}>{day(date)}</time> : 'Date not listed'} · {count ? `${count} language${count === 1 ? '' : 's'}` : 'Languages not listed'}</span>{special && <span>{special}</span>}</h3></summary>
+      <ul>{its.map(row => <FirmwareFile {row} {model} />)}</ul>
+    </details>)}</div>
+  </section>
+</main>
+</Page>
+<script src="../../scripts/firmware.js"></script>

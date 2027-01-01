@@ -1,0 +1,20 @@
+---
+import Page from '../../layouts/Page.astro' // first, for its styles
+import '../../styles/specs.css'
+import '../../styles/firmware.css'
+import Phone from '../../components/Phone.astro'
+import { variants } from '../../firmware.js'
+import { phones } from '../../phones.js'
+
+const count = ({ downloads }) => new Set(variants(downloads).map(({ variant }) => variant.version)).size
+const versions = phone => phone.downloads ? `${count(phone)} version${count(phone) === 1 ? '' : 's'}` : 'No download known'
+---
+<Page title="Firmware downloads - Nemu" description="Where to find the firmware of each phone that Nemu emulates. Nemu only links to the files.">
+<header class="pink">
+  <div class="choice"><h1>Firmware</h1><p class="pick">Which phone do you want to start?</p></div>
+</header>
+<main class="firmware">
+  <p class="about">Nemu needs the firmware of your phone. It is Nokia's own software, so none is in the app. These pages link to places that have it. Download a file and choose it in Nemu when you add the phone.</p>
+  <ul id="phones">{phones.map(phone => <li><Phone {phone} href={phone.downloads ? `${phone.stem}/` : `../specs/?phone=${phone.stem}`}><span>{phone.code}</span> <span>{versions(phone)}</span></Phone></li>)}</ul>
+</main>
+</Page>

@@ -85,7 +85,7 @@ Parts of these projects are in Nemu. Their licences ask to be named.
 
 - Licence: GPL-3.0-or-later
 - Copyright: Davide Depau
-- What: the human hand and green mitten shaking hands, `packaging/logo.svg`, `packaging/icon.svg` and `docs/site/icon.svg`, and the icons made from them with `packaging/make-icons.py`
+- What: the human hand and green mitten shaking hands, `packaging/logo.svg`, `packaging/icon.svg` and `site/public/icon.svg`, and the icons made from them with `packaging/make-icons.py`
 
 ## Thanks
 
@@ -186,6 +186,103 @@ No code of these projects is in Nemu. What it knows from them is named where it 
 - Link: https://github.com/DynamicDevices/ofono
 - Licence: GPL-2.0
 - What: names of the messages between the phone's servers
+
+### Gammu protocol pages
+
+- Link: https://docs.gammu.org/protocol/nokia.html
+- Licence: GPL-2.0-or-later
+- What: the frame formats of the cable protocols FBUS and MBUS, and what each Nokia message does
+
+### gnokii
+
+- Link: https://github.com/pkot/gnokii
+- Link: http://web.archive.org/web/20250514184022/https://gnokii.org/docs.shtml (archived, the site is gone)
+- Licence: GPL-2.0
+- What: the older service-box protocol of the DCT3 phones
+
+### Linux Phonet
+
+- Link: https://docs.kernel.org/networking/phonet.html
+- Licence: GPL-2.0 (code), CC-BY-SA (text)
+- What: Phonet framing and device addresses, written by the author of the kernel driver
+
+### Wireshark packet-isi
+
+- Link: https://github.com/wireshark/wireshark/blob/master/epan/dissectors/packet-isi.c
+- Licence: GPL-2.0-or-later
+- What: the public names of the ISI resources. It decodes ISI in Linux cooked captures. Phonet framing itself has no dissector in mainline
+
+### LPCwiki
+
+- Link: https://lpcwiki.miraheze.org/wiki/BB5_platform
+- Licence: CC-BY-SA-4.0
+- What: early public pages on the BB5 platform structure, cross-checked against Nemu's own readings
+
+### Emulation General wiki
+
+- Link: https://emulation.gametechwiki.com/index.php/Cellphone_emulators
+- Licence: the wiki's own terms
+- What: the index of phone emulators and their state
+
+### g3gg0's tools
+
+- Link: https://web.archive.org/web/20121205041609/http://www.g3gg0.de/wordpress/projects/g3n0lite/ (archived)
+- Link: https://www.g3gg0.de/projects/armada/
+- Link: https://github.com/g3gg0/TriX
+- Licence: none stated
+- What: the patcher, the assembler and the flash analyser of the 3310 scene
+
+### NokiX
+
+- Link: https://sourceforge.net/projects/nokix/
+- Link: https://arkadiusz.wahlig.eu/NokiX.html
+- Licence: BSD-2, by its author's account
+- What: how patching the 3310 firmware has to respect its many versions
+
+### s40homebrew
+
+- Link: https://github.com/s40homebrew/s40
+- Licence: MIT
+- What: what the Series 40 platform lets a third-party app do
+
+### PJMOR's exporters
+
+- Link: https://github.com/PJMOR/export-dct3-bitmap
+- Link: https://github.com/PJMOR/export-dct3-font
+- Link: https://pjmor.com/extract-nokia-dct3-system-graphics/
+- Licence: none stated
+- What: the PPM bitmap and font formats, in code and in words
+
+### AlexD's boot ROM listing
+
+- Link: https://web.archive.org/web/20160119id_/http://nokix.sourceforge.net/help/blacksphere/sub_100hardware/sub_arm/sub_bootrom.htm (archived)
+- Licence: none stated
+- What: the annotated DCT3 reset path, published by wumpus on the Blacksphere site
+
+### nokiaport.de
+
+- Link: https://nokiaport.de/RE/?p=ppm
+- Licence: none stated
+- What: the PPM header and chunk grammar of the DCT3 language packs
+
+### nokia-tuning.net
+
+- Link: https://www.nokia-tuning.net/index.php?s=flashadress
+- Licence: none stated
+- What: the community flash layout tables of the 3310's firmware versions
+
+### The nokiafree forum
+
+- Link: https://web.archive.org/web/20040904203650/http://nokiafree.org/forums/archive/index.php/t-4791.html (archived)
+- Link: https://web.archive.org/web/20041130140326/http://nokiafree.org/forums/archive/index.php/t-36406-howto_calc_3310_ppm_checksum.html (archived)
+- Licence: none stated
+- What: the checksum methods and the FAID story, worked out by the 2000s scene and re-checked where we could
+
+### RetroHack
+
+- Link: https://retrohack.eu/gsm/nokia-3310-retrohack-firmware/
+- Licence: none stated for the page. Its games carry their own licences, named there
+- What: release notes of a modern 3310 firmware mod, and what a patched firmware must respect
 
 ### Osmocom
 

@@ -1,0 +1,43 @@
+---
+// The pages beside the docs: start, download, phones, firmware.
+import '../styles/look.css'
+import '../styles/site.css'
+import SiteFooter from '../components/SiteFooter.astro'
+import SiteHeader from '../components/SiteHeader.astro'
+
+const { title, description, skip } = Astro.props
+const address = new URL(Astro.url.pathname, Astro.site), picture = new URL('/nemu/social.png', Astro.site)
+---
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{title}</title>
+  {description ? <>
+    <meta name="description" content={description}>
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="Nemu">
+    <meta property="og:title" content={title}>
+    <meta property="og:description" content={description}>
+    <meta property="og:url" content={address}>
+    <meta property="og:image" content={picture}>
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="A green mitten holds a smartphone with a Nokia 3310 on it, and a finger presses a key.">
+    <meta name="twitter:card" content="summary_large_image">
+    <link rel="canonical" href={address}>
+  </> : <meta name="robots" content="noindex">}
+  <meta name="theme-color" content="#f5b8d2">
+  <link rel="icon" href="/nemu/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/nemu/apple-touch-icon.png">
+  <link rel="preload" href="/nemu/fonts/fredoka.woff2" as="font" type="font/woff2" crossorigin>
+  <slot name="head" />
+</head>
+<body>
+{skip && <a class="skip" href={skip[0]}>{skip[1]}</a>}
+<div class="bar pink"><SiteHeader menu /></div>
+<slot />
+<SiteFooter />
+</body>
+</html>

@@ -1,0 +1,22 @@
+---
+// One file with firmware: a card of its own if it is suggested, else a line under its version.
+import { address, host, languages, size } from '../firmware.js'
+const { row: { variant, file, source, product }, model, badge, card = false } = Astro.props
+const { version, games } = variant, { changed, name } = file
+const about = [product.length > 1 && product, variant.description].filter(Boolean).join(' · ')
+const note = card && model.versions?.[version]?.note
+---
+<li data-version={version} data-product={product} data-languages={(variant.languages ?? []).join(' ')}>
+  {card && <h3>{version}{(changed || badge) && <> <span class="badge">{changed ? 'Changed' : badge}</span></>}</h3>}
+  <p class="languages">{languages(variant.languages ?? []).join(', ') || 'Languages not listed'}</p>
+  {note && <p>{note}</p>}
+  {changed && <p>By {changed.by}{changed.from !== version && `, from ${changed.from}`}</p>}
+  {about && <p class="quiet">{about}</p>}
+  {games?.length > 0 && <p class="games">{[...games].sort((a, b) => b.startsWith('Snake') - a.startsWith('Snake')).join(', ')}</p>}
+  <p class="get-file"><a href={address(source, file)} rel="noreferrer nofollow">From {host(source)}</a> <span>{size(file.size)}</span></p>
+  <p class="quiet file-name">{name}</p>
+  {/* Above the versions, one line says it for all. */}
+  {(card || !source.account) && <p class="quiet">{source.account ? 'Needs a free account there.' : 'No account needed.'}</p>}
+  {/\.rar$/i.test(name) ? <p class="quiet">Unpack the .rar file, then choose the files inside.</p>
+    : card && (/\.exe$/i.test(name) ? <p class="quiet">The file is a Windows program (.exe). Nemu only reads it.</p> : <p class="quiet">Choose this file in Nemu. No unpacking needed.</p>)}
+</li>

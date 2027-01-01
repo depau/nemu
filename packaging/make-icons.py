@@ -5,7 +5,7 @@ Run from anywhere: python3 packaging/make-icons.py
 
 packaging/icon.svg is the square artwork: Android's adaptive layers (whose launcher
 crops the middle 72 of 108 units), the apple-touch-icon and the maskable web icons.
-docs/site/icon.svg is the rounded icon with the brown edge: desktop, Windows, Linux,
+site/public/icon.svg is the rounded icon with the brown edge: desktop, Windows, Linux,
 macOS with margins, favicons, the "any" web icons and the picture in About.
 
 Needs rsvg-convert. The Android monochrome layer is checked in; it was cut once
@@ -21,7 +21,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 PACK = ROOT / "packaging"
 ICON = PACK / "icon.svg"
-ROUNDED = ROOT / "docs/site/icon.svg"
+ROUNDED = ROOT / "site/public/icon.svg"
 TMP = Path(tempfile.mkdtemp(prefix="nemu-icons-"))
 
 # --- SVG paths, for the Android foreground vector ------------------------------
@@ -293,7 +293,7 @@ def make_android_foreground(elements):
 
 def main():
     if not ICON.exists() or not ROUNDED.exists():
-        raise SystemExit("packaging/icon.svg and docs/site/icon.svg must exist")
+        raise SystemExit("packaging/icon.svg and site/public/icon.svg must exist")
     make_desktop()
     make_flatpak()
     make_web()

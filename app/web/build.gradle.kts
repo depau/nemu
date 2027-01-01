@@ -38,6 +38,6 @@ kotlin {
 }
 
 tasks.named<Copy>("wasmJsProcessResources") {
-    from("../../docs/site/icon.svg", tasks.named("licences"))
+    from("../../site/public/icon.svg", tasks.named("licences"))
     from("../../packaging/web") { include("*.png", "*.ico") }
 }

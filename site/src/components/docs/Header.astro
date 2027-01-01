@@ -1,0 +1,10 @@
+---
+import Search from 'virtual:starlight/components/Search'
+import SiteHeader from '../SiteHeader.astro'
+---
+<SiteHeader><div class="search"><Search /></div></SiteHeader>
+
+<style>
+  .search { display: flex; justify-content: flex-end }
+  @media (min-width: 50rem) { .search { flex: 0 1 15rem } }
+</style>

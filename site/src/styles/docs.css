@@ -1,0 +1,35 @@
+/* Starlight with the colours and fonts of the site. The layout is its own. */
+@import "./look.css";
+
+:root, :root[data-theme] {
+  --sl-font: "Fira Sans";
+  --sl-color-white: var(--ink);
+  --sl-color-gray-1: #24262c;
+  --sl-color-gray-2: #33312f;
+  --sl-color-gray-3: var(--soft);
+  --sl-color-gray-4: #8d7d75;
+  --sl-color-gray-5: var(--thin);
+  --sl-color-gray-6: #ebe6e2;
+  --sl-color-gray-7: #edf7f0;
+  --sl-color-black: #fff;
+  --sl-color-accent-low: var(--mint);
+  --sl-color-accent: var(--bark);
+  --sl-color-accent-high: #4f2616;
+  --sl-color-text: var(--sl-color-gray-2);
+  --sl-color-text-accent: var(--bark);
+  --sl-color-text-invert: #fff;
+  --sl-color-bg: var(--paper);
+  --sl-color-bg-nav: var(--pink);
+  --sl-color-bg-sidebar: var(--paper);
+  --sl-color-bg-inline-code: #e6f3ea;
+  --sl-color-hairline-light: var(--thin);
+  --sl-color-hairline: var(--thin);
+  --sl-color-hairline-shade: var(--thin);
+}
+h1, .sl-markdown-content :is(h1, h2, h3, h4, h5, h6) { font-family: var(--display) }
+.sl-markdown-content img { margin-inline: auto }
+/* A diagram keeps a size in which its text is easy to read, and scrolls if that is wider than the page. */
+.diagram { margin-inline: 0 }
+.diagram > div { overflow-x: auto }
+.diagram svg { display: block; min-width: var(--least); max-width: 100%; height: auto; margin-inline: auto }
+.diagram text { font-family: var(--text) }

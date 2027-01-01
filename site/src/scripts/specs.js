@@ -573,6 +573,14 @@ function summary(phone) {
     .map(([label, value]) => element('div', {}, element('dt', {}, label), element('dd', {}, String(value)))))
 }
 
+/** What else there is about a phone of ours: its firmware and the docs of its generation. */
+function more(stem) {
+  const docs = cards.find(card => card.stem === stem)?.card.dataset
+  return stem && element('p', { class: 'more-about' },
+    page.dataset.firmware.split(' ').includes(stem) && element('a', { href: `../firmware-links/${stem}/` }, 'Firmware'),
+    docs?.handbook && element('a', { href: `../${docs.handbook}` }, `${docs.generation} docs`))
+}
+
 /** The parts and facts that this page has no words for. */
 function unknown(phone) {
   return phone.parts.flatMap(part => {
@@ -608,7 +616,6 @@ function heading(name, stem) {
   title.textContent = name
   steps.replaceChildren(...[
     element('a', { href: './' }, 'All phones'),
-    page.dataset.firmware.split(' ').includes(stem) && element('a', { href: `../firmware-links/${stem}/` }, 'Firmware downloads'),
     at > 0 && step(cards[at - 1], 'prev', 'Previous'),
     at >= 0 && step(cards[at + 1], 'next', 'Next'),
   ].filter(Boolean))
@@ -636,7 +643,7 @@ async function show(source, { stem = null, own }) {
   closeTip()
   page.replaceChildren(
     element('aside', { 'aria-label': 'Overview' }, element('figure', { class: 'preview' }, known ?? front(phone),
-      known ? null : element('figcaption', {}, 'Schematic front, generated from the file')), summary(phone)),
+      known ? null : element('figcaption', {}, 'Schematic front, generated from the file')), summary(phone), more(stem)),
     element('div', { class: 'groups' },
       element('p', { class: 'legend' }, Object.entries(marks).map(([tag, words]) => element('span', {}, element('span', { class: `mark ${tag}`, 'aria-hidden': 'true' }), ' ', words)),
         element('span', {}, element('span', { class: 'mark derived', 'aria-hidden': 'true' }), ' Derived from family or chip ID'),

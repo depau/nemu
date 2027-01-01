@@ -1,5 +1,6 @@
 /* The specs of a phone: the colours of the website, but quiet, as there is much to read. */
-:root { --paper: #f6fbf7; --thin: #d9cfc9; --soft: #6a5a53 }
+/* A page with a list of phones is narrower, so that the few that there are stand in the middle. */
+:root:not(.one):has(#phones):not(:has(#gallery[hidden])) { --side: max(clamp(22px, 6vw, 100px), calc(50% - 400px)) }
 main { min-height: 60vh; padding: 36px var(--side) 72px; background: var(--paper); font-size: 17px }
 code { padding: 0; border-radius: 0; background: none; font: 400 .92em/1.5 ui-monospace, "DejaVu Sans Mono", monospace; display: inline }
 .quiet { color: var(--soft) }
@@ -39,6 +40,10 @@ figcaption { margin-top: 10px; color: var(--soft); font-size: 15px; line-height:
 .summary div { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--thin) }
 .summary dt { color: var(--soft) }
 .summary dd { margin: 0; font-weight: 500; text-align: right; overflow-wrap: anywhere }
+
+/* Below the quick facts, in their column */
+.more-about { display: flex; flex-wrap: wrap; gap: 0 24px; margin-top: 10px }
+.more-about a { display: inline-flex; align-items: center; min-height: 44px; font-weight: 500 }
 
 .legend { display: flex; flex-wrap: wrap; gap: 4px 24px; color: var(--soft); font-size: 15px }
 .mark { display: inline-block; width: 12px; height: 12px; border: 2px solid var(--forest); border-radius: 50% }
@@ -185,6 +190,7 @@ legend { padding: 0 0 4px; color: var(--soft); font-size: 15px }
   .preview { width: 120px }
   .preview figcaption { font-size: 14px }
   .summary { margin-top: 0 }
+  .more-about { grid-column: 2; margin-top: -12px }
   .facts th { width: 38% }
   .whole { margin-right: 0 }
   .key { min-width: 58px; padding: 4px 6px }
@@ -192,7 +198,7 @@ legend { padding: 0 0 4px; color: var(--soft); font-size: 15px }
 @media print {
   body, main, header.pink { background: #fff }
   * { print-color-adjust: exact }
-  .top nav, .pick, .source, footer, .part details, .at, #map-tip { display: none }
+  .bar, .pick, .source, footer, .part details, .at, #map-tip { display: none }
   .choice, main { padding: 12px 0 }
   .choice h1 { font-size: 34px }
   main, .facts th, .facts td, .readings th, .readings td, .part h3, .matrix caption { font-size: 10pt }
