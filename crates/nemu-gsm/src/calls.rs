@@ -143,10 +143,11 @@ impl Call {
     }
 
     /// The phone calls, with the content of its "setup". `None` = nothing that can be understood.
-    pub fn to(protocol: u8, body: &[u8]) -> Option<(Self, Next)> {
-        let call = Call { protocol: protocol | 0x80, state: State::On, silent: true, data: data(body) };
+    /// `takes_data`: the network answers a call of data itself.
+    pub fn to(protocol: u8, body: &[u8], takes_data: bool) -> Option<(Self, Next)> {
+        let call = Call { protocol: protocol | 0x80, state: State::On, silent: true, data: takes_data && data(body) };
         let number = called(body)?;
-        // the network answers a call of data itself: it is for no other phone
+        // a call of data is for no other phone
         let next = Next { tell: (!call.data).then_some(CallEvent::Dials(number)), ..says(vec![call.protocol, PROCEEDING]) };
         Some((call, next))
     }

@@ -62,6 +62,8 @@ impl Supervise {
 pub enum Frame {
     /// Unnumbered; only XID and TEST carry information.
     Unnumbered { command: bool, poll: bool, kind: u8 },
+    /// The XID command: the phone asks for other values than the usual ones.
+    Exchange { poll: bool, info: [u8; INFO] },
     /// Supervisory: acknowledging or refusing.
     Watch { command: bool, poll: bool, supervise: Supervise, received: u8 },
     /// Numbered: information with an acknowledgement.
@@ -174,12 +176,13 @@ pub fn decode(frame: &[u8]) -> Option<Frame> {
     let poll = frame[1] & 2 == 2;
     let sent = frame[0] >> 3 | (frame[1] & 1) << 5;
     let received = frame[1] >> 2;
+    let mut info = [0u8; INFO];
+    info.copy_from_slice(&frame[2..FRAME - 3]);
     match sent {
+        0x3F if command && received & 0x1F == XID => Some(Frame::Exchange { poll, info }),
         0x3F => Some(Frame::Unnumbered { command, poll, kind: received & 0x1F }),
         0x3E => Some(Frame::Watch { command, poll, supervise: Supervise::from(frame[0] >> 1 & 3), received }),
         _ => {
-            let mut info = [0u8; INFO];
-            info.copy_from_slice(&frame[2..FRAME - 3]);
             Some(Frame::Data { command, poll, supervise: Supervise::from(frame[0] >> 1 & 3), sent, received, info })
         }
     }
@@ -202,6 +205,8 @@ const FULL: u8 = 30;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Link {
     up: bool,
+    /// The phone takes fewer than [`WINDOW`] frames at once.
+    window: Option<u8>,
     /// The unnumbered frame that the phone is owed.
     owed: Option<[u8; FRAME]>,
     /// The phone asks for an answer at once.
@@ -236,11 +241,17 @@ impl Link {
         let (poll, supervise, received, data) = match *frame {
             Frame::Unnumbered { kind: SABM, poll, .. } => {
                 // the circuits are on: a frame with nothing but that
-                *self = Link { up: true, owed: Some(unnumbered(false, poll, UA)), sent: [pack(&mut VecDeque::new())].into(), ..Link::default() };
+                *self = Link { up: true, window: self.window, owed: Some(unnumbered(false, poll, UA)), sent: [pack(&mut VecDeque::new())].into(), ..Link::default() };
                 return Vec::new();
             }
             Frame::Unnumbered { kind: DISC, poll, .. } => {
                 *self = Link { owed: Some(unnumbered(false, poll, UA)), ..Link::default() };
+                return Vec::new();
+            }
+            Frame::Exchange { poll, ref info } => {
+                let (agreed, window) = agree(info);
+                self.window = window.or(self.window);
+                self.owed = Some(unnumbered_with(false, poll, XID, &agreed));
                 return Vec::new();
             }
             Frame::Unnumbered { .. } => return Vec::new(),
@@ -252,10 +263,11 @@ impl Link {
         }
         self.polled |= poll;
         let known = usize::from((received + NUMBERS - self.first) % NUMBERS);
-        if (1..=self.out).contains(&known) {
+        // who asks for one frame again says nothing about those before it, TS 24.022 5.2.3.3
+        if supervise != Supervise::SomeReject && (1..=self.out).contains(&known) {
             self.sent.drain(..known);
             self.out -= known;
-            self.first = received;
+            self.first = (self.first + known as u8) % NUMBERS;
             self.turns = 0;
         }
         if matches!(supervise, Supervise::Reject | Supervise::SomeReject) {
@@ -294,7 +306,7 @@ impl Link {
                 (self.out, self.turns) = (0, 0);
             }
         }
-        if self.out == self.sent.len() && self.out < WINDOW && !self.waiting.is_empty() {
+        if self.out == self.sent.len() && self.out < self.window.map_or(WINDOW, usize::from) && !self.waiting.is_empty() {
             self.sent.push_back(pack(&mut self.waiting));
         }
         let Some(info) = self.sent.get(self.out) else {
@@ -304,6 +316,32 @@ impl Link {
         self.out += 1;
         data(true, false, number, self.expected, supervise, info)
     }
+}
+
+/// The values of the link that the network agrees to, of those that the phone asks for in an XID, and how many
+/// frames may then wait for the phone. TS 24.022 table 1: who answers may only go down with the version and the
+/// windows, and up with the times and repetitions, which are the phone's business. What only other versions have is
+/// left out, and so refused.
+fn agree(asked: &[u8; INFO]) -> (Vec<u8>, Option<u8>) {
+    let (mut agreed, mut window, mut rest) = (Vec::new(), None, &asked[..]);
+    while let Some((head, after)) = rest.split_first().filter(|(head, _)| **head >= 0x10) {
+        let Some((value, next)) = after.split_at_checked(usize::from(head & 15)) else { break };
+        rest = next;
+        match (head >> 4, value) {
+            (1, [version]) => agreed.extend([*head, (*version).min(1)]),
+            (2, [frames]) => {
+                let frames = (*frames).min(WINDOW as u8);
+                window = Some(frames.max(1)); // none would be no link
+                agreed.extend([*head, frames]);
+            }
+            (3, [frames]) => agreed.extend([*head, (*frames).min(NUMBERS - 1)]),
+            (4..=6, [_]) => agreed.extend([*head, value[0]]),
+            // compression: in no direction
+            (7, [kind, words @ ..]) if words.len() == 3 => agreed.extend([&[*head, kind & 0xF0][..], words].concat()),
+            _ => {}
+        }
+    }
+    (agreed, window)
 }
 
 /// As many of the characters as one frame takes, with their status octets.
@@ -459,6 +497,48 @@ mod tests {
             }
         }
         assert!(heard == text, "{} of {}", heard.len(), text.len());
+    }
+
+    /// What a phone with other settings asks for, and one with none at all.
+    #[test]
+    fn agrees_to_other_values_of_the_link() {
+        for (asked, answer, window) in [
+            (&[0x11, 2, 0x21, 30, 0x31, 61, 0x41, 52, 0x51, 9, 0x61, 5, 0x74, 3, 2, 0, 20, 0x81, 7][..],
+                &[0x11, 1, 0x21, 8, 0x31, 61, 0x41, 52, 0x51, 9, 0x61, 5, 0x74, 0, 2, 0, 20][..], WINDOW),
+            (&[0x31, 7, 0x21, 3], &[0x31, 7, 0x21, 3], 3),
+            (&[0x11, 0, 0x21, 0, 0x31, 0, 0x41, 0, 0x51, 0, 0x61, 5], &[0x11, 0, 0x21, 0, 0x31, 0, 0x41, 0, 0x51, 0, 0x61, 5], 1),
+            (&[0x2F, 1], &[], WINDOW),
+        ] {
+            let mut link = Link::default();
+            link.hear(&decode(&unnumbered_with(true, true, XID, asked)).unwrap());
+            assert_eq!(link.turn(), unnumbered_with(false, true, XID, answer));
+            link.hear(&decode(&SABM_FROM_PHONE).unwrap());
+            link.turn();
+            link.write(&[1; 1000]);
+            let frames = (0..40).filter(|_| matches!(decode(&link.turn()), Some(Frame::Data { .. }))).count();
+            assert_eq!(frames, window, "{asked:x?}");
+        }
+    }
+
+    #[test]
+    fn a_frame_asked_for_again_says_nothing_about_those_before() {
+        let mut link = up();
+        link.write(&[1; 200]);
+        for _ in 0..6 { link.turn(); }
+        for wanted in [3, 5] { link.hear(&decode(&watch(true, false, Supervise::SomeReject, wanted)).unwrap()); }
+        let sent: Vec<_> = (0..6).filter_map(|_| match decode(&link.turn()) { Some(Frame::Data { sent, .. }) => Some(sent), _ => None }).collect();
+        assert_eq!(sent, [0, 1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn numbers_that_do_not_exist_do_no_harm() {
+        let mut link = up();
+        link.write(&[1; 5000]);
+        for round in 0..300u32 {
+            for _ in 0..8 { link.turn(); }
+            link.hear(&decode(&watch(true, false, Supervise::Receive, (link.first + 1 + round as u8 % 8).min(63))).unwrap());
+            assert!(link.first < NUMBERS);
+        }
     }
 
     #[test]

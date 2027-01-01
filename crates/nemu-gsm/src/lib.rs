@@ -185,6 +185,9 @@ pub struct Cell {
     ready: u64,
     /// The phone may make calls, and gets them. Otherwise they are refused.
     takes_calls: bool,
+    /// The network answers calls of data. Not saved: the family knows it from the model.
+    #[serde(skip)]
+    takes_data: bool,
     call: Option<Call>,
     /// What the phone did with it.
     call_events: VecDeque<CallEvent>,
@@ -240,6 +243,7 @@ impl Cell {
             ends: None,
             ready: 0,
             takes_calls: false,
+            takes_data: false,
             call: None,
             call_events: VecDeque::new(),
             called: None,
@@ -265,7 +269,7 @@ impl Cell {
         // Explicitly classify local subscriber state versus discarded connection work.
         // A new field must make that choice here, not inherit an unnoticed reset.
         let Self {
-            network, clock, registered, identity, takes_texts, takes_calls, call,
+            network, clock, registered, identity, takes_texts, takes_calls, takes_data, call,
             tuned, frame, link, wanted, assignments: _, mail: _, sent: _,
             page: _, old: _, settings: _, texts: _, delivered: _, ends: _, ready: _,
             call_events: _, called: _, packets: _, gprs, asked: _, events: _,
@@ -277,6 +281,7 @@ impl Cell {
         next.identity = identity.clone();
         next.takes_texts = *takes_texts;
         next.takes_calls = *takes_calls;
+        next.takes_data = *takes_data;
         next.gprs = std::mem::take(gprs).quiet();
         let releasing = *tuned == Tuned::Dedicated;
         if releasing {
@@ -456,6 +461,12 @@ impl Cell {
     /// Let phones make calls, and call them. The caller then has to look at [`Cell::take_call`].
     pub fn take_calls(&mut self) {
         self.takes_calls = true;
+    }
+
+    /// Answer the phone's calls of data, whatever number they are for. For a family that carries
+    /// [`Channel::Tch`]. Without this they are like any other call.
+    pub fn take_data(&mut self) {
+        self.takes_data = true;
     }
 
     /// What the phone did next with its call.
@@ -758,8 +769,8 @@ impl Cell {
             (messages::MM, 0x24, [service, ..]) if service & 0xF == 1 => {
                 return self.link.send(messages::ACCEPTED.to_vec());
             }
-            (messages::CC, 0x05, _) if (self.takes_calls || calls::data(body)) && self.call.is_none() => {
-                if let Some((call, next)) = Call::to(*protocol, body) {
+            (messages::CC, 0x05, _) if (self.takes_calls || self.takes_data && calls::data(body)) && self.call.is_none() => {
+                if let Some((call, next)) = Call::to(*protocol, body, self.takes_data) {
                     self.call = Some(call);
                     return self.follow_call(next);
                 }

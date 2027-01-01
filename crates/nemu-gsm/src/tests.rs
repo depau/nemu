@@ -655,18 +655,23 @@ fn a_phone_sends_text_messages() {
 }
 
 /// The network answers a call of data itself, also where nobody takes calls: the phones of
-/// others hear nothing of it.
+/// others hear nothing of it. Where it does not, such a call is like any other.
 #[test]
 fn a_call_of_data_is_for_the_network() {
-    let mut p = Phone::new(0);
-    p.call(&REGISTER);
-    p.hear();
-    p.call(&[&[5, 0x24, 0x71], &WHO[..]].concat());
-    assert_eq!(p.say(link::frame(1, 0x03, &[], false)), link::frame(3, 0x00, &[5, 0x21], false));
-    let setup = [3, 0x45, 4, 7, 0xA2, 0x88, 0x81, 0x21, 0x15, 0x63, 0xA6, 0x5E, 3, 0x81, 0x36, 0x86];
-    assert_eq!(p.say_on(0, &mut (0, 1), &setup)[0], [0x83, 2]);
-    assert!(p.cell.call.as_ref().is_some_and(|call| call.data));
-    assert_eq!(p.cell.take_call(), None);
+    for (data, calls) in [(true, false), (true, true), (false, true), (false, false)] {
+        let mut p = Phone::new(0);
+        if data { p.cell.take_data(); }
+        if calls { p.cell.take_calls(); }
+        p.call(&REGISTER);
+        p.hear();
+        p.call(&[&[5, 0x24, 0x71], &WHO[..]].concat());
+        assert_eq!(p.say(link::frame(1, 0x03, &[], false)), link::frame(3, 0x00, &[5, 0x21], false));
+        let setup = [3, 0x45, 4, 7, 0xA2, 0x88, 0x81, 0x21, 0x15, 0x63, 0xA6, 0x5E, 3, 0x81, 0x36, 0x86];
+        let first = p.say_on(0, &mut (0, 1), &setup).remove(0);
+        assert_eq!(first[..2], [0x83, if data || calls { 2 } else { 0x2A }], "{data} {calls}");
+        assert_eq!(p.cell.call.as_ref().is_some_and(|call| call.data), data);
+        assert_eq!(p.cell.take_call(), (calls && !data).then(|| CallEvent::Dials("6368".into())));
+    }
 }
 
 #[test]
