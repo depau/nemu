@@ -129,6 +129,11 @@ impl Model {
         matches!(&self.board, Board::Dct3(b) if b.wap())
     }
 
+    /// It gets the settings for the internet in a message, which its user saves. Otherwise a new one has them.
+    pub fn takes_settings(&self) -> bool {
+        self.internet() && !matches!(&self.board, Board::Dct3(b) if !b.takes_settings())
+    }
+
     pub fn camera(&self) -> bool {
         matches!(&self.board, Board::Rap(b) if b.camera())
     }
@@ -198,6 +203,7 @@ pub(crate) fn can(model: &Model) -> Vec<&'static str> {
         ("fakeNetwork", model.fake_sim),
         ("internet", model.internet()),
         ("wap", model.wap()), // Nemu opens its pages
+        ("settingsMessage", model.takes_settings()),
         ("charger", true),
         ("headset", matches!(&model.board, Board::Rap(b) if b.headset)),
         ("signal", matches!(model.board, Board::Rap(_))), // and the temperature of the battery
@@ -245,7 +251,9 @@ mod tests {
         assert_eq!((&first().model[..], shows), ("RM-561", vec!["fakeSim", "fakeNetwork", "charger", "serial", "composer", "tunes", "snapshots"]));
         assert!(can(&first()).contains(&"camera"));
         let shows = can(&known("NHM-2").unwrap());
-        assert!(["apps", "internet", "wap"].iter().all(|c| shows.contains(c)) && !shows.contains(&"httpsProxy"));
+        assert!(["apps", "internet", "wap", "settingsMessage"].iter().all(|c| shows.contains(c)) && !shows.contains(&"httpsProxy"));
+        let shows = can(&known("NHM-6").unwrap());
+        assert!(["internet", "wap"].iter().all(|c| shows.contains(c)) && !shows.contains(&"settingsMessage"));
         assert!(!can(&known("NHM-5").unwrap()).contains(&"apps"));
         assert!(!can(&known("NSM-3").unwrap()).contains(&"composer"));
         assert!(Key::ALL.iter().map(|k| k.name()).eq(nemu_profile::KEYS));

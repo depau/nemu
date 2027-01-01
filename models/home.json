@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "note": "Content for Nemu's own page, shown at the phone's home address. Links only: Nemu carries no file of another's, and fetches each one itself with the phone's internet. The 3410 gets the same page as WML. Licence and author-permission sources are recorded with each item and are not shown on the phone's page.",
+  "note": "Content for Nemu's own page, shown at the phone's home address. Links only: Nemu carries no file of another's, and fetches each one itself with the phone's internet. The 3410 and the 3330 get the same page as WML. Licence and author-permission sources are recorded with each item and are not shown on the phone's page.",
   "models": {
     "RM-561": {
       "name": "Nokia 2700 classic",
@@ -57,6 +57,16 @@
       ],
       "games": [
         { "id": "reversi", "name": "jtReversi", "size": 23571, "source": "https://raw.githubusercontent.com/asalamon74/jtreversi/e8499450fe8966acaa7d2b3e1458300cb1527968/bin/jtReversi.jar", "file": "jtReversi.jar", "jad": { "source": "https://raw.githubusercontent.com/asalamon74/jtreversi/e8499450fe8966acaa7d2b3e1458300cb1527968/bin/jtReversi.jad", "file": "jtReversi.jad" }, "licence": "GPL-2.0; András Salamon and Richárd Szabó; https://github.com/asalamon74/jtreversi/blob/master/COPYING" }
+      ]
+    },
+    "NHM-6": {
+      "name": "Nokia 3330",
+      "note": "As for the 3410, but this phone has no Java and keeps nothing that it finds on a page.",
+      "links": [
+        { "name": "FrogFind", "about": "search the web", "address": "http://wap.frogfind.com/" },
+        { "name": "15pmm01", "about": "weather, news and Wikipedia", "address": "http://wap.15pmm01.com/" },
+        { "name": "WapElements", "about": "the chemical elements", "address": "https://www.webelements.com/wapelements/index.wml" },
+        { "name": "Bs0Dd", "about": "a fan of old phones", "address": "http://wap.bs0dd.net/" }
       ]
     }
   }

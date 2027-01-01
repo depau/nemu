@@ -1217,7 +1217,7 @@ impl Runner {
         }
         // A phone for WAP does without MMS.
         let offers = !model.wap() && !self.storage.was_mms_offered() || settings.internet && !self.storage.was_offered();
-        if offers && model.internet() && settings.fake_sim && settings.fake_network {
+        if offers && model.takes_settings() && settings.fake_sim && settings.fake_network {
             phone.machine.send_settings();
         }
         let adapter = settings.adapter.filter(|_| model.bluetooth()).zip(phone.machine.rap());
@@ -1615,7 +1615,7 @@ impl Runner {
                     }
                     Ok(Order::Offline) => phone.switch_off_internet(),
                     Ok(Order::SendSettings) => {
-                        if self.model.borrow().internet() {
+                        if self.model.borrow().takes_settings() {
                             phone.machine.send_settings();
                             phone.machine.rap_mut().map(RapMachine::take_texts);
                             offering = phone.machine.is_sending_settings();

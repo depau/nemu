@@ -354,8 +354,11 @@ impl Internet {
     pub fn after_snapshot(&mut self, settings: &crate::storage::Settings, authority: Option<Arc<Authority>>) -> Self {
         let new = Self::with_secure(settings.internet, settings.https_proxy, settings.simplify_pages, authority, self.code.clone());
         Internet { names: std::mem::take(&mut self.names), next_name: self.next_name, threads: self.threads.clone(), allowed: self.allowed,
-            web: new.web.as_ref().map(|web| self.web.as_ref().unwrap_or(web).clone()), ..new }
+            web: new.web.as_ref().map(|web| self.web.as_ref().unwrap_or(web).clone()), wap: std::mem::take(&mut self.wap).hang_up(), ..new }
     }
+
+    #[cfg(test)]
+    pub fn code(&self) -> &str { &self.code }
 
     pub fn is_on(&self) -> bool {
         self.on
@@ -390,7 +393,7 @@ impl Internet {
                 let (port, to) = (udp.src_port(), SocketAddrV4::new(to, udp.dst_port()));
                 if *to.ip() == NEMU && to.port() == DNS {
                     self.question(port, udp.payload());
-                } else if matches!(to.port(), wap::PLAIN | wap::SESSION) {
+                } else if matches!(to.port(), wap::PLAIN | wap::SESSION) && crate::model::known(&self.code).is_ok_and(|model| model.wap()) {
                     self.wap.from_phone(time, port, to, udp.payload(), &self.code, self.on, self.allowed);
                 } else {
                     self.talk(now, port, to, udp.payload());
@@ -1642,7 +1645,14 @@ mod tests {
             String::from_utf8(request).unwrap()
         }));
         let mut phone = Phone::new(true);
+        // only for phones with such a browser
+        phone.send(SocketAddrV4::new(NEMU, wap::SESSION), &[0x0A, 0, 1, 2, 1, 0x10, 0, 0]);
+        phone.step();
+        assert!(phone.internet.wap.is_idle());
         phone.internet.code = "NHM-2".into();
+        // also after the phone went back to a snapshot
+        let settings = crate::storage::Settings { identity: Default::default(), fake_sim: true, fake_network: true, internet: true, adapter: None, https_proxy: false, simplify_pages: false };
+        phone.internet = phone.internet.after_snapshot(&settings, None);
         phone.internet.allowed = |_| true;
         wap_connect(&mut phone);
         for home in ["http://nemu/", "http://wap.nemu"] {

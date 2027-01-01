@@ -1,5 +1,5 @@
 //! Nemu's own page and the content it points to, per model. The page comes from here, and the
-//! gateway of `wap.rs` makes WML of it for the 3410. Nothing in the data is a file of another's: only
+//! gateway of `wap.rs` makes WML of it for the 3410 and the 3330. Nothing in the data is a file of another's: only
 //! links. Nemu fetches each one itself, with the phone's internet. Nothing that is not right is
 //! shown, and an address that is not in the data is not asked for.
 
@@ -160,7 +160,8 @@ pub(super) fn entry(code: &str, on: bool) -> Vec<u8> {
         "The internet is switched off for this phone. Turn it on in the settings of the phone."
     };
     let phone = model(code).map(|m| m.name.as_str()).unwrap_or("the phone");
-    let links: String = model(code).filter(|_| on).map_or(String::new(), |m| m.links.iter().map(|link| {
+    // A model without content has at least the links of the first one.
+    let links: String = model(code).or_else(|| model("RM-561")).filter(|_| on).map_or(String::new(), |m| m.links.iter().map(|link| {
         format!("<p><a href=\"{}\">{}</a>, {}</p>", link.address, link.name, link.about)
     }).collect());
     let body = format!(
@@ -307,6 +308,14 @@ mod tests {
             assert!(text.contains("This page comes from Nemu, not from Nokia"), "{text}");
             assert!(text.contains("/games") && text.contains("/apps") && text.contains("/themes") && text.contains("/tones") && text.contains("/wallpapers"), "{text}");
             assert!(text.contains(if on { "switched on" } else { "switched off" }), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_model_without_content_has_a_page() {
+        for (code, search) in [("NHM-6", "http://wap.frogfind.com/"), ("RM-495", "http://frogfind.com/")] {
+            let text = String::from_utf8(entry(code, true)).unwrap();
+            assert!(text.contains(search) && !text.contains("/games"), "{text}");
         }
     }
 

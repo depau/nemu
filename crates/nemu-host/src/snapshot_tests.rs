@@ -1059,6 +1059,25 @@ fn the_8210_comes_home_answers_a_key_and_starts_again() {
     comes_home_answers_a_key_and_starts_again("NSM-3");
 }
 
+#[test]
+fn a_restored_3410_has_the_internet_of_now_and_its_own_page() {
+    if !dct3_firmware("NHM-2").exists() { return println!("skipped: retail firmware not present"); }
+    let temp = Temp::new("dct3-snapshot-internet");
+    let model = model::known("NHM-2").unwrap();
+    let state = Arc::new(OwnerState {
+        settings: Mutex::new(settings()), model: Mutex::new(model.clone()), number: Mutex::new(None),
+        firmware: Mutex::new(Some(dct3_firmware("NHM-2").parent().unwrap().to_path_buf())),
+    });
+    let phone = Phone::of(model, Storage::open(&temp.0).unwrap(), Files::default(), Box::new(TestOwner(state.clone()))).unwrap();
+    phone.start();
+    started(&phone);
+    let snapshot = phone.take_snapshot().unwrap();
+    state.settings.lock().unwrap().internet = true;
+    drop(phone.restore_snapshot(&snapshot).unwrap());
+    assert_eq!(inspect(&phone, |p| (p.internet().is_on(), p.internet().code().to_owned())), (true, "NHM-2".into()));
+    phone.close();
+}
+
 /// One round of the tests above, in its own process. Stage 0 starts the new phone; stage 1 the one
 /// the last round left behind.
 #[test]
