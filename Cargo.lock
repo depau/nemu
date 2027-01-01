@@ -2080,6 +2080,7 @@ dependencies = [
  "hmac",
  "serde",
  "serde-reflection",
+ "serde_json",
  "sha1",
 ]
 
