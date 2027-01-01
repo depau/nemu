@@ -1,0 +1,101 @@
+// Nokia 5130 XpressMusic (RM-495). The format: README.md in this folder.
+//
+// "drawing" is Nokia's Service Schematics RM-495, version 1.0, 2008-12-17, with the page; "manual" is
+// the service manual RM-495/RM-496, level 3 and 4, issue 1, December 2008. Both are in the Internet
+// Archive's collection of Nokia service documents. "mcusw 07.97" means read in the retail
+// rm495__07.97.mcusw. The differences to the 2700 classic, and how each was found, are in
+// docs/re/rm495-notes.md.
+model "RM-495" format=1 family="rap" name="Nokia 5130 XpressMusic" {
+    component "firmware" {
+        program-va 0xF0100000 evidence="H"
+        fake-sim #true evidence="I"           // copied from the 2700
+        started-after-ms 9000 evidence="I"    // copied from the 2700
+        hardware-version "1000" evidence="I"  // copied from the 2700
+        synthetic-drm-key #false
+    }
+
+    component "cpu" {
+        clock-hz 235000000 evidence="I"  // the 2700's, which has the same RAPS v3.03 (drawing, page 3)
+    }
+
+    // ---- Memory ----
+
+    // JZ58F0046L0Y1GE, "32Mx16 NOR, 16Mx16 DDR DRAM" in one case (drawing, page 3).
+    component "nor-flash" evidence="M" size=0x4000000 {
+        manufacturer-id 0x0089 evidence="I"  // the 2700's
+        device-id 0x8982 evidence="I"
+        erase-block-size 0x20000 evidence="I"
+        command-set "intel" evidence="I"
+    }
+    component "sdram" size=0x2000000 evidence="M" {
+        base 0x18000000 evidence="I"  // the 2700's
+    }
+
+    // ---- Off-chip parts ----
+
+    // 2 inches, 240 x 320, 262144 colours (manual), a module that the drawing calls "Weston".
+    component "lcd" width=240 height=320 evidence="M" {
+        controller "mipi-dcs" evidence="I"
+        panel-id 0x01 0x80 0x52 evidence="I"  // the 2700's
+        byte-time-ns 100 evidence="I"         // the 2700's
+        tearing-pin 0x19 evidence="M"         // TE, GenIO25 (drawing, page 3)
+    }
+
+    // The manual's table 8 and the drawing, page 4. The fifth column is GenIO38 in the drawing and
+    // GENIO-43 in the manual.
+    component "keypad" evidence="M" {
+        row-pins 0x20 0x21 0x22 0x23 0x24
+        column-pins 0x27 0x28 0x29 0x2A 0x26
+        keys \
+            "soft_left"  "call"   "1"    "2" "3" \
+            "left"       "up"     "4"    "5" "6" \
+            "soft_right" "centre" "7"    "8" "9" \
+            "right"      "down"   "star" "0" "hash" \
+            "volume_up"  "volume_down" "forward" "play" "rewind"
+    }
+
+    // AVILMAS 1.06D (drawing, page 2).
+    component "avilma" evidence="M" {
+        chip-id 0x0280 evidence="I"  // the 2700's
+        irq-pin 0x4A evidence="I"
+        power-key "end"              // "Power key, End" (drawing, page 4)
+    }
+    // BETTY 2.1 or 2.2 (drawing, page 2).
+    component "betty" evidence="M" {
+        chip-id 0x0B00 evidence="I"  // the 2700's
+        irq-pin 0x4B evidence="I"
+    }
+
+    // BL-5C, 1020 mAh (manual), the battery of the 2700. So are the values.
+    component "battery" evidence="I" {
+        voltage-adc 506
+        lower-voltage-adc 440 451 471
+        type-adc 786
+        temperature-adc 327
+    }
+
+    // "STDAC", N2100: STW5210, between the DSP's music and the headset (drawing, page 3). The firmware
+    // speaks to this address.
+    component "i2c-chip" id="stw5210" address=0x1D evidence="H"
+
+    component "camera" address=0x10 width=1600 height=1200 evidence="I"
+
+    // BCM2048KUBGT (drawing, page 5), on the pins of the 2700's (page 3).
+    component "bcm2048" evidence="M" {
+        manufacturer-id 0x04 evidence="I"
+        version-id 0x12 evidence="I"
+        reset-pin 0x40
+        host-wake-pin 0x43
+        cts-pin 0x45
+    }
+    component "fm-radio" evidence="M" {
+        address 0x22 evidence="I"
+        irq-pin 0x3D    // FM_INTX, GenIO61 (drawing, page 3)
+    }
+    component "headset" evidence="M"
+    component "vibra" evidence="M"
+    component "usb" evidence="M"
+    component "card-slot" evidence="M" {
+        detect-pin 0x2E    // GenIO46 (drawing, page 3)
+    }
+}
