@@ -17,8 +17,12 @@
 //! the display's self-test fails (0xF04794A8) \[M\]. 0x28 and 0x29 switch the display off and
 //! on: the memory keeps its content, and goes on taking pixels. The other commands have no
 //! effect here, and read as 0.
+//!
+//! The "Power saver" of mcusw 07.15, which later versions do not have, leaves the display on while
+//! the phone sleeps: 0x30 sets the rows of a strip with the time, 0x12 shows that strip alone,
+//! and 0x39 leaves 1 bit of each colour. 0x13 and 0x38 undo the two \[M, DCS\].
 
-use std::sync::{Arc, Mutex};
+use std::{borrow::Cow, sync::{Arc, Mutex}};
 
 use nemu_core::{Component, Width};
 
@@ -37,6 +41,11 @@ const SET_ROWS: u8 = 0x2B;
 const WRITE_PIXELS: u8 = 0x2C;
 const DISPLAY_OFF: u8 = 0x28;
 const DISPLAY_ON: u8 = 0x29;
+const PARTIAL_ON: u8 = 0x12;
+const PARTIAL_OFF: u8 = 0x13;
+const PARTIAL_ROWS: u8 = 0x30;
+const IDLE_OFF: u8 = 0x38;
+const IDLE_ON: u8 = 0x39;
 
 /// The first of the three commands that read the ID \[H, DCS manufacturers' use\].
 const READ_ID1: u8 = 0xDA;
@@ -55,7 +64,7 @@ pub struct LcdState {
     rows: (usize, usize),
     /// Next byte of pixel data in the window.
     at: usize,
-    /// What the panel shows: rows of RGB, one byte each.
+    /// Memory of the panel: rows of RGB, one byte each.
     pub frame: Vec<u8>,
     /// The firmware has switched the display on, which it is not after a reset \[H, DCS\].
     pub on: bool,
@@ -63,8 +72,18 @@ pub struct LcdState {
     size: [usize; 2],
     id: [u8; 3],
     byte_cycles: u64,
-    /// Bytes of pixel data received so far.
+    /// Bytes of pixel data received so far, and one for each command that changes what is shown.
     pub received: u64,
+    /// First and last row that partial mode shows.
+    // Not in snapshots, for their format is fixed: the firmware sends these three again and again while
+    // it sleeps. They belong in the next format.
+    #[serde(skip)]
+    strip: (usize, usize),
+    #[serde(skip)]
+    partial: bool,
+    /// Only the top bit of each colour counts.
+    #[serde(skip)]
+    idle: bool,
 }
 
 impl LcdState {
@@ -86,7 +105,22 @@ impl LcdState {
             id: panel.id,
             byte_cycles: panel.byte_cycles,
             received: 0,
+            strip: (0, height - 1),
+            partial: false,
+            idle: false,
         }
+    }
+
+    /// What the panel shows while it is on.
+    pub fn picture(&self) -> Cow<'_, [u8]> {
+        if !self.partial && !self.idle {
+            return Cow::Borrowed(&self.frame);
+        }
+        let (first, last) = self.strip;
+        let shown = |row| !self.partial || if first <= last { (first..=last).contains(&row) } else { row >= first || row <= last };
+        let stride = self.size[0] * 3;
+        let level = |byte: u8| if self.idle { if byte < 0x80 { 0 } else { 0xFF } } else { byte };
+        Cow::Owned(self.frame.iter().enumerate().map(|(i, &byte)| if shown(i / stride) { level(byte) } else { 0 }).collect())
     }
 
     /// Bytes that arrive at the panel.
@@ -96,18 +130,28 @@ impl LcdState {
             match self.command {
                 DISPLAY_OFF => self.on = false,
                 DISPLAY_ON => self.on = true,
+                PARTIAL_ON | PARTIAL_OFF => self.partial = self.command == PARTIAL_ON,
+                IDLE_ON | IDLE_OFF => self.idle = self.command == IDLE_ON,
                 _ => {}
             }
+            self.received += u64::from(matches!(self.command, PARTIAL_ON | PARTIAL_OFF | IDLE_ON | IDLE_OFF));
             self.params.clear();
             self.at = 0;
             return;
         }
         match self.command {
-            SET_COLUMNS | SET_ROWS => {
+            SET_COLUMNS | SET_ROWS | PARTIAL_ROWS => {
                 self.params.extend(bytes);
                 if let [a, b, c, d] = self.params[..] {
                     let range = (usize::from(a) << 8 | usize::from(b), usize::from(c) << 8 | usize::from(d));
-                    *if self.command == SET_COLUMNS { &mut self.columns } else { &mut self.rows } = range;
+                    match self.command {
+                        SET_COLUMNS => self.columns = range,
+                        SET_ROWS => self.rows = range,
+                        _ => {
+                            self.strip = range;
+                            self.received += 1;
+                        }
+                    }
                 }
             }
             WRITE_PIXELS => {
@@ -230,6 +274,29 @@ mod tests {
             state.lock().unwrap().on
         };
         assert_eq!([after(0, 0x11), after(0, 0x29), after(IS_DATA, 0x28), after(0, 0x28)], [false, true, true, false]);
+    }
+
+    /// As mcusw 07.15 does it when its "Power saver" starts.
+    #[test]
+    fn a_sleeping_phone_shows_a_strip_in_few_colours() {
+        let state = Arc::new(Mutex::new(LcdState::new(&Board::rm561())));
+        let mut l = Lcd { state: state.clone(), log: Default::default() };
+        state.lock().unwrap().frame.fill(0x90);
+        let rows = |state: &Mutex<LcdState>| {
+            let state = state.lock().unwrap();
+            [0x2F, 0x30, 0x5F, 0x60].map(|row| state.picture()[row * 240 * 3])
+        };
+        send(&mut l, 0, &[PARTIAL_ROWS]);
+        send(&mut l, IS_DATA, &[0, 0x30, 0, 0x5F]);
+        assert_eq!(rows(&state), [0x90; 4]);
+        let before = state.lock().unwrap().received;
+        send(&mut l, 0, &[PARTIAL_ON]);
+        send(&mut l, 0, &[IDLE_ON]);
+        assert_eq!(rows(&state), [0, 0xFF, 0xFF, 0]);
+        assert_ne!(state.lock().unwrap().received, before, "the picture is another one");
+        send(&mut l, 0, &[PARTIAL_OFF]);
+        send(&mut l, 0, &[IDLE_OFF]);
+        assert_eq!(rows(&state), [0x90; 4]);
     }
 
     #[test]

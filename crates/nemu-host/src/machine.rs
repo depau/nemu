@@ -605,10 +605,12 @@ impl Machine {
                     return false;
                 }
                 self.received = lcd.received;
-                if *frame == lcd.frame {
+                let new = lcd.picture();
+                if *frame == *new {
                     return false;
                 }
-                frame.clone_from(&lcd.frame);
+                frame.clear();
+                frame.extend_from_slice(&new);
                 self.started |= is_picture(frame);
             }
             Dct3(m) => {
