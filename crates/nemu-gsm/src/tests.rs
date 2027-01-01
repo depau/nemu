@@ -680,7 +680,7 @@ fn a_phone_calls_and_is_called() {
     assert_eq!(say(&mut p, &[3, 0x75, 0x2C, 0x35]), [[0x83, 0x36, 0x2C, 0x35]], "a key");
     assert_eq!(say(&mut p, &setup.iter().enumerate().map(|(i, b)| if i == 0 { 0x13 } else { *b }).collect::<Vec<_>>())[0][..2], [0x93, 0x2A], "a second call");
     p.cell.hang_up(cause::BUSY);
-    assert_eq!(say(&mut p, &[]), [[0x83, 0x25, 8, 2, 0xE2, 0x80 | 17]]);
+    assert_eq!(say(&mut p, &[]), [[0x83, 0x25, 2, 0xE2, 0x80 | 17]]);
     assert_eq!(say(&mut p, &[3, 0x6D]), [&[0x83, 0x2A][..], &messages::RELEASE]);
     p.cell.tune(p.now, Tuned::Common);
     assert_eq!(p.cell.take_call(), None);

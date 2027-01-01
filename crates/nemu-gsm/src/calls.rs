@@ -149,7 +149,8 @@ impl Call {
 
     pub fn hang_up(&mut self, cause: u8) -> Vec<u8> {
         self.state = State::Ending;
-        [&[self.protocol, DISCONNECT][..], &because(cause)].concat()
+        // The cause must be there, so nothing says that it comes (TS 24.008, table 9.67).
+        [&[self.protocol, DISCONNECT][..], &because(cause)[1..]].concat()
     }
 
     /// Is this first octet of a message from the phone about this call?
