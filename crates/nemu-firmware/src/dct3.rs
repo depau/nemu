@@ -76,7 +76,7 @@ pub fn about_fls(image: &[u8]) -> Option<About> {
         part: Part::Program,
         model: model.into(),
         // a changed one may have words of its own there
-        version: version.strip_prefix("V ").map_or(version, |v| v.trim_start_matches('0')).into(),
+        version: version.strip_prefix("V ").map_or(version, |v| v.trim_start_matches([' ', '0'])).into(),
         date: format!("20{y0}{y1}-{m0}{m1}-{d0}{d1}"),
         name: pack.and_then(|pack| text(&pack[0x28..])).unwrap_or_default().into(),
         languages: pack.map(languages).unwrap_or_default(),
@@ -120,6 +120,10 @@ mod tests {
         let [model, version, date, name] = ["NHM-5", "5.79", "2002-11-11", "N"].map(String::from);
         assert!(is_fls(&image[..0x40], image.len() as u64));
         assert_eq!(about_fls(&image), Some(About { part: Part::Program, model, version, date, name, languages: Vec::new(), games: Vec::new() }));
+
+        // the 8210 writes its version so
+        image[0x1FC..0x204].copy_from_slice(b"V  5.31\n");
+        assert_eq!(about_fls(&image).unwrap().version, "5.31");
 
         // whatever is in it, nothing happens
         for bad in [&[0, 0x3C, 0xFF, 0xFF][..], &[0xFF; 4], &[0; 4], &[0, 0x20, 0, 0x3C]] {
