@@ -70,9 +70,16 @@ const NEMU: Ipv4Addr = Ipv4Addr::new(HOST[0], HOST[1], HOST[2], HOST[3]);
 const THE_PHONE: Ipv4Addr = Ipv4Addr::new(PHONE[0], PHONE[1], PHONE[2], PHONE[3]);
 const DNS: u16 = 53;
 const HTTP: u16 = 80;
-/// How many names and their addresses are remembered, so that a connection to port 443 can be
-/// tied to the name it belongs to.
-const NAMES: usize = 64;
+/// How many names and their addresses are remembered, so that each name gets an address of its own.
+const NAMES: usize = 1024;
+/// The benchmarking range used for names, 198.18.0.0/15.
+const NAMES_BASE: u32 = 0xC6120000;
+const NAMES_RANGE: u32 = 0x20000;
+
+fn is_name_address(address: Ipv4Addr) -> bool {
+    let [a, b, ..] = address.octets();
+    a == 198 && (b == 18 || b == 19)
+}
 
 /// Is this an address on the internet, and not one in the network of this computer?
 pub(crate) fn is_public(address: Ipv4Addr) -> bool {
@@ -208,9 +215,17 @@ struct Call {
 
 /// What a name asked of this computer turned out to be, for the phone and for us.
 struct Answer {
-    packet: Vec<u8>,
-    name: String,
+    question: Question,
+    port: u16,
     addresses: Vec<Ipv4Addr>,
+}
+
+/// One name the phone asked about, and the address of its own that Nemu gave it.
+struct NameEntry {
+    virtual_address: Ipv4Addr,
+    real_address: Ipv4Addr,
+    name: String,
+    last_used: WallInstant,
 }
 
 /// A secure connection of the phone, answered by Nemu after the site has been checked.
@@ -234,7 +249,10 @@ impl Drop for SecureJob {
 
 struct Talk {
     port: u16,
+    /// The address the phone talks to, which may be a name's own address.
     to: SocketAddrV4,
+    /// The real address it stands for.
+    real: SocketAddrV4,
     socket: UdpSocket,
     used: Instant,
     checked: WallInstant,
@@ -248,8 +266,10 @@ pub(crate) struct Internet {
     secure: bool,
     /// The authority that signs the leaves for secure pages, if the phone has one.
     authority: Option<Arc<Authority>>,
-    /// Each address that a name asked of this computer turned out to be, and that name.
-    names: Vec<(Ipv4Addr, String)>,
+    /// Each name that got an address of its own, and the real address it stands for.
+    names: Vec<NameEntry>,
+    /// The next off-heap address to give a name.
+    next_name: u32,
     /// The pages, if they are made simple.
     web: Option<Arc<Session>>,
     centre: Option<Centre>,
@@ -292,6 +312,7 @@ impl Internet {
             secure: proxy,
             authority,
             names: Vec::new(),
+            next_name: 1,
             web: (on && simplify).then(Arc::default),
             centre: None,
             wire,
@@ -313,9 +334,9 @@ impl Internet {
     /// The phone's connection has ended: hang up everywhere.
     pub fn reset(&mut self) {
         if self.asked || !self.calls.is_empty() || !self.talks.is_empty() || !self.wire.to_phone.is_empty() {
-            let (authority, secure, names) = (self.authority.clone(), self.secure, std::mem::take(&mut self.names));
+            let (authority, secure, names, next_name) = (self.authority.clone(), self.secure, std::mem::take(&mut self.names), self.next_name);
             *self = Internet { centre: self.centre.take(), threads: self.threads.clone(), allowed: self.allowed, proxy: self.proxy,
-                authority, secure, names, web: self.web.clone(), ..Internet::new(self.on) };
+                authority, secure, names, next_name, web: self.web.clone(), ..Internet::new(self.on) };
         }
     }
 
@@ -325,9 +346,9 @@ impl Internet {
 
     /// The phone's user does not want the internet any more: hang up, and leave only the page.
     pub fn switch_off(&mut self) {
-        let (authority, secure, names) = (self.authority.clone(), self.secure, std::mem::take(&mut self.names));
+        let (authority, secure, names, next_name) = (self.authority.clone(), self.secure, std::mem::take(&mut self.names), self.next_name);
         *self = Internet { centre: self.centre.take(), threads: self.threads.clone(), allowed: self.allowed,
-            authority, secure, names, ..Internet::new(false) };
+            authority, secure, names, next_name, ..Internet::new(false) };
     }
 
     /// A packet from the phone. `now` is the phone's time since its start.
@@ -369,8 +390,15 @@ impl Internet {
     pub fn poll(&mut self, now: Duration) {
         let now = instant(now);
         while let Ok(answer) = self.answers.1.try_recv() {
-            self.remember(&answer);
-            self.wire.to_phone.push_back(answer.packet);
+            let addresses = if answer.addresses.is_empty() {
+                None
+            } else if self.secure {
+                self.name_address(&answer.question.name, answer.addresses[0]).map(|address| vec![address])
+            } else {
+                Some(answer.addresses.clone())
+            };
+            let packet = datagram(SocketAddrV4::new(NEMU, DNS), answer.port, &answer.question.answer(addresses));
+            self.wire.to_phone.push_back(packet);
         }
         let wire = &mut self.wire;
         let allowed = self.allowed;
@@ -378,7 +406,7 @@ impl Internet {
         self.talks.retain_mut(|talk| {
             if real_now.duration_since(talk.checked) >= Duration::from_secs(1) {
                 talk.checked = real_now;
-                if !allowed(*talk.to.ip()) {
+                if !allowed(*talk.real.ip()) {
                     return false;
                 }
             }
@@ -421,18 +449,25 @@ impl Internet {
         if self.calls.len() == CALLS || self.calls.iter().any(|call| (call.port, call.to) == (port, to)) {
             return; // the latter asks again
         }
+        let mut real = to;
+        let mut secure_name = None;
+        if self.secure && is_name_address(*to.ip()) {
+            let Some((name, address)) = self.lookup_name(*to.ip()) else { return }; // it asks again
+            real = SocketAddrV4::new(address, to.port());
+            secure_name = Some(name);
+        }
         // Without the internet, the page is everywhere and says so.
-        let peer = if to.port() == HTTP && (*to.ip() == NEMU || !self.on) {
-            Peer::Page(local::Local::new(*to.ip() == NEMU))
-        } else if self.on && self.secure && to.port() == 443 && (self.allowed)(*to.ip()) {
-            let Some(name) = self.names.iter().find(|(address, _)| address == to.ip()).map(|(_, name)| name.clone()) else { return };
+        let peer = if real.port() == HTTP && (*real.ip() == NEMU || !self.on) {
+            Peer::Page(local::Local::new(*real.ip() == NEMU))
+        } else if self.on && self.secure && real.port() == 443 && (self.allowed)(*real.ip()) {
+            let Some(name) = secure_name else { return };
             let Some(authority) = self.authority.clone() else { return };
             let Some(permit) = Worker::take() else { return };
             let (to_thread, from_phone) = sync_channel(4);
             let (to_phone, from_thread) = sync_channel(4);
             let cancel = Arc::new(crate::https::Cancel::default());
             let worker_cancel = cancel.clone();
-            let (thread, allowed, address) = (self.threads.clone(), self.allowed, *to.ip());
+            let (thread, allowed, address) = (self.threads.clone(), self.allowed, *real.ip());
             let work = move || {
                 let (_thread, _permit) = (thread, permit);
                 secure(name, address, authority, allowed, from_phone, to_phone, &worker_cancel);
@@ -441,21 +476,21 @@ impl Internet {
                 return;
             }
             Peer::Secure(SecureJob { to_thread, to_thread_pending: vec![], from_thread, pending: vec![], sent: 0, cancel })
-        } else if self.on && self.proxy == Some(to.port()) && (self.allowed)(*to.ip()) || self.web.is_some() && *to.ip() == NEMU && to.port() == crate::web::PORT {
-            Peer::ProxyRequest { request: vec![], to, allowed: self.allowed, threads: self.threads.clone(), web: self.web.clone() }
-        } else if self.on && Arc::strong_count(&self.threads) <= THREADS && (self.allowed)(*to.ip()) {
+        } else if self.on && self.proxy == Some(real.port()) && (self.allowed)(*real.ip()) || self.web.is_some() && *real.ip() == NEMU && real.port() == crate::web::PORT {
+            Peer::ProxyRequest { request: vec![], to: real, allowed: self.allowed, threads: self.threads.clone(), web: self.web.clone() }
+        } else if self.on && Arc::strong_count(&self.threads) <= THREADS && (self.allowed)(*real.ip()) {
             let Some(permit) = Worker::take() else { return };
             let (sender, receiver) = channel();
             let (thread, allowed) = (self.threads.clone(), self.allowed);
             let call = move || {
                 let (_thread, _permit) = (thread, permit);
-                if !allowed(*to.ip()) {
+                if !allowed(*real.ip()) {
                     return;
                 }
-                let stream = TcpStream::connect_timeout(&SocketAddr::V4(to), PICK_UP);
+                let stream = TcpStream::connect_timeout(&SocketAddr::V4(real), PICK_UP);
                 let _ = sender.send(stream.ok().filter(|s| {
-                    allowed(*to.ip())
-                        && source_address(*to.ip()).is_some_and(|source| s.local_addr().is_ok_and(|local| local.ip() == IpAddr::V4(source)))
+                    allowed(*real.ip())
+                        && source_address(*real.ip()).is_some_and(|source| s.local_addr().is_ok_and(|local| local.ip() == IpAddr::V4(source)))
                         && s.set_nonblocking(true).is_ok()
                 }));
             };
@@ -476,7 +511,12 @@ impl Internet {
 
     /// UDP from the phone to somebody.
     fn talk(&mut self, now: Instant, port: u16, to: SocketAddrV4, data: &[u8]) {
-        if !self.on || to.port() == 0 || !(self.allowed)(*to.ip()) {
+        let mut real = to;
+        if self.secure && is_name_address(*to.ip()) {
+            let Some((_, address)) = self.lookup_name(*to.ip()) else { return };
+            real = SocketAddrV4::new(address, to.port());
+        }
+        if !self.on || real.port() == 0 || !(self.allowed)(*real.ip()) {
             return;
         }
         let i = match self.talks.iter().position(|talk| (talk.port, talk.to) == (port, to)) {
@@ -485,9 +525,9 @@ impl Internet {
                 // A connected socket only hears the one that it talks to.
                 let open = || {
                     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
-                    socket.connect(to)?;
+                    socket.connect(real)?;
                     // A port-specific policy route may differ from the address-only probe.
-                    if !source_address(*to.ip()).is_some_and(|source| socket.local_addr().is_ok_and(|local| local.ip() == IpAddr::V4(source))) {
+                    if !source_address(*real.ip()).is_some_and(|source| socket.local_addr().is_ok_and(|local| local.ip() == IpAddr::V4(source))) {
                         return Err(ErrorKind::PermissionDenied.into());
                     }
                     socket.set_nonblocking(true)?;
@@ -498,7 +538,7 @@ impl Internet {
                     let oldest = (0..TALKS).min_by_key(|&i| self.talks[i].used).unwrap();
                     self.talks.swap_remove(oldest);
                 }
-                self.talks.push(Talk { port, to, socket, used: now, checked: WallInstant::now() });
+                self.talks.push(Talk { port, to, real, socket, used: now, checked: WallInstant::now() });
                 self.talks.len() - 1
             }
         };
@@ -506,16 +546,46 @@ impl Internet {
         let _ = self.talks[i].socket.send(data); // it may get lost, as everywhere
     }
 
-    /// Keep which name an address belongs to, so that a connection to port 443 can be tied to it.
-    fn remember(&mut self, answer: &Answer) {
-        for address in &answer.addresses {
-            if let Some(known) = self.names.iter_mut().find(|(known, _)| known == address) {
-                known.1 = answer.name.clone();
-            } else {
-                if self.names.len() == NAMES { self.names.remove(0); }
-                self.names.push((*address, answer.name.clone()));
+    /// The name and real address behind one of the addresses Nemu gave out, if it still knows it.
+    fn lookup_name(&mut self, address: Ipv4Addr) -> Option<(String, Ipv4Addr)> {
+        let entry = self.names.iter_mut().find(|entry| entry.virtual_address == address)?;
+        entry.last_used = WallInstant::now();
+        Some((entry.name.clone(), entry.real_address))
+    }
+
+    /// The address of its own for a name, stable while the name is remembered.
+    fn name_address(&mut self, name: &str, real: Ipv4Addr) -> Option<Ipv4Addr> {
+        if let Some(entry) = self.names.iter_mut().find(|entry| entry.name.eq_ignore_ascii_case(name)) {
+            entry.real_address = real;
+            entry.last_used = WallInstant::now();
+            return Some(entry.virtual_address);
+        }
+        if self.names.len() == NAMES {
+            let oldest = {
+                let in_use = |address: Ipv4Addr| self.calls.iter().any(|call| *call.to.ip() == address)
+                    || self.talks.iter().any(|talk| *talk.to.ip() == address);
+                self.names.iter().enumerate().filter(|(_, entry)| !in_use(entry.virtual_address))
+                    .min_by_key(|(_, entry)| entry.last_used).map(|(i, _)| i)
+            };
+            let Some(oldest) = oldest else { return None };
+            self.names.remove(oldest);
+        }
+        let address = self.allocate_name_address()?;
+        self.names.push(NameEntry { virtual_address: address, real_address: real, name: name.to_string(), last_used: WallInstant::now() });
+        Some(address)
+    }
+
+    fn allocate_name_address(&mut self) -> Option<Ipv4Addr> {
+        for _ in 0..NAMES_RANGE {
+            let offset = self.next_name % NAMES_RANGE;
+            self.next_name = (self.next_name + 1) % NAMES_RANGE;
+            if offset == 0 || offset == NAMES_RANGE - 1 { continue; }
+            let address = Ipv4Addr::from(NAMES_BASE + offset);
+            if !self.names.iter().any(|entry| entry.virtual_address == address) {
+                return Some(address);
             }
         }
+        None
     }
 
     /// The phone asks for the address of a name.
@@ -544,10 +614,8 @@ impl Internet {
                 });
                 v4.filter(|a| allowed(*a)).take(8).collect::<Vec<_>>()
             });
-            let addresses = addresses.filter(|a| !a.is_empty());
-            let packet = datagram(from, port, &question.answer(addresses.clone()));
             let addresses = addresses.unwrap_or_default();
-            let _ = sender.send(Answer { packet, name: question.name.clone(), addresses });
+            let _ = sender.send(Answer { question, port, addresses });
         };
         self.asked = thread::Builder::new().name("nemu-name".into()).spawn(look_up).is_ok() || self.asked;
     }
@@ -978,6 +1046,7 @@ fn datagram(from: SocketAddrV4, port: u16, data: &[u8]) -> Vec<u8> {
 
 /// A question about one name (RFC 1035).
 #[derive(Debug, PartialEq)]
+#[derive(Clone)]
 struct Question {
     /// The identifier, and the question as it was asked.
     id: [u8; 2],
@@ -1155,6 +1224,51 @@ mod tests {
 
     fn at(address: [u8; 4], port: u16) -> SocketAddrV4 {
         SocketAddrV4::new(address.into(), port)
+    }
+
+    #[test]
+    fn secure_names_get_their_own_addresses_and_translate_talk() {
+        let mut phone = Phone::new(true);
+        phone.internet.secure = true;
+        phone.internet.allowed = |_| true;
+        let answer = phone.ask("localhost", 1);
+        let virtual_address = Ipv4Addr::from(<[u8; 4]>::try_from(&answer[answer.len() - 4..]).unwrap());
+        assert!(is_name_address(virtual_address), "{virtual_address}");
+        let again = phone.ask("localhost", 1);
+        assert_eq!(&again[again.len() - 4..], virtual_address.octets(), "stable per name");
+        let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
+        peer.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+        let to = SocketAddrV4::new(virtual_address, peer.local_addr().unwrap().port());
+        phone.send(to, b"hello");
+        let mut data = [0; 32];
+        let (n, _) = peer.recv_from(&mut data).unwrap();
+        assert_eq!(&data[..n], b"hello");
+        assert_eq!(phone.internet.talks[0].to, to);
+        assert_eq!(*phone.internet.talks[0].real.ip(), Ipv4Addr::LOCALHOST);
+    }
+
+    #[test]
+    fn secure_names_are_distinct_even_for_the_same_real_address() {
+        let mut phone = Phone::new(true);
+        phone.internet.secure = true;
+        let real = Ipv4Addr::new(93, 184, 216, 34);
+        let one = phone.internet.name_address("one.example", real).unwrap();
+        let two = phone.internet.name_address("two.example", real).unwrap();
+        assert_ne!(one, two);
+        assert!(is_name_address(one) && is_name_address(two));
+        assert_eq!(phone.internet.name_address("one.example", real), Some(one));
+    }
+
+    #[test]
+    fn a_name_address_the_table_forgot_is_refused() {
+        let mut phone = Phone::new(true);
+        phone.internet.secure = true;
+        phone.internet.allowed = |_| true;
+        let address = phone.internet.name_address("example.com", Ipv4Addr::new(93, 184, 216, 34)).unwrap();
+        phone.internet.names.clear();
+        let _ = phone.call(at(address.octets(), 12345));
+        for _ in 0..5 { phone.step(); }
+        assert!(phone.internet.calls.is_empty(), "a forgotten address asks again");
     }
 
     #[test]
