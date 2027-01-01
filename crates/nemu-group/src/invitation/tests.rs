@@ -440,6 +440,9 @@ fn no_order_of_answers_and_messages_gives_the_key_away() {
         invitation.poll();
         invitation.guest.as_ref().map(drop)
     });
+    // its greeting, or it would be counted as the first answer where it arrives alone
+    let greeting = until(|| other.poll(&mut Budget::new()).ok().filter(|m| !m.is_empty()));
+    assert!(matches!(&greeting[..], [name] if name[0] == NAME));
     let wire = &mut invitation.guest.as_mut().unwrap().wire;
     let key = [&[KEY], &[7; 32][..]].concat();
     let messages: [&[u8]; 7] = [&[AGREED], &[REFUSED], &[EXPIRED], &key, &[REVEAL], &[], &[AGREED, 1]];
