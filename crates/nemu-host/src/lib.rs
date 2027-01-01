@@ -20,6 +20,7 @@ use no_code as code;
 mod device;
 mod files;
 mod downloads;
+mod home;
 #[cfg(target_family = "wasm")]
 #[allow(dead_code)]
 #[path = "no_interfaces.rs"]

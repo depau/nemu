@@ -261,6 +261,8 @@ struct Talk {
 
 pub(crate) struct Internet {
     on: bool,
+    /// The code of the phone, such as `RM-561`, so Nemu's page is for it.
+    code: String,
     /// The port on which [`https`](crate::https) follows redirects, if it may.
     proxy: Option<u16>,
     /// Whether Nemu may answer secure pages itself.
@@ -296,11 +298,11 @@ impl Internet {
     }
 
     pub fn with_proxy(on: bool, proxy: bool, simplify: bool) -> Self {
-        Self::with_secure(on, proxy, simplify, None)
+        Self::with_secure(on, proxy, simplify, None, crate::model::first().model.clone())
     }
 
-    /// The same, with the authority that answers secure pages for this phone.
-    pub fn with_secure(on: bool, proxy: bool, simplify: bool, authority: Option<Arc<Authority>>) -> Self {
+    /// The same, with the authority that answers secure pages for this phone, and the code of the phone.
+    pub fn with_secure(on: bool, proxy: bool, simplify: bool, authority: Option<Arc<Authority>>, code: String) -> Self {
         let mut wire = Wire::default();
         let mut stack = Interface::new(Config::new(HardwareAddress::Ip), &mut wire, Instant::ZERO);
         stack.update_ip_addrs(|addresses| addresses.push(IpCidr::new(IpAddress::Ipv4(NEMU), 24)).unwrap());
@@ -309,6 +311,7 @@ impl Internet {
         stack.routes_mut().add_default_ipv4_route(NEMU).unwrap();
         Internet {
             on,
+            code,
             proxy: (proxy || simplify).then_some(HTTP),
             secure: proxy,
             authority,
@@ -335,9 +338,9 @@ impl Internet {
     /// The phone's connection has ended: hang up everywhere.
     pub fn reset(&mut self) {
         if self.asked || !self.calls.is_empty() || !self.talks.is_empty() || !self.wire.to_phone.is_empty() {
-            let (authority, secure, names, next_name) = (self.authority.clone(), self.secure, std::mem::take(&mut self.names), self.next_name);
+            let (authority, secure, names, next_name, code) = (self.authority.clone(), self.secure, std::mem::take(&mut self.names), self.next_name, self.code.clone());
             *self = Internet { centre: self.centre.take(), threads: self.threads.clone(), allowed: self.allowed, proxy: self.proxy,
-                authority, secure, names, next_name, web: self.web.clone(), ..Internet::new(self.on) };
+                authority, secure, names, next_name, web: self.web.clone(), code, ..Internet::new(self.on) };
         }
     }
 
@@ -347,9 +350,9 @@ impl Internet {
 
     /// The phone's user does not want the internet any more: hang up, and leave only the page.
     pub fn switch_off(&mut self) {
-        let (authority, secure, names, next_name) = (self.authority.clone(), self.secure, std::mem::take(&mut self.names), self.next_name);
+        let (authority, secure, names, next_name, code) = (self.authority.clone(), self.secure, std::mem::take(&mut self.names), self.next_name, self.code.clone());
         *self = Internet { centre: self.centre.take(), threads: self.threads.clone(), allowed: self.allowed,
-            authority, secure, names, next_name, ..Internet::new(false) };
+            authority, secure, names, next_name, code, ..Internet::new(false) };
     }
 
     /// A packet from the phone. `now` is the phone's time since its start.
@@ -459,7 +462,7 @@ impl Internet {
         }
         // Without the internet, the page is everywhere and says so.
         let peer = if real.port() == HTTP && (*real.ip() == NEMU || !self.on) {
-            Peer::Page(local::Local::new(*real.ip() == NEMU))
+            Peer::Page(local::Local::new(*real.ip() == NEMU, self.code.clone(), self.allowed))
         } else if self.on && self.secure && real.port() == 443 && (self.allowed)(*real.ip()) {
             let Some(name) = secure_name else { return };
             let Some(authority) = self.authority.clone() else { return };
@@ -593,7 +596,8 @@ impl Internet {
     fn question(&mut self, port: u16, query: &[u8]) {
         let Some(question) = Question::read(query) else { return };
         let from = SocketAddrV4::new(NEMU, DNS);
-        let own = question.name.eq_ignore_ascii_case("nemu") || !self.on || self.web.is_some() && question.name.to_ascii_lowercase().ends_with(crate::web::SUFFIX);
+        // The real nokia.mobi is dead, and so Nemu answers for it, as for its own name.
+        let own = question.name.eq_ignore_ascii_case("nemu") || question.name.eq_ignore_ascii_case("nokia.mobi") || question.name.eq_ignore_ascii_case("www.nokia.mobi") || !self.on || self.web.is_some() && question.name.to_ascii_lowercase().ends_with(crate::web::SUFFIX);
         if own || !question.wants_address {
             let answer = question.answer(Some(if own { vec![NEMU] } else { vec![] }));
             return self.wire.to_phone.push_back(datagram(from, port, &answer));
@@ -1199,25 +1203,6 @@ impl Question {
     }
 }
 
-/// Nemu's own page.
-fn page(on: bool) -> Vec<u8> {
-    let text = if on {
-        "<p>The internet is switched on for this phone.</p><p><a href=\"http://frogfind.com/\">FrogFind</a>, a search engine for old browsers</p>"
-    } else {
-        "<p>The internet is switched off for this phone. You can switch it on in Nemu, in the settings of the phone.</p>"
-    };
-    let body = format!(
-        "<?xml version=\"1.0\"?>\n<!DOCTYPE html PUBLIC \"-//WAPFORUM//DTD XHTML Mobile 1.0//EN\" \
-         \"http://www.wapforum.org/DTD/xhtml-mobile10.dtd\">\n<html xmlns=\"http://www.w3.org/1999/xhtml\">\
-         <head><title>Nemu</title></head><body><h1>Nemu</h1><p>This page comes from Nemu itself.</p>{text}</body></html>"
-    );
-    let head = format!(
-        "HTTP/1.0 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
-        body.len()
-    );
-    [head, body].concat().into()
-}
-
 #[cfg(test)]
 mod tests {
     use std::net::{TcpListener, UdpSocket};
@@ -1464,6 +1449,16 @@ mod tests {
         assert!(phone.internet.talks.is_empty());
         // a request without an end
         assert!(phone.talk(at(HOST, HTTP), &[b'x'; 9000]).starts_with(b"HTTP/1.1 431"));
+    }
+
+    #[test]
+    fn nokia_mobi_is_answered_as_nemu() {
+        for name in ["nokia.mobi", "www.nokia.mobi", "NOKIA.MOBI"] {
+            let mut phone = Phone::new(true);
+            let answer = phone.ask(name, 1);
+            // The answer gives the address of Nemu, and so the page is reached.
+            assert!(answer.windows(4).any(|w| w == HOST), "{name} -> {answer:?}");
+        }
     }
 
     #[test]
