@@ -58,6 +58,9 @@ import androidx.compose.ui.unit.dp
 /** No file of a firmware is larger. */
 private const val LARGEST = 256L shl 20
 
+/** Games that were made for any phone and are whole in every variant that has them. */
+private val WHOLE = setOf("Snake III", "Rally 3D", "Sudoku")
+
 /** What the pages for adding firmware know, as long as the user is on one of them. */
 @Stable
 internal class FirmwareFiles {
@@ -335,7 +338,7 @@ private fun Suggestion(one: Variant, pages: Pages, first: Boolean, sayUnpack: Bo
                 style = MaterialTheme.typography.labelMedium,
             )
         }
-        Text(one.languages.joinToString(), style = MaterialTheme.typography.bodyMedium)
+        Text(languages(one.languages), style = MaterialTheme.typography.bodyMedium)
         Rest(one, sayUnpack, withCode = false)
     }
     Text(size(one.size), style = MaterialTheme.typography.titleSmall)
@@ -349,7 +352,12 @@ private fun Rest(one: Variant, sayUnpack: Boolean, withCode: Boolean) {
         Dim("By $by" + if (from == one.version) "" else ", from $from")
         Small(one.description)
     }
-    if (one.games.isNotEmpty()) Small(one.games.joinToString())
+    if (one.note.isNotEmpty()) Dim(one.note)
+    if (one.games.isNotEmpty()) {
+        // Nokia's own games are whole; of the others only those that say "(demo)" are known.
+        val whole = one.games.all { it in WHOLE || it.endsWith(" (demo)") }
+        Small((if (whole) "" else "Games, some are demos: ") + one.games.joinToString())
+    }
     if (withCode) {
         val colour = one.colour.replaceFirstChar { it.uppercase() }
         // The letter of a language pack says nothing to anybody.
@@ -359,6 +367,16 @@ private fun Rest(one: Variant, sayUnpack: Boolean, withCode: Boolean) {
     if (one.download?.unpack == true && sayUnpack) Dim("Unpack the .rar file, then choose the files inside.")
     if (one.missing.isNotEmpty()) Dim("Missing: ${one.missing.joinToString()}")
     if (one.there) Dim("Already added")
+}
+
+private val MONTHS = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+/** "Jun 2009" from "2009-06-04", or "". */
+internal fun month(date: String): String {
+    val parts = date.split('-').mapNotNull { it.toIntOrNull() }
+    if (parts.size < 2) return ""
+    val (year, month) = parts
+    return MONTHS.getOrNull(month - 1)?.let { "$it $year" } ?: ""
 }
 
 /** "English, French, German and 9 more"; [always] is one of those that are named. */
@@ -472,11 +490,40 @@ private fun RowScope.About(one: Variant, language: String?) {
     Text(size(one.size), style = MaterialTheme.typography.titleSmall)
 }
 
-/** All that is known to be on the internet for a model. */
+/** All that is known to be on the internet for a model: first the versions, then the variants of one. */
 @Composable
 fun AllVersions(model: Model, pages: Pages, store: Store) {
     val all by produceState(emptyList<Variant>(), model) { value = store.downloads(model) }
-    VariantPage("All versions", null, all, { it }, pages, store, null, null, {}) { one, language ->
+    val chosen = pages.version?.let { version -> all.filter { it.version == version } }
+    if (chosen == null) ListPage("All versions", pages, null) {
+        Column(Modifier.padding(horizontal = 16.dp)) {
+            Dim("${all.flatMap { it.languages }.distinct().size} languages", Modifier.padding(bottom = 12.dp))
+        }
+        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(16.dp, 0.dp, 16.dp, 16.dp)) {
+            var before: String? = null
+            for (one in all.distinctBy { it.version }) {
+                item {
+                    if (before != null) HorizontalDivider()
+                    Row(
+                        Modifier.fillMaxWidth().clickable(role = Role.Button) { pages.versions(one.version) }.padding(vertical = 12.dp),
+                        Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
+                            Text(one.version, style = MaterialTheme.typography.titleLarge)
+                            val names = all.filter { it.version == one.version }.flatMap { it.languages }.distinct().sorted()
+                            Dim(listOfNotNull(
+                                month(one.date).ifEmpty { null },
+                                languages(names).ifEmpty { "${names.size} languages" },
+                                one.note.ifEmpty { null },
+                            ).joinToString(" · "))
+                        }
+                        Icon(Icons.Next, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                before = one.version
+            }
+        }
+    } else VariantPage(pages.version!!, null, chosen, { it }, pages, store, null, null, {}) { one, language ->
         Row(Modifier.fillMaxWidth().leadsTo(one, pages).padding(vertical = 12.dp), Arrangement.spacedBy(12.dp)) {
             About(one, language)
             Out()

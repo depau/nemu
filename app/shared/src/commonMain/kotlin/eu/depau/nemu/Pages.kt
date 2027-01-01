@@ -188,6 +188,15 @@ class Pages(first: Page, private val scope: CoroutineScope, preferences: Prefere
     /** The model that is chosen where the list of them stands beside it. */
     internal var model by mutableStateOf<String?>(null)
 
+    /** The version whose variants stand on the page of all versions, or null if the versions stand there. */
+    internal var version by mutableStateOf<String?>(null)
+        private set
+
+    /** One version on the page of all versions, or Back if the versions stand there. */
+    internal fun versions(of: String?) {
+        version = of
+    }
+
     /** The phone that is being added. */
     internal var draft by mutableStateOf<Draft?>(null)
         private set
@@ -270,7 +279,11 @@ class Pages(first: Page, private val scope: CoroutineScope, preferences: Prefere
     /** They stay as long as the user is on one of the pages for firmware. */
     private fun closeFiles() = when (page) {
         is Page.Installers, is Page.Variants -> Unit
-        is Page.AddFirmware, is Page.AllVersions, Page.Add -> files.close()
+        is Page.AllVersions -> {
+            version = null
+            files.close()
+        }
+        is Page.AddFirmware, Page.Add -> files.close()
         else -> {
             files.close()
             files = FirmwareFiles()
@@ -305,6 +318,10 @@ class Pages(first: Page, private val scope: CoroutineScope, preferences: Prefere
     /** Back within a page, before leaving it. */
     internal fun backInside(): Boolean {
         if (page == Page.Add && draft?.back() == true) return true
+        if (page is Page.AllVersions && version != null) {
+            versions(null)
+            return true
+        }
         val files = browser?.takeIf { page == Page.Files || page == Page.Running && it.beside }
         if (files?.back() == true) return true
         if (files?.beside == true) {

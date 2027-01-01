@@ -246,8 +246,10 @@ class PagesTest {
         }
     }
 
-    private fun variant(id: String, languages: List<String>, colour: String = "", description: String = "", there: Boolean = false, download: Download? = null) =
-        Variant(id, id.substringBefore(" "), id.substringAfter(" "), description, colour, languages, listOf("Snake III"), 34_000_000, there, download = download)
+    private fun variant(
+        id: String, languages: List<String>, colour: String = "", description: String = "", there: Boolean = false,
+        download: Download? = null, date: String = "", note: String = "",
+    ) = Variant(id, id.substringBefore(" "), id.substringAfter(" "), description, colour, languages, listOf("Snake III"), 34_000_000, there, emptyList(), download, date, note)
 
     private fun download(suggested: Int, account: Boolean = true, changed: Pair<String, String>? = null) =
         Download("https://archive.org/x", "archive.org", account, "x.exe", false, suggested, changed)
@@ -270,11 +272,33 @@ class PagesTest {
             onNodeWithText("Choose .mcusw and .image_… together, an installer (.exe), or a .zip.").assertExists()
             onNodeWithText("All versions").performScrollTo().performClick()
             waitForIdle()
+            onNodeWithText("9.80").performClick()
+            waitForIdle()
             onNodeWithText("Language").performClick()
             onNodeWithText("Russian").performClick()
             waitForIdle()
             onNodeWithText("English, Hindi").assertDoesNotExist()
             onNodeWithText("English, Russian").assertIsDisplayed()
+        }
+    }
+
+    @Test fun versionsComeFirstAndOneCanGoIntoThem() {
+        store.known = listOf(
+            variant("0000001 9.98", listOf("English", "Hindi"), download = download(3), date = "2010-09-06", note = "What is new"),
+            variant("0000002 9.98", listOf("English", "Italian"), download = download(1), date = "2010-09-06"),
+            variant("0000003 7.15", listOf("English", "Arabic"), download = download(2), date = "2009-06-04", note = "Shows the time while it sleeps"),
+        )
+        show(Page.AllVersions("RM-561")) {
+            onNodeWithText("9.98").assertIsDisplayed()
+            onNodeWithText("Sep 2010 · English, Hindi, Italian · What is new").assertExists()
+            onNodeWithText("7.15").performScrollTo().performClick()
+            waitForIdle()
+            onNodeWithText("English, Arabic").assertIsDisplayed()
+            onNodeWithText("Shows the time while it sleeps").assertIsDisplayed()
+            onNodeWithText("English, Hindi").assertDoesNotExist()
+            onNodeWithContentDescription("Back").performClick()
+            waitForIdle()
+            onNodeWithText("Sep 2010 · English, Hindi, Italian · What is new").assertExists()
         }
     }
 
