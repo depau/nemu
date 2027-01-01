@@ -1044,16 +1044,47 @@ fn nhm2_child() {
 /// A snapshot holds the phone, not the private key that belongs to its folder.
 #[test]
 fn a_snapshot_has_no_private_key() {
-    use crate::certificates::{Authority, KEY_FILE};
+    use crate::certificates::KEY_FILE;
 
     let temp = Temp::new("snapshot-key");
     initial(&temp.0);
-    let _authority = Authority::open(&temp.0).unwrap();
+    crate::certificates::make(&temp.0).unwrap();
     let key = std::fs::read(temp.0.join(KEY_FILE)).unwrap();
     let (phone, _) = open(&temp.0);
     let saved = phone.save_snapshot().unwrap();
     let file = std::fs::read(temp.0.join(files::DIRECTORY).join(format!("{}.snap", saved.id))).unwrap();
     assert!(!file.windows(key.len()).any(|w| w == key), "the key is not in the snapshot");
+    phone.close();
+}
+
+/// Opening a phone that wants secure pages does not wait for the key that they need.
+#[test]
+fn opening_does_not_wait_for_the_key() {
+    use crate::certificates::{KEY_FILE, SLOW};
+    use std::sync::atomic::Ordering;
+
+    let temp = Temp::new("https-key-slow");
+    let model = model::known("RM-561").unwrap();
+    let state = Arc::new(OwnerState {
+        settings: Mutex::new(settings()), model: Mutex::new(model.clone()), number: Mutex::new(None), firmware: Mutex::new(None),
+    });
+    state.settings.lock().unwrap().https_proxy = true;
+    let storage = Storage::open(&temp.0).unwrap();
+
+    SLOW.store(true, Ordering::Relaxed);
+    let start = Instant::now();
+    let phone = Phone::of(model, storage, Files::default(), Box::new(TestOwner(state))).unwrap();
+    let opened = start.elapsed();
+    SLOW.store(false, Ordering::Relaxed);
+
+    assert!(opened < Duration::from_millis(500), "opening waited {opened:?} for the key");
+    assert!(!temp.0.join(KEY_FILE).exists(), "the key is still being made");
+
+    let until = Instant::now() + Duration::from_secs(5);
+    while !temp.0.join(KEY_FILE).exists() {
+        assert!(Instant::now() < until, "the key is made in the background");
+        std::thread::sleep(Duration::from_millis(20));
+    }
     phone.close();
 }
 
@@ -1076,7 +1107,8 @@ fn a_start_puts_our_root_in_place_of_an_old_one() {
     phone.close();
 
     // The switch was off for that start, so our root is not in the phone yet.
-    let none = Authority::open(&temp.0).unwrap();
+    crate::certificates::make(&temp.0).unwrap();
+    let none = Authority::load(&temp.0).unwrap().unwrap();
     let none_certificate = none.certificate();
     let none_record = none.record().unwrap();
     let storage = Storage::open(&temp.0).unwrap();
@@ -1091,7 +1123,8 @@ fn a_start_puts_our_root_in_place_of_an_old_one() {
     // Put an older root of ours in, as a duplicate or a snapshot from another device would.
     let old_folder = temp.0.join("old");
     std::fs::create_dir_all(&old_folder).unwrap();
-    let old = Authority::open(&old_folder).unwrap();
+    crate::certificates::make(&old_folder).unwrap();
+    let old = Authority::load(&old_folder).unwrap().unwrap();
     let old_certificate = old.certificate();
     let old_record = old.record().unwrap();
     let mut flash: std::sync::Arc<[u8]> = saved.flash.clone().into();
@@ -1107,9 +1140,7 @@ fn a_start_puts_our_root_in_place_of_an_old_one() {
     });
     state.settings.lock().unwrap().https_proxy = true;
     let storage = Storage::open(&temp.0).unwrap();
-    let start = Instant::now();
     let phone = Phone::of(model, storage, Files::default(), Box::new(TestOwner(state))).unwrap();
-    let opened = start.elapsed();
     phone.start();
     let until = Instant::now() + Duration::from_secs(60);
     while !phone.status().state.awake() {
@@ -1117,9 +1148,8 @@ fn a_start_puts_our_root_in_place_of_an_old_one() {
         std::thread::sleep(Duration::from_millis(50));
     }
     phone.close();
-    assert!(opened < Duration::from_secs(5), "opening the phone took {opened:?}");
 
-    let new = Authority::open(&temp.0).unwrap();
+    let new = Authority::load(&temp.0).unwrap().unwrap();
     let new_certificate = new.certificate();
     let new_record = new.record().unwrap();
     let flash = Storage::open(&temp.0).unwrap().load().unwrap().unwrap().flash;

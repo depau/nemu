@@ -3,8 +3,11 @@
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::net::IpAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::Duration;
 use rsa::{PrivateKey, pkcs1::EncodeRsaPublicKey, pkcs8::{DecodePrivateKey, EncodePrivateKey, EncodePublicKey}, traits::PublicKeyParts};
 use sha1::{Digest, Sha1};
 use yasna::{DERWriter, Tag, models::ObjectIdentifier};
@@ -29,47 +32,45 @@ impl rand_core::TryCryptoRng for Random {}
 
 fn generate() -> io::Result<PrivateKey> { PrivateKey::new(&mut Random, 2048).map_err(crypto) }
 
+/// The key that is already there, or `None` while it is still being made.
+#[cfg(test)]
+pub(crate) static SLOW: AtomicBool = AtomicBool::new(false);
+
 pub(crate) struct Authority {
     root: PrivateKey,
-    leaf: Arc<PrivateKey>,
     certificate: Arc<[u8]>,
     subject: Vec<u8>,
 }
 
 impl Authority {
-    /// Call on the phone worker, not on the UI thread. The phone's existing lock protects creation.
-    pub fn open(folder: &Path) -> io::Result<Self> {
+    /// The key that is already there, or `None` while it is still being made.
+    pub(crate) fn load(folder: &Path) -> io::Result<Option<Self>> {
         let path = folder.join(KEY_FILE);
+        let mut bytes = Zeroizing::new(Vec::new());
         let root = match File::open(&path) {
             Ok(file) => {
-                let mut bytes = Zeroizing::new(Vec::new());
                 file.take(4097).read_to_end(&mut bytes)?;
                 if bytes.len() > 4096 { return Err(invalid()); }
                 let key = PrivateKey::from_pkcs8_der(&bytes).map_err(|_| invalid())?;
                 if key.n().bits_vartime() != 2048 { return Err(invalid()); }
                 key
             }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                let key = generate()?;
-                let bytes = key.to_pkcs8_der().map_err(crypto)?;
-                let part = path.with_extension("part");
-                let mut options = File::options();
-                options.write(true).create(true).truncate(true);
-                #[cfg(unix)]
-                std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-                let mut file = options.open(&part)?;
-                file.write_all(bytes.as_bytes())?;
-                file.sync_all()?;
-                drop(file);
-                fs::rename(&part, &path)?;
-                crate::storage::sync_folder(folder)?;
-                key
-            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),
         };
         let subject = distinguished(NAME);
         let certificate = certificate(&root, &root, &subject, &subject, None)?.into();
-        Ok(Self { root, leaf: Arc::new(generate()?), certificate, subject })
+        Ok(Some(Self { root, certificate, subject }))
+    }
+
+    /// Make the key on a thread of its own, at the lowest priority. Nothing is said when it fails:
+    /// the next start simply goes on without the root.
+    pub(crate) fn spawn(folder: PathBuf) {
+        if folder.join(KEY_FILE).exists() { return; }
+        let _ = thread::Builder::new().name("nemu-key".into()).spawn(move || {
+            crate::system::low_priority();
+            let _ = make(&folder);
+        });
     }
 
     pub fn certificate(&self) -> Arc<[u8]> { self.certificate.clone() }
@@ -82,8 +83,9 @@ impl Authority {
         };
         let common = if name.len() <= 64 { name.as_str() } else { "Nemu secure page" };
         let subject = distinguished(common);
-        let certificate = certificate(&self.leaf, &self.root, &subject, &self.subject, Some(&name))?;
-        Ok((self.leaf.clone(), certificate.into()))
+        let leaf = generate()?;
+        let certificate = certificate(&leaf, &self.root, &subject, &self.subject, Some(&name))?;
+        Ok((Arc::new(leaf), certificate.into()))
     }
 
     /// [H] The same public fields and trust purposes as a native X.509 CA import.
@@ -107,6 +109,33 @@ impl Authority {
         bytes[..4].copy_from_slice(&length.to_le_bytes());
         Ok(bytes)
     }
+}
+
+/// Write the key to a file of its own, whole or not at all. A file that is already there wins.
+pub(crate) fn make(folder: &Path) -> io::Result<()> {
+    let path = folder.join(KEY_FILE);
+    if path.exists() { return Ok(()); }
+    #[cfg(test)]
+    if SLOW.load(Ordering::Relaxed) { thread::sleep(Duration::from_secs(1)); }
+    let key = generate()?;
+    let bytes = key.to_pkcs8_der().map_err(crypto)?;
+    let mut random = [0; 8];
+    getrandom::fill(&mut random).map_err(crypto)?;
+    let part = folder.join(format!(
+        "{KEY_FILE}.{}.part",
+        random.iter().map(|byte| format!("{byte:02x}")).collect::<String>()
+    ));
+    let mut options = File::options();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&part)?;
+    file.write_all(bytes.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&part, &path)?;
+    crate::storage::sync_folder(folder)?;
+    Ok(())
 }
 
 fn distinguished(name: &str) -> Vec<u8> {
@@ -191,14 +220,15 @@ mod tests {
     #[test]
     fn the_key_file_is_private_and_is_reused() {
         let folder = folder("private");
-        let authority = Authority::open(&folder).unwrap();
+        make(&folder).unwrap();
+        let authority = Authority::load(&folder).unwrap().unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = std::fs::metadata(folder.join(KEY_FILE)).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600, "the key file is private");
         }
-        let again = Authority::open(&folder).unwrap();
+        let again = Authority::load(&folder).unwrap().unwrap();
         assert_eq!(again.certificate(), authority.certificate(), "the same key is used again");
         std::fs::remove_dir_all(&folder).unwrap();
     }
@@ -207,7 +237,7 @@ mod tests {
     fn a_damaged_key_file_is_refused_not_panicked_on() {
         let folder = folder("damaged");
         std::fs::write(folder.join(KEY_FILE), b"not a key").unwrap();
-        assert!(Authority::open(&folder).is_err());
+        assert!(Authority::load(&folder).is_err());
         assert_eq!(std::fs::read(folder.join(KEY_FILE)).unwrap(), b"not a key", "the damaged file is left alone");
         std::fs::remove_dir_all(&folder).unwrap();
     }
@@ -216,7 +246,7 @@ mod tests {
     fn an_oversized_key_file_is_refused() {
         let folder = folder("oversized");
         std::fs::write(folder.join(KEY_FILE), vec![0; 4097]).unwrap();
-        assert!(Authority::open(&folder).is_err());
+        assert!(Authority::load(&folder).is_err());
         std::fs::remove_dir_all(&folder).unwrap();
     }
 }

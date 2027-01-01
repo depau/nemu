@@ -758,13 +758,13 @@ mod tests {
     /// The phone's private key never leaves its folder: not in a file, not in a copy, not on another device.
     #[test]
     fn the_private_key_stays_with_the_phone() {
-        use crate::certificates::{Authority, KEY_FILE};
+        use crate::certificates::KEY_FILE;
 
         let temp = Temp::new("key-life");
         let here = phones(&temp);
         let id = phone(&here, &temp);
         let folder = dir(&temp, &id);
-        let _authority = Authority::open(&folder).unwrap();
+        crate::certificates::make(&folder).unwrap();
         let key = fs::read(folder.join(KEY_FILE)).unwrap();
 
         let to = temp.0.join("Snake phone.nemu");
@@ -790,7 +790,7 @@ mod tests {
         let imported = other.import(&to, "Elsewhere", true, None, false, &Progress::default()).unwrap();
         let imported_folder = dir(&elsewhere, &imported);
         assert!(!imported_folder.join(KEY_FILE).exists(), "the key does not travel");
-        let _new = Authority::open(&imported_folder).unwrap();
+        crate::certificates::make(&imported_folder).unwrap();
         let new_key = fs::read(imported_folder.join(KEY_FILE)).unwrap();
         assert_ne!(key, new_key, "another device makes its own key");
     }

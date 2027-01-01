@@ -563,6 +563,11 @@ impl Phone {
             recording: 0,
             notice: None,
         };
+        // The key is made on a thread of its own, so opening the phone never waits for it.
+        let settings = owner.settings().ok();
+        if settings.is_some_and(|s| s.https_proxy) && matches!(model.board, crate::model::Board::Rap(_)) {
+            Authority::spawn(storage.folder().to_path_buf());
+        }
         let [width, height] = model.display();
         let shared = Arc::new(Shared {
             status: Mutex::new(status),
@@ -583,15 +588,10 @@ impl Phone {
         });
         let (orders, inbox) = mpsc::channel();
         let storage = Arc::new(storage);
-        // The key is made here, while the phone is only opened, so that starting it is not held up.
-        let authority = matches!(model.board, crate::model::Board::Rap(_))
-            .then(|| Authority::open(storage.folder()).ok())
-            .flatten();
         let runner = Runner {
             model: RefCell::new(model.clone()),
             shared: shared.clone(),
             storage: storage.clone(),
-            authority,
             inbox,
             end: Cell::new(End::Nothing),
             carries: Cell::new(false),
@@ -745,6 +745,12 @@ impl Phone {
             }
             booted.clone()
         };
+        let was_on = booted.as_ref().is_some_and(|b| b.0.https_proxy);
+        if settings.https_proxy && !was_on && matches!(self.model.board, crate::model::Board::Rap(_)) {
+            if let Some(storage) = self.storage.lock().unwrap().as_ref() {
+                Authority::spawn(storage.folder().to_path_buf());
+            }
+        }
         let other = booted.is_some_and(|b| b.0 != *settings || Some(&*b.1) != model);
         self.shared.update(|s| s.needs_restart = other && s.state.on());
     }
@@ -1009,8 +1015,6 @@ struct Runner {
     model: RefCell<Arc<Model>>,
     shared: Arc<Shared>,
     storage: Arc<Storage>,
-    /// Nemu's own certificate authority, if this phone's model has a store for roots.
-    authority: Option<Authority>,
     inbox: Receiver<Order>,
     /// Where the user has plugged in the cable.
     end: Cell<End>,
@@ -1216,7 +1220,7 @@ impl Runner {
 
     /// Put Nemu's own root into the phone while it is off, in place of an older one of ours.
     fn add_root(&self, saved: &mut Saved) {
-        let Some(authority) = &self.authority else { return };
+        let Ok(Some(authority)) = Authority::load(self.storage.folder()) else { return };
         let Ok(record) = authority.record() else { return };
         let certificate = authority.certificate();
         let mut flash: Arc<[u8]> = saved.flash.clone().into();

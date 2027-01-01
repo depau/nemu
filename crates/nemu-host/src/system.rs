@@ -38,6 +38,16 @@ mod its {
     pub(crate) fn now() -> chrono::DateTime<chrono::FixedOffset> {
         chrono::Local::now().fixed_offset()
     }
+
+    /// Make the calling thread as unimportant as the system allows.
+    #[cfg(unix)]
+    pub(crate) fn low_priority() {
+        // SAFETY: it only changes the priority of this thread.
+        unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 19); }
+    }
+
+    #[cfg(not(unix))]
+    pub(crate) fn low_priority() {}
 }
 
 /// There is only one process with these files: the page sees to that.
@@ -92,6 +102,8 @@ mod its {
         let zone = chrono::FixedOffset::east_opt(unsafe { time_zone() });
         chrono::Utc::now().with_timezone(&zone.unwrap_or(chrono::Utc.fix()))
     }
+
+    pub(crate) fn low_priority() {}
 
     use chrono::Offset;
 }
