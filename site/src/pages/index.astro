@@ -2,24 +2,24 @@
 import { getImage } from 'astro:assets'
 import picture2700 from '../../../docs/pictures/2700-classic.png'
 import picture3310 from '../../../docs/pictures/3310.png'
-import picture3330 from '../../../docs/pictures/3330.png'
 import picture3410 from '../../../docs/pictures/3410.png'
+import picture5130 from '../../../docs/pictures/5130.png'
 import picture8210 from '../../../docs/pictures/8210.png'
 import Page from '../layouts/Page.astro'
 import { phones } from '../phones.js'
 import { file } from '../release.js'
 
-const [p3310, p3410, p2700, p8210, p3330] = await Promise.all([picture3310, picture3410, picture2700, picture8210, picture3330].map(src => getImage({ src, format: 'webp' })))
+const [p3310, p3410, p2700, p8210, p5130] = await Promise.all([picture3310, picture3410, picture2700, picture8210, picture5130].map(src => getImage({ src, format: 'webp' })))
 
 // Each with the phones that have it, if not all do. See `can` in crates/nemu-host/src/model.rs.
 const works = [
-  ['Together', [['Calls between phones on one device'], ['Texts and picture messages'], ['Texts to your other devices'], ['Real texts with your SIM card', 'on Android'], ['Photo messages', '2700'], ['Bluetooth between phones', '2700']]],
-  ['Online', [['Internet', '2700, 3410'], ['Nemu’s own home page', '2700, 3410'], ['Games and themes to download', '2700'], ['FM radio with internet stations', '2700']]],
-  ['Real things', [['Bluetooth with real phones', '2700'], ['USB cable to a real computer', '2700'], ['Camera and microphone', '2700'], ['Headset', '2700'], ['Vibration', 'on Android'], ['Game controller']]],
-  ['On the phone', [['Java apps and games you add', '2700, 3410'], ['Memory card', '2700'], ['Files and music', '2700'], ['Ringing tones from a piano', 'not 2700']]],
+  ['Together', [['Calls between phones on one device'], ['Texts and picture messages'], ['Texts to your other devices'], ['Real texts with your SIM card', 'on Android'], ['Photo messages', '2700, 5130'], ['Bluetooth between phones', '2700, 5130'], ['Infrared, also Snake for two', '8210']]],
+  ['Online', [['Internet', '2700, 3410, 5130'], ['Nemu’s own home page', '2700, 3410, 5130'], ['Games and themes to download', '2700, 5130'], ['FM radio with internet stations', '2700, 5130']]],
+  ['Real things', [['Bluetooth with real phones', '2700'], ['USB cable to a real computer', '2700, 5130'], ['Camera and microphone', '2700, 5130'], ['Headset', '2700, 5130'], ['Vibration', 'on Android'], ['Game controller']]],
+  ['On the phone', [['Java apps and games you add', '2700, 3410, 5130'], ['Memory card', '2700, 5130'], ['Files and music', '2700, 5130'], ['Ringing tones from a piano', 'not 2700 or 5130']]],
   ['Around it', [['Snapshots to save and go back'], ['Other skins'], ['Pictures and videos of the display'], ['Battery like your device', 'on Android'], ['Clock that keeps time']]],
 ]
-// Not yet: ['Hidden features of the firmware'] on the phone, ['Infrared', '8210'] among the real things.
+// Not yet: ['Hidden features of the firmware'] on the phone.
 ---
 <Page title="Nemu - Nokia emulator" description="Nemu runs the real software of classic and S40 Nokia phones on your phone or computer. Free and open source." skip={['#get', 'Skip to the downloads']}>
 <!-- The phones on this page are Nemu's own pictures, cut out of their black ground here. The drawings around them are in art/. -->
@@ -77,8 +77,8 @@ const works = [
   <ul>
     <li><a href="specs/?phone=nsm3"><svg viewBox="0 0 148 148" preserveAspectRatio="xMidYMin meet" aria-hidden="true"><image href={p8210.src} x="22" y="16" width="104"/></svg><div><h3><span>Nokia 8210</span><i></i>1999</h3><p>The small one, with volume keys at its side.</p></div></a></li>
     <li><a href="specs/?phone=nhm5"><svg viewBox="0 0 148 148" preserveAspectRatio="xMidYMin meet" aria-hidden="true"><use href="#p3310" x="22" y="16" width="104" height="247.9"/></svg><div><h3><span>Nokia 3310</span><i></i>2000</h3><p>One colour, 84 by 48 dots, and its own composer.</p></div></a></li>
-    <li><a href="specs/?phone=nhm6"><svg viewBox="0 0 148 148" preserveAspectRatio="xMidYMin meet" aria-hidden="true"><image href={p3330.src} x="22" y="16" width="104"/></svg><div><h3><span>Nokia 3330</span><i></i>2001</h3><p>Like the 3310, with Bumper as its fifth game.</p></div></a></li>
     <li><a href="specs/?phone=nhm2"><svg viewBox="0 0 148 148" preserveAspectRatio="xMidYMin meet" aria-hidden="true"><use href="#p3410" x="22" y="16" width="104" height="247.1"/></svg><div><h3><span>Nokia 3410</span><i></i>2002</h3><p>Five games, an editor for picture messages, and room for your own Java apps.</p></div></a></li>
+    <li><a href="specs/?phone=rm495"><svg viewBox="0 0 148 148" preserveAspectRatio="xMidYMin meet" aria-hidden="true"><image href={p5130.src} x="22" y="16" width="104"/></svg><div><h3><span>Nokia 5130</span><i></i>2009</h3><p>Music keys at its side, a player, and FM radio.</p></div></a></li>
     <li><a href="specs/?phone=rm561"><svg viewBox="0 0 148 148" preserveAspectRatio="xMidYMin meet" aria-hidden="true"><use href="#p2700" x="22" y="16" width="104" height="246.9"/></svg><div><h3><span>Nokia 2700 classic</span><i></i>2009</h3><p>Colour, Snake III, a camera, a memory card, Bluetooth and the internet.</p></div></a></li>
     <li><a class="every" href="specs/"><svg viewBox="0 0 148 148" aria-hidden="true"><path d="M44 74h58M78 48l26 26-26 26" fill="none" stroke="#6d3620" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/></svg><div><h3><span>All {phones.length} phones</span></h3><p>Tech specs in detail. You can also open a KDL file of your own there.</p></div></a></li>
   </ul>
