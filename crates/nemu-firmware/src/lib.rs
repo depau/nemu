@@ -4,6 +4,7 @@
 //! Users supply firmware; nothing is downloaded or shipped here.
 
 mod about;
+mod authorities;
 mod dct3;
 mod fpsx;
 mod fat16;
@@ -13,6 +14,7 @@ mod service;
 mod vpl;
 
 pub use about::{about_file, about_flash, About, Part};
+pub use authorities::add_authority;
 pub use dct3::{about_fls, is_fls, load_fls, Dct3Error};
 pub use games::games;
 pub use languages::languages;

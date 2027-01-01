@@ -20,6 +20,7 @@ pub(crate) struct Entry {
     pub folder: bool,
     pub cluster: u16,
     pub size: usize,
+    pub at: usize,
 }
 
 fn half(bytes: &[u8], at: usize) -> usize {
@@ -68,7 +69,7 @@ impl<'a> Files<'a> {
 
 pub(crate) fn entries(folder: &[u8]) -> Vec<Entry> {
     let (mut all, mut long) = (Vec::new(), String::new());
-    for e in folder.chunks_exact(32).take_while(|e| e[0] != 0) {
+    for (at, e) in folder.chunks_exact(32).enumerate().take_while(|(_, e)| e[0] != 0) {
         if e[11] == 0x0F {
             let letters = [&e[1..11], &e[14..26], &e[28..32]].concat();
             let letters: Vec<_> = letters.chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
@@ -78,8 +79,177 @@ pub(crate) fn entries(folder: &[u8]) -> Vec<Entry> {
         let name = std::mem::take(&mut long);
         if !matches!(e[0], 0xE5 | b'.') && e[11] & 8 == 0 {
             let size = u32::from_le_bytes([e[28], e[29], e[30], e[31]]) as usize;
-            all.push(Entry { name, folder: e[11] & 16 != 0, cluster: half(e, 26) as u16, size });
+            all.push(Entry { name, folder: e[11] & 16 != 0, cluster: half(e, 26) as u16, size, at: at * 32 });
         }
     }
     all
+}
+
+struct Directory {
+    bytes: Vec<u8>,
+    sectors: Vec<usize>,
+}
+
+pub(crate) type Changes = Vec<(usize, [u8; SECTOR])>;
+
+impl Files<'_> {
+    fn chain(&self, mut cluster: u16) -> Option<Vec<u16>> {
+        let mut chain = Vec::new();
+        if cluster == 0 { return Some(chain); }
+        while (2..0xFFF0).contains(&cluster) {
+            if chain.len() * self.cluster * SECTOR >= LONGEST { return None; }
+            chain.push(cluster);
+            cluster = half(self.sector(self.table + usize::from(cluster) / 256), usize::from(cluster) % 256 * 2) as u16;
+        }
+        (cluster >= 0xFFF8).then_some(chain)
+    }
+
+    fn directory(&self, path: &[&str]) -> Option<Directory> {
+        let mut directory = Directory { bytes: self.root(), sectors: (self.root..self.data).collect() };
+        for part in path {
+            let entry = entries(&directory.bytes).into_iter().find(|e| e.folder && e.name.eq_ignore_ascii_case(part))?;
+            let sectors: Vec<usize> = self.chain(entry.cluster)?.into_iter().flat_map(|c| {
+                let first = self.data + (usize::from(c) - 2) * self.cluster;
+                first..first + self.cluster
+            }).collect();
+            let bytes = sectors.iter().flat_map(|n| self.sector(*n)).copied().collect();
+            directory = Directory { bytes, sectors };
+        }
+        Some(directory)
+    }
+
+    pub fn file(&self, path: &[&str]) -> Option<Vec<u8>> {
+        let (name, folders) = path.split_last()?;
+        let directory = self.directory(folders)?;
+        let entry = entries(&directory.bytes).into_iter().find(|e| !e.folder && e.name.eq_ignore_ascii_case(name))?;
+        self.chain(entry.cluster)?;
+        let mut data = self.read(entry.cluster);
+        if data.len() < entry.size { return None; }
+        data.truncate(entry.size);
+        Some(data)
+    }
+
+    /// Plan every change before touching flash. Reuse only mapped, free clusters: no new
+    /// translation-layer erase blocks or firmware filesystem journals are manufactured.
+    pub fn replace(&self, path: &[&str], updates: &[(&str, &[u8])]) -> Option<Changes> {
+        let boot = self.sector(0);
+        if &boot[54..62] != b"FAT16   " || !(1..=2).contains(&boot[16]) { return None; }
+        let mut directory = self.directory(path)?;
+        let template_entry = entries(&directory.bytes).into_iter().find(|e| !e.folder)?;
+        let template: [u8; 32] = directory.bytes.get(template_entry.at..template_entry.at + 32)?.try_into().ok()?;
+        let mut plan = Plan { files: self, sectors: std::collections::BTreeMap::new(), next_free: 2 };
+        for (name, data) in updates {
+            if data.len() > LONGEST { return None; }
+            let entry = entries(&directory.bytes).into_iter().find(|e| !e.folder && e.name.eq_ignore_ascii_case(name));
+            let (at, old_cluster) = match entry {
+                Some(entry) => (entry.at, entry.cluster),
+                None => (insert(&mut directory.bytes, name, template)?, 0),
+            };
+            let mut chain = self.chain(old_cluster)?;
+            let wanted = data.len().div_ceil(self.cluster * SECTOR);
+            for &cluster in chain.iter().skip(wanted) { plan.fat(cluster, 0)?; }
+            chain.truncate(wanted);
+            while chain.len() < wanted { chain.push(plan.allocate()?); }
+            for (i, &cluster) in chain.iter().enumerate() {
+                plan.fat(cluster, chain.get(i + 1).copied().unwrap_or(0xFFFF))?;
+                for sector in 0..self.cluster {
+                    let logical = self.data + (usize::from(cluster) - 2) * self.cluster + sector;
+                    let first = (i * self.cluster + sector) * SECTOR;
+                    let end = (first + SECTOR).min(data.len());
+                    let to = plan.edit(logical)?;
+                    to.fill(0);
+                    if first < end { to[..end - first].copy_from_slice(&data[first..end]); }
+                }
+            }
+            directory.bytes[at + 26..at + 28].copy_from_slice(&chain.first().copied().unwrap_or(0).to_le_bytes());
+            directory.bytes[at + 28..at + 32].copy_from_slice(&(data.len() as u32).to_le_bytes());
+        }
+        for (&logical, bytes) in directory.sectors.iter().zip(directory.bytes.chunks_exact(SECTOR)) {
+            if self.sector(logical) != bytes { plan.edit(logical)?.copy_from_slice(bytes); }
+        }
+        Some(plan.sectors.into_iter().map(|(logical, bytes)| (self.sectors[logical], bytes)).collect())
+    }
+}
+
+struct Plan<'f, 'a> {
+    files: &'f Files<'a>,
+    sectors: std::collections::BTreeMap<usize, [u8; SECTOR]>,
+    next_free: u16,
+}
+
+impl Plan<'_, '_> {
+    fn edit(&mut self, logical: usize) -> Option<&mut [u8; SECTOR]> {
+        let at = *self.files.sectors.get(logical)?;
+        self.files.flash.get(at..at.checked_add(SECTOR)?)?;
+        Some(self.sectors.entry(logical).or_insert_with(|| {
+            let mut bytes = [0; SECTOR];
+            bytes.copy_from_slice(self.files.sector(logical));
+            bytes
+        }))
+    }
+
+    fn fat(&mut self, cluster: u16, value: u16) -> Option<()> {
+        let copies = self.files.sector(0)[16];
+        let length = half(self.files.sector(0), 22);
+        for copy in 0..usize::from(copies) {
+            let sector = self.files.table + copy * length + usize::from(cluster) / 256;
+            let at = usize::from(cluster) % 256 * 2;
+            self.edit(sector)?[at..at + 2].copy_from_slice(&value.to_le_bytes());
+        }
+        Some(())
+    }
+
+    fn allocate(&mut self) -> Option<u16> {
+        let total = half(self.files.sector(0), 19);
+        let clusters = total.checked_sub(self.files.data)? / self.files.cluster;
+        while usize::from(self.next_free) < clusters + 2 && self.next_free < 0xFFF0 {
+            let cluster = self.next_free;
+            self.next_free += 1;
+            if half(self.files.sector(self.files.table + usize::from(cluster) / 256), usize::from(cluster) % 256 * 2) != 0 { continue; }
+            let first = self.files.data + (usize::from(cluster) - 2) * self.files.cluster;
+            if !(first..first + self.files.cluster).all(|n| self.files.sectors.get(n).is_some_and(|at| *at != ABSENT)) { continue; }
+            return Some(cluster);
+        }
+        None
+    }
+}
+
+fn insert(folder: &mut [u8], name: &str, template: [u8; 32]) -> Option<usize> {
+    let mut letters: Vec<u16> = name.encode_utf16().collect();
+    if letters.is_empty() || letters.len() > 255 { return None; }
+    letters.push(0);
+    let long = letters.len().div_ceil(13);
+    letters.resize(long * 13, 0xFFFF);
+    let end = folder.chunks_exact(32).position(|e| e[0] == 0).unwrap_or(folder.len() / 32);
+    let mut available = 0;
+    let mut position = None;
+    for (i, entry) in folder.chunks_exact(32).enumerate() {
+        available = if i >= end || entry[0] == 0xE5 { available + 1 } else { 0 };
+        if available == long + 1 { position = Some((i - long) * 32); break; }
+    }
+    let position = position?;
+    let short = (0..100).find_map(|n| {
+        let candidate = format!("NEMUCA{n:02}CER");
+        (!folder.chunks_exact(32).take(end).any(|e| e[..11] == *candidate.as_bytes()))
+            .then(|| candidate.into_bytes())
+    })?;
+    let checksum = short.iter().fold(0u8, |sum, b| sum.rotate_right(1).wrapping_add(*b));
+    for n in 0..long {
+        let order = long - n;
+        let mut entry = [0; 32];
+        entry[0] = order as u8 | if n == 0 { 0x40 } else { 0 };
+        entry[11] = 0x0F;
+        entry[13] = checksum;
+        for (at, letter) in [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30].into_iter()
+            .zip(letters[(order - 1) * 13..order * 13].iter()) {
+            entry[at..at + 2].copy_from_slice(&letter.to_le_bytes());
+        }
+        folder[position + n * 32..position + (n + 1) * 32].copy_from_slice(&entry);
+    }
+    let at = position + long * 32;
+    folder[at..at + 32].copy_from_slice(&template);
+    folder[at..at + 11].copy_from_slice(&short);
+    folder[at + 11] = 0x20;
+    if at / 32 >= end && at + 32 < folder.len() { folder[at + 32] = 0; }
+    Some(at)
 }
