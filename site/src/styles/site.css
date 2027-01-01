@@ -154,6 +154,7 @@ td svg.yes { stroke: var(--forest) }
 
 .more { display: grid; grid-template-columns: 1fr 1fr; gap: 80px; padding: 64px var(--side) 70px }
 .more h2 { margin-bottom: 12px; font-size: 38px }
+.more p:last-child a { display: inline; margin: 0 }
 .more a { display: inline-flex; align-items: center; min-height: 48px; margin-right: 26px }
 
 /* ---- No such page ---- */
