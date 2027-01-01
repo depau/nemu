@@ -117,7 +117,7 @@ def flatten_icon(svg_text):
     for match in re.finditer(r"<path\s+([^>]*?)/>", svg_text, re.S):
         attrs = dict(re.findall(r'([\w-]+)="([^"]*)"', match.group(1), re.S))
         raw[attrs["id"]] = attrs
-    outer = (0.5, 0, 0, 0.5, -32, 15.25)
+    outer = (0.4, 0, 0, 0.4, -14.8, 23)
     a1, b1, c1, d1, e1, f1 = outer
     a2, b2, c2, d2, e2, f2 = (1.1581901, 0.08218036, -0.08271625, 1.1657426, -13.235881, -8.3864949)
     inner = (
