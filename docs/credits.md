@@ -354,6 +354,23 @@ No code of these projects is in Nemu. What it knows from them is named where it 
 - What: dimensions and a separate promotional-cover reference, not the silver colour sample
 - Shared artwork: Nemu's 3310 geometry, Liberation Sans outlines (OFL-1.1) and the existing public-domain wordmark source; see `docs/design/nhm5.md`
 
+### Nokia 8210 skin references
+
+- Visited: 2027-01-01
+- Nokia, *8210 User's guide*, 9352346 issue 4, ©2000, pp. 11–12: https://www.telefonguru.hu/manuals/nokia_8210_en.pdf
+- Nokia, *NSM-3 System Module RM7L*, issue 1, December 1999, first schematic preview: https://elektrotanya.com/nokia_8210_nsm-3.pdf/download.html
+- Licence: copyright Nokia, all rights reserved; control facts and model identity only, no drawings copied
+- Mobile Phone Museum: https://www.mobilephonemuseum.com/phone-detail/nokia-8210
+- Licence: no open licence stated; all rights reserved, photographer not named
+- What: front proportions and materials of `docs/design/nsm3.svg`, drawn independently
+- The Nokia Collection: https://nokiacollection.com/phone/nokia-8210/
+- Licence: CC-BY-4.0, photographs credited to The Nokia Collection
+- What: blue-cover material and key arrangement cross-check; the pictured operator branding is not reproduced
+- GSMArena: https://www.gsmarena.com/nokia_8210-19.php
+- Licence: copyright GSMArena, no open licence stated
+- What: external dimensions, with uncertainty recorded in `docs/design/nsm3.md`
+- Legends: Liberation Sans Regular (OFL-1.1); wordmark source as already credited for `nhm5.svg`
+
 ### LegacyProxy
 
 - Link: https://github.com/zenwheel/legacyproxy
