@@ -33,7 +33,7 @@ fn a_wrong_profile_is_refused_with_the_reason_and_the_line() {
         ("size=0x4000000", "size=0x5000000", "`size` and `erase-block-size` must be powers of 2 <- component \"nor-flash\" evidence=\"H\" size=0x5000000 {"),
         ("\"hash\"", "", "`keys` needs 20 value(s), not 19 <- keys \\"),
         ("\"hash\"", "\"star\"", "there are two keys `star` <- keys \\"),
-        ("\"hash\"", "\"pound\"", "Nemu does not know the key `pound`. There are 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, star, hash, up, down, left, right, centre, soft_left, soft_right, call, end, menu, clear, power <- keys \\"),
+        ("\"hash\"", "\"pound\"", &format!("Nemu does not know the key `pound`. There are {} <- keys \\", nemu_profile::KEYS.join(", "))),
         ("detect-pin 0x2E", "detect-pin 0x20", "the pins of the rows, the columns and the card slot must all be different <- column-pins 0x27 0x28 0x29 0x2A"),
         ("0xF0100000", "0xF0100001", "`program-va` must be a multiple of 0x1000 <- program-va 0xF0100001 evidence=\"H\""),
         ("address=0x60", "address=0x32", "there are two I2C chips at the address 0x32 <- component \"i2c-chip\" id=\"tpa6130a2\" address=0x32 evidence=\"H\" {"),
