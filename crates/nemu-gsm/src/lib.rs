@@ -32,6 +32,8 @@ mod link;
 mod messages;
 mod operator;
 mod packet;
+pub mod ppp;
+pub mod rlp;
 pub mod smart;
 pub mod text;
 pub mod mms;
@@ -115,6 +117,10 @@ pub enum Channel {
     Sacch,
     /// The one for packets.
     Packet,
+    /// The one of a call of data, for the frames of its data. Not saved, see
+    /// [`without_traffic`].
+    #[serde(skip)]
+    Tch,
 }
 
 /// What the phone's receiver is tuned to.
@@ -150,7 +156,7 @@ pub struct Cell {
     /// The first frame that was not looked at yet.
     frame: u64,
     /// The parts of the system information the phone wants, one bit for each of the 8 groups of
-    /// frames; the highest is the first. On a channel of its own: 1 if that is the one for speech.
+    /// frames; the highest is the first. On a channel of its own: 1 if that is the one for speech or data.
     wanted: u8,
     /// Assignments, and the first frame at which each may be complete.
     assignments: VecDeque<(u64, Block)>,
@@ -163,6 +169,10 @@ pub struct Cell {
     sent: Option<Sent>,
     /// The start page for the operator's message with the settings, until the phone is there.
     page: Option<String>,
+    /// That message is the kind for old phones, see [`Cell::send_browser_settings`]. Not saved, as
+    /// [`Cell::disconnect`] forgets the message.
+    #[serde(skip)]
+    old: bool,
     /// So many of the first messages in `texts` are the operator's.
     settings: usize,
     /// Text messages that the phone does not have yet.
@@ -189,7 +199,15 @@ pub struct Cell {
     registered: bool,
     /// The time of day, as seconds since 1970 in UTC, at a guest time; and the time zone.
     clock: Option<(Time, u64, i8)>,
+    #[serde(serialize_with = "without_traffic")]
     events: VecDeque<Event>,
+}
+
+/// What waits on a traffic channel is not saved: [`Cell::disconnect`] drops all events.
+fn without_traffic<S: serde::Serializer>(events: &VecDeque<Event>, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(events.iter().filter(|event| {
+        !matches!(event, Event::Turn(Channel::Tch))
+    }))
 }
 
 #[cfg(feature = "snapshot-schema")]
@@ -213,6 +231,7 @@ impl Cell {
             link: Link::default(),
             mail: None,
             page: None,
+            old: false,
             takes_texts: false,
             sent: None,
             settings: 0,
@@ -248,7 +267,7 @@ impl Cell {
         let Self {
             network, clock, registered, identity, takes_texts, takes_calls, call,
             tuned, frame, link, wanted, assignments: _, mail: _, sent: _,
-            page: _, settings: _, texts: _, delivered: _, ends: _, ready: _,
+            page: _, old: _, settings: _, texts: _, delivered: _, ends: _, ready: _,
             call_events: _, called: _, packets: _, gprs, asked: _, events: _,
         } = self;
         let had_call = call.is_some();
@@ -331,6 +350,11 @@ impl Cell {
         self.wanted = groups;
     }
 
+    /// Is the phone on the channel of a call of data, whose information goes in RLP frames?
+    pub fn data_call(&self) -> bool {
+        self.on_traffic() && self.call.as_ref().is_some_and(|call| call.data)
+    }
+
     /// The content of a synchronisation burst.
     pub fn sync_burst(frame: u32) -> [u8; 4] {
         messages::sync_burst(frame)
@@ -381,12 +405,19 @@ impl Cell {
     /// Send the phone the settings for its data connection, with this start page for the
     /// browser. The phone tells its user, who can save them.
     pub fn send_settings(&mut self, page: &str) {
-        self.page = Some(page.into());
+        (self.page, self.old) = (Some(page.into()), false);
     }
 
     /// Is there a message that the phone has not received yet?
     pub fn is_sending(&self) -> bool {
         self.page.is_some() || self.settings > 0
+    }
+
+    /// Bring the phone the "browser settings" of the OTA settings specification, the way a
+    /// network gives them to phones too old for the other document. It asks its user before it
+    /// saves them.
+    pub fn send_browser_settings(&mut self, page: &str) {
+        (self.page, self.old) = (Some(page.into()), true);
     }
 
     /// Let phones send text messages. The caller then has to look at [`Cell::take_sent`].
@@ -443,27 +474,29 @@ impl Cell {
         self.call = Some(Call::from(from));
     }
 
-    /// Give the call a channel for speech when it is time: to be called after [`Cell::from_phone`], by a
+    /// Give the call a channel for speech, or for its data, when it is time: to be called after [`Cell::from_phone`], by a
     /// family that knows [`Cell::change_channel`]. Without one the phones of DCT3 count no call as answered.
-    pub fn assign_speech(&mut self) {
-        if self.call.as_mut().is_some_and(Call::wants_speech) {
-            self.link.send(messages::speech());
+    pub fn assign_channel(&mut self) {
+        if let Some(call) = self.call.as_mut().filter(|call| call.goes_on()) {
+            if call.wants_channel() {
+                self.link.send(messages::traffic_channel(call.data));
+            }
         }
     }
 
-    /// The phone goes to the channel for speech that its call got, or back to the SDCCH. Its messages go on
-    /// there, for both as [`Channel::Sdcch`] and in the same frames. There is no speech in it.
-    pub fn change_channel(&mut self, now: Time, speech: bool) {
+    /// The phone goes to the channel for speech or data that its call got, or back to the SDCCH. Its messages go
+    /// on there, for all as [`Channel::Sdcch`], and for speech in the same frames. There is no speech in it.
+    pub fn change_channel(&mut self, now: Time, traffic: bool) {
         if self.tuned == Tuned::Dedicated {
-            self.wanted = speech.into();
+            self.wanted = traffic.into();
             self.frame = frames(now) + 1;
             self.events.clear();
             self.link = std::mem::take(&mut self.link).moved();
         }
     }
 
-    /// Is the phone on the channel for speech?
-    pub fn on_speech(&self) -> bool {
+    /// Is the phone on the channel for speech or data?
+    pub fn on_traffic(&self) -> bool {
         self.tuned == Tuned::Dedicated && self.wanted != 0
     }
 
@@ -569,7 +602,11 @@ impl Cell {
             return false;
         }
         if let Some(page) = self.page.take() {
-            let settings = operator::settings(self.network.name(), &page, self.identity.get(1..).unwrap_or_default());
+            let settings = if self.old {
+                vec![operator::browser(&page)]
+            } else {
+                operator::settings(self.network.name(), &page, self.identity.get(1..).unwrap_or_default())
+            };
             self.texts.drain(..self.settings); // those of an earlier page
             self.settings = settings.len();
             settings.into_iter().rev().for_each(|part| self.texts.push_front(part));
@@ -649,6 +686,23 @@ impl Cell {
                 };
                 (Channel::Sdcch, link.to_phone())
             }
+            // The traffic channel of a call of data: a 26-frame multiframe turns every
+            // 120 ms. Its twelfth frame carries the slow information, and the frames
+            // between the blocks carry the call's signalling: a block every four.
+            (Tuned::Dedicated, 12) if self.data_call() => {
+                return self.events.push_back(Event::Block { channel: Channel::Sacch, frame: last, data: self.network.slow_information((self.frame / 26) as u32) });
+            }
+            (Tuned::Dedicated, place) if self.data_call() && matches!(place, 0 | 4 | 8 | 16 | 20 | 24) => {
+                self.events.push_back(Event::Turn(Channel::Tch));
+                let link = match &mut self.mail {
+                    Some(mail) if !self.link.replies() && !mail.link.quiet() => &mut mail.link,
+                    _ => &mut self.link,
+                };
+                if !link.quiet() {
+                    return self.events.push_back(Event::Block { channel: Channel::Sdcch, frame: last, data: link.to_phone() });
+                }
+                return;
+            }
             (Tuned::Dedicated, 46) if group % 2 == 0 => (Channel::Sacch, self.network.slow_information(group / 2)),
             (Tuned::Dedicated, 36) => return self.events.push_back(Event::Turn(Channel::Sdcch)),
             (Tuned::Dedicated, 5) if group % 2 == 1 => return self.events.push_back(Event::Turn(Channel::Sacch)),
@@ -677,6 +731,13 @@ impl Cell {
                 let setup = self.call.as_mut().and_then(Call::arrives);
                 return setup.into_iter().for_each(|setup| self.link.send(setup));
             }
+            // the phone has taken the traffic channel of its call: the other side is on it
+            (messages::RR, 0x29, _) if self.data_call() => {
+                if let Some(connect) = self.call.as_ref().map(Call::other_answers) {
+                    self.link.send(connect);
+                }
+                return;
+            }
             (messages::RR, 0x27, _) if !self.texts.is_empty() => {
                 self.mail = Some(Mail::bringing(&self.texts[0]));
                 self.ends = Some(self.frame + PATIENCE);
@@ -697,7 +758,7 @@ impl Cell {
             (messages::MM, 0x24, [service, ..]) if service & 0xF == 1 => {
                 return self.link.send(messages::ACCEPTED.to_vec());
             }
-            (messages::CC, 0x05, _) if self.takes_calls && self.call.is_none() => {
+            (messages::CC, 0x05, _) if (self.takes_calls || calls::data(body)) && self.call.is_none() => {
                 if let Some((call, next)) = Call::to(*protocol, body) {
                     self.call = Some(call);
                     return self.follow_call(next);

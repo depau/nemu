@@ -195,10 +195,11 @@ pub(crate) fn assignment(reference: u8, frame: u32) -> Block {
     immediate(0, 0x20, burst(reference, frame), &[])
 }
 
-/// Assignment of a channel for speech at full rate, in time slot 1.
-pub(crate) fn speech() -> Vec<u8> {
+/// Assignment of a channel at full rate, in time slot 1: for speech, or for data at 9600 bits a second. Its
+/// mode is the element 0x63, TS 44.018 10.5.2.6.
+pub(crate) fn traffic_channel(data: bool) -> Vec<u8> {
     let [high, low] = place();
-    vec![RR, 0x2E, 0x09, high, low, 5, 0x63, 1]
+    vec![RR, 0x2E, 0x09, high, low, 5, 0x63, if data { 3 } else { 1 }]
 }
 
 /// Immediate assignment of a flow from the phone.

@@ -148,7 +148,7 @@ fn system_information_forbids_emergency_calls_and_comes_when_wanted() {
     };
     assert_eq!(kinds(p.listen(8 * 51)), [0x19, 0x1A, 0x1B, 0x1C, 0x00, 0x1A, 0x1B, 0x1C]);
     p.cell.tune(p.now, Tuned::Common);
-    assert_eq!(kinds(p.listen(8 * 51)), []);
+    assert_eq!(kinds(p.listen(8 * 51)), [0u8; 0]);
     p.cell.want_broadcast(0b0010_0001);
     assert_eq!(kinds(p.listen(8 * 51)), [0x1B, 0x1C]);
 }
@@ -654,6 +654,21 @@ fn a_phone_sends_text_messages() {
     assert_eq!(releases.count(), 1, "after the last one");
 }
 
+/// The network answers a call of data itself, also where nobody takes calls: the phones of
+/// others hear nothing of it.
+#[test]
+fn a_call_of_data_is_for_the_network() {
+    let mut p = Phone::new(0);
+    p.call(&REGISTER);
+    p.hear();
+    p.call(&[&[5, 0x24, 0x71], &WHO[..]].concat());
+    assert_eq!(p.say(link::frame(1, 0x03, &[], false)), link::frame(3, 0x00, &[5, 0x21], false));
+    let setup = [3, 0x45, 4, 7, 0xA2, 0x88, 0x81, 0x21, 0x15, 0x63, 0xA6, 0x5E, 3, 0x81, 0x36, 0x86];
+    assert_eq!(p.say_on(0, &mut (0, 1), &setup)[0], [0x83, 2]);
+    assert!(p.cell.call.as_ref().is_some_and(|call| call.data));
+    assert_eq!(p.cell.take_call(), None);
+}
+
 #[test]
 fn a_phone_calls_and_is_called() {
     let mut p = Phone::new(0);
@@ -728,14 +743,14 @@ fn a_call_goes_on_over_the_channel_for_speech() {
     let setup = [3, 5, 4, 1, 0xA0, 0x5E, 2, 0x81, 0x21];
     assert_eq!(p.say_on(0, &mut numbers, &setup), [[0x83, 2]]);
     assert_eq!(p.cell.take_call(), Some(CallEvent::Dials("12".into())));
-    p.cell.assign_speech();
-    p.cell.assign_speech();
+    p.cell.assign_channel();
+    p.cell.assign_channel();
     p.cell.other_rings();
     // it goes at once, without a confirmation
     let command = p.say(link::frame(3, numbers.1 << 5 | 1, &[], false));
     assert_eq!(command[3..11], [6, 0x2E, 9, 0x20, 20, 5, 0x63, 1]);
     p.cell.change_channel(p.now, true);
-    assert!(p.cell.on_speech() && p.cell.take_call().is_none());
+    assert!(p.cell.on_traffic() && p.cell.take_call().is_none());
     assert_eq!(p.say(link::frame(1, 0x3F, &[], false))[1], 0x73);
     let mut numbers = (0, 0);
     assert_eq!(p.say_on(0, &mut numbers, &[6, 0x29, 0]), [[0x83, 1]]);
@@ -743,7 +758,7 @@ fn a_call_goes_on_over_the_channel_for_speech() {
     assert_eq!(p.say_on(0, &mut numbers, &[]), [[0x83, 0x25, 2, 0xE2, 0x90]]);
     assert_eq!(p.say_on(0, &mut numbers, &[3, 0x2D]), [&[0x83, 0x2A][..], &messages::RELEASE]);
     p.cell.tune(p.now, Tuned::Common);
-    assert!(!p.cell.on_speech() && p.cell.can_call());
+    assert!(!p.cell.on_traffic() && p.cell.can_call());
 }
 
 #[test]
@@ -844,6 +859,7 @@ fn wireshark_agrees() {
             Channel::Bcch => 1,
             Channel::Ccch => 2,
             Channel::Sdcch => 7,
+            Channel::Tch => 8,
             Channel::Sacch => 0x87,
             Channel::Packet => 11,
         };
@@ -874,4 +890,16 @@ fn wireshark_agrees() {
     for name in ["Type 1", "Type 2", "Type 3", "Type 4", "Type 5", "Type 6", "Type 13", "PACKET_UPLINK_ACK_NACK", "PACKET_DOWNLINK_ASSIGNMENT", "GPRS DL DATA", "Immediate Assignment", "Location Updating Accept", "MM Information", "CM Service Accept", "Release Complete", "Channel Release"] {
         assert!(text.contains(name), "no {name}: {text}");
     }
+}
+
+/// A phone can be saved in a call of data: what waits on its traffic channel stays behind.
+#[test]
+fn saves_without_the_traffic_channel() {
+    let mut cell = Cell::new(Network::default());
+    cell.events = [
+        Event::Turn(Channel::Tch),
+        Event::Turn(Channel::Sdcch),
+    ].into();
+    let saved: Cell = serde_json::from_slice(&serde_json::to_vec(&cell).unwrap()).unwrap();
+    assert_eq!(saved.events, [Event::Turn(Channel::Sdcch)]);
 }

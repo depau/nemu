@@ -15,23 +15,24 @@ pub struct Pdu<'a> {
     pub body: &'a [u8],
 }
 
-/// A cursor whose every operation checks the remaining length.
-struct Bytes<'a>(&'a [u8]);
+/// A cursor over WSP data whose every operation checks the remaining length.
+pub struct Bytes<'a>(pub &'a [u8]);
 
 impl<'a> Bytes<'a> {
-    fn byte(&mut self) -> Option<u8> {
+    pub fn byte(&mut self) -> Option<u8> {
         let (&first, rest) = self.0.split_first()?;
         self.0 = rest;
         Some(first)
     }
 
-    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+    pub fn take(&mut self, n: usize) -> Option<&'a [u8]> {
         let (value, rest) = self.0.split_at_checked(n)?;
         self.0 = rest;
         Some(value)
     }
 
-    fn uint(&mut self) -> Option<usize> {
+    /// A `uintvar`.
+    pub fn uint(&mut self) -> Option<usize> {
         let mut n = 0usize;
         for _ in 0..5 {
             let b = self.byte()?;
@@ -41,7 +42,7 @@ impl<'a> Bytes<'a> {
         None
     }
 
-    fn text(&mut self) -> Option<&'a [u8]> {
+    pub fn text(&mut self) -> Option<&'a [u8]> {
         if self.0.first() == Some(&127) { self.byte()?; }
         let n = self.0.iter().position(|&b| b == 0)?;
         let value = self.take(n)?;
@@ -49,11 +50,12 @@ impl<'a> Bytes<'a> {
         Some(value)
     }
 
-    fn length(&mut self) -> Option<usize> {
+    pub fn length(&mut self) -> Option<usize> {
         match self.byte()? { 31 => self.uint(), n @ 0..=30 => Some(n.into()), _ => None }
     }
 
-    fn value(&mut self) -> Option<&'a [u8]> {
+    /// The value of a header, as it is.
+    pub fn value(&mut self) -> Option<&'a [u8]> {
         let before = self.0;
         match *before.first()? {
             0..=31 => { let n = self.length()?; self.take(n)?; }
@@ -176,7 +178,8 @@ fn string(value: &[u8]) -> Option<String> {
     decode(bytes.text()?, charset)
 }
 
-fn number(bytes: &mut Bytes<'_>) -> Option<u64> {
+/// An `Integer-value`.
+pub fn number(bytes: &mut Bytes<'_>) -> Option<u64> {
     match *bytes.0.first()? {
         128..=255 => Some(u64::from(bytes.byte()? & 127)),
         n @ 1..=8 => { bytes.byte()?; Some(bytes.take(n.into())?.iter().fold(0, |n, b| n * 256 + u64::from(*b))) }
@@ -238,11 +241,11 @@ fn part<'a>(headers: &[u8], data: &'a [u8]) -> Option<Part<'a>> {
     Some(Part { kind, name, data, text })
 }
 
-fn uint(out: &mut Vec<u8>, n: usize) {
+pub fn uint(out: &mut Vec<u8>, n: usize) {
     if n >= 128 { uint(out, n >> 7); if let Some(last) = out.last_mut() { *last |= 128; } }
     out.push((n & 127) as u8);
 }
-fn length(out: &mut Vec<u8>, n: usize) { if n <= 30 { out.push(n as u8); } else { out.push(31); uint(out, n); } }
+pub fn length(out: &mut Vec<u8>, n: usize) { if n <= 30 { out.push(n as u8); } else { out.push(31); uint(out, n); } }
 fn integer(out: &mut Vec<u8>, n: u64) {
     let bytes = n.to_be_bytes();
     let at = bytes.iter().position(|&b| b != 0).unwrap_or(7);

@@ -293,6 +293,7 @@ fn number(channel: Channel) -> u8 {
         Channel::Ccch => CCCH,
         Channel::Sdcch => SDCCH,
         Channel::Sacch => SACCH,
+        Channel::Tch => SDCCH, // this family has nothing that calls on one
         Channel::Packet => PDCH,
     }
 }

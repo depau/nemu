@@ -54,9 +54,12 @@ pub(crate) struct Call {
     /// The first octet of the network's messages: the phone's have the other top bit.
     protocol: u8,
     state: State,
-    /// It is time for a channel for speech. Only until [`Call::wants_speech`], right after the message.
+    /// It is time for a channel of its own. Only until [`Call::wants_channel`], right after the message.
     #[serde(skip)]
     silent: bool,
+    /// It carries data, not speech. Not saved, as such a call ends when the phone goes back.
+    #[serde(skip)]
+    pub(crate) data: bool,
 }
 
 #[cfg(feature = "snapshot-schema")]
@@ -91,6 +94,29 @@ fn cause_in(body: &[u8]) -> u8 {
     }
 }
 
+/// Does the "setup" ask for a call of data, the non-transparent kind whose frames cross the
+/// radio interface unchanged? That kind has a channel of its own for its traffic. TS 24.008
+/// 9.3.23: the capability of the carrier, octets 3 to 6c; the last one says whether the data
+/// crosses as it is, with only its errors corrected.
+pub(crate) fn data(body: &[u8]) -> bool {
+    let mut elements = body.iter();
+    while let Some(&element) = elements.next() {
+        if element & 0x80 != 0 {
+            continue; // one octet
+        }
+        let Some(&length) = elements.next() else { return false };
+        let mut content = elements.by_ref().take(length.into());
+        if element != 0x04 {
+            continue;
+        }
+        // The octets come in one line for anything that is not speech: 3, 4, 5, 6, 6a, 6b
+        // and then this one. Its bits 7 and 6 count from the lowest: 01 says
+        // non-transparent, the radio link protocol.
+        return content.nth(6).is_some_and(|c| c >> 5 & 0b11 == 0b01);
+    }
+    false
+}
+
 /// The number that a phone calls, from its "setup".
 fn called(mut body: &[u8]) -> Option<String> {
     while let [element, rest @ ..] = body {
@@ -113,13 +139,15 @@ fn called(mut body: &[u8]) -> Option<String> {
 impl Call {
     /// The network calls the phone.
     pub fn from(number: &str) -> Self {
-        Call { protocol: CC, state: State::Coming(number.into()), silent: false }
+        Call { protocol: CC, state: State::Coming(number.into()), silent: false, data: false }
     }
 
     /// The phone calls, with the content of its "setup". `None` = nothing that can be understood.
     pub fn to(protocol: u8, body: &[u8]) -> Option<(Self, Next)> {
-        let call = Call { protocol: protocol | 0x80, state: State::On, silent: true };
-        let next = Next { tell: Some(CallEvent::Dials(called(body)?)), ..says(vec![call.protocol, PROCEEDING]) };
+        let call = Call { protocol: protocol | 0x80, state: State::On, silent: true, data: data(body) };
+        let number = called(body)?;
+        // the network answers a call of data itself: it is for no other phone
+        let next = Next { tell: (!call.data).then_some(CallEvent::Dials(number)), ..says(vec![call.protocol, PROCEEDING]) };
         Some((call, next))
     }
 
@@ -128,8 +156,8 @@ impl Call {
         matches!(self.state, State::Coming(_))
     }
 
-    /// Is it time for a channel for speech? Only once.
-    pub fn wants_speech(&mut self) -> bool {
+    /// Is it time for a channel for speech, or for data? Only once.
+    pub fn wants_channel(&mut self) -> bool {
         std::mem::take(&mut self.silent)
     }
 
@@ -171,7 +199,7 @@ impl Call {
         if self.state == State::Ending && matches!(kind, ALERTING | CONNECT) {
             return Next::default();
         }
-        let over = |tell: u8| Some(CallEvent::Ends(tell)).filter(|_| self.state != State::Ending);
+        let over = |tell: u8| Some(CallEvent::Ends(tell)).filter(|_| self.state != State::Ending && !self.data);
         match kind {
             ALERTING => {
                 self.silent = true;
