@@ -7,7 +7,7 @@ set -e
 cd "$(dirname "$0")"
 OUT="$(pwd)/out"
 rm -rf "$OUT"
-mkdir -p "$OUT/stubs/src/javax/microedition/midlet" "$OUT/stubs/src/javax/microedition/lcdui"
+mkdir -p "$OUT/stubs/src/javax/microedition/midlet" "$OUT/stubs/src/javax/microedition/lcdui" "$OUT/stubcls" "$OUT/classes"
 
 # --- 1. the theme: a ZIP of a descriptor, a wallpaper and one icon. ---
 
@@ -29,14 +29,16 @@ def png(w, h, pixels):
         + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0))
         + chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b''))
 
-# The wallpaper: dark blue that fades to black, the phone's screen is 240 by 320.
-wall = png(240, 320, lambda x, y: (0x0A, 0x14, max(0x26 - y // 16, 0x08)))
+# The wallpaper: blue that gets darker downwards, the phone's screen is 240 by 320.
+wall = png(240, 320, lambda x, y: (0x10, 0x30, 0xC0 - y // 3))
 # The icon: 40 by 40, a filled green square.
 icon = png(40, 40, lambda x, y: (0x00, 0xC0, 0x60) if 4 < x < 36 and 4 < y < 36 else (0x00, 0x20, 0x10))
 
+# The version is the one of the format, not of this theme. With 1.0 the phone
+# takes the colours and leaves out every picture, without a message.
 descriptor = '''<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE theme PUBLIC "-//NOKIA//DTD THEME 2.0//EN" "theme.dtd">
-<theme name="First Change" version="1.0">
+<theme name="First Change" version="2.0">
 \t<colors
 \t\tdisplay="main"
 \t\tidle_font_color="0xffffff"
@@ -141,7 +143,7 @@ public class First extends MIDlet implements CommandListener {
 }
 EOF
 
-javac --release 8 -nowarn -d "$OUT/stubcls" $(find "$OUT/stubs/src" -name '*.java')
+javac -source 8 -target 8 -nowarn -d "$OUT/stubcls" $(find "$OUT/stubs/src" -name '*.java')
 javac -source 8 -target 8 -nowarn -classpath "$OUT/stubcls" -d "$OUT/classes" "$OUT/midlet-src/First.java"
 
 # The phone's Java is CLDC 1.1 and accepts older class files only. A current

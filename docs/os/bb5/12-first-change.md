@@ -16,7 +16,13 @@ The example build solves both for this small program, and names the real tool fo
 
 ## What you need
 
-The build script in [examples](examples/make-first-change.sh) needs `python3`, `javac` (release 8 or newer) and `jar`. It builds, with no other tools:
+The build script in [examples](examples/make-first-change.sh) needs `python3`, `javac` (release 8 or newer) and `jar`. Run it in the main folder of a copy of [Nemu's source](https://github.com/depau/nemu):
+
+```sh
+sh docs/os/bb5/examples/make-first-change.sh
+```
+
+It builds, with no other tools, in `docs/os/bb5/examples`:
 
 ```text
 out/first.nth      a theme, as the .nth of chapter Software
@@ -31,15 +37,15 @@ A `.nth` file is a ZIP with three members [H]. The build script makes each with 
 | Member | What it is |
 |---|---|
 | `theme_descriptor.xml` | the settings, and the names of the other members |
-| `wallpaper.png` | the standby background, 240 by 320 pixels |
-| `icon.png` | one menu icon, 40 by 40 pixels |
+| `wallpaper.png` | the background of the home screen, 240 by 320 pixels, blue |
+| `icon.png` | the icon of Apps. in the menu, 40 by 40 pixels, a green square |
 
 The descriptor is small. This is the whole one of the example:
 
 ```text
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE theme PUBLIC "-//NOKIA//DTD THEME 2.0//EN" "theme.dtd">
-<theme name="First Change" version="1.0">
+<theme name="First Change" version="2.0">
     <colors display="main"
         idle_font_color="0xffffff" ... />
     <wallpaper main_display_graphics="wallpaper.png" />
@@ -47,6 +53,8 @@ The descriptor is small. This is the whole one of the example:
         list_view_icon="icon.png" grid_view_icon="icon.png" />
 </theme>
 ```
+
+**Leave the version at 2.0.** It is the version of the format, not of your theme. With 1.0 the phone takes the colours but leaves out every picture, and says nothing: the background turns grey and the icon stays as it was [H: runs of 9.98 with themes that differed only in this number, 2027-01-01].
 
 Each colour is six hexadecimal digits after `0x`, red first. The wallpaper and icon are plain PNG files. The icon sizes come from a real theme of the time [H].
 
@@ -72,18 +80,22 @@ A program on the memory card needs neither its JAD nor an install step, so the n
 
 ## Put the files on the phone and start them
 
-You need Nemu with a 2700 classic in it that has started once. There are two ways. The names of buttons are those of the app's source, and what the phone shows was seen with its firmware 9.98.
+You need Nemu with a 2700 classic in it. There are two ways. What the phone shows was seen with its firmware 9.98.
 
 ### In the app
 
-1. Open the phone's settings, **All phone settings…** in the side panel, and switch on **Memory card** under Hardware.
-2. Switch the phone on. In the side panel open **USB cable** and choose **Nemu**. If the phone asks for the kind of connection, choose PC Suite on the phone.
-3. Press **Files**, open **Memory card**, and press **Copy to the phone**. Choose `first.jar` and `first.nth`.
-4. On the phone, press Menu, go to **Gallery** and open it. The card is the first entry. Without a name of its own it is called "NO NAME".
-5. The program is in the list as "First Change", with the name from its manifest. Press **Open**. The phone shows "Hello from the first change." and the key **Exit**, which leads back to the list.
-6. The theme is in the list as "FIRST.NTH". Press **Apply**. The phone says "Selected theme: FIRST.NTH", and its texts turn green and white.
+If Nemu runs on a smartphone, first copy `first.jar` and `first.nth` to its downloads.
 
-[M: steps 1 to 3 from `app/shared/src/commonMain/kotlin/eu/depau/nemu/`, files `MemoryCard.kt`, `Cable.kt` and `Files.kt`. H: steps 4 to 6 in a run of 2027-01-01, with the card of the next section.]
+1. On the card of the phone, press **Phone settings**, and switch on **Memory card** under "Hardware". If the phone is on, the same switch is in the panel at its right edge.
+2. Go back and press **Start**. A new phone asks for the date: press the middle key for "Save". Then it says "Configuration settings received": press "Exit", and "Yes" to discard them. They are only for the internet. If the display goes dark and says "Sleeping", the first key press only wakes the phone.
+3. Open the panel, open **USB cable** under "Hardware", and choose **Nemu**. Close the panel. The phone asks "Select USB mode:", and "PC Suite" is chosen already. Press the middle key for "Select".
+4. Open the panel again and press **Files**, which is now under "USB cable". Open **Memory card**, and press **Copy to the phone**. The small picture of the phone covers a part of this button, so press its left end. Choose `first.jar` and `first.nth`. On Android, hold the first file until it is marked, tap the second, and press **Select**.
+5. Press the small picture to return to the phone. Press the middle key for "Menu", go to **Gallery** and open it. The card is the first entry, "MEMORY CARD".
+6. The program is in the list as "First Change", with the name from its manifest. Press **Open**. The phone shows "Hello from the first change." and the key **Exit**, which leads back to the list.
+7. The theme is in the list as "first.nth". As soon as you go to it, the phone shows its colours. Press **Apply**. The phone says "Selected theme: first.nth".
+8. Press the red key. The home screen is blue now. In the menu, the titles and the names of the soft keys are green, and the last icon, Apps., is a green square.
+
+[H: all steps done by hand in Nemu 0.8.0 for Android, 2027-01-01. Steps 6 and 7 also in a run with the card of the next section, which has no name of its own. There the phone calls the card "NO NAME" and the theme "FIRST.NTH".]
 
 ### Without the app
 
@@ -122,7 +134,8 @@ A flashing tool writes what it is told to. Keep a copy of your phone's own files
 
 - The script builds the three files with no download beyond a normal compiler and Python.
 - Both files were put on a card, and the unmodified firmware 9.98 opened them in Nemu: the program showed its form and ended with Exit, and the theme was applied [H: two runs of 2027-01-01]. Before the version patch the program stopped at the ClassFormatError above, which is how the limit was measured.
-- The theme's colours were gone at the next start. That run had been stopped without switching the phone off, and why the theme did not stay was not looked into.
+- The app's way was done by hand with Nemu 0.8.0 for Android [H: 2027-01-01]. That showed that the first version of the example's theme had never shown its pictures, because of the version in the descriptor.
+- The theme stays after **Turn off** and a new start [H: two runs in the app, 2027-01-01]. In an earlier run, which was stopped without switching the phone off, its colours were gone at the next start.
 
 ## Where to look next
 
