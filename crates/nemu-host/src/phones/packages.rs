@@ -632,6 +632,26 @@ mod tests {
         }
     }
 
+    /// The archive that Nemu names for the 5130, and the installer in it.
+    #[test]
+    fn the_5130_is_as_listed() {
+        for name in ["Flash RM-495 7.97.7z", "rm495_CareDP_20.00_NDT_07.97_5130.exe"] {
+            let path = format!("{}/../../firmware/rm495/{name}", env!("CARGO_MANIFEST_DIR"));
+            let Ok(file) = File::open(&path) else {
+                eprintln!("skipped: no {path}");
+                continue;
+            };
+            let test = Test::new("package-real-5130");
+            let package = test.phones.open_package(file, name, &Progress::default()).unwrap();
+            let listed = downloads::known_firmware("RM-495");
+            let variants = |all: &Value| all.as_array().unwrap().iter().map(|v| (v["id"].to_string(), v["languages"].to_string())).collect::<std::collections::BTreeSet<_>>();
+            assert_eq!((variants(&package["variants"]).len(), variants(&package["variants"])), (105, variants(&listed)));
+            let added = test.add(&package, &["0571940 7.97"]).unwrap();
+            assert_eq!((added.added.len(), &added.problems[..]), (1, &[][..]));
+            assert_eq!((&added.added[0].model[..], &added.added[0].games[..]), ("RM-495", &["Bounce Tales".to_owned(), "Snake III".into()][..]));
+        }
+    }
+
     /// The archive that Nemu names for the 8210. It also has settings of a phone, which are no firmware.
     #[test]
     fn the_8210_is_as_listed() {

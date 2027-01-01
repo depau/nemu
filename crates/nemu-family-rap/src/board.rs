@@ -20,8 +20,8 @@ const PAGE: u32 = 0x1000;
 pub const FIRMWARE_PARTS: [(&str, &str); 3] = [("Program", ".mcusw"), ("Languages", ".ppm_…"), ("Content", ".image_…")];
 
 /// The components that a profile of this family can have.
-const COMPONENTS: [&str; 17] = [
-    "firmware", "cpu", "nor-flash", "sdram", "lcd", "keypad", "avilma", "betty", "battery", "i2c-chip", "bcm2048", "fm-radio", "headset", "vibra",
+const COMPONENTS: [&str; 18] = [
+    "firmware", "cpu", "nor-flash", "sdram", "lcd", "keypad", "avilma", "betty", "battery", "i2c-chip", "stw5210", "bcm2048", "fm-radio", "headset", "vibra",
     "usb", "card-slot", "camera",
 ];
 
@@ -96,6 +96,14 @@ pub(crate) struct Panel {
 /// The FM radio: its address, and its pin as a bit of GPIO bank 1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TunerChip {
+    pub address: u16,
+    pub pin: u32,
+}
+
+/// The audio converter between the DSP and the headset, see `converter.rs`: its address, and its pin as a
+/// bit of GPIO bank 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ConverterChip {
     pub address: u16,
     pub pin: u32,
 }
@@ -178,6 +186,7 @@ pub struct Board {
     pub(crate) power: PowerChips,
     pub(crate) i2c: Vec<I2cChip>,
     pub(crate) tuner: Option<TunerChip>,
+    pub(crate) converter: Option<ConverterChip>,
     /// It has a socket for a headset.
     pub headset: bool,
     pub(crate) bluetooth: Option<BluetoothChip>,
@@ -370,6 +379,17 @@ impl Board {
             }
             None => None,
         };
+        let converter = match p.find("stw5210") {
+            Some(mut c) => {
+                let (address, pin) = (c.number("address", 0..=0x3FF)? as u16, c.number("irq-pin", 0x20..=0x3F)?);
+                if i2c.iter().any(|other| other.address == address) {
+                    return error(c.line, format!("there are two I2C chips at the address 0x{address:X}"));
+                }
+                c.finish()?;
+                Some(ConverterChip { address, pin: 1 << (pin - 0x20) })
+            }
+            None => None,
+        };
         let mut plain = |kind| p.find(kind).map(|c| c.finish()).transpose().map(|found| found.is_some());
         let (usb, vibra, headset) = (plain("usb")?, plain("vibra")?, plain("headset")?);
 
@@ -394,6 +414,7 @@ impl Board {
             power: PowerChips { ids: chip_ids, irqs, battery, battery_levels },
             i2c,
             tuner,
+            converter,
             headset,
             bluetooth,
             camera,

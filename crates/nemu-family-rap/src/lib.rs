@@ -48,6 +48,7 @@ pub mod bootinfo;
 mod camera;
 pub mod cbus;
 pub mod clock;
+mod converter;
 pub mod dma;
 pub mod dsp;
 pub mod gpio;
@@ -1125,6 +1126,7 @@ impl RapMachine {
         let (i2c_bus, power, memory, card) = (i2c.clone(), cbus.clone(), bus.clone(), mmc.clone());
         let (controller, cable) = (udc.clone(), usb.clone());
         let tearing_signal = tearing.clone();
+        let converter = board.converter;
         let (eye, keys) = (camera.clone(), keypad.clone());
         let reader = sim.clone();
         // Devices act and interrupts are checked once per counter tick. Register accesses in
@@ -1169,6 +1171,10 @@ impl RapMachine {
             tearing_signal.lock().unwrap().poll(now, &mut lines.lock().unwrap());
             let mut i2c = i2c_bus.lock().unwrap();
             i2c.poll(now, &mut lines.lock().unwrap());
+            if let (Some(chip), Some(registers)) = (converter, i2c.converter()) {
+                let wants = converter::asks(registers) && coprocessor.lock().unwrap().wants_music(now);
+                keys.lock().unwrap().set_edge(chip.pin, wants, &mut lines.lock().unwrap());
+            }
             if let Some(tuner) = i2c.tuner() {
                 tuner.poll(now);
                 keys.lock().unwrap().set_tuner(tuner.interrupts(), &mut lines.lock().unwrap());

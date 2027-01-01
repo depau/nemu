@@ -192,7 +192,7 @@ impl Centre {
         for to in recipients {
             let folder = if to == NEMU { self.folder.data.join(BOX) } else {
                 let (_, dir, description) = self.folder.with_number(&to).ok_or(0x89u8)?;
-                if code(&description) != "RM-561" { return Err(0x89); }
+                if !receives(&code(&description)) { return Err(0x89); }
                 dir.join(BOX)
             };
             if !room(&folder, &self.number, to == NEMU) { return Err(0xc0); }
@@ -274,11 +274,16 @@ pub(super) fn send_photo(folder: &Folder, phone: &str, from: &Path, text: &str) 
     give(folder, phone, |id, to, at| mms::picture(&picture, text, id, [NEMU, to], at).ok_or("This is not a JPEG, PNG or GIF picture, or its text is too long.".into()))
 }
 
+/// Can a phone of this model receive multimedia messages?
+fn receives(model: &str) -> bool {
+    crate::model::known(model).is_ok_and(|m| matches!(m.board, crate::model::Board::Rap(_)))
+}
+
 /// Put a message into the box of a phone. `write` gets its id, the phone's number, and the time.
 fn give(folder: &Folder, phone: &str, write: impl FnOnce(&str, &str, u64) -> Result<Vec<u8>, String>) -> Result<(), String> {
     let dir = folder.dir(phone)?;
     let d = read(&dir).ok_or("its description is damaged")?;
-    if code(&d) != "RM-561" { return Err("this phone cannot receive MMS".into()); }
+    if !receives(&code(&d)) { return Err("this phone cannot receive MMS".into()); }
     if !room(&dir.join(BOX), NEMU, false) { return Err("too many multimedia messages wait for this phone".into()); }
     let (id, to, at) = (random_id()?, text(&d, "number").to_owned(), time().0);
     let message = Multimedia { data: write(&id, &to, shown(at))?, id, from: NEMU.into(), to, at };

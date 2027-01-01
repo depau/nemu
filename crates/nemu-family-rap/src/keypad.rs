@@ -26,6 +26,8 @@
 //!
 //! Pin 0x3D is low while the FM radio wants something (0xF013E8C2). Its handler reads the radio only later, and the
 //! interrupt has to be over at once \[H, probe\]: so it is stored when the pin goes low. The other inputs of the bank read low.
+//!
+//! The converter's pin ([`crate::converter`]) is stored in the same way.
 
 use std::sync::{Arc, Mutex};
 
@@ -70,6 +72,12 @@ pub struct KeypadState {
     tuner: (u32, bool, bool),
 }
 
+/// No interrupt line: the entry of [`KeypadState::lines`] with this number has the pins of
+/// [`KeypadState::set_edge`] that are low. It is kept there because a saved 2700 must stay as it is.
+const LOW: u32 = u32::MAX;
+/// The same, for the pins that have fallen and were not forgotten.
+const FALLEN: u32 = u32::MAX - 1;
+
 impl KeypadState {
     pub(crate) fn new(board: &Board) -> Self {
         let matrix = board.matrix.clone();
@@ -81,6 +89,10 @@ impl KeypadState {
                 Some((_, pins)) => *pins |= pin,
                 None => lines.push((line, *pin)),
             }
+        }
+        if let Some(converter) = board.converter {
+            lines.push((gpio::line(0x20 + converter.pin.trailing_zeros()), converter.pin));
+            lines.extend([(LOW, 0), (FALLEN, 0)]);
         }
         KeypadState { matrix, lines, outputs: 0, inputs: 0, pressed: 0, mask: 0, irq_enabled: 0, irq_on_high: 0, card: false, tuner: (tuner, false, false) }
     }
@@ -96,9 +108,9 @@ impl KeypadState {
     }
 
     fn pending(&self) -> u32 {
-        let known = self.lines.iter().fold(0, |all, (_, pins)| all | pins) & !self.tuner.0;
-        let stored = if self.tuner.2 { self.tuner.0 } else { 0 };
-        (!(self.levels() ^ self.irq_on_high) & known | stored) & self.irq_enabled
+        let levels = self.matrix.columns.iter().chain(&self.matrix.card).fold(0, |all, pin| all | pin);
+        let stored = if self.tuner.2 { self.tuner.0 } else { 0 } | self.entry(FALLEN);
+        (!(self.levels() ^ self.irq_on_high) & levels | stored) & self.irq_enabled
     }
 
     /// Press or release a key, by its number.
@@ -122,9 +134,28 @@ impl KeypadState {
         }
     }
 
+    fn entry(&self, name: u32) -> u32 {
+        self.lines.iter().find(|l| l.0 == name).map_or(0, |l| l.1)
+    }
+
+    /// Drive a pin whose interrupt is stored when it goes low.
+    pub(crate) fn set_edge(&mut self, pin: u32, low: bool, intc: &mut IntcState) {
+        let before = self.entry(LOW) & pin != 0;
+        if before != low {
+            for (name, pins) in &mut self.lines {
+                match *name {
+                    LOW => *pins ^= pin,
+                    FALLEN if low => *pins |= pin,
+                    _ => {}
+                }
+            }
+            self.update_irq(intc);
+        }
+    }
+
     fn update_irq(&self, intc: &mut IntcState) {
         let pending = self.pending();
-        for &(line, pins) in &self.lines {
+        for &(line, pins) in self.lines.iter().filter(|l| l.0 < FALLEN) {
             intc.set_line(line, pending & pins != 0);
         }
     }
@@ -168,7 +199,10 @@ impl Component for Keypad {
             MASK => s.mask = value,
             IRQ_ENABLE => s.irq_enabled |= value,
             IRQ_DISABLE => s.irq_enabled &= !value,
-            FORGET => s.tuner.2 &= value & s.tuner.0 == 0,
+            FORGET => {
+                s.tuner.2 &= value & s.tuner.0 == 0;
+                s.lines.iter_mut().filter(|l| l.0 == FALLEN).for_each(|l| l.1 &= !value);
+            }
             IRQ_ON_HIGH => s.irq_on_high |= value,
             IRQ_ON_LOW => s.irq_on_high &= !value,
             _ => note(&self.log, addr, true, value, "keypad"),
@@ -277,6 +311,33 @@ mod tests {
             write(&mut k, FORGET, 1 << 0x1D);
             assert_eq!(pending(), None, "although the radio still waits");
             state.lock().unwrap().set_tuner(false, &mut intc.lock().unwrap());
+        }
+    }
+
+    /// The converter's pin is stored when it falls, until the handler forgets it (0xF011CCFE in the
+    /// 5130's 07.97). That it stays low is no new interrupt.
+    #[test]
+    fn a_pin_that_falls_interrupts_once() {
+        const PIN: u32 = 1 << 19;
+        const LINE: u32 = 213;
+        let intc = Arc::new(Mutex::new(IntcState::default()));
+        let state = Arc::new(Mutex::new(KeypadState::new(&Board::load(nemu_profile::RM495).unwrap())));
+        let mut k = Keypad { base: 0, state: state.clone(), intc: intc.clone(), log: Default::default() };
+        RapIntc::new(intc.clone(), &MmioLog::default()).write(0x0C, LINE, Width::Word);
+        let pending = || intc.lock().unwrap().pending();
+        let pull = |low| state.lock().unwrap().set_edge(PIN, low, &mut intc.lock().unwrap());
+        write(&mut k, IRQ_ON_LOW, PIN);
+        write(&mut k, IRQ_ENABLE, PIN);
+        assert_eq!(pending(), None);
+        for _ in 0..2 {
+            pull(true);
+            assert_eq!(pending(), Some(LINE));
+            assert_eq!(k.read(PENDING, Width::Word), 19);
+            write(&mut k, FORGET, PIN);
+            pull(true);
+            assert_eq!(pending(), None);
+            pull(false);
+            assert_eq!(pending(), None);
         }
     }
 }

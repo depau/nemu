@@ -399,6 +399,12 @@ impl DspState {
         events.push_back(Event { at, output });
     }
 
+    /// Is the music open, and has all of it gone out that the DSP was asked for?
+    pub(crate) fn wants_music(&self, now: u64) -> bool {
+        let s = &self.streams[MUSIC];
+        s.open && s.end <= self.hz.samples(now)
+    }
+
     /// Does the phone listen to its microphone?
     pub(crate) fn listens(&self) -> bool {
         self.streams[VOICE_IN].open || self.speech.records()

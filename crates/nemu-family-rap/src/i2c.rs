@@ -34,7 +34,7 @@ use std::sync::{Arc, Mutex};
 
 use nemu_core::{Component, Width};
 
-use crate::{camera::Sensor, tuner::Tuner, intc::IntcState, note, Board, MmioLog, TimersState};
+use crate::{camera::Sensor, converter, tuner::Tuner, intc::IntcState, note, Board, MmioLog, TimersState};
 
 pub(crate) const BASE: u32 = 0x2003_2200;
 /// Interrupt line \[M, registered at 0xF0480FC4\].
@@ -204,7 +204,8 @@ impl I2cState {
         });
         let sensor = board.camera.iter().map(|c| Target { name: "camera".into(), address: c.address, chip: Chip::Sensor(Sensor::new(c.size)) });
         let tuner = board.tuner.iter().map(|t| Target { name: "tuner".into(), address: t.address, chip: Chip::Tuner(Tuner::new(board.hz).into()) });
-        Self { targets: targets.chain(sensor).chain(tuner).collect(), nack_time: board.hz.micros(NACK_TIME), ..Self::default() }
+        let converter = board.converter.iter().map(|c| Target { name: converter::NAME.into(), address: c.address, chip: Chip::Small { pointer: 0, regs: [0; 256] } });
+        Self { targets: targets.chain(sensor).chain(tuner).chain(converter).collect(), nack_time: board.hz.micros(NACK_TIME), ..Self::default() }
     }
 
     pub(crate) fn sensor(&self) -> Option<&Sensor> {
@@ -213,6 +214,14 @@ impl I2cState {
 
     pub(crate) fn tuner(&mut self) -> Option<&mut Tuner> {
         self.targets.iter_mut().find_map(|t| if let Chip::Tuner(t) = &mut t.chip { Some(&mut **t) } else { None })
+    }
+
+    /// The registers of the audio converter.
+    pub(crate) fn converter(&self) -> Option<&[u8; 256]> {
+        self.targets.iter().find_map(|t| match &t.chip {
+            Chip::Small { regs, .. } if *t.name == *converter::NAME => Some(regs),
+            _ => None,
+        })
     }
 
     fn irq(&self) -> bool {

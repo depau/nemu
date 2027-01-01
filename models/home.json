@@ -38,6 +38,10 @@
         { "id": "panda", "name": "Panda", "size": 135645, "source": "https://upload.wikimedia.org/wikipedia/commons/b/b0/Panda.jpg", "file": "Panda.jpg", "licence": "CC BY 2.0; Hobbes vs Boyle (Harald, Flickr haarald); unchanged; https://creativecommons.org/licenses/by/2.0/ ; https://commons.wikimedia.org/wiki/File:Panda.jpg" },
         { "id": "red-fox", "name": "Red Fox", "size": 57857, "source": "https://upload.wikimedia.org/wikipedia/commons/0/0c/RedFox.jpg", "file": "RedFox.jpg", "licence": "CC BY-SA 4.0; Panchenko o; unchanged; https://creativecommons.org/licenses/by-sa/4.0/ ; https://commons.wikimedia.org/wiki/File:RedFox.jpg" }
       ]
+    },
+    "RM-495": {
+      "name": "Nokia 5130 XpressMusic",
+      "like": "RM-561"
     }
   }
 }

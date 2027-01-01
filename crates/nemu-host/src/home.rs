@@ -64,6 +64,9 @@ pub(super) struct Model {
     code: String,
     #[serde(default)]
     name: String,
+    /// The code of another model whose content this one has, too.
+    #[serde(default)]
+    like: String,
     #[serde(default)]
     games: Vec<Item>,
     #[serde(default)]
@@ -78,6 +81,9 @@ pub(super) struct Model {
 
 impl Model {
     fn list(&self, kind: Kind) -> &[Item] {
+        if let Some(other) = CONTENT.iter().find(|m| m.code == self.like && m.like.is_empty()) {
+            return other.list(kind);
+        }
         match kind {
             Kind::Games => &self.games,
             Kind::Apps => &self.apps,

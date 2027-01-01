@@ -74,9 +74,12 @@ model "RM-495" format=1 family="rap" name="Nokia 5130 XpressMusic" {
         temperature-adc 327
     }
 
-    // "STDAC", N2100: STW5210, between the DSP's music and the headset (drawing, page 3). The firmware
-    // speaks to this address.
-    component "i2c-chip" id="stw5210" address=0x1D evidence="H"
+    // "STDAC", N2100, STW5210: between the DSP and the headset (drawing, page 3). Its pin CID is high, which
+    // gives this address on the AV5205 of the same maker, and the firmware uses it.
+    component "stw5210" evidence="H" {
+        address 0x1D
+        irq-pin 0x33    // IRQ, GenIO51; mcusw 07.97 waits for it to fall (0xF011CD16)
+    }
 
     component "camera" address=0x10 width=1600 height=1200 evidence="I"
 
