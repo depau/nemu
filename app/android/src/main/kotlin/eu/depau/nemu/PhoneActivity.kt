@@ -344,8 +344,7 @@ class PhoneActivity : NemuActivity() {
         app.scope.launch { ensure(start) }
         setContent {
             NemuTheme(app.preferences.look, app.preferences.systemColours) {
-                val dark = pages.page == Page.Running || MaterialTheme.colorScheme.isDark
-                LaunchedEffect(dark) { bars(dark) }
+                Bars(pages.page == Page.Running || MaterialTheme.colorScheme.isDark)
                 val open = app.opened(phoneId)
                 val phone = open?.phone
                 val screen = remember(phone) {

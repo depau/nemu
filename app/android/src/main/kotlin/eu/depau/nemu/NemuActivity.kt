@@ -19,9 +19,12 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.core.content.FileProvider
 import java.io.File
 import java.io.IOException
@@ -39,6 +42,10 @@ abstract class NemuActivity : ComponentActivity() {
         val style = Color.TRANSPARENT.let { if (dark) SystemBarStyle.dark(it) else SystemBarStyle.light(it, it) }
         enableEdgeToEdge(style, style)
     }
+
+    /** The same for what is there now. When the device is turned, Android's library sets those of the start again. */
+    @Composable
+    protected fun Bars(dark: Boolean) = LaunchedEffect(dark, LocalConfiguration.current) { bars(dark) }
 
     /** For a message of the window. */
     protected open val snack: SnackbarHostState? get() = null

@@ -109,8 +109,7 @@ class MainActivity : NemuActivity() {
                 )
             }
             NemuTheme(look, app.preferences.systemColours) {
-                val dark = MaterialTheme.colorScheme.isDark
-                LaunchedEffect(dark) { bars(dark) }
+                Bars(MaterialTheme.colorScheme.isDark)
                 WithApp(app.about, app.preferences) {
                     val scope = rememberCoroutineScope()
                     var askStart by remember { mutableStateOf<Entry?>(null) }
