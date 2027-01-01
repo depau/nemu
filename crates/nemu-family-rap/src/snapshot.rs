@@ -112,8 +112,7 @@ impl Random {
 /// keeps them as identity and sections instead (see the host's snapshot files).
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Snapshot {
-    /// The host checks [`Snapshot::fits`] before a deserialized snapshot is used, so the
-    /// skip-default only fills the gap serde requires; the model is the one of this family.
+    /// Not in a file. The host says it with [`Snapshot::set_board`] before it uses one that it has read.
     #[serde(skip, default = "Board::rm561")]
     board: Board,
     cpu: Arm926Snapshot,
@@ -272,6 +271,17 @@ impl Snapshot {
     /// Whether the snapshot lives in the same phone as `board`.
     pub fn fits(&self, board: &Board) -> bool {
         &self.board == board
+    }
+
+    /// A file does not say on which board it was made. Say it, once flash and RAM are back: false if they are not
+    /// as large as those of `board`, and then nothing changes. Any other correction of a profile applies.
+    pub fn set_board(&mut self, board: &Board) -> bool {
+        let ram = self.ram.iter().any(|r| r.base == board.ram.0 && r.length == board.ram.1 as usize);
+        let fits = ram && self.flash.base.image.len() == board.flash_size();
+        if fits {
+            self.board = board.clone();
+        }
+        fits
     }
 
     /// The flash bytes that changed since the shared base, with their offsets.

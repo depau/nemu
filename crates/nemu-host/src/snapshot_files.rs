@@ -608,7 +608,7 @@ fn decode(envelope: &Envelope, owner: [u8; 16], shared: &Arc<Shared>, model: &Mo
             let flash = whole_flash(envelope, model, Some(&base), board.erase_block())?;
             part.core.install_flash(Arc::from(flash), Vec::new());
             part.core.give_ram(ram);
-            if !part.core.fits(board) { return Err(SnapshotError::WrongModel); }
+            if !part.core.set_board(board) { return Err(SnapshotError::WrongModel); }
             (crate::machine::MachineSnapshot::Rap(crate::machine::RapSnapshot::new(part.core, part.started)),
                 RestoreOutcome::Resumed, part.percent, part.device)
         }

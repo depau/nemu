@@ -634,15 +634,24 @@ fn rm561_firmware() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../firmware/rm561/files")
 }
 
-/// A 2700 with real firmware, ready to take captures. The folder holds no saved flash,
-/// as a phone that nobody ever closed: a snapshot must work anyway, right from its boot.
+/// The same for the 5130.
+fn rm495_firmware() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../firmware/rm495/files")
+}
+
 fn open_rm561(folder: &Path) -> (Phone, Arc<OwnerState>) {
-    let model = model::known("RM-561").unwrap();
+    open_rap("RM-561", rm561_firmware(), folder)
+}
+
+/// A phone with real firmware, ready to take captures. The folder holds no saved flash,
+/// as a phone that nobody ever closed: a snapshot must work anyway, right from its boot.
+fn open_rap(code: &str, firmware: PathBuf, folder: &Path) -> (Phone, Arc<OwnerState>) {
+    let model = model::known(code).unwrap();
     let state = Arc::new(OwnerState {
         settings: Mutex::new(Settings::read(folder).unwrap().unwrap_or_else(settings)),
         model: Mutex::new(model.clone()),
         number: Mutex::new(None),
-        firmware: Mutex::new(Some(rm561_firmware())),
+        firmware: Mutex::new(Some(firmware)),
     });
     let storage = Storage::open(folder).unwrap();
     let phone = Phone::of(model, storage, Files::default(), Box::new(TestOwner(state.clone()))).unwrap();
@@ -663,11 +672,22 @@ fn started(phone: &Phone) {
 
 #[test]
 fn rap_snapshot_file_round_trip_in_a_new_process() {
-    if !rm561_firmware().exists() { return println!("skipped: retail firmware not present"); }
-    let temp = Temp::new("rap-snapshot-process");
+    round_trip("RM-561", rm561_firmware());
+}
+
+/// A file does not have the board, so a phone that is not a 2700 shows that it comes from the host.
+#[test]
+fn the_5130_snapshot_file_round_trip_in_a_new_process() {
+    round_trip("RM-495", rm495_firmware());
+}
+
+fn round_trip(model: &str, firmware: PathBuf) {
+    if !firmware.exists() { return println!("skipped: retail firmware not present"); }
+    let temp = Temp::new(&format!("rap-snapshot-process-{model}"));
     for stage in ["save", "restore", "list"] {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "phone::snapshot::tests::rap_snapshot_file_process_child", "--nocapture"])
+            .env("NEMU_SNAPSHOT_MODEL", model).env("NEMU_SNAPSHOT_FIRMWARE", &firmware)
             .env("NEMU_SNAPSHOT_FILE_DIR", &temp.0).env("NEMU_SNAPSHOT_FILE_STAGE", stage).status().unwrap();
         assert_eq!(status.code(), Some(0), "{stage}");
     }
@@ -677,7 +697,7 @@ fn rap_snapshot_file_round_trip_in_a_new_process() {
 fn rap_snapshot_file_process_child() {
     let Some(folder) = std::env::var_os("NEMU_SNAPSHOT_FILE_DIR") else { return };
     let folder = PathBuf::from(folder);
-    let (phone, _) = open_rm561(&folder);
+    let (phone, _) = open_rap(&std::env::var("NEMU_SNAPSHOT_MODEL").unwrap(), std::env::var_os("NEMU_SNAPSHOT_FIRMWARE").unwrap().into(), &folder);
     if std::env::var("NEMU_SNAPSHOT_FILE_STAGE").unwrap() == "save" {
         started(&phone);
         let before = stored(&phone);
