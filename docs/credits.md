@@ -377,6 +377,32 @@ No code of these projects is in Nemu. What it knows from them is named where it 
 - What: external dimensions, with uncertainty recorded in `docs/design/nsm3.md`
 - Legends: Noto Sans Medium (OFL-1.1); wordmark source as already credited for `nhm5.svg`
 
+### Nokia's service documents of the 5130
+
+- Link: https://archive.org/download/Nokia_Service_Documents/, `5130 xpressmusic RM-495 RM-496.zip`, visited 2027-01-01
+- Licence: copyright Nokia, all rights reserved
+- What: the chips, pins, keys and battery in `models/rm495.kdl`. Only facts, no drawing or text
+
+### STMicroelectronics AV5205
+
+- What: the data sheet DM00026637, visited 2027-01-01: the two I2C addresses of a relative of the STW5210, and how its pin CID chooses between them
+- Licence: copyright STMicroelectronics, all rights reserved; facts only
+
+### radio-bcm2048.c of Linux
+
+- Link: https://github.com/torvalds/linux/blob/v4.19/drivers/staging/media/bcm2048/radio-bcm2048.c
+- Licence: GPL-2.0
+- What: names and meaning of the radio's registers, for `crates/nemu-family-rap/src/tuner.rs`. Facts only, no code was copied
+
+### Nokia 5130 XpressMusic skin references
+
+- Visited: 2027-01-01
+- GSMArena, review of the 5130: https://www.gsmarena.com/nokia_5130_xpressmusic-review-344p2.php
+- Licence: copyright GSMArena, no open licence stated
+- LPC wiki, photograph of the front: https://lpcwiki.miraheze.org/wiki/Nokia_5130_XpressMusic
+- Licence: none stated for the picture
+- What: size, proportions and colours of `docs/design/rm495.svg`, drawn independently
+
 ### LegacyProxy
 
 - Link: https://github.com/zenwheel/legacyproxy
