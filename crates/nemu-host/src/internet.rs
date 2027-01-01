@@ -28,6 +28,7 @@ use smoltcp::wire::{HardwareAddress, IpAddress, IpCidr, IpListenEndpoint, IpProt
 
 use crate::web::{Session, Way};
 use crate::certificates::Authority;
+use crate::https::{CertificateFault, SecureError};
 
 /// Connections that the phone can have at once: a browser of its time opens 2 to 4 for a page.
 const CALLS: usize = 32;
@@ -725,8 +726,12 @@ fn secure(name: String, address: Ipv4Addr, authority: Arc<Authority>, allowed: f
     if phone.is_closed() || cancel.stopped() { return; }
 
     match upstream {
-        Err(reason) => {
-            let page = unsafe_page(&reason);
+        Err(error) => {
+            let page = match error {
+                SecureError::Certificate(fault) => unsafe_page(fault),
+                SecureError::Timeout => unreachable_page(504),
+                SecureError::Unreachable => unreachable_page(502),
+            };
             let mut left = page.as_bytes();
             let deadline = WallInstant::now() + PICK_UP;
             while (!left.is_empty() || !phone.outgoing().is_empty()) && WallInstant::now() < deadline && !cancel.stopped() {
@@ -801,11 +806,28 @@ fn secure(name: String, address: Ipv4Addr, authority: Arc<Authority>, allowed: f
 }
 
 /// The page the phone gets when the site's certificate is not in order.
-fn unsafe_page(reason: &str) -> String {
+fn unsafe_page(fault: CertificateFault) -> String {
+    let sentence = match fault {
+        CertificateFault::Expired => "Its certificate has expired.",
+        CertificateFault::ForAnotherSite => "Its certificate is for another site.",
+        CertificateFault::UnknownIssuer => "Its certificate comes from an unknown issuer.",
+        CertificateFault::NotValid => "Its certificate is not valid.",
+    };
     format!(
         "HTTP/1.0 502 Bad Gateway\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n\
          <html><head><title>This site is not safe</title></head><body>\
-         <h1>This site is not safe</h1><p>The certificate is {reason}.</p>\
+         <h1>This site is not safe</h1><p>{sentence}</p>\
+         </body></html>"
+    )
+}
+
+/// The page the phone gets when the site cannot be reached.
+fn unreachable_page(status: u16) -> String {
+    let reason = if status == 504 { "Gateway Timeout" } else { "Bad Gateway" };
+    format!(
+        "HTTP/1.0 {status} {reason}\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n\
+         <html><head><title>This site cannot be reached</title></head><body>\
+         <h1>This site cannot be reached</h1>\
          </body></html>"
     )
 }
@@ -1595,9 +1617,26 @@ mod tests {
 
     #[test]
     fn the_unsafe_page_says_why() {
-        let page = unsafe_page("expired");
+        let page = unsafe_page(CertificateFault::Expired);
         assert!(page.contains("502 Bad Gateway"), "{page}");
         assert!(page.contains("This site is not safe"), "{page}");
-        assert!(page.contains("expired"), "{page}");
+        assert!(page.contains("Its certificate has expired."), "{page}");
+        let page = unsafe_page(CertificateFault::ForAnotherSite);
+        assert!(page.contains("Its certificate is for another site."), "{page}");
+        let page = unsafe_page(CertificateFault::UnknownIssuer);
+        assert!(page.contains("Its certificate comes from an unknown issuer."), "{page}");
+        let page = unsafe_page(CertificateFault::NotValid);
+        assert!(page.contains("Its certificate is not valid."), "{page}");
+    }
+
+    #[test]
+    fn an_unreachable_site_has_its_own_page() {
+        let page = unreachable_page(502);
+        assert!(page.contains("502 Bad Gateway"), "{page}");
+        assert!(page.contains("This site cannot be reached"), "{page}");
+        assert!(!page.contains("This site is not safe"), "{page}");
+        let page = unreachable_page(504);
+        assert!(page.contains("504 Gateway Timeout"), "{page}");
+        assert!(page.contains("This site cannot be reached"), "{page}");
     }
 }
