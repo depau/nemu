@@ -63,6 +63,7 @@ The I2C controller of the RAP chip is an OMAP-style block [M: boot log, I2C OMAP
 | 0x32 | LED controller, an LP5521 [H: Texas Instruments LP5521 datasheet and the boot log's identification, both recorded in `docs/research/2026-12-26-2700-classic.md` section 2.4] | at start, and at each key press |
 | 0x60 | TPA6130A2 headphone amplifier [H: Texas Instruments datasheet and the boot log] | when sound first plays |
 | 0x10 | camera sensor interface, SMIA registers [M: `docs/research/2026-12-27-rm561-camera.md`] | when the camera application opens |
+| 0x22 | the FM radio, in the Bluetooth chip. Register 0x29 reads its own address, 0x22, and 07.15 and 07.80 switch the radio off if it does not [M: mcusw 07.80, 0xF0140A8C] | when the radio opens |
 
 The RM-146 has a helper chip for the camera on this bus, and its FM radio is on the CBUS instead [M: service schematics RM-146, version 1.0, 2006-08-14, pages 6 and 9]. All differences are on [the page that compares both phones](02b-2700-and-5300.md).
 

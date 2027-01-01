@@ -13,8 +13,9 @@
 //! | 0x0A, 0x0B | frequency in kHz above 64 MHz, low byte first; after a search that of the station |
 //! | 0x0F | how strong it is in dB, with a sign |
 //! | 0x10, 0x11 | which bits of the next two raise the interrupt |
-//! | 0x12 | bit 0 = tuned, bit 1 = found nothing, both until it is read; bits 5 and 6 = stereo |
+//! | 0x12 | bit 0 = done, bit 1 = but found nothing, both until it is read; bits 5 and 6 = stereo |
 //! | 0x13 | bit 1 = so many bytes of RDS wait as register 0x14 says, until it is read |
+//! | 0x29 | its own address on the bus |
 //! | 0x80 | RDS: 3 bytes a block, first its place in the group, 0x7C when there are no more |
 //!
 //! Stations are what the host says, see [`crate::RapMachine::set_stations`]. The sound never passes the CPU, so the
@@ -40,6 +41,9 @@ pub struct Station {
     pub name: String,
 }
 
+/// What a chip with nothing else set reads in register 0x29 \[M\]: 07.15 and 07.80 take any other value for
+/// another chip and switch the radio off (0xF0140A8C in 07.80). 09.95 and later read it and go on.
+const ADDRESS: u8 = 0x22;
 const BASE: u32 = 64_000;
 /// The bands, in kHz.
 const BAND: [u32; 2] = [87_500, 108_000];
@@ -54,7 +58,9 @@ const GROUP: u64 = 87_579;
 /// The store for RDS, in blocks.
 const STORE: usize = 64;
 
-const TUNED: u8 = 1;
+const DONE: u8 = 1;
+/// Never without [`DONE`] \[M\]: 07.80 and older take it alone for a search that still runs, and wait for ever (0xF013ECD4 in
+/// 07.80).
 const FAILED: u8 = 2;
 const STEREO: u8 = 0x60;
 const WAITS: u8 = 2;
@@ -124,6 +130,7 @@ impl Tuner {
             0x0F => if received { -45i8 as u8 } else { -105i8 as u8 },
             0x12 => std::mem::take(&mut self.regs[register]) | if received { STEREO } else { 0 },
             0x13 => std::mem::take(&mut self.regs[register]),
+            0x29 => ADDRESS,
             _ => self.regs[register],
         }
     }
@@ -136,7 +143,7 @@ impl Tuner {
         let register = usize::from(self.pointer);
         self.pointer = self.pointer.wrapping_add(1);
         match register {
-            0x0E..=0x0F | 0x12..=0x13 | 0x28 | 0x80 => return,
+            0x0E..=0x0F | 0x12..=0x13 | 0x28..=0x29 | 0x80 => return,
             0x02 if value & 2 != 0 => self.rds.clear(),
             0x09 => self.begin(value),
             _ => {}
@@ -167,7 +174,7 @@ impl Tuner {
             let (Found::Ok(khz) | Found::Err(khz)) = found;
             [self.regs[0x0A], self.regs[0x0B]] = (khz.saturating_sub(BASE) as u16).to_le_bytes();
             self.regs[0x09] = 0;
-            self.regs[0x12] |= if matches!(found, Found::Ok(_)) { TUNED } else { FAILED };
+            self.regs[0x12] |= if matches!(found, Found::Ok(_)) { DONE } else { DONE | FAILED };
             (self.group_at, self.letters) = (now, 0);
         }
         if self.regs[0] & 3 != 3 || self.due.is_some() || now < self.group_at {
@@ -217,9 +224,9 @@ mod tests {
         assert_eq!((t.plays(), t.interrupts()), (Some((87_500, false)), false));
         t.poll(TUNE * MS);
         assert!(t.interrupts());
-        assert_eq!((read(&mut t, 0x12), t.interrupts(), t.plays()), (TUNED, false, Some((87_500, true))));
+        assert_eq!((read(&mut t, 0x12), t.interrupts(), t.plays()), (DONE, false, Some((87_500, true))));
         let mut now = TUNE * MS;
-        for (khz, flags) in [(89_300, TUNED | STEREO), (101_250, TUNED | STEREO), (108_000, FAILED)] {
+        for (khz, flags) in [(89_300, DONE | STEREO), (101_250, DONE | STEREO), (108_000, DONE | FAILED)] {
             write(&mut t, 7, &[0xE2]);
             write(&mut t, 9, &[2]);
             t.poll(now);
@@ -230,6 +237,14 @@ mod tests {
         }
         write(&mut t, 5, &[0x1D]);
         assert_eq!(t.plays(), Some((108_000, false)));
+    }
+
+    /// As 07.15 and 07.80 do it before they use the radio.
+    #[test]
+    fn the_chip_says_which_one_it_is() {
+        let mut t = Tuner::new(crate::Board::rm561().hz);
+        write(&mut t, 0, &[1]);
+        assert_eq!(read(&mut t, 0x29), 0x22);
     }
 
     #[test]
