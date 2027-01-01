@@ -278,7 +278,7 @@ class FakeStore(vararg entries: Entry) : Store {
     /** What the next file send answers, from the first on; the rest wait. */
     var sendFileAnswers = ArrayDeque<Pair<Long, Long>>()
 
-    /** The send holds until this opens, as on a phone that asks its user. */
+    /** Sending a file and adding a phone hold until this opens. */
     var gate = CompletableDeferred<Unit>()
     override suspend fun sendFile(phone: String, from: String, name: String, type: String, progress: (Pair<Long, Long>) -> Unit) {
         work("file to $phone from $from as $name of $type")
@@ -347,6 +347,7 @@ class FakeStore(vararg entries: Entry) : Store {
     override suspend fun setHardware(entry: Entry, file: ModelFile?) = work("hardware ${entry.id} ${file?.name}")
     override suspend fun add(model: Model, file: ModelFile?, firmware: Firmware?, name: String, skin: String) {
         work("add ${model.id} ${file?.name ?: firmware?.id} $name $skin")
+        gate.await()
         all = listOf(Entry("new", name, model, skin)) + all
     }
     override suspend fun addFirmware(paths: List<String>): AddedFirmware {

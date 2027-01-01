@@ -11,6 +11,7 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.onAllNodesWithText
@@ -23,6 +24,7 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.v2.runComposeUiTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 
@@ -209,7 +211,12 @@ class PagesTest {
         onNodeWithText("Add firmware").assertIsDisplayed()
         onNodeWithText("Next").performClick()
         onNodeWithText("Nokia 2700 classic 2").assertIsDisplayed()
-        onNodeWithText("Add").performClick()
+        // Twice, as by a user who sees nothing happen.
+        val add = onNodeWithText("Add").fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+        store.gate = CompletableDeferred()
+        runOnIdle { add(); add() }
+        onNodeWithText("Adding the phone…").assertIsDisplayed()
+        store.gate.complete(Unit)
         waitForIdle()
         assertEquals(listOf("add RM-561 a Nokia 2700 classic 2 $LARGE_KEYS"), store.log)
         assertEquals(Page.Home, pages.page)

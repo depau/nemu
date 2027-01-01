@@ -143,7 +143,7 @@ fun AddPhone(pages: Pages, store: Store, ways: Ways, dialog: Boolean) {
     val step = steps[at]
     LaunchedEffect(store.models) { draft.update(store.models) }
     val add = {
-        pages.work(null, "The phone was not added") {
+        pages.work("Adding the phone…", "The phone was not added") {
             store.add(draft.model, draft.file, draft.firmware, draft.name.text.toString().trim(), draft.skin ?: LARGE_KEYS)
             pages.go(Page.Home)
         }

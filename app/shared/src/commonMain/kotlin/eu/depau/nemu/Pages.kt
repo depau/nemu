@@ -364,23 +364,29 @@ class Pages(first: Page, private val scope: CoroutineScope, preferences: Prefere
         run(what, failure, work)
     }
 
-    private fun run(what: String?, failure: String, work: suspend () -> Unit): Job =
-        scope.launch {
+    private fun run(what: String?, failure: String, work: suspend () -> Unit): Job? {
+        if (what != null) {
+            if (busy != null) return null // tapped twice, before the screen has changed
             busy = what
+        }
+        return scope.launch {
             try {
                 work()
             } catch (e: Refused) {
                 fail(failure, reason(e.reason))
             } finally {
-                busy = null
-                part = null
-                stop = null
+                if (what != null) {
+                    busy = null
+                    part = null
+                    stop = null
+                }
             }
         }
+    }
 
     /** The same for what takes long: it says how far it is, and the user can cancel it. */
     fun transfer(what: String, failure: String, work: suspend (progress: (Float) -> Unit) -> Unit) {
-        val job = run(what, failure) { work { part = it } }
+        val job = run(what, failure) { work { part = it } } ?: return
         if (job.isActive) stop = { job.cancel() }
     }
 
