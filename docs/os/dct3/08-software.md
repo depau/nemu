@@ -63,6 +63,8 @@ Nokia's firmware has checksums, not signatures or encryption (chapter 6) [H: the
 
 Two community firmwares of the 3310 exist as complete images: **RetroHack 1.00** ([retrohack.eu](https://retrohack.eu/gsm/nokia-3310-retrohack-firmware/)), August 2026, which adds 27 games and vibration control [H: its page], and **ShadoW 8.1** of 2005, an older one about music [M: its texts]. They carry no language-pack mark at a 64 KB boundary, and their version records say what they are [H: read in both images].
 
+RetroHack's "Add-ons", "Light settings" is an empty page in Nemu. Its choices, Off, On and Automatic, show if the phone starts with the settings at the end of the image, from 0x1D0000 on, and not if it starts with those of a new phone, which Nemu makes for every firmware [M: both started]. So a real phone with the whole image on it should show them [I]. Which value is missing, and whether "Restore factory settings" changes anything, has not been looked at.
+
 ### The workflow of a patch
 
 What a modder does today [M: the community's practice. Steps 1, 2 and 4 are done with real images in [chapter 12](12-first-change.md)]:
