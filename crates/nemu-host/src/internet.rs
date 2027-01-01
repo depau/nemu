@@ -757,6 +757,63 @@ pub(crate) fn discard_request(
     }
 }
 
+/// Move the phone's plaintext to the site and the site's bytes back, ending after `silence` with
+/// neither side saying anything.
+pub(crate) fn relay<S: Read + Write>(
+    phone: &mut crate::legacy_tls::Connection, stream: &mut S, from_phone: &Receiver<Vec<u8>>,
+    to_phone: &SyncSender<Vec<u8>>, mut pending_in: Vec<u8>, handshake_plaintext: Vec<u8>,
+    cancel: &crate::https::Cancel, silence: Duration,
+) -> Result<(), ()> {
+    if !handshake_plaintext.is_empty() && stream.write_all(&handshake_plaintext).is_err() { return Err(()); }
+    let mut buffer = vec![0; 16 * 1024];
+    let mut pending_upstream: Vec<u8> = Vec::new();
+    let mut last = WallInstant::now();
+    loop {
+        if cancel.stopped() || phone.is_closed() || last.elapsed() >= silence { break; }
+        let mut progress = false;
+        match drain(phone, to_phone) {
+            Ok(all) => progress |= all,
+            Err(()) => return Err(()),
+        }
+        if !pending_in.is_empty() {
+            let mut plain = Vec::new();
+            match exchange(phone, &pending_in, to_phone, &mut |data| { plain.extend_from_slice(data); true }) {
+                Ok(used) => {
+                    if used > 0 { pending_in.drain(..used); progress = true; last = WallInstant::now(); }
+                    if !plain.is_empty() {
+                        if stream.write_all(&plain).is_err() { return Err(()); }
+                        progress = true;
+                        last = WallInstant::now();
+                    }
+                }
+                Err(()) => return Err(()),
+            }
+        } else {
+            match from_phone.try_recv() {
+                Ok(bytes) => { pending_in = bytes; progress = true; last = WallInstant::now(); }
+                Err(TryRecvError::Disconnected) => break,
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        if !pending_upstream.is_empty() {
+            match send_all(phone, &pending_upstream, to_phone) {
+                Ok(used) => { if used > 0 { pending_upstream.drain(..used); progress = true; last = WallInstant::now(); } }
+                Err(()) => return Err(()),
+            }
+        }
+        if pending_upstream.is_empty() && phone.outgoing().is_empty() {
+            match stream.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(count) => { pending_upstream.extend_from_slice(&buffer[..count]); progress = true; last = WallInstant::now(); }
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+                Err(_) => break,
+            }
+        }
+        if !progress { thread::sleep(Duration::from_millis(1)); }
+    }
+    Ok(())
+}
+
 /// Answer the phone's TLS 1.0 with a leaf of our own, after the site's certificate has been checked.
 /// If the check fails, the phone still gets its page, saying why; nothing is sent to the site.
 fn secure(name: String, address: Ipv4Addr, authority: Arc<Authority>, allowed: fn(Ipv4Addr) -> bool,
@@ -766,7 +823,7 @@ fn secure(name: String, address: Ipv4Addr, authority: Arc<Authority>, allowed: f
     let upstream = crate::https::connect_secure(&name, SocketAddrV4::new(address, 443), allowed, crate::https::roots(), cancel);
 
     // The phone's handshake is answered only after the site's certificate is known to be good.
-    let (handshake_plaintext, mut pending_in) = match handshake(&mut phone, &from_phone, &to_phone, cancel) {
+    let (handshake_plaintext, pending_in) = match handshake(&mut phone, &from_phone, &to_phone, cancel) {
         Ok(done) => done,
         Err(()) => return,
     };
@@ -801,44 +858,8 @@ fn secure(name: String, address: Ipv4Addr, authority: Arc<Authority>, allowed: f
         Ok(mut stream) => {
             let _ = stream.sock.set_read_timeout(Some(Duration::from_millis(100)));
             let _ = stream.sock.set_write_timeout(Some(PICK_UP));
-            if !handshake_plaintext.is_empty() && stream.write_all(&handshake_plaintext).is_err() { return; }
-            let mut buffer = vec![0; 16 * 1024];
-            let mut pending_upstream: Vec<u8> = Vec::new();
-            loop {
-                if cancel.stopped() || phone.is_closed() { break; }
-                let mut progress = false;
-                match drain(&mut phone, &to_phone) {
-                    Ok(all) => progress |= all,
-                    Err(()) => return,
-                }
-                if !pending_in.is_empty() {
-                    let stream_ref = &mut stream;
-                    match exchange(&mut phone, &pending_in, &to_phone, &mut |plain| stream_ref.write_all(plain).is_ok()) {
-                        Ok(used) => { if used > 0 { pending_in.drain(..used); progress = true; } }
-                        Err(()) => break,
-                    }
-                } else {
-                    match from_phone.try_recv() {
-                        Ok(bytes) => { pending_in = bytes; progress = true; }
-                        Err(TryRecvError::Disconnected) => break,
-                        Err(TryRecvError::Empty) => {}
-                    }
-                }
-                if !pending_upstream.is_empty() {
-                    match send_all(&mut phone, &pending_upstream, &to_phone) {
-                        Ok(used) => { if used > 0 { pending_upstream.drain(..used); progress = true; } }
-                        Err(()) => break,
-                    }
-                }
-                if pending_upstream.is_empty() && phone.outgoing().is_empty() {
-                    match stream.read(&mut buffer) {
-                        Ok(0) => break,
-                        Ok(count) => { pending_upstream.extend_from_slice(&buffer[..count]); progress = true; }
-                        Err(e) if e.kind() == ErrorKind::WouldBlock => {}
-                        Err(_) => break,
-                    }
-                }
-                if !progress { thread::sleep(Duration::from_millis(1)); }
+            if relay(&mut phone, &mut stream, &from_phone, &to_phone, pending_in, handshake_plaintext, cancel, SILENCE).is_err() {
+                return;
             }
             let _ = phone.close();
             let deadline = WallInstant::now() + PICK_UP;

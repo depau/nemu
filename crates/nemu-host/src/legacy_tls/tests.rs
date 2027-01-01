@@ -119,6 +119,30 @@ fn handshake_takes_the_whole_client_flight_and_its_plaintext_in_one_chunk() {
 }
 
 #[test]
+fn a_quiet_secure_connection_ends_after_the_silence_limit() {
+    let (key, cert) = identity();
+    let mut phone = receiving(key, cert);
+    let (to_worker, from_worker) = std::sync::mpsc::sync_channel(4);
+    let (to_phone, _from_phone) = std::sync::mpsc::sync_channel(4);
+    struct Quiet;
+    impl Read for Quiet {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "quiet"))
+        }
+    }
+    impl Write for Quiet {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> { Ok(bytes.len()) }
+        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+    }
+    let mut quiet = Quiet;
+    let cancel = crate::https::Cancel::default();
+    let start = Instant::now();
+    crate::internet::relay(&mut phone, &mut quiet, &from_worker, &to_phone, vec![], vec![], &cancel, Duration::from_millis(50)).unwrap();
+    assert!(start.elapsed() < Duration::from_secs(2));
+    drop(to_worker);
+}
+
+#[test]
 fn a_failed_site_reads_the_request_before_its_page() {
     let (key, cert) = identity();
     let mut server = Connection::new(key, cert).unwrap();
