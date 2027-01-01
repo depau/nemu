@@ -412,6 +412,16 @@ impl Machine {
         })
     }
 
+    /// The connections of this phone are to be for `next`, which takes its place after a snapshot.
+    pub fn pass_internet(&mut self, next: &mut Self, settings: &Settings, authority: Option<Arc<Authority>>) {
+        next.internet = self.internet.after_snapshot(settings, authority);
+    }
+
+    #[cfg(test)]
+    pub fn internet(&self) -> &Internet {
+        &self.internet
+    }
+
     /// The guest went back, but the host clock and its pacing anchor never do.
     pub fn reanchor(&mut self) {
         self.lag = Lag::new(self.lag.hz, None);

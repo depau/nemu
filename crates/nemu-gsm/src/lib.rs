@@ -237,7 +237,8 @@ impl Cell {
     /// End this execution's connections without retaining messages, packets or delivery
     /// acknowledgements that could be replayed after a snapshot restore. Keep the local
     /// subscriber registration: returning to the same area does not make a phone register
-    /// again. The host must also close its actual links and reject old replies.
+    /// again. Its data connection is part of that: the phone would go on to use it, and get no answer.
+    /// The host must also close its actual links and reject old replies.
     ///
     /// True if the dedicated channel is retained briefly for a normal protocol release.
     /// The family must not report reception loss while that release is being delivered.
@@ -248,7 +249,7 @@ impl Cell {
             network, clock, registered, identity, takes_texts, takes_calls, call,
             tuned, frame, link, wanted, assignments: _, mail: _, sent: _,
             page: _, settings: _, texts: _, delivered: _, ends: _, ready: _,
-            call_events: _, called: _, packets: _, gprs: _, asked: _, events: _,
+            call_events: _, called: _, packets: _, gprs, asked: _, events: _,
         } = self;
         let had_call = call.is_some();
         let mut next = Self::new(network.clone());
@@ -257,6 +258,7 @@ impl Cell {
         next.identity = identity.clone();
         next.takes_texts = *takes_texts;
         next.takes_calls = *takes_calls;
+        next.gprs = std::mem::take(gprs).quiet();
         let releasing = *tuned == Tuned::Dedicated;
         if releasing {
             // The guest must see a real release, especially while it rings or talks.

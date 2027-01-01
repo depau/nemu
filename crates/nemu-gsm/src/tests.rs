@@ -807,6 +807,20 @@ fn disconnect_keeps_local_registration_but_drops_external_work() {
     assert!(p.listen(1000).is_empty(), "old messages and packets must not be delivered again");
 }
 
+#[test]
+fn a_phone_that_went_back_to_a_snapshot_keeps_its_data_connection() {
+    let mut d = Data::new();
+    d.connect();
+    d.exchange(&packed(&[1; 40]));
+    d.p.cell.send_packet(&[2; 40]);
+    d.p.cell.disconnect();
+    assert!(d.p.cell.connected());
+    assert_eq!(d.p.cell.take_packet(), None, "what it sent before is gone");
+    d.p.cell.tune(d.p.now, Tuned::Common); // it has found the cell again
+    d.exchange(&packed(&[3; 40]));
+    assert_eq!(d.p.cell.take_packet(), Some(vec![3; 40]));
+}
+
 /// An independent look at the contents of all blocks, if `tshark` is installed.
 #[test]
 fn wireshark_agrees() {

@@ -344,6 +344,15 @@ impl Internet {
         }
     }
 
+    /// For this phone after it went back to a snapshot, with the user's settings of now. Nothing is open
+    /// any more. The phone may think so; it is told when it sends something there. What it may remember
+    /// stays as long as it can: the addresses of names, and the pages made simple.
+    pub fn after_snapshot(&mut self, settings: &crate::storage::Settings, authority: Option<Arc<Authority>>) -> Self {
+        let new = Self::with_secure(settings.internet, settings.https_proxy, settings.simplify_pages, authority, self.code.clone());
+        Internet { names: std::mem::take(&mut self.names), next_name: self.next_name, threads: self.threads.clone(), allowed: self.allowed,
+            web: new.web.as_ref().map(|web| self.web.as_ref().unwrap_or(web).clone()), ..new }
+    }
+
     pub fn is_on(&self) -> bool {
         self.on
     }
@@ -1308,6 +1317,38 @@ mod tests {
 
     fn at(address: [u8; 4], port: u16) -> SocketAddrV4 {
         SocketAddrV4::new(address.into(), port)
+    }
+
+    /// The phone went back to a moment when it had a connection: that ends, and a new one works.
+    #[test]
+    fn a_connection_from_a_snapshot_is_refused_and_the_next_one_goes_through() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let to = at([127, 0, 0, 1], server.local_addr().unwrap().port());
+        let mut phone = Phone::new(true);
+        phone.internet.allowed = |_| true;
+        let old = phone.call(to);
+        let until = |phone: &mut Phone, done: fn(&Socket) -> bool| {
+            for _ in 0..2000 {
+                phone.step();
+                if done(phone.sockets.get::<Socket>(old)) { return; }
+                thread::sleep(Duration::from_millis(1));
+            }
+            panic!("still {}", phone.sockets.get::<Socket>(old).state());
+        };
+        until(&mut phone, |s| s.can_send());
+        let settings = crate::storage::Settings { identity: Default::default(), fake_sim: true, fake_network: true, internet: true, adapter: None, https_proxy: true, simplify_pages: true };
+        phone.internet.names.push(NameEntry { virtual_address: Ipv4Addr::from(NAMES_BASE + 1), real_address: NEMU, name: "a".into(), last_used: WallInstant::now() });
+        phone.internet = phone.internet.after_snapshot(&settings, None);
+        assert!(phone.internet.on && phone.internet.secure && phone.internet.web.is_some() && phone.internet.names.len() == 1);
+        phone.sockets.get_mut::<Socket>(old).send_slice(b"more").unwrap();
+        until(&mut phone, |s| !s.is_open());
+        drop(server.accept().unwrap());
+
+        phone.internet = phone.internet.after_snapshot(&crate::storage::Settings { https_proxy: false, simplify_pages: false, ..settings }, None);
+        assert!(phone.internet.web.is_none() && !phone.internet.secure);
+        let answers = thread::spawn(move || server.accept().unwrap().0.write_all(b"new").unwrap());
+        assert_eq!(phone.talk(to, b""), b"new");
+        answers.join().unwrap();
     }
 
     #[test]

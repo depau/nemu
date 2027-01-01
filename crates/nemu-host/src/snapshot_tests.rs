@@ -736,6 +736,33 @@ fn rap_snapshot_file_process_child() {
     assert_eq!(phone.delete_snapshot("../phone.txt"), Err(SnapshotError::InvalidId));
 }
 
+/// The internet and the stations of the radio are the user's, and not the phone's of that moment.
+#[test]
+fn a_restored_2700_has_the_internet_and_the_stations_of_now() {
+    if !rm561_firmware().exists() { return println!("skipped: retail firmware not present"); }
+    let temp = Temp::new("rap-snapshot-internet");
+    let (phone, owner) = open_rm561(&temp.0);
+    started(&phone);
+    inspect(&phone, |p| p.machine.rap_mut().unwrap().set_stations(vec![]));
+    let snapshot = phone.take_snapshot().unwrap();
+    let state = |phone: &Phone| inspect(phone, |p| {
+        let machine = serde_json::to_string(&p.snapshot().unwrap()).unwrap();
+        (p.internet().is_on(), machine.contains(r#""khz":88700"#))
+    });
+    assert_eq!(state(&phone), (false, false));
+    for on in [true, false] {
+        owner.settings.lock().unwrap().internet = on;
+        drop(phone.restore_snapshot(&snapshot).unwrap());
+        assert_eq!(state(&phone), (on, true));
+        assert!(!phone.status().needs_restart);
+    }
+    // another Bluetooth chip needs a start
+    owner.settings.lock().unwrap().adapter = Some("1-1".into());
+    drop(phone.restore_snapshot(&snapshot).unwrap());
+    assert!(phone.status().needs_restart);
+    phone.close();
+}
+
 /// The first boot's flash of the 9.98 firmware, as `flash_base` will make it.
 fn rm561_base() -> Option<std::sync::Arc<[u8]>> {
     if !rm561_firmware().exists() { return None }

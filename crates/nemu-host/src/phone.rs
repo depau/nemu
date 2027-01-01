@@ -1201,9 +1201,7 @@ impl Runner {
             *frame = Frame { size: [width, height], pixels: vec![0; width * height * 3], serial: frame.serial + 1 };
         }
         drop(frame);
-        let authority = if settings.https_proxy {
-            Authority::load(self.storage.folder()).ok().flatten().map(Arc::new)
-        } else { None };
+        let authority = self.authority(&settings);
         let mut phone = Machine::new(&model, saved, || self.shared.owner.firmware(), &settings, self.shared.owner.jit(), self.storage.learned(), self.shared.owner.code().as_ref(), authority, authorities)?;
         phone.machine.update_names(&self.shared.owner.names());
         if let Some(number) = self.shared.owner.number() { phone.machine.set_number(&number); }
@@ -1228,6 +1226,23 @@ impl Runner {
             self.radio.replace(radio);
         }
         Ok(ended)
+    }
+
+    /// Who answers the phone's secure pages, if the user wants that.
+    fn authority(&self, settings: &Settings) -> Option<Arc<Authority>> {
+        settings.https_proxy.then(|| Authority::load(self.storage.folder()).ok().flatten().map(Arc::new)).flatten()
+    }
+
+    /// What of these settings holds in a phone that goes on from a snapshot with this flash. The rest waits for a
+    /// start, the only time when the phone takes another Bluetooth chip or a new root.
+    fn holds_without_start(&self, settings: &Settings, model: &Model, flash: &Arc<[u8]>) -> Settings {
+        let mut holds = settings.clone();
+        holds.adapter = settings.adapter.clone().filter(|_| !model.bluetooth());
+        if let Some((authority, record)) = self.authority(settings).and_then(|a| Some((a.clone(), a.record().ok()?))) {
+            let lacks = nemu_firmware::add_authority(&mut flash.clone(), crate::certificates::NAME, &authority.certificate(), &record) == Some(true);
+            holds.https_proxy = !(lacks && matches!(model.board, Board::Rap(_)));
+        }
+        holds
     }
 
     /// Put Nemu's own root into the phone while it is off, in place of an older one of ours.
@@ -1619,18 +1634,22 @@ impl Runner {
                         let prepared = self.prepare_source(&phone, &input, governor.percent, source);
                         match prepared {
                             Err(error) => { let _ = done.send(Err(error)); }
-                            Ok(snapshot::Prepared { snapshot, candidate, undo, outcome }) => {
+                            Ok(snapshot::Prepared { snapshot, mut candidate, undo, outcome }) => {
                                 saver.quiesce();
                                 // The live phone sees its memory card leave before the commit, so
                                 // nothing of it is written past this point.
                                 phone.machine.rap_mut().map(RapMachine::remove_card);
                                 let (flash, rest) = candidate.machine.saved();
                                 let settings = snapshot.settings();
+                                let mut waits_for_start = false;
                                 let saved = self.storage.restore(&flash, &rest, SystemTime::now(), Some(settings))
                                     .and_then(|()| {
                                         let restored = self.shared.owner.restored_settings(settings)
                                             .map_err(|reason| crate::storage::RestoreError { reason, pause: true })?;
-                                        *self.shared.booted.lock().unwrap() = Some((restored, model.clone()));
+                                        let holds = self.holds_without_start(&restored, &model, &flash);
+                                        waits_for_start = holds != restored;
+                                        phone.pass_internet(&mut candidate, &holds, self.authority(&holds));
+                                        *self.shared.booted.lock().unwrap() = Some((holds, model.clone()));
                                         Ok(())
                                     });
                                 drop(flash);
@@ -1648,6 +1667,9 @@ impl Runner {
                                         }
                                         phone.reanchor();
                                         phone.set_message_centre(mail.as_ref().map(Mail::centre));
+                                        if let Some(machine) = phone.machine.rap_mut() {
+                                            machine.set_stations(fm.receives());
+                                        }
                                         input = snapshot.input();
                                         governor = Governor::new(model.hz);
                                         governor.percent = snapshot.percent();
@@ -1669,7 +1691,7 @@ impl Runner {
                                         self.shared.update(|s| {
                                             (s.save_error, s.saved_at) = (None, milliseconds(SystemTime::now()));
                                             s.recording = 0;
-                                            s.needs_restart = false;
+                                            s.needs_restart = waits_for_start;
                                             s.error.take_if(|e| e.starts_with("Could not go back:"));
                                         });
                                         self.shared.set(if user || resting { State::Paused } else { phone.state() });

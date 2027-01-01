@@ -49,6 +49,12 @@ pub(crate) struct Gprs {
 }
 
 impl Gprs {
+    /// The same connection, without what the phone has sent in it.
+    pub fn quiet(mut self) -> Self {
+        self.packets.clear();
+        self
+    }
+
     pub fn connected(&self) -> bool {
         !self.connections.is_empty()
     }
