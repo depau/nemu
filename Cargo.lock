@@ -2024,6 +2024,7 @@ dependencies = [
  "flate2",
  "nemu-core",
  "nemu-cpu-arm926",
+ "nemu-firmware",
  "nemu-gsm",
  "nemu-profile",
  "nemu-sim",

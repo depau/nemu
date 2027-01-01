@@ -68,6 +68,11 @@ impl Board {
         Self::load(nemu_profile::NHM5).expect("a test loads it")
     }
 
+    /// The Nokia 3330.
+    pub fn nhm6() -> Self {
+        Self::load(nemu_profile::NHM6).expect("a test loads it")
+    }
+
     /// The Nokia 3410.
     pub fn nhm2() -> Self {
         Self::load(nemu_profile::NHM2).expect("a test loads it")

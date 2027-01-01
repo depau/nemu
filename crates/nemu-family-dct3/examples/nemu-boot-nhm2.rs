@@ -15,12 +15,13 @@ fn main() {
     let image = std::fs::read(&args[0]).expect("the firmware");
     let end: u64 = 1000 * args[1].parse::<u64>().expect("seconds");
     let mut keys = Vec::new();
-    for arg in args[2..].iter().filter(|arg| !["sim", "3410", "network"].contains(&arg.as_str())) {
+    for arg in args[2..].iter().filter(|arg| !["sim", "3330", "3410", "network"].contains(&arg.as_str())) {
         let (ms, key) = arg.split_once(':').expect("ms:key");
         let ms: u64 = ms.parse().expect("milliseconds");
         keys.extend([(ms, key, true), (ms + 300, key, false)]);
     }
-    let board = if args.iter().any(|arg| arg == "3410") { Board::nhm2() } else { Board::nhm5() };
+    let has = |name: &str| args.iter().any(|arg| arg == name);
+    let board = if has("3410") { Board::nhm2() } else if has("3330") { Board::nhm6() } else { Board::nhm5() };
     let mut phone = Dct3Machine::new(board, &image);
     phone.set_outputs(true);
     if args.iter().any(|arg| arg == "sim") {

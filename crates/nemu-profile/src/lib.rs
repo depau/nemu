@@ -17,9 +17,11 @@ pub use kdl::Value;
 use kdl::{short, Node};
 
 /// The profiles that are part of the program.
-pub const MODELS: [&str; 3] = [RM561, NHM5, NHM2];
+pub const MODELS: [&str; 4] = [RM561, NHM5, NHM6, NHM2];
 /// Nokia 3310.
 pub const NHM5: &str = include_str!("../../../models/nhm5.kdl");
+/// Nokia 3330.
+pub const NHM6: &str = include_str!("../../../models/nhm6.kdl");
 /// Nokia 3410.
 pub const NHM2: &str = include_str!("../../../models/nhm2.kdl");
 /// Nokia 2700 classic.

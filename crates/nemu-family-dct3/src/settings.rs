@@ -403,7 +403,7 @@ fn charging(firmware: &[u8], size: usize) -> Vec<(usize, Vec<u8>)> {
     const STARTS: [[u8; 5]; 2] = [[100, 75, 100, 100, 100], [100, 94, 86, 82, 78]];
     let table = firmware.windows(0x52).step_by(4).find(|table| table.starts_with(&STARTS[0]) && table[8..].starts_with(&STARTS[1]));
     // Directory 0203/0202/0201 in v5.06c [H]; the 3310 keeps the same tables later.
-    let [levels, current, activities] = if size == 0x1390 { [0x32C, 0x333, 0x35C] } else { [0x354, 0x35B, 0x384] };
+    let [levels, current, activities] = if size == 0x1390 { [0x32C, 0x333, 0x35C] } else { [0x354, 0x35B, 0x384].map(|at| moved(size, at)) };
     let parts = table.map(|table| [
         (levels, table[..7].to_vec()),
         (current, table[8..0x30].to_vec()),
@@ -480,6 +480,8 @@ fn fill_erased(settings: &mut [u8], size: usize, missing: &[(usize, Vec<u8>)]) -
 fn unused(firmware: &[u8], size: usize) -> Vec<(usize, Vec<u8>)> {
     let parts: &[(u16, u16, usize)] = if size == 0x1390 {
         &[(0x71C, 3, 0x6B6), (0x71D, 3, 0x6BC), (0x71E, 3, 0x6C2), (0x71F, 3, 0x6C8), (0x74E, 3, 0xB18), (0x74F, 40, 0xB1C)]
+    } else if size == NHM6 {
+        &[(0x71C, 4, 0x6B0), (0x71D, 4, 0x6B8), (0x71E, 4, 0x6C0), (0x71F, 4, 0x6C8)]
     } else {
         &[(0x719, 4, 0x6A8), (0x71A, 4, 0x6B0), (0x71B, 4, 0x6B8), (0x71C, 4, 0x6C0)]
     };
@@ -503,13 +505,27 @@ pub(crate) fn set_date(journal: &mut [u8], size: usize, local: u64) {
     let mut sum = 0u8;
     let rest = [0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0x05, 0xAA];
     // Directory 0403: the same retained-clock record, at 0x46C in v5.06c [H].
-    let start = if size == 0x1390 { 0x46C } else { 0x498 };
+    let start = if size == 0x1390 { 0x46C } else { moved(size, 0x498) };
     for (at, new) in (start..).zip(date.to_be_bytes().into_iter().chain(rest)) {
         let old = std::mem::replace(&mut journal[(HEADER.len() + 6 + at) ^ 3], new);
         sum = sum.wrapping_add(new).wrapping_sub(old);
     }
     let check = &mut journal[(HEADER.len() + 1) ^ 3];
     *check = check.wrapping_add(sum);
+}
+
+/// The size of the 3330's EEPROM.
+const NHM6: usize = 0x3800;
+
+/// Where the 3330 keeps what is at this place in the 3310's EEPROM, up to 0xCC0: four bytes further
+/// on, and from 0x65C on eight \[H, the directories of 5.79 and of the 3330's 4.16 and 4.50\].
+fn moved(size: usize, at: usize) -> usize {
+    match at {
+        _ if size != NHM6 => at,
+        0..0x307 => at,
+        0x307..0x65C => at + 4,
+        _ => at + 8,
+    }
 }
 
 /// Start of the journal for an EEPROM of this size, which must have room for the values.
@@ -551,48 +567,62 @@ pub(crate) fn new_phone(size: usize, firmware: &[u8]) -> Vec<u8> {
         eeprom[0x252..0x254].copy_from_slice(&tuning.to_be_bytes());
         return journal(&eeprom);
     }
-    let profiles = place(firmware, 0x74E, 12, 0x3B4C).min(size - 72);
-    let games = place(firmware, 0x751, 16, 0x1660).min(size - 16);
+    let nhm6 = size == NHM6;
+    let to = |at| moved(size, at);
+    let profiles = if nhm6 { place(firmware, 0x754, 12, 0x2104) } else { place(firmware, 0x74E, 12, 0x3B4C) }.min(size - 72);
     let mut eeprom = vec![0xFF; size];
     // Net Monitor, a display for technicians, is off.
-    eeprom[0x57C] = 0;
+    eeprom[to(0x57C)] = 0;
     for (at, bytes) in charging(firmware, size).into_iter().chain(unused(firmware, size)) {
         eeprom[at..][..bytes.len()].copy_from_slice(&bytes);
     }
     // The volume of calls, 0 to 9, that of accessories, and more that three real phones have alike
     // \[M\]. With erased memory here the keys cannot turn it down.
-    eeprom[0x48C..0x495].copy_from_slice(&[9, 5, 5, 5, 0, 0, 0, 0, 1]);
+    eeprom[to(0x48C)..][..9].copy_from_slice(&[9, 5, 5, 5, 0, 0, 0, 0, 1]);
     // Wrong security codes so far. The code itself is 12345 if there is none.
-    eeprom[0x670] = 0;
+    eeprom[to(0x670)] = 0;
     // The phone is not locked: 17 and the sum of the IMEI as text, which is this without one.
-    eeprom[0x672..0x674].copy_from_slice(&not_locked.to_be_bytes());
+    eeprom[to(0x672)..][..2].copy_from_slice(&not_locked.to_be_bytes());
     // What the user has not filled yet is 0, as in two used phones and in empty settings for service
     // shops: names, lists, picture messages, levels and scores of the games, text and picture at the
     // start. Erased memory there is a level beyond 9 of Snake, or a length that goes past the RAM.
-    eeprom[0x79C..size.min(profiles + 0x820)].fill(0);
-    eeprom[0xC50..0xCB0].fill(0xFF);
+    eeprom[to(0x79C)..size.min(profiles + 0x820)].fill(0);
+    eeprom[to(0xC50)..to(0xCB0)].fill(0xFF);
     // With 0 here the keys are locked.
-    eeprom[profiles - 0x66C] = 0xFF;
-    let place_of_logo = place(firmware, 0x745, 0x88, 0xA10).min(size - 0x88);
+    eeprom[if nhm6 { 0x1A34 } else { profiles - 0x66C }] = 0xFF;
+    let place_of_logo = if nhm6 { place(firmware, 0x74B, 0x88, 0xA18) } else { place(firmware, 0x745, 0x88, 0xA10) }.min(size - 0x88);
     eeprom[place_of_logo..][..0x88].copy_from_slice(&logo());
-    // Games: lights off, sounds and shakes on, as in a real phone that nobody had played on.
-    (eeprom[games + 1], eeprom[games + 2]) = (1, 1);
+    if !nhm6 {
+        // Games: lights off, sounds and shakes on, as in a real phone that nobody had played on.
+        let games = place(firmware, 0x751, 16, 0x1660).min(size - 16);
+        (eeprom[games + 1], eeprom[games + 2]) = (1, 1);
+        // The tunes of the composer. The 3330 has them, and its games, in its other storage.
+        (0..7).for_each(|tone| eeprom[0xCDF + 0x130 * tone] = 11);
+    }
     // The rest is what "Restore factory settings" writes, but for pieces of its memory that end up there.
     for at in [0x67E, 0x67F, 0x685, 0x693, 0x699, 0x69B] {
-        eeprom[at] = 0;
+        eeprom[to(at)] = 0;
     }
-    eeprom[0x69A] = 30;
+    eeprom[if nhm6 { 0x6A1 } else { 0x69A }] = 30;
     for set in 0..6 {
-        eeprom[0x704 + 16 * set] = 0;
-        eeprom[0x70E + 16 * set] = 0;
-        eeprom[0x711 + 16 * set..][..4].copy_from_slice(&[u8::from(set == 2), 0, 0, 0]);
+        let set_at = to(0x704) + 16 * set;
+        eeprom[set_at] = 0;
+        eeprom[set_at + 10] = 0;
+        eeprom[set_at + 13..][..4].copy_from_slice(&[u8::from(set == 2 && !nhm6), 0, 0, 0]);
     }
-    (0..7).for_each(|tone| eeprom[0xCDF + 0x130 * tone] = 11);
     // The service command that was sent last: none.
-    eeprom[0x758] = 0;
+    eeprom[to(0x758)] = 0;
     // The start is animation 1, the hands. 2 is for Orange, 3 for Itineris; 0 is none.
-    eeprom[0x687] = 1;
+    eeprom[to(0x687)] = 1;
     eeprom[profiles..][..72].copy_from_slice(PROFILES.as_flattened());
+    if nhm6 {
+        eeprom[0x6A2] = 0;
+        // Its profiles lack the eighth value. What follows is one place earlier, with nothing at the end.
+        for profile in eeprom[profiles..][..72].as_chunks_mut::<12>().0 {
+            profile.copy_within(8..11, 7);
+            profile[10] = 0;
+        }
+    }
     // Two sums without which it says "contact service": identity, and tuning but for a word.
     let sum = |eeprom: &[u8], range: Range<usize>| eeprom[range].iter().fold(0u16, |sum, &b| sum.wrapping_add(b.into()));
     let identity = sum(&eeprom, 0..0x11C);

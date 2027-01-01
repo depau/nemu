@@ -21,3 +21,4 @@ nemu-sim = { path = "../nemu-sim" }
 
 [dev-dependencies]
 serde_json = "1"
+nemu-firmware = { path = "../nemu-firmware" }
