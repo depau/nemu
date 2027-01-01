@@ -31,7 +31,13 @@ for licence in (docs / "licenses").glob("OFL-*.txt"):
 
 # The page of specs: each phone with its file and, if there is one, its skin. The names are in the files.
 models = {model.stem: model for model in sorted((root / "models").glob("*.kdl"))}
-names = {stem: html.escape(re.search(r'^model .*\bname="([^"]+)"', model.read_text(), re.M)[1]) for stem, model in models.items()}
+
+
+def said(stem, pattern):
+    return html.escape(re.search(rf'^model {pattern}', models[stem].read_text(), re.M)[1])
+
+
+names = {stem: said(stem, r'.*\bname="([^"]+)"') for stem in models}
 names = dict(sorted(names.items(), key=lambda phone: phone[1]))
 skins = [stem for stem in models if (docs / "design" / f"{stem}.svg").exists()]
 (to / "specs" / "models").mkdir(exist_ok=True)
@@ -39,9 +45,18 @@ for model in models.values():
     shutil.copy(model, to / "specs" / "models")
 for stem in skins:
     shutil.copy(docs / "design" / f"{stem}.svg", to / "phones")
+
+
+def card(stem):
+    family = said(stem, r'.*\bfamily="([^"]+)"')
+    front = f'<img src="../phones/{stem}.svg" alt="" loading="lazy">' if stem in skins else ""
+    return (f'<li data-family="{family}"><a href="?phone={stem}"><span class="face{"" if front else " empty"}">{front}</span>'
+        f'<b>{names[stem]}</b> <span>{said(stem, chr(34) + "([^" + chr(34) + "]+)")}</span> <span class="family">{family}</span></a></li>')
+
+
 page = to / "specs" / "index.html"
 page.write_text(page.read_text()
-    .replace("@PHONES@", "".join(f'<li><a href="?phone={stem}">{name}</a></li>' for stem, name in names.items()))
+    .replace("@PHONES@", "\n".join(map(card, names)))
     .replace("@FILES@", "".join(f'<li><a href="models/{stem}.kdl">{name}</a></li>' for stem, name in names.items()))
     .replace("@SKINS@", " ".join(skins)))
 
