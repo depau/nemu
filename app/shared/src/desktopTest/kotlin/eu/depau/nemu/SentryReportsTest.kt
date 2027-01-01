@@ -12,6 +12,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -73,6 +74,14 @@ class SentryReportsTest {
         assertEquals("""{"type":"attachment","length":3,"filename":"logs.txt","content_type":"text/plain"}""", attachment)
         assertEquals(listOf("a", "b", ""), lines.drop(4))
         assertTrue("contact_email" !in envelope("x", null, emptyList(), build, UUID(1, 2)).decodeToString())
+    }
+
+    @Test fun theKeyIsNotInAReport() {
+        val path = "/tmp/nemu/tls-root.pk8"
+        val key = "MIIBo7A4DQEAAq8wMIIBoQKCAYEAMIIBo7A4DQEAAq8wMIIBoQ" // a key as text, not the file itself
+        val (pathCensored, keyCensored) = path.censored() to key.censored()
+        assertFalse(path in pathCensored)
+        assertFalse(key in keyCensored)
     }
 
     @Test fun threeQuickPeaksAreAShake() {

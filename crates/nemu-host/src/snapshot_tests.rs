@@ -1040,3 +1040,19 @@ fn nhm2_child() {
     phone.save_state().unwrap();
     phone.close();
 }
+
+/// A snapshot holds the phone, not the private key that belongs to its folder.
+#[test]
+fn a_snapshot_has_no_private_key() {
+    use crate::certificates::{Authority, KEY_FILE};
+
+    let temp = Temp::new("snapshot-key");
+    initial(&temp.0);
+    let _authority = Authority::open(&temp.0).unwrap();
+    let key = std::fs::read(temp.0.join(KEY_FILE)).unwrap();
+    let (phone, _) = open(&temp.0);
+    let saved = phone.save_snapshot().unwrap();
+    let file = std::fs::read(temp.0.join(files::DIRECTORY).join(format!("{}.snap", saved.id))).unwrap();
+    assert!(!file.windows(key.len()).any(|w| w == key), "the key is not in the snapshot");
+    phone.close();
+}

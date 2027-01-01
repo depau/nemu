@@ -755,6 +755,46 @@ mod tests {
         assert!(!dir(&temp, &id).join(storage::OFFERED).exists() && !dir(&temp, &id).join("phone.txt").exists());
     }
 
+    /// The phone's private key never leaves its folder: not in a file, not in a copy, not on another device.
+    #[test]
+    fn the_private_key_stays_with_the_phone() {
+        use crate::certificates::{Authority, KEY_FILE};
+
+        let temp = Temp::new("key-life");
+        let here = phones(&temp);
+        let id = phone(&here, &temp);
+        let folder = dir(&temp, &id);
+        let _authority = Authority::open(&folder).unwrap();
+        let key = fs::read(folder.join(KEY_FILE)).unwrap();
+
+        let to = temp.0.join("Snake phone.nemu");
+        here.export(&id, &to, true, &Progress::default()).unwrap();
+        let mut zip = ZipArchive::new(File::open(&to).unwrap()).unwrap();
+        let names: Vec<String> = zip.file_names().map(|n| n.unwrap().into_owned()).collect();
+        assert!(!names.iter().any(|n| n == KEY_FILE), "the key is not in the file");
+        for i in 0..zip.len() {
+            let mut file = zip.by_index(i).unwrap();
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes).unwrap();
+            assert!(!bytes.windows(key.len()).any(|w| w == key), "the key is in no entry");
+        }
+
+        let (copy, _) = here.duplicate(&id, "Copy").unwrap();
+        assert!(!dir(&temp, &copy).join(KEY_FILE).exists(), "the key is not in the copy");
+
+        here.erase(&id).unwrap();
+        assert!(folder.join(KEY_FILE).exists(), "erasing the contents keeps the key");
+
+        let elsewhere = Temp::new("key-life-elsewhere");
+        let other = phones(&elsewhere);
+        let imported = other.import(&to, "Elsewhere", true, None, false, &Progress::default()).unwrap();
+        let imported_folder = dir(&elsewhere, &imported);
+        assert!(!imported_folder.join(KEY_FILE).exists(), "the key does not travel");
+        let _new = Authority::open(&imported_folder).unwrap();
+        let new_key = fs::read(imported_folder.join(KEY_FILE)).unwrap();
+        assert_ne!(key, new_key, "another device makes its own key");
+    }
+
     /// Texts through the real SIM are money, not memory: they do not go out of this Nemu by file,
     /// nor into a copy of a phone.
     #[test]
