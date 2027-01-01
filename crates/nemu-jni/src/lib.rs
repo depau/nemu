@@ -937,6 +937,23 @@ fn deleteSnapshot(env, id: JString<'l>, snapshot: JString<'l>) -> () {
     Ok(list()?.delete_snapshot(&id, &snapshot)?)
 }
 
+fn apps(env, id: JString<'l>) -> JString<'l> {
+    let id = text(env, &id)?;
+    let apps = list()?.apps(&id)?;
+    Ok(env.new_string(json!({ "names": apps.names, "free": apps.free }).to_string())?)
+}
+
+fn addApp(env, id: JString<'l>, paths: JObjectArray<'l>) -> JString<'l> {
+    let (id, paths) = (text(env, &id)?, text_list(env, &paths)?);
+    let names = list()?.add_app(&id, &paths.iter().map(PathBuf::from).collect::<Vec<_>>())?;
+    Ok(env.new_string(Value::from(names).to_string())?)
+}
+
+fn deleteApp(env, id: JString<'l>, name: JString<'l>) -> () {
+    let (id, name) = (text(env, &id)?, text(env, &name)?);
+    Ok(list()?.delete_app(&id, &name)?)
+}
+
 fn waitForPhones(env, seen: jlong, millis: jint) -> jlong {
     Ok(list()?.wait(seen as u64, milliseconds(millis)) as jlong)
 }
