@@ -340,6 +340,20 @@ No code of these projects is in Nemu. What it knows from them is named where it 
 - Licence: named for each picture in `docs/design/nhm5.md` and `docs/design/nhm2.md`
 - What: Smial, Michael Brandtner, Beamish4, Asimzb, Multicherry, Rtz and BosnaIHercegovinaYT photographed the 3310; Erik Baas, Raimond Spekking, Koefbac and Yxyv the 3410. The skins were measured on their pictures
 
+### Nokia 3330 skin references
+
+- Visited: 2027-01-01
+- Nokia, *3310/3330/3410 Service Manual*, approved 2.0, 27 May 2002, pp. 6–8: https://manualmachine.com/nokia/3310/200778-service-manual-level-2-v2/
+- Licence: copyright Nokia, all rights reserved; facts only, no drawings copied
+- What: the 3330's own cover parts and shared 3310/3330 display assembly and keymat, named in `docs/design/nhm6.md`
+- Mobile Phone Museum: https://www.mobilephonemuseum.com/phone-detail/3330
+- Licence: no open licence stated; all rights reserved, photographer not named
+- What: the silver cover, navy bezel, earpiece and key placement, observed rather than traced
+- GSMArena: https://www.gsmarena.com/nokia_3330-239.php and https://www.gsmarena.com/nokia_3330-pictures-239.php
+- Licence: copyright GSMArena; official product photograph Nokia/GSMArena, no open licence stated
+- What: dimensions and a separate promotional-cover reference, not the silver colour sample
+- Shared artwork: Nemu's 3310 geometry, Liberation Sans outlines (OFL-1.1) and the existing public-domain wordmark source; see `docs/design/nhm5.md`
+
 ### LegacyProxy
 
 - Link: https://github.com/zenwheel/legacyproxy
