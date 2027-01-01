@@ -431,7 +431,11 @@ pub(crate) fn can_charge(settings: &[u8], size: usize) -> bool {
 /// is false, unless all is as expected: one journal, whose first record and all changes after it have the
 /// right sums, with those bytes erased and never written since.
 pub(crate) fn mend_charging(settings: &mut [u8], size: usize, firmware: &[u8]) -> bool {
-    let missing = charging(firmware, size);
+    fill_erased(settings, size, &charging(firmware, size))
+}
+
+/// Write these values, each with its place, all or none: see [`mend_charging`].
+fn fill_erased(settings: &mut [u8], size: usize, missing: &[(usize, Vec<u8>)]) -> bool {
     let sum = |bytes: &[u8]| bytes.iter().fold(0u8, |sum, b| sum.wrapping_add(*b));
     let mut journals = (0..settings.len()).step_by(0x100).filter(|&at| settings[at..].get(6..12) == Some(&HEADER[6..12]));
     let (Some(journal), None) = (journals.next(), journals.next()) else { return false };
@@ -462,11 +466,30 @@ pub(crate) fn mend_charging(settings: &mut [u8], size: usize, firmware: &[u8]) -
     }
     for (at, bytes) in missing {
         let values = &mut settings[record + 6 + at..][..bytes.len()];
-        let added = sum(&bytes).wrapping_sub(sum(values));
-        values.copy_from_slice(&bytes);
+        let added = sum(bytes).wrapping_sub(sum(values));
+        values.copy_from_slice(bytes);
         settings[record + 1] = settings[record + 1].wrapping_add(added);
     }
     true
+}
+
+/// What a phone that nobody has used has as 0: how long the last call, all calls, those received and those
+/// dialled took, as "Clear timers" writes them, and in the 3410 the time of its alarm and the list of its
+/// reminders, as "Delete all" writes it \[H, 5.79, 6.39, v5.06c and v5.46\]. With erased memory the phones
+/// show 255255255, 25:25 and a reminder on 31.12., and the 3410 has no room for another.
+fn unused(firmware: &[u8], size: usize) -> Vec<(usize, Vec<u8>)> {
+    let parts: &[(u16, u16, usize)] = if size == 0x1390 {
+        &[(0x71C, 3, 0x6B6), (0x71D, 3, 0x6BC), (0x71E, 3, 0x6C2), (0x71F, 3, 0x6C8), (0x74E, 3, 0xB18), (0x74F, 40, 0xB1C)]
+    } else {
+        &[(0x719, 4, 0x6A8), (0x71A, 4, 0x6B0), (0x71B, 4, 0x6B8), (0x71C, 4, 0x6C0)]
+    };
+    parts.iter().map(|&(number, length, usual)| (place(firmware, number, length, usual), vec![0; length.into()])).collect()
+}
+
+/// Give a phone from before 2027-01-02 those of its [`unused`] values that are still erased, as [`mend_charging`]
+/// does. False if nothing is changed.
+pub(crate) fn mend_unused(settings: &mut [u8], size: usize, firmware: &[u8]) -> bool {
+    unused(firmware, size).into_iter().fold(false, |mended, value| fill_erased(settings, size, &[value]) || mended)
 }
 
 /// Write the date into what [`new_phone`] made, as the user does in "Date setting": the start of
@@ -498,7 +521,7 @@ pub(crate) fn new_phone(size: usize, firmware: &[u8]) -> Vec<u8> {
         // live separately. Its tuning sum (0x25CC98) ends at 0x252, not 0x256.
         // Leave unspecified values erased so the firmware supplies its own defaults.
         let mut eeprom = vec![0xFF; size];
-        for (at, bytes) in charging(firmware, size) {
+        for (at, bytes) in charging(firmware, size).into_iter().chain(unused(firmware, size)) {
             eeprom[at..][..bytes.len()].copy_from_slice(&bytes);
         }
         // Same new-phone records as the 3310, at the NHM-2 directory's own locations:
@@ -533,7 +556,7 @@ pub(crate) fn new_phone(size: usize, firmware: &[u8]) -> Vec<u8> {
     let mut eeprom = vec![0xFF; size];
     // Net Monitor, a display for technicians, is off.
     eeprom[0x57C] = 0;
-    for (at, bytes) in charging(firmware, size) {
+    for (at, bytes) in charging(firmware, size).into_iter().chain(unused(firmware, size)) {
         eeprom[at..][..bytes.len()].copy_from_slice(&bytes);
     }
     // The volume of calls, 0 to 9, that of accessories, and more that three real phones have alike
@@ -646,6 +669,32 @@ mod tests {
         let before = phone.clone();
         assert!(mend_charging(&mut phone, SIZE, &[]) && can_charge(&phone, SIZE));
         assert_eq!(phone.iter().zip(&before).filter(|(a, b)| a != b).count(), 7);
+    }
+
+    #[test]
+    fn only_unused_values_that_are_still_erased_become_0() {
+        for (size, used) in [(SIZE, 0x6B0), (0x1390, 0xB18)] {
+            let new = new_phone(size, &firmware());
+            let changes = change(used, &[7, 30]);
+            let (mut expected, mut phone) = (vec![0xFF; 0x3_0000], vec![0xFF; 0x3_0000]);
+            expected[..new.len()].copy_from_slice(&new);
+            for (at, bytes) in unused(&firmware(), size) {
+                assert!(new[EEPROM + at..][..bytes.len()] == bytes);
+                let erased = at == usize::from(used);
+                if erased {
+                    expected[EEPROM + at..][..bytes.len()].fill(0xFF);
+                    expected[HEADER.len() + 1] = expected[HEADER.len() + 1].wrapping_sub(bytes.len() as u8);
+                }
+            }
+            expected[new.len()..][..changes.len()].copy_from_slice(&changes);
+            phone.copy_from_slice(&expected);
+            for (at, bytes) in unused(&firmware(), size).into_iter().filter(|v| v.0 != usize::from(used)) {
+                phone[EEPROM + at..][..bytes.len()].fill(0xFF);
+                phone[HEADER.len() + 1] = phone[HEADER.len() + 1].wrapping_sub(bytes.len() as u8);
+            }
+            assert!(mend_unused(&mut phone, size, &firmware()) && phone == expected, "what the user has set stays");
+            assert!(!mend_unused(&mut phone, size, &firmware()) && phone == expected);
+        }
     }
 
     #[test]

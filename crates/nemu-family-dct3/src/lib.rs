@@ -750,6 +750,14 @@ pub fn mend_charging(board: &Board, flash: &mut [u8]) -> bool {
     let Some((firmware, settings)) = flash.split_at_mut_checked(board.settings.start) else { return false };
     settings::mend_charging(settings, board.settings.size, firmware)
 }
+
+/// Give a saved phone that Nemu made before 2027-01-02 the 0 that the lengths of its calls, its alarm and its
+/// reminders begin with. What the phone has written there since stays. False if nothing is changed.
+pub fn mend_unused(board: &Board, flash: &mut [u8]) -> bool {
+    let Some((firmware, settings)) = flash.split_at_mut_checked(board.settings.start) else { return false };
+    settings::mend_unused(settings, board.settings.size, firmware)
+}
+
 /// Put a file into the Java storage of a phone that is switched off, as its own file writer would:
 /// the directories of the path that do not exist, the file's name and bytes, and the table that
 /// says which bytes belong to which name. `flash` is the whole chip, as [`Dct3Machine::flash`]

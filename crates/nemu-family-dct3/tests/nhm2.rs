@@ -6,12 +6,15 @@ use nemu_family_dct3::{Board, Dct3Machine};
 
 const MS: u64 = 4815;
 
-fn phone() -> Option<Dct3Machine> {
-    let path = format!("{}/../../firmware/nhm2/files/3410_5-06c.fls", env!("CARGO_MANIFEST_DIR"));
-    let Ok(image) = std::fs::read(&path) else {
+fn phone() -> Option<Dct3Machine> { phone_of("3410_5-06c.fls") }
+
+fn phone_of(version: &str) -> Option<Dct3Machine> {
+    let path = format!("{}/../../firmware/nhm2/files/{version}", env!("CARGO_MANIFEST_DIR"));
+    let Ok(mut image) = std::fs::read(&path) else {
         eprintln!("skipped: no {path}");
         return None;
     };
+    image.truncate(0x37_0000); // some files have the settings of a used phone behind it
     Some(Dct3Machine::new(Board::nhm2(), &image))
 }
 
@@ -119,6 +122,40 @@ fn the_operator_logo_is_saved_in_the_catalogue() {
     again.run(15_000 * MS).unwrap();
     assert_eq!(again.lcd().to_string(), standby);
     assert_eq!(again.reboots(), 0);
+}
+
+/// A new phone has made no calls and has no reminder: it shows what it does after "Clear timers", and "Delete all"
+/// leaves the same list of reminders. An alarm that was never set is at 00:00.
+#[test]
+fn a_new_phone_has_no_call_times_reminders_or_alarm() {
+    for version in ["3410_5-06c.fls", "3410_5-46.fls"] {
+        let Some(mut phone) = phone_of(version) else { return };
+        phone.insert_fake_sim(None);
+        phone.set_first_clock(1_798_461_240);
+        phone.run(15_000 * MS).unwrap();
+        let home = phone.snapshot();
+        let mut show = |before: &[&str], page: &[&str]| {
+            phone.restore(&home).unwrap();
+            before.iter().for_each(|key| tap(&mut phone, key, 1200));
+            if !before.is_empty() {
+                phone.run(3000 * MS).unwrap();
+                tap(&mut phone, "end", 1500);
+            }
+            page.iter().for_each(|key| tap(&mut phone, key, 1200));
+            phone.run(3000 * MS).unwrap();
+            phone.lcd().to_string()
+        };
+        let duration = ["soft_left", "down", "soft_left", "down", "down", "down", "down", "soft_left"];
+        let clear = [&duration[..], &["down", "down", "down", "down", "soft_left", "1", "2", "3", "4", "5", "soft_left"]].concat();
+        assert_eq!(show(&[], &duration), show(&clear, &duration), "{version}: call times");
+        let reminders = ["soft_left", "down", "down", "down", "down", "soft_left"];
+        let delete = [&reminders[..], &["down", "down", "soft_left", "down", "soft_left", "soft_left"]].concat();
+        let view = [&reminders[..], &["down", "soft_left"]].concat();
+        assert_eq!(show(&[], &view), show(&delete, &view), "{version}: reminders");
+        let alarm = ["soft_left", "up", "up", "soft_left", "soft_left"]; // Extras
+        assert_eq!(show(&[], &alarm), show(&[], &[&alarm[..], &["0", "0", "0", "0"]].concat()).as_str(), "{version}: alarm");
+        assert_eq!(phone.reboots(), 0);
+    }
 }
 
 /// A text goes through the firmware editor, the radio, and the cell's acknowledgement.

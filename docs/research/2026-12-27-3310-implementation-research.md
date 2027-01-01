@@ -395,6 +395,7 @@ RAM. The user's part, 0x79C to 0x4357, has to be **0**, as in two used phones an
 | Offset | What |
 |---|---|
 | 0x687 | animation at the start: 1 = the hands, 2 = Orange, 3 = Itineris; 0 = none |
+| 0x6A8, 0x6B0, 0x6B8, 0x6C0, 32 bits each | length of the last call, all, received and dialled calls: 0, as "Clear timers" writes them \[H, 5.79 and 6.39\]; erased, the phone shows 255255255. In the 3410 they are 24 bits each at 0x6B6, 0x6BC, 0x6C2 and 0x6C8, the alarm's time is at 0xB18 (hour, minute, 0) and the list of its reminders is 40 bytes at 0xB1C \[H, v5.06c\] |
 | 0x758 | last service command, up to 0x1F bytes |
 | 0x7A0, 0x7C5, 0x7EA | the user's text, the operator's text and the picture at the start |
 | 0xC50 to 0xCAF, 0x34E0 | stay 0xFF. With 0 in the second, the keys are locked |

@@ -1184,6 +1184,7 @@ impl Runner {
         }
         if let (Board::Dct3(board), Some(saved)) = (&model.board, &mut saved) {
             self.mend_charging(board, saved);
+            nemu_family_dct3::mend_unused(board, &mut saved.flash);
         }
         let authorities = if matches!(model.board, Board::Rap(_)) { self.shared.owner.authorities() } else { None };
         if let (true, Some(saved), Some(profile)) = (was_off, &mut saved, &authorities) {

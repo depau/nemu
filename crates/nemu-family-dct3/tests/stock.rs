@@ -75,6 +75,31 @@ fn a_key_ends_the_welcome_of_a_new_phone() {
     assert!(after[..13].iter().all(String::is_empty) && !after[21].is_empty(), "the key ends the welcome, not the animation that follows");
 }
 
+/// The same that it shows after the firmware's own "Clear timers".
+#[test]
+fn a_new_phone_has_no_call_times() {
+    for version in [V5_79, V6_39] {
+        let Some(mut phone) = phone_with(version, true) else { return };
+        phone.insert_fake_sim(None);
+        phone.run(20_000 * MS).unwrap();
+        let mut show = |keys: &[&str]| {
+            keys.iter().for_each(|key| { press(&mut phone, key, 1200); });
+            phone.run(3000 * MS).unwrap();
+            phone.lcd().to_string()
+        };
+        let duration = ["menu", "down", "down", "down", "menu", "down", "down", "down", "down", "menu"];
+        let new = show(&duration);
+        show(&["down", "down", "down", "down", "menu", "1", "2", "3", "4", "5", "menu"]);
+        let flash = phone.flash();
+        let mut again = Dct3Machine::new(Board::nhm5(), &flash);
+        again.insert_fake_sim(None);
+        again.run(20_000 * MS).unwrap();
+        duration.iter().for_each(|key| { press(&mut again, key, 1200); });
+        again.run(3000 * MS).unwrap();
+        assert_eq!(new, again.lcd().to_string(), "{version}");
+    }
+}
+
 #[test]
 fn a_new_phone_starts_to_standby() {
     let Some(mut phone) = phone(true) else { return };
