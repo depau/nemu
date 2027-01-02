@@ -71,7 +71,8 @@ nucleus.application {
         // For the memory of the computer in problem reports.
         modules("java.desktop", "java.logging", "jdk.crypto.ec", "jdk.unsupported", "java.management", "jdk.management")
         packageName = app
-        if (nightly) appName = "Nemu Nightly"
+        // What people see; on Linux and Windows the files keep the name above.
+        appName = if (nightly) "Nemu Nightly" else "Nemu"
         packageVersion = packaged
         description = "Emulator of old Nokia phones"
         vendor = "Davide Depau"
