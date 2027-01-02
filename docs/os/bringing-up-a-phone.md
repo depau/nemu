@@ -66,7 +66,7 @@ Each part has the same five points. The [table of the differences](bb5/02b-2700-
 | 4700 | restart before the home screen | [6](#6-the-secure-rom) |
 | from 494 | SIM card read only in part | [7](#7-the-sim-card) |
 | 6490 | restart | [8](#8-the-link-to-the-dsp) |
-| 2285 | "Contact service", later off | [9](#9-the-right-finding-in-the-wrong-dose) |
+| 2285 | "Contact service", later off | [9](#9-the-right-finding-and-the-next-fault) |
 
 ### 0. The image: where the parts are
 
@@ -150,7 +150,7 @@ This is about an emulated phone. Nothing here changes a real one.
 
 The mode server, which decides between normal, flight mode and off, needed nothing new: the DSP answers written for the 2700 were right for the 5300 as well [H: RM-146 round 7].
 
-### 9. The right finding in the wrong dose
+### 9. The right finding, and the next fault
 
 With line 21 raised, the restart at 6490 M was gone, and the phone ran for 20,000 M instructions. It looked finished. Then, with a SIM card, the phone switched itself off after about 13 seconds.
 
@@ -168,7 +168,7 @@ For two hours the search went to the battery, the power key, the time question a
 
 [H: four runs in Nemu, 2027-01-01. The limit of the first two was 4300 M.]
 
-So the finding "the phone waits for line 21" is right, but the dose is wrong: Nemu raised it every time it had emptied the ring, and a real DSP must do it at other moments or less often. Which check fails was easy to see in the end: the firmware keeps a table of its self-tests with their results, in 07.20 at 0xF0D80CE8, with 23 entries. Only one test that counts had failed, `ST_SIM_LOCK_TEST`. Those of the security, the SIM card's lines, the sleep and the power chip had passed, and three that failed do no harm: the radio, the lamp of the infrared port and the interrupt of Tahvo [M: read in the 5300's memory in a run of 07.20]. Why that one fails is open. Perhaps it is the order of things during the start [I].
+So the finding "the phone waits for line 21" was right, and the phone only came to its next fault. Nemu now raises the line only where the phone waits for it. Which check failed was easy to see in the end: the firmware keeps a table of its self-tests with their results, in 07.20 at 0xF0D80CE8, with 23 entries. Only one test that counts had failed, `ST_SIM_LOCK_TEST`. Those of the security, the SIM card's lines, the sleep and the power chip had passed, and three that failed do no harm: the radio, the lamp of the infrared port and the interrupt of Tahvo [M: read in the 5300's memory in a run of 07.20]. That one passes now too [H: run, 2027-01-02], and it had nothing to do with how often the line came.
 
 Two things to keep from it. A fix is proven only for what was tested, here one restart, so try everything again that worked before. And keep the exact input of each good run, because without it there is nothing to compare with.
 
@@ -186,7 +186,7 @@ The 5300's restart at 6490 M was studied for a whole day by reading the code aro
 
 - Line the events up by what they are, not by the instruction count. The 2700 is faster at some points and slower at others.
 - The first difference counts. Everything after it is a consequence.
-- The same works with two versions of the emulator, as [above](#9-the-right-finding-in-the-wrong-dose), and with two inputs.
+- The same works with two versions of the emulator, as [above](#9-the-right-finding-and-the-next-fault), and with two inputs.
 
 ### Turn an address into its register before you call it unknown
 
@@ -246,7 +246,7 @@ What we expect to be new for each phone [I: from [the chips of the generations p
 
 ## Still open on the 5300
 
-- When the DSP raises line 21, and why the test `ST_SIM_LOCK_TEST` then fails.
+- Whether a real DSP raises line 21 at other moments than Nemu does.
 - Without a SIM card, "Contact service" came at 1905 M after the question was accepted, with the version before line 21 as well. Whether it is the same fault is not known [H: two runs in Nemu, 2027-01-01].
 - The real size of the RAM, and with it the reserved areas.
 - The ID of the display, and of the flash chip.

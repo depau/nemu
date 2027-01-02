@@ -182,7 +182,7 @@ The last two were seen with the version before line 21, and only if the first on
 
 ## Self-tests
 
-The firmware keeps its self-tests and their results in a table of 23 entries at 0xF0D80CE8 [M: run of 07.20]. In the run that ends with "Contact service":
+The firmware keeps its self-tests and their results in a table of 23 entries at 0xF0D80CE8 [M: run of 07.20]. The run that ended with "Contact service" had these results. All that count pass now [H: run].
 
 | Result | Tests |
 |---|---|

@@ -15,7 +15,7 @@ The trace proves line 21 feeds a handler that posts through the list and that th
 ## When line 21 comes
 
 **Q: At which moments does a real DSP raise line 21, "room in the ring"?**
-The 5300 cannot do without it, and cannot stand it after every emptied batch: then a check at the start fails, and the screen says "Contact service" [H: runs in Nemu, 2027-01-01, in [Bringing up another phone](../bringing-up-a-phone.md#9-the-right-finding-in-the-wrong-dose)]. Possible rules are: only after the ring was full, only after a cell that gives buffers back, or only if the CPU asked for it [I]. How to find out: read the handler of line 21 and the place that switches the line on, and compare the first event that differs between a run with and a run without the line.
+The 5300 waits for it after a cell that gives buffers back and when the ring is full, and starts and works with the line in these two cases [H: runs in Nemu, 2027-01-02]. Whether a real DSP raises it at other moments too is open.
 
 ## The 0x25 releases on the 5300
 

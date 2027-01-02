@@ -61,7 +61,7 @@ The counter is at [0xD83853C8+8]. It counts the long messages, not everything in
 
 An emulator that empties the CPU's ring without raising line 21 leaves out step 5. Then the pump stays parked with its flag set, a later message that should stop the sound lies in the ring unread, and the phone restarts about 28 s after its start, at 6490 M instructions. That was the 5300's longest bring-up bug [H: RM-146 round 9b]. The 2700 keeps line 21 masked at boot and has no sentinel in its image at all, so it cannot get into this wait [H: RM-146 rounds 9 and 9b].
 
-**When a real DSP raises line 21 is open.** Nemu first raised it each time it had emptied the ring. That ends this wait, but then the phone fails a check at its start and shows "Contact service" [H: four runs in Nemu, 2027-01-01, in [Bringing up another phone](../bringing-up-a-phone.md#9-the-right-finding-in-the-wrong-dose)].
+**Nemu raises line 21 in two cases:** after a cell that gives buffers back, and when a full ring has room again. The pump waits for the line only then [M: 07.20, 0xF08B2BA6; H: runs of the 5300]. Whether a real DSP raises it at other moments too is not known.
 
 ## Timers
 
@@ -89,7 +89,7 @@ When the phone resets itself, it gives a number as the reason. Here all of them 
 
 | Reason | What it means | Where it comes from |
 |---|---|---|
-| 0x03 (3) | the security self-test failed, and the screen says "Contact service" | 2700, in a run where the table of protected applications was damaged [M: boot log, the security self-test]. The 5300 has shown the same screen after its test `ST_SIM_LOCK_TEST` had failed, see [Bringing up another phone](../bringing-up-a-phone.md#9-the-right-finding-in-the-wrong-dose) |
+| 0x03 (3) | the security self-test failed, and the screen says "Contact service" | 2700, in a run where the table of protected applications was damaged [M: boot log, the security self-test]. The 5300 showed the same screen until its test `ST_SIM_LOCK_TEST` passed, see [Bringing up another phone](../bringing-up-a-phone.md#9-the-right-finding-and-the-next-fault) |
 | 0x09 (9) | the DSP was there, but later did not answer the question whether it is alive | read from the program, never seen [M: `crates/nemu-family-rap/src/dsp.rs`, 0xF04537E4] |
 | 0x0C (12) | not known. It is the only reason that is written with the value 4 | read from the program, never seen [M: `crates/nemu-family-rap/src/lib.rs`]. See [Open questions](11-open-questions.md#restart-reason-0x0c) |
 | 0x0D (13) | an assert: the program checked something that must be true, and it was not. A Bluetooth chip that is silent for 2.5 s ends this way | both phones [M: boot log, pc 0xF029A26A] |
