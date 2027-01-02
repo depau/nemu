@@ -375,6 +375,63 @@ internal object Native {
     /** Android only: it was pulled out. */
     external fun adapterUnplugged(device: String)
 
+    // ---- Real phones at a USB socket of this device. Nothing here changes one. ----
+
+    /**
+     * Those that are plugged in, as JSON. Quick enough to be asked every few seconds; it does not touch them.
+     * ```
+     * [{"id": "028f@1-7", "name": "Nokia 2700 classic", "problem": null}, …]
+     * ```
+     * `problem` is why [openReal] would fail: `{"kind": "rights", "text": "…", "line": "…"}`. `kind`:
+     *   `mode`: the user must choose PC Suite on the phone. It gets another `id` then.
+     *   `rights`: on Linux, `line` is a command for the terminal that helps; then the phone must be plugged in again.
+     *   `permission`: Android asks the user, see `UsbAdapters.ask`.
+     * There are none on Windows.
+     */
+    external fun realPhones(): String
+
+    /** Take it from the system until [closeReal], and return its handle for the functions below. Slow. */
+    @Throws(IOException::class)
+    external fun openReal(id: String): Long
+
+    /** Give it back. May wait a moment for the phone. */
+    external fun closeReal(phone: Long)
+
+    /** Give all back, before the process ends. */
+    external fun closeReals()
+
+    /** As [listFiles]. */
+    external fun listReal(phone: Long, card: Boolean, path: String): Long
+
+    /** As [copyFromPhone]. */
+    @Throws(IOException::class)
+    external fun copyFromReal(phone: Long, card: Boolean, path: String, to: String): Long
+
+    /** As [listContacts]. */
+    external fun contactsOfReal(phone: Long): Long
+
+    /** As [cancelRequest]. */
+    external fun cancelReal(phone: Long, request: Long)
+
+    /** As [results]. */
+    external fun resultsOfReal(phone: Long): String
+
+    /** As [progress]. */
+    external fun progressOfReal(phone: Long, out: LongArray)
+
+    /** It was pulled out, or does not answer. Then it must be opened again. */
+    external fun realIsGone(phone: Long): Boolean
+
+    /**
+     * Android only, called by `UsbAdapters`: the phone that Android calls [device] is there. [classes] has class, subclass
+     * and protocol of each interface. [file] as in [adapterPlugged].
+     */
+    @Throws(IOException::class)
+    external fun realPlugged(device: String, name: String?, classes: ByteArray, file: Int)
+
+    /** Android only: it was pulled out. */
+    external fun realUnplugged(device: String)
+
     // ---- The Bluetooth range: which devices share it ----
     //
     // Phones of this device are always in range of each other. Nemu uses a network only after another device

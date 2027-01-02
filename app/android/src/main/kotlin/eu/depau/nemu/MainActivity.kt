@@ -129,7 +129,7 @@ class MainActivity : NemuActivity() {
                         leaving = app.away,
                         location = locationWays(),
                         wifiSettings = { startActivity(Intent(android.provider.Settings.Panel.ACTION_WIFI)) },
-                        askAdapter = app.adapters::ask,
+                        askUsb = app.adapters::ask,
                         realTexts = app.realTexts.ways,
                         apps = app.phones.apps,
                     )

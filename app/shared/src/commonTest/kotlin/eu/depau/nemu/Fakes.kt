@@ -128,6 +128,25 @@ class FakePhone(state: PhoneState = PhoneState.RUNNING, override val model: Mode
     }
 }
 
+/** A real phone without the native side. */
+class FakeRealPhone(override val id: String = "real", problem: RealProblem? = null) : RealPhone {
+    override val name = "Nokia 2700 classic"
+    override var problem by mutableStateOf(problem)
+    override var connected by mutableStateOf(false)
+    override val files = FakeFiles()
+    val log = mutableListOf<String>()
+    var refuses: String? = null
+    override suspend fun open(by: Any) {
+        log += "open"
+        refuses?.let { throw Refused(it) }
+        connected = true
+    }
+    override fun close(by: Any) {
+        log += "close"
+        connected = false
+    }
+}
+
 /** The files of a phone in memory: paths with a / at the end are folders. */
 class FakeFiles : PhoneFiles {
     val log = mutableListOf<String>()
@@ -249,6 +268,8 @@ class FakeStore(vararg entries: Entry) : Store {
     override fun answerExchange(yes: Boolean) { log += "answer $yes" }
     override fun endExchange() { log += "end" }
     override suspend fun adapters() = allAdapters
+    override var realPhones by mutableStateOf(emptyList<RealPhone>())
+    override suspend fun refreshRealPhones() {}
     var allAdapters by mutableStateOf(emptyList<UsbAdapter>())
     override var messages by mutableStateOf(emptyList<Message>())
     override var newMessages by mutableStateOf(emptySet<String>())

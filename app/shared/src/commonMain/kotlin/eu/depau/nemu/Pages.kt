@@ -256,11 +256,20 @@ class Pages(first: Page, private val scope: CoroutineScope, preferences: Prefere
     internal val messagesList = androidx.compose.foundation.lazy.LazyListState()
     internal val settingsScroll = androidx.compose.foundation.ScrollState(0)
 
+    /** The one for these files. */
+    private fun browser(source: HasFiles, ways: Ways) = browser?.takeIf { it.source === source } ?: Browser(source, ways, scope).also {
+        browser?.end()
+        browser = it
+    }
+
+    /** Look at the files of a real phone. */
+    fun browse(phone: RealPhone, ways: Ways) = work("Connecting…", "The phone cannot be read") {
+        phone.open(browser(phone, ways))
+        go(Page.Files)
+    }
+
     fun browse(phone: Phone, ways: Ways, beside: Boolean) {
-        val now = browser?.takeIf { it.phone === phone } ?: Browser(phone, ways, scope).also {
-            browser?.cancel()
-            browser = it
-        }
+        val now = browser(phone, ways)
         now.beside = beside
         if (!beside) go(Page.Files)
     }
@@ -282,6 +291,7 @@ class Pages(first: Page, private val scope: CoroutineScope, preferences: Prefere
         if (to == page) return
         leave()
         if (to == Page.Running) windowGone = false
+        if (to == Page.Files) browser?.enter()
         if (to is Page.Tab || to == Page.Running) before.clear() else before += page
         page = to
         closeFiles()
@@ -464,8 +474,8 @@ data class Ways(
     /** Only on Android: its settings for Wi-Fi. */
     val wifiSettings: (() -> Unit)? = null,
 
-    /** Only on Android: let the user allow a USB Bluetooth adapter. */
-    val askAdapter: (suspend (String) -> Boolean)? = null,
+    /** Only on Android: let the user allow a USB Bluetooth adapter or a real phone, by its id. */
+    val askUsb: (suspend (String) -> Boolean)? = null,
     /** Only on Android with a SIM card. */
     val realTexts: RealTextsWays? = null,
 
@@ -555,7 +565,9 @@ fun PagesScreen(
                         is Page.AllVersions -> model(page.model)?.let { AllVersions(it, pages, store) }
                         is Page.Installers -> model(page.model)?.let { Installers(it, pages, store) }
                         is Page.Variants -> model(page.model)?.let { Variants(it, pages, store) }
-                        Page.Files -> pages.browser?.let { Files(it) { pages.back() } }
+                        Page.Files -> pages.browser?.let { browser ->
+                            Files(browser, toNemu = { row, close -> ToNemu(row, browser, pages, store, ways, close) }) { pages.back() }
+                        }
                         is Page.Snapshots -> SnapshotsPage(
                             store, page.id, pages, ways.preferences, ways.open,
                         ) { pages.back() }

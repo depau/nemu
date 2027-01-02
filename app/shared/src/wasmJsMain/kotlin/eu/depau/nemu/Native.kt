@@ -221,6 +221,19 @@ internal object Native {
     fun recordingState(phone: Long) = 0
 
     suspend fun adapters() = text("adapters")
+
+    // A web page reaches no real phones.
+    fun realPhones() = "[]"
+    private fun none(): Nothing = throw IllegalStateException("there are no real phones here")
+    fun openReal(id: String): Long = none()
+    fun closeReal(phone: Long): Unit = none()
+    fun listReal(phone: Long, card: Boolean, path: String): Long = none()
+    fun copyFromReal(phone: Long, card: Boolean, path: String, to: String): Long = none()
+    fun contactsOfReal(phone: Long): Long = none()
+    fun cancelReal(phone: Long, request: Long): Unit = none()
+    fun resultsOfReal(phone: Long): String = none()
+    fun progressOfReal(phone: Long, out: LongArray): Unit = none()
+    fun realIsGone(phone: Long): Boolean = none()
     suspend fun deviceName(name: String) = act("deviceName", name)
     suspend fun range() = text("range")
     suspend fun allowNetwork(network: String, yes: Boolean) = act("allowNetwork", network, yes)

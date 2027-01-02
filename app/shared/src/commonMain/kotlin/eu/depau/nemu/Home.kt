@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,6 +31,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,11 +47,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.max
 import androidx.compose.ui.unit.min
+import kotlinx.coroutines.delay
 
-/** The phones, one card for each, those that are on first. */
+/** The phones, one card for each, those that are on first. Before them real ones that are plugged in. */
 @Composable
 fun Home(pages: Pages, store: Store, ways: Ways) {
     val phones = store.all
+    val real = store.realPhones
+    LaunchedEffect(Unit) {
+        while (true) {
+            store.refreshRealPhones()
+            delay(2000)
+        }
+    }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 600.dp
         val side = if (wide) 24.dp else 16.dp
@@ -57,25 +67,29 @@ fun Home(pages: Pages, store: Store, ways: Ways) {
         val columns = GridCells.Adaptive(max(64.dp, min(360.dp, maxWidth - side * 2)))
         Column {
             Row(Modifier.padding(start = side - 16.dp)) { PageBar(APP_NAME, null) {} }
-            if (phones.isEmpty()) Box(Modifier.fillMaxSize(), Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Text("No phones yet", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
-                    Button({ pages.add(store) }) { Text("Add a phone") }
-                    TextButton({ pages.import(store, ways) }) { Text("Import a phone") }
-                }
-            }
+            if (phones.isEmpty() && real.isEmpty()) Box(Modifier.fillMaxSize(), Alignment.Center) { NoPhones(pages, store, ways) }
             val gap = Arrangement.spacedBy(if (wide) 16.dp else 12.dp)
             LazyVerticalGrid(
                 columns, horizontalArrangement = gap, verticalArrangement = gap,
                 state = pages.homeList,
                 contentPadding = PaddingValues(side, 8.dp, side, 88.dp + LocalBelow.current), // clear of the button
             ) {
+                items(real, { "real ${it.id}" }) { RealPhoneCard(it, pages, store, ways, Modifier.animateItem()) }
+                if (phones.isEmpty() && real.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { NoPhones(pages, store, ways) }
                 items(phones, { it.id }) { PhoneCard(it, pages, store, ways, Modifier.animateItem()) }
             }
         }
         if (phones.isNotEmpty()) AddButton(Icons.Add, "Add a phone") { pages.add(store) }
     }
 }
+
+@Composable
+private fun NoPhones(pages: Pages, store: Store, ways: Ways) =
+    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Text("No phones yet", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
+        Button({ pages.add(store) }) { Text("Add a phone") }
+        TextButton({ pages.import(store, ways) }) { Text("Import a phone") }
+    }
 
 /** All cards are pink, and that of a phone that is on a little more. */
 internal fun ColorScheme.card(on: Boolean) = when {

@@ -83,7 +83,12 @@ fun NativePhone.cameraFrame(
 fun NativePhone.hear(samples: ShortArray, count: Int) = Native.hear(handle, samples, count)
 
 /** Before the process ends, on whatever thread. */
-fun Phones.closeAll() = open.values.toList().forEach {
+fun Phones.closeAll() {
+    closePhones()
+    Native.closeReals()
+}
+
+private fun Phones.closePhones() = open.values.toList().forEach {
     try {
         runBlocking { it.finishVideo() }
         Native.closePhone(it.handle, true)

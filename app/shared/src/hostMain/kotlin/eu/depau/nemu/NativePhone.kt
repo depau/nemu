@@ -88,7 +88,7 @@ class NativePhone internal constructor(
                 }
                 delay(5) // more often than any screen shows pictures is of no use
             }
-            nativeFiles.end()
+            nativeFiles.fail()
         }
     }
 

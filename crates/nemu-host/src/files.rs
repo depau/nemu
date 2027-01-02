@@ -66,7 +66,7 @@ impl Jobs {
     }
 
     /// Those that have no result yet.
-    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+    #[cfg(not(target_family = "wasm"))]
     pub fn all(&self) -> impl Iterator<Item = u64> + '_ {
         self.0.keys().copied()
     }

@@ -46,8 +46,7 @@ mod phone;
 mod phones;
 mod radio;
 mod range;
-// ponytail: Android has to open the phone for Nemu, as it does with adapters. That comes with its page.
-#[cfg(not(any(target_family = "wasm", target_os = "android")))]
+#[cfg(not(target_family = "wasm"))]
 mod real;
 mod saver;
 mod sharing;
@@ -78,7 +77,9 @@ pub use phone::{Files, Frame, Phone, RestoreOutcome, Snapshot, SnapshotError, Sn
 pub use downloads::known_firmware;
 pub use phones::{list_installers, Apps, Legacy, Phones, Progress, Stopped};
 pub use range::{InRange, RangeProblem, Waiting};
-#[cfg(not(any(target_family = "wasm", target_os = "android")))]
+#[cfg(target_os = "android")]
+pub use real::{real_phone_plugged, real_phone_unplugged};
+#[cfg(not(target_family = "wasm"))]
 pub use real::{real_phones, FoundPhone, Problem as RealPhoneProblem, RealPhone};
 pub use record::Recording;
 pub use sharing::Sharing;

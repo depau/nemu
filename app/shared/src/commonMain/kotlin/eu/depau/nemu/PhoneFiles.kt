@@ -31,7 +31,7 @@ data class Item(
 class Row(val place: Place, val item: Item)
 
 /** The folder as the user sees it, those of the phone at the end or not at all. [system]: it is one of these itself. */
-suspend fun PhoneFiles.rows(folder: Place, showSystem: Boolean, system: Boolean = false): List<Row> {
+suspend fun ReadableFiles.rows(folder: Place, showSystem: Boolean, system: Boolean = false): List<Row> {
     suspend fun all(of: Place) = list(of).map { Row(of / it.name, if (system) it.copy(system = true) else it) }
     val top = Place(false, "")
     // The user's folders of the phone's memory are one below its top, where all the others are the phone's.
@@ -52,6 +52,12 @@ fun folderName(name: String) = when (name) {
     "predefrecordings" -> "Recordings"
     "predeffilereceived" -> "Received files"
     else -> name
+}
+
+/** What has files to look at: a phone here, or a real one. */
+interface HasFiles {
+    val name: String
+    val files: ReadableFiles
 }
 
 /** One of the phone's contacts. */
@@ -83,10 +89,10 @@ enum class NumberKind(val id: String, val label: String, val vcard: String) {
 }
 
 /**
- * The files and contacts of a phone whose cable is with Nemu. The phone does one thing after the other, and nothing while it
+ * The files and contacts of a phone, as far as they can be read. The phone does one thing after the other, and nothing while it
  * is paused. All that is `suspend` can be cancelled and throws [Refused], whose `error` is one of the words in `Native.results`.
  */
-interface PhoneFiles {
+interface ReadableFiles {
     /** Something is being copied, by whoever. Can be observed by Compose. */
     val copying: Boolean
 
@@ -94,6 +100,11 @@ interface PhoneFiles {
 
     /** Copy a file of so many bytes from the phone to the path [to]. It is there only when it is complete. */
     suspend fun get(file: Place, size: Long, to: String, progress: (Float) -> Unit = {})
+    suspend fun contacts(): List<Contact>
+}
+
+/** Those of a phone whose cable is with Nemu. */
+interface PhoneFiles : ReadableFiles {
 
     /** Copy the file [from] to the phone, where [file] must not be there. If this fails, nothing is left of it. */
     suspend fun put(from: String, file: Place, progress: (Float) -> Unit = {})
@@ -101,7 +112,6 @@ interface PhoneFiles {
 
     /** A folder must be empty. */
     suspend fun delete(place: Place, folder: Boolean)
-    suspend fun contacts(): List<Contact>
 
     /** Add [new], replace [old] by it, or delete [old]. Nothing happens if the phone has something else than [old] by now. */
     suspend fun write(old: Contact?, new: Contact?)

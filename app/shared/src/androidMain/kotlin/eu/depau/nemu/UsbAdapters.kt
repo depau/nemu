@@ -22,9 +22,11 @@ import org.json.JSONArray
 
 private const val ANSWER = "eu.depau.nemu.USB_ANSWER"
 
+private const val NOKIA = 0x0421
+
 /**
- * Tells the native side which USB Bluetooth adapters are plugged in, and asks the user whether Nemu may use one.
- * Android forgets the answer when the adapter is pulled out. All on the main thread.
+ * Tells the native side which USB Bluetooth adapters and real phones are plugged in, and asks the user whether Nemu may
+ * use one. Android forgets the answer when it is pulled out. All on the main thread.
  */
 class UsbAdapters(private val context: Context, private val scope: CoroutineScope) {
     private val usb = context.getSystemService(UsbManager::class.java)
@@ -43,7 +45,7 @@ class UsbAdapters(private val context: Context, private val scope: CoroutineScop
                 when (i.action) {
                     UsbManager.ACTION_USB_DEVICE_ATTACHED -> found(device)
                     UsbManager.ACTION_USB_DEVICE_DETACHED -> {
-                        Native.adapterUnplugged(device.deviceName)
+                        if (isPhone(device)) Native.realUnplugged(device.deviceName) else Native.adapterUnplugged(device.deviceName)
                         questions.remove(device.deviceName)?.complete(Unit)
                         changes++
                     }
@@ -64,9 +66,9 @@ class UsbAdapters(private val context: Context, private val scope: CoroutineScop
         usb.deviceList.values.forEach(::found)
     }
 
-    /** Let Android ask the user whether Nemu may use the adapter with this `id`. True if it may. */
+    /** Let Android ask the user whether Nemu may use the adapter or phone with this `id`. True if it may. */
     suspend fun ask(id: String): Boolean {
-        val device = usb?.deviceList?.values?.find { isAdapter(it) && id(it) == id } ?: return false
+        val device = usb?.deviceList?.values?.find { (isAdapter(it) || isPhone(it)) && id(it) == id } ?: return false
         if (!usb.hasPermission(device)) {
             val answered = questions.getOrPut(device.deviceName) {
                 // Android writes the answer into it, so it must be mutable.
@@ -81,6 +83,7 @@ class UsbAdapters(private val context: Context, private val scope: CoroutineScop
     }
 
     private fun found(device: UsbDevice) {
+        if (isPhone(device)) return tell(device) // the user is asked when he wants its files
         if (!isAdapter(device)) return
         tell(device)
         if (usb!!.hasPermission(device)) return
@@ -94,9 +97,11 @@ class UsbAdapters(private val context: Context, private val scope: CoroutineScop
     private fun tell(device: UsbDevice) {
         val connection = if (usb!!.hasPermission(device)) usb.openDevice(device) else null
         try {
-            Native.adapterPlugged(device.deviceName, device.productName, device.vendorId, device.productId, connection?.fileDescriptor ?: -1)
+            val file = connection?.fileDescriptor ?: -1
+            if (isPhone(device)) Native.realPlugged(device.deviceName, device.productName, classes(device), file)
+            else Native.adapterPlugged(device.deviceName, device.productName, device.vendorId, device.productId, file)
         } catch (e: IOException) {
-            println("adapter: $e")
+            println("usb: $e")
         } finally {
             connection?.close() // the native side has its own copy
         }
@@ -104,7 +109,14 @@ class UsbAdapters(private val context: Context, private val scope: CoroutineScop
     }
 
     /** As the native side makes it on Android. */
-    private fun id(device: UsbDevice) = "%04x:%04x".format(device.vendorId, device.productId)
+    private fun id(device: UsbDevice) = if (isPhone(device)) device.deviceName else "%04x:%04x".format(device.vendorId, device.productId)
+
+    /** Or something else by Nokia; the native side looks closer. */
+    private fun isPhone(device: UsbDevice) = device.vendorId == NOKIA
+
+    /** Three bytes for each interface. */
+    private fun classes(device: UsbDevice) = (0 until device.interfaceCount).map(device::getInterface)
+        .flatMap { listOf(it.interfaceClass.toByte(), it.interfaceSubclass.toByte(), it.interfaceProtocol.toByte()) }.toByteArray()
 
     /** Its first interface speaks HCI. Broadcom calls the class its own. */
     private fun isAdapter(device: UsbDevice): Boolean {

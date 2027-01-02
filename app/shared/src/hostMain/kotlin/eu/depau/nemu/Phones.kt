@@ -265,6 +265,19 @@ class Phones(private val scope: CoroutineScope) : Store {
     override suspend fun adapters() =
         Json.parseToJsonElement(slowly { Native.adapters() }).jsonArray.map { adapter(it.jsonObject) }
 
+    override var realPhones by mutableStateOf(emptyList<RealPhone>())
+        private set
+
+    override suspend fun refreshRealPhones() {
+        val found = Json.parseToJsonElement(slowly { Native.realPhones() }).jsonArray.map { it.jsonObject }
+        val now = found.map { json ->
+            val id = json.text("id")
+            val phone = realPhones.find { it.id == id } as? NativeRealPhone ?: NativeRealPhone(id, json.text("name"), scope)
+            phone.also { it.problem = (json["problem"] as? JsonObject)?.let { p -> RealProblem(p.text("kind"), p.textOrNull("line")) } }
+        }
+        if (now != realPhones) realPhones = now
+    }
+
     override val all get() = entries.sortedBy { open[it.id]?.status?.state?.on != true }
 
     /** [data], [cache] and [bundled] are the paths of folders, see `Native.setUp`. */

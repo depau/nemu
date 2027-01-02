@@ -5,6 +5,7 @@ import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.skiaCanvas
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
@@ -109,6 +110,33 @@ class PagesPictures {
             draw("$kind-stations", Page.Stations, width, height, text)
             draw("$kind-station", Page.Stations, width, height, text, tap = "Add a station")
         }
+    }
+
+    @Test fun realPhones() {
+        for (look in listOf(Look.LIGHT, Look.DARK)) for ((kind, width, height) in listOf(Triple("narrow", 411, 915), Triple("wide", 1100, 700), Triple("states", 411, 1100)))
+            for (what in if (kind == "states") listOf("phones", "allow") else listOf("phones", "files", "menu", "to")) runDesktopComposeUiTest(width, height) {
+                val rights = RealProblem("rights", "echo 'SUBSYSTEM==\"usb\", ATTR{idVendor}==\"0421\", ENV{ID_USB_INTERFACES}==\"*:02fe??:*\", TAG+=\"uaccess\"' | sudo tee /etc/udev/rules.d/70-nemu-phone.rules")
+                val store = FakeStore(snake, old, snake.copy(id = "off", name = "Nokia 5130"))
+                store.realPhones = (if (kind == "states") listOf(null, RealProblem("mode"), rights) else listOf(null)).mapIndexed { i, p -> FakeRealPhone("$i", p) }
+                store.on["snake"] = FakePhone().apply { status = status.copy(bluetoothName = "Nokia 2700 classic") }
+                val ways = Ways({}, {}, {}, {}, { emptyList() }, { emptyList() }, {}, { _, _ -> false }, { _, _ -> }, FakePreferences(), Haptics.None, {})
+                val pages = Pages(Page.Home, CoroutineScope(Dispatchers.Unconfined), FakePreferences())
+                setContent { CompositionLocalProvider(LocalDensity provides Density(1f, 1f)) { NemuTheme(look) { PagesScreen(pages, store, ways, null) {} } } }
+                fun tap(text: String) { onNodeWithText(text).performClick(); waitForIdle() }
+                waitForIdle()
+                if (what == "allow") tap("Allow")
+                else if (what != "phones") {
+                    val real = store.realPhones[0] as FakeRealPhone
+                    real.files.memory += listOf("beach.jpg", "dinner.jpg", "Trip/").map { "predefgallery/predefphotos/$it" }
+                    pages.browse(real, ways)
+                    waitForIdle()
+                    tap("Phone memory")
+                    tap("Images")
+                    if (what != "files") { onNodeWithContentDescription("More about dinner.jpg").performClick(); waitForIdle() }
+                    if (what == "to") tap("Copy to a phone in Nemu")
+                }
+                File("build/pictures").apply { mkdirs() }.resolve("real-$kind-$what-${look.name.lowercase()}.png").writeBytes(captureToImage().png())
+            }
     }
 
     @Test fun tune() {

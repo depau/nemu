@@ -393,6 +393,10 @@ interface Store {
     fun endExchange()
     suspend fun adapters(): List<UsbAdapter>
 
+    /** Those that are plugged in, as [refreshRealPhones] has found them. */
+    val realPhones: List<RealPhone>
+    suspend fun refreshRealPhones()
+
     /** The phone if it is open, so that it can be on. */
     fun running(id: String): Phone?
 

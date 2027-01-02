@@ -93,6 +93,9 @@ macro_rules! native {
     };
 }
 
+#[cfg(not(target_family = "wasm"))]
+mod real;
+
 static PHONES: OnceLock<Phones> = OnceLock::new();
 
 #[cfg(target_os = "linux")]
@@ -109,6 +112,7 @@ extern "C" fn save_at_exit() {
         if let Some(phones) = PHONES.get() {
             phones.save_all();
         }
+        real::close_all();
         let _ = saved.send(());
     });
     let _ = wait.recv_timeout(Duration::from_secs(10));

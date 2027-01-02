@@ -348,7 +348,7 @@ internal fun sendAFile(store: Store, pages: Pages, ways: Ways, file: Message, en
     }
 
 /** The user of a phone has to accept a file there. */
-private fun Store.show(entry: Entry, ways: Ways) {
+internal fun Store.show(entry: Entry, ways: Ways) {
     if (running(entry.id)?.status?.state?.on == true) ways.open(entry)
 }
 

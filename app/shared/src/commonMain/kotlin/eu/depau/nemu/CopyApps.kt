@@ -55,12 +55,12 @@ private val Phone.closed get() = when {
 
 /** What the user has chosen on the page for copying apps. */
 @Stable
-class AppCopy(private val browser: Browser, private val copier: AppCopier) {
+class AppCopy(private val browser: Browser, private val phone: Phone, private val copier: AppCopier) {
     var apps by mutableStateOf<List<PhoneApp>?>(null)
         private set
     private var ids by mutableStateOf(emptySet<String>())
     val chosen get() = apps.orEmpty().filter { it.id in ids }
-    val others get() = copier.others(browser.phone)
+    val others get() = copier.others(phone)
     private var wanted by mutableStateOf<Phone?>(null)
 
     /** The phone that gets them, if there is one that can. */
@@ -72,7 +72,7 @@ class AppCopy(private val browser: Browser, private val copier: AppCopier) {
     var there by mutableStateOf<List<String>?>(null)
 
     internal suspend fun load() {
-        apps = copier.list(browser.phone).sortedBy { it.stays != null }
+        apps = copier.list(phone).sortedBy { it.stays != null }
     }
 
     fun choose(app: PhoneApp, yes: Boolean) {
@@ -92,7 +92,7 @@ class AppCopy(private val browser: Browser, private val copier: AppCopier) {
         val what = all.singleOrNull()?.name ?: "${all.size} apps"
         browser.copyApps(what, to.name) { progress ->
             try {
-                there = copier.copy(browser.phone, to, all, card, replace, progress).takeIf { it.isNotEmpty() && !replace }
+                there = copier.copy(phone, to, all, card, replace, progress).takeIf { it.isNotEmpty() && !replace }
                 if (there != null) return@copyApps
                 ids = emptySet()
                 browser.say("$what copied. On ${to.name} under Gallery, ${if (card) "Memory card, " else ""}Apps.")

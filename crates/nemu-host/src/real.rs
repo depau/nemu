@@ -7,6 +7,9 @@
 //!
 //! Only the phone's Phonet function is taken, two of its 15 interfaces. On Linux its driver has
 //! them back afterwards. The phone is never reset or configured.
+//!
+//! On Android the app opens the phone, see [`real_phone_plugged`]. On Windows there are none: they would need another
+//! driver, and then Nokia's own programs could not use the phone any more.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -21,23 +24,20 @@ use nemu_usb::files::{self, only_reads, Client, Error, Place, Request};
 use nemu_usb::phonet::Function;
 use nemu_usb::{Finished, Link, Offer, Status, Transfer};
 use nusb::transfer::{Bulk, Completion, EndpointDirection, In, Out, TransferError};
-use nusb::{DeviceInfo, Endpoint, ErrorKind, Interface, MaybeFuture};
+use nusb::{Device, Endpoint, ErrorKind, Interface, MaybeFuture};
 use serde_json::{json, Value};
 
-use crate::adapter::{printable, settle};
+#[cfg(not(windows))]
+use crate::adapter::printable;
+use crate::adapter::settle;
 use crate::contacts;
 use crate::files::{answer, Job, Jobs, Part};
 use crate::storage::reason;
 
-const NOKIA: u16 = 0x0421;
 /// What the user does may wait so long for an idle phone.
 const WAIT: Duration = Duration::from_millis(20);
 /// The phone may take so long to close its file when nobody wants it any more.
 const PATIENCE: Duration = Duration::from_secs(2);
-/// The same file is in the packages that can have it. The line of the rule is the last one.
-#[cfg(target_os = "linux")]
-const RULE: &str = include_str!("../../../packaging/linux/70-nemu-phone.rules");
-
 /// Why a phone cannot be used.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Problem {
@@ -47,10 +47,10 @@ pub enum Problem {
     Mode,
     /// Linux does not let this user have it, unless root runs this line.
     Rights { line: String },
+    /// Android asks the user each time it is plugged in.
+    Permission,
     /// Another program has it.
     Busy,
-    /// Windows would need another driver, and Nokia's programs could not use the phone any more.
-    System,
     Failed(String),
 }
 
@@ -61,8 +61,8 @@ impl Problem {
             Problem::Missing => "missing",
             Problem::Mode => "mode",
             Problem::Rights { .. } => "rights",
+            Problem::Permission => "permission",
             Problem::Busy => "busy",
-            Problem::System => "system",
             Problem::Failed(_) => "failed",
         };
         let line = if let Problem::Rights { line } = self { Some(line) } else { None };
@@ -79,7 +79,7 @@ impl fmt::Display for Problem {
                 write!(f, "This user may not use the phone. Run this line in a terminal, then plug the phone in again: {line}")
             }
             Problem::Busy => write!(f, "Another program is using this phone."),
-            Problem::System => write!(f, "Nemu cannot read real phones on Windows yet."),
+            Problem::Permission => write!(f, "Android has not allowed Nemu to use this phone yet."),
             Problem::Failed(why) => write!(f, "The phone does not work: {why}. Unplug it and plug it in again."),
         }
     }
@@ -90,73 +90,154 @@ fn failed(e: &nusb::Error) -> Problem {
         ErrorKind::Busy => Problem::Busy,
         ErrorKind::Disconnected | ErrorKind::NotFound => Problem::Missing,
         #[cfg(target_os = "linux")]
-        ErrorKind::PermissionDenied => Problem::Rights { line: line() },
+        ErrorKind::PermissionDenied => Problem::Rights { line: system::line() },
         _ => Problem::Failed(e.to_string()),
     }
-}
-
-#[cfg(target_os = "linux")]
-fn line() -> String {
-    let rule = RULE.lines().last().unwrap_or_default();
-    format!("echo '{rule}' | sudo tee /etc/udev/rules.d/70-nemu-phone.rules")
 }
 
 /// A phone that is plugged in.
 #[derive(Clone)]
 pub struct FoundPhone {
-    /// The same for the same model in the same mode at the same socket. **Not its serial number**,
-    /// which may be the IMEI.
+    /// The same while it stays plugged in, and another one in another mode. **Not its serial number**, which may be
+    /// the IMEI.
     pub id: String,
     pub name: String,
     pub offer: Offer,
     /// Why [`RealPhone::open`] would fail, as far as that is known without touching the phone.
     pub problem: Option<Problem>,
-    info: DeviceInfo,
+    device: system::Found,
+}
+
+impl FoundPhone {
+    /// `None` for what is not a phone, such as cables and modems. `refusal` tells why Nemu may not use it.
+    #[cfg(not(windows))]
+    fn new(
+        id: String, name: Option<&str>, classes: impl Iterator<Item = [u8; 3]>, device: system::Found,
+        refusal: impl FnOnce(&system::Found) -> Option<Problem>,
+    ) -> Option<Self> {
+        let offer = Offer::of(classes);
+        let problem = match offer {
+            Offer::Files => refusal(&device),
+            Offer::Storage | Offer::Media => Some(Problem::Mode),
+            Offer::Unknown | Offer::Nothing => return None,
+        };
+        let name = Some(printable(name)).filter(|name| !name.is_empty()).unwrap_or_else(|| "Nokia phone".into());
+        Some(FoundPhone { id, name, offer, problem, device })
+    }
+
+    /// For frontends.
+    pub fn show(&self) -> Value {
+        json!({"id": self.id, "name": self.name, "problem": self.problem.as_ref().map(Problem::show)})
+    }
 }
 
 /// The phones that are plugged in. This asks the system only, not the phones.
 pub fn real_phones() -> Vec<FoundPhone> {
-    let phones = nusb::list_devices().wait().into_iter().flatten().filter(|info| info.vendor_id() == NOKIA);
-    let found = phones.filter_map(|info| {
-        let offer = Offer::of(info.interfaces().map(|i| [i.class(), i.subclass(), i.protocol()]));
-        // cables and modems
-        if matches!(offer, Offer::Unknown | Offer::Nothing) {
-            return None;
-        }
-        let name = match printable(info.product_string()) {
-            name if name.is_empty() => "Nokia phone".into(),
-            name => name,
-        };
-        let socket: Vec<_> = info.port_chain().iter().map(u8::to_string).collect();
-        Some(FoundPhone {
-            id: format!("{:04x}@{}-{}", info.product_id(), info.bus_id(), socket.join(".")),
-            name,
-            offer,
-            problem: if offer == Offer::Files { refusal(&info) } else { Some(Problem::Mode) },
-            info,
-        })
-    });
-    let mut found: Vec<_> = found.collect();
+    let mut found = system::phones();
     found.sort_by(|a, b| a.id.cmp(&b.id));
     found
 }
 
-#[cfg(target_os = "linux")]
-fn refusal(info: &DeviceInfo) -> Option<Problem> {
-    use rustix::fs::{access, Access};
-    let file = format!("/dev/bus/usb/{:03}/{:03}", info.busnum(), info.device_address());
-    access(&file, Access::READ_OK | Access::WRITE_OK).is_err().then(|| Problem::Rights { line: line() })
+#[cfg(not(any(windows, target_os = "android")))]
+mod system {
+    use super::*;
+
+    pub type Found = nusb::DeviceInfo;
+
+    const NOKIA: u16 = 0x0421;
+    /// The same file is in the packages that can have it. The line of the rule is the last one.
+    #[cfg(target_os = "linux")]
+    const RULE: &str = include_str!("../../../packaging/linux/70-nemu-phone.rules");
+
+    #[cfg(target_os = "linux")]
+    pub fn line() -> String {
+        let rule = RULE.lines().last().unwrap_or_default();
+        format!("echo '{rule}' | sudo tee /etc/udev/rules.d/70-nemu-phone.rules")
+    }
+
+    #[cfg(target_os = "linux")]
+    fn refusal(info: &Found) -> Option<Problem> {
+        use rustix::fs::{access, Access};
+        let file = format!("/dev/bus/usb/{:03}/{:03}", info.busnum(), info.device_address());
+        access(&file, Access::READ_OK | Access::WRITE_OK).is_err().then(|| Problem::Rights { line: line() })
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn refusal(_: &Found) -> Option<Problem> {
+        None
+    }
+
+    pub fn phones() -> Vec<FoundPhone> {
+        let phones = nusb::list_devices().wait().into_iter().flatten().filter(|info| info.vendor_id() == NOKIA);
+        let found = phones.filter_map(|info| {
+            let id = format!("{:04x}@{}-{}", info.product_id(), info.bus_id(), info.device_address());
+            let classes: Vec<_> = info.interfaces().map(|i| [i.class(), i.subclass(), i.protocol()]).collect();
+            let name = info.product_string().map(str::to_owned);
+            FoundPhone::new(id, name.as_deref(), classes.into_iter(), info, refusal)
+        });
+        found.collect()
+    }
+
+    pub fn open(info: &Found) -> Result<Device, Problem> {
+        info.open().wait().map_err(|e| failed(&e))
+    }
+}
+
+#[cfg(target_os = "android")]
+mod system {
+    use std::os::fd::{BorrowedFd, OwnedFd};
+
+    use super::*;
+
+    /// The open connection, if the user has allowed it.
+    pub type Found = Option<Arc<OwnedFd>>;
+
+    static PLUGGED: Mutex<Vec<FoundPhone>> = Mutex::new(Vec::new());
+
+    /// The app has found something by Nokia, or may use it now. `device` is what Android calls it, `classes` has three
+    /// bytes for each interface. `file` is that of the open connection, which the app can close afterwards. Without it,
+    /// the user has not allowed it yet.
+    pub fn real_phone_plugged(device: &str, name: Option<&str>, classes: &[u8], file: Option<BorrowedFd>) -> Result<(), String> {
+        let file = file.map(|f| f.try_clone_to_owned()).transpose().map_err(|e| e.to_string())?.map(Arc::new);
+        let classes = classes.chunks_exact(3).map(|c| [c[0], c[1], c[2]]);
+        let refusal = |file: &Found| file.is_none().then_some(Problem::Permission);
+        real_phone_unplugged(device);
+        PLUGGED.lock().unwrap().extend(FoundPhone::new(device.into(), name, classes, file, refusal));
+        Ok(())
+    }
+
+    /// It is pulled out, or has changed its mode.
+    pub fn real_phone_unplugged(device: &str) {
+        PLUGGED.lock().unwrap().retain(|p| p.id != device);
+    }
+
+    pub fn phones() -> Vec<FoundPhone> {
+        PLUGGED.lock().unwrap().clone()
+    }
+
+    pub fn open(file: &Found) -> Result<Device, Problem> {
+        let file = file.as_ref().ok_or(Problem::Permission)?.try_clone();
+        Device::from_fd(file.map_err(|e| Problem::Failed(e.to_string()))?).wait().map_err(|e| failed(&e))
+    }
 }
 
 #[cfg(windows)]
-fn refusal(_: &DeviceInfo) -> Option<Problem> {
-    Some(Problem::System)
+mod system {
+    use super::*;
+
+    pub type Found = std::convert::Infallible;
+
+    pub fn phones() -> Vec<FoundPhone> {
+        Vec::new()
+    }
+
+    pub fn open(found: &Found) -> Result<Device, Problem> {
+        match *found {}
+    }
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
-fn refusal(_: &DeviceInfo) -> Option<Problem> {
-    None
-}
+#[cfg(target_os = "android")]
+pub use system::{real_phone_plugged, real_phone_unplugged};
 
 /// What [`Client`] talks through.
 trait Socket: Link {
@@ -233,7 +314,7 @@ impl RealPhone {
         if let Some(problem) = &found.problem {
             return Err(problem.clone());
         }
-        let device = found.info.open().wait().map_err(|e| failed(&e))?;
+        let device = system::open(&found.device)?;
         let configuration = device.active_configuration().map_err(|e| Problem::Failed(e.to_string()))?;
         let parts = || configuration.descriptors().filter_map(|d| Some((d.descriptor_type(), d.as_bytes().get(2..)?)));
         let function = Function::find(parts()).ok_or(Problem::Mode)?;
@@ -396,7 +477,7 @@ struct Usb {
 }
 
 impl Usb {
-    fn open(device: &nusb::Device, function: Function) -> Result<Self, Problem> {
+    fn open(device: &Device, function: Function) -> Result<Self, Problem> {
         // Linux's driver sits on the first one and lets go of both.
         let control = device.detach_and_claim_interface(function.control).wait().map_err(|e| failed(&e))?;
         let data = device.claim_interface(function.data).wait().map_err(|e| failed(&e))?;

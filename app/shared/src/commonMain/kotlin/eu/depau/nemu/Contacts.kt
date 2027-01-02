@@ -131,7 +131,9 @@ fun ContactPage(browser: Browser, draft: ContactDraft) {
     val old = draft.old
     val phone = browser.phone
     val writes = browser.ready && !browser.writing
-    val free = old?.more != true
+    val free = old?.more != true && phone != null
+    /** A real phone is only read, so there an empty field is of no use. */
+    fun List<TextFieldState>.shown() = if (phone != null) this else filter { it.text.isNotEmpty() }
     var asked by remember { mutableStateOf(false) }
     Holds(asked || browser.discards != null || browser.changedThere != null)
     Box(Modifier.fillMaxSize()) {
@@ -141,16 +143,16 @@ fun ContactPage(browser: Browser, draft: ContactDraft) {
                 if (old != null) Menu("More") { done -> Choice("Export", done) { browser.export(listOf(old), fileName(old.title)) } }
             }
             Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp, 0.dp, 16.dp, 16.dp + LocalBelow.current), Arrangement.spacedBy(12.dp)) {
-                if (!free) Dim("This contact has details that Nemu cannot keep, so change it on the phone.")
-                if (!browser.ready) Dim(if (phone.status.state == PhoneState.PAUSED) "The phone is paused." else "Not connected. Plug the cable into Nemu in the side panel.")
-                Field("First name", draft.first, free, NAME, KeyboardType.Text)
-                Field("Last name", draft.last, free, NAME, KeyboardType.Text)
+                if (!free && phone != null) Dim("This contact has details that Nemu cannot keep, so change it on the phone.")
+                if (!browser.ready) Dim(if (phone == null) "The phone is not connected." else if (phone.status.state == PhoneState.PAUSED) "The phone is paused." else "Not connected. Plug the cable into Nemu in the side panel.")
+                for (name in listOf(draft.first).shown()) Field("First name", name, free, NAME, KeyboardType.Text)
+                for (name in listOf(draft.last).shown()) Field("Last name", name, free, NAME, KeyboardType.Text)
                 for (number in draft.numbers) NumberField(number, free) { draft.numbers -= number }
                 if (free && draft.numbers.size < NUMBERS) TextButton({ draft.numbers += NumberDraft(NumberKind.MOBILE, "") }) { Text("Add number") }
-                for (mail in draft.mails) Field("Mail", mail, free, TEXT, KeyboardType.Email)
-                for (web in draft.webs) Field("Web", web, free, TEXT, KeyboardType.Uri)
-                for (note in draft.notes) Field("Notes", note, free, TEXT, KeyboardType.Text)
-                if (old != null) TextButton(
+                for (mail in draft.mails.shown()) Field("Mail", mail, free, TEXT, KeyboardType.Email)
+                for (web in draft.webs.shown()) Field("Web", web, free, TEXT, KeyboardType.Uri)
+                for (note in draft.notes.shown()) Field("Notes", note, free, TEXT, KeyboardType.Text)
+                if (old != null && phone != null) TextButton(
                     { asked = true }, enabled = writes, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
                 ) { Text("Delete") }
             }

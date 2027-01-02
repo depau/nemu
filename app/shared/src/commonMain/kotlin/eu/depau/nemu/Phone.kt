@@ -223,10 +223,10 @@ data class PhoneStatus(
 }
 
 /** The phone that the screens show. All properties can be observed by Compose. */
-interface Phone {
+interface Phone : HasFiles {
     /** A sample waiting for, or being typed into, this phone's composer. Shared by its windows. */
     var typing: TypingTune?
-    val name: String
+    override val name: String
 
     /** The id of the phone's entry, for its pages. */
     val id: String
@@ -298,7 +298,7 @@ interface Phone {
     suspend fun deleteSnapshot(id: String)
 
     /** They work while its cable is with Nemu. */
-    val files: PhoneFiles
+    override val files: PhoneFiles
 }
 
 /** Makes the keys feel like keys, where a device can. */

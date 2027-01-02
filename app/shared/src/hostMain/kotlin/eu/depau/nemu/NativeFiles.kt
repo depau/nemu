@@ -21,8 +21,16 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 
-/** The files of an open phone. The suspending functions may be called from any thread. */
-internal class NativeFiles(private val phone: Long) : PhoneFiles {
+/** Files that the native side reads for requests with numbers. The suspending functions may be called from any thread. */
+internal abstract class NativeReader : ReadableFiles {
+    /** What `Native` has for these requests. */
+    protected abstract suspend fun listing(folder: Place): Long
+    protected abstract suspend fun copying(file: Place, to: String): Long
+    protected abstract suspend fun reading(): Long
+    protected abstract suspend fun cancel(request: Long)
+    protected abstract fun results(): String
+    protected abstract fun progress(out: LongArray)
+
     private class Request(val progress: (Long) -> Unit) {
         val result = CompletableDeferred<JsonObject>()
     }
@@ -31,36 +39,30 @@ internal class NativeFiles(private val phone: Long) : PhoneFiles {
 
     /** Results that came before [ask] knew the number of its request. */
     private val early = HashMap<Long, JsonObject>()
-    private var seen = 0
-    private val now = LongArray(2)
+    protected val now = LongArray(2)
     private var copies by mutableIntStateOf(0)
-    var changes by mutableIntStateOf(0)
-        private set
     override val copying get() = copies > 0
 
-    /** Look for what has come, after something has changed; [count] is [Numbers.RESULTS]. Only one thread may do so. */
-    fun look(count: Int) {
-        if (count != seen) {
-            seen = count
-            for (result in Json.parseToJsonElement(Native.results(phone)).jsonArray) {
-                val (its, number) = result.jsonObject to result.jsonObject.long("request")
-                locked(requests) { requests.remove(number).also { if (it == null) early[number] = its } }?.result?.complete(its)
-            }
+    /** Look for what has come, if there is something [new]. Only one thread may do so. */
+    fun look(new: Boolean) {
+        if (new) for (result in Json.parseToJsonElement(results()).jsonArray) {
+            val (its, number) = result.jsonObject to result.jsonObject.long("request")
+            locked(requests) { requests.remove(number).also { if (it == null) early[number] = its } }?.result?.complete(its)
         }
         if (locked(requests) { requests.isEmpty() }) return
-        Native.progress(phone, now)
+        progress(now)
         locked(requests) { requests[now[0]] }?.progress?.invoke(now[1])
     }
 
     /** The phone is closed. */
-    fun end() {
+    fun fail() {
         val open = locked(requests) { requests.values.toList().also { requests.clear() } }
         for (request in open) request.result.completeExceptionally(gone())
     }
 
     private fun gone() = Refused("the phone is no longer connected", "gone")
 
-    private suspend fun ask(progress: (Long) -> Unit = {}, begin: suspend () -> Long): JsonObject {
+    protected suspend fun ask(progress: (Long) -> Unit = {}, begin: suspend () -> Long): JsonObject {
         val request = Request(progress)
         val number = withContext(NonCancellable) {
             try {
@@ -78,7 +80,7 @@ internal class NativeFiles(private val phone: Long) : PhoneFiles {
         } catch (e: CancellationException) {
             withContext(NonCancellable) {
                 try {
-                    Native.cancelRequest(phone, number)
+                    cancel(number)
                 } catch (_: IllegalStateException) {
                     // It is closed.
                 }
@@ -93,7 +95,7 @@ internal class NativeFiles(private val phone: Long) : PhoneFiles {
         return result
     }
 
-    private suspend fun copy(size: Long, progress: (Float) -> Unit, begin: suspend () -> Long) =
+    protected suspend fun copy(size: Long, progress: (Float) -> Unit, begin: suspend () -> Long) =
         copying { ask({ if (size > 0) progress((it.toFloat() / size).coerceAtMost(1f)) }, begin) }
 
     /** Do this, which copies files. */
@@ -107,12 +109,41 @@ internal class NativeFiles(private val phone: Long) : PhoneFiles {
         }
     }
 
-    override suspend fun list(folder: Place) = ask { Native.listFiles(phone, folder.card, folder.path) }.array("entries").map {
+    override suspend fun list(folder: Place) = ask { listing(folder) }.array("entries").map {
         Item(it.text("name"), it.boolean("folder"), it.long("size"), it.textOrNull("changed"), it.boolean("system"))
     }
 
     override suspend fun get(file: Place, size: Long, to: String, progress: (Float) -> Unit) =
-        copy(size, progress) { Native.copyFromPhone(phone, file.card, file.path, to) }.let {}
+        copy(size, progress) { copying(file, to) }.let {}
+
+    override suspend fun contacts() = ask { reading() }.array("contacts").map { json ->
+        fun texts(name: String) = (json[name] as? JsonArray).orEmpty().map { it.jsonPrimitive.content }
+        Contact(
+            json.text("name"), json.text("first"), json.text("last"),
+            json.array("numbers").map { NumberKind.of(it.text("kind")) to it.text("number") },
+            texts("mails"), texts("webs"), texts("notes"), json.boolean("more"), json.long("place").toInt(), json.toString(),
+        )
+    }
+}
+
+/** The files of an open phone. */
+internal class NativeFiles(private val phone: Long) : NativeReader(), PhoneFiles {
+    override suspend fun listing(folder: Place) = Native.listFiles(phone, folder.card, folder.path)
+    override suspend fun copying(file: Place, to: String) = Native.copyFromPhone(phone, file.card, file.path, to)
+    override suspend fun reading() = Native.listContacts(phone)
+    override suspend fun cancel(request: Long) = Native.cancelRequest(phone, request)
+    override fun results() = Native.results(phone)
+    override fun progress(out: LongArray) = Native.progress(phone, out).let {}
+
+    private var seen = 0
+    var changes by mutableIntStateOf(0)
+        private set
+
+    /** The same after something has changed; [count] is [Numbers.RESULTS]. */
+    fun look(count: Int) {
+        look(count != seen)
+        seen = count
+    }
 
     override suspend fun put(from: String, file: Place, progress: (Float) -> Unit) {
         copy(sizeOf(from), progress) { Native.copyToPhone(phone, from, file.card, file.path) }
@@ -129,15 +160,6 @@ internal class NativeFiles(private val phone: Long) : PhoneFiles {
     override suspend fun delete(place: Place, folder: Boolean) {
         ask { if (folder) Native.deleteFolder(phone, place.card, place.path) else Native.deleteFile(phone, place.card, place.path) }
         changed()
-    }
-
-    override suspend fun contacts() = ask { Native.listContacts(phone) }.array("contacts").map { json ->
-        fun texts(name: String) = (json[name] as? JsonArray).orEmpty().map { it.jsonPrimitive.content }
-        Contact(
-            json.text("name"), json.text("first"), json.text("last"),
-            json.array("numbers").map { NumberKind.of(it.text("kind")) to it.text("number") },
-            texts("mails"), texts("webs"), texts("notes"), json.boolean("more"), json.long("place").toInt(), json.toString(),
-        )
     }
 
     override suspend fun write(old: Contact?, new: Contact?) {

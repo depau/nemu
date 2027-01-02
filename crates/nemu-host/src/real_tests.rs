@@ -421,7 +421,7 @@ fn every_request_has_a_result_also_after_the_phone_has_gone() {
 #[cfg(target_os = "linux")]
 fn the_line_for_the_rights_has_the_rule_of_the_packages() {
     assert_eq!(
-        line(),
+        system::line(),
         r#"echo 'SUBSYSTEM=="usb", ATTR{idVendor}=="0421", ENV{ID_USB_INTERFACES}=="*:02fe??:*", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/70-nemu-phone.rules"#
     );
 }

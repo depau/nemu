@@ -36,9 +36,9 @@ fun Bluetooth(entry: Entry, pages: Pages, store: Store, ways: Ways) {
                     for (adapter in on) {
                         Choose("Real devices nearby", adapter.name, entry.adapter == adapter.id) { use(adapter.id) }
                         AdapterState(adapter, store)
-                        if (adapter.problem?.first == "permission" && ways.askAdapter != null) TextButton({
+                        if (adapter.problem?.first == "permission" && ways.askUsb != null) TextButton({
                             pages.work(null, FAILED) {
-                                ways.askAdapter.invoke(adapter.id)
+                                ways.askUsb.invoke(adapter.id)
                                 all = store.adapters()
                             }
                         }, Modifier.padding(horizontal = 4.dp)) { Text("Allow") }

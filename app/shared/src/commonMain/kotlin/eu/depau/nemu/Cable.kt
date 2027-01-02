@@ -325,7 +325,7 @@ private fun AddressField(now: Address?, all: List<Address>, use: (Address) -> Un
 }
 
 @Composable
-private fun ToCopy(file: String?, text: String) = Surface(
+internal fun ToCopy(file: String?, text: String) = Surface(
     Modifier.fillMaxWidth(), RoundedCornerShape(8.dp), MaterialTheme.colorScheme.surfaceContainerHighest,
 ) {
     val clipboard = LocalClipboard.current

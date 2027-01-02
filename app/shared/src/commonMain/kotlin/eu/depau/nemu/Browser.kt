@@ -31,6 +31,9 @@ sealed interface Spot {
 class Copying(val name: String, val to: String, val part: Float?)
 
 private const val THE_PHONE = "the phone"
+
+/** As the native side has it. */
+private const val MOST_BY_BLUETOOTH = 20_000_000
 private val HERE = if (onComputer) "this computer" else "this device"
 
 /** A file on the phone has the name of one that is to be copied there. */
@@ -38,7 +41,10 @@ class Clash(val name: String, val several: Boolean, val answer: CompletableDefer
 
 /** The files and contacts of one phone, as the user looks at them. It goes on copying while he is elsewhere. */
 @Stable
-class Browser(val phone: Phone, private val ways: Ways, private val scope: CoroutineScope) {
+class Browser(val source: HasFiles, private val ways: Ways, private val scope: CoroutineScope) {
+    /** Null for a real phone, which is only read. */
+    val phone = source as? Phone
+    private val real = source as? RealPhone
     var spot by mutableStateOf<Spot>(Spot.Top)
         private set
     var showSystem by mutableStateOf(false)
@@ -61,7 +67,7 @@ class Browser(val phone: Phone, private val ways: Ways, private val scope: Corou
         private set
 
     /** Copying apps to another phone, where two can be on. */
-    val apps = ways.apps?.let { AppCopy(this, it) }
+    val apps = ways.apps?.let { copier -> phone?.let { AppCopy(this, it, copier) } }
 
     /** The user leaves a contact that he has changed; this goes on. */
     var discards by mutableStateOf<(() -> Unit)?>(null)
@@ -78,11 +84,25 @@ class Browser(val phone: Phone, private val ways: Ways, private val scope: Corou
         private set
     private var job: Job? = null
 
+    /** The user has gone elsewhere. */
+    private var left = false
+
     /** How many fields, menus and dialogs here want the keyboard, so that it does not press keys of the phone. */
     var holds = 0
 
     /** Files can be read now. */
-    val ready get() = phone.status.cable == Cable.FILES && phone.status.state != PhoneState.PAUSED
+    val ready get() = if (phone == null) real?.connected == true else phone.status.cable == Cable.FILES && phone.status.state != PhoneState.PAUSED
+
+    /** The user looks at it. */
+    internal fun enter() {
+        left = false
+    }
+
+    /** Nobody needs it any more. */
+    internal fun end() {
+        cancel()
+        real?.close(this)
+    }
 
     fun go(to: Spot) {
         val person = spot as? Spot.Person
@@ -121,6 +141,8 @@ class Browser(val phone: Phone, private val ways: Ways, private val scope: Corou
     fun leave() {
         beside = false
         showSystem = false
+        left = true
+        if (!copies) real?.close(this)
         // What he has typed is still there when he comes back.
         if ((spot as? Spot.Person)?.draft?.changed != true) show(Spot.Top)
     }
@@ -133,9 +155,9 @@ class Browser(val phone: Phone, private val ways: Ways, private val scope: Corou
         val spot = spot
         try {
             when (spot) {
-                is Spot.Folder -> rows = phone.files.rows(spot.place, showSystem, spot.system)
+                is Spot.Folder -> rows = source.files.rows(spot.place, showSystem, spot.system)
                 Spot.Apps -> apps!!.load()
-                Spot.Contacts -> contacts = phone.files.contacts().sortedBy { it.title.lowercase() }
+                Spot.Contacts -> contacts = source.files.contacts().sortedBy { it.title.lowercase() }
                 else -> Unit
             }
             problem = null
@@ -178,6 +200,7 @@ class Browser(val phone: Phone, private val ways: Ways, private val scope: Corou
                 copying = null
                 clash = null
                 changes++
+                if (left) real?.close(this@Browser)
             }
         }
     }
@@ -195,18 +218,19 @@ class Browser(val phone: Phone, private val ways: Ways, private val scope: Corou
     }
 
     fun toPhone(folder: Spot.Folder) = copy {
+        val files = phone!!.files
         val into = target(folder)
-        val files = ways.pick(true)
+        val chosen = ways.pick(true)
         try {
-            val there = if (files.isEmpty()) emptyList() else phone.files.list(into)
+            val there = if (chosen.isEmpty()) emptyList() else files.list(into)
             var all: Boolean? = null
-            files.forEachIndexed { i, path ->
+            chosen.forEachIndexed { i, path ->
                 val name = path.substringAfterLast('/').substringAfterLast('\\')
                 copying = Copying(name, THE_PHONE, null)
                 // The phone does not tell large letters from small ones.
                 val old = there.find { !it.folder && it.name.equals(name, ignoreCase = true) }
                 if (old != null) {
-                    val replace = all ?: Clash(old.name, i < files.lastIndex, CompletableDeferred()).let {
+                    val replace = all ?: Clash(old.name, i < chosen.lastIndex, CompletableDeferred()).let {
                         clash = it
                         val (yes, forAll) = it.answer.await()
                         clash = null
@@ -214,18 +238,29 @@ class Browser(val phone: Phone, private val ways: Ways, private val scope: Corou
                         yes
                     }
                     if (!replace) return@forEachIndexed
-                    phone.files.delete(into / old.name, false)
+                    files.delete(into / old.name, false)
                 }
-                phone.files.put(path, into / name) { copying = Copying(name, THE_PHONE, it) }
+                files.put(path, into / name) { copying = Copying(name, THE_PHONE, it) }
             }
         } finally {
             ways.forget()
         }
     }
 
-    private suspend fun get(row: Row, to: String) {
-        copying = Copying(row.item.name, HERE, null)
-        phone.files.get(row.place, row.item.size, to) { copying = Copying(row.item.name, HERE, it) }
+    private suspend fun get(row: Row, to: String, where: String = HERE) {
+        copying = Copying(row.item.name, where, null)
+        source.files.get(row.place, row.item.size, to) { copying = Copying(row.item.name, where, it) }
+    }
+
+    /** Read a file for the phone [name] in Nemu, and then [send] it there. */
+    internal fun toNemu(row: Row, name: String, send: (ByteArray) -> Unit) = copy {
+        if (row.item.size > MOST_BY_BLUETOOTH) throw Refused("phones in Nemu take files of up to 20 MB")
+        var bytes: ByteArray? = null
+        withTemporary(ByteArray(0)) { path ->
+            get(row, path, name)
+            bytes = readFile(path)
+        }
+        send(bytes ?: throw Refused("the file is gone"))
     }
 
     fun toDevice(row: Row) = copy { ways.save(row.item.name) { get(row, it) }.let {} }
@@ -236,7 +271,7 @@ class Browser(val phone: Phone, private val ways: Ways, private val scope: Corou
         val name = row.item.shown
         scope.launch {
             try {
-                phone.files.delete(row.place, row.item.folder)
+                phone!!.files.delete(row.place, row.item.folder)
             } catch (e: Refused) {
                 say(if (e.error == "notEmpty") "$name is not empty." else "$name could not be deleted: ${e.reason}.")
             }
@@ -247,7 +282,7 @@ class Browser(val phone: Phone, private val ways: Ways, private val scope: Corou
     fun makeFolder(folder: Spot.Folder, name: String) {
         scope.launch {
             try {
-                phone.files.makeFolder(target(folder) / name)
+                phone!!.files.makeFolder(target(folder) / name)
             } catch (e: Refused) {
                 say(
                     when (e.error) {
@@ -272,7 +307,7 @@ class Browser(val phone: Phone, private val ways: Ways, private val scope: Corou
         writing = true
         scope.launch {
             try {
-                phone.files.write(old, new)
+                phone!!.files.write(old, new)
                 show(Spot.Contacts)
             } catch (e: Refused) {
                 // Refused because it is another one by now?
@@ -287,7 +322,7 @@ class Browser(val phone: Phone, private val ways: Ways, private val scope: Corou
     }
 
     private suspend fun reread() = try {
-        phone.files.contacts()
+        source.files.contacts()
     } catch (_: Refused) {
         null
     }
