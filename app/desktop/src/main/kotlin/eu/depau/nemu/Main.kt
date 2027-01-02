@@ -130,6 +130,8 @@ fun main(arguments: Array<String>) {
     val bundled = File(resources, "firmware").takeIf { it.exists() }
     requireGtk()
     nucleusApplication(arguments, enableSingleInstance = false) {
+        // On a Mac the windows live on the system's main thread, which has no context class loader; painterResource needs one.
+        Thread.currentThread().run { if (contextClassLoader == null) contextClassLoader = Desk::class.java.classLoader }
         var problem by remember { mutableStateOf<String?>(null) }
         var isOpen by remember { mutableStateOf(false) }
         LaunchedEffect(Unit) {
