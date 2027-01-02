@@ -64,7 +64,7 @@ Pins 0 to 0x1F are GPIO bank 0, 0x20 to 0x3F bank 1, 0x40 to 0x4F bank 2. "Must"
 | `betty`, must | `chip-id`, `irq-pin` |
 | `battery`, must | `voltage-adc`, `type-adc`, `temperature-adc`: what the ADC measures, 0 to 1023. `lower-voltage-adc`: the same for less than a full battery, from one bar up; `voltage-adc` is the full one. Without it the battery is always full |
 | `i2c-chip` | `address`, `reset-values`: pairs of a register and its value; the other registers are 0. Each needs an `id` |
-| `bcm2048` | `manufacturer-id`, `version-id`, `reset-pin`, `host-wake-pin`, `cts-pin`: Bluetooth. `wake-pin`: for firmware that lets the chip sleep with it |
+| `bcm2048` | `manufacturer-id`, `version-id`, `reset-pin`, `host-wake-pin`, `cts-pin`: Bluetooth. `wake-pin`, on bank 0: low lets the chip sleep; can be left out. A maker from 0x20 to 0x2F is CSR, whose chip has its program already |
 | `card-slot` | `detect-pin`, on bank 0 or 1: high = card in. `rests-high`, on bank 1 only: `#true` if it is low only while a card goes in or out; `#false` if missing |
 | `slider` | `switch-pin`, on bank 1: high = open. A phone that is slid open and closed; it starts closed |
 | `headset` | `detect-pin`, on bank 0 or 1: low = a plug is in the socket; can be left out, but then the phone may not notice that the headset is gone |

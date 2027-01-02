@@ -13,7 +13,7 @@ The 5300 is work in progress, and it is not in the released Nemu yet. Nothing ab
 | Baseband chip | RAPGSM v1.1, with an ARM9 and the DSP [M: drawing, page 5] |
 | Flash and RAM | one case with 256 Mbit NOR flash (32 MB) and 128 Mbit SDRAM (16 MB) [M: drawing, page 5] |
 | Power chips | Retu 3.02 and Tahvo 5.2, on the CBUS [H: drawing, pages 3 and 4, and the names in the firmware's texts] |
-| Bluetooth | CSR BlueCore4, `BC4-ROM1.0RDL`. The firmware knows the maker as number 0x0A [M: drawing, page 6, and 07.20 at 0xF01BE884] |
+| Bluetooth | CSR BlueCore4, `BC4-ROM1.0RDL`. [M: drawing, page 6] |
 | FM radio | TEA5761, on the CBUS [M: drawing, page 6] |
 | Infrared | GP2W1302YP [M: drawing, page 5] |
 | Camera | behind a helper chip called D3300 [M: drawing, page 9] |
@@ -126,7 +126,12 @@ Nemu has no such chip, so the viewfinder stays black.
 
 ## Bluetooth
 
-The phone negotiates with its chip, gets the answer to "are you alive", and then sends nothing more. "Switching on Bluetooth" ends without a word after some seconds [H: run]. What it waits for is not known.
+The chip is a BlueCore4 of CSR, and the wake pin is GenIO29, as on the 5310 [M: drawing, pages 5 and 6].
+
+- **The maker in the negotiation.** The firmware looks only at its upper half: 0x0_ is Broadcom, 0x2_ is CSR and 0x3_ a third one (0xF0A9CD06) [M]. With CSR's usual number, 0x0A, the phone took the chip for Broadcom's and then sent nothing more [H: run].
+- **The start** (0xF0A9E0EC) [M, H: run]: the chip says "ready" with a status of no command. The phone asks for the chip's program, a text of four digits, and knows seven of them. Then it writes about 45 settings, the first of which is the address, lets the chip start anew, and switches on with the usual commands.
+- **Which program the chip has** is not known. Nemu says `06cc`, the newest that 07.20 knows [I].
+- Nemu does not answer this phone's question for its address yet, so it uses CSR's default one, 00:02:5B:00:A5:A5 [H: run].
 
 ## DSP and interrupt lines
 
@@ -191,7 +196,7 @@ The others were not looked at one by one.
 
 - How does Nokia's boot loader divide the 16 MB of RAM?
 - Which ID does the panel have?
-- What does the phone wait for after it has found its Bluetooth chip alive?
+- Which program does its Bluetooth chip have?
 - How the camera's helper chip hands its pictures over.
 - A card that is in at the start shows in the gallery [H: run]. One that is put in later is noticed, but the firmware had not read it after 3 s.
 

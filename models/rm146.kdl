@@ -108,9 +108,10 @@ model "RM-146" format=1 family="rap" name="Nokia 5300 XpressMusic" {
 
     // BlueCore4, "BC4-ROM1.0RDL" (drawing, page 6), on the pins of the 2700's BCM2048 (page 5).
     component "bcm2048" evidence="H" {
-        manufacturer-id 0x0A          // CSR: 07.20 then speaks to it in CSR's way (0xF01BE8B8)
+        manufacturer-id 0x20 evidence="M"  // 07.20 takes 0x20 to 0x2F as CSR (0xF0A9CD06)
         version-id 0x12 evidence="I"  // the 2700's
         reset-pin 0x40
+        wake-pin 0x1D  // BTWAKE, GenIO29 (drawing, pages 5 and 6)
         host-wake-pin 0x43
         cts-pin 0x45
     }

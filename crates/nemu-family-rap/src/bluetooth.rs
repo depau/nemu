@@ -24,11 +24,14 @@
 //! | 0x43 | in: the chip keeps the host awake (line 215, 0xF01C0980) |
 //! | 0x45 | in: CTS, low = clear to send (line 207, 0xF01C08F8) |
 //!
-//! The 5310 lets the chip sleep, with `wake-pin` (BT_WAKEUP in Nokia's drawing). After 20 ms without a
+//! The 5310 and the 5300 let the chip sleep, with `wake-pin` (BT_WAKEUP in Nokia's drawing). After 20 ms without a
 //! packet it makes the pin low, and CTS goes high (mcusw 10.10, 0xF034B318). To send, it makes the pin high
 //! and waits for CTS (0xF034B38E, 0xF034B0F8) \[M\].
 //!
-//! Every answer below is to a packet seen in a run of 09.98. Other packets of these kinds
+//! The 5300 has another maker's chip, a BlueCore of CSR. Its program is in the chip, and the firmware gives it only settings and
+//! starts it anew (0xF0A9E0EC in 07.20) \[M\], see [`bluecore`].
+//!
+//! Every answer below is to a packet seen in a run of 09.98 or 07.20. Other packets of these kinds
 //! are logged and get none.
 
 use std::collections::VecDeque;
@@ -179,6 +182,41 @@ fn answer(packet: &[u8], maker: [u8; 2]) -> Option<Vec<u8>> {
     }
 }
 
+/// The makers that the 5300's 07.20 takes as CSR: 0x20 to 0x2F (0xF0A9CD06) \[M\].
+fn is_csr(maker: u8) -> bool {
+    maker >> 4 == 2
+}
+
+/// What a BlueCore says when it has started: a status of no command. The firmware waits for it (0xF0A9E110) \[M\].
+const STARTED: [u8; 8] = [4, 0x0F, 4, 0, 1, 0, 0, 0];
+
+/// The newest of the programs for which the 5300's 07.20 has settings (0xF0A9E16C) \[M\]; that its chip has this one is
+/// \[I\].
+const BUILD: [u8; 4] = *b"06cc";
+
+/// What a BlueCore sends back to its maker's command, 0xFC00. Behind the length comes the channel. 0xC2 is BCCMD, which has words,
+/// low byte first.
+fn bluecore(packet: &[u8]) -> Option<Vec<u8>> {
+    let [1, 0x00, 0xFC, _, channel, ref message @ ..] = *packet else { return None };
+    let mut answer = vec![4, 0xFF, 0, channel];
+    answer.extend_from_slice(message);
+    match (channel, message) {
+        // BCCMD: kind, length, number, variable, status. The answer is of kind 1, with status 0.
+        (0xC2, [_, _, _, _, _, _, _, _, _, _, ..]) => (answer[4], answer[5]) = (1, 0),
+        // which program it has
+        (0xF3, [0x21, 1, ..]) => {
+            answer.truncate(4);
+            answer.extend([&[1, 0x21, 0, 1, BUILD.len() as u8], &BUILD[..]].concat());
+        }
+        _ => {}
+    }
+    answer[2] = answer.len() as u8 - 3;
+    if answer.len() % 2 != 0 {
+        answer.push(0);
+    }
+    Some(answer)
+}
+
 /// A packet that the controller gave to the phone, padded, and when. What other phones and the
 /// network do reaches this phone only in this form, so together with the keys these are all the
 /// inputs of a run.
@@ -207,6 +245,8 @@ pub struct BtState {
     clear_to_send: bool,
     /// When it will be clear to send.
     clear_at: Option<u64>,
+    /// [`STARTED`] comes after the next packet "alive". Not in snapshots, for that is 1 ms after the negotiation.
+    greets: bool,
     answers: VecDeque<(u64, Vec<u8>)>,
     /// How many bytes of the first one the host has already.
     given: usize,
@@ -238,7 +278,7 @@ pub(crate) struct Saved {
 impl BtState {
     pub(crate) fn snapshot(&self) -> Saved {
         let Self { hz, chip, recording: _, replay: _, controller, adapter, running,
-            clear_to_send, clear_at, answers, given, irq_enabled, irq_on_high,
+            clear_to_send, clear_at, greets: _, answers, given, irq_enabled, irq_on_high,
             log: _, packets: _ } = self;
         Saved { hz: *hz, chip: chip.clone(), controller: controller.snapshot(),
             adapter: adapter.is_some(), running: *running, clear_to_send: *clear_to_send,
@@ -372,11 +412,31 @@ impl Bluetooth {
                     Some(adapter) => adapter.from_phone(time, packet),
                     None => s.controller.from_phone(time, packet),
                 }
+            } else if let Some(a) = bluecore(&bytes).filter(|_| is_csr(maker[0])) {
+                match bytes[5..] {
+                    // it starts anew with the settings, and does not answer
+                    [_, _, _, _, _, _, 0x01 | 0x02, 0x40, ..] => {
+                        s.clear_to_send = false;
+                        s.clear_at = Some(sent_at + hz.millis(START_TIME));
+                        s.answers.push_back((sent_at + hz.millis(START_TIME + ANSWER_TIME), STARTED.into()));
+                        s.update_irq(&mut intc);
+                        continue;
+                    }
+                    // setting 1, the address: bits 16 to 23, 0 to 15, 24 to 31, 32 to 47
+                    [_, _, _, _, _, _, 0x03, 0x70, _, _, 1, 0, _, _, _, _, c, _, a, b, d, _, e, f, ..] => s.controller.set_address([a, b, c, d, e, f]),
+                    _ => {}
+                }
+                s.answers.push_back((sent_at + hz.millis(ANSWER_TIME), a));
             } else if let Some(a) = answer(&bytes, maker) {
                 if let [1, 0x01, 0xFC, 6, a, b, c, d, e, f, ..] = bytes[..] {
                     s.controller.set_address([a, b, c, d, e, f]);
                 }
                 s.answers.push_back((sent_at + hz.millis(ANSWER_TIME), a));
+                if bytes[0] == 6 {
+                    s.greets = is_csr(maker[0]);
+                } else if std::mem::take(&mut s.greets) {
+                    s.answers.push_back((sent_at + hz.millis(ANSWER_TIME), STARTED.into()));
+                }
             }
             if s.log {
                 s.packets.push(Packet { time: now, to_chip: true, bytes });
@@ -420,11 +480,24 @@ impl Bluetooth {
 mod tests {
     use super::*;
 
-    /// The 5310 sends only after CTS has come back.
+    /// As 07.20 asks: for the program, for a setting, and to start anew with them.
+    #[test]
+    fn a_bluecore_names_its_program_and_takes_settings() {
+        let program = bluecore(&[1, 0, 0xFC, 3, 0xF3, 0x21, 1, 0]).unwrap();
+        assert_eq!(program[..13], *b"\x04\xFF\x0A\xF3\x01\x21\x00\x01\x0406cc");
+        let setting = bluecore(&[1, 0, 0xFC, 0x13, 0xC2, 2, 0, 9, 0, 0, 0, 3, 0x70, 0, 0, 4, 0, 1, 0, 8, 0, 0x96, 0, 0]).unwrap();
+        assert_eq!(setting[..7], [4, 0xFF, 0x14, 0xC2, 1, 0, 9]);
+        assert_eq!(setting[10..15], [3, 0x70, 0, 0, 4]);
+        assert_eq!(setting.len() % 2, 0);
+        assert!(bluecore(&[1, 3, 0x0C, 0]).is_none());
+        assert!(is_csr(0x20) && !is_csr(0x04));
+    }
+
+    /// The 5310 and the 5300 send only after CTS has come back.
     #[test]
     fn a_chip_that_was_allowed_to_sleep_is_clear_to_send_some_time_after_the_wake_pin() {
         let bt = Bluetooth {
-            state: Arc::new(Mutex::new(BtState::new(&Board::load(nemu_profile::RM303).unwrap()))),
+            state: Arc::new(Mutex::new(BtState::new(&Board::load(nemu_profile::RM146).unwrap()))),
             dma: Default::default(),
             intc: Default::default(),
         };
