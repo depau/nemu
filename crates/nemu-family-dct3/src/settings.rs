@@ -571,6 +571,103 @@ pub(crate) fn mend_modem(settings: &mut [u8], size: usize, firmware: &[u8]) -> b
     size == 0x1390 && fill_erased(settings, size, &modem(firmware))
 }
 
+/// Where the firmware keeps the Net Monitor switch, a display for technicians, off in a new phone:
+/// directory 0603 as the firmware's table says it for the 3410, 0x560 in the 8210 and in the others
+/// the place of 5.79 as its model's EEPROM has it \[H, the same table and the directories of the
+/// 8210 and the 3330\].
+fn monitor_place(firmware: &[u8], size: usize) -> usize {
+    if size == 0x1390 {
+        place(firmware, 0x603, 1, 0x54E)
+    } else if size == NSM3 {
+        0x560
+    } else {
+        moved(size, 0x57C)
+    }
+}
+
+/// The current journal of a phone that is switched off: the one whose header counts up, or without
+/// one of those the last whose header is intact, as at a start. A full walk of one journal:
+/// whether its record's sums hold, the value of the Net Monitor's byte after its last change, and
+/// where that byte is and where the sum that covers it is: in the record, or in the last change
+/// that covers it \[M\]. `at` is where the switch is in the EEPROM.
+fn walked(settings: &[u8], size: usize, at: usize, journal: usize) -> Option<(bool, usize, usize)> {
+    let sum = |bytes: &[u8]| bytes.iter().fold(0u8, |sum, &b| sum.wrapping_add(b));
+    let record = journal + HEADER.len();
+    let Some(([0, check, high, low, 0, 0], rest)) = settings[record..].split_first_chunk() else { return None };
+    let Some((eeprom, mut changes)) = rest.split_at_checked(size) else { return None };
+    if usize::from(u16::from_be_bytes([*high, *low])) != size || sum(eeprom) != *check {
+        return None;
+    }
+    // in the record: the byte at 6 + `at`, its sum before the record's eeprom
+    let (mut value, mut place, mut sum_at) = (*eeprom.get(at)? != 0, record + 6 + at, record + 1);
+    // Each change: 4 times its length, or 0 and later the length; the sum of the rest; the place; the bytes.
+    while let [kind, check, body @ ..] = changes {
+        if *kind == 0xFF {
+            break;
+        }
+        let (length, head, body) = match (kind >> 2, body) {
+            (0, [high, low, body @ ..]) => (usize::from(u16::from_be_bytes([*high, *low])), 4, body),
+            (length, body) => (length.into(), 2, body),
+        };
+        let Some((change, next)) = body.split_at_checked(2 + length) else { return None };
+        let at_change = usize::from(u16::from_be_bytes([change[0], change[1]]));
+        if sum(change) != *check {
+            return None;
+        }
+        if at_change <= at && at < at_change + length {
+            // the change's own place in the settings: its kind byte, and its bytes after its head
+            let kind_at = changes.as_ptr() as usize - settings.as_ptr() as usize;
+            place = kind_at + head + 2 + at - at_change;
+            sum_at = kind_at + 1;
+            value = change[2 + at - at_change] != 0;
+        }
+        changes = next.get(length % 2..).unwrap_or(&[]);
+    }
+    Some((value, place, sum_at))
+}
+
+/// Is the Net Monitor on? `settings` is all of the flash after the firmware, of a phone that is on
+/// or off. As at a start, the current journal — the one whose header counts up — wins over an older
+/// one, even a damaged older one, and a change that came after its record wins over the byte in
+/// it \[M\]. `None` if the current journal's sums do not hold.
+pub(crate) fn net_monitor(settings: &[u8], size: usize, firmware: &[u8]) -> Option<bool> {
+    current_journal(settings).and_then(|journal| walked(settings, size, monitor_place(firmware, size), journal).map(|(value, _, _)| value))
+}
+
+/// Where the current journal is: among the ones whose header is intact and whose fourth byte counts
+/// up, so that the one it belongs to comes after everything else \[M\]. Without one of those, the last
+/// whose header is intact, as before phones kept two.
+fn current_journal(settings: &[u8]) -> Option<usize> {
+    let journals = (0..settings.len()).step_by(0x100).filter(|&at| settings[at..].get(6..12) == Some(&HEADER[6..12]));
+    let mut last = None;
+    for journal in journals {
+        if settings[journal + 3] == 0xF8 {
+            return Some(journal);
+        }
+        last = Some(journal);
+    }
+    last
+}
+
+/// The bytes to write to turn the Net Monitor on or off in the settings of a phone that is
+/// switched off, as its own service menu would: `None` if its current journal does not hold, or a
+/// list of places with their bytes, empty when it is as wanted already. `on` writes 0xFF, which
+/// shows test 1, as a phone from Nokia's service has it \[H\]. The byte goes into the first record —
+/// where the phone's own service menu leaves it — unless a later change holds it, and each record's
+/// sum is corrected with it \[M: the shape the firmware writes, seen in the dumps\].
+pub(crate) fn switch_monitor(settings: &[u8], size: usize, firmware: &[u8], on: Option<bool>) -> Option<Vec<(usize, u8)>> {
+    let journal = current_journal(settings)?;
+    let at = monitor_place(firmware, size);
+    let (value, place, sum_at) = walked(settings, size, at, journal)?;
+    let Some(on) = on else { return Some(vec![]) };
+    if value == on {
+        return Some(vec![]);
+    }
+    let byte = if on { 0xFF } else { 0 };
+    let sum = settings[sum_at].wrapping_add(byte).wrapping_sub(settings[place]);
+    Some(vec![(place, byte), (sum_at, sum)])
+}
+
 /// Write the date into what [`new_phone`] made, as the user does in "Date setting": the start of
 /// the day on which the power chip counted 0 days, in seconds before the year 2050. After it are the
 /// alarm (none), what the firmware expects in the power chip's registers 0xD and 0xF (its upper
@@ -883,5 +980,117 @@ mod tests {
             let mut after = phone.clone();
             assert!(!mend_charging(&mut after, SIZE, &firmware()) && after == phone, "{n}");
         }
+    }
+
+    #[test]
+    fn the_net_monitor_switches_and_stays() {
+        let new = new_phone(SIZE, &firmware());
+        let mut phone = vec![0xFF; 0x3_0000];
+        phone[0x1_0000..][..new.len()].copy_from_slice(&new);
+        // off, as a new phone is
+        assert_eq!(net_monitor(&phone, SIZE, &firmware()), Some(false));
+        // on, as its service menu would make it, and off again
+        let mut after = phone.clone();
+        assert_eq!(switch(&mut after, &firmware(), true).map(|after| after.len()), Some(0));
+        assert_eq!(net_monitor(&after, SIZE, &firmware()), Some(true));
+        assert_eq!(after[0x1_0000 + EEPROM + 0x57C], 0xFF);
+        let mut off = after.clone();
+        assert_eq!(switch(&mut off, &firmware(), false).map(|after| after.len()), Some(0));
+        assert_eq!(net_monitor(&off, SIZE, &firmware()), Some(false));
+        assert_eq!(off[0x1_0000 + EEPROM + 0x57C], 0);
+        // nothing else changes
+        assert_eq!(after.len(), off.len());
+        let bytes = after.iter().zip(&off).filter(|(a, b)| a != b).count();
+        assert_eq!(bytes, 2, "the byte and its record's sum");
+        // writing what is there already does nothing, and nothing is offered on settings that are not Nemu's
+        assert_eq!(switch_monitor(&off, SIZE, &firmware(), Some(false)).map(|after| after.len()), Some(0));
+        let mut other = phone.clone();
+        other[0x1_0000 + HEADER.len() + 1] = other[0x1_0000 + HEADER.len() + 1].wrapping_add(1);
+        assert_eq!(net_monitor(&other, SIZE, &firmware()), None);
+        assert_eq!(switch_monitor(&other, SIZE, &firmware(), Some(true)), None);
+        // a phone with a change record is still written, at the change that holds the switch
+        let changed = old(&new, &change(0x498, &[1, 2, 3]));
+        let mut with = vec![0xFF; changed.len()];
+        with.copy_from_slice(&changed);
+        assert!(switch(&mut with, &firmware(), true).is_some());
+        assert!(net_monitor(&with, SIZE, &firmware()).is_some());
+    }
+
+    /// The bytes the switch writes, applied where they belong.
+    fn switch(phone: &mut [u8], firmware: &[u8], on: bool) -> Option<Vec<(usize, u8)>> {
+        let changes = switch_monitor(phone, SIZE, firmware, Some(on))?;
+        for (place, byte) in &changes {
+            phone[*place] = *byte;
+        }
+        let _ = changes;
+        switch_monitor(phone, SIZE, firmware, None)
+    }
+
+    /// A phone that was used: changes before the switch, over it and after it, all valid, as on
+    /// the phones whose journals hold 63 to 1546 of them.
+    fn used(new: &[u8]) -> Vec<u8> {
+        let changes = [
+            change(0x498, &[1, 2, 3]),                  // before the switch
+            change(0x570, &[9; 12]),                    // before it, ending just short of it
+            change(0x577, &[0x11; 12]),                 // over the switch's place, on at its end
+            change(0x2B32, &[4; 100]),                   // after it, through a long one
+            change(0x3A00, &[7; 0x40]),                 // another length, with its place in a word
+        ].concat();
+        old(new, &changes)
+    }
+
+    #[test]
+    fn the_switch_works_on_a_phone_that_was_used() {
+        let new = new_phone(SIZE, &firmware());
+        let mut phone = used(&new);
+        // the change that covers its place holds the switch: 0x11 at 0x57C is not 0, so it is on
+        assert_eq!(net_monitor(&phone, SIZE, &firmware()), Some(true));
+        let mut off = phone.clone();
+        assert_eq!(switch(&mut off, &firmware(), false).map(|after| after.len()), Some(0));
+        assert_eq!(net_monitor(&off, SIZE, &firmware()), Some(false));
+        // only two bytes change: the switch and the sum of the change that holds it
+        let places = phone.iter().zip(&off).enumerate().filter(|(_, (a, b))| a != b).map(|(at, _)| at).collect::<Vec<_>>();
+        assert_eq!(places.len(), 2);
+        assert!(places[0] < places[1], "the sum of the change that holds it, before its own byte");
+        // and back on, which also works from what the switch itself wrote
+        let mut on = off.clone();
+        assert_eq!(switch(&mut on, &firmware(), true).map(|after| after.len()), Some(0));
+        assert_eq!(net_monitor(&on, SIZE, &firmware()), Some(true));
+        // the sums still hold: a read after two writes finds the same value
+        assert_eq!(switch_monitor(&on, SIZE, &firmware(), None).is_some(), true);
+        // writing what is there already writes nothing
+        assert_eq!(switch_monitor(&on, SIZE, &firmware(), Some(true)).map(|after| after.len()), Some(0));
+        // and the change that holds the switch is written, not the first record
+        let mut with = phone.clone();
+        assert_eq!(switch(&mut with, &firmware(), false).map(|after| after.len()), Some(0));
+        assert_ne!(with, phone);
+    }
+
+
+    #[test]
+    fn the_journal_that_counts_up_wins_even_when_it_comes_first() {
+        let new = new_phone(SIZE, &firmware());
+        let mut phone = vec![0xFF; 0x3_0000];
+        phone[0x1_0000..][..new.len()].copy_from_slice(&new);
+        // an older journal, its counter run down, with a sum that no longer holds: as on 3410 5.46
+        // and 3330 4.04, whose current journal comes first and the old one is left unread
+        let mut old_one = new.clone();
+        old_one[3] = 0xD0;
+        old_one[EEPROM + 0x498] = 1;
+        old_one[HEADER.len() + 1] = old_one[HEADER.len() + 1].wrapping_sub(7); // its sum is wrong
+        let old_at = 0x2_0000;
+        phone[old_at..][..old_one.len()].copy_from_slice(&old_one);
+        assert_eq!(net_monitor(&phone, SIZE, &firmware()), Some(false), "the old journal is not even read");
+        let mut on = phone.clone();
+        assert_eq!(switch(&mut on, &firmware(), true).map(|after| after.len()), Some(0));
+        assert_eq!(net_monitor(&on, SIZE, &firmware()), Some(true));
+        assert_eq!(on[old_at + 1], old_one[1], "the wrong sum of the old journal is left alone");
+        // a journal whose counter counts below the current one, later: the current one still wins
+        let mut two = vec![0xFF; 0x3_8000];
+        two[..phone.len()].copy_from_slice(&phone);
+        let mut later = new.clone();
+        later[3] = 0xF7;
+        two[0x3_0000..][..later.len()].copy_from_slice(&later);
+        assert_eq!(net_monitor(&two, SIZE, &firmware()), Some(false));
     }
 }

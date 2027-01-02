@@ -815,7 +815,6 @@ pub fn mend_charging(board: &Board, flash: &mut [u8]) -> bool {
     let Some((firmware, settings)) = flash.split_at_mut_checked(board.settings.start) else { return false };
     settings::mend_charging(settings, board.settings.size, firmware)
 }
-
 /// Give a saved phone that Nemu made before 2027-01-02 the 0 that the lengths of its calls, its alarm and its
 /// reminders begin with. What the phone has written there since stays. False if nothing is changed.
 pub fn mend_unused(board: &Board, flash: &mut [u8]) -> bool {
@@ -828,6 +827,26 @@ pub fn mend_unused(board: &Board, flash: &mut [u8]) -> bool {
 pub fn mend_modem(board: &Board, flash: &mut [u8]) -> bool {
     let Some((firmware, settings)) = flash.split_at_mut_checked(board.settings.start) else { return false };
     settings::mend_modem(settings, board.settings.size, firmware)
+}
+
+/// Whether the Net Monitor is on, as at a normal start: the journal whose counter counts up, and a
+/// change after its record. `None` on a phone whose current journal does not hold. `flash` is the
+/// whole chip as [`Dct3Machine::flash`] gives it and [`Dct3Machine::new`] takes it.
+pub fn net_monitor(board: &Board, flash: &[u8]) -> Option<bool> {
+    let Some((firmware, settings)) = flash.split_at_checked(board.settings.start) else { return None };
+    settings::net_monitor(settings, board.settings.size, firmware)
+}
+
+/// The bytes to write to turn the Net Monitor on or off while the phone is switched off, as its
+/// own service menu would, also on a phone that was used and has change records: the switch's byte
+/// where the phone keeps it — in the first record, or in the last change that covers it — and the
+/// sum of the record that holds it, corrected. `None` if its current journal does not hold, an
+/// empty list if it is as wanted already or `on` was never chosen. `flash` is the whole chip as
+/// [`Dct3Machine::flash`] gives it and [`Dct3Machine::new`] takes it.
+pub fn switch_monitor(board: &Board, flash: &[u8], on: Option<bool>) -> Option<Vec<(usize, u8)>> {
+    let Some((firmware, settings)) = flash.split_at_checked(board.settings.start) else { return None };
+    let start = board.settings.start;
+    Some(settings::switch_monitor(settings, board.settings.size, firmware, on)?.into_iter().map(|(place, byte)| (place + start, byte)).collect())
 }
 
 /// Put a file into the Java storage of a phone that is switched off, as its own file writer would:
