@@ -213,6 +213,13 @@ No code of these projects is in Nemu. What it knows from them is named where it 
 - Licence: GPL-2.0-or-later
 - What: the frame formats of the cable protocols FBUS and MBUS, and what each Nokia message does
 
+### PyUSB
+
+- Link: https://github.com/pyusb/pyusb
+- Licence: BSD-3-Clause
+- Copyright: Copyright 2009-2017 Wander Lairson Costa, Copyright 2009-2021 PyUSB contributors
+- What: the example in the handbook that presses a phone's keys over USB uses it. None of its code is here. Visited 2027-01-02
+
 ### gnokii
 
 - Link: https://github.com/pkot/gnokii

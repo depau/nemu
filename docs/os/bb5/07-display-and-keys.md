@@ -74,7 +74,7 @@ Connected to this, the start-up check of chapter 03: the firmware looks at the p
 
 ### The outside world's view: AT+CKPD
 
-The AT command set has one command for keys, AT+CKPD, whose names come from the same code table: a table at 0xF0EE0562 maps names like P, E and C to 0xE001 and 0xE006 [M: `docs/research/2026-12-27-rm561-endkey.md`]. The command follows the 3GPP TS 27.007 standard [H: 3GPP TS 27.007, "AT command set for User Equipment", the public standard, visited 2027-01-01, link alive, command confirmed in the current archive copy]. This is the hook a host application uses to press keys in the guest phone: Nemu's host interface presses GPIO directly, but any AT-speaking tool reaches the same table [I].
+The AT command set has one command for keys, AT+CKPD, whose names come from the same code table: a table at 0xF0EE0562 maps names like P, E and C to 0xE001 and 0xE006 [M: `docs/research/2026-12-27-rm561-endkey.md`]. The command follows the 3GPP TS 27.007 standard [H: 3GPP TS 27.007, "AT command set for User Equipment", the public standard, visited 2027-01-01, link alive, command confirmed in the current archive copy]. This is the hook a host application uses to press keys in the guest phone: Nemu's host interface presses GPIO directly, but any AT-speaking tool reaches the same table [H: tried on a real 2700c, see [Controlling a phone over USB](09-connections.md#controlling-a-phone-over-usb)].
 
 ## Sources and thanks
 

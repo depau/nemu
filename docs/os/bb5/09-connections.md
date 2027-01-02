@@ -49,6 +49,93 @@ The Gammu project's [protocol documentation](https://github.com/gammu/gammu) (GP
 
 Gammu works with this phone over the cable with the connection type `fbususb` [H]. The old serial FBUS cable protocol has no place here: the vendor serial interface behind the USB ignores its wake-up frames [H].
 
+### Controlling a phone over USB
+
+A computer can press the phone's keys and look at its display through the cable. This works with a real phone and with an emulated one, because the firmware does both. What follows was tried on a real 2700c with 09.97 and on an emulated one with 09.98, in PC Suite mode.
+
+What each mode offers a program:
+
+| Mode | For a program |
+|---|---|
+| PC Suite | AT commands on interfaces 1 and 2, files over OBEX, and Phonet, which Gammu speaks [H] |
+| Data storage | the memory card as a disk, and nothing else [H] |
+| Printing & media | pictures and media. No AT commands and no Phonet [M: its device has one interface] |
+
+**Keys.** `AT+CKPD="..."` presses them, one character for each key [H]. Several may stand in one command: `AT+CKPD="MV>"` on the home screen opens the menu and goes down and right [H].
+
+| Character | Key | | Character | Key |
+|---|---|---|---|---|
+| `0` to `9`, `*`, `#` | the same (`1`, `*` and `#` tried) [H] | | `^` `V` | up, down [H] |
+| `M` | middle selection key [H] | | `<` `>` | left, right [H] |
+| `[` `]` | left and right selection key [H] | | `E`, `C` | end (`E` tried) [H] |
+| `S` | call [M] | | `P` | power [M] |
+
+While the display is dark, the first key only wakes the phone. `E` is a safe one to begin with: on the home screen it does nothing else [H].
+
+**The display.** `gammu screenshot NAME` saves what is on it as a picture [H]. The phone draws nothing while the display is dark: the picture is white then [H]. One picture after each key is enough to find the way through the menus, without guessing [H].
+
+**State.** The phone answers these at any time [H]:
+
+| Command | Answer |
+|---|---|
+| `AT+CGMM`, `AT+CGMR` | model, firmware version |
+| `AT+CBC` | `1,27`: on the charger, 27 %. `0,17`: on the battery, 17 % |
+| `AT+CSQ` | signal strength, `99,99` without a network |
+| `AT+CREG?` | whether it is registered |
+| `AT+CIND?` | call, network, battery and signal in one line; `AT+CIND=?` names the fields |
+| `AT+CCLK?` | `ERROR`: this firmware does not tell the time here. The clock service of Phonet does |
+
+**An example for Linux.** It needs Python with [PyUSB](https://github.com/pyusb/pyusb) and the right to use the device, but no serial driver:
+
+```python
+import sys, time, usb.core, usb.util
+
+phone = usb.core.find(idVendor=0x0421, idProduct=0x028F)
+if phone is None:
+    sys.exit("no phone in PC Suite mode")
+for interface in (1, 2):
+    if phone.is_kernel_driver_active(interface):
+        phone.detach_kernel_driver(interface)
+    usb.util.claim_interface(phone, interface)
+phone.ctrl_transfer(0x21, 0x22, 3, 1)  # the program is ready
+
+for command in sys.argv[1:]:
+    phone.write(0x02, command + "\r")
+    answer, end = b"", time.time() + 3
+    while time.time() < end and not answer.rstrip().endswith((b"OK", b"ERROR")):
+        try:
+            answer += phone.read(0x82, 512, 300)
+        except usb.core.USBTimeoutError:
+            pass
+    print(answer.decode("latin-1").replace("\r", "").strip())
+    time.sleep(0.5)
+```
+
+Saved as `phone_keys.py`, this opens the menu and takes a picture of it. Gammu's configuration needs only `connection = fbususb`:
+
+```sh
+python phone_keys.py 'AT+CKPD="E"' 'AT+CKPD="M"'
+gammu screenshot menu
+```
+
+With the driver `cdc_acm` the same channel is a serial port, usually `/dev/ttyACM0`, and any terminal program will do [H: [USB notes](../../research/2026-12-27-rm561-usb.md)].
+
+**An emulated phone** takes the same commands. Choose the computer as the end of its USB cable in Nemu; "How to connect" shows the commands for Linux, Windows and virtual machines. On the phone, choose "PC Suite". The cable is offered as USB/IP, so a program can also speak to it directly, without root and without a driver. `E`, `MV>`, `1` and `*` were tried in that way, and did the same as on the real one [H]. Keep the connection open between commands. Each new connection is a cable plugged in again, and several in a row, right after the choice of the mode, made the emulated 2700c restart [H: once; the cause is not known].
+
+**What does not work**
+
+- The phone does not report keys that its user presses. `AT+CMER=?` offers changes of the indicators only [M].
+- Nothing says that a key was understood. `OK` means that it was pressed [H]. Only a picture shows what came of it.
+
+**Be careful**
+
+- These are real keys. They can call, send, buy and delete, and the phone makes its sounds. Look at the display before a key that confirms something.
+- A picture of the display shows what its owner would see, including messages and names.
+- Gammu can write, too. `screenshot` and `getfilesystem` only read.
+- On Linux, Gammu takes the two Phonet interfaces from the driver `cdc_phonet` and does not give them back. The network device `usbpn0` is gone until the cable is plugged in again, or a program attaches the driver again (`attach_kernel_driver(11)` in PyUSB) [H].
+
+The DCT3 phones have no USB. Their serial cable speaks [FBUS](../dct3/05-messages.md#fbus-on-the-wire), and Gammu has a command `presskeysequence` for it; we have not tried it on them [I].
+
 ## Bluetooth
 
 The phone offers its services over Bluetooth radio channels [H]:
@@ -135,6 +222,7 @@ An emulator that models the USB controller does not need to write these protocol
 ## Sources and thanks
 
 - The Gammu authors, [Gammu](https://github.com/gammu/gammu), GPL-2.0, seen 2027-01-01: the file and message layouts of the Phonet service, measured against this phone by our notes.
+- The PyUSB authors, [PyUSB](https://github.com/pyusb/pyusb), BSD-3-Clause, seen 2027-01-02: used by the example for the keys.
 - qembian (emgfc), its [notes on the processor to DSP message link](https://github.com/emgfc/qembian/blob/master/docs/research/n8-packet-data-mock.md), MIT, seen 2027-01-01: the first public description of the messages our internet notes built on.
 - Nokia, [2700 classic user guide](http://nds1.webapps.microsoft.com/files/support/china/phones/guides/Nokia_2700_UG_English_HK.pdf) and [5300 XpressMusic user guide](http://nds2.webapps.microsoft.com/files/support/apac/phones/guides/Nokia_5300_APAC_UG_en.pdf), seen 2027-01-01: the USB modes, the settings menus, infrared presence.
 - The Linux kernel developers, [omap.c](https://github.com/torvalds/linux/blob/v6.6/drivers/mmc/host/omap.c) and [phy-tahvo.c](https://github.com/torvalds/linux/blob/master/drivers/usb/phy/phy-tahvo.c), GPL-2.0, seen 2027-01-01: the names and meaning of the registers our notes read out of the firmware. No code was copied.
