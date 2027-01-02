@@ -298,6 +298,12 @@ class FakeStore(vararg entries: Entry) : Store {
         return parts.getValue(name)
     }
     override suspend fun sawMessages() { newMessages = emptySet() }
+    var logged by mutableStateOf(emptyList<Logged>())
+    override suspend fun phoneLog(id: String) = logged
+    override suspend fun clearLog(id: String) {
+        work("clear log $id")
+        logged = emptyList()
+    }
     override suspend fun deleteMessage(id: String) {
         work("delete message $id")
         messages = messages.filterNot { it.id == id }

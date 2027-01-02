@@ -5,6 +5,7 @@
 //! |---|---|
 //! | `phones/<id>/phone.json` | name, skin, identifiers and so on; keys that are not known here stay |
 //! | `phones/<id>/state` and the rest | see `storage.rs` |
+//! | `phones/<id>/log.jsonl` | what the phone sent and got, see `phones/log.rs` |
 //! | `firmware` | see `firmware.rs` |
 //! | `phones.lock` | locked while anything in the list changes |
 //!
@@ -44,6 +45,7 @@ mod export;
 mod games;
 mod card_image;
 mod hardware;
+mod log;
 mod packages;
 mod mail;
 mod midlets;
@@ -1071,7 +1073,7 @@ impl Phones {
             if dir.join("state").exists() {
                 fs::rename(dir.join("state"), dir.join(ERASED)).map_err(failed)?;
             }
-            for name in ["nor.bin", "rtc.bin", storage::OFFERED, storage::ASKED, storage::MMS_OFFERED, storage::MMS_WORKS] {
+            for name in ["nor.bin", "rtc.bin", storage::OFFERED, storage::ASKED, storage::MMS_OFFERED, storage::MMS_WORKS, log::FILE] {
                 if dir.join(name).exists() {
                     fs::remove_file(dir.join(name)).map_err(failed)?;
                 }

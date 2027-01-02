@@ -28,6 +28,7 @@ internal fun address(page: Page, phone: String?): String = when (page) {
     Page.Files -> "files/${encoded(phone.orEmpty())}"
     is Page.PhoneSettings -> "phone-settings/${encoded(page.id)}"
     is Page.Battery -> "battery/${encoded(page.id)}"
+    is Page.Log -> "log/${encoded(page.id)}"
     is Page.Bluetooth -> "bluetooth/${encoded(page.id)}"
     is Page.OneModel -> "model/${encoded(page.id)}"
     is Page.AddFirmware -> "firmware/${encoded(page.model)}"
@@ -57,6 +58,7 @@ internal fun pageAt(address: String): Page? {
         "files" -> Page.Files
         "phone-settings" -> Page.PhoneSettings(value)
         "battery" -> Page.Battery(value)
+        "log" -> Page.Log(value)
         "model" -> Page.OneModel(value)
         "firmware" -> Page.AddFirmware(value)
         "installers" -> Page.Installers(value)

@@ -20,7 +20,7 @@ import kotlinx.coroutines.awaitCancellation
 /** Writes two pictures of each page, light and dark, to `build/pictures`, to look at. */
 @OptIn(ExperimentalTestApi::class)
 class PagesPictures {
-    private val can = RM561.can + "headset"
+    private val can = RM561.can + "headset" + "gameUnlocks"
     private val model = Model("RM-561", "Nokia 2700 classic", 240, 320, RM561.keys, RM561.firmwares, RM561.identifiers, can = can, battery = RM561.battery)
     private val snake = Entry(
         "snake", "Nokia 2700 classic 9.98", model, LARGE_KEYS, "9.98 · mh_black", "a", number = "866968", card = true, ownCard = true, internet = true,
@@ -31,6 +31,18 @@ class PagesPictures {
     private val messages = listOf(
         Message("a", "866968", "Nokia 2700 classic 9.98", "28 Dec · 10:07", "text", "Hello Nemu! See you at eight?"),
         Message("b", "345678", "Nokia 3310", "28 Dec · 09:02", "tune", "Ode to Joy"),
+    )
+
+    private val noon = System.currentTimeMillis() / 86_400_000 * 86_400_000 + 9 * 3_600_000
+    private val logged = listOf(
+        Logged(noon, true, "345678", "Nokia 3310", "text", "See you at eight?", "See you at eight?", "sent"),
+        Logged(noon - 120_000, false, "345678", "Nokia 3310", "call"),
+        Logged(noon - 400_000, true, "345678", "Nokia 3310", "call", seconds = 83),
+        Logged(noon - 600_000, false, "0004567", "", "game", "S1;nemu;0;;85669;", "S1;nemu;0;;85669;", "arrived", count = 12),
+        Logged(noon - 660_000, true, "+447717989983", "", "game", "mpg C1;nemu;F;P;", "mpg C1;nemu;F;P;", "arrived"),
+        Logged(noon - 86_400_000, false, "6368", "Nemu", "settings", state = "arrived"),
+        Logged(noon - 86_500_000, true, "6368", "Nemu", "multimedia", "Sunset\nLook at this one, from the balcony. The sky was even redder than it looks here.", "Sunset", "arrived"),
+        Logged(noon - 86_600_000, true, "112233", "", "text", "Are you there?", "Are you there?", "failed"),
     )
 
     private fun draw(name: String, page: Page, width: Int, height: Int, text: Float = 1f, setup: (FakeStore, Pages) -> Unit = { _, _ -> }, change: (FakeStore) -> Unit = {}, sent: Boolean = false, tap: String? = null, oldPhone: Boolean = false, piano: Boolean = false) {
@@ -100,6 +112,9 @@ class PagesPictures {
                     pages.sendFile(Sending("snake", snake.name, "photo.jpg"), {}) { awaitCancellation() }
                 }, change = { it.messages = messages })
             }
+            draw("$kind-log", Page.Log("snake"), width, height, text, change = { it.logged = logged })
+            draw("$kind-log-empty", Page.Log("snake"), width, height, text)
+            draw("$kind-log-open", Page.Log("snake"), width, height, text, change = { it.logged = logged }, tap = "Nemu says that it is bought")
             draw("$kind-settings", Page.Settings, width, height, text)
             draw("$kind-battery", Page.Battery("snake"), width, height, text)
             draw("$kind-bluetooth", Page.Bluetooth("snake"), width, height, text, change = { it.allAdapters = listOf(UsbAdapter("x", "Broadcom BCM20702A0", false, emptyList(), "permission" to "")) })

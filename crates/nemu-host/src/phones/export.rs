@@ -796,7 +796,7 @@ mod tests {
     }
 
     /// Texts through the real SIM are money, not memory: they do not go out of this Nemu by file,
-    /// nor into a copy of a phone.
+    /// nor into a copy of a phone. Nor does the log of what the phone sent and got.
     #[test]
     fn real_texts_do_not_travel() {
         for what in ["exported", "copied"] {
@@ -807,10 +807,13 @@ mod tests {
             let folder = dir(&temp, &id).join(mail::REALBOX);
             fs::create_dir_all(&folder).unwrap();
             fs::write(folder.join("0123456789abcdef0123456789abcdef.json"), b"{}").unwrap();
+            log::add(&dir(&temp, &id), &json!({"at": 1, "kind": "text", "text": "a secret"}));
+            assert_eq!(phones.log(&id).unwrap()[0]["text"], "a secret");
             let (other, list, home) = match what {
                 "exported" => {
                     let file = temp.0.join("x.nemu");
                     phones.export(&id, &file, true, &Progress::default()).unwrap();
+                    assert!(!ZipArchive::new(File::open(&file).unwrap()).unwrap().file_names().any(|n| n.unwrap().contains("log")));
                     let to = Temp::new("real-travel-to");
                     let there = Phones::new(&to.0.join("data"), Some(&to.0.join("data/cache")), None, Legacy::default()).unwrap();
                     let other = there.import(&file, "x", false, None, false, &Progress::default()).unwrap();
@@ -825,6 +828,7 @@ mod tests {
                 "nothing of the real SIM goes with a {what} phone",
             );
             assert!(!dir(&home, &other).join(mail::REALBOX).exists(), "no real box goes with a {what} phone");
+            assert!(!dir(&home, &other).join(log::FILE).exists(), "no log goes with a {what} phone");
         }
     }
 

@@ -276,6 +276,11 @@ class Phones(private val scope: CoroutineScope) : Store {
 
     override suspend fun forwardMessage(id: String, phone: String) = slowly { Native.forwardMessage(id, phone) }
 
+    override suspend fun phoneLog(id: String) = slowly { Native.phoneLog(id) }.let { text ->
+        withContext(slow) { Json.parseToJsonElement(text).jsonArray.map { logged(it.jsonObject) } }
+    }
+    override suspend fun clearLog(id: String) = slowly { Native.clearLog(id) }
+
     override suspend fun refreshLinked() {
         linked = linked(Json.parseToJsonElement(slowly { Native.range() }).jsonObject)
     }

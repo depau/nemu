@@ -44,7 +44,22 @@ struct Other {
     since: Instant,
     /// This one has dialled.
     dials: bool,
-    answered: bool,
+    answered: Option<Instant>,
+}
+
+impl Other {
+    fn past(&self) -> Past {
+        Past { number: self.number.clone(), dialled: self.dials, ago: self.since.elapsed(), talked: self.answered.map(|at| at.elapsed()) }
+    }
+}
+
+/// A call that is over, for the log of the phone.
+pub(super) struct Past {
+    pub number: String,
+    pub dialled: bool,
+    /// Since it began, and since somebody answered.
+    pub ago: Duration,
+    pub talked: Option<Duration>,
 }
 
 /// What a running phone has to do with it.
@@ -55,18 +70,37 @@ pub(crate) struct Calls {
     other: Option<Other>,
     /// What the other phone has heard and this one has not played yet.
     ear: Vec<i16>,
+    past: Vec<Past>,
 }
 
 impl Calls {
     pub(super) fn new(exchange: Arc<Exchange>) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        Calls { exchange, number: String::new(), generation: NEXT.fetch_add(1, Ordering::Relaxed), other: None, ear: Vec::new() }
+        Calls { exchange, number: String::new(), generation: NEXT.fetch_add(1, Ordering::Relaxed), other: None, ear: Vec::new(), past: Vec::new() }
     }
 
     /// End the real exchange leg and discard its receive queue. Late signals still name the
     /// old generation, so even another call to the same number cannot accept them.
     pub fn disconnect(&mut self) {
+        let past = self.take_past();
         *self = Self::new(self.exchange.clone());
+        self.past = past;
+    }
+
+    /// The calls that are over, and the one that ends now because the phone does.
+    pub(super) fn take_past(&mut self) -> Vec<Past> {
+        // It stays in `other`: dropping this tells the other phone.
+        self.past.extend(self.other.as_ref().map(Other::past));
+        std::mem::take(&mut self.past)
+    }
+
+    /// Those that are over, while the phone goes on.
+    pub(super) fn ended(&mut self) -> std::vec::Drain<'_, Past> {
+        self.past.drain(..)
+    }
+
+    fn over(&mut self) {
+        self.past.extend(self.other.take().map(|other| other.past()));
     }
 
     /// Is there a call?
@@ -76,7 +110,7 @@ impl Calls {
 
     /// Is somebody at both ends?
     pub fn talks(&self) -> bool {
-        self.other.as_ref().is_some_and(|other| other.answered)
+        self.other.as_ref().is_some_and(|other| other.answered.is_some())
     }
 
     /// The microphone has heard this.
@@ -106,12 +140,12 @@ impl Calls {
 
     fn begin(&mut self, number: String, dials: bool) {
         let generation = self.exchange.0.lock().unwrap().get(&number).map_or(0, |line| line.generation);
-        self.other = Some(Other { number, generation, since: Instant::now(), dials, answered: false });
+        self.other = Some(Other { number, generation, since: Instant::now(), dials, answered: None });
     }
 
     fn end(&mut self, cell: &mut Cell, cause: u8) {
         cell.hang_up(cause);
-        self.other = None;
+        self.over();
     }
 
     /// After every run of the phone, which has this number now. `exists`: is there a phone with this one?
@@ -142,16 +176,17 @@ impl Calls {
                         self.tell(Signal::Calls);
                     } else {
                         cell.hang_up(if exists(&to) { cause::AWAY } else { cause::UNKNOWN });
+                        self.past.push(Past { number: to, dialled: true, ago: Duration::ZERO, talked: None });
                     }
                 }
                 CallEvent::Rings => self.tell(Signal::Rings),
                 CallEvent::Answers => {
                     self.tell(Signal::Answers);
-                    self.other.iter_mut().for_each(|other| other.answered = true);
+                    self.other.iter_mut().for_each(|other| other.answered = Some(Instant::now()));
                 }
                 CallEvent::Ends(cause) => {
                     self.tell(Signal::Ends(cause));
-                    self.other = None;
+                    self.over();
                 }
             }
         }
@@ -175,7 +210,7 @@ impl Calls {
                 Signal::Rings => cell.other_rings(),
                 Signal::Answers => {
                     cell.other_answers();
-                    self.other.iter_mut().for_each(|other| other.answered = true);
+                    self.other.iter_mut().for_each(|other| other.answered = Some(Instant::now()));
                 }
                 Signal::Sound(samples) => self.ear.extend(samples),
                 Signal::Ends(cause) => self.end(cell, cause),
@@ -184,7 +219,7 @@ impl Calls {
         if lost && self.other.is_some() {
             self.end(cell, cause::AWAY);
         }
-        if self.other.as_ref().is_some_and(|other| other.dials && !other.answered && other.since.elapsed() > PATIENCE) {
+        if self.other.as_ref().is_some_and(|other| other.dials && other.answered.is_none() && other.since.elapsed() > PATIENCE) {
             self.tell(Signal::Ends(cause::NORMAL));
             self.end(cell, cause::NO_ANSWER);
         }
@@ -265,7 +300,7 @@ mod tests {
         second.begin("222222".into(), false);
         first.say(&[1000]);
         for one in [&mut *first, &mut *second] {
-            one.other.as_mut().unwrap().answered = true;
+            one.other.as_mut().unwrap().answered = Some(Instant::now());
         }
         first.say(&[10_000, -10_000]);
         second.step(&mut cell, "333333", |_| true);

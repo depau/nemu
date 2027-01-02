@@ -90,6 +90,14 @@ impl Multimedia {
     }
 }
 
+/// The subject and the texts of a message.
+fn words(data: &[u8]) -> String {
+    let Some(pdu) = Pdu::read(data) else { return String::new() };
+    let texts = pdu.parts().unwrap_or_default().into_iter().filter_map(|p| p.text);
+    let all: Vec<_> = std::iter::once(pdu.subject()).chain(texts).filter(|t| !t.is_empty()).collect();
+    all.join("\n")
+}
+
 fn lock(folder: &Folder) -> Option<crate::system::Lock> {
     let store = folder.data.join(BOX);
     fs::create_dir_all(&store).ok()?;
@@ -173,6 +181,7 @@ impl Centre {
                 let status = pdu.field(0x95).and_then(|v| v.first()).copied();
                 if pdu.kind() == Some(0x85) || matches!(status, Some(0x81 | 0x82)) {
                     if let Some((path, message)) = find(&self.dir.join(BOX), transaction) {
+                        if status != Some(0x82) { self.log_taken(&message); }
                         if status != Some(0x82) && pdu.field(0x91) != Some(&[0x81][..]) { self.report(&message); }
                         let _ = fs::remove_file(path);
                     }
@@ -182,6 +191,14 @@ impl Centre {
                 Some(vec![])
             }
             _ => Some(mms::confirmation(transaction, version, Err(0x88))),
+        }
+    }
+
+    /// The phone has the message. Both ends have it in their logs.
+    fn log_taken(&self, message: &Multimedia) {
+        log::add(&self.dir, &log::multimedia_entry(false, &message.from, time().0, &words(&message.data), "arrived"));
+        if let Some((_, dir, _)) = self.folder.with_number(&message.from) {
+            log::mark(&dir, &format!("{}-{}", message.id, message.to), "arrived");
         }
     }
 
@@ -200,7 +217,7 @@ impl Centre {
         }
         let id = random_id().map_err(|_| 0xc0u8)?;
         let at = time().0;
-        let mut written = Vec::new();
+        let (mut written, mut entries) = (Vec::new(), Vec::new());
         for (to, folder) in targets {
             let message = Multimedia { data: pdu.retrieve(&id, &self.number, &to, shown(at)).ok_or(0x83u8)?, id: id.clone(), from: self.number.clone(), to, at };
             let path = folder.join(format!("{id}-{}.json", self.number));
@@ -209,8 +226,12 @@ impl Centre {
                 return Err(0xc0);
             }
             if message.to == NEMU { self.report(&message); }
+            let mut entry = log::multimedia_entry(true, &message.to, at, &words(&message.data), if message.to == NEMU { "arrived" } else { "sent" });
+            entry["key"] = format!("{id}-{}", message.to).into();
+            entries.push(entry);
             written.push(path);
         }
+        entries.iter().for_each(|entry| log::add(&self.dir, entry));
         Ok(id)
     }
 

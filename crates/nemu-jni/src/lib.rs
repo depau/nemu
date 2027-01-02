@@ -1154,6 +1154,16 @@ fn setHardware(env, id: JString<'l>, name: JString<'l>) -> () {
     Ok(list()?.set_hardware(&id, name.as_deref())?)
 }
 
+fn phoneLog(env, id: JString<'l>) -> JString<'l> {
+    let id = text(env, &id)?;
+    Ok(env.new_string(list()?.log(&id)?.to_string())?)
+}
+
+fn clearLog(env, id: JString<'l>) -> () {
+    let id = text(env, &id)?;
+    Ok(list()?.clear_log(&id)?)
+}
+
 fn messages(env) -> JString<'l> {
     Ok(env.new_string(list()?.messages().to_string())?)
 }

@@ -90,8 +90,9 @@ fun PhoneSettings(entry: Entry, pages: Pages, store: Store, ways: Ways) {
                     if (entry.model.battery != null) Leads(powerTitle(entry.model), entry.power.said) { pages.go(Page.Battery(entry.id)) }
                     if (hardware) PhoneHardware(entry, pages, store)
                 }
-                if ("apps" in can) PageGroup("Phone contents") {
-                    Act(Icons.Chip, "Apps", null) { pages.go(Page.Apps(entry.id)) }
+                PageGroup("Phone contents") {
+                    if ("apps" in can) Act(Icons.Chip, "Apps", null) { pages.go(Page.Apps(entry.id)) }
+                    Act(Icons.Chat, "Log", null) { pages.go(Page.Log(entry.id)) }
                 }
                 PageGroup("Network") {
                     if (entry.fakeNetwork && entry.fakeSim && entry.number.isNotEmpty()) PhoneNumber(entry, pages)
@@ -105,12 +106,6 @@ fun PhoneSettings(entry: Entry, pages: Pages, store: Store, ways: Ways) {
                     ) { change(entry.copy(fakeNetwork = it)) }
                     // It goes online through this device, but only into that network's tunnel.
                     if ("internet" in can) InternetSwitch(entry, pages, store)
-                    // Their sale ended long ago; without this, the phone cannot buy them again.
-                    if ("gameUnlocks" in can) Toggle(
-                        "Unlock preinstalled games",
-                        "They can no longer be bought.",
-                        entry.gameUnlocks,
-                    ) { change(entry.copy(gameUnlocks = it)) }
                     val online = entry.internet && entry.fakeNetwork && entry.fakeSim
                     val message = online && "settingsMessage" in can
                     if (message) Act(Icons.Chat, "Send settings again", null) {
@@ -131,11 +126,14 @@ fun PhoneSettings(entry: Entry, pages: Pages, store: Store, ways: Ways) {
                         entry.httpsProxy,
                     ) { change(entry.copy(httpsProxy = it)) }
                 }
-                if ("netMonitor" in can) PageGroup("Tweaks") {
+                if ("gameUnlocks" in can || "netMonitor" in can) PageGroup("Tweaks") {
+                    if ("gameUnlocks" in can) Toggle(
+                        "Unlock preinstalled games", "Answers the purchase texts of games.", entry.gameUnlocks,
+                    ) { change(entry.copy(gameUnlocks = it)) }
                     // The firmware's own setting, as a service phone has it, off in every phone that
                     // was sold. Without a choice of the user, the phone's own value shows.
                     val on = entry.netMonitor ?: status?.netMonitor ?: false
-                    Toggle("Net Monitor", "A display for technicians, from the next start.", on) { on ->
+                    if ("netMonitor" in can) Toggle("Net Monitor", "A display for technicians, from the next start.", on) { on ->
                         change(entry.copy(netMonitor = on))
                         if (status == null || !status.state.on) pages.say("It comes at the next start.")
                     }

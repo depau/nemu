@@ -45,7 +45,7 @@ use super::Description;
 pub(super) const PURCHASE: &str = "+447717989983";
 /// What the answers come from, as the phone shows it. The library takes any sender; this
 /// is the shape of the real ones.
-const SELLER: &str = "0004567";
+pub(super) const SELLER: &str = "0004567";
 /// What the answers say where the request said which purchase it is of. The library reads
 /// it, and checks it against nothing.
 const TID: &str = "nemu";
@@ -56,7 +56,7 @@ const FREE: &str = "RnJlZQ==";
 /// turns than that.
 const PUSHED: usize = 40;
 /// What the phone's user hears once, when a game was unlocked.
-const NOTICE: &str = "A game of this phone was unlocked.";
+const NOTICE: &str = "The game is unlocked.";
 
 /// What the library of one phone wrote, and what it needs back.
 ///

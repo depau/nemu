@@ -124,6 +124,9 @@ sealed interface Page {
 
     /** The Java apps of a phone that is off, see [Store.apps]. */
     data class Apps(val id: String) : Page
+
+    /** What a phone sent and got, see [Store.phoneLog]. */
+    data class Log(val id: String) : Page
     data object About : Page
     data object Licences : Page
     data class OneLicence(val name: String) : Page
@@ -572,6 +575,7 @@ fun PagesScreen(
                             store, page.id, pages, ways.preferences, ways.open,
                         ) { pages.back() }
                         is Page.Apps -> AppsPage(store, page.id, pages, ways) { pages.back() }
+                        is Page.Log -> LogPage(store, page.id, pages) { pages.back() }
                         Page.About -> About(pages, ways.preferences)
                         Page.Licences -> LicencesPage(pages)
                         is Page.OneLicence -> OneLicence(page.name, pages)

@@ -943,6 +943,23 @@ internal object Native {
     external fun forwardMessage(id: String, phone: String)
 
     /**
+     * What this phone sent and got, the newest first, as JSON:
+     * ```
+     * [{"at": 1798461240000, "out": true, "with": "6368", "name": "Nemu", "kind": "text", "text": "Hello", "raw": "Hello",
+     *   "state": "arrived", "seconds": null, "count": 1}, …]
+     * ```
+     * `kind` is `text`, `picture`, `tune`, `multimedia`, `call`, `settings`, `game` or `data`. `raw` is all of it as it was
+     * sent, hexadecimal if that is no text. `state` is `waiting`, `sent`, `arrived` or `failed`, and null for a call, which
+     * has `seconds` if somebody answered. `count` is how many times the same came one after the other. The log stays in the
+     * phone's folder, without exports, copies and snapshots, and [erase] deletes it. Nothing of it may be in a report. Slow.
+     */
+    @Throws(IOException::class)
+    external fun phoneLog(id: String): String
+
+    @Throws(IOException::class)
+    external fun clearLog(id: String)
+
+    /**
      * Send a text to a phone from 6368, up to 1530 letters, or 670 with others than GSM has. A phone that is off, or
      * has no network, gets it later. Fails if 40 parts wait for it already. The same for [sendTune] and [sendPicture].
      */

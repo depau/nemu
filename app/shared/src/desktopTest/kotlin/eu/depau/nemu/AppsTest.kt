@@ -39,7 +39,7 @@ class AppsTest {
     @Test fun onlyThe3410HasApps() {
         store.all = listOf(phone.copy(model = NHM5))
         page {
-            onNodeWithText("Phone contents").assertDoesNotExist()
+            onNodeWithText("Apps").assertDoesNotExist()
             assertEquals(emptyList(), store.log)
         }
     }

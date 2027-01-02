@@ -30,7 +30,7 @@ pub(super) mod multimedia;
 pub(super) mod hub;
 
 /// Nemu's own number: its name on the keys.
-const NEMU: &str = "6368";
+pub(super) const NEMU: &str = "6368";
 pub(super) const BOX: &str = "mail";
 /// Texts on their way through the real SIM of the device, one JSON file each. The app gives a file one of these endings.
 pub(super) const REALBOX: &str = "realbox";
@@ -60,7 +60,7 @@ const REAL_WAIT: Duration = Duration::from_secs(25);
 const WAITING_APP: usize = 20;
 /// The port that the notices of multimedia messages go to, as texts. Such a text is not a
 /// message of its own: the multimedia folder has what it tells of.
-const WAP: u16 = 2948;
+pub(super) const WAP: u16 = 2948;
 /// While a phone is on, what waits less than this does not count: it is on its way in already.
 const STILL_THERE: u64 = 5;
 /// Between two looks for new messages.
@@ -68,6 +68,8 @@ const LOOK: Duration = Duration::from_secs(1);
 /// The cause "memory capacity exceeded", and when to try again.
 const FULL: u8 = 22;
 const TRY_AGAIN: Duration = Duration::from_secs(60);
+/// The questions of a game within this time are about one purchase.
+const PURCHASE_TAKES: Duration = Duration::from_secs(180);
 
 /// The numbers for the phone with this id, in the order in which they are tried: 6 digits, the first
 /// one 2 to 8. No emergency number begins like that, and 700,000 are enough that two phones of
@@ -128,7 +130,7 @@ impl Folder {
     }
 
     /// Id, folder and description of the phone with this number.
-    fn with_number(&self, number: &str) -> Option<(String, PathBuf, Description)> {
+    pub(super) fn with_number(&self, number: &str) -> Option<(String, PathBuf, Description)> {
         let phones = self.dirs().into_iter().filter(|(_, dir)| is_phone(dir));
         phones.filter_map(|(id, dir)| Some((id, read(&dir)?)).map(|(id, d)| (id, dir, d))).find(|p| text(&p.2, "number") == number)
     }
@@ -231,11 +233,11 @@ pub(super) fn time() -> (u64, i8) {
     (now.timestamp().max(0) as u64, (now.offset().local_minus_utc() / (15 * 60)) as i8)
 }
 
-fn hex(data: &[u8]) -> String {
+pub(super) fn hex(data: &[u8]) -> String {
     data.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn unhex(text: &str) -> Option<Vec<u8>> {
+pub(super) fn unhex(text: &str) -> Option<Vec<u8>> {
     let digit = |c: u8| char::from(c).to_digit(16).map(|d| d as u8);
     text.as_bytes().chunks(2).map(|pair| Some(digit(pair[0])? << 4 | digit(*pair.get(1)?)?)).collect()
 }
@@ -445,7 +447,8 @@ pub(crate) struct Mail {
     sent: VecDeque<Instant>,
     /// When it last put texts into [`REALBOX`], and those that wait for what the app made of them.
     real_sent: VecDeque<Instant>,
-    leaving: Vec<([u8; 16], Instant, u64)>,
+    /// With the key of each in the log.
+    leaving: Vec<([u8; 16], Instant, u64, String)>,
     /// Real-SIM replies may finish outside Nemu, but cannot answer a restored guest request.
     generation: u64,
     remote_sent: HashMap<String, VecDeque<Instant>>,
@@ -458,6 +461,16 @@ pub(crate) struct Mail {
     calls: Calls,
     /// The games that this phone buys and Nemu answers, see [`Games`].
     games: Games,
+    /// When a game asked last, and whether the user should hear of it.
+    asked: Option<Instant>,
+    asks: bool,
+}
+
+impl Drop for Mail {
+    fn drop(&mut self) {
+        let past = self.calls.take_past();
+        self.log_calls(past);
+    }
 }
 
 impl Mail {
@@ -484,6 +497,8 @@ impl Mail {
             outbox_look: Instant::now(),
             resent: HashMap::new(),
             games: Games::default(),
+            asked: None,
+            asks: false,
         })
     }
 
@@ -513,6 +528,8 @@ impl Mail {
         self.games.pushes(&self.dir);
         let exists = |number: &str| self.phones.iter().any(|p| p.number == number) || self.folder.with_number(number).is_some();
         self.calls.step(cell, &self.number, exists);
+        let ended: Vec<_> = self.calls.ended().collect();
+        self.log_calls(ended);
         if let Some(sent) = cell.take_sent() {
             if let Some(answer) = self.accept(sent) {
                 cell.answer_sent(answer);
@@ -545,9 +562,28 @@ impl Mail {
         &mut self.calls
     }
 
-    /// What the user of the phone should hear once, if anything: a game was unlocked.
+    /// What the user of the phone should hear once, if anything: a game asks to be bought, or is unlocked.
     pub fn told(&mut self) -> Option<String> {
-        self.games.notice().map(Into::into)
+        let asks = std::mem::take(&mut self.asks);
+        if let Some(unlocked) = self.games.notice() {
+            self.asked = None;
+            return Some(unlocked.into());
+        }
+        asks.then(|| "A game asks to be bought. Nemu answers.".into())
+    }
+
+    /// The phone has the message with its settings.
+    pub fn settings_came(&self) {
+        log::add(&self.dir, &json!({"at": time().0 * 1000, "out": false, "with": NEMU, "kind": "settings", "state": "arrived"}));
+    }
+
+    fn log_calls(&self, calls: Vec<super::calls::Past>) {
+        for call in calls {
+            let at = now().saturating_sub(call.ago.as_millis() as u64);
+            log::add(&self.dir, &json!({
+                "at": at, "out": call.dialled, "with": call.number, "kind": "call", "seconds": call.talked.map(|t| t.as_secs()),
+            }));
+        }
     }
 
     /// Does the phone ring, or is it in a call?
@@ -582,14 +618,33 @@ impl Mail {
             return Some(false);
         }
         self.sent.push_back(Instant::now());
+        let (at, to, text, report) = (time(), sent.to.clone(), sent.text.clone(), sent.report);
+        let (answer, there) = self.route(sent, at);
+        let state = match answer {
+            Some(true) if there => "arrived",
+            Some(true) => "sent",
+            Some(false) => "failed",
+            None => "waiting",
+        };
+        if let Some(mut entry) = log::text_entry(true, &to, at.0, &text, state) {
+            entry["key"] = log::key(at.0, &text).into();
+            entry["report"] = report.into();
+            log::add(&self.dir, &entry);
+        }
+        answer
+    }
+
+    /// The answer of [`Self::accept`], and whether the message is where it should go already.
+    fn route(&mut self, sent: Sent, at: (u64, i8)) -> (Option<bool>, bool) {
         // The games that ask to be bought are answered here, before any routing: there is
         // no server left to send them to. Their answer goes into the phone's own box.
         if read(&self.dir).is_some_and(|d| games::unlocks(&d)) {
             if let Some(answer) = self.games.asks(&sent, &self.dir) {
-                return Some(answer);
+                self.asks |= answer && self.asked.is_none_or(|t| t.elapsed() > PURCHASE_TAKES);
+                self.asked = Some(Instant::now());
+                return (Some(answer), true);
             }
         }
-        let at = time();
         let Sent { to, report, text } = sent;
         let content = Content::Text(text.clone(), if to == NEMU { None } else { report });
         let message = Message { from: self.number.clone(), at, content, remote: None };
@@ -599,27 +654,28 @@ impl Mail {
                 let report = Message { from: to.clone(), at, content: Content::Arrived(number, at), remote: None };
                 put(&self.dir.join(BOX), &report, (WAITING, FROM_ONE));
             }
-            return Some(done);
+            return (Some(done), true);
         }
         if let Some((_, dir, _)) = self.folder.with_number(&to) {
-            return Some(put(&dir.join(BOX), &message, (WAITING, FROM_ONE)));
+            return (Some(put(&dir.join(BOX), &message, (WAITING, FROM_ONE))), false);
         }
         let Some(remote) = self.phones.iter().find(|p| p.number == to) else {
             // No number of ours, and Nemu is not it: only the real SIM of this device can send
             // it there, and only while its user allows that for this phone. Numbers of fewer
             // than 6 digits, also the emergency ones, never go out: they are nobody's.
             if !(read(&self.dir).is_some_and(|d| flag(&d, "real_outgoing")) && looks_real(&to)) {
-                return Some(false);
+                return (Some(false), false);
             }
             // The phone is answered by `real_back`, once the app has taken the text.
-            return if self.real_queue(report, &text, &to) { None } else { Some(false) };
+            let waits = self.real_queue(report, &text, &to, log::key(at.0, &text));
+            return (if waits { None } else { Some(false) }, false);
         };
-        return Some(self.queue(remote.id, &remote.device, message));
+        (Some(self.queue(remote.id, &remote.device, message)), false)
     }
 
     /// Put a text into [`REALBOX`], where the app claims it and sends it through the real SIM of
     /// this device; what the phone then hears is decided in [`Mail::real_back`].
-    fn real_queue(&mut self, report: Option<u8>, text: &Text, to: &str) -> bool {
+    fn real_queue(&mut self, report: Option<u8>, text: &Text, to: &str, key: String) -> bool {
         // No hour holds more texts than the user said, whatever phone sent them: what waits in
         // the boxes and what the app answered this hour is the one number.
         self.real_sent.retain(|at| at.elapsed() < REAL_RATE.1);
@@ -639,7 +695,7 @@ impl Mail {
         let folder = self.dir.join(REALBOX);
         let written = fs::create_dir_all(&folder).and_then(|()| storage::replace(&folder.join(name), &leaving.write()));
         if written.is_ok() {
-            self.leaving.push((id, Instant::now() + REAL_WAIT, self.generation));
+            self.leaving.push((id, Instant::now() + REAL_WAIT, self.generation, key));
         }
         written.inspect_err(|e| complain(format_args!("a text for the real SIM was not kept: {e}"))).is_ok()
     }
@@ -648,7 +704,7 @@ impl Mail {
     fn real_back(&mut self, cell: &mut Cell) {
         let folder = self.dir.join(REALBOX);
         let generation = self.generation;
-        self.leaving.retain(|(id, until, execution)| {
+        self.leaving.retain(|(id, until, execution, key)| {
             let file = folder.join(format!("{}.json", hex(id)));
             let gone = |ending| fs::remove_file(file.with_extension(ending)).is_ok();
             let answer = if gone(TAKEN) {
@@ -662,6 +718,7 @@ impl Mail {
                 None
             };
             if let Some(sent) = answer {
+                log::mark(&self.dir, key, if sent { "sent" } else { "failed" });
                 if sent {
                     self.real_sent.push_back(Instant::now());
                 }
@@ -761,6 +818,17 @@ impl Mail {
         }
         let _ = fs::remove_file(file);
         self.look = Instant::now(); // the next part
+        match &message.content {
+            Content::Text(text, _) => {
+                let entry = log::text_entry(false, &message.from, time().0, text, if result.is_ok() { "arrived" } else { "failed" });
+                entry.iter().for_each(|entry| log::add(&self.dir, entry));
+                if let (Ok(()), None, Some((_, dir, _))) = (result, &message.remote, self.folder.with_number(&message.from)) {
+                    log::mark(&dir, &log::key(message.at.0, text), "arrived");
+                }
+            }
+            // From a linked device nothing else tells that it is there.
+            Content::Arrived(number, _) => log::reported(&self.dir, &message.from, *number),
+        }
         let Content::Text(_, Some(number)) = &message.content else { return };
         if !result.is_ok() {
             return;
@@ -1157,8 +1225,8 @@ mod tests {
         centre.real_sent.push_back(now);
         centre.remote_sent.insert("other".into(), VecDeque::from([now]));
         let payload = Text::write("Outgoing", 1).unwrap().remove(0);
-        assert!(centre.real_queue(None, &payload, "+123456789"));
-        let (outgoing, _, generation) = centre.leaving[0];
+        assert!(centre.real_queue(None, &payload, "+123456789", String::new()));
+        let (outgoing, _, generation, _) = centre.leaving[0];
         centre.disconnect(Some("345678"));
         assert!(!delivered.exists(), "completed delivery is not put back into the inbox");
         assert_eq!(waiting(&phones, &temp, &id), [pending], "unacknowledged mail still waits");
@@ -1346,7 +1414,7 @@ mod tests {
         assert!(of_a.accept(sent("+491701234567", "x", None).remove(0)).is_none());
         let mut cell = Cell::new(Network::default());
         // the wait is only there for the app to come and claim the text
-        let (id, _, _) = of_a.leaving[0];
+        let (id, ..) = of_a.leaving[0];
         of_a.leaving[0].1 = Instant::now();
         of_a.real_back(&mut cell);
         assert!(of_a.leaving.is_empty());
@@ -1495,7 +1563,7 @@ mod tests {
         assert_eq!(buy!("mpg N1;0;cid:21463@content.nokia.com;nemu112;"), Some(true), "the service heard the rights question");
         assert!(!of_a.games.pushes(&dir(&temp, &a)), "the purchase is over, and so is the pushing");
         assert!(!of_a.games.pushes(&dir(&temp, &a)), "turning again does not push either");
-        assert_eq!(of_a.told().as_deref(), Some("A game of this phone was unlocked."));
+        assert_eq!(of_a.told().as_deref(), Some("The game is unlocked."));
         assert_eq!(of_a.told(), None, "the user hears of it once");
 
         // Anything else that the phone writes there is not a purchase: it goes as any
@@ -1504,6 +1572,41 @@ mod tests {
         let before = box_of_a().len();
         assert_eq!(buy!("mpg X1;anything"), Some(false), "it is not answered, nor does it reach anyone");
         assert_eq!(box_of_a().len(), before);
+    }
+
+    /// The user hears of a purchase at its first question, not at each one.
+    #[test]
+    fn a_purchase_is_told_at_its_beginning() {
+        let temp = Temp::new("games-told");
+        let phones = phones(&temp);
+        let mut of_a = mail(&phones, &add(&phones, "A"));
+        let price = "mpg I1;001;01;001;01;en;cid:21462@content.nokia.com;91234;;Nokia2700c-2%2F09.95;1820;";
+        of_a.accept(sent(games::PURCHASE, price, None).remove(0));
+        assert_eq!(of_a.told().as_deref(), Some("A game asks to be bought. Nemu answers."));
+        of_a.accept(sent(games::PURCHASE, price, None).remove(0));
+        assert_eq!(of_a.told(), None);
+    }
+
+    /// Both ends have a text in their logs, and the sender's says when the other phone took it.
+    #[test]
+    fn the_log_says_what_became_of_a_text() {
+        let temp = Temp::new("log-texts");
+        let phones = phones(&temp);
+        let (a, b) = (add(&phones, "A"), add(&phones, "B"));
+        let (mut of_a, mut of_b) = (mail(&phones, &a), mail(&phones, &b));
+        of_a.accept(sent(&number(&phones, &b), "Hello", None).remove(0));
+        of_a.accept(sent("123", "Nobody", None).remove(0));
+        let states = |id: &str| phones.log(id).unwrap().as_array().unwrap().iter()
+            .map(|e| ["text", "name", "state"].map(|key| e[key].as_str().unwrap().to_owned()).join(" ")).collect::<HashSet<_>>();
+        let set = |all: [&str; 2]| all.map(String::from).into_iter().collect::<HashSet<_>>();
+        assert_eq!(states(&a), set(["Hello B sent", "Nobody  failed"]));
+        assert!(states(&b).is_empty(), "it waits");
+        let file = files(&dir(&temp, &b).join(BOX)).remove(0);
+        of_b.arrived(Ok(()), &file, &Message::read(&file).unwrap());
+        assert_eq!(states(&a), set(["Hello B arrived", "Nobody  failed"]));
+        assert_eq!(states(&b), HashSet::from(["Hello A arrived".to_owned()]));
+        phones.erase(&b).unwrap();
+        assert!(states(&b).is_empty());
     }
 
     /// The answers need the setting on, and it is on for every phone that has not turned

@@ -25,6 +25,11 @@ internal fun receivedMessage(json: JsonObject): Message {
     )
 }
 
+internal fun logged(json: JsonObject) = Logged(
+    json.long("at"), json.boolean("out"), json.text("with"), json.text("name"), json.text("kind"), json.text("text"), json.text("raw"),
+    json.text("state"), json.intOrNull("seconds")?.toLong(), json.long("count").toInt(),
+)
+
 /** The same with the parts of a multimedia message, its pictures decoded. Off the thread of the user. */
 internal suspend fun multimediaMessage(json: JsonObject): Message = withContext(slow) {
     receivedMessage(json).copy(

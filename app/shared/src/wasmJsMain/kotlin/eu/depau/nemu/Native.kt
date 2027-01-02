@@ -322,6 +322,8 @@ internal object Native {
     suspend fun message(id: String) = text("message", id)
     suspend fun deleteMessage(id: String) = act("deleteMessage", id)
     suspend fun forwardMessage(id: String, phone: String) = act("forwardMessage", id, phone)
+    suspend fun phoneLog(id: String) = text("phoneLog", id)
+    suspend fun clearLog(id: String) = act("clearLog", id)
     suspend fun sendText(phone: String, text: String) = act("sendText", phone, text)
     suspend fun sendTune(phone: String, tune: String) = act("sendTune", phone, tune)
     suspend fun sendPicture(phone: String, width: Int, height: Int, dots: String, text: String) = act("sendPicture", phone, width, height, dots, text)

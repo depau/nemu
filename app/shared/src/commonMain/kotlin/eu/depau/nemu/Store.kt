@@ -215,7 +215,7 @@ data class Entry(
     val realOutgoing: Boolean = false,
     /** The real texts that this device gets come to it, see `Native.realTextCame`. */
     val realIncoming: Boolean = false,
-    /** Nemu answers the purchase texts of its games, which nothing else can any more. */
+    /** Nemu answers the purchase texts of its games. */
     val gameUnlocks: Boolean = true,
     /** It has fetched a multimedia message, so its settings work. */
     val mmsWorks: Boolean = false,
@@ -358,6 +358,10 @@ interface Store {
     suspend fun sawMessages()
     suspend fun deleteMessage(id: String)
     suspend fun forwardMessage(id: String, phone: String)
+
+    /** What one of [all] sent and got, the newest first. Slow. */
+    suspend fun phoneLog(id: String): List<Logged>
+    suspend fun clearLog(id: String)
 
     /** Send a text from 6368 to the phone, which gets it even while it is off. */
     suspend fun sendText(phone: String, text: String)

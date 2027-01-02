@@ -2213,6 +2213,9 @@ impl Runner {
             let machine = &mut phone.machine;
             if offering && !machine.is_sending_settings() {
                 offering = false;
+                if let Some(mail) = &mail {
+                    mail.settings_came();
+                }
                 // Those that came for MMS, with the internet off, may be long dismissed when it is switched on.
                 let internet = self.shared.booted.lock().unwrap().as_ref().is_some_and(|b| b.0.internet);
                 self.storage.set_offered(internet);
