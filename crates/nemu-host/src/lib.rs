@@ -109,7 +109,7 @@ pub enum Key {
 
 impl Key {
     /// All of them, at the number that they have outside.
-    pub const ALL: [Key; 29] = [
+    pub const ALL: [Key; 30] = [
         Key::Digit(0),
         Key::Digit(1),
         Key::Digit(2),
@@ -139,6 +139,7 @@ impl Key {
         Key::PLAY,
         Key::FORWARD,
         Key::REWIND,
+        Key::HEADSET,
     ];
 
     /// The power key of phones that have one besides the end key. Not a case of its own: that would change the
@@ -151,6 +152,8 @@ impl Key {
     pub const PLAY: Key = Key::Digit(13);
     pub const FORWARD: Key = Key::Digit(14);
     pub const REWIND: Key = Key::Digit(15);
+    /// The key on the cable of a headset. It is not one of the phone's own, so its model does not list it.
+    pub const HEADSET: Key = Key::Digit(16);
 
     /// As skins call it.
     pub fn name(self) -> String {
@@ -161,6 +164,7 @@ impl Key {
             Key::PLAY => "play",
             Key::FORWARD => "forward",
             Key::REWIND => "rewind",
+            Key::HEADSET => "headset",
             Key::Digit(n) => return n.to_string(),
             Key::Star => "star",
             Key::Hash => "hash",

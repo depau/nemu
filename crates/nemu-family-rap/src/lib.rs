@@ -1404,10 +1404,12 @@ impl RapMachine {
         self.dsp.lock().unwrap().requests.charger = on;
     }
 
-    /// Plug a headset in or pull it out; `key`: the key on its cable is down. An input like a key press.
-    pub fn set_headset(&mut self, on: bool, key: bool) {
+    /// Plug a headset in or pull it out. An input like a key press. Its own key is `headset` in [`RapMachine::set_key`].
+    pub fn set_headset(&mut self, on: bool) {
         let (on, mut intc) = (on && self.board.headset, self.intc.lock().unwrap());
-        self.cbus.lock().unwrap().set_headset(on, key, &mut intc);
+        let mut cbus = self.cbus.lock().unwrap();
+        let key = cbus.has_headset_key();
+        cbus.set_headset(on, key, &mut intc);
         self.keypad.lock().unwrap().set_plug(on, &mut intc);
     }
 
@@ -1614,8 +1616,15 @@ impl RapMachine {
         self.bluetooth.lock().unwrap().replay = Some(inputs.into());
     }
 
-    /// Press or release a key, by its name in the profile. False if the phone has no such key.
+    /// Press or release a key, by its name in the profile. False if the phone has no such key. `headset` is the key on the
+    /// cable of the headset, if one is in.
     pub fn set_key(&mut self, name: &str, down: bool) -> bool {
+        if name == "headset" {
+            let mut cbus = self.cbus.lock().unwrap();
+            let on = cbus.has_headset();
+            cbus.set_headset(on, down, &mut self.intc.lock().unwrap());
+            return on;
+        }
         if name == self.board.power_key {
             self.set_power_key(down);
             return true;

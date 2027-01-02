@@ -66,6 +66,24 @@ fn nor_words_visible_in_both_windows() {
 }
 
 #[test]
+fn the_headset_has_a_key_while_it_is_in() {
+    let mut m = machine(vec![], &[]);
+    assert!(!m.set_key("headset", true));
+    m.set_headset(true);
+    assert!(m.set_key("headset", true));
+    let down = |m: &mut RapMachine| {
+        let bus = m.cpu.bus_mut();
+        bus.write32(0x2003_0718, 1 << 6 | 1 << 5 | 0x16).unwrap();
+        bus.read32(0x2003_0720).unwrap() & 1 << 6 != 0
+    };
+    assert!(down(&mut m));
+    m.set_headset(true);
+    assert!(down(&mut m), "that it is still in does not let go of the key");
+    m.set_headset(false);
+    assert!(!down(&mut m) && !m.set_key("headset", true));
+}
+
+#[test]
 fn record_outside_chip_is_rejected() {
     let img = FpsxImage { records: vec![record(0x03FF_FFFC, &[0, 0])], ..Default::default() };
     assert!(nor_from_fpsx(&Board::rm561(), &[img]).is_err());

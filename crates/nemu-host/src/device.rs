@@ -127,7 +127,7 @@ impl Shown {
         machine.set_charger(self.charger);
         let Some(machine) = machine.rap_mut() else { return };
         machine.set_battery_temperature(self.celsius);
-        machine.set_headset(self.headset, false);
+        machine.set_headset(self.headset);
         match self.signal {
             Signal::Bars(bars) => machine.set_signal(bars),
             Signal::Dbm(dbm) => machine.set_signal_level(dbm),

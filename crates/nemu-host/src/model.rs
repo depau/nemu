@@ -256,6 +256,6 @@ mod tests {
         assert!(["internet", "wap"].iter().all(|c| shows.contains(c)) && !shows.contains(&"settingsMessage"));
         assert!(!can(&known("NHM-5").unwrap()).contains(&"apps"));
         assert!(!can(&known("NSM-3").unwrap()).contains(&"composer"));
-        assert!(Key::ALL.iter().map(|k| k.name()).eq(nemu_profile::KEYS));
+        assert!(Key::ALL.iter().map(|k| k.name()).eq(nemu_profile::KEYS.into_iter().chain(["headset"])));
     }
 }

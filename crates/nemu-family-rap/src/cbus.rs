@@ -68,14 +68,27 @@ const POWER_ON_HOLD: u64 = 1;
 ///   into the capacity. From 1413 up (0x585) there is no battery.
 /// * Temperature: an NTC with B = 4000; the boot compares with 333 K (0xF015F850).
 ///
-/// Channel 3 is the voltage of the charger, `12.98 * input - 90` mV \[M\]. The others read 0 \[I\].
-fn adc([kind, temperature]: [u16; 2], voltage: u16, charger: u16, channel: u16) -> u16 {
+/// Channel 3 is the voltage of the charger, `12.98 * input - 90` mV \[M\]. Channel 5 is that of the headset's
+/// microphone, see [`microphone_adc`]. The others read 0 \[I\].
+fn adc([kind, temperature]: [u16; 2], voltage: u16, charger: u16, microphone: u16, channel: u16) -> u16 {
     match channel {
         3 => charger,
+        5 => microphone,
         8 => voltage,
         1 => kind,
         2 => temperature,
         _ => 0,
+    }
+}
+
+/// The key of a headset connects its microphone to ground. Up to 250 mV the phone takes it as down, and it measures
+/// until that is over, to tell a short press from a long one (0xF01182BC, 0xF0118B7C) \[M\]. 790 mV with the key up and
+/// full scale without a headset are \[I\].
+fn microphone_adc(headset: u16) -> u16 {
+    match (headset & HEADSET != 0, headset & HEADSET_KEY != 0) {
+        (true, true) => 0,
+        (true, false) => 600,
+        _ => 1023,
     }
 }
 
@@ -275,7 +288,7 @@ impl CbusState {
             (AVILMA, 8) => {
                 let [kind, temperature, _] = self.chips.battery;
                 let charger = if self.charger { CHARGER_VOLTAGE } else { 0 };
-                stored & !0x3FF | adc([kind, temperature], self.voltage(), charger, stored >> 10 & 0xF)
+                stored & !0x3FF | adc([kind, temperature], self.voltage(), charger, microphone_adc(self.headset), stored >> 10 & 0xF)
             }
             (AVILMA, 0x16) => {
                 AVILMA_STATUS | if self.power_key_up { POWER_KEY_UP } else { 0 } | if self.charger { CHARGER_IN } else { 0 } | self.headset
@@ -415,6 +428,10 @@ impl CbusState {
 
     pub(crate) fn has_headset(&self) -> bool {
         self.headset & HEADSET != 0
+    }
+
+    pub(crate) fn has_headset_key(&self) -> bool {
+        self.headset & HEADSET_KEY != 0
     }
 
     fn betty(&self, register: u32) -> u16 {
@@ -666,8 +683,9 @@ mod tests {
         let mut c = Cbus { state: state(), timers: Default::default(), intc: Default::default(), log: Default::default() };
         let (state, intc) = (c.state.clone(), c.intc.clone());
         let set = |on, key| state.lock().unwrap().set_headset(on, key, &mut intc.lock().unwrap());
-        for (on, key, status, changed) in [(true, false, 0x80, 0x80), (true, true, 0xC0, 0x40), (false, true, 0, 0xC0)] {
+        for (on, key, status, changed) in [(true, false, 0x80, 0x80), (true, true, 0xC0, 0x40), (true, false, 0x80, 0x40), (true, true, 0xC0, 0x40), (false, true, 0, 0xC0)] {
             set(on, key);
+            assert_eq!(convert(&mut c, 5) <= 250.0, on && key, "the phone takes up to 250 mV as the key");
             assert_eq!((read(&mut c, AVILMA, 0x16) & 0xC0, read(&mut c, AVILMA, 1) & 0xC0), (status, changed));
             write(&mut c, AVILMA, 1, 0xC0);
         }

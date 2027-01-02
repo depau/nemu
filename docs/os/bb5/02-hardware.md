@@ -73,6 +73,8 @@ An accessory in the headset socket can say what it is, over a block at PA 0x2003
 
 The socket has a switch on pin 0x2C of the 2700 and the 5130, which is low while a plug is in [I: what the pin is; M: its handler, mcusw 09.98, 0xF011C732]. The phone looks for a headset 30 ms after the pin goes low, and forgets the headset as soon as it goes high. It does not ask AVILMA for that: bit 7 of its status tells that a headset is in, but the phone switches that interrupt off while it knows of one [H: runs of 07.15, 09.98 and the 5130's 07.97].
 
+The key on the headset's cable connects the microphone to ground. AVILMA reports that with bit 6 of its status and an interrupt; then the phone measures the microphone on ADC channel 5 until it is above 250 mV again [M: mcusw 09.98, 0xF01182BC and 0xF0118B7C]. A short press answers a call and ends it, and a long one starts the voice commands [H: runs of 07.15, 09.98 and the 5130's 07.97].
+
 ### GPIO
 
 Two GPIO banks, each 32 pins, registers at PA 0x20031CC4 and PA 0x20031D80 [M: `crates/nemu-family-rap/src/keypad.rs`]. Bank 1 carries the keypad matrix (chapter 07), the memory-card switch on pin 0x2E, and the FM radio pin 0x3D [M: `crates/nemu-family-rap/src/keypad.rs`]. Bank 0 carries the display's tearing signal on pin 0x19 [M: `docs/research/2026-12-27-rm561-camera.md`].
