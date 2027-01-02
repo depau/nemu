@@ -4,7 +4,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 const downloads = JSON.parse(readFileSync('../models/downloads.json', 'utf8')).models
 
 // These run, but are only in the nightly builds yet. Empty this with the next release.
-const NEXT = ['rm146', 'rm303']
+const NEXT = ['rm146', 'rm217', 'rm303']
 
 export const phones = readdirSync('../models').filter(name => name.endsWith('.kdl')).map(file => {
   const stem = file.slice(0, -4)
