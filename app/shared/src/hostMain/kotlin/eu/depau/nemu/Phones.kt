@@ -4,10 +4,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -220,6 +222,8 @@ class Phones(private val scope: CoroutineScope) : Store {
         private set
     override var newMessages by mutableStateOf(emptySet<String>())
         private set
+    /** False while nobody can see the messages. */
+    var watched by mutableStateOf(true)
     override var messageError by mutableStateOf<String?>(null)
         private set
     override var linked by mutableStateOf<Linked?>(null)
@@ -328,6 +332,7 @@ class Phones(private val scope: CoroutineScope) : Store {
         scope.launch {
             while (true) {
                 delay(2000)
+                snapshotFlow { watched }.first { it }
                 try { readMessages() } catch (e: Refused) { messageError = reason(e.reason) }
             }
         }

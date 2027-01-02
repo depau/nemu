@@ -3,7 +3,9 @@ package eu.depau.nemu
 import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlinx.coroutines.Dispatchers
 
 class DeskTest {
@@ -32,6 +34,21 @@ class DeskTest {
             assertNull(desk.nemu)
         } finally {
             folder.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun onAMacOnlyQuittingEndsNemu() {
+        for (mac in listOf(true, false)) {
+            val desk = Desk(Files.createTempDirectory("nemu").toFile().apply { deleteOnExit() }, Dispatchers.Unconfined, staysOpen = mac)
+            desk.home()
+            assertFalse(desk.ends)
+            desk.closeNemu()
+            assertEquals(!mac, desk.ends)
+            desk.front()
+            assertEquals(Page.Home, desk.nemu!!.pages.page)
+            desk.closeAll()
+            assertTrue(desk.ends)
         }
     }
 }

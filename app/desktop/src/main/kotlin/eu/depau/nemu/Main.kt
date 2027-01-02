@@ -53,6 +53,7 @@ import dev.nucleusframework.application.withFileKitDialogSettings
 import dev.nucleusframework.core.runtime.ActivationToken
 import dev.nucleusframework.window.WindowAppearance
 import dev.nucleusframework.window.WindowAppearanceMode
+import dev.nucleusframework.window.tao.TaoApplication
 import dev.nucleusframework.window.tao.TaoMonitors
 import io.github.vinceglb.filekit.FileKit
 import io.github.vinceglb.filekit.dialogs.FileKitDialogException
@@ -155,7 +156,8 @@ fun main(arguments: Array<String>) {
         for (window in desk.windows) key(window) { PhoneWindow(window, desk) }
         desk.nemu?.let { NemuWindow(it, desk) }
         problem?.let { ProblemWindow(it, desk) }
-        if (isOpen && desk.windows.isEmpty() && desk.nemu == null && problem == null) LaunchedEffect(Unit) { exitApplication() }
+        LaunchedEffect(desk.empty) { desk.phones.watched = !desk.empty }
+        if (isOpen && desk.ends && problem == null) LaunchedEffect(Unit) { exitApplication() }
     }
 }
 
@@ -268,7 +270,7 @@ private fun onlyOne(socket: File, words: Array<String>, again: (Start) -> String
 }
 
 /** All windows of Nemu: one for each phone that is open, and at most one for the pages. */
-internal class Desk(private val data: File, on: CoroutineContext = Dispatchers.Main) {
+internal class Desk(private val data: File, on: CoroutineContext = Dispatchers.Main, private val staysOpen: Boolean = mac) {
     // An error here is reported, but the windows go on. On the main thread it would count as their crash.
     val scope = CoroutineScope(SupervisorJob() + on + CoroutineExceptionHandler { _, e -> thread { throw e } })
     val phones = Phones(scope)
@@ -280,6 +282,14 @@ internal class Desk(private val data: File, on: CoroutineContext = Dispatchers.M
 
     /** The window with Home and the other pages, or null. */
     var nemu by mutableStateOf<NemuWindow?>(null)
+
+    val empty get() = windows.isEmpty() && nemu == null
+
+    /** The user wants to end Nemu, and not only to close a window. */
+    var quits by mutableStateOf(false)
+
+    /** Nemu ends with its last window. On a Mac it stays in the Dock until the user quits it. */
+    val ends get() = empty && (quits || !staysOpen)
 
     private val isOpen = CompletableDeferred<Unit>()
 
@@ -349,9 +359,9 @@ internal class Desk(private val data: File, on: CoroutineContext = Dispatchers.M
 
     private val last get() = (windows + listOfNotNull(nemu)).maxByOrNull { it.usedAt }
 
-    /** The window that was used last. */
+    /** The window that was used last, or Home if there is none. */
     fun front() {
-        last?.front()
+        last?.front() ?: home()
     }
 
     /** Show the window of a phone, and [start] the phone if it is off. */
@@ -366,7 +376,11 @@ internal class Desk(private val data: File, on: CoroutineContext = Dispatchers.M
         nemu = null
     }
 
+    /** What the system asks of a window: to [close] it, or all of them if it wants to end Nemu. */
+    fun asked(close: () -> Unit) = if (TaoApplication.isQuitting) closeAll() else close()
+
     fun closeAll() {
+        quits = true
         closeNemu()
         windows.forEach(PhoneWindow::close)
     }
@@ -485,7 +499,10 @@ private fun rememberSize(preferences: Preferences, name: String): WindowState {
 private fun NucleusDecoratedWindowScope.Nemu(window: Front, desk: Desk, phone: PhoneScreenState? = null, content: @Composable () -> Unit) {
     LaunchedEffect(Unit) {
         window.window = nucleusWindow
-        if (mac) completeMenus { desk.scope.launch { desk.showAbout() } }
+        if (mac) {
+            completeMenus { desk.scope.launch { desk.showAbout() } }
+            onDockClick { desk.empty.also { if (it) desk.scope.launch { desk.front() } } }
+        }
         screens = TaoMonitors.all(nucleusWindow.unsafe.taoWindow).map { "${it.boundsPx.width}x${it.boundsPx.height} @${it.scaleFactor}x" }
     }
     val focused = LocalWindowInfo.current.isWindowFocused
@@ -517,7 +534,7 @@ private val KeyEvent.closesWindow get() = mac && isMetaPressed && key == Key.W
 @Composable
 private fun NemuWindow(window: NemuWindow, desk: Desk) {
     var showKeys by remember { mutableStateOf(false) }
-    DecoratedWindow(desk::closeNemu, rememberSize(desk.preferences, "nemu"), title = APP_NAME, icon = painterResource("icon.png"), minimumSize = SMALLEST, onPreviewKeyEvent = {
+    DecoratedWindow({ desk.asked(desk::closeNemu) }, rememberSize(desk.preferences, "nemu"), title = APP_NAME, icon = painterResource("icon.png"), minimumSize = SMALLEST, onPreviewKeyEvent = {
         val quit = it.command && it.key == Key.Q
         if (it.type == KeyEventType.KeyDown) {
             if (quit) desk.closeAll() else if (it.closesWindow) desk.closeNemu() else if (it.key == Key.F1) showKeys = true
@@ -642,7 +659,7 @@ private fun PhoneWindow(window: PhoneWindow, desk: Desk) {
     // It was deleted, here or in the other window.
     if (phones.find(phone.id) == null) LaunchedEffect(Unit) { gone() }
     DecoratedWindow(
-        window::close, state, title = "${phone.name} – $APP_NAME", icon = painterResource("icon.png"), minimumSize = SMALLEST,
+        { desk.asked(window::close) }, state, title = "${phone.name} – $APP_NAME", icon = painterResource("icon.png"), minimumSize = SMALLEST,
         onPreviewKeyEvent = { window.key(it, desk::closeAll) },
         onKeyEvent = { it.back && window.pages.page != Page.Running && window.pages.back() },
     ) {
@@ -673,10 +690,11 @@ private fun PhoneWindow(window: PhoneWindow, desk: Desk) {
             }
             if (window.controls.showKeys) KeyboardDialog(listOf(phone.model), "snapshots" in phone.model.can) { window.controls.showKeys = false }
 
-            if (window.stops) Ask("Close Nemu?", "Copying stops.", "Close", { window.stops = false }) { screen.closing = true }
+            if (window.stops) Ask("Close Nemu?", "Copying stops.", "Close", { window.stops = false; desk.quits = false }) { screen.closing = true }
             window.error?.let { error ->
                 val cancel = {
                     window.error = null
+                    desk.quits = false
                     screen.read()
                     screen.closing = false
                 }

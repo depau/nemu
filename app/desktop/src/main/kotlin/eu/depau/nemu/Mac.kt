@@ -57,6 +57,26 @@ internal fun completeMenus(about: () -> Unit) {
     app.ask("setWindowsMenu:", window)
 }
 
+private fun interface Reopened : Callback {
+    fun on(self: Pointer?, selector: Pointer?, app: Pointer?, visible: Byte): Byte
+}
+
+/** Kept here, as the system does not keep it. */
+private var reopened: Reopened? = null
+
+/**
+ * Call [show] when the user clicks Nemu in the Dock or opens it again, which Nucleus does not tell. If that is false,
+ * the system brings back a minimized window.
+ */
+internal fun onDockClick(show: () -> Boolean) {
+    if (reopened != null) return
+    val app = named("NSApplication").ask("sharedApplication")?.ask("delegate") ?: return
+    reopened = Reopened { _, _, _, _ -> if (show()) 0 else 1 }
+    objc.getFunction("class_replaceMethod").invokePointer(
+        arrayOf(app.ask("class"), selector("applicationShouldHandleReopen:hasVisibleWindows:"), reopened, "c@:@c"),
+    )
+}
+
 /** In full screen Nucleus draws traffic lights of its own over the window, and has no way to leave them out. */
 internal fun hideTrafficLights(view: Long, hidden: Boolean) {
     if (view == 0L) return
