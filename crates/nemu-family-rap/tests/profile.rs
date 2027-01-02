@@ -58,7 +58,7 @@ fn flash(size: usize) -> Arc<[u8]> {
         ("NOR_DATA_CF", 0x1_92C0, 0x484),
         ("PPM", 0x14E_0000, 0x8A_0000),
     ];
-    let applications = [("PA_ESN", 0x1A0, 0xBE0), ("PA_CRYPT", 0x6F10, 0x7F0)];
+    let applications = [("PA_ESN", 0x1A0, 0xBE0), ("PA_CRYPT", 0x6F10, 0x7F0), ("PA_SL3", 0x2240, 0x9F0)];
     for (table, parts) in [(0x4_0000, &parts[..]), (0x4_92C0, &applications[..])] {
         for (i, (name, start, size)) in parts.iter().enumerate() {
             let mut letters = [0; 12];

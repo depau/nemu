@@ -34,7 +34,7 @@ fn image(records: Vec<FpsxRecord>) -> FpsxImage {
     // the names that are longer
     all.push(record(0x4_0000 + 32 + 0x1C, &[u32::from(b'S')]));
     all.push(record(0x4_0000 + 4 * 32 + 0x1C, &[u32::from_le_bytes(*b"_CF\0")]));
-    all.extend(table(0x4_92C0, &[(b"PA_ESN\0\0", 0x1A0, 0xBE0), (b"PA_CRYPT", 0x6F10, 0x7F0)]));
+    all.extend(table(0x4_92C0, &[(b"PA_ESN\0\0", 0x1A0, 0xBE0), (b"PA_CRYPT", 0x6F10, 0x7F0), (b"PA_SL3\0\0", 0x2240, 0x9F0)]));
     all.push(record(0x14_0148, &[0x3D0]));
     all.extend(records);
     FpsxImage { records: all, ..Default::default() }
@@ -532,7 +532,8 @@ fn secure_rom_call_succeeds_and_returns_to_its_caller() {
             caller: (ENTRY + size) | thumb as u32,
         };
         assert_eq!(m.secure_calls, [call]);
-        assert_eq!(m.cpu.bus_mut().read32(0x1800_0200), Ok(0x1234_5678), "the buffer is not made up");
+        assert_eq!(m.cpu.bus_mut().read32(0x1800_0200), Ok(0));
+        assert_eq!(call.at_r2, Some(0x1234_5678), "the call log does not keep what the buffer held");
     }
 }
 
@@ -605,6 +606,28 @@ fn the_secure_rom_gives_out_the_identity() {
     let [a, b, c, d, e, f] = identity.bluetooth.unwrap().0;
     assert_eq!(bluetooth(b"BT_ID\0\0\0"), [1, 0, 0, 0, f, e, d, c, b, a]);
     assert_eq!(bluetooth(b"GSM\0\0\0\0\0"), [0; 10]);
+}
+
+/// The 2700 has such an application too, but its profile does not ask for answers.
+#[test]
+fn nothing_is_said_about_a_sim_lock_without_the_fact_in_the_profile() {
+    for operation in [1u8, 3] {
+        let mut m = gateway_caller(true);
+        m.write_ram(0x1800_010E, &0x12u16.to_le_bytes());
+        let (command, result) = (0x1800_0300u32, 0x1800_0340u32);
+        m.write_ram(command, &[0xAA, 0xAA, operation, 0xAA, 6, 0, 0, 0]);
+        m.write_ram(result, &[0x55; 0x40]);
+        m.write_ram(result + 0x28, &0x1800_0400u32.to_le_bytes());
+        m.write_ram(0x1800_0400, &[0x55; 0x40]);
+        m.write_ram(0x1800_0800, &[command.to_le_bytes(), result.to_le_bytes()].concat());
+        let memory = |m: &mut RapMachine| (0..0x80).map(|i| m.cpu.bus_mut().read32(command + 4 * i).unwrap()).collect::<Vec<_>>();
+        let before = memory(&mut m);
+        m.reg_write(68, 0x0004_B500).unwrap();
+        m.reg_write(12, 0x1800_0800).unwrap(); // sp
+        m.run(10).unwrap();
+        assert_eq!(m.secure_calls[0].ret, 1);
+        assert_eq!(memory(&mut m), before, "operation {operation}");
+    }
 }
 
 #[test]

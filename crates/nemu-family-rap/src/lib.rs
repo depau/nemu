@@ -1096,6 +1096,8 @@ pub struct RapMachine {
     pub secure_calls: Vec<SecureCall>,
     /// Give the DRM database [`secure_rom::SYNTHETIC_DRM_KEY`]. Off by default.
     pub synthetic_drm_key: bool,
+    /// See [`Board`].
+    lock_server: bool,
     identity: Identity,
     random: Option<ChaCha20Rng>,
     bus: Rc<RefCell<PhysBus>>,
@@ -1356,8 +1358,8 @@ impl RapMachine {
         })
         .unwrap();
         cpu.set_pc((board.program_va + layout.entry).into()).unwrap();
-        let applications = secure_rom::Applications { crypt: layout.pa_crypt, esn: layout.pa_esn };
-        RapMachine { board: board.clone(), applications, cpu, mmio, intc, timers, i2c, cbus, bluetooth, dsp, lcd, keypad, mmc, sim, camera, usb, dma, udc, pins, tearing, charging, card_passed, snapshot_base: Default::default(), irq_count: 0, secure_calls: Vec::new(), synthetic_drm_key: board.synthetic_drm_key, identity: Identity::default(), random: None, bus, pace, reset, faults, poll }
+        let applications = secure_rom::Applications { crypt: layout.pa_crypt, esn: layout.pa_esn, sl: layout.pa_sl };
+        RapMachine { board: board.clone(), applications, cpu, mmio, intc, timers, i2c, cbus, bluetooth, dsp, lcd, keypad, mmc, sim, camera, usb, dma, udc, pins, tearing, charging, card_passed, snapshot_base: Default::default(), irq_count: 0, secure_calls: Vec::new(), lock_server: board.lock_server, synthetic_drm_key: board.synthetic_drm_key, identity: Identity::default(), random: None, bus, pace, reset, faults, poll }
     }
 
     /// What it was made from.

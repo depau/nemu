@@ -11,9 +11,9 @@
 //! * Result in `r0`. The callers compare it with 1 = success. Their own errors
 //!   are negative.
 //!
-//! Services also fill buffers: 0x18 and 0x1D store a word at `r2`. What the
-//! ROM puts there is unknown, so the buffers are left alone and the firmware
-//! reads whatever they held. [`SecureCall::at_r2`] records it.
+//! Services also fill buffers: 0x18 and 0x1D store a word at `r2`; nemu writes
+//! zero or, with [`Board::lock_server`], one there. [`SecureCall::at_r2`] records what
+//! the buffer held before the call.
 //!
 //! # The synthetic DRM key
 //!
@@ -43,6 +43,10 @@
 //! from the callers \[I\]. nemu takes them from a ChaCha20 stream, see
 //! [`RapMachine::set_random_seed`]. Without a seed the call fails and the buffer stays as it
 //! is. The first caller, which seeds `rand`, does not look at the result (0xF04CEED8) \[M\].
+//!
+//! # The SIM lock
+//!
+//! A phone in nemu never had a SIM lock. This is what the secure ROM answers about it; the 5300 asks at its start.
 
 use crate::{RapMachine, Region};
 use chacha20::rand_core::Rng;
@@ -62,6 +66,7 @@ pub const SYNTHETIC_DRM_KEY: [u8; 16] = *b"nemu fake DRMkey";
 pub(crate) struct Applications {
     pub crypt: u32,
     pub esn: u32,
+    pub sl: u32,
 }
 
 /// The command for the DRM key: operation 12 (byte 2), item 15 (`+4`), variant 1
@@ -69,6 +74,18 @@ pub(crate) struct Applications {
 const DRM_KEY_COMMAND: [u32; 4] = [12, 15, 1, 16];
 /// The command for the Bluetooth address: operation 0x21 (byte 2), then the name at `+4`.
 const BT_ID_COMMAND: [u32; 3] = [0x21, u32::from_le_bytes(*b"BT_I"), b'D' as u32];
+/// What PA_SL answers for a phone that never had a SIM lock.
+const SL_UNLOCKED: [u8; 0x30] = {
+    let mut r = [0; 0x30];
+    r[0x10] = 0;
+    r[0x11] = 0x14;
+    r[0x12] = 1;
+    r[0x14] = 0;
+    r[0x15] = 0x1C;
+    r[0x18] = 1;
+    r[0x1C + 0x13] = 2;
+    r
+};
 
 /// One call through the gateway.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,14 +139,27 @@ impl RapMachine {
         if service == Some(0x12) && args[2] == self.applications.esn {
             self.answer_bluetooth_address();
         }
+        if self.lock_server && service == Some(0x12) && args[2] == self.applications.sl {
+            self.answer_sim_lock();
+        }
         let done = match service {
             Some(0x0A) => self.answer_random(args[2], args[3]),
             Some(0x1B) if args[2] == 1 => self.answer_imei(args[3]),
-            _ => true,
+            Some(0x18) | Some(0x1D) => {
+                let word = if self.lock_server { 1u32 } else { 0u32 };
+                self.write_ram_else(args[2], word.to_le_bytes())
+            }
+            // an application, answered above
+            Some(0x12) => true,
+            _ => {
+                eprintln!(
+                    "warning: no answer for gateway service {:?} (r0={:08X} r1={:X} r2={:08X}), returning success without one",
+                    service, args[0], args[1], args[2]
+                );
+                true
+            }
         };
 
-        // ponytail: success for every other service; replace per service once the
-        // call log shows a caller that needs real output.
         let call = SecureCall { icount: self.cpu.icount, service, args, at_r2, ret: done.into(), caller };
         self.secure_calls.push(call);
         self.cpu.reg_write(RegisterARM::R0, call.ret.into()).unwrap();
@@ -145,11 +175,20 @@ impl RapMachine {
         }
     }
 
+    /// The address this word names, a pointer when it points into RAM. Some callers of
+    /// the gateway keep their command and result as packed handles instead (0xF0102BFE:
+    /// the address with its high half flipped through `^ 0xC010_0000`), so a word that
+    /// is not RAM itself is tried unpacked.
+    fn ram_ptr(&self, word: u32) -> Option<u32> {
+        [word, word ^ 0xC010_0000].into_iter().find(|&at| self.is_ram(at, 4))
+    }
+
     /// Where the command and the result of a call to service 0x12 are.
     fn application_call(&mut self) -> Option<(u32, u32)> {
         let sp = self.cpu.reg_read(RegisterARM::SP).unwrap() as u32;
         let stack = self.cpu.physical(sp)?;
-        Some((self.ram_word(stack)?, self.ram_word(stack + 4)?))
+        let at = |offset: u32| self.ram_word(stack + offset).and_then(|word| self.ram_ptr(word));
+        at(0).zip(at(4))
     }
 
     /// Is all of this RAM? The firmware gives the address, so it can be anything.
@@ -170,6 +209,15 @@ impl RapMachine {
         };
         let mut bytes = vec![0; count as usize];
         random.fill_bytes(&mut bytes);
+        self.write_ram(at, &bytes);
+        true
+    }
+
+    /// Write these bytes at this address if it is RAM.
+    fn write_ram_else(&mut self, at: u32, bytes: [u8; 4]) -> bool {
+        if !self.is_ram(at, bytes.len() as u32) {
+            return false;
+        }
         self.write_ram(at, &bytes);
         true
     }
@@ -198,6 +246,40 @@ impl RapMachine {
         address.reverse();
         self.write_ram(result + 4, &address);
         self.write_ram(result, &1u32.to_le_bytes());
+        Some(())
+    }
+
+    /// Answer what the firmware asks PA_SL about the SIM lock.
+    fn answer_sim_lock(&mut self) -> Option<()> {
+        let (command, result) = self.application_call()?;
+        let head = self.ram_word(command)?;
+        if head >> 16 & 0xFF == 3 {
+            if !self.is_ram(result, 0xC) {
+                return None;
+            }
+            self.write_ram(result, &0xBu32.to_le_bytes());
+            self.write_ram(result.wrapping_add(4), &SL_UNLOCKED[..8]);
+        } else if head >> 16 & 0xFF == 1 {
+            if !self.is_ram(result, 0x2C) {
+                return None;
+            }
+            let flags = self.ram_word(command.wrapping_add(4))?;
+            if flags & 6 == 0 {
+                return None;
+            }
+            let length = u16::try_from(SL_UNLOCKED.len()).ok()?.to_le_bytes();
+            self.write_ram(result, &1u32.to_le_bytes());
+            self.write_ram(result.wrapping_add(0x26), &length);
+            if flags & 4 != 0 {
+                let buffer = self.ram_word(result.wrapping_add(0x28))?;
+                if !self.is_ram(buffer, SL_UNLOCKED.len() as u32) {
+                    return None;
+                }
+                self.write_ram(buffer, &SL_UNLOCKED);
+            }
+        } else {
+            return None;
+        }
         Some(())
     }
 

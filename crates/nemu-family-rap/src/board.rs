@@ -186,6 +186,8 @@ pub struct Board {
     /// The first screen is there by then, in cycles of the phone's time.
     pub started_after: u64,
     pub synthetic_drm_key: bool,
+    /// The secure ROM answers as a phone without a SIM lock does, for firmware that asks at its start.
+    pub lock_server: bool,
     /// 4 characters that a phone gets in the factory. Empty if unknown.
     pub(crate) hardware_version: String,
     /// Flash parts that the stand-in loader lists in the boot tag's image table on top
@@ -258,6 +260,7 @@ impl Board {
         let started_after = hz.millis(f.number("started-after-ms", 0..=600_000)?.into());
         let synthetic_drm_key = f.flag("synthetic-drm-key")?;
         let time_server = if f.has("time-server") { f.number("time-server", 1..=0xFF)? as u8 } else { 0x33 };
+        let lock_server = f.has("lock-server") && f.number("lock-server", 0..=1)? != 0;
         let line = f.line_of("hardware-version");
         let hardware_version = if f.has("hardware-version") { f.texts("hardware-version", 1..=1)?.remove(0) } else { String::new() };
         if ![0, 4].contains(&hardware_version.len()) || !hardware_version.is_ascii() {
@@ -460,6 +463,7 @@ impl Board {
             fake_sim,
             started_after,
             synthetic_drm_key,
+            lock_server,
             hardware_version,
             loader_images,
             hz,

@@ -253,6 +253,8 @@ pub(crate) struct Layout {
     /// Applications of the secure ROM.
     pub pa_crypt: u32,
     pub pa_esn: u32,
+    /// `u32::MAX` if there is none.
+    pub pa_sl: u32,
     /// What else the image table must have: the parts the loader copies, after the
     /// applications. `NOR_DATA_CF` where the flash has one (RM-561); the parts that took
     /// its place otherwise, each only if the flash names it (RM-146 has `PMM_CONF` and
@@ -339,6 +341,8 @@ impl Layout {
             entry,
             pa_crypt: find(flash, applications, "PA_CRYPT")?.0,
             pa_esn: find(flash, applications, "PA_ESN")?.0,
+            // not every model has it, or calls it the same
+            pa_sl: find(flash, applications, "PA_SL").or_else(|_| find(flash, applications, "PA_SL3")).map_or(u32::MAX, |part| part.0),
             images,
         })
     }
@@ -490,7 +494,7 @@ mod tests {
             ("NOR_DATA_CF", 0x1_92C0, 0x484),
             ("PPM", 0x14E_0000, 0x8A_0000),
         ]);
-        table(0x4_92C0, &[("PA_ESN", 0x1A0, 0xBE0), ("PA_CRYPT", 0x6F10, 0x7F0)]);
+        table(0x4_92C0, &[("PA_ESN", 0x1A0, 0xBE0), ("PA_CRYPT", 0x6F10, 0x7F0), ("PA_SL3", 0x2240, 0x9F0)]);
         for last in [0x4_92C0 + 0xEA2B, 0x5_82C0 + 0x5C7, 0x138_0000 + 0x18_B443, 0x5_92C0 + 0x483] {
             flash[last] = 0;
         }
@@ -504,7 +508,7 @@ mod tests {
     fn the_layout_comes_from_the_tables_of_the_flash() {
         let layout = Layout::read(&flash(), &[]).unwrap();
         assert_eq!((layout.mcusw, layout.ppm), ((0x14_0000, 0x115_2000), (0x152_0000, 0x8A_0000)));
-        assert_eq!((layout.entry, layout.pa_crypt, layout.pa_esn), (0x3D0, 0x5_01D0, 0x4_9460));
+        assert_eq!((layout.entry, layout.pa_crypt, layout.pa_esn, layout.pa_sl), (0x3D0, 0x5_01D0, 0x4_9460, 0x4_B500));
         // as long as in the records of the firmware's files
         let sizes = [("PASUBTOC", 0xEA40), ("PAPUBKEYS", 0x600), ("NOR_DATA_CF", 0x4C0), ("DSP0", 0x18_B480)];
         assert_eq!(layout.images.iter().map(|(name, (_, size))| (*name, *size)).collect::<Vec<_>>(), sizes);

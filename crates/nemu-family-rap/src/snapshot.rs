@@ -154,7 +154,8 @@ impl RapMachine {
     pub fn snapshot(&self) -> Snapshot {
         let Self { board, applications: _, cpu, mmio: _, intc, timers, i2c, cbus,
             bluetooth, dsp, lcd, keypad, mmc, sim, camera, usb: _, dma, udc, pins,
-            tearing, charging, snapshot_base, irq_count, secure_calls: _, synthetic_drm_key,
+            tearing, charging, snapshot_base, irq_count, secure_calls: _, lock_server: _,
+            synthetic_drm_key,
             // restoring moves the switch of the card slot anew
             identity, random, bus, pace, reset, faults, poll: _, card_passed: _ } = self;
         let bus = bus.borrow();
