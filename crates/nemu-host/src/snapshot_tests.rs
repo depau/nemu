@@ -17,7 +17,7 @@ fn settings() -> Settings {
         internet: false, adapter: None, https_proxy: false, simplify_pages: false, net_monitor: None }
 }
 
-pub(super) struct OwnerState {
+pub(in crate::phone) struct OwnerState {
     settings: Mutex<Settings>,
     model: Mutex<Arc<Model>>,
     number: Mutex<Option<String>>,
@@ -64,12 +64,12 @@ fn stored(phone: &Phone) -> (Vec<u8>, Rest) {
     })
 }
 
-pub(super) fn initial(folder: &Path) {
+pub(in crate::phone) fn initial(folder: &Path) {
     let storage = Storage::open(folder).unwrap();
     storage.save(&image(), &Rest { rtc: [32, 0, 0, 0], sim: None }, SystemTime::now(), &[]).unwrap();
 }
 
-pub(super) fn open(folder: &Path) -> (Phone, Arc<OwnerState>) {
+pub(in crate::phone) fn open(folder: &Path) -> (Phone, Arc<OwnerState>) {
     let opened = boot(folder);
     ready(&opened.0);
     opened
@@ -106,7 +106,7 @@ fn ready(phone: &Phone) {
 
 /// The keypad lines of a starting phone, as the phone itself sees them: one bit fewer for each
 /// column that a key holds down.
-fn columns(phone: &Phone) -> u8 {
+pub(in crate::phone) fn columns(phone: &Phone) -> u8 {
     inspect(phone, |phone| {
         let AnyMachine::Dct3(machine) = &mut phone.machine else { panic!("a 3310") };
         machine.cpu.bus_mut().read8(0x2_0000 + (0x2A ^ 3)).unwrap()
@@ -776,7 +776,7 @@ fn host_snapshot_closed_phone_returns_not_running() {
 }
 
 /// The folder with the newest firmware for the 2700, as the app's owner has it.
-fn rm561_firmware() -> PathBuf {
+pub(in crate::phone) fn rm561_firmware() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../firmware/rm561/files")
 }
 
@@ -794,12 +794,12 @@ fn rm217_firmware() -> PathBuf {
 }
 
 fn open_rm561(folder: &Path) -> (Phone, Arc<OwnerState>) {
-    open_rap("RM-561", rm561_firmware(), folder)
+    open_new("RM-561", rm561_firmware(), folder)
 }
 
 /// A phone with real firmware, ready to take captures. The folder holds no saved flash,
 /// as a phone that nobody ever closed: a snapshot must work anyway, right from its boot.
-fn open_rap(code: &str, firmware: PathBuf, folder: &Path) -> (Phone, Arc<OwnerState>) {
+pub(in crate::phone) fn open_new(code: &str, firmware: PathBuf, folder: &Path) -> (Phone, Arc<OwnerState>) {
     let model = model::known(code).unwrap();
     let state = Arc::new(OwnerState {
         settings: Mutex::new(Settings::read(folder).unwrap().unwrap_or_else(settings)),
@@ -863,7 +863,7 @@ fn round_trip(model: &str, firmware: PathBuf) {
 fn rap_snapshot_file_process_child() {
     let Some(folder) = std::env::var_os("NEMU_SNAPSHOT_FILE_DIR") else { return };
     let folder = PathBuf::from(folder);
-    let (phone, _) = open_rap(&std::env::var("NEMU_SNAPSHOT_MODEL").unwrap(), std::env::var_os("NEMU_SNAPSHOT_FIRMWARE").unwrap().into(), &folder);
+    let (phone, _) = open_new(&std::env::var("NEMU_SNAPSHOT_MODEL").unwrap(), std::env::var_os("NEMU_SNAPSHOT_FIRMWARE").unwrap().into(), &folder);
     if std::env::var("NEMU_SNAPSHOT_FILE_STAGE").unwrap() == "save" {
         started(&phone);
         let before = stored(&phone);

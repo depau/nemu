@@ -546,6 +546,11 @@ impl Board {
         self.keys.iter().chain([&self.power_key]).map(|key| &key[..]).filter(|key| !key.is_empty())
     }
 
+    /// The key that switches the phone on and off.
+    pub fn power_key(&self) -> &str {
+        &self.power_key
+    }
+
     /// The size of the flash in bytes.
     pub fn flash_size(&self) -> usize {
         self.flash.size as usize

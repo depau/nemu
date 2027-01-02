@@ -83,6 +83,15 @@ impl Model {
         names.into_iter()
     }
 
+    /// The key that switches the phone on and off.
+    pub(crate) fn power_key(&self) -> Option<Key> {
+        let name = match &self.board {
+            Board::Rap(b) => b.power_key(),
+            Board::Dct3(b) => b.power_key(),
+        };
+        Key::ALL.into_iter().find(|key| key.name() == name)
+    }
+
     /// The size of the flash in bytes.
     pub fn flash_size(&self) -> usize {
         match &self.board {

@@ -41,6 +41,9 @@ use crate::{Key, Mixer, Recording};
 
 #[path = "snapshot.rs"]
 pub(crate) mod snapshot;
+#[cfg(test)]
+#[path = "shut_down_tests.rs"]
+mod shut_down_tests;
 pub use snapshot::{RestoreOutcome, Snapshot, SnapshotError, SnapshotInfo};
 use snapshot::{Input, Source};
 
@@ -62,6 +65,26 @@ const RINGING: Duration = Duration::from_secs(70);
 const AGAIN: Duration = Duration::from_secs(60);
 /// While the phone stands still, look so often whether others say something over Bluetooth.
 const LISTEN: Duration = Duration::from_millis(10);
+
+/// What switches a phone off, as its user would do it: a key, whether it goes down, and how long to wait then, in milliseconds
+/// of the phone's time. All of it again and again until the phone is off.
+fn power_steps(model: &Model) -> Vec<(Key, bool, u64)> {
+    let Some(power) = model.power_key() else { return vec![] };
+    let has = |key: Key| model.keys().any(|name| name == key.name());
+    let mut steps = vec![];
+    // The 5310 says "End call first".
+    if power != Key::End && has(Key::End) {
+        steps.extend([(Key::End, true, 200), (Key::End, false, 1000)]);
+    }
+    // The first time this can go to something else, like a game that the phone leaves.
+    steps.extend([(power, true, 5000), (power, false, 1000)]);
+    // The key lock can stop the power key, and says "Press Unlock and then *".
+    if has(Key::Centre) {
+        steps.extend([(Key::Centre, true, 200), (Key::Centre, false, 500), (Key::Star, true, 200), (Key::Star, false, 500)]);
+    }
+    steps
+}
+
 /// The sound of a call may pile up so far, in samples of the phone's clock: 0.2 s.
 const EAR: u64 = nemu_core::SAMPLE_RATE / 5;
 /// Ask the phone for its next alarm so often, in seconds of its time, for when the user pauses it.
@@ -168,6 +191,8 @@ pub struct Status {
     /// Its firmware switched it off, and perhaps because it does not accept its IMEI.
     pub off_by_itself: bool,
     pub refuses_imei: bool,
+    /// The phone switches itself off because the user wants that, see [`Phone::shut_down`]. True: then it starts again.
+    pub shuts_down: Option<bool>,
     /// [`crate::Phones`] has changed something that the phone reads at its start.
     pub needs_restart: bool,
     /// Why the last start or save failed, and why it crashed, each until that works.
@@ -469,6 +494,8 @@ enum Order {
     /// See [`Phone::rest`].
     Rest(bool),
     ContinueAlone,
+    /// See [`Phone::shut_down`].
+    ShutDown(bool),
     Restart,
     TurnOff,
     /// Save now and go on.
@@ -563,6 +590,7 @@ impl Phone {
             alarm: None,
             off_by_itself: false,
             refuses_imei: false,
+            shuts_down: None,
             needs_restart: false,
             start_error: None,
             save_error: None,
@@ -617,6 +645,7 @@ impl Phone {
             serial: RefCell::new(None),
             jobs: RefCell::default(),
             restarted: Cell::new(false),
+            switched_off: Cell::new(false),
             rest: Cell::new(false),
             radio: RefCell::default(),
         };
@@ -833,7 +862,14 @@ impl Phone {
         self.order(Order::Rest(on));
     }
 
-    /// Save the phone, and boot it again. If it cannot be saved, it stays on.
+    /// Hold the phone's power key until it has switched itself off, and then start it again or not. A later call changes
+    /// only the latter. It goes on for this if it stood still. A phone that does not react stays on, without an end to the
+    /// waiting: [`Phone::turn_off`] and [`Phone::restart`] work meanwhile.
+    pub fn shut_down(&self, restart: bool) {
+        self.order(Order::ShutDown(restart));
+    }
+
+    /// Save the phone in the middle of what it does, and boot it again. If it cannot be saved, it stays on.
     pub fn restart(&self) {
         self.order(Order::Restart);
     }
@@ -847,7 +883,7 @@ impl Phone {
         }
     }
 
-    /// Save the phone and end it. If it cannot be saved, it stays on.
+    /// Save the phone in the middle of what it does, and end it. If it cannot be saved, it stays on.
     pub fn turn_off(&self) {
         self.order(Order::TurnOff);
     }
@@ -1056,6 +1092,8 @@ struct Runner {
     jobs: RefCell<Jobs>,
     /// The phone started last because it restarted itself.
     restarted: Cell<bool>,
+    /// It switched itself off for the start that comes now.
+    switched_off: Cell<bool>,
     /// See [`Phone::rest`].
     rest: Cell<bool>,
     /// It keeps its Bluetooth adapter while it restarts.
@@ -1140,6 +1178,7 @@ impl Runner {
             self.shared.update(|s| {
                 (s.error, s.cable, s.progress, s.needs_restart) = (error, Cable::Unplugged, None, false);
                 (s.off_by_itself, s.refuses_imei) = (matches!(end, Ok(Ended::OffByItself)), refuses_imei);
+                s.shuts_down = None;
                 (s.bluetooth, s.in_range, s.waiting, s.range_problem) = (false, Arc::new([]), None, None);
                 s.bluetooth_name.clear();
                 (s.rests, s.paused_by_user, s.alarm) = (false, false, None);
@@ -1189,12 +1228,13 @@ impl Runner {
     }
 
     fn boot(&self) -> Result<Ended, String> {
-        let was_off = self.shared.status.lock().unwrap().state == State::Off;
+        let was_off = self.switched_off.take() || self.shared.status.lock().unwrap().state == State::Off;
         // `boots` changes the description, and it must not be compared with the start before.
         *self.shared.booted.lock().unwrap() = None;
         self.shared.update(|s| {
             (s.error, s.start_error, s.save_error, s.crash) = (None, None, None, None);
             (s.off_by_itself, s.refuses_imei, s.needs_restart) = (false, false, false);
+            s.shuts_down = None;
             (s.rests, s.paused_by_user) = (false, false);
         });
         let mut mixer = Mixer::new(); // its clock starts again too
@@ -1601,6 +1641,9 @@ impl Runner {
         let mut looks = false;
         let mut dating = phone.machine.rap().is_some() && self.shared.owner.needs_date();
         let mut offering = phone.machine.is_sending_settings();
+        // It shuts down, see [`Phone::shut_down`], and what its keys do for that: the next step, and when.
+        let (mut shuts_down, mut step, mut step_at) = (None, 0, 0);
+        let steps = power_steps(&model);
         // The start of the second over which the speeds are measured.
         let (mut second, mut time_then, mut work_then) = (wall, 0, 0);
         loop {
@@ -1609,7 +1652,7 @@ impl Runner {
                 // Not only for a moment, see `range`.
                 let still = paused || self.shared.status.lock().unwrap().waiting.is_some();
                 let talks = mail.as_ref().is_some_and(Mail::in_call) || hub.as_ref().is_some_and(Hub::is_busy) || phone.machine.infrared();
-                if self.rest.get() && !resting && (still || !talks && self.may_rest(&mut phone, &mut times, behind)) {
+                if self.rest.get() && !resting && shuts_down.is_none() && (still || !talks && self.may_rest(&mut phone, &mut times, behind)) {
                     (paused, resting) = (true, true);
                     behind += phone.late();
                     phone.machine.advance_clock(std::mem::take(&mut behind));
@@ -1671,6 +1714,11 @@ impl Runner {
                 } else {
                     self.inbox.try_recv()
                 };
+                let order = match order {
+                    // It cannot go on.
+                    Ok(Order::ShutDown(again)) if restore_blocked => Ok(if again { Order::Restart } else { Order::TurnOff }),
+                    order => order,
+                };
                 match order {
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => return Ended::Dropped,
@@ -1678,7 +1726,8 @@ impl Runner {
                         // While it starts the phone runs at its own pace, so a key the user
                         // holds would become a long press for the firmware: it is let go
                         // after KEY_HOLD instead, whatever the user does.
-                        if !paused && !waits && phone.state().takes_keys() && !input.held.contains(&key) {
+                        let ours = shuts_down.is_some() && model.power_key() == Some(key);
+                        if !paused && !waits && !ours && phone.state().takes_keys() && !input.held.contains(&key) {
                             if matches!(phone.state(), State::Starting) {
                                 input.keys.push_back((key, true));
                                 input.keys.push_back((key, false));
@@ -1693,6 +1742,15 @@ impl Runner {
                             input.held.swap_remove(i);
                             input.keys.push_back((key, false));
                         }
+                    }
+                    Ok(Order::ShutDown(again)) => {
+                        input.keys.extend(input.held.drain(..).map(|key| (key, false)));
+                        (user, resting, rest_saved) = (false, false, None);
+                        if let (Some((range, _)), Some(machine)) = (&mut range, phone.machine.rap()) {
+                            range.continue_alone(machine);
+                        }
+                        shuts_down = Some(again);
+                        self.shared.update(|s| (s.rests, s.shuts_down) = (false, shuts_down));
                     }
                     Ok(Order::Offline) => phone.switch_off_internet(),
                     Ok(Order::SendSettings) => {
@@ -1764,6 +1822,12 @@ impl Runner {
                                             machine.set_stations(fm.receives());
                                         }
                                         input = snapshot.input();
+                                        // The power key of a phone that was shutting down. Nobody else lets go of it.
+                                        for (key, _) in &input.pressed {
+                                            if !input.held.contains(key) && !input.keys.contains(&(*key, false)) {
+                                                input.keys.push_back((*key, false));
+                                            }
+                                        }
                                         governor = Governor::new(model.hz);
                                         governor.percent = snapshot.percent();
                                         let mut mixer = snapshot.mixer();
@@ -1772,6 +1836,7 @@ impl Runner {
                                         saver.restored(phone.machine.changes());
                                         restore_blocked = false;
                                         waits = false;
+                                        (shuts_down, step) = (None, 0);
                                         (behind, resumed, paced) = (0, Instant::now(), false);
                                         (wall, base) = (resumed, phone.machine.guest_time());
                                         (second, time_then, work_then) = (wall, base, phone.machine.icount());
@@ -1784,6 +1849,7 @@ impl Runner {
                                         self.shared.update(|s| {
                                             (s.save_error, s.saved_at) = (None, milliseconds(SystemTime::now()));
                                             s.recording = 0;
+                                            s.shuts_down = None;
                                             s.net_monitor = monitor;
                                             s.needs_restart = waits_for_start;
                                             s.error.take_if(|e| e.starts_with("Could not go back:"));
@@ -1968,6 +2034,13 @@ impl Runner {
                 input.keys.pop_front();
             }
 
+            if let Some(&(key, down, wait)) = steps.get(step).filter(|_| shuts_down.is_some() && before >= step_at && input.keys.is_empty()) {
+                if phone.state().awake() {
+                    input.keys.push_back((key, down));
+                    (step, step_at) = ((step + 1) % steps.len(), before + model.hz.millis(wait));
+                }
+            }
+
             if before >= times.ask_at && phone.state().awake() {
                 times.ask_at = before + model.hz.seconds(ASK_ALARM);
                 if let Some(machine) = phone.machine.rap_mut() {
@@ -1982,7 +2055,9 @@ impl Runner {
                     machine.set_slider(wanted);
                 }
             }
-            let device = Shown::now(&self.shared.chosen.lock().unwrap());
+            let mut device = Shown::now(&self.shared.chosen.lock().unwrap());
+            // With a charger a phone does not go off: it stays on to show how it charges.
+            device.charger &= shuts_down.is_none();
             if device != shown {
                 shown = device;
                 shown.tell(machine);
@@ -2010,7 +2085,12 @@ impl Runner {
             }
             if machine.powered_off() {
                 if self.save(&mut phone, &mut saver, &mut monitor) {
-                    return Ended::OffByItself;
+                    self.switched_off.set(shuts_down == Some(true));
+                    return match shuts_down {
+                        Some(true) => Ended::Restart,
+                        Some(false) => Ended::Off,
+                        None => Ended::OffByItself,
+                    };
                 }
                 (paused, user) = (true, true); // going on tries again
                 self.shared.update(|s| s.paused_by_user = true);
@@ -2022,7 +2102,7 @@ impl Runner {
                 let lived = model.hz.duration(machine.guest_time());
                 let after = lived.as_secs_f64();
                 complain(format_args!("{}: the phone restarted itself: {why}, {after:.3} s after its start", crate::system::now().format("%F %T")));
-                if self.restarted.get() && lived < AGAIN {
+                if self.restarted.get() && lived < AGAIN && shuts_down.is_none() {
                     if !started {
                         self.shared.owner.started(false);
                     }
@@ -2032,6 +2112,10 @@ impl Runner {
                 behind += phone.late();
                 phone.machine.advance_clock(std::mem::take(&mut behind));
                 if self.save(&mut phone, &mut saver, &mut monitor) {
+                    // Whatever the reason, it was on its way out.
+                    if let Some(again) = shuts_down {
+                        return if again { Ended::Restart } else { Ended::Off };
+                    }
                     self.shared.update(|s| s.notice = Some("The phone restarted itself.".into()));
                     self.restarted.set(true);
                     return Ended::Restart;

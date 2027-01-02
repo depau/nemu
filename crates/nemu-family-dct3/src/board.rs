@@ -252,6 +252,11 @@ impl Board {
         [self.lcd_width as usize, self.lcd_height as usize]
     }
 
+    /// The key that switches the phone on and off.
+    pub fn power_key(&self) -> &str {
+        &self.power_key
+    }
+
     /// The names of all keys, as in [`nemu_profile::KEYS`].
     pub fn key_names(&self) -> impl Iterator<Item = &str> {
         // The power key can also have its place among the others, as in the 3410.
