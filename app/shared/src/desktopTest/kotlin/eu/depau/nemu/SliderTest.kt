@@ -120,7 +120,9 @@ class SliderTest {
                 /** It looks as before, so much further down; the display, and the side from the top to the bottom. */
                 fun same(now: PixelMap, down: Int) {
                     val side = (top + 60 * scale).toInt() until (top + 850 * scale).toInt()
-                    for ((x, rows) in listOf(middle.toInt() to (at.top.toInt() + 2 until at.bottom.toInt() - 2), (at.left - 38 * scale).toInt() to side))
+                    // Where the picture without the keys at the side begins.
+                    val seam = (at.left + 370.5f * scale).toInt()
+                    for ((x, rows) in listOf(middle.toInt() to (at.top.toInt() + 2 until at.bottom.toInt() - 2), (at.left - 38 * scale).toInt() to side) + (seam - 1..seam + 1).map { it to side })
                         for (y in rows) assertTrue(
                             fits(now[x, y + down], (y - 1..y + 1).map { before[x, it] }), "$where, $down down, at $x, $y: ${before[x, y]}, ${now[x, y + down]}",
                         )
@@ -170,6 +172,46 @@ class SliderTest {
                 assertEquals(listOf("+volume_up"), keys(), where)
             }
         }
+    }
+
+    /** The volume keys and the camera key belong to the lower part. They are where that is, and nowhere else. */
+    @Test fun theKeysAtTheSideGoWithTheLowerPart() = runSkikoComposeUiTest(Size(482f, 1314f)) { // one pixel for a unit
+        phone.skin = "eu.depau.nemu.rm146-red"
+        setContent { Face(screen, FileSkins(folder.path, model)) }
+        waitUntil(timeoutMillis = 10_000) { screen.drawn && onAllNodesWithTag("display").fetchSemanticsNodes().size == 1 }
+        val slider = screen.keypad.slider
+        slider.grab()
+        var music: Color? = null
+        // From open to closed and back: the switch changes at another place, and with it the picture.
+        for (slid in listOf(0f, 0.25f, 0.5f, 0.75f, 1f, 0.75f, 0.6f, 0.25f)) {
+            slider.drag(slid, 0f, 0)
+            waitForIdle()
+            val seen = onRoot().captureToImage().toPixelMap()
+            fun key(y: Int) = seen[469, y].run { abs(red - 0.62f) < 0.04f && green < 0.2f } // darker than the red of the shell
+            val runs = (1 until seen.height).filter { key(it) && !key(it - 1) }.map { from -> from to (from until seen.height).first { !key(it) } }
+            // The upper part goes down by half of the 390 units, and the lower one up.
+            val up = (slid * 195).roundToInt()
+            val wanted = listOf(Key.VOLUME_UP to 598, Key.VOLUME_DOWN to 688, Key.CAMERA to 949).map { (key, top) -> key to top - up }
+            assertEquals(3, runs.size, "$slid: $runs")
+            for ((run, key) in runs zip wanted) {
+                assertEquals(key.second + 25f, (run.first + run.second) / 2f, 1.5f, "$slid: $runs")
+                assertTrue(run.second - run.first in 44..51, "$slid: $runs")
+                // A press counts there, and is seen only there.
+                phone.log.clear()
+                onRoot().performTouchInput { down(Offset(474f, key.second + 25f)) }
+                waitForIdle()
+                assertEquals(listOf("+${key.first.id}"), phone.log, "$slid")
+                val held = onRoot().captureToImage().toPixelMap()
+                val changed = (0 until seen.height).filter { y -> (0 until seen.width).any { seen[it, y] != held[it, y] } }
+                assertTrue(changed.first() >= key.second - 9 && changed.last() <= key.second + 59 && changed.size > 30, "$slid, ${key.first}: $changed")
+                onRoot().performTouchInput { up() }
+                waitForIdle()
+            }
+            // The music keys stay on the upper part.
+            assertEquals(music ?: seen[7, 234 + up], seen[7, 234 + up], "$slid")
+            music = seen[7, 234 + up]
+        }
+        slider.release()
     }
 
     /** It points where the upper part goes, from the moment of the press. */
@@ -431,6 +473,6 @@ class SliderTest {
         assertEquals(model.keys.keys, skin.keys.keys)
         assertEquals(model.keys.keys.filter { !it.covered }.toSet(), skin.closed!!.keys.keys)
         assertNull(skin.closed.closed)
-        assertEquals(7, skin.layers.size)
+        assertEquals(10, skin.layers.size)
     }
 }

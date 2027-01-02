@@ -33,6 +33,17 @@ private const val FORMAT = 2
 /** They are on the edges of a phone, so a picture of its front can do without them. */
 private val EDGE_KEYS = setOf(Key.POWER, Key.VOLUME_UP, Key.VOLUME_DOWN, Key.REWIND, Key.PLAY, Key.FORWARD, Key.CAMERA)
 
+/** Keys of a slide phone that stand out at the side of the lower part, beside the upper one. In the other pictures they are
+ *  where they belong while the phone stands still; these are for its movement. */
+class SidePart<T>(
+    /** The keys alone. */
+    val keys: T,
+    /** The same while they are held. */
+    val pressed: T,
+    /** What [Skin.idle] shows there without them. */
+    val behind: T,
+)
+
 /** A skin package: a manifest, skin.json, and its pictures. The format is described in
  *  docs/design/README.md. */
 class Skin(
@@ -52,19 +63,21 @@ class Skin(
     val keys: Map<Key, Rect>,
     /** A slide phone while it is closed; then this is the open one. Null if the skin does not show it. */
     val closed: Skin? = null,
+    /** Only of a closed phone. */
+    val side: SidePart<Layer>? = null,
 ) {
     val builtIn get() = BUILT_IN_SKINS.values.any { id in it }
 
     /** The picture in `file` fills `area`. */
     class Layer(val file: String, val area: Rect)
 
-    val layers: List<Layer> get() = listOfNotNull(idle, pressed, overlay, lit) + closed?.layers.orEmpty()
+    val layers: List<Layer> get() = listOfNotNull(idle, pressed, overlay, lit, side?.keys, side?.pressed, side?.behind) + closed?.layers.orEmpty()
 }
 
 /** A skin with its pictures decoded, ready to draw. */
 class LoadedSkin(
     val skin: Skin, val idle: ImageBitmap, val pressed: ImageBitmap?, val overlay: ImageBitmap?, val lit: ImageBitmap?,
-    val closed: LoadedSkin? = null,
+    val closed: LoadedSkin? = null, val side: SidePart<ImageBitmap>? = null,
 )
 
 /** A skin that the user wants to add. */
@@ -145,6 +158,8 @@ fun readManifest(text: String, model: Model): Pair<Skin?, List<String>> {
         val pressed = layer("pressed")
         val overlay = layer("overlay")
         val lit = layer("lit")
+        val side = if (state != "closed.") emptyList() else listOf("side", "side_pressed", "behind_side").mapNotNull(::layer)
+        if (side.size in 1..2) bad += "${state}side"
 
         val areas = json["keys"] as? JsonObject
         missing.clear() // what a closed phone covers counts when it is open
@@ -163,7 +178,7 @@ fun readManifest(text: String, model: Model): Pair<Skin?, List<String>> {
             if (screen != null && closed.screen != screen) bad += "closed.screen"
         }
         if (idle == null || screen == null) return null
-        return Skin(id, name, text("author"), text("license"), text("version"), front.size, screen, idle, pressed, overlay, lit, keys, closed)
+        return Skin(id, name, text("author"), text("license"), text("version"), front.size, screen, idle, pressed, overlay, lit, keys, closed, side.takeIf { it.size == 3 }?.let { (keys, pressed, behind) -> SidePart(keys, pressed, behind) })
     }
     val states = json["states"] as? JsonObject
     val skin = if (format < 2) front(json, "", null) else {

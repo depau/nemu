@@ -26,7 +26,7 @@ Nemu's data folder. `Skin.kt` reads and checks both.
 | `models` | The phones that the skin fits, for example `["RM-561"]`. |
 | `size` | Width and height of the front, in skin units. |
 | `screen` | The area of the LCD. All areas are `[x, y, width, height]` in skin units, inside the front. |
-| `layers` | `idle`; `overlay`, drawn over the LCD; `pressed`, drawn over everything, clipped to a held key. Each has a `file` and may have an `area`; without one it fills the front. Only `idle` is needed. |
+| `layers` | `idle`; `overlay`, drawn over the LCD; `pressed`, drawn over everything, clipped to a held key; for the side of a closed [slide phone](#slide-phones) three more. Each has a `file` and may have an `area`; without one it fills the front. Only `idle` is needed. |
 | `keys` | The touch area of each key by its name: `soft_left`, `soft_right`, `call`, `end`, `up`, `down`, `left`, `right`, `centre`, `0` to `9`, `star`, `hash`. Keys at the edges, such as `power`, `volume_up` and `camera`, can be missing. |
 | `optional` | Keys that the skin leaves out on purpose. For the RM-561 only `end` can be one. |
 
@@ -54,6 +54,11 @@ do not stand at the top level, but in `states.open` and in `states.closed`, with
   way a fast finger went.
 - While the phone slides, the lower half of the open picture goes up behind the closed one. So `closed` is transparent
   outside the phone.
+- Some keys of the lower part can stand out beside the upper one, such as volume and camera. For those, `closed` can have
+  three more layers, all of them or none: `side`, only these keys; `side_pressed`, the same while they are held, both
+  transparent around the keys; and `behind_side`, what `idle` shows in this area without them. They are used while the
+  phone slides: the keys go with the lower part, over the edge of the upper one. Everywhere else the keys are drawn as
+  usual, in `idle` and `pressed` of both states. Without these layers they fade from one place to the other.
 - A skin of format 1 also works for such a phone, but always looks the same.
 
 A second face, large keys, is a layout in the app and not a package. It
@@ -63,7 +68,8 @@ fits every display, and it is what the app shows when a skin cannot be loaded.
 fill the viewBox from 0,0), `screen`, `screen_glare`, and every `key_*` without
 its prefix, except `key_dpad`. That is the bounding box of a whole group, so the
 artwork of a key must stay inside its touch region. Otherwise the region in the
-app grows. For a slide phone it gets the drawing of the closed one too.
+app grows. For a slide phone it gets the drawing of the closed one too. A group `side` around keys in that one
+makes the three layers for the side.
 
 ## Geometry
 

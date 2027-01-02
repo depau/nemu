@@ -55,9 +55,10 @@ class FileSkins(private val added: String, private val model: Model) : Skins {
     private suspend fun load(skin: Skin): LoadedSkin = coroutineScope {
         // All at the same time: nothing is on the screen before they are there.
         val closed = async { skin.closed?.let { load(it) } }
+        val side = async { skin.side?.let { SidePart(picture(skin, it.keys), picture(skin, it.pressed), picture(skin, it.behind)) } }
         val (idle, pressed, overlay, lit) = listOf(skin.idle, skin.pressed, skin.overlay, skin.lit)
             .map { layer -> async { layer?.let { picture(skin, it) } } }.awaitAll()
-        LoadedSkin(skin, idle!!, pressed, overlay, lit, closed.await())
+        LoadedSkin(skin, idle!!, pressed, overlay, lit, closed.await(), side.await())
     }
 
     override suspend fun preview(skin: Skin, width: Int): ImageBitmap = withContext(slow) {

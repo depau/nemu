@@ -204,29 +204,31 @@
       <rect x="2" y="538" width="54" height="84" rx="12" fill="url(#pressed_shadow)" />
     </g>
   </g>
-  <g id="key_volume_up">
-    <rect x="454" y="200" width="28" height="66" fill="#000" fill-opacity="0" />
-    <rect x="468" y="208" width="12" height="50" rx="5" fill="#9d292c" stroke="#e48574" stroke-width="1" />
-    <path d="M470 232H478" fill="none" stroke="#efeadb" stroke-width="1.4" />
-    <path d="M474 228V236" fill="none" stroke="#efeadb" stroke-width="1.4" />
-    <g opacity="0">
-      <rect x="456" y="202" width="24" height="62" rx="12" fill="url(#pressed_shadow)" />
+  <g id="side">
+    <g id="key_volume_up">
+      <rect x="454" y="200" width="28" height="66" fill="#000" fill-opacity="0" />
+      <rect x="468" y="208" width="12" height="50" rx="5" fill="#9d292c" stroke="#e48574" stroke-width="1" />
+      <path d="M470 232H478" fill="none" stroke="#efeadb" stroke-width="1.4" />
+      <path d="M474 228V236" fill="none" stroke="#efeadb" stroke-width="1.4" />
+      <g opacity="0">
+        <rect x="456" y="202" width="24" height="62" rx="12" fill="url(#pressed_shadow)" />
+      </g>
     </g>
-  </g>
-  <g id="key_volume_down">
-    <rect x="454" y="290" width="28" height="66" fill="#000" fill-opacity="0" />
-    <rect x="468" y="298" width="12" height="50" rx="5" fill="#9d292c" stroke="#e48574" stroke-width="1" />
-    <path d="M470 322H478" fill="none" stroke="#efeadb" stroke-width="1.4" />
-    <g opacity="0">
-      <rect x="456" y="292" width="24" height="62" rx="12" fill="url(#pressed_shadow)" />
+    <g id="key_volume_down">
+      <rect x="454" y="290" width="28" height="66" fill="#000" fill-opacity="0" />
+      <rect x="468" y="298" width="12" height="50" rx="5" fill="#9d292c" stroke="#e48574" stroke-width="1" />
+      <path d="M470 322H478" fill="none" stroke="#efeadb" stroke-width="1.4" />
+      <g opacity="0">
+        <rect x="456" y="292" width="24" height="62" rx="12" fill="url(#pressed_shadow)" />
+      </g>
     </g>
-  </g>
-  <g id="key_camera">
-    <rect x="454" y="551" width="28" height="66" fill="#000" fill-opacity="0" />
-    <rect x="468" y="559" width="12" height="50" rx="5" fill="#9d292c" stroke="#e48574" stroke-width="1" />
-    <rect x="470" y="575" width="8" height="15" rx="2" fill="#efeadb" />
-    <g opacity="0">
-      <rect x="456" y="553" width="24" height="62" rx="12" fill="url(#pressed_shadow)" />
+    <g id="key_camera">
+      <rect x="454" y="551" width="28" height="66" fill="#000" fill-opacity="0" />
+      <rect x="468" y="559" width="12" height="50" rx="5" fill="#9d292c" stroke="#e48574" stroke-width="1" />
+      <rect x="470" y="575" width="8" height="15" rx="2" fill="#efeadb" />
+      <g opacity="0">
+        <rect x="456" y="553" width="24" height="62" rx="12" fill="url(#pressed_shadow)" />
+      </g>
     </g>
   </g>
 </svg>

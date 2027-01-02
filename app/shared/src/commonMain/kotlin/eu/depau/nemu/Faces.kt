@@ -36,6 +36,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.FilterQuality
@@ -43,9 +44,11 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.PointerId
@@ -74,6 +77,8 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -280,10 +285,10 @@ fun SkinFace(
         content = {
             // Each layer is a node of its own, so that a new picture on the display draws only that.
             Spacer(Modifier.drawBehind { lower(loaded, slider.at, if (keypad.blocked) Dimmed else null) })
-            Spacer(Modifier.drawBehind { closed?.let { upper(it, slider.at, if (keypad.blocked) Dimmed else null) } })
+            Spacer(Modifier.drawBehind { closed?.let { upper(it, slider.at, slide, keypad.held, if (keypad.blocked) Dimmed else null) } })
             Spacer(Modifier.isDisplay().drawBehind { lcd(phone) })
             Spacer(Modifier.drawBehind { shown.overlay?.takeIf { !phone.status.dark }?.let { picture(it) } })
-            Spacer(Modifier.drawBehind { pressed(shown, keypad.held) })
+            Spacer(Modifier.drawBehind { pressed(shown, keypad.held, slide, slider) })
             Spacer(Modifier.drawBehind { if (phone.status.keyLight) light(loaded, slider.at) })
             Spacer(Modifier.drawBehind { closed?.lit?.takeIf { phone.status.keyLight && slider.at > 0 }?.let { picture(it) } })
             Box(Modifier.swipe(keypad).wheel(keypad), content = sign)
@@ -325,16 +330,28 @@ private class Slide(open: Skin, private val shown: Skin) {
     private val closed = open.closed
     val way = if (closed == null) 0f else open.size.height - closed.size.height
 
+    /** The lower end of the upper part. */
+    val edge = (closed ?: open).size.height
+
     /** These keys are on the lower part: they are elsewhere on the closed phone, or it covers them. */
     private val lower = if (closed == null) emptySet() else open.keys.filter { (key, area) -> closed.keys[key] != area }.keys
 
     /** How far this key is from its place in [shown], seen from the upper part. */
     fun lower(key: Key, slid: Float) = if (key !in lower) 0f else if (shown === closed) (1 - slid) * way else -slid * way
 
+    /** The closed phone has no such key: the upper part is over it, as far as it reaches. */
+    fun covered(key: Key) = key in lower && key !in closed!!.keys
+
+    /** The closed phone has this key in the layer for the side, which shows it while the slide is on its way. */
+    fun atSide(key: Key, slid: Float): Boolean {
+        val area = closed?.side?.keys?.area ?: return false
+        return slid > 0 && slid < 1 && key in lower && closed.keys[key]?.overlaps(area) == true
+    }
+
     /** Between two keys there is none: that is better than the wrong one. */
     fun keyAt(at: Offset, slid: Float): Key? = shown.keys.entries.find { (key, area) ->
         area.contains(at - Offset(0f, lower(key, slid))) &&
-            (slid == 0f || key !in lower || key in closed!!.keys || at.y >= closed.size.height) // not through the upper part
+            (slid == 0f || !covered(key) || at.y >= edge) // not through the upper part
     }?.key
 }
 
@@ -386,16 +403,43 @@ private fun DrawScope.lower(loaded: LoadedSkin, slid: Float, filter: ColorFilter
     val middle = heightIn(idle, closed.size.height / 2)
     clipRect(top = middle) { translate(top = -slid * travel(loaded.skin, closed, idle)) { picture(loaded.idle, filter = filter) } }
     // One row more: the closed one may begin a row later.
-    clipRect(bottom = middle + 1) { picture(loaded.idle, filter = filter) }
+    if (closed.side == null) clipRect(bottom = middle + 1) { picture(loaded.idle, filter = filter) }
 }
 
-/** The closed phone. Keys at the side of the lower part are elsewhere in the two pictures: those fade. */
-private fun DrawScope.upper(closed: LoadedSkin, slid: Float, filter: ColorFilter?) {
+/** The closed phone. Keys at the side of the lower part are elsewhere in the two pictures: they move in a layer of their own,
+ *  and without one they fade. */
+private fun DrawScope.upper(closed: LoadedSkin, slid: Float, slide: Slide, held: Set<Key>, filter: ColorFilter?) {
     if (slid == 0f) return
     if (slid == 1f) return picture(closed.idle, filter = filter)
+    closed.side?.let { return upper(closed, it, (1 - slid) * slide.way, held.filter { key -> slide.atSide(key, slid) }, filter) }
     val middle = heightIn(closed.skin.idle, closed.skin.size.height / 2)
     clipRect(bottom = middle) { picture(closed.idle, slid, filter) }
     clipRect(top = middle) { picture(closed.idle, filter = filter) }
+}
+
+/** The closed phone without its keys at the side, and then those, [down] units of the front below their place. */
+private fun DrawScope.upper(closed: LoadedSkin, side: SidePart<ImageBitmap>, down: Float, held: List<Key>, filter: ColorFilter?) {
+    val idle = closed.skin.idle.area
+    val layers = closed.skin.side!!
+    val x = size.width / idle.width
+    val y = size.height / idle.height
+    fun Rect.here() = Rect((left - idle.left) * x, (top - idle.top) * y, (right - idle.left) * x, (bottom - idle.top) * y)
+    fun part(image: ImageBitmap, area: Rect) = withTransform({
+        translate(area.left, area.top)
+        scale(area.width / image.width, area.height / image.height, Offset.Zero)
+    }) { drawImage(image, dstSize = IntSize(image.width, image.height), colorFilter = filter, filterQuality = FilterQuality.Medium) }
+
+    // Only the pixels that it fills, so that the two pictures meet without a line. A hair more or less is none.
+    val behind = layers.behind.area.here()
+    fun inside(how: ClipOp, draw: DrawScope.() -> Unit) =
+        clipRect(ceil(behind.left - 0.01f), ceil(behind.top - 0.01f), floor(behind.right + 0.01f), floor(behind.bottom + 0.01f), how, draw)
+    inside(ClipOp.Difference) { picture(closed.idle, filter = filter) }
+    inside(ClipOp.Intersect) { part(side.behind, behind) }
+    translate(top = down * y) {
+        val pressed = Path().apply { for (key in held) addRect(closed.skin.keys.getValue(key).here()) }
+        clipPath(pressed, ClipOp.Difference) { part(side.keys, layers.keys.area.here()) }
+        if (held.isNotEmpty()) clipPath(pressed) { part(side.pressed, layers.pressed.area.here()) }
+    }
 }
 
 /** The light of the keys of the open phone, as far as they look out. */
@@ -413,16 +457,20 @@ private fun DrawScope.travel(open: Skin, closed: Skin, layer: Skin.Layer) =
     (open.size.height - closed.size.height) * size.height / layer.area.height
 
 /** `this` is the whole front. */
-private fun DrawScope.pressed(loaded: LoadedSkin, held: Set<Key>) {
+private fun DrawScope.pressed(loaded: LoadedSkin, held: Set<Key>, slide: Slide, slider: Slider) {
     val image = loaded.pressed ?: return
     val scale = size.width / loaded.skin.size.width
     val area = loaded.skin.pressed!!.area
     for (key in held) {
-        val r = loaded.skin.keys[key] ?: continue
-        clipRect(r.left * scale, r.top * scale, r.right * scale, r.bottom * scale) {
+        if (slide.atSide(key, slider.at)) continue // [upper] draws it
+        val down = slide.lower(key, slider.at)
+        val r = (loaded.skin.keys[key] ?: continue).translate(0f, down)
+        // What the upper part covers is not seen.
+        val top = if (down != 0f && slide.covered(key)) max(r.top, slide.edge) else r.top
+        if (top < r.bottom) clipRect(r.left * scale, top * scale, r.right * scale, r.bottom * scale) {
             drawImage(
                 image,
-                dstOffset = IntOffset((area.left * scale).roundToInt(), (area.top * scale).roundToInt()),
+                dstOffset = IntOffset((area.left * scale).roundToInt(), ((area.top + down) * scale).roundToInt()),
                 dstSize = IntSize((area.width * scale).roundToInt(), (area.height * scale).roundToInt()),
                 filterQuality = FilterQuality.Medium,
             )

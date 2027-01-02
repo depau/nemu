@@ -56,6 +56,12 @@ class ManifestTest {
             assertEquals(listOf("Test is damaged: skin.json has no valid closed.$field."), read("{\"open\": ${state(keys)}, \"closed\": $moved}").second)
         }
         assertEquals(1, read("{\"open\": ${state(few)}, \"closed\": ${state(keys)}}").second.size)
+
+        // The keys at the side are three pictures or none.
+        fun side(vararg names: String) = state(few).replace("\"idle.png\"}", "\"idle.png\"}" + names.joinToString("") { ", \"$it\": {\"file\": \"$it.png\", \"area\": [90, 60, 10, 30]}" })
+        val whole = read("{\"open\": ${state(keys)}, \"closed\": ${side("side", "side_pressed", "behind_side")}}")
+        assertEquals("behind_side.png", assertNotNull(whole.first?.closed?.side).behind.file)
+        assertEquals(listOf("Test is damaged: skin.json has no valid closed.side."), read("{\"open\": ${state(keys)}, \"closed\": ${side("side")}}").second)
     }
 
     @Test fun rubbishIsNotASkin() {
