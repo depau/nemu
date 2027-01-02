@@ -1,0 +1,121 @@
+// Nokia 6300 (RM-217). The format: README.md in this folder.
+//
+// "drawing" is Nokia's Service Schematics RM-217, version 3.0, 2007-06-29, with the page; "manual" is the service
+// manual of RM-217 and RM-222, level 1 and 2. "mcusw 07.30" means read in the retail rm217__07.30.mcusw, "in a run"
+// the same program in Nemu. Copied from the 5300, which has the same chips, unless a line says otherwise.
+model "RM-217" format=1 family="rap" name="Nokia 6300" {
+    component "firmware" {
+        program-va 0xF0100000 evidence="H"
+        fake-sim #true evidence="M"            // 07.30 gets to its home screen with Nemu's card, in a run; the 5300's 07.20 with this one
+        started-after-ms 9000 evidence="M"     // 07.30 is at its first question after 5 s, in a run
+        // The sound code looks for its program in the boot loader's table of images, and stops without it.
+        loader-images "UPDAPP" evidence="H"    // mcusw the 5300's 07.20, and in a run
+        lock-server 1 evidence="I"             // it asks at its start
+        synthetic-drm-key #false
+    }
+
+    // RAPGSM v1.1 (drawing, page 5).
+    component "cpu" {
+        clock-hz 235000000 evidence="I"  // the 2700's; the 5300's boot loader names 235.2 MHz
+        // 96 MHz. the 5300's 07.20 accepts that, 112, 117.6, 121.6 and 124.8 MHz (0xF0A9D416), and stops at 0. Bit 0 of
+        // the first is "the clock is on", for infrared (0xF0A7D500). Which speed it really is, is not known.
+        clock-ratio 0x511 0x0 evidence="I"
+    }
+
+    // ---- Memory ----
+
+    // D3000, "COMBO 256M NOR + 128M SDRAM" in one case (drawing, page 5).
+    component "nor-flash" evidence="H" size=0x2000000 {
+        // the 5300's 07.20 knows Samsung's 0x2204, 0x2208, 0x22FE and 0x2600 (0xF08A2918). Only with 0x22FE it counts in
+        // blocks of 64 KB, 8 KB in the last one (0xF08A24EC), and the file system in the content file has such blocks.
+        // With another one it finds no files there, in a run.
+        manufacturer-id 0x00EC evidence="M"
+        device-id 0x22FE evidence="H"
+        erase-block-size 0x10000
+        command-set "amd"                      // what its driver sends, in a run
+    }
+    // The drawing says 128 Mbit, 16 MB, and the program's own memory ends at 0xD8EC9240, within them. But with
+    // 16 MB it stops at once, for Nemu's boot loader lays out the memory in another way than Nokia's: the 5300's 07.20 wants
+    // 0xECA000 bytes from a full megabyte on, and 256 KB for the DSP (0xF08B2806), next to its page tables.
+    component "sdram" size=0x2000000 evidence="I" {
+        base 0x18000000 evidence="H"  // in runs
+    }
+
+    // ---- Off-chip parts ----
+
+    // 240 x 320 (manual); DCS commands, in a run.
+    component "lcd" width=240 height=320 evidence="H" {
+        controller "mipi-dcs"
+        // Not known. the 5300's 07.20 has 17 panels (0xF0D55940). Eight of them, xx 80 22 to xx 87 22, have the same start
+        // sequence, which is also that of any other panel.
+        panel-id 0x01 0x80 0x22 evidence="I"
+        byte-time-ns 100 evidence="I"  // the 2700's
+        tearing-pin 0x19               // TE, GenIO25 (drawing, page 5; mcusw the 5300's 07.20, 0xF08A7DEA)
+    }
+
+    // Drawing, pages 5 and 7; every key was pressed in a run. There ROW0 to 5 are GenIO32 to 37 and COL0 to 3 are GenIO39 to 42.
+    component "keypad" evidence="H" {
+        row-pins 0x27 0x28 0x29 0x2A
+        column-pins 0x20 0x21 0x22 0x23 0x24 0x25
+        keys \
+            "soft_left"   "left"        "soft_right"  "up" \
+            "call"        "right"       "end"         "down" \
+            "1"           "2"           "3"           "centre" \
+            "4"           "5"           "6"           "volume_down" \
+            "7"           "8"           "9"           "volume_up" \
+            "star"        "0"           "hash"        ""
+    }
+
+    // Retu 3.02 (drawing, page 3). It takes the place of AVILMA.
+    component "avilma" evidence="H" {
+        chip-id 0x0280 evidence="I"  // the 2700's; the 5300's 07.20 is content with it
+        irq-pin 0x4A evidence="M"    // in a run
+        power-key "power"            // S2403 on PwrOnX (drawing, page 3); in a run it opens the profiles and switches off
+    }
+    // Tahvo 5.2 (drawing, page 4), in the place of BETTY. Its PWM300 dims the display's light and GenOut3 switches
+    // that of the keys; the 5300's 07.20 writes the registers that the 2700 does.
+    component "betty" evidence="H" {
+        chip-id 0x0B00 evidence="I"  // the 2700's; the 5300's 07.20 is content with it
+        irq-pin 0x4B evidence="M"    // in a run
+    }
+
+    // BL-4C (manual). The values are those of the 5300.
+    component "battery" evidence="M" {
+        // The 2700's: 3.73, 3.76, 3.81 and 3.90 V. In a run the 5300's 07.20 shows one to four bars for them.
+        voltage-adc 506
+        lower-voltage-adc 440 451 471
+        // 75 kOhm in the battery, against 120 kOhm at 2.5 V (R2201; drawing, page 3). the 5300's 07.20 makes 830 mAh of it
+        // (0xF0A73F6A), and the battery has 820 to 890.
+        type-adc 729 evidence="H"
+        // 25 degrees: an NTC of 47 kOhm, R2417, against 100 kOhm, R2200 (drawing, page 3).
+        temperature-adc 327 evidence="M"
+    }
+
+    // BlueCore4, "BC4-ROM1.0RDL" (drawing, page 6), on the pins of the 2700's BCM2048 (page 5).
+    component "bcm2048" evidence="H" {
+        manufacturer-id 0x20 evidence="M"  // the 5300's 07.20 takes 0x20 to 0x2F as CSR (0xF0A9CD06)
+        version-id 0x12 evidence="I"  // the 2700's
+        reset-pin 0x40
+        wake-pin 0x1D  // BTWAKE, GenIO29 (drawing, pages 5 and 6)
+        host-wake-pin 0x43
+        cts-pin 0x45
+    }
+
+    // 2 megapixels (manual), 1600 x 1200 on its display, in a run. Behind the D3300, called HWA (drawing, page 8).
+    component "camera" evidence="H" {
+        address 0x10 evidence="H"  // in a run
+        width 1600
+        height 1200
+        processor "d3300"
+    }
+    // microSD. "SD_PUSH", GenIO6 (drawing, page 5); high = card in, and the gallery shows it (the 5300's 07.20,
+    // 0xF093C894, and in a run).
+    component "card-slot" evidence="H" {
+        detect-pin 0x06
+    }
+    component "headset" evidence="M" {
+        detect-pin 0x00  // "AVPlugDet", GenIO0 (drawing, pages 2 and 5; mcusw the 5300's 07.20, 0xF096AB56)
+    }
+    component "vibra" evidence="M"  // M2100 on VibraP and VibraN of Retu (drawing, page 3)
+    component "usb" evidence="H"    // Tahvo's D+ and D- (drawing, page 4); the controller is the 2700's (the 5300's 07.20, 0xF0A88FAC)
+}
