@@ -69,7 +69,7 @@ With a scratch pyusb client \[H\]:
 ### 3.6 What was not reachable
 
 - The **A (Memory card)** drive enumerates empty \[H\] — no card is inserted in this phone.
-- `getfilesystemstatus`, `nokiasetlights`, `nokiadisplayoutput`, `nokiadisplaytest`, `getdisplaystatus` are not supported \[H\].
+- `getfilesystemstatus`, `nokiasetlights`, `nokiadisplayoutput`, `nokiadisplaytest`, `getdisplaystatus` are not supported \[H\]. Correction, 2027-01-02: for `getfilesystemstatus` gammu says so itself and does not ask the phone.
 - The vendor ACM (3.1) and interfaces 13/14 remain unexplained.
 - No OBEX access to system files: the FTP UUID serves only the gallery \[H\].
 
@@ -146,7 +146,7 @@ Wire exchange for a folder listing (channel 1, ep 0x03/0x83; the others identica
 | `connection = dku2phonet` | "device doesn't exist" — wants a ussp-style device node \[H\] |
 | OBEX CONNECT with pcsuite/push/sync Target UUIDs | `C0`/`CC` — only the FTP UUID (or no Target) is accepted \[H\] |
 | OBEX GET folder-listing with Name header | `C0` bad request — Type-only, or SETPATH first \[H\] |
-| `getfilesystemstatus`, display/lights control commands | not supported by this firmware \[H\] |
+| `getfilesystemstatus`, display/lights control commands | not supported \[H\]; the first one by gammu, which does not ask the phone |
 
 Linux alone reached the system filesystem end to end. If era-tools (MobiMB, Oxygen Phone Manager II) are ever run against the emulator, the FBUS resource 0x6D service above is what they will talk to \[I\].
 
