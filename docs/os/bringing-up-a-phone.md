@@ -240,7 +240,7 @@ What we expect to be new for each phone [I: from [the chips of the generations p
 
 | Phone | Likely new |
 |---|---|
-| 6300 | little against the 5300: the keys, the pins, the panel, the memory |
+| 6300 | done: the camera chip and the radio were new, see its [notes](../re/rm217-notes.md) |
 | 5130 | little against the 2700: the keys, the sound chip, the panel. It was so: [what came of it](../re/rm495-notes.md) |
 | 5310 | done, see its [notes](../re/rm303-notes.md) |
 

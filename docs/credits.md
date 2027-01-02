@@ -409,6 +409,12 @@ No code of these projects is in Nemu. What it knows from them is named where it 
 - Licence: copyright Nokia, all rights reserved
 - What: the chips, pins, keys and battery in `models/rm303.kdl`. Only facts, no drawing or text
 
+### Nokia's service documents of the 6300
+
+- Link: https://archive.org/download/Nokia_Service_Documents/, `6300 6300b RM-217 RM-222.zip`, visited 2027-01-02
+- Licence: copyright Nokia, all rights reserved
+- What: the chips, pins, keys and battery in `models/rm217.kdl`. Only facts, no drawing or text
+
 ### Videos of a real Nokia 5310 that starts
 
 - Toca GabyChannel: https://www.youtube.com/watch?v=Em9JpTsxKfo; danielboyzyt: https://www.youtube.com/watch?v=yJp8NsHIgcY; both visited 2027-01-02
@@ -486,6 +492,21 @@ No code of these projects is in Nemu. What it knows from them is named where it 
 - Link: https://github.com/libwbxml/libwbxml
 - Licence: LGPL-2.1-or-later
 - What: its `wbxml2xml` read the pages that the gateway makes, as a check. It is not in Nemu
+
+### Nokia 6300 skin references
+
+- Visited: 2027-01-01
+- Nokia, *6300 RM-217 / 6300b RM-222 Service Manual Level 1 & 2*, approved 4.0, 12 September 2007: https://www.s-manuals.com/phone/nokia_6300 and https://www.s-manuals.com/pdf/phone/nokia/nokia_6300_rm-217,_6300b_rm-222_service_manual-1,2_v4.0.pdf
+- Nokia, *6300b User Guide*, “Keys and parts”, printed p. 10: https://www.fido.ca/cms/pdf/en/userguides/6300_en.pdf
+- Licence: copyright Nokia, all rights reserved; assembly and control facts only, no drawings copied
+- Mobile Phone Museum: https://www.mobilephonemuseum.com/phone-detail/nokia-6300 and https://static-mpm-optimized.s3.eu-west-2.amazonaws.com/1ab1daed-97ab-4908-a5bc-95dacbcfbd2c_large.png
+- Licence: no open licence or photographer stated; all rights reserved
+- The Nokia Collection: https://nokiacollection.com/phone/nokia-6300/ and https://nokiacollection.com/img/phones/nokia-6300/886-630.webp
+- Licence: photographs credited to The Nokia Collection, CC-BY-4.0 as stated there
+- GSMArena: https://www.gsmarena.com/nokia_6300-1800.php
+- Licence: copyright GSMArena, no open licence stated
+- What: steel/black case, rectangular keypad, framed navigation key and front proportions for the independently drawn `docs/design/rm217.svg`; individual evidence and uncertainties are in `docs/design/rm217.md`
+- Legends: Liberation Sans Regular (OFL-1.1); public-domain wordmark source already credited for `nhm5.svg`
 
 ### Nokia 5310 XpressMusic skin references
 
