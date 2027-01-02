@@ -20,9 +20,8 @@
 //!   `C1;1-1;<tid>;P;1;;;` confirms one message, and leaves the premium delivery address
 //!   out, so the library goes straight to done without paying anyone.
 //! - The library then waits for the `S1` that says the purchase went through. Its parser
-//!   drops whatever comes while it is not waiting for one, so pushing it again and again
-//!   cannot interfere with anything else: one is put behind the phone's mail after every
-//!   turn, until the library takes one.
+//!   drops whatever comes while it is not waiting for one, so one comes after the other,
+//!   from the confirmation on, until the library takes one.
 //! - `mpg N1;…` comes next: the game has asked for its rights, and the `S1` already
 //!   granted them. That ends the conversation, and its user hears once that a game was
 //!   unlocked. Nothing needs to be answered, but the service heard it, so the phone is
@@ -37,7 +36,7 @@ use std::path::Path;
 
 use nemu_gsm::text::{Sent, Text};
 
-use super::mail::{put, Content, Message, time, BOX, FROM_ONE, WAITING};
+use super::mail::{files, put, Content, Message, time, BOX, FROM_ONE, WAITING};
 use super::Description;
 
 /// Whose games these ask: an SMS service of Nokia's, from the days that the games were
@@ -51,12 +50,20 @@ pub(super) const SELLER: &str = "0004567";
 const TID: &str = "nemu";
 /// That the phone shows as the price: base64, as the request carries it. "Free".
 const FREE: &str = "RnJlZQ==";
-/// How often the end can be pushed while the library gets there. Its poller waits about
-/// two minutes; this covers it with margin, as long as the phone takes its mail in fewer
-/// turns than that.
-const PUSHED: usize = 40;
-/// What the phone's user hears once, when a game was unlocked.
-const NOTICE: &str = "The game is unlocked.";
+/// How often the library waits for the end of the purchase: about one push for every turn
+/// of the phone's mail, while its poller keeps asking for two minutes.
+const PUSHED: usize = 120;
+
+/// What Nemu did with a game that asked to be bought, for the user to hear once.
+#[derive(Debug, PartialEq)]
+pub(super) enum Event {
+    /// It asked, and was answered: its user has only the phone's own dialog to go by.
+    Answered,
+    /// Its rights came, so it is playable now.
+    Unlocked,
+    /// No end of the purchase was heard in time; asking again is all that is left.
+    Failed,
+}
 
 /// What the library of one phone wrote, and what it needs back.
 ///
@@ -65,10 +72,11 @@ const NOTICE: &str = "The game is unlocked.";
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct Games {
     /// The purchase that is going on: where its answers go, what its `S1` says it is of,
-    /// and how many pushes of the end are left. It waits while the library catches up.
+    /// and how many pushes of the end are left, by the turns of this phone's mail. It
+    /// waits while the library catches up, and is over when the last push came back.
     buying: Option<Buying>,
-    /// A game was unlocked: the phone's user should hear of it once.
-    unlocked: bool,
+    /// What the phone's user should hear once, of its game that asked to be bought.
+    event: Option<Event>,
 }
 
 /// One purchase, between the price question and the rights of the game.
@@ -79,6 +87,9 @@ struct Buying {
     /// What the registration of the price question said, without which the library takes
     /// no `S1`. The phone made it when it began asking.
     reg: String,
+    /// The price was accepted, so the end of the purchase is on its way, and its pushes
+    /// are counted.
+    sold: bool,
     /// How many pushes of the end are left.
     pushed: usize,
 }
@@ -120,12 +131,22 @@ impl Games {
         Some(done)
     }
 
-    /// One more push of the end of the purchase, if it still needs one: the phone has not
-    /// asked for its rights yet, and its inbox can take more.
+    /// One more push of the end of the purchase, if it still needs one: the price is
+    /// accepted, and the phone has not asked for its rights yet. It waits while anything
+    /// else does for the phone, so its end is on its own in front of the library.
     pub(super) fn pushes(&mut self, dir: &Path) -> bool {
         let Some(buying) = &mut self.buying else { return false };
         if buying.pushed == 0 {
+            if !buying.sold {
+                return false; // its user may still take the phone's own offer
+            }
+            // The library does not want it any more; another purchase may still.
+            self.buying = None;
+            self.event.get_or_insert(Event::Failed);
             return false;
+        }
+        if !files(&dir.join(BOX)).is_empty() {
+            return false; // whatever sits there is dropped by the library without a trace
         }
         // A poller of the library asks for this every few seconds for two minutes; each
         // push is for its next ask, and those that come too early are dropped by the
@@ -142,17 +163,14 @@ impl Games {
     /// the phone is told the question went out, as the service heard it.
     fn finished(&mut self) -> Option<bool> {
         self.buying = None;
-        self.unlocked = true;
+        self.event = Some(Event::Unlocked);
         Some(true)
     }
 
-    /// What the user of the phone should hear once, or nothing. It is asked after every
-    /// turn of the phone, and said only once.
-    pub(super) fn notice(&mut self) -> Option<&'static str> {
-        self.unlocked.then(|| {
-            self.unlocked = false;
-            NOTICE
-        })
+    /// What the user of the phone should hear once, of the game that asked. It is asked
+    /// after every turn of the phone, and said only once.
+    pub(super) fn take_event(&mut self) -> Option<Event> {
+        self.event.take()
     }
 
     /// The answer to the price question, as the service gave it, with what the pushes
@@ -160,16 +178,23 @@ impl Games {
     fn begin(&mut self, fields: &[&str]) -> Vec<String> {
         let port = fields.get(9).and_then(|p| p.parse().ok()).unwrap_or(DEFAULT_PORT);
         let reg = fields.get(6).copied().filter(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_digit())).unwrap_or("");
-        self.buying = Some(Buying { port, reg: reg.into(), pushed: PUSHED });
+        // One purchase at a time: a new question from another game replaces the one that
+        // never finished, however far its pushes went. Its user is told of a new purchase
+        // only: the poller of the library asks one question many times over.
+        let fresh = self.buying.is_none();
+        self.buying = Some(Buying { port, reg: reg.into(), sold: false, pushed: 0 }); // none before the price is accepted
+        if fresh {
+            self.event.get_or_insert(Event::Answered);
+        }
         vec![format!("I1;1-1;{TID};0;;;;[F;{FREE};P;;]")]
     }
 
-    /// The answer to the confirmation of the price, and the first push of the end behind
-    /// it: the library has its port open from its first question on, and this is what
-    /// tells it the message was sent. The pushes cannot come too early: until the
-    /// confirmation lands, the library drops them.
+    /// The answer to the confirmation of the price. From now on the library waits for the
+    /// end of the purchase, and [`Games::pushes`] has one for it.
     fn sold(&mut self) -> Vec<String> {
-        if self.buying.is_some() { vec![format!("C1;1-1;{TID};P;1;;;")] } else { vec![] }
+        let Some(buying) = &mut self.buying else { return vec![] };
+        (buying.sold, buying.pushed) = (true, PUSHED);
+        vec![format!("C1;1-1;{TID};P;1;;;")]
     }
 
 }

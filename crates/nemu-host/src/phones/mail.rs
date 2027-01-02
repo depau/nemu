@@ -68,8 +68,6 @@ const LOOK: Duration = Duration::from_secs(1);
 /// The cause "memory capacity exceeded", and when to try again.
 const FULL: u8 = 22;
 const TRY_AGAIN: Duration = Duration::from_secs(60);
-/// The questions of a game within this time are about one purchase.
-const PURCHASE_TAKES: Duration = Duration::from_secs(180);
 
 /// The numbers for the phone with this id, in the order in which they are tried: 6 digits, the first
 /// one 2 to 8. No emergency number begins like that, and 700,000 are enough that two phones of
@@ -305,7 +303,7 @@ impl Message {
 }
 
 /// The messages in a folder, the oldest first. The name of each says who sent it.
-fn files(folder: &Path) -> Vec<PathBuf> {
+pub(super) fn files(folder: &Path) -> Vec<PathBuf> {
     let files = fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path());
     let mut files: Vec<_> = files.filter(|f| f.extension().is_some_and(|e| e == "json")).collect();
     files.sort();
@@ -461,9 +459,6 @@ pub(crate) struct Mail {
     calls: Calls,
     /// The games that this phone buys and Nemu answers, see [`Games`].
     games: Games,
-    /// When a game asked last, and whether the user should hear of it.
-    asked: Option<Instant>,
-    asks: bool,
 }
 
 impl Drop for Mail {
@@ -497,8 +492,6 @@ impl Mail {
             outbox_look: Instant::now(),
             resent: HashMap::new(),
             games: Games::default(),
-            asked: None,
-            asks: false,
         })
     }
 
@@ -523,9 +516,6 @@ impl Mail {
         if let Some(range) = range {
             self.sync(range);
         }
-        // One more push of a purchase's end, after everything else: no harm if it comes
-        // before the library could take it, only wasted if the phone already has one.
-        self.games.pushes(&self.dir);
         let exists = |number: &str| self.phones.iter().any(|p| p.number == number) || self.folder.with_number(number).is_some();
         self.calls.step(cell, &self.number, exists);
         let ended: Vec<_> = self.calls.ended().collect();
@@ -545,6 +535,8 @@ impl Mail {
             self.look = Instant::now() + LOOK;
             multimedia::offer(&self.folder, &self.dir);
             let Some(file) = files(&self.dir.join(BOX)).into_iter().next() else {
+                // Only now: what a game still has to hear before the end of its purchase has arrived.
+                self.games.pushes(&self.dir);
                 return;
             };
             match Message::read(&file) {
@@ -562,14 +554,17 @@ impl Mail {
         &mut self.calls
     }
 
-    /// What the user of the phone should hear once, if anything: a game asks to be bought, or is unlocked.
+    /// What the user of the phone should hear once, if anything: what came of a game that
+    /// asked to be bought.
     pub fn told(&mut self) -> Option<String> {
-        let asks = std::mem::take(&mut self.asks);
-        if let Some(unlocked) = self.games.notice() {
-            self.asked = None;
-            return Some(unlocked.into());
-        }
-        asks.then(|| "A game asks to be bought. Nemu answers.".into())
+        Some(
+            match self.games.take_event()? {
+                games::Event::Answered => "A game asks to be bought. Nemu answers.",
+                games::Event::Unlocked => "The game is unlocked.",
+                games::Event::Failed => "The game was not unlocked. Try again.",
+            }
+            .into(),
+        )
     }
 
     /// The phone has the message with its settings.
@@ -640,8 +635,6 @@ impl Mail {
         // no server left to send them to. Their answer goes into the phone's own box.
         if read(&self.dir).is_some_and(|d| games::unlocks(&d)) {
             if let Some(answer) = self.games.asks(&sent, &self.dir) {
-                self.asks |= answer && self.asked.is_none_or(|t| t.elapsed() > PURCHASE_TAKES);
-                self.asked = Some(Instant::now());
                 return (Some(answer), true);
             }
         }
@@ -1119,6 +1112,14 @@ mod tests {
         phones.add("RM-561", None, None, name, BUILT_IN).unwrap()
     }
 
+    /// The phone takes what waits in its box, as it does over the cell when its host
+    /// tells it that a text came.
+    fn takes(of: &mut Mail, temp: &Temp, id: &str) {
+        for file in files(&dir(temp, id).join(BOX)) {
+            of.arrived(Ok(()), &file, &Message::read(&file).unwrap());
+        }
+    }
+
     /// Two centres, one process, the same key: a tune crosses as it is, and the sender hears of it
     /// only when the other phone got it. A number that both had is settled by the shared rule.
     #[test]
@@ -1548,19 +1549,29 @@ mod tests {
         assert_eq!(answers[0].read_header().port, Some(1820), "it answers on the library's own port");
         assert_eq!(box_of_a()[0].from, "0004567");
 
-        // The user took the offer: the answer says the text will cost nothing, and the
-        // end of the purchase is pushed after every step of the phone's mail, until the
-        // library asks whether the rights are there: they are, and nothing goes out.
+        // No end of the purchase goes out until its user has taken the offer: however
+        // often the library is given one, it drops them all.
+        assert_eq!(of_a.told().as_deref(), Some("A game asks to be bought. Nemu answers."));
+        for _ in 0..100 {
+            assert!(!of_a.games.pushes(&dir(&temp, &a)), "its user has not accepted the price yet");
+        }
+        assert_eq!(of_a.told(), None, "a purchase that never ends says nothing yet");
+        // The user took the offer: the answer says the text will cost nothing, and one
+        // end of the purchase follows for every time the library asks for one, until it
+        // asks whether the rights are there: they are, and nothing goes out.
         assert_eq!(buy!("mpg C1;nemu;F;P;"), Some(true));
         assert_eq!(says(&texts(box_of_a())[1]), "C1;1-1;nemu;P;1;;;");
         let reg_of = |t: &Text| says(t).split(';').nth(4).unwrap().to_string();
-        of_a.games.pushes(&dir(&temp, &a));
-        assert_eq!(reg_of(&texts(box_of_a())[2]), "85669", "the push is of this purchase");
+        takes(&mut of_a, &temp, &a);
+        assert!(of_a.games.pushes(&dir(&temp, &a)));
+        assert_eq!(reg_of(&texts(box_of_a())[0]), "85669", "the push is of this purchase");
         for _ in 0..4 {
-            assert!(of_a.games.pushes(&dir(&temp, &a)));
+            assert!(!of_a.games.pushes(&dir(&temp, &a)), "its last end still waits for the library");
+            takes(&mut of_a, &temp, &a);
+            assert!(of_a.games.pushes(&dir(&temp, &a)), "and the library having taken it, another comes");
         }
-        assert_eq!(texts(box_of_a()).len(), 7, "the price, the confirmation, and five pushes");
         assert_eq!(buy!("mpg N1;0;cid:21463@content.nokia.com;nemu112;"), Some(true), "the service heard the rights question");
+        takes(&mut of_a, &temp, &a);
         assert!(!of_a.games.pushes(&dir(&temp, &a)), "the purchase is over, and so is the pushing");
         assert!(!of_a.games.pushes(&dir(&temp, &a)), "turning again does not push either");
         assert_eq!(of_a.told().as_deref(), Some("The game is unlocked."));
@@ -1568,7 +1579,6 @@ mod tests {
 
         // Anything else that the phone writes there is not a purchase: it goes as any
         // other text of its would, and no answer is put behind it.
-        assert_eq!(texts(box_of_a()).len(), 7);
         let before = box_of_a().len();
         assert_eq!(buy!("mpg X1;anything"), Some(false), "it is not answered, nor does it reach anyone");
         assert_eq!(box_of_a().len(), before);
@@ -1607,6 +1617,29 @@ mod tests {
         assert_eq!(states(&b), HashSet::from(["Hello A arrived".to_owned()]));
         phones.erase(&b).unwrap();
         assert!(states(&b).is_empty());
+    }
+
+    /// Nothing else may wait for the phone when the end of its purchase is pushed: the
+    /// library of the games drops whatever comes while it is not asking for one, so a box
+    /// of ends that came early is what kept a real phone waiting for its game for ever.
+    #[test]
+    fn the_end_of_a_purchase_waits_until_nothing_else_does() {
+        let temp = Temp::new("games-waits");
+        let phones = phones(&temp);
+        let a = add(&phones, "A");
+        let mut of_a = mail(&phones, &a);
+        macro_rules! buy {
+            ($text:literal) => { of_a.accept(sent(games::PURCHASE, $text, None).remove(0)) };
+        }
+        // The price is taken, but its answers still wait in the box: no end may join them.
+        buy!("mpg I1;001;01;001;01;en;cid:21463@content.nokia.com;85669;;Nokia2700c-2%2F09.95;1820;004400001409174;001010101300139;");
+        buy!("mpg C1;nemu;F;P;");
+        assert!(!of_a.games.pushes(&dir(&temp, &a)), "the answers are still in the way");
+        takes(&mut of_a, &temp, &a);
+        assert!(of_a.games.pushes(&dir(&temp, &a)), "nothing else waits now");
+        assert!(!of_a.games.pushes(&dir(&temp, &a)), "not while its own end waits in the box");
+        takes(&mut of_a, &temp, &a);
+        assert!(of_a.games.pushes(&dir(&temp, &a)), "the library having taken it, another comes");
     }
 
     /// The answers need the setting on, and it is on for every phone that has not turned
@@ -1650,7 +1683,10 @@ mod tests {
         // could have more than one asking at once, and the later one is what is answered.
         let again = "mpg I1;001;01;001;01;en;cid:21463@content.nokia.com;85669;;Nokia2700c-2%2F09.95;1830;004400001409174;001010101300139;";
         ask(&mut of_a, again);
-        of_a.games.pushes(&dir(&temp, &a));
+        assert!(!of_a.games.pushes(&dir(&temp, &a)), "the new price has not been taken yet");
+        ask(&mut of_a, "mpg C1;nemu;F;P;");
+        takes(&mut of_a, &temp, &a);
+        assert!(of_a.games.pushes(&dir(&temp, &a)));
         let last = files(&dir(&temp, &a).join(BOX)).into_iter().map(|f| Message::read(&f).unwrap()).find_map(|m| match m.content {
             Content::Text(t, _) if String::from_utf8_lossy(t.content()).starts_with("S1;") => Some(t),
             _ => None,
