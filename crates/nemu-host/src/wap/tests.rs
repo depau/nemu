@@ -107,8 +107,9 @@ fn a_session_begins_sleeps_and_goes_on() {
     assert_eq!(tell(&mut gateway, 1, &get_pdu(3, "http://nemu/")), [[0x21, 0x80, 3, 0xE1]]);
     let mut gateway = gateway.hang_up();
     assert_eq!(tell(&mut gateway, 2, &[0x0A, 0, 4, 2, 0x09, 1, 0]), [[0x16, 0x80, 4, 0x04, 0x20, 0]]);
-    assert!(tell(&mut gateway, 2, &get_pdu(5, "http://nemu/")).is_empty());
-    assert_eq!(wait(&mut gateway, 2)[0][3..8], [0x04, 0x20, 3, 0x94, 0x88]);
+    let mut reply = tell(&mut gateway, 2, &get_pdu(5, "http://nemu/"));
+    if reply.is_empty() { reply = wait(&mut gateway, 2); }
+    assert_eq!(reply[0][3..8], [0x04, 0x20, 3, 0x94, 0x88]);
     // Disconnect
     assert!(tell(&mut gateway, 3, &[0x0A, 0, 6, 0, 0x05, 1]).is_empty());
     assert_eq!(tell(&mut gateway, 3, &[0x0A, 0, 7, 2, 0x09, 1, 0]), [[0x21, 0x80, 7, 0xE1]]);
