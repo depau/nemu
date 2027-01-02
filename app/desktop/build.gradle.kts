@@ -84,6 +84,9 @@ nucleus.application {
         macOS {
             iconFile = icons.resolve("icon.icns")
             bundleID = if (nightly) "eu.depau.nemu.nightly" else "eu.depau.nemu"
+            // Nemu.app, "Nemu" in the Dock and the app menu. The phones stay in the folder "nemu".
+            packageName = if (nightly) "Nemu Nightly" else "Nemu"
+            dmg { title = packageName }
             // Apple wants no version below 1.
             packageVersion = "1" + packaged.removePrefix("0")
             infoPlist {
