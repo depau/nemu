@@ -70,6 +70,7 @@ Pins 0 to 0x1F are GPIO bank 0, 0x20 to 0x3F bank 1, 0x40 to 0x4F bank 2. "Must"
 | `headset` | `detect-pin`, on bank 0 or 1: low = a plug is in the socket; can be left out, but then the phone may not notice that the headset is gone |
 | `camera` | `address` on I2C, `width` and `height` as it is mounted, lying (640x480 to 4000x4000, multiples of 4). `record-version`: 20 for firmware that does not know version 30 of the tuning record, which Nemu writes otherwise. `processor`: `"d3300"` if that chip is between the sensor and the phone; then `address` is that of the chip. The sensor is Nemu's own and shows what the camera of the device sees |
 | `stw5210`, `tlv320dac33` | `address` on I2C, `irq-pin`: the audio converter between the DSP and the headset, on phones where the music for a headset goes through it |
+| `tea5760` | `address`: the FM radio on I2C |
 | `tea5761` | none: the FM radio on the bus of `avilma` and `betty` |
 | `usb`, `vibra` | none |
 

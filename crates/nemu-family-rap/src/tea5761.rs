@@ -12,6 +12,9 @@
 //! | 5 | the divider after a search |
 //! | 6 | bits 9 to 15 = the counter for the middle frequency, 0x37 is right (0xF098533E); bits 4 to 7 = how strong the station is; bit 3 = locked; bit 2 = stereo |
 //!
+//! The TEA5760 of the 6300 is the same on I2C, without numbers: 16 bytes to read, registers 2 to 7, 0 and 1, and 7 to
+//! write, the mask, 3, 4 and 7 (Linux's tea5761.c, and 07.30 in a run) \[H\].
+//!
 //! The phone tunes in steps of 100 kHz, so a station can be 50 kHz beside it. Stations and sound are as with the other radio, see [`crate::tuner`].
 
 use std::collections::BTreeMap;
@@ -67,8 +70,8 @@ fn khz(divider: u16, above: bool) -> u32 {
 }
 
 impl Tea5761 {
-    pub(crate) fn install(regs: &mut Registers) {
-        regs.extend([((DEVICE, 0), 0x102B), ((DEVICE, CHIP), 0x5761)]);
+    pub(crate) fn install(regs: &mut Registers, chip: u16) {
+        regs.extend([((DEVICE, 0), 0x102B), ((DEVICE, CHIP), chip)]);
     }
 
     pub(crate) fn is_in(regs: &Registers) -> bool {
@@ -162,7 +165,7 @@ mod tests {
         for control in [ON, ON | ABOVE] {
             let above = control & ABOVE != 0;
             let (mut regs, mut radio, mut now) = (Registers::new(), Tea5761::default(), 0);
-            Tea5761::install(&mut regs);
+            Tea5761::install(&mut regs, 0x5761);
             radio.stations = [89_300, 101_250, 60_000].map(|khz| Station { khz, name: String::new() }).into();
             assert_eq!((radio.read(&mut regs, 1), radio.plays(&regs)), (0x5761, None));
             radio.write(&mut regs, CONTROL, control, now, HZ);

@@ -116,6 +116,9 @@ model "RM-217" format=1 family="rap" name="Nokia 6300" {
     component "headset" evidence="M" {
         detect-pin 0x00  // "AVPlugDet", GenIO0 (drawing, pages 2 and 5; mcusw the 5300's 07.20, 0xF096AB56)
     }
+    component "tea5760" evidence="H" {  // FM radio, TEA5760UK (drawing, page 6)
+        address 0x11 evidence="M"  // in a run
+    }
     component "vibra" evidence="M"  // M2100 on VibraP and VibraN of Retu (drawing, page 3)
     component "usb" evidence="H"    // Tahvo's D+ and D- (drawing, page 4); the controller is the 2700's (the 5300's 07.20, 0xF0A88FAC)
 }

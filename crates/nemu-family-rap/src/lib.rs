@@ -776,6 +776,7 @@ impl PhysBus {
                     state: i2c.clone(),
                     timers: timers.clone(),
                     intc: intc.clone(),
+                    cbus: cbus.clone(),
                     log: log.clone(),
                 }),
                 // Clock control: bit 0 of 0x20032D80 = ready [M, lori47 models it].

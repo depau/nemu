@@ -37,7 +37,7 @@ use std::sync::{Arc, Mutex};
 
 use nemu_core::{Component, Width};
 
-use crate::{camera::Sensor, converter, tuner::Tuner, intc::IntcState, note, Board, MmioLog, TimersState};
+use crate::{camera::Sensor, cbus::CbusState, converter, tuner::Tuner, intc::IntcState, note, Board, MmioLog, TimersState};
 
 pub(crate) const BASE: u32 = 0x2003_2200;
 /// Interrupt line \[M, registered at 0xF0480FC4\].
@@ -80,6 +80,9 @@ const START: u32 = 0x01;
 const STOP: u32 = 0x02;
 const TRANSMIT: u32 = 0x200;
 const ENABLE: u32 = 0x8000;
+
+/// A chip whose registers are with those of CBUS. What is here are only the bytes of a transfer.
+const TEA5760: &str = "tea5760";
 
 /// One transfer, from a start condition to the next stop or start.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -157,6 +160,7 @@ impl Target {
     /// Byte `n` of a transfer.
     fn write(&mut self, n: usize, byte: u8) {
         match &mut self.chip {
+            Chip::Small { regs, .. } if *self.name == *TEA5760 => regs[n % 256] = byte,
             Chip::Small { pointer, .. } if n == 0 => *pointer = byte,
             Chip::Small { pointer, regs } => {
                 regs[usize::from(*pointer)] = byte;
@@ -208,7 +212,8 @@ impl I2cState {
         let sensor = board.camera.iter().map(|c| Target { name: "camera".into(), address: c.address, chip: Chip::Sensor(if c.d3300 { Sensor::behind_d3300(c.size) } else { Sensor::new(c.size) }) });
         let tuner = board.tuner.iter().map(|t| Target { name: "tuner".into(), address: t.address, chip: Chip::Tuner(Tuner::new(board.hz).into()) });
         let converter = board.converter.iter().map(|c| Target { name: c.kind.into(), address: c.address, chip: Chip::Small { pointer: 0, regs: [0; 256] } });
-        Self { targets: targets.chain(sensor).chain(tuner).chain(converter).collect(), nack_time: board.hz.micros(NACK_TIME), ..Self::default() }
+        let radio = board.tea5760.iter().map(|&address| Target { name: TEA5760.into(), address, chip: Chip::Small { pointer: 0, regs: [0; 256] } });
+        Self { targets: targets.chain(sensor).chain(tuner).chain(converter).chain(radio).collect(), nack_time: board.hz.micros(NACK_TIME), ..Self::default() }
     }
 
     pub(crate) fn sensor(&self) -> Option<&Sensor> {
@@ -225,6 +230,19 @@ impl I2cState {
             Chip::Small { regs, .. } if converter::KINDS.contains(&&*t.name) => Some(regs),
             _ => None,
         })
+    }
+
+    /// Between the bytes of the TEA5760 and its registers: before the first one that is read, and after the last one that
+    /// is written.
+    fn exchange(&mut self, offset: u32, value: u32, cbus: &Mutex<CbusState>) {
+        let Some(target) = self.targets.iter_mut().find(|t| *t.name == *TEA5760) else { return };
+        let Chip::Small { pointer, regs } = &mut target.chip else { return };
+        if offset == CON && value & (START | TRANSMIT) == START && self.regs[SA as usize / 4] as u16 == target.address {
+            *pointer = 0;
+            regs[..16].copy_from_slice(&cbus.lock().unwrap().read_tea5760());
+        } else if offset == DATA && self.left == 0 && self.transfers.last().is_some_and(|t| !t.read && t.target == target.address && t.bytes.len() == 7) {
+            cbus.lock().unwrap().write_tea5760(regs[..7].try_into().unwrap());
+        }
     }
 
     fn irq(&self) -> bool {
@@ -344,6 +362,7 @@ pub(crate) struct RapI2c {
     pub state: Arc<Mutex<I2cState>>,
     pub timers: Arc<Mutex<TimersState>>,
     pub intc: Arc<Mutex<IntcState>>,
+    pub cbus: Arc<Mutex<CbusState>>,
     pub log: MmioLog,
 }
 
@@ -362,6 +381,7 @@ impl Component for RapI2c {
         }
         let mut s = self.state.lock().unwrap();
         s.write(offset, value, self.timers.lock().unwrap().now);
+        s.exchange(offset, value, &self.cbus);
         self.intc.lock().unwrap().set_line(IRQ, s.irq());
     }
 
@@ -385,6 +405,7 @@ mod tests {
             state: Arc::new(Mutex::new(I2cState::new(&Board::rm561()))),
             timers: Default::default(),
             intc: intc.clone(),
+            cbus: Default::default(),
             log: Default::default(),
         };
         RapIntc::new(intc.clone(), &MmioLog::default()).write(0x0C, IRQ, Width::Word); // enable the line
@@ -438,6 +459,32 @@ mod tests {
             assert_eq!(tx.len(), left);
         }
         assert_eq!((c.read(STAT, Width::Word) & (BUSY | DONE), c.read(CON, Width::Word) & STOP), (DONE, 0));
+    }
+
+    /// As the 6300's 07.30 does it: 7 bytes to write, 16 to read.
+    #[test]
+    fn a_tea5760_is_the_radio_of_cbus_in_another_order() {
+        let (mut c, intc) = controller();
+        let board = Board { tea5760: Some(0x11), ..Board::rm561() };
+        c.cbus = Arc::new(Mutex::new(CbusState::new(&board)));
+        *c.state.lock().unwrap() = I2cState { log: true, ..I2cState::new(&board) };
+        init(&mut c);
+        let mut transfer = |control: u32, mut tx: Vec<u8>, count: u32| {
+            c.write(CON, ENABLE, Width::Word);
+            begin(&mut c, 0x11, count, control | START);
+            while service(&mut c, &intc, &mut tx) & DONE == 0 {}
+            let con = c.read(CON, Width::Word);
+            c.write(CON, con | STOP, Width::Word);
+            c.write(STAT, DONE, Width::Word);
+            (c.state.lock().unwrap().transfers.last().unwrap().bytes.clone(), c.cbus.lock().unwrap().plays())
+        };
+        assert_eq!(transfer(0, vec![], 16).0[12..], [0x10, 0x2B, 0x57, 0x60]);
+        // on, and 89.3 MHz with the oscillator below it
+        let divider = ((89_300 - 225) * 1000 / 8192u32) as u16;
+        let [high, low] = divider.to_be_bytes();
+        transfer(TRANSMIT, vec![0, high, low, 0x40, 0, 0, 0], 7);
+        let (bytes, plays) = transfer(0, vec![], 16);
+        assert_eq!((&bytes[2..6], plays.is_some()), (&[high, low, 0x40, 0][..], true));
     }
 
     #[test]

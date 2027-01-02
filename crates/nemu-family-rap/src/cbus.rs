@@ -273,8 +273,8 @@ impl CbusState {
 
     pub(crate) fn new(board: &Board) -> Self {
         let mut regs = BTreeMap::new();
-        if board.tea5761 {
-            Tea5761::install(&mut regs);
+        if board.tea5761 || board.tea5760.is_some() {
+            Tea5761::install(&mut regs, if board.tea5761 { 0x5761 } else { 0x5760 });
         }
         CbusState { hz: board.hz, chips: board.power.clone(), full: true, regs, ..Default::default() }
     }
@@ -442,6 +442,23 @@ impl CbusState {
 
     pub(crate) fn has_headset_key(&self) -> bool {
         self.headset & HEADSET_KEY != 0
+    }
+
+    /// What the TEA5760 sends on I2C, see [`tea5761`].
+    pub(crate) fn read_tea5760(&mut self) -> [u8; 16] {
+        let mut bytes = [0; 16];
+        for (to, register) in bytes.chunks_exact_mut(2).zip([2, 3, 4, 5, 6, 7, 0, 1]) {
+            to.copy_from_slice(&self.radio.read(&mut self.regs, register).to_be_bytes());
+        }
+        bytes
+    }
+
+    /// The TEA5760 has got all its bytes on I2C.
+    pub(crate) fn write_tea5760(&mut self, [mask, rest @ ..]: [u8; 7]) {
+        // the control register first: it says on which side of the station the divider is
+        for (register, value) in [(2, [0, mask]), (4, [rest[2], rest[3]]), (3, [rest[0], rest[1]]), (7, [rest[4], rest[5]])] {
+            self.radio.write(&mut self.regs, register, u16::from_be_bytes(value), self.now, self.hz);
+        }
     }
 
     /// See [`crate::RapMachine::radio`].

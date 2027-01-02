@@ -20,8 +20,8 @@ const PAGE: u32 = 0x1000;
 pub const FIRMWARE_PARTS: [(&str, &str); 3] = [("Program", ".mcusw"), ("Languages", ".ppm_…"), ("Content", ".image_…")];
 
 /// The components that a profile of this family can have.
-const COMPONENTS: [&str; 21] = [
-    "firmware", "cpu", "nor-flash", "sdram", "lcd", "keypad", "avilma", "betty", "battery", "i2c-chip", "stw5210", "tlv320dac33", "bcm2048", "fm-radio", "tea5761", "headset", "vibra",
+const COMPONENTS: [&str; 22] = [
+    "firmware", "cpu", "nor-flash", "sdram", "lcd", "keypad", "avilma", "betty", "battery", "i2c-chip", "stw5210", "tlv320dac33", "bcm2048", "fm-radio", "tea5760", "tea5761", "headset", "vibra",
     "usb", "card-slot", "slider", "camera",
 ];
 
@@ -219,6 +219,8 @@ pub struct Board {
     pub(crate) tuner: Option<TunerChip>,
     /// The FM radio of CBUS.
     pub(crate) tea5761: bool,
+    /// The same on I2C, with this address.
+    pub(crate) tea5760: Option<u16>,
     pub(crate) converter: Option<ConverterChip>,
     /// The switch of the card slot is low only while a card goes in or out, see [`crate::RapMachine::insert_card`].
     pub(crate) card_rests_high: bool,
@@ -456,6 +458,17 @@ impl Board {
             }
             None => None,
         };
+        let tea5760 = match p.find("tea5760") {
+            Some(mut c) => {
+                let address = c.number("address", 0..=0x3FF)? as u16;
+                if i2c.iter().any(|other| other.address == address) {
+                    return error(c.line, format!("there are two I2C chips at the address 0x{address:X}"));
+                }
+                c.finish()?;
+                Some(address)
+            }
+            None => None,
+        };
         let (mut headset, mut headset_pin, mut plug) = (false, 0, 0);
         if let Some(mut c) = p.find("headset") {
             let line = c.line;
@@ -510,6 +523,7 @@ impl Board {
             i2c,
             tuner,
             tea5761,
+            tea5760,
             converter,
             card_rests_high,
             headset,
