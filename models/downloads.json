@@ -2236,6 +2236,18 @@
         }
       ]
     },
+    "RM-303": {
+      "note": "Only pages to look at: no file of theirs was opened in Nemu. What was used in Nemu on 2027-01-02 is 10.10.",
+      "suggested": [],
+      "versions": {
+        "10.10": {"date": "2009-03-23"}
+      },
+      "pages": [
+        {"address": "https://archive.org/details/rm-303-firmware", "label": "Internet Archive: \"RM-303.zip\", 1.4 GB, no account", "note": "Looked at on 2027-01-02, only its list."},
+        {"address": "https://archive.org/details/Nokia_BB5_firmwares", "label": "Internet Archive: \"5310 RM-303.zip\", 2.1 GB, free account", "note": "Looked at on 2027-01-02, only its list. The file for this phone is in the folder non-Symbian."}
+      ],
+      "sources": []
+    },
     "RM-495": {
       "note": "Suggested: Australia, blue and red, with Bounce Tales; India with Rally 3D; Indonesia; Arabic and French. Only 7.97 for Asia and the Pacific is known without an account. 0571940 was used in Nemu on 2027-01-01, the others only read.",
       "suggested": ["0571940 7.97", "0571939 7.97", "0571965 7.97", "0571955 7.97", "0581455 7.97"],
