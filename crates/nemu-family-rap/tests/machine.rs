@@ -767,6 +767,18 @@ fn nor_answers_the_samsung_driver() {
     assert_eq!(read(&mut m, 0x15_FFFC), 0x1111 & 0x3302, "only its own block");
 }
 
+/// As 0xFE000554 to 0xFE000598: something more urgent is written while a block is erased.
+#[test]
+fn nor_lets_the_samsung_driver_write_during_an_erase() {
+    let mut m = amd_machine(vec![record(0x15_FFFC, &[0x1111_1111]), record(0x16_0000, &[0x2222_2222])]);
+    let block = 0x16_0000;
+    nor_write(&mut m, &[(0xAAA, 0xAA), (0x554, 0x55), (block, 0x80), (0xAAA, 0xAA), (0x554, 0x55), (block, 0x30), (block, 0xB0)]);
+    assert_eq!(m.cpu.bus_mut().read16(block).unwrap() & 0x80, 0x80, "suspended, and not busy");
+    nor_write(&mut m, &[(0xAAA, 0xAA), (0x554, 0x55), (0x15_FFFC, 0xA0), (0x15_FFFC, 0x1100), (block, 0x30)]);
+    assert_eq!(m.cpu.bus_mut().read32(0x15_FFFC), Ok(0x1111_1100));
+    assert_eq!(m.cpu.bus_mut().read32(block), Ok(u32::MAX), "erased");
+}
+
 #[test]
 fn nor_refuses_a_half_command_of_the_samsung_driver() {
     let mut m = amd_machine(vec![]);

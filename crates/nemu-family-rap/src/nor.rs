@@ -28,7 +28,7 @@
 //! | after unlock, 0x90 | autoselect: reads answer with the ids |
 //! | after unlock, 0xA0 at the word, then data | program |
 //! | after unlock, 0x80, unlock again, 0x30 at the block | erase the block |
-//! | 0xD0 from nowhere | resume: the erase is already over (0xFE000BD0) |
+//! | 0xB0, then 0x30 | suspend the erase, and go on with it: it is already over (0xFE000554, 0xFE000584) |
 //! | 0x60, 0x60 at the block, 0x60 at its 0x84, then 0xF0 | the lock register;
 //!   accepted, locks stay unenforced |
 //! | after unlock, 0x25 at the buffer, n - 1, n words, 0x29 | program the
@@ -43,7 +43,7 @@
 //!
 //! Both drivers poll status bit 7 (ready), bits 1, 3, 4 and 5 (errors, mask
 //! 0x3A) and bit 6 (erase suspended). Errors and suspension are never reported,
-//! so the drivers never resume. The Intel driver's block locks are accepted
+//! so the Intel driver never resumes. The Intel driver's block locks are accepted
 //! but not enforced. The AMD set has no lock commands in its loader driver.
 //!
 //! Which set a chip talks is not part of a snapshot: the board names it, and
@@ -186,6 +186,11 @@ impl Nor {
             // (0xFE000C00 reset, 0xFE000702 unlock). Its erase, word program,
             // status and lock writes are the Intel ones below.
             (Cycle::Command, 0xF0) if self.set == CommandSet::Amd => {
+                status = false;
+                Cycle::Command
+            }
+            // An erase that was suspended for something else goes on (0xFE000584). It is over already.
+            (Cycle::Command, 0x30) if self.set == CommandSet::Amd => {
                 status = false;
                 Cycle::Command
             }
