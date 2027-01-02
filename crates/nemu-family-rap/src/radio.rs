@@ -10,7 +10,7 @@
 //! | 0x55, 0x57 | search the bands in the mask in byte 0: 3 = 900 and 1800 MHz, 0xC = the American ones. The second comes when the networks found are not the phone's own |
 //! | 0x56 | find the synchronisation burst on these channels, 40 entries of 4 bytes |
 //! | 0x11 | the same for one channel, bytes 6 and 7, while the phone listens to a cell. A phone that knew the cell before it had read its SIM card asks for it after 0x57, and waits without end \[H\]. With 3 in byte 0 it is a block of system information: bytes 4 and 5 are 0x8000 plus the frame it begins in, of 408. The 5300 asks so for type 13 if it has not got it while it read the others, and until then it does not try to send packets (0xF0319A3E) \[M, H\] |
-//! | 0x02 | receive a channel: bytes 7 and 8; bit 6 of byte 12 is a toggle |
+//! | 0x02 | receive a channel: bytes 7 and 8; bit 6 of byte 12 is a toggle. Bit 2: not at once, but in the frame in bytes 14 and 15, of 408. The 5300 looks so at one block of system information in between, while packets come, and goes back \[H\] |
 //! | 0x0F | measure these neighbours; the level of the cell is wanted too |
 //! | 0x03 | stop receiving |
 //! | 0x45 | read these groups of system information again: byte 2 |
@@ -57,6 +57,10 @@ const SACCH: u8 = 0x70;
 const SDCCH: u8 = 0x80;
 const PDCH: u8 = 0x91;
 
+/// A channel that begins in a given frame.
+const TIMED: u8 = 1 << 2;
+const INFORMATION: u16 = 1 << 15;
+
 /// Levels in dBm that the 2700 shows as 1 to 4 bars \[H\]: it changes between -80 and -85, -90 and
 /// -95, -95 and -100. At -105 there is no bar.
 const BARS: [i8; 4] = [-100, -95, -87, LEVEL];
@@ -79,7 +83,8 @@ pub(crate) struct Radio {
     /// When to tell the phone how many timeslots it gets blocks in. It waits for that before
     /// it takes any (0xF04EA5B0).
     slots: Option<u64>,
-    /// Failed synchronisations, one for each carrier in a search with no cell.
+    /// Failed synchronisations, one for each carrier in a search with no cell. With [`INFORMATION`]: a block of system
+    /// information with this group, kept here because a saved 2700 must stay as it is.
     failed: VecDeque<(u64, u16)>,
 }
 
@@ -159,6 +164,26 @@ impl Radio {
         self.cell.send_packet(packet);
     }
 
+    /// When the next frame with this number, of 408, begins.
+    fn start_of(&self, time: Time, frame: u16) -> Time {
+        let mut at = next_frame(time);
+        while frame_number(at) % 408 != u32::from(frame) % 408 {
+            at = next_frame(at);
+        }
+        at
+    }
+
+    /// When the block of system information is over that begins in this frame, of 408, and its group of 51 frames, of 8.
+    fn information_at(&self, time: Time, frame: u16) -> (u64, u16) {
+        let group = frame / 51 % 8;
+        (self.start_of(time, group * 51 + 6) * self.cycles, group)
+    }
+
+    fn information(&self, at: u64, group: u16) -> Vec<u8> {
+        let frame = frame_number(self.micros(at)) - 1;
+        received(BCCH, frame, &[&[0, 0], &self.cell.system_information(group.into())[..]].concat())
+    }
+
     fn report(&self) -> Vec<u8> {
         to_phone(0x83, &[0, 0, self.level as u8, self.level as u8, 0, 0, 0, 0])
     }
@@ -207,17 +232,24 @@ impl Radio {
                 Some(self.sync(time))
             }
             (0x11, [3, _, _, _, a, b, high, low, ..]) if [*high, *low] == ARFCN.to_be_bytes() => {
-                let (group, last) = (u32::from(u16::from_be_bytes([a & 0x7F, *b])) / 51 % 8, 5);
-                let mut at = next_frame(time);
-                while frame_number(at) % 408 != group * 51 + last {
-                    at = next_frame(at);
-                }
-                let block = self.cell.system_information(group);
-                Some((next_frame(at) * self.cycles, received(BCCH, frame_number(at), &[&[0, 0], &block[..]].concat())))
+                let (at, group) = self.information_at(time, u16::from_be_bytes([a & 0x7F, *b]));
+                Some((at, self.information(at, group)))
             }
             (0x11, [_, _, _, _, _, _, high, low, ..]) if [*high, *low] == ARFCN.to_be_bytes() => Some(self.sync(time)),
-            (0x02, [_, _, _, _, _, _, _, _, channel, _, _, _, toggle, ..]) => {
-                self.failed.clear();
+            // the phone stays where it is, and looks at the block in between
+            (0x02, [_, _, _, _, _, _, _, _, BCCH, _, _, _, toggle, _, a, b, ..]) if toggle & TIMED != 0 => {
+                let start = self.start_of(time, u16::from_be_bytes([*a, *b]));
+                let (at, group) = self.information_at(start, u16::from_be_bytes([*a, *b]));
+                self.failed.push_back((at, INFORMATION | group));
+                Some((start * self.cycles, to_phone(0x89, &[toggle >> 6 & 1])))
+            }
+            (0x02, [_, _, _, _, _, _, _, _, channel, _, _, _, toggle, _, a, b, ..]) => {
+                let soon = if toggle & TIMED != 0 {
+                    self.start_of(time, u16::from_be_bytes([*a, *b])) * self.cycles
+                } else {
+                    self.failed.clear();
+                    soon
+                };
                 self.cell.tune(time, match *channel {
                     BCCH => Tuned::Broadcast,
                     CCCH => Tuned::Common,
@@ -264,7 +296,10 @@ impl Radio {
     /// The next message for the phone, if one is due.
     pub fn due(&mut self, now: u64) -> Option<Vec<u8>> {
         if self.failed.front().is_some_and(|(at, _)| *at <= now) {
-            let (_, carrier) = self.failed.pop_front().unwrap();
+            let (at, carrier) = self.failed.pop_front().unwrap();
+            if carrier & INFORMATION != 0 {
+                return Some(self.information(at, carrier & !INFORMATION));
+            }
             return Some(failed_sync(frame_number(self.micros(now)), carrier));
         }
         if let Some((left @ 1.., at)) = &mut self.reports {
@@ -407,5 +442,25 @@ mod tests {
         assert_eq!(assignment[27..30], [0xA5, number >> 3, number << 5 | number % 26]);
         radio.hear(at, &from_phone(0x03, &[]));
         assert_eq!((at..at + 500 * frame).step_by(100_000).find_map(|now| radio.due(now)), None);
+    }
+
+    /// As the 5300 looks at type 13 between packets: to the broadcasts in frame 204, and back in frame 213.
+    #[test]
+    fn the_phone_looks_at_one_block_and_goes_back() {
+        let mut radio = Radio::new(Network::default(), HZ);
+        let frame = 60_000 / 13 * CYCLES;
+        let timed = |kind: u8, toggle: u8, frame: u8| {
+            let mut message = channel(kind, toggle | TIMED);
+            message[25] = frame;
+            message
+        };
+        radio.hear(0, &channel(PDCH, 0));
+        let (begins, answer) = radio.hear(0, &timed(BCCH, 0, 204)).unwrap();
+        assert_eq!((begins / frame, &answer[9..]), (204, &[0x89, 0][..]));
+        let (ends, answer) = radio.hear(begins, &timed(PDCH, 0x40, 213)).unwrap();
+        assert_eq!((ends / frame, &answer[9..]), (213, &[0x89, 1][..]));
+        let blocks: Vec<_> = (begins..ends).step_by(100_000).filter_map(|now| Some((now / frame, radio.due(now)?)).filter(|(_, m)| m[9..11] == [0x80, BCCH])).collect();
+        let [(at, block)] = &blocks[..] else { panic!("{blocks:02X?}") };
+        assert_eq!((*at, &block[20..23]), (210, &[0x01, 0x06, 0x00][..]));
     }
 }
