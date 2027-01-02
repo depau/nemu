@@ -97,7 +97,9 @@ model "RM-303" format=1 family="rap" name="Nokia 5310 XpressMusic" {
     }
 
     // 2 megapixels (manual). 10.10 finds the 2700's sensor at this address, in a run.
-    component "camera" address=0x10 width=1600 height=1200 evidence="M"
+    component "camera" address=0x10 width=1600 height=1200 evidence="M" {
+        record-version 20 evidence="H"    // 10.10 takes only 10 and 20 (0xF03A96D4)
+    }
 
     // BCM2048KUBGT (drawing, page 5), on the pins of the 2700's (page 4).
     component "bcm2048" evidence="M" {
@@ -116,7 +118,11 @@ model "RM-303" format=1 family="rap" name="Nokia 5310 XpressMusic" {
     }
     component "vibra" evidence="M"
     component "usb" evidence="M"
-    component "card-slot" evidence="M" {
-        detect-pin 0x2E    // the 5130's; 10.10 finds a card with it, in a run
+    component "card-slot" evidence="H" {
+        detect-pin 0x2E    // GenIO46 (drawing, page 4); 10.10 finds a card with it, in a run
+        // The drawing calls the switch "SW DELAY". When 10.10 starts with a low pin and no card, it takes the slot
+        // for a card that it cannot read and wants to format it; with a high pin it sees that the slot is
+        // empty (0xF035D128). So the switch is probably low only while a card moves.
+        rests-high #true evidence="I"
     }
 }

@@ -129,13 +129,57 @@ const REPEATED: [(usize, usize); 12] = [
 
 /// The tuning record for the sensor, for group 0x163 of the permanent settings, item 1. Its only block sets a
 /// register of the sensor to what it has: with none, the firmware refuses the record \[H\].
-pub(crate) fn record() -> Vec<u8> {
-    let mut r = vec![0; 0x40];
-    r[..4].copy_from_slice(&30u32.to_be_bytes()); // version
-    r[4..8].copy_from_slice(&0x40u32.to_be_bytes());
+///
+/// The 5310's 10.10 takes only the versions 10 and 20 \[H: 0xF03A96D4\]. Version 20 has a fixed size and a place for
+/// everything that the picture code wants to know \[M: the program, runs, and the shape of real ones\]. Nemu's sensor has
+/// clean colours and no lens, so its record says that nothing is to be corrected:
+///
+/// | Offset | Content |
+/// |---|---|
+/// | 0x3C to 0xDB, 0x69C to 0x6AB | numbers; 0x3FFFFFFF = not set |
+/// | 0xDC, 0x100 | two matrices for the colours, 0x4000 = 1 |
+/// | 0x128 | the lens, 300 places with a byte for each colour, 0x40 = as bright as the middle |
+/// | 0x5D8, 0x5DC | 40 and 30 \[I: copied from the real ones, meaning unknown\] |
+/// | 0x5E0 | gains for red and blue that make white from warm to cold light, 0x100 = 1 |
+/// | 0x658 | six factors, 0x100 = 1 |
+/// | 0x678 | black of each colour, of 1023. With 0 the exposure never settles |
+/// | 0x6AC | three steps of the exposure, of 2048 \[I\]. With 0 the picture stays black |
+/// | 0x6F4, 0x799 | lists of registers and values, which end with 0 |
+pub(crate) fn record(old: bool) -> Vec<u8> {
+    let mut r = vec![0; if old { 0x7EC } else { 0x40 }];
+    if old {
+        r[0x3B] = 1;
+        for unset in [0x3C..0x64, 0x74..0xB4, 0xB8..0xDC, 0x69C..0x6AC] {
+            r[unset].as_chunks_mut().0.fill(0x3FFF_FFFFu32.to_be_bytes());
+        }
+        for matrix in [0xDC, 0x100] {
+            for n in 0..3 {
+                r[matrix + 16 * n..][..4].copy_from_slice(&0x4000u32.to_be_bytes());
+            }
+        }
+        r[0x128..0x5D8].fill(0x40);
+        r[0x5DB] = 40;
+        r[0x5DF] = 30;
+        for (n, pair) in r[0x5E0..0x654].as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let red = 512 - 13 * n as u16; // times blue = 1
+            *pair = ((u32::from(red) << 16) + 0x1_0000 / u32::from(red)).to_be_bytes();
+        }
+        let black = u32::from(BLACK) * 4;
+        for (at, values) in [(0x658, &[0x100; 6][..]), (0x678, &[black; 4]), (0x6AC, &[512, 1024, 1536])] {
+            for (to, value) in r[at..].as_chunks_mut().0.iter_mut().zip(values) {
+                *to = value.to_be_bytes();
+            }
+        }
+    }
+    r[..4].copy_from_slice(&if old { 20u32 } else { 30 }.to_be_bytes()); // version
+    let length = r.len() as u32;
+    r[4..8].copy_from_slice(&length.to_be_bytes());
     let name = format!("NIMMIIIIRRFF{MAKER:02X}{MODEL:04X}{REVISION:02X}");
     r[8..][..name.len()].copy_from_slice(name.as_bytes());
     r[0x28..][..6].copy_from_slice(b"Nemu 1");
+    if old {
+        return r;
+    }
     r[0x34] = 1; // blocks
     r[0x3B] = 3; // block 0 has 3 bytes: register 0, value 0
     r

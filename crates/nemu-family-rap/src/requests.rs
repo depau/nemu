@@ -101,6 +101,9 @@ pub(crate) struct Requests {
     hardware: Vec<u8>,
     /// The phone has a camera, which needs a tuning record.
     camera: bool,
+    /// That record is of version 20. The profile says it, so it is not saved.
+    #[serde(skip)]
+    pub old_record: bool,
     /// There was a calibration when the phone started.
     pub calibrated: bool,
     /// A charger is plugged in. The phone hears of it only if it is calibrated.
@@ -213,7 +216,7 @@ impl Requests {
         let item = request.message.get(10..16);
         self.calibrated |= *resource == SETTINGS.0 && item == Some(&CALIBRATION) && body.starts_with(&[0x05, 0]);
         if *resource == SETTINGS.0 && body.starts_with(&[0x05, 0x11]) {
-            let (item, record) = if item == Some(&TUNING) { (TUNING, camera::record()) } else { (CALIBRATION, FACTORS.to_vec()) };
+            let (item, record) = if item == Some(&TUNING) { (TUNING, camera::record(self.old_record)) } else { (CALIBRATION, FACTORS.to_vec()) };
             let save = [&[0x02], &item[..], &(record.len() as u32).to_be_bytes(), &record].concat();
             self.open.push(Request::new(SETTINGS, &save, State::At(now + self.clock.hz.millis(DELAY))));
         }

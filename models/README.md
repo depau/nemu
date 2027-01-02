@@ -64,9 +64,9 @@ Pins 0 to 0x1F are GPIO bank 0, 0x20 to 0x3F bank 1, 0x40 to 0x4F bank 2. "Must"
 | `battery`, must | `voltage-adc`, `type-adc`, `temperature-adc`: what the ADC measures, 0 to 1023. `lower-voltage-adc`: the same for less than a full battery, from one bar up; `voltage-adc` is the full one. Without it the battery is always full |
 | `i2c-chip` | `address`, `reset-values`: pairs of a register and its value; the other registers are 0. Each needs an `id` |
 | `bcm2048` | `manufacturer-id`, `version-id`, `reset-pin`, `host-wake-pin`, `cts-pin`: Bluetooth |
-| `card-slot` | `detect-pin`: high = card in |
+| `card-slot` | `detect-pin`: high = card in. `rests-high`: `#true` if it is low only while a card goes in or out; `#false` if missing |
 | `headset` | `detect-pin`: low = a plug is in the socket; can be left out, but then the phone may not notice that the headset is gone |
-| `camera` | `address` on I2C, `width` and `height` as it is mounted, lying (640x480 to 4000x4000, multiples of 4). The sensor is Nemu's own and shows what the camera of the device sees |
+| `camera` | `address` on I2C, `width` and `height` as it is mounted, lying (640x480 to 4000x4000, multiples of 4). `record-version`: 20 for firmware that does not know version 30 of the tuning record, which Nemu writes otherwise. The sensor is Nemu's own and shows what the camera of the device sees |
 | `stw5210`, `tlv320dac33` | `address` on I2C, `irq-pin`: the audio converter between the DSP and the headset, on phones where the music for a headset goes through it |
 | `usb`, `vibra` | none |
 

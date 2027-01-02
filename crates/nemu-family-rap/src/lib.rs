@@ -397,6 +397,9 @@ impl Component for ResetRegister {
     }
 }
 
+/// How long a card takes past the switch of a slot that is low only then, in milliseconds \[I\].
+const CARD_PASSES: u64 = 200;
+
 const CLOCK_CONTROL: u32 = 0x2003_2D1C;
 /// This register and the next one say how fast the clock of the inner bus is. The boot program sets them, and
 /// that is Nokia's and not here; some firmware asks for it, others never read them. From 0xF034B7A0 in the
@@ -1033,6 +1036,8 @@ pub struct RapMachine {
     pins: Arc<Mutex<GpioState>>,
     tearing: Arc<Mutex<TearingState>>,
     charging: Rc<Cell<bool>>,
+    /// When a card that goes in or out has passed the switch, or 0.
+    card_passed: Rc<Cell<u64>>,
     snapshot_base: RefCell<std::sync::Weak<snapshot::FlashBase>>,
     /// IRQ exception entries performed by [`RapMachine::run`].
     pub irq_count: u64,
@@ -1124,6 +1129,8 @@ impl RapMachine {
         let tearing = Arc::new(Mutex::new(TearingState::new(board)));
         let pins = Arc::new(Mutex::new(GpioState::default()));
         let charging = Rc::new(Cell::new(false));
+        let card_passed = Rc::new(Cell::new(0));
+        keypad.lock().unwrap().set_card(board.card_rests_high, &mut intc.lock().unwrap());
         let camera = board.camera.as_ref().map(|c| Arc::new(Mutex::new(CameraState::new(c.size, board.hz))));
         let sim = Arc::new(Mutex::new(sim::SimState::new(board.hz)));
         let devices = Devices {
@@ -1164,7 +1171,7 @@ impl RapMachine {
         // Devices act and interrupts are checked once per counter tick. Register accesses in
         // between get the time from `Bus::set_time`.
         let (speed, stops) = (pace.clone(), reset.clone());
-        let charger_state = charging.clone();
+        let (charger_state, switch) = (charging.clone(), card_passed.clone());
         let (hz, tick) = (board.hz, board.hz.counter_tick());
         let poll = Rc::new(move |cpu: &mut Cpu<'static>| {
             cpu.poll_at = cpu.icount + speed.get().instructions(tick);
@@ -1214,6 +1221,10 @@ impl RapMachine {
             }
             let alarm = avilma.chip_read(cbus::AVILMA, 5);
             drop(avilma);
+            if (1..=now).contains(&switch.get()) {
+                switch.set(0);
+                keys.lock().unwrap().set_card(true, &mut lines.lock().unwrap());
+            }
             tearing_signal.lock().unwrap().poll(now, &mut lines.lock().unwrap());
             let mut i2c = i2c_bus.lock().unwrap();
             i2c.poll(now, &mut lines.lock().unwrap());
@@ -1295,7 +1306,7 @@ impl RapMachine {
         .unwrap();
         cpu.set_pc((board.program_va + layout.entry).into()).unwrap();
         let applications = secure_rom::Applications { crypt: layout.pa_crypt, esn: layout.pa_esn };
-        RapMachine { board: board.clone(), applications, cpu, mmio, intc, timers, i2c, cbus, bluetooth, dsp, lcd, keypad, mmc, sim, camera, usb, dma, udc, pins, tearing, charging, snapshot_base: Default::default(), irq_count: 0, secure_calls: Vec::new(), synthetic_drm_key: board.synthetic_drm_key, identity: Identity::default(), random: None, bus, pace, reset, faults, poll }
+        RapMachine { board: board.clone(), applications, cpu, mmio, intc, timers, i2c, cbus, bluetooth, dsp, lcd, keypad, mmc, sim, camera, usb, dma, udc, pins, tearing, charging, card_passed, snapshot_base: Default::default(), irq_count: 0, secure_calls: Vec::new(), synthetic_drm_key: board.synthetic_drm_key, identity: Identity::default(), random: None, bus, pace, reset, faults, poll }
     }
 
     /// What it was made from.
@@ -1554,7 +1565,7 @@ impl RapMachine {
             return Err(CardError::NoSlot);
         }
         self.mmc.lock().unwrap().insert(device, read_only)?;
-        self.keypad.lock().unwrap().set_card(true, &mut self.intc.lock().unwrap());
+        self.move_switch(true);
         Ok(())
     }
 
@@ -1562,8 +1573,17 @@ impl RapMachine {
     /// writing is lost. Before the next card goes in, let the phone run for a
     /// moment, or it may not notice the change; 0.2 s of its time were enough \[H\].
     pub fn remove_card(&mut self) -> Option<Box<dyn BlockDevice>> {
-        self.keypad.lock().unwrap().set_card(false, &mut self.intc.lock().unwrap());
+        self.move_switch(false);
         self.mmc.lock().unwrap().remove()
+    }
+
+    /// What the switch of the card slot says when a card has gone in or out.
+    fn move_switch(&self, card: bool) {
+        let passes = self.board.card_rests_high;
+        if passes {
+            self.card_passed.set(self.guest_time() + self.board.hz.millis(CARD_PASSES));
+        }
+        self.keypad.lock().unwrap().set_card(card && !passes, &mut self.intc.lock().unwrap());
     }
 
     /// Does the phone want pictures of the host's camera now? Never without a camera. It goes on

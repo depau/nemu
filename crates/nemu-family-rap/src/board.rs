@@ -144,6 +144,8 @@ pub(crate) struct BluetoothChip {
 /// The camera's sensor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CameraChip {
+    /// Its tuning record is of version 20, see [`crate::camera::record`].
+    pub old_record: bool,
     pub address: u16,
     /// Width and height as it is mounted, lying.
     pub size: [u16; 2],
@@ -190,6 +192,8 @@ pub struct Board {
     pub(crate) i2c: Vec<I2cChip>,
     pub(crate) tuner: Option<TunerChip>,
     pub(crate) converter: Option<ConverterChip>,
+    /// The switch of the card slot is low only while a card goes in or out, see [`crate::RapMachine::insert_card`].
+    pub(crate) card_rests_high: bool,
     /// It has a socket for a headset.
     pub headset: bool,
     /// The pin of the switch in that socket, as a bit of GPIO bank 1; 0 = not known.
@@ -299,8 +303,10 @@ impl Board {
         }
         let count = keys.len();
         c.finish()?;
+        let mut card_rests_high = false;
         let card = match p.find("card-slot") {
             Some(mut c) => {
+                card_rests_high = c.has("rests-high") && c.flag("rests-high")?;
                 let pin = 1 << (c.number("detect-pin", 0x20..=0x3F)? - 0x20);
                 c.finish()?;
                 Some(pin)
@@ -381,8 +387,9 @@ impl Board {
                 if size.iter().any(|n| n % 4 != 0) {
                     return error(c.line, "`width` and `height` of the camera must be multiples of 4");
                 }
+                let old_record = c.has("record-version") && c.number("record-version", 20..=20)? == 20;
                 c.finish()?;
-                Some(CameraChip { address, size })
+                Some(CameraChip { old_record, address, size })
             }
             None => None,
         };
@@ -442,6 +449,7 @@ impl Board {
             i2c,
             tuner,
             converter,
+            card_rests_high,
             headset,
             headset_pin,
             bluetooth,

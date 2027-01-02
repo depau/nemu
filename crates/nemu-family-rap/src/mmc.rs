@@ -305,6 +305,13 @@ pub(crate) fn snapshot_schema(tracer: &mut serde_reflection::Tracer) {
     tracer.trace_simple_type::<Saved>().unwrap();
 }
 
+impl Saved {
+    /// Has a card ever answered?
+    pub(crate) fn answered(&self) -> bool {
+        self.answer != [0; 8]
+    }
+}
+
 impl MmcState {
     pub(crate) fn snapshot(&self) -> Saved {
         let Self { regs, status, answer, card: _, transfer } = self;

@@ -155,7 +155,8 @@ impl RapMachine {
         let Self { board, applications: _, cpu, mmio: _, intc, timers, i2c, cbus,
             bluetooth, dsp, lcd, keypad, mmc, sim, camera, usb: _, dma, udc, pins,
             tearing, charging, snapshot_base, irq_count, secure_calls: _, synthetic_drm_key,
-            identity, random, bus, pace, reset, faults, poll: _ } = self;
+            // restoring moves the switch of the card slot anew
+            identity, random, bus, pace, reset, faults, poll: _, card_passed: _ } = self;
         let bus = bus.borrow();
         let PhysBus { nor, code_changes, remap, timers: _, cbus: _, windows,
             regs: _, last_fault, flash_changes } = &*bus;
@@ -228,6 +229,7 @@ impl Snapshot {
         *machine.i2c.lock().unwrap() = self.i2c.clone();
         *machine.cbus.lock().unwrap() = self.cbus.clone();
         *machine.dsp.lock().unwrap() = DspState::restore(&self.dsp, self.pace.time(self.cpu_icount()));
+        machine.dsp.lock().unwrap().requests.old_record = self.board.camera.as_ref().is_some_and(|c| c.old_record);
         *machine.lcd.lock().unwrap() = self.lcd.clone();
         *machine.keypad.lock().unwrap() = self.keypad.clone();
         machine.keypad.lock().unwrap().add_socket(machine.board.headset_pin);
@@ -254,7 +256,10 @@ impl Snapshot {
         machine.bluetooth.lock().unwrap().restore(&self.bluetooth, machine.guest_time());
         // The snapshot has no computer. If it was taken with the cable in, the phone finds it pulled out.
         machine.unplug_usb();
-        machine.keypad.lock().unwrap().set_card(false, &mut machine.intc.lock().unwrap());
+        // A switch that is low only while a card moves stays still if there never was one.
+        if !self.board.card_rests_high || self.mmc.answered() {
+            machine.move_switch(false);
+        }
         Ok(machine)
     }
 
