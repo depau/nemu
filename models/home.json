@@ -68,6 +68,10 @@
         { "name": "WapElements", "about": "the chemical elements", "address": "https://www.webelements.com/wapelements/index.wml" },
         { "name": "Bs0Dd", "about": "a fan of old phones", "address": "http://wap.bs0dd.net/" }
       ]
+    },
+    "RM-303": {
+      "name": "Nokia 5310 XpressMusic",
+      "like": "RM-561"
     }
   }
 }
