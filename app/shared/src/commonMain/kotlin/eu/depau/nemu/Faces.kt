@@ -154,7 +154,7 @@ internal fun Modifier.slide(phone: Phone, keypad: Keypad): Modifier {
 
 internal fun slideLabel(phone: Phone) = if (phone.status.open) "Close the phone" else "Open the phone"
 
-/** Where the upper part goes. */
+/** Where the upper part goes when the button is pressed: down if the phone is open. */
 @Composable
 internal fun SlideIcon(phone: Phone, colour: Color) = Icon(Icons.Expand, null, Modifier.rotate(if (phone.status.open) 0f else 180f), colour)
 
@@ -204,7 +204,7 @@ private fun Modifier.keySemantics(key: Key, keypad: Keypad): Modifier {
 // ---- A skin ----
 
 /** The phone: a skin with the live display in its window. `sign` is laid over the display. [sharp]: see [sharpDisplay].
- *  A slide phone has room for the open one, and only its lower part moves. */
+ *  A slide phone has room for the open one, and is in the middle of it also when it is closed: see [Slide]. */
 @Composable
 fun SkinFace(
     loaded: LoadedSkin, phone: Phone, keypad: Keypad, onDown: () -> Unit, modifier: Modifier = Modifier, sharp: Boolean = false,
@@ -216,20 +216,17 @@ fun SkinFace(
     val skin = shown.skin
     // 0 is open, 1 is closed.
     val slid = animateFloatAsState(if (shown === closed) 1f else 0f, tween(180, easing = Motion.Standard))
+    val slide = remember(skin) { Slide(open, skin) }
     val model = phone.model.takeIf { sharp }
-    val keyAt = remember(skin, model) {
-        { at: Offset, area: IntSize ->
-            val fit = Fit(open, area, model)
-            skin.keyAt((at - fit.corner) / fit.scale)
-        }
+    val keyAt = remember(slide, model) {
+        { at: Offset, area: IntSize -> slide.keyAt(Fit(open, area, model).front(at, slide, slid.value), slid.value) }
     }
     // All of the phone but its keys and its display. What is below the closed one is the lower part.
-    val upper = remember(skin, model) {
+    val upper = remember(slide, model) {
         { at: Offset, area: IntSize ->
-            val fit = Fit(open, area, model)
-            val on = (at - fit.corner) / fit.scale
+            val on = Fit(open, area, model).front(at, slide, slid.value)
             val height = (open.closed ?: open).size.height
-            Rect(0f, 0f, skin.size.width, height).contains(on) && !skin.screen.contains(on) && skin.keyAt(on) == null
+            Rect(0f, 0f, skin.size.width, height).contains(on) && !skin.screen.contains(on) && slide.keyAt(on, slid.value) == null
         }
     }
     val order = remember(skin) { skin.keys.keys.toList() }
@@ -265,9 +262,35 @@ fun SkinFace(
             part.measure(Constraints.fixed(max(0, right - left), max(0, bottom - top))) to IntOffset(left, top)
         }
         layout(constraints.maxWidth, constraints.maxHeight) {
-            placed.forEach { (part, at) -> part.place(at) }
+            // Read here, so that a movement only places the parts again.
+            val now = slid.value
+            val down = fit.down(slide, now)
+            val keys = placed.size - order.size
+            placed.forEachIndexed { i, (part, at) ->
+                val lower = if (i < keys) 0f else slide.lower(order[i - keys], now)
+                part.place(at + IntOffset(0, down + (lower * fit.scale).roundToInt()))
+            }
         }
     }
+}
+
+/** How the parts of a slide phone move, in units of the front; [shown] is the open or the closed one. The closed one is in
+ *  the middle too. So the upper part goes down by half the way, and the lower one comes up by the other half. */
+private class Slide(open: Skin, private val shown: Skin) {
+    private val closed = open.closed
+    val way = if (closed == null) 0f else open.size.height - closed.size.height
+
+    /** These keys are on the lower part: they are elsewhere on the closed phone, or it covers them. */
+    private val lower = if (closed == null) emptySet() else open.keys.filter { (key, area) -> closed.keys[key] != area }.keys
+
+    /** How far this key is from its place in [shown], seen from the upper part. */
+    fun lower(key: Key, slid: Float) = if (key !in lower) 0f else if (shown === closed) (1 - slid) * way else -slid * way
+
+    /** Between two keys there is none: that is better than the wrong one. */
+    fun keyAt(at: Offset, slid: Float): Key? = shown.keys.entries.find { (key, area) ->
+        area.contains(at - Offset(0f, lower(key, slid))) &&
+            (slid == 0f || key !in lower || key in closed!!.keys || at.y >= closed.size.height) // not through the upper part
+    }?.key
 }
 
 /** The skin as large as it fits, in the middle. With a [model], a little smaller, so that its display is sharp. */
@@ -277,6 +300,12 @@ private class Fit(skin: Skin, area: IntSize, model: Model?) {
     // The window in the skin may have a slightly different shape, and must not cover any of the display.
     val scale = sharp?.let { max(it.width / skin.screen.width, it.height / skin.screen.height) } ?: largest
     val corner = Offset((area.width - skin.size.width * scale) / 2, (area.height - skin.size.height * scale) / 2)
+
+    /** How many pixels the upper part is further down than on the open phone. */
+    fun down(slide: Slide, slid: Float) = (slid * slide.way / 2 * scale).roundToInt()
+
+    /** This pixel on the front, seen from the upper part. */
+    fun front(at: Offset, slide: Slide, slid: Float) = (at - corner - Offset(0f, down(slide, slid).toFloat())) / scale
 
     /** Where the display is, if it is sharp: in the middle of its window. */
     val display = sharp?.let {
@@ -293,9 +322,6 @@ private fun Modifier.displaySize(model: Model, sharp: Boolean) = layout { part, 
     val placed = part.measure(Constraints.fixed(size.width, size.height))
     layout(size.width, size.height) { placed.place(0, 0) }
 }
-
-/** Between two keys there is none: that is better than the wrong one. */
-private fun Skin.keyAt(at: Offset): Key? = keys.entries.find { (_, area) -> area.contains(at) }?.key
 
 private fun DrawScope.picture(image: ImageBitmap, alpha: Float = 1f, filter: ColorFilter? = null) = drawImage(
     image, dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()), alpha = alpha, colorFilter = filter,

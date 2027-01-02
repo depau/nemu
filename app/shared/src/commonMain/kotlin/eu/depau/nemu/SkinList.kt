@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /** A row that opens to show more below it. */
 @Composable
@@ -106,7 +107,7 @@ private fun SkinRow(name: String, chosen: Boolean, choose: () -> Unit, side: Dp,
 }
 
 /** The front of a phone, small; without a skin its large keys. The display is dark, or shows what [phone]
- *  shows. A slide phone is as large closed as it is open. */
+ *  shows. A slide phone is as large closed as it is open, and in the middle. */
 @Composable
 fun SmallPhone(skin: Skin?, preview: suspend (Skin, Int) -> ImageBitmap, width: Dp, phone: Phone? = null) {
     if (skin == null) return SmallLargeKeys(width, phone)
@@ -123,10 +124,11 @@ fun SmallPhone(skin: Skin?, preview: suspend (Skin, Int) -> ImageBitmap, width: 
         }
     }
     Spacer(Modifier.size(width, width * (skin.size.height / skin.size.width)).drawBehind {
-        image?.let { drawImage(it) }
         val scale = size.width / skin.size.width
+        val down = ((skin.size.height - shown.size.height) * scale / 2).roundToInt().toFloat()
+        image?.let { drawImage(it, Offset(0f, down)) }
         val at = skin.screen
-        if (phone != null) display(phone, Rect(at.left * scale, at.top * scale, at.right * scale, at.bottom * scale))
+        if (phone != null) display(phone, Rect(at.left * scale, down + at.top * scale, at.right * scale, down + at.bottom * scale))
     })
 }
 

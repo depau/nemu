@@ -46,7 +46,8 @@ do not stand at the top level, but in `states.open` and in `states.closed`, with
 ```
 
 - The keys that the slider covers are left out of `closed`. The open phone has all keys.
-- The app makes the open phone as large as it fits, and the closed one keeps that scale: only the lower part moves. So
+- The app makes the open phone as large as it fits. The closed one keeps that scale and is in the middle too. So the upper
+  part goes down by half the way while the phone closes, and the lower part comes up behind it. For that,
   `closed` has the same `screen` and the same width as `open`, and it is not higher. The app refuses other skins.
 - Both pictures have the upper part at the top, and it has the size of the closed phone. Where it has no key and no display,
   a finger can pull it up or down.
