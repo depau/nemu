@@ -40,7 +40,7 @@ Compare the baseband chip and the power chips, not the year or the look. Both de
 |---|---|---|
 | 6300 | RAPGSM v1.1, Retu and Tahvo, a camera chip called D3300 | the 5300. Its drawing shows RAPGSM v1.1, Retu, Tahvo and a D3300 too [M: schematics, pages 3, 4, 5 and 9] |
 | 5130 | RAPS v3.03 | the 2700, whose chip is of the same line |
-| 5310 | RAP3GS v23.1 or RAPS v3.01, the sources disagree | the 2700 first [I]. Look at the chip's name in the drawing before anything else |
+| 5310 | RAPS v3.01 in the drawing [M] | the 5130, and it runs in Nemu: [notes](../re/rm303-notes.md) |
 
 Then copy the profile of that phone. [Phones as data](../phones-as-data.md) says how a profile is written and run.
 
@@ -242,7 +242,7 @@ What we expect to be new for each phone [I: from [the chips of the generations p
 |---|---|
 | 6300 | little against the 5300: the keys, the pins, the panel, the memory |
 | 5130 | little against the 2700: the keys, the sound chip, the panel. It was so: [what came of it](../re/rm495-notes.md) |
-| 5310 | the version of the baseband chip first, then as the 5130 |
+| 5310 | done, see its [notes](../re/rm303-notes.md) |
 
 ## Still open on the 5300
 

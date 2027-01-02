@@ -397,6 +397,24 @@ No code of these projects is in Nemu. What it knows from them is named where it 
 - Licence: copyright Nokia, all rights reserved
 - What: the chips, pins, keys and battery in `models/rm495.kdl`. Only facts, no drawing or text
 
+### Nokia's service documents of the 5310
+
+- Link: https://archive.org/download/Nokia_Service_Documents/, `5310 xpressmusic RM-303 RM-304.zip`, visited 2027-01-02
+- Licence: copyright Nokia, all rights reserved
+- What: the chips, pins, keys and battery in `models/rm303.kdl`. Only facts, no drawing or text
+
+### Videos of a real Nokia 5310 that starts
+
+- Toca GabyChannel: https://www.youtube.com/watch?v=Em9JpTsxKfo; danielboyzyt: https://www.youtube.com/watch?v=yJp8NsHIgcY; both visited 2027-01-02
+- Licence: copyright of their makers, no open licence stated
+- What: how many seconds the steps of the start take, in `docs/re/rm303-notes.md`. Nothing was copied
+
+### tlv320dac33.h of Linux
+
+- Link: https://github.com/torvalds/linux/blob/master/sound/soc/codecs/tlv320dac33.h, visited 2027-01-02
+- Licence: GPL-2.0
+- What: names and meaning of the registers of the audio converter in the 5310. Facts only, no code was copied
+
 ### STMicroelectronics AV5205
 
 - What: the data sheet DM00026637, visited 2027-01-01: the two I2C addresses of a relative of the STW5210, and how its pin CID chooses between them
