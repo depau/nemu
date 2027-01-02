@@ -918,7 +918,7 @@ impl Phones {
         // Taking or putting a message changes the folder itself, so its time is enough to know
         // by. While the phone is on, what counts changes with the clock, so nothing is kept.
         let stamp = |box_dir: &Path| fs::metadata(box_dir).and_then(|m| m.modified()).map_or(0, |t| t.duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0));
-        let stamp = stamp(&dir.join(BOX)) ^ stamp(&dir.join(multimedia::BOX));
+        let stamp = [stamp(&dir.join(BOX)), stamp(&dir.join(multimedia::BOX))];
         if !on && self.folder.waiting.lock().unwrap().get(id).is_some_and(|(was, _)| *was == stamp) {
             return self.folder.waiting.lock().unwrap()[id].1.clone();
         }
@@ -956,7 +956,8 @@ impl Phones {
             // Nothing flickers onto the card while the phone is taking it, but what it cannot
             // take comes back into sight as soon as it is old enough.
             shown.as_array_mut().unwrap().retain(|w| w["time"].as_u64().unwrap_or_default() <= now.saturating_sub(STILL_THERE));
-        } else {
+        } else if stamp.iter().all(|t| t / 1_000_000_000 + 2 < now) {
+            // Files keep their time only roughly: another change just after this one may not show in it.
             self.folder.waiting.lock().unwrap().insert(id.into(), (stamp, shown.clone()));
         }
         shown

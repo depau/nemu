@@ -342,7 +342,7 @@ struct Folder {
     exchange: Arc<calls::Exchange>,
     /// What waits for each phone, from the last time the list was asked for, and what its mail
     /// folder looked like then. Read again only when that changed.
-    waiting: Mutex<HashMap<String, (u64, Value)>>,
+    waiting: Mutex<HashMap<String, ([u64; 2], Value)>>,
 }
 
 impl Folder {
