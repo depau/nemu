@@ -9,6 +9,16 @@ the path of the `.mcusw` if it is not in `firmware/`). It goes on from the state
 last run left in `target/`; the first line it prints says where. Delete that directory for a
 first boot, which is what the entries before "settings survive" describe.
 
+## 2027-01-02: the DSP says when it has room
+
+**Result:** the DSP raises line 21 when it has taken back buffers, or when a full ring has room again. The 5300 needs
+it; see its [notes](../re/rm146-notes.md). Nothing else changes on the 2700 \[H\].
+
+- **The reference is new:** with a limit of 13000000000, the `java` run ends with state hash d598ea88e9eabddc instead of
+  3d9e06148caf979d. All pictures of the run are the same.
+- The phone now waits a little longer for the DSP once, and the tool took that for a stall. It now reports one only after
+  2 s of the phone's time.
+
 ## 2027-01-02: a headset can be pulled out
 
 **Result:** the sign of a headset goes away when it is pulled out, on 7.15, 9.98 and the 5130 \[H\].
@@ -16,14 +26,6 @@ first boot, which is what the entries before "settings survive" describe.
 - **Cause:** the phone notices that from the switch in the socket, pin 0x2C, and Nemu left that pin low, as if a plug were
   always in. So every start also looked for a headset, which a phone with an empty socket does not do.
 - **The reference is new:** the `java` run ends with state hash 4a47c752d16f35bb instead of
-  000071060cafb87c.
-
-## 2027-01-02: the DSP says when it has room
-
-**Result:** the DSP raises line 21 when it has taken back buffers, or when a full ring has room again. The 5300 needs
-it; see its [notes](../re/rm146-notes.md). Nothing else changes on the 2700 \[H\].
-
-- **The reference is new:** the `java` run ends with state hash 6256cec755507ee8 instead of
   000071060cafb87c.
 
 ## 2027-01-02: 7.15 sees a headset

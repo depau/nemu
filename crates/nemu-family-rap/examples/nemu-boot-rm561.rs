@@ -82,6 +82,8 @@ const STALL_BLOCKS: usize = 8;
 /// It is one if the registers come back to old values within this many
 /// instructions (a delay loop counts down).
 const STALL_PERIOD: usize = 1000;
+/// So many chunks in a row, 2 s of the phone's time: the firmware also waits for the DSP and others, not only for timers.
+const STALL_CHUNKS: usize = 4700;
 
 /// Keys to press, in order: when, which, and the name of the screen each goes to. That
 /// screen is saved first, so there is a frame of every step; "" saves none.
@@ -385,7 +387,7 @@ fn run(m: &mut RapMachine, limit: u64, keys: &[(u64, &str, &str)], prefix: &str,
         let hold = if key == END_LONG { LONG_HOLD } else { KEY_HOLD };
         [(at, key, Some(screen)), (at + hold, key, None)]
     }).peekable();
-    let mut sees = false;
+    let (mut sees, mut stuck) = (false, 0);
     while m.cpu.icount < limit {
         if m.wants_camera() != sees {
             sees = !sees;
@@ -425,16 +427,19 @@ fn run(m: &mut RapMachine, limit: u64, keys: &[(u64, &str, &str)], prefix: &str,
             return Stop::Off;
         }
         println!("  icount {:>10}  pc 0x{:08X}", m.cpu.icount, m.pc());
-        // ponytail: a poll that stores to memory is not detected and runs to
-        // the instruction limit; a loop waiting for an interrupt
-        // other than a timer's is reported
+        // ponytail: a poll that stores to memory is not detected and runs to the instruction limit
         if m.cpu.icount - before >= CHUNK as u64
             && m.trail().len() <= STALL_BLOCKS
             && !m.cpu.stored
             && cable.is_none()
             && loops(m, next)
         {
-            return Stop::Stall;
+            stuck += 1;
+            if stuck == STALL_CHUNKS {
+                return Stop::Stall;
+            }
+        } else {
+            stuck = 0;
         }
     }
     Stop::Clean
