@@ -278,7 +278,8 @@ class Pages(first: Page, private val scope: CoroutineScope, preferences: Prefere
     }
 
     fun add(store: Store) {
-        draft = Draft(store.models, store.all.firstOrNull()?.model ?: store.models.first())
+        val models = store.models
+        draft = Draft(models, store.all.firstOrNull()?.model ?: models.find { it.firmwares.isNotEmpty() } ?: models.first())
         go(Page.Add)
     }
 

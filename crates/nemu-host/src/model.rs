@@ -16,6 +16,8 @@ pub struct Model {
     /// The maker's code, such as RM-561.
     pub model: String,
     pub name: String,
+    /// Year and month in which it was first sold, or empty.
+    pub released: String,
     /// Pages where a user can get its firmware.
     pub firmware_links: Vec<Link>,
     /// The unit of its time.
@@ -34,12 +36,14 @@ pub(crate) enum Board {
 impl Model {
     /// From a user's file, or say in which line of it what is wrong.
     pub fn load(source: &str) -> Result<Self, ProfileError> {
-        let profile = Profile::load(source)?;
+        let mut profile = Profile::load(source)?;
+        let released = std::mem::take(&mut profile.released);
         Ok(if profile.family == "dct3" {
             let b = nemu_family_dct3::Board::new(profile)?;
             Model {
                 model: b.model.clone(),
                 name: b.name.clone(),
+                released,
                 firmware_links: b.firmware_links.clone(),
                 hz: Hz(nemu_family_dct3::mad2::CLOCK),
                 usb: false,
@@ -50,6 +54,7 @@ impl Model {
             Model {
                 model: b.model.clone(),
                 name: b.name.clone(),
+                released,
                 firmware_links: b.firmware_links.clone(),
                 hz: b.hz,
                 usb: b.usb,
@@ -176,9 +181,16 @@ static MODELS: LazyLock<Vec<Arc<Model>>> = LazyLock::new(|| {
     nemu_profile::MODELS.iter().map(|source| Arc::new(Model::load(source).expect("a test loads them"))).collect()
 });
 
-/// The first one is that of phones from before there were several.
+/// The first one is that of phones from before there were several. To show them, see [`in_order`].
 pub fn models() -> &'static [Arc<Model>] {
     &MODELS
+}
+
+/// As a user sees them, and as on the website: the oldest generation first, and in each the oldest model.
+pub(crate) fn in_order() -> Vec<&'static Arc<Model>> {
+    let mut models: Vec<_> = MODELS.iter().collect();
+    models.sort_by_key(|m| (matches!(m.board, Board::Rap(_)), &m.released));
+    models
 }
 
 pub fn first() -> Arc<Model> {
@@ -249,6 +261,14 @@ pub(crate) fn keys(model: &Model) -> impl Iterator<Item = Key> + '_ {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn models_are_shown_from_the_oldest_to_the_newest() {
+        let shown = in_order();
+        assert!(shown.iter().all(|m| !m.released.is_empty()), "a model file lacks `released=`");
+        let codes: Vec<_> = shown.iter().map(|m| &m.model[..]).collect();
+        assert_eq!(codes, ["NSM-3", "NHM-5", "NHM-6", "NHM-2", "RM-146", "RM-217", "RM-303", "RM-495", "RM-561"]);
+    }
 
     #[test]
     fn every_key_of_a_model_is_one_that_frontends_know() {

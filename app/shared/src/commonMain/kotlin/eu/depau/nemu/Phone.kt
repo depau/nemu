@@ -94,6 +94,8 @@ class Model(
     /** The one of these that all of this comes from, or "" for Nemu's own. */
     val file: String = "",
     val battery: BatteryLimits? = null,
+    /** When it was first sold, such as "2009", or "". */
+    val year: String = "",
 ) {
     /** What stands below the name of a phone. */
     val code get() = if (file.isEmpty()) id else "$id · your file"

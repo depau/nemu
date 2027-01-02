@@ -8,7 +8,7 @@
 // What the phone has and a profile cannot say yet:
 // - Camera: 1280 x 960 in a run, behind a chip called HWA, D3300, on I2C (drawing, page 9).
 // - Infrared: GP2W1302YP on GenIO56 to 58 (drawing, page 5).
-model "RM-146" format=1 family="rap" name="Nokia 5300 XpressMusic" {
+model "RM-146" format=1 family="rap" name="Nokia 5300 XpressMusic" released="2006-10" {
     component "firmware" {
         program-va 0xF0100000 evidence="H"
         fake-sim #true evidence="M"            // 07.20 gets to its home screen with it, in a run

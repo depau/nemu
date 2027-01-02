@@ -9,7 +9,7 @@
 // "data sheet": Sharp LRS1341/LRS1342; that the 8210 has the LRS1341 is from
 //   https://lpcwiki.miraheze.org/wiki/Nokia_8210
 // "5.31": the phone's own firmware of 2002-03-08, as it runs here. All visited on 2027-01-01.
-model "NSM-3" format=1 family="dct3" name="Nokia 8210" {
+model "NSM-3" format=1 family="dct3" name="Nokia 8210" released="1999-11" {
     component "soc" evidence="H" {
         // MAD2WD1: v9 and v11, later v18 with ROM5 and v16 with ROM6 in the DSP (parts lists of the manual).
         // What register 0 reads is from the documents of djr's emulator; nobody has shown a real one.

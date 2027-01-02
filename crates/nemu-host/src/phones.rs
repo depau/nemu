@@ -1223,14 +1223,14 @@ impl Phones {
 fn hardware(model: Option<&Model>) -> Value {
     let Some(model) = model else {
         return json!({
-            "width": 0, "height": 0, "pixelShape": [1, 1], "keys": {}, "can": [], "battery": null, "identifiers": [], "firmwareParts": [], "firmwareLinks": [],
+            "year": "", "width": 0, "height": 0, "pixelShape": [1, 1], "keys": {}, "can": [], "battery": null, "identifiers": [], "firmwareParts": [], "firmwareLinks": [],
         });
     };
     let number = |key: Key| Key::ALL.iter().position(|k| *k == key);
     let keys: Map<_, _> = model::keys(model).map(|key| (key.name(), number(key).into())).collect();
     let [width, height] = model.display();
     json!({
-        "width": width, "height": height, "pixelShape": model.pixel_shape(), "keys": keys,
+        "year": model.released.get(..4).unwrap_or_default(), "width": width, "height": height, "pixelShape": model.pixel_shape(), "keys": keys,
         "can": model::can(model), "battery": model::battery(model), "identifiers": model::identifiers(model),
         "firmwareParts": model.firmware_parts().iter().map(|(name, ending)| json!({"name": name, "ending": ending})).collect::<Vec<_>>(),
         "firmwareLinks": downloads::pages(&model.model).iter().chain(&model.firmware_links).map(|l| {
@@ -1415,6 +1415,11 @@ mod tests {
 
     pub fn phones(temp: &Temp) -> Phones {
         Phones::new(&temp.0, None, None, Legacy::default()).unwrap()
+    }
+
+    /// What an app is told about [`MODEL`].
+    pub fn shown_2700(phones: &Phones) -> Value {
+        phones.models().as_array().unwrap().iter().find(|m| m["model"] == MODEL).unwrap().clone()
     }
 
     /// The names, or something else.
@@ -1826,7 +1831,7 @@ mod tests {
         phones.add_firmware(&firmware::testing::set(&chosen, "9.97", "red")).unwrap();
         assert_eq!((shown(&waiting, "canStart"), shown(&waiting, "firmware")), (json!(true), json!("9.97")));
         phones.add_firmware(&firmware::testing::set(&chosen, "9.98", "black")).unwrap();
-        let sets = phones.models()[0]["firmwares"].clone();
+        let sets = shown_2700(&phones)["firmwares"].clone();
         assert_eq!((&sets[0]["version"], &sets[1]["version"]), (&json!("9.98"), &json!("9.97")));
         assert_eq!((&sets[0]["phones"], &sets[1]["phones"]), (&json!([]), &json!([waiting])));
 

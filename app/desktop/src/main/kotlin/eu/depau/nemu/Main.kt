@@ -337,7 +337,7 @@ internal class Desk(private val data: File, on: CoroutineContext = Dispatchers.M
             if (start.model != null && model == null) {
                 throw Refused("there is no model ${start.model}, only ${phones.models.joinToString { it.id }}")
             }
-            phones.add(model ?: phones.models.first(), null, null, name, LARGE_KEYS)
+            phones.add(model ?: phones.models.first { it.id == "RM-561" }, null, null, name, LARGE_KEYS)
         }
         val phone = (if (name == null) phones.last else phones.all.first { it.name == name })
             ?: throw Refused("there is no phone for the card. Make one with --phone")

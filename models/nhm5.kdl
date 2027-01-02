@@ -6,7 +6,7 @@
 // Sources, with links, are in docs/research/2026-12-26-3310-hardware.md. "schematic" is the one
 // of NHM-5NX, "3390 manual" the System Module manual of the NPB-1, which has the same chips,
 // "Blacksphere" the project's archived pages, "bitplane" the documents of nokia-dct3-re.
-model "NHM-5" format=1 family="dct3" name="Nokia 3310" {
+model "NHM-5" format=1 family="dct3" name="Nokia 3310" released="2000-10" {
     component "soc" evidence="H" {
         // MAD2WD1 on the schematic, with ROM6 in the DSP.
         // Disputed: the version it reports in its register 0. djr read 0xA1 from a real 3310,

@@ -4,7 +4,7 @@
 // sources); this file states only what differs. Extra sources: "djr" the model profile of
 // djr-747/nokia-dct3-emulator (read, not copied; GPL-2), "MAME" nokia_3310.cpp (BSD-3, read
 // freely), and the 3410's own firmware v5.06 as the grounds for what it asks of the board.
-model "NHM-2" format=1 family="dct3" name="Nokia 3410" {
+model "NHM-2" format=1 family="dct3" name="Nokia 3410" released="2002-07" {
     component "soc" evidence="M" {
         // MAD2WD1 with ROM6 in the DSP, as the 3310's. djr reads no version from a real one.
         // The firmware asks what the chip is only for its self-tests, which Nemu does not run.

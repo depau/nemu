@@ -16,7 +16,7 @@ One KDL file for each model of phone. Nemu builds the phone from it. What belong
 ## Format
 
 ```kdl
-model "RM-561" format=1 family="rap" name="Nokia 2700 classic" {
+model "RM-561" format=1 family="rap" name="Nokia 2700 classic" released="2009-07" {
     firmware-links {
         link "https://example.org/rm561" "Example, 1 GB, free account"
     }
@@ -29,7 +29,7 @@ model "RM-561" format=1 family="rap" name="Nokia 2700 classic" {
 }
 ```
 
-- `model`: the maker's code, with letters, digits, `.`, `_` and `-`. `format` is always 1. `family` says which chipset it is, `name` is for the user.
+- `model`: the maker's code, with letters, digits, `.`, `_` and `-`. `format` is always 1. `family` says which chipset it is, `name` is for the user. `released`: year and month in which it was first sold, not when it was announced; Nemu shows its models in this order. Your own files can leave it out.
 - `firmware-links`: up to 16 pages where a user can get firmware for this model. Only for your own files: those that come with Nemu have their links in `downloads.json`. Can be left out. Each `link` has the address and what is there, up to 100 letters. Only `https://`, up to 500 letters. Nemu shows the text with the name of the host, and only opens the page in the browser: it never downloads firmware.
 - `component`: a part of the phone. If there are several of a kind, each needs an `id`.
 - A fact is a name with one or more values: whole numbers up to 0xFFFFFFFF, texts in quotes, `#true` or `#false`. A fact with one value can also stand behind the component, as `width=240`.

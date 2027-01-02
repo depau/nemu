@@ -406,6 +406,7 @@ mod tests {
     use sevenz_rust2::{ArchiveEntry, ArchiveWriter};
     use zip::write::SimpleFileOptions;
 
+    use super::super::tests::shown_2700;
     use super::*;
     use crate::firmware::testing::{part, service, set};
     use crate::storage::testing::Temp;
@@ -542,7 +543,7 @@ mod tests {
 
         let added = test.add(&package, &["0581007 9.97"]).unwrap();
         assert_eq!((added.added.len(), added.incomplete.len(), added.problems.len()), (1, 0, 0));
-        let shown = test.phones.models()[0]["firmwares"].clone();
+        let shown = shown_2700(&test.phones)["firmwares"].clone();
         assert_eq!((&shown[0]["products"], &shown[0]["descriptions"], &shown[0]["colour"]), (&json!(["0581007"]), &json!(["EURO AE GRAY LATIN AUSTRI"]), &json!("grey")));
         // the other one needs only its content, and this one is known now
         assert_eq!(test.add(&package, &["0579811 9.97", "0581007 9.97"]).unwrap().added.len(), 1);
@@ -569,7 +570,7 @@ mod tests {
             let package = test.open(&seven(&[named, vec![("a.vpl", list(name, "9.97", &files))]].concat())).unwrap();
             assert_eq!(test.add(&package, &[&format!("{name} 9.97")]).unwrap().added.len(), 1, "{name}");
         }
-        assert_eq!(test.phones.models()[0]["firmwares"].as_array().unwrap().len(), 2);
+        assert_eq!(shown_2700(&test.phones)["firmwares"].as_array().unwrap().len(), 2);
     }
 
     #[test]
@@ -704,7 +705,7 @@ mod tests {
             }
         }
         // whatever came through is complete
-        assert!(test.phones.models()[0]["firmwares"].as_array().unwrap().len() <= 2);
+        assert!(shown_2700(&test.phones)["firmwares"].as_array().unwrap().len() <= 2);
     }
 
     #[cfg(unix)]
@@ -725,7 +726,7 @@ mod tests {
         progress.cancelled.store(true, Ordering::Relaxed);
         let stopped = test.phones.add_from_package(package["package"].as_i64().unwrap(), &["0581007 9.97".into()], &progress);
         assert_eq!(message(stopped), "cancelled");
-        assert_eq!(test.phones.models()[0]["firmwares"], json!([]));
+        assert_eq!(shown_2700(&test.phones)["firmwares"], json!([]));
         assert_eq!(test.add(&package, &["0581007 9.97"]).unwrap().added.len(), 1);
 
         let left = test.temp.0.join("data/unpacking/left");

@@ -239,6 +239,7 @@ private fun ChoosePhone(draft: Draft, store: Store) = FlowRow(
                 Column(Modifier.fillMaxWidth().padding(12.dp), Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
                     ModelPicture(model, store, 53.dp)
                     Text(model.name, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyLarge)
+                    if (model.year.isNotEmpty()) Dim(model.year)
                     FirmwareState(model)
                 }
             }

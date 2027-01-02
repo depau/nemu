@@ -8,9 +8,9 @@ impl Folder {
         Catalog(self.data.join("models"))
     }
 
-    /// The codes of all models that a user can add, Nemu's own first.
+    /// The codes of all models that a user can add, Nemu's own first, in the order in which they are shown.
     pub(super) fn codes(&self) -> Vec<String> {
-        let mut codes: Vec<_> = models().iter().map(|m| m.model.clone()).collect();
+        let mut codes: Vec<_> = model::in_order().iter().map(|m| m.model.clone()).collect();
         let more: Vec<_> = self.catalog().models().into_iter().filter(|code| !codes.contains(code)).collect();
         codes.extend(more);
         codes
@@ -106,7 +106,7 @@ impl Phones {
 mod tests {
     use nemu_profile::RM561;
 
-    use super::super::tests::{dir, phones, MODEL};
+    use super::super::tests::{dir, phones, shown_2700, MODEL};
     use super::*;
     use crate::firmware;
     use crate::storage::testing::*;
@@ -139,7 +139,7 @@ mod tests {
         assert!(model(&id).unwrap() == own);
         assert_eq!(add("test.kdl", &larger(), true), done);
         assert!(model(&id).unwrap() != own, "from the next start");
-        let file = &phones.models()[0]["files"][0];
+        let file = &shown_2700(&phones)["files"][0];
         assert_eq!((&file["differs"], &file["phones"], &file["error"], &file["width"]), (&json!(["memory"]), &json!([id]), &Value::Null, &json!(240)));
 
         // the copy has it too, and the way back
@@ -154,7 +154,7 @@ mod tests {
         fs::write(&path, larger().replace("component \"lcd\"", "component \"lcdd\"")).unwrap();
         let line = RM561.lines().position(|l| l.contains("component \"lcd\"")).unwrap() + 1;
         assert!(model(&id).unwrap_err().starts_with(&format!("its model file test.kdl cannot be used: line {line}: ")));
-        assert_eq!(phones.models()[0]["files"][0]["error"]["line"], line);
+        assert_eq!(shown_2700(&phones)["files"][0]["error"]["line"], line);
         fs::remove_file(&path).unwrap();
         assert_eq!(model(&id).unwrap_err(), "its model file test.kdl is missing");
         assert_eq!((shown(&id)["hardwareMissing"].clone(), shown(&id)["canStart"].clone()), (json!(true), json!(false)));
@@ -163,7 +163,7 @@ mod tests {
         add("test.kdl", &larger(), false);
         phones.remove_model_file(MODEL, "test.kdl").unwrap();
         assert_eq!((shown(&id)["hardware"].clone(), shown(&id)["canStart"].clone()), (json!(""), json!(true)));
-        assert_eq!(phones.models()[0]["files"], json!([]));
+        assert_eq!(shown_2700(&phones)["files"], json!([]));
         assert_eq!(phones.model_file(MODEL, None).unwrap(), RM561);
     }
 

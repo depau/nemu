@@ -4,7 +4,7 @@
 // RM-561 boot report summarised in docs/research/2026-12-26-c3emu-core-porting-inventory.md,
 // section 2.2. What every phone with this chipset has, such as registers and interrupt lines,
 // is in crates/nemu-family-rap.
-model "RM-561" format=1 family="rap" name="Nokia 2700 classic" {
+model "RM-561" format=1 family="rap" name="Nokia 2700 classic" released="2009-07" {
     // Any firmware for this model will do. Nemu reads its version, and where its parts are, from the
     // flash. What stands here was seen in 9.98. 7.15, 7.80, 7.81, 9.80, 9.95, 9.96 and 9.97 run with it, too.
     component "firmware" {

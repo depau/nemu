@@ -5,7 +5,7 @@
 // Archive's collection of Nokia service documents. "10.10" means the retail rm303__10.10.mcusw, read or
 // run. The differences to the 2700 classic and the 5130, and how each was found, are in
 // docs/re/rm303-notes.md.
-model "RM-303" format=1 family="rap" name="Nokia 5310 XpressMusic" {
+model "RM-303" format=1 family="rap" name="Nokia 5310 XpressMusic" released="2007-10" {
     component "firmware" {
         program-va 0xF0100000 evidence="H"
         fake-sim #false evidence="M"          // 10.10 ignores the request that the 2700 takes, in a run

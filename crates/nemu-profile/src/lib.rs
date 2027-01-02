@@ -131,6 +131,8 @@ pub struct Profile {
     /// For the user.
     pub name: String,
     pub family: String,
+    /// Year and month in which it was first sold, such as 2009-07. Empty if the file does not say.
+    pub released: String,
     pub line: u32,
     pub firmware_links: Vec<Link>,
     components: Vec<Component>,
@@ -289,6 +291,11 @@ fn is_code(text: &str) -> bool {
         && !text.ends_with('.')
 }
 
+fn is_month(text: &str) -> bool {
+    let digits = |text: &str, n| text.len() == n && text.bytes().all(|b| b.is_ascii_digit());
+    text.split_once('-').is_some_and(|(year, month)| digits(year, 4) && digits(month, 2) && ("01"..="12").contains(&month))
+}
+
 impl Profile {
     pub fn load(source: &str) -> Result<Self, ProfileError> {
         if source.len() > MAX_SOURCE {
@@ -312,6 +319,11 @@ impl Profile {
             _ => error(line, format!("`{name}=` must be text in quotes, up to 100 letters")),
         };
         let (family, name) = (text("family")?, text("name")?);
+        let released = match property("released") {
+            Ok(Value::Text(month)) if is_month(&month) => month,
+            Ok(_) => return error(line, "`released=` must be a year and a month in quotes, such as \"2009-07\""),
+            Err(_) => String::new(),
+        };
         if let Some((other, _)) = model.properties.first() {
             return error(line, format!("`model` cannot have `{}=`", short(other)));
         }
@@ -346,7 +358,7 @@ impl Profile {
             }
             components.push(c);
         }
-        Ok(Profile { model: code, name, family, line, firmware_links, components })
+        Ok(Profile { model: code, name, family, released, line, firmware_links, components })
     }
 
     /// The ids of the components that are not as in `other`, or are only here, and of those that are
@@ -455,6 +467,7 @@ mod tests {
         for (source, message) in [
             ("", "line 1: a profile is one `model` with everything in its block"),
             ("model \"../x\" format=1 family=\"y\" name=\"z\"", "line 1: `model` needs its code: up to 40 letters, digits, `.`, `_` and `-`, in quotes"),
+            ("model \"x\" format=1 family=\"y\" name=\"z\" released=\"2009-13\"", "line 1: `released=` must be a year and a month in quotes, such as \"2009-07\""),
             ("model \"x\" format=2 family=\"y\" name=\"z\"", "line 1: this Nemu knows only profiles with format=1"),
         ] {
             assert_eq!(Profile::load(source).expect_err(source).to_string(), message);

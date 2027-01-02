@@ -72,6 +72,7 @@ private fun model(json: JsonObject, file: String = ""): Model = Model(
     (json["battery"] as? JsonObject)?.run {
         BatteryLimits(long("least").toInt()..long("most").toInt(), long("off").toInt(), long("noStart").toInt(), long("offAfter").toInt())
     },
+    json.text("year"),
 )
 
 /** The hardware of a phone: that of its file, if it has one of the user's. */

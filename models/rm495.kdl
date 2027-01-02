@@ -5,7 +5,7 @@
 // Archive's collection of Nokia service documents. "mcusw 07.97" means read in the retail
 // rm495__07.97.mcusw. The differences to the 2700 classic, and how each was found, are in
 // docs/re/rm495-notes.md.
-model "RM-495" format=1 family="rap" name="Nokia 5130 XpressMusic" {
+model "RM-495" format=1 family="rap" name="Nokia 5130 XpressMusic" released="2009-02" {
     component "firmware" {
         program-va 0xF0100000 evidence="H"
         fake-sim #true evidence="M"           // 07.97 registers with it, in a run

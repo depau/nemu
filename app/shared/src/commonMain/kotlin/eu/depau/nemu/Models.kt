@@ -76,8 +76,7 @@ private fun ModelList(models: List<Model>, store: Store, chosen: String?, add: (
     Modifier.padding(16.dp, 8.dp), Arrangement.spacedBy(8.dp),
 ) {
     val scheme = MaterialTheme.colorScheme
-    // Those with firmware come first.
-    for (model in models.sortedBy { it.firmwares.isEmpty() }) Surface(
+    for (model in models) Surface(
         { open(model) }, Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp),
         color = if (model.id == chosen) scheme.secondaryContainer else scheme.surfaceContainer,
     ) {
@@ -85,7 +84,7 @@ private fun ModelList(models: List<Model>, store: Store, chosen: String?, add: (
             ModelPicture(model, store, 28.dp)
             Column(Modifier.weight(1f)) {
                 Text(model.name, style = MaterialTheme.typography.bodyLarge)
-                Dim(model.id)
+                Dim(if (model.year.isEmpty()) model.id else "${model.id} · ${model.year}")
                 FirmwareState(model, Modifier.padding(top = 2.dp))
                 val own = model.files.size
                 if (own > 0) Small(if (own == 1) "1 model file of yours" else "$own model files of yours")

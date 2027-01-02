@@ -5,7 +5,7 @@
 // April 2002; "schematic" its drawings of the board UB4, version 10 from the issue of March 2001,
 // which is for the 3310 and the 3330 alone. "MAME" is nokia_3310.cpp (BSD-3). "4.50" and "4.16" are
 // what Nemu saw the 3330's own firmware do.
-model "NHM-6" format=1 family="dct3" name="Nokia 3330" {
+model "NHM-6" format=1 family="dct3" name="Nokia 3330" released="2001-04" {
     component "soc" evidence="H" {
         // MAD2WD1 v16 with ROM6 in the DSP, the same part as in the 3310 (manual, parts list).
         // What its register 0 says is copied from the 3310, where it is disputed.

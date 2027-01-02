@@ -3,7 +3,7 @@
 // "drawing" is Nokia's Service Schematics RM-217, version 3.0, 2007-06-29, with the page; "manual" is the service
 // manual of RM-217 and RM-222, level 1 and 2. "mcusw 07.30" means read in the retail rm217__07.30.mcusw, "in a run"
 // the same program in Nemu. Copied from the 5300, which has the same chips, unless a line says otherwise.
-model "RM-217" format=1 family="rap" name="Nokia 6300" {
+model "RM-217" format=1 family="rap" name="Nokia 6300" released="2007-01" {
     component "firmware" {
         program-va 0xF0100000 evidence="H"
         fake-sim #true evidence="M"            // 07.30 gets to its home screen with Nemu's card, in a run; the 5300's 07.20 with this one
