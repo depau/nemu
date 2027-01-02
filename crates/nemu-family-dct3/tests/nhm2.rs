@@ -798,6 +798,39 @@ fn it_loses_its_network_and_finds_it_again() {
     }
 }
 
+/// The same in a call of data: the connection ends, and the phone opens its home page again when it is back.
+#[test]
+fn it_loses_its_network_in_a_call_of_data() {
+    let Some(mut phone) = phone() else { return };
+    phone.insert_fake_sim(None);
+    phone.set_first_clock(1_798_461_240);
+    phone.start_network(nemu_family_dct3::Network::default());
+    phone.with_cell(|cell| cell.send_browser_settings("http://nemu/"));
+    phone.run(20_000 * MS).unwrap();
+    for (key, ms) in [("soft_left", 900), ("down", 700), ("soft_left", 6000)] {
+        tap(&mut phone, key, ms); // Options / Save
+    }
+    // when it leaves, after "Home": as it calls, as the link comes up, and with a connection
+    for (after, gone) in [(1500, 5000), (5000, 40_000), (20_000, 90_000), (20_000, 50)] {
+        for key in ["end", "end", "soft_left", "up", "soft_left"] {
+            tap(&mut phone, key, 1200);
+        }
+        tap(&mut phone, "soft_left", after);
+        assert!(after < 20_000 || phone.is_connected(), "{}", phone.lcd());
+        phone.leave_network();
+        phone.run(gone * MS).unwrap();
+        assert!(!phone.is_connected());
+        phone.start_network(nemu_family_dct3::Network::default());
+        phone.run(60_000 * MS).unwrap();
+        assert_eq!(phone.reboots(), 0, "after {after} ms, gone {gone}");
+    }
+    for key in ["end", "end", "soft_left", "up", "soft_left"] {
+        tap(&mut phone, key, 1200);
+    }
+    tap(&mut phone, "soft_left", 20_000);
+    assert!(phone.is_connected(), "{}", phone.lcd());
+}
+
 /// A MIDlet suite that the host installs into the Java storage of an off phone lists in
 /// Applications, opens from the menu and draws its own screen - also after a restart.
 /// The suite is `fixtures/midlet`: a MIDP 1.0 stub API, a MIDlet without branches

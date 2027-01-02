@@ -25,6 +25,7 @@ pub(in crate::phone) struct OwnerState {
     firmware: Mutex<Option<std::path::PathBuf>>,
 }
 
+/// Its model is the last thing that a start asks for before it loads the phone: a test can hold it up there.
 struct TestOwner(Arc<OwnerState>);
 
 impl Owner for TestOwner {
@@ -1466,9 +1467,12 @@ fn a_switch_holds_over_a_restore_and_a_start() {
     let (phone, owner) = open(&temp.0);
     let model = model::known("NHM-5").unwrap();
     let switch = |on: bool| {
-        let mut settings = owner.settings.lock().unwrap();
-        (settings.fake_network, settings.internet) = (on, on);
-        phone.compare(&settings, Some(&model));
+        let wanted = {
+            let mut settings = owner.settings.lock().unwrap();
+            (settings.fake_network, settings.internet) = (on, on);
+            settings.clone()
+        };
+        phone.compare(&wanted, Some(&model));
     };
     let has = || inspect(&phone, |p| (p.machine.has_network(), p.internet().is_on()));
     switch(true);
@@ -1582,4 +1586,67 @@ fn a_2700_that_runs_takes_the_internet_and_the_network_without_a_start() {
     }
     weak(&phone);
     phone.close();
+}
+
+/// The user asks for the settings once more, and the network goes before they are there.
+#[test]
+fn settings_that_were_asked_for_come_when_the_network_is_back() {
+    if !dct3_firmware("NHM-2").exists() { return println!("skipped: retail firmware not present"); }
+    let temp = Temp::new("live-settings-asked");
+    let wants = Settings { fake_network: true, internet: true, ..settings() };
+    let (phone, model) = open_dct3("NHM-2", wants.clone(), &temp.0);
+    let hz = model.hz.0;
+    // the first ones have come
+    phone.pause(false);
+    let until = Instant::now() + PATIENCE;
+    while inspect(&phone, |p| p.machine.is_sending_settings()) || !temp.0.join(crate::storage::OFFERED).exists() {
+        assert!(Instant::now() < until, "the first settings come");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    phone.pause(true);
+    let switch = |on: bool| phone.compare(&Settings { fake_network: on, ..wants.clone() }, Some(&model));
+    let sending = || inspect(&phone, |p| p.machine.is_sending_settings());
+    switch(false);
+    switch(true);
+    assert!(!sending(), "they do not come twice by themselves");
+    phone.send_settings();
+    assert!(sending());
+    switch(false);
+    assert!(!sending());
+    switch(true);
+    assert!(sending(), "the wish is forgotten");
+    inspect(&phone, move |p| go(p, hz, 1000));
+    phone.close();
+}
+
+/// The phone is being loaded, and there is nothing yet to compare the settings with.
+#[test]
+fn a_switch_counts_while_a_start_loads_the_phone() {
+    let model = model::known("NHM-5").unwrap();
+    for (on, sim) in [(true, true), (true, false), (false, false)] {
+        let temp = Temp::new("live-settings-loading");
+        initial(&temp.0);
+        let (phone, owner) = open(&temp.0);
+        phone.pause(false);
+        // the start waits for the model, after it has read the settings
+        let held = owner.model.lock().unwrap();
+        phone.restart();
+        let until = Instant::now() + PATIENCE;
+        while phone.shared.booted.lock().unwrap().is_some() {
+            assert!(Instant::now() < until, "it starts again");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        let wanted = {
+            let mut settings = owner.settings.lock().unwrap();
+            (settings.fake_network, settings.internet, settings.fake_sim) = (on, on, sim);
+            settings.clone()
+        };
+        phone.compare(&wanted, Some(&model));
+        drop(held);
+        ready(&phone);
+        assert_eq!(inspect(&phone, |p| (p.machine.has_network(), p.internet().is_on())), (on, on));
+        assert_eq!(phone.status().needs_restart, !sim, "the card needs a start");
+        phone.close();
+    }
 }

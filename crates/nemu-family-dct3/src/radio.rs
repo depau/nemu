@@ -187,7 +187,10 @@ impl Radio {
 
     /// A packet from the phone. False if it is not for the radio.
     pub(crate) fn hear(&mut self, now: u64, kind: u8, body: &[u8]) -> bool {
-        if self.is_away() && matches!(kind, 0x55..=0x57 | 0x02 | 0x03 | 0x0C | 0x50) || self.hears_nothing() && kind == 0x1B {
+        if self.is_away() && kind == 0x50 {
+            return true; // the call is ending, and nobody listens to its data
+        }
+        if self.is_away() && matches!(kind, 0x55..=0x57 | 0x02 | 0x03 | 0x0C) || self.hears_nothing() && kind == 0x1B {
             self.cell.tune(now / CYCLES, Tuned::Nothing);
             self.hear_nothing(now + if kind == 0x02 { TUNE } else { SEARCH }, kind, body);
             return true;

@@ -422,6 +422,19 @@ struct Shared {
 }
 
 impl Shared {
+    /// The banner, if the phone runs with something else than this.
+    fn ask_for_start(&self, settings: &Settings, model: Option<&Model>) {
+        let booted = self.booted.lock().unwrap().clone();
+        // A choice that was never made leaves the phone's own value in place, which is what it
+        // runs with already, so only a choice that differs from the phone needs a start.
+        let mut view = settings.clone();
+        if view.net_monitor.is_none() {
+            view.net_monitor = booted.as_ref().and_then(|b| b.0.net_monitor);
+        }
+        let other = booted.is_some_and(|b| b.0 != view || Some(&*b.1) != model);
+        self.update(|s| s.needs_restart = other && s.state.on());
+    }
+
     fn changed(&self) {
         if let Some(count) = &mut *self.changes.lock().unwrap() {
             *count += 1;
@@ -799,14 +812,7 @@ impl Phone {
                 Authority::spawn(storage.folder().to_path_buf());
             }
         }
-        // A choice that was never made leaves the phone's own value in place, which is what it
-        // runs with already, so only a choice that differs from the phone needs a start.
-        let mut view = settings.clone();
-        if view.net_monitor.is_none() {
-            view.net_monitor = booted.as_ref().and_then(|b| b.0.net_monitor);
-        }
-        let other = booted.is_some_and(|b| b.0 != view || Some(&*b.1) != model);
-        self.shared.update(|s| s.needs_restart = other && s.state.on());
+        self.shared.ask_for_start(settings, model);
     }
 
     /// Without a copy.
@@ -1301,7 +1307,14 @@ impl Runner {
         if was_off && settings.https_proxy {
             if let Some(saved) = saved.as_mut() { self.add_root(saved); }
         }
-        *self.shared.booted.lock().unwrap() = Some((settings.clone(), model.clone()));
+        {
+            let mut booted = self.shared.booted.lock().unwrap();
+            // What the user has switched since, as [`Phone::compare`] had nothing to compare with.
+            if let Ok(now) = self.shared.owner.settings() {
+                settings.take_live(&now);
+            }
+            *booted = Some((settings.clone(), model.clone()));
+        }
         *self.model.borrow_mut() = model.clone();
         let [width, height] = model.display();
         let mut frame = self.shared.frame.lock().unwrap();
@@ -1318,6 +1331,9 @@ impl Runner {
         let held_monitor = phone.machine.net_monitor().or(settings.net_monitor);
         if let Some(booted) = self.shared.booted.lock().unwrap().as_mut() {
             booted.0.net_monitor = held_monitor;
+        }
+        if let (Ok(now), Ok(model)) = (self.shared.owner.settings(), self.shared.owner.model()) {
+            self.shared.ask_for_start(&now, Some(&model));
         }
         if let Some(number) = self.shared.owner.number() { phone.machine.set_number(&number); }
         if self.shared.owner.needs_date() {
@@ -1355,7 +1371,7 @@ impl Runner {
         let online = phone.take_over(&settings);
         let has = phone.machine.has_network();
         if had && !has {
-            // Its calls have ended, and the settings that were on their way come again.
+            // Its calls have ended, and the settings that were on their way come when it is back.
             if let Some(mail) = mail {
                 mail.disconnect(self.shared.owner.number().as_deref());
             }
@@ -1799,6 +1815,9 @@ impl Runner {
                         if self.model.borrow().takes_settings() {
                             phone.machine.send_settings();
                             self.storage.set_asked(self.model.borrow().wap());
+                            // Until they have arrived: the phone may lose its network, or be switched off.
+                            self.storage.set_offered(false);
+                            self.storage.set_mms_offered(false);
                             phone.machine.rap_mut().map(RapMachine::take_texts);
                             offering = phone.machine.is_sending_settings();
                         }
@@ -1853,6 +1872,7 @@ impl Runner {
                                         // sound for the encoder, ending before guest time goes back.
                                         self.shared.record.lock().unwrap().end(None);
                                         phone = candidate;
+                                        offering = false; // nothing is on its way to this one
                                         // The restored phone watched its card leave while it was
                                         // saved; give it the time now, then put the card back.
                                         if phone.machine.rap().is_some() {
