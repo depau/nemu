@@ -129,14 +129,14 @@ command=$LAUNCHER_NAME
 EOF
 
 # build-export only accepts a finalized build directory; build-finish writes the [Context]
-# permissions here too: all devices for the camera and for Bluetooth adapters, and X11 on Wayland as well, because
-# Java has no windows of its own there. No build sandbox is involved: the tree is the packaged app image.
+# permissions here too: all devices for the camera and for Bluetooth adapters, and X11 only where there is no Wayland.
+# No build sandbox is involved: the tree is the packaged app image.
 flatpak build-finish \
 	--command="$LAUNCHER_NAME" \
 	--share=network \
 	--share=ipc \
 	--socket=wayland \
-	--socket=x11 \
+	--socket=fallback-x11 \
 	--socket=pulseaudio \
 	--device=all \
 	"$BUILD"
