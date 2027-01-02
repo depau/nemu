@@ -75,8 +75,10 @@ import java.nio.file.Files
 import java.util.concurrent.TimeUnit
 import javax.swing.JOptionPane
 import kotlin.concurrent.thread
+import kotlin.coroutines.CoroutineContext
 import kotlin.system.exitProcess
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -266,8 +268,9 @@ private fun onlyOne(socket: File, words: Array<String>, again: (Start) -> String
 }
 
 /** All windows of Nemu: one for each phone that is open, and at most one for the pages. */
-private class Desk(private val data: File) {
-    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+internal class Desk(private val data: File, on: CoroutineContext = Dispatchers.Main) {
+    // An error here is reported, but the windows go on. On the main thread it would count as their crash.
+    val scope = CoroutineScope(SupervisorJob() + on + CoroutineExceptionHandler { _, e -> thread { throw e } })
     val phones = Phones(scope)
     val preferences = FilePreferences(File(data, "app.properties"))
     val windows = mutableStateListOf<PhoneWindow>()
@@ -358,8 +361,13 @@ private class Desk(private val data: File) {
         if (start && !window.phone.status.state.on) window.phone.start()
     }
 
-    fun closeAll() {
+    fun closeNemu() {
+        nemu?.pages?.go(Page.Home) // a real phone goes back to the system
         nemu = null
+    }
+
+    fun closeAll() {
+        closeNemu()
         windows.forEach(PhoneWindow::close)
     }
 
@@ -436,7 +444,7 @@ private suspend fun view(name: String, write: suspend (String) -> Unit) {
 }
 
 /** A window of the system. */
-private abstract class Front {
+internal abstract class Front {
     var window: NucleusWindow? = null
 
     /** When it was last made the one for the keyboard, in [System.nanoTime]. */
@@ -448,7 +456,7 @@ private abstract class Front {
     }
 }
 
-private class NemuWindow(val pages: Pages) : Front()
+internal class NemuWindow(val pages: Pages) : Front()
 
 private val SMALLEST = DpSize(360.dp, 560.dp)
 
@@ -509,10 +517,10 @@ private val KeyEvent.closesWindow get() = mac && isMetaPressed && key == Key.W
 @Composable
 private fun NemuWindow(window: NemuWindow, desk: Desk) {
     var showKeys by remember { mutableStateOf(false) }
-    DecoratedWindow({ desk.nemu = null }, rememberSize(desk.preferences, "nemu"), title = APP_NAME, icon = painterResource("icon.png"), minimumSize = SMALLEST, onPreviewKeyEvent = {
+    DecoratedWindow(desk::closeNemu, rememberSize(desk.preferences, "nemu"), title = APP_NAME, icon = painterResource("icon.png"), minimumSize = SMALLEST, onPreviewKeyEvent = {
         val quit = it.command && it.key == Key.Q
         if (it.type == KeyEventType.KeyDown) {
-            if (quit) desk.closeAll() else if (it.closesWindow) desk.nemu = null else if (it.key == Key.F1) showKeys = true
+            if (quit) desk.closeAll() else if (it.closesWindow) desk.closeNemu() else if (it.key == Key.F1) showKeys = true
         }
         quit || it.closesWindow || it.key == Key.F1
     }, onKeyEvent = { it.back && window.pages.back() }) {
@@ -544,7 +552,7 @@ private fun Modifier.takesDroppedFiles(pages: Pages, phones: Phones, ways: Ways)
 }
 
 /** The window of one phone. */
-private class PhoneWindow(val phone: NativePhone, desk: Desk) : Front() {
+internal class PhoneWindow(val phone: NativePhone, desk: Desk) : Front() {
     val screen = PhoneScreenState(phone, desk.preferences, Haptics.None)
     val pages = Pages(Page.Running, desk.scope, desk.preferences)
     init {
@@ -561,7 +569,10 @@ private class PhoneWindow(val phone: NativePhone, desk: Desk) : Front() {
     var stops by mutableStateOf(false)
 
     fun close() {
-        if (phone.files.copying) stops = true else screen.closing = true
+        if (phone.files.copying) {
+            stops = true
+            front()
+        } else screen.closing = true
     }
 
     /** The key that went down last, if what it writes is still to come. */
@@ -615,6 +626,21 @@ private fun PhoneWindow(window: PhoneWindow, desk: Desk) {
     val preferences = desk.preferences
     val gone = { desk.windows -= window }
     val state = rememberSize(preferences, phone.id)
+    // Not in the window: what is in there stands still while the window is minimized.
+    LaunchedEffect(screen.closing) {
+        if (!screen.closing) return@LaunchedEffect
+        window.controls.releaseAll()
+        window.pages.go(Page.Running)
+        try {
+            phones.close(phone)
+            gone()
+        } catch (e: Refused) {
+            window.error = e.reason
+            window.front()
+        }
+    }
+    // It was deleted, here or in the other window.
+    if (phones.find(phone.id) == null) LaunchedEffect(Unit) { gone() }
     DecoratedWindow(
         window::close, state, title = "${phone.name} – $APP_NAME", icon = painterResource("icon.png"), minimumSize = SMALLEST,
         onPreviewKeyEvent = { window.key(it, desk::closeAll) },
@@ -668,18 +694,5 @@ private fun PhoneWindow(window: PhoneWindow, desk: Desk) {
                 )
             }
         }
-        LaunchedEffect(screen.closing) {
-            if (!screen.closing) return@LaunchedEffect
-            window.controls.releaseAll()
-            window.pages.go(Page.Running)
-            try {
-                phones.close(phone)
-                gone()
-            } catch (e: Refused) {
-                window.error = e.reason
-            }
-        }
-        // It was deleted, here or in the other window.
-        if (phones.find(phone.id) == null) LaunchedEffect(Unit) { gone() }
     }
 }

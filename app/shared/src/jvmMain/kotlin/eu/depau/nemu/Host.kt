@@ -18,6 +18,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 // What the code in hostMain needs from Java. The web has its own of each.
 
@@ -90,12 +91,15 @@ fun Phones.closeAll() {
 
 private fun Phones.closePhones() = open.values.toList().forEach {
     try {
-        runBlocking { it.finishVideo() }
+        // After a crash, or on the UI thread, the work on the video does not go on.
+        runBlocking { withTimeoutOrNull(5000) { it.finishVideo() } } ?: System.err.println("nemu: the video of ${it.name} is not saved")
+    } catch (e: Refused) {
+        System.err.println("nemu: ${e.reason}")
+    }
+    try {
         Native.closePhone(it.handle, true)
     } catch (e: IOException) {
         System.err.println("nemu: ${it.name} is not saved: ${e.message}")
-    } catch (e: Refused) {
-        System.err.println("nemu: ${e.reason}")
     }
 }
 
