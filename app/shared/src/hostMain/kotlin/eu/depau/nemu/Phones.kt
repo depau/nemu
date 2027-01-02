@@ -106,7 +106,7 @@ private fun entry(json: JsonObject, models: List<Model>) = Entry(
     firmwareName(json.text("firmware"), json.text("content")), json.text("firmwareId"), json.long("savedAt"), json.long("started"),
     json.boolean("hasStorage"), json.boolean("canStart"), json.boolean("hardwareMissing"), json.boolean("failed"),
     json.boolean("fakeSim"), json.boolean("simUsed"), json.boolean("fakeNetwork"), json.boolean("internet"), json.boolean("httpsProxy"), json.boolean("simplifyPages"),
-    json.boolean("realOutgoing"), json.boolean("realIncoming"), (json["gameUnlocks"] as? JsonPrimitive)?.booleanOrNull ?: true, json.boolean("mmsWorks"),
+    json.boolean("realOutgoing"), json.boolean("realIncoming"), json.boolean("mmsWorks"),
     json.boolean("ownCard"), json.long("cardSize"),
     Identity(json.text("imei"), json.text("bluetooth"), json.text("serial"), json.text("longSerial")),
     card = json.boolean("card"), cardFile = json.text("cardFile"), headset = (json["headset"] as? JsonPrimitive)?.booleanOrNull,
@@ -507,7 +507,6 @@ class Phones(private val scope: CoroutineScope) : Store {
             if (entry.simplifyPages != before.simplifyPages) put("simplifyPages", entry.simplifyPages)
             if (entry.realOutgoing != before.realOutgoing) put("realOutgoing", entry.realOutgoing)
             if (entry.realIncoming != before.realIncoming) put("realIncoming", entry.realIncoming)
-            if (entry.gameUnlocks != before.gameUnlocks) put("gameUnlocks", entry.gameUnlocks)
             if (entry.card != before.card) put("card", entry.card)
             if (entry.headset != before.headset) put("headset", entry.headset)
             if (entry.cardFile != before.cardFile) put("cardFile", entry.cardFile)

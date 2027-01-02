@@ -673,8 +673,6 @@ internal object Native {
      *   numbers are never sent out.
      * - `mmsWorks`: the phone has fetched or answered a multimedia message, so the settings it needs for them
      *   work. Without it, a picture that was sent waits on the phone's Multimedia settings, and the Hub says so.
-     * - `gameUnlocks`: on at first. Nemu answers the purchase texts of the phone's preinstalled games, which
-     *   can no longer be bought, so the phone unlocks them and says they are free.
      * - `adapter`: the `id` of the USB adapter that is the phone's Bluetooth, see [adapters], or "" for none.
      * - `card`: the memory card is in the phone. If that did not work, [Numbers.CARD] is not set and there is a
      *   `cardError`.

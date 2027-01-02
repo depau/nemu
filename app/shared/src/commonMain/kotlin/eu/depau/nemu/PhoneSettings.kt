@@ -105,12 +105,6 @@ fun PhoneSettings(entry: Entry, pages: Pages, store: Store, ways: Ways) {
                     ) { change(entry.copy(fakeNetwork = it)) }
                     // It goes online through this device, but only into that network's tunnel.
                     if ("internet" in can) InternetSwitch(entry, pages, store)
-                    // Their sale ended long ago; without this, the phone cannot buy them again.
-                    if ("fakeNetwork" in can) Toggle(
-                        "Answer game activations",
-                        "Nemu answers the purchase texts of the phone's preinstalled games, which can no longer be bought.",
-                        entry.gameUnlocks,
-                    ) { change(entry.copy(gameUnlocks = it)) }
                     val online = entry.internet && entry.fakeNetwork && entry.fakeSim
                     val message = online && "settingsMessage" in can
                     if (message) Act(Icons.Chat, "Send settings again", null) {
