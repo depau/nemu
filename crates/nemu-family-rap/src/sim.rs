@@ -1,6 +1,8 @@
 //! RAP SIM reader at PA 0x20036000, driven by the ARM (RM-561 09.98).
 //!
-//! +0x14 is the FIFO threshold minus one; +0x24 and +0x2C are equal when empty.
+//! +0x14 is the FIFO threshold minus one, for the next bytes that are read; after them it is 16 again. The driver takes
+//! a long answer in parts of 16 and writes the register only for the last one, below 32 bytes (0xF121A65C, and
+//! 0xF0DFA04C in the 5300's 07.20) [M]. With a lower threshold it reads bytes that have not come yet [H]. +0x24 and +0x2C are equal when empty.
 //! +0x30/+0x34 set/clear control bits: 0x40 releases reset, 0x80 enables transmit.
 //! Line 0x92 requests receive service and 0x93 requests transmit service after a
 //! primed FIFO drains. Enabling transmit alone must not raise it: the driver enables
@@ -15,6 +17,9 @@ use nemu_sim::Card;
 use crate::{intc::IntcState, note, Hz, MmioLog, TimersState};
 
 pub(crate) const BASE: u32 = 0x2003_6000;
+/// The threshold, and how many bytes it still counts for, in the place of the FIFO, which keeps no value.
+const THRESHOLD: usize = 0x14 / 4;
+const COUNTS: usize = 0x20 / 4;
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct SimState {
@@ -56,7 +61,7 @@ impl SimState {
                 self.next = now + self.byte;
             }
         }
-        intc.set_line(0x92, self.arrived.len() > (self.regs[5] & 0x1F) as usize);
+        intc.set_line(0x92, self.arrived.len() > (self.regs[THRESHOLD] & 0x1F) as usize);
         intc.set_line(0x93, self.regs[0xC] & 0x80 != 0
             && self.transmit_at.is_some() && self.transmit.is_empty());
     }
@@ -64,7 +69,16 @@ impl SimState {
     fn read(&mut self, r: u32) -> u32 {
         match r {
             0x1C => if self.transmit_at.is_some() && self.transmit.is_empty() { 4 } else { 0 },
-            0x20 => self.arrived.pop_front().unwrap_or(0).into(),
+            0x20 => {
+                let byte = self.arrived.pop_front();
+                if byte.is_some() && self.regs[COUNTS] > 0 {
+                    self.regs[COUNTS] -= 1;
+                    if self.regs[COUNTS] == 0 {
+                        self.regs[THRESHOLD] = 15;
+                    }
+                }
+                byte.unwrap_or(0).into()
+            }
             0x24 => self.arrived.len() as u32,
             0x2C => 0,
             0x10 => self.regs[4] & !0x38,
@@ -84,6 +98,7 @@ impl SimState {
                 }
                 self.regs[4] = value;
             }
+            0x14 => (self.regs[THRESHOLD], self.regs[COUNTS]) = (value, (value & 0x1F) + 1),
             0x28 => {
                 if self.transmit.len() < 32 {
                     if self.transmit.is_empty() {
@@ -182,6 +197,28 @@ mod tests {
         s.write(0x30, 0x80);
         s.poll(s.now, &mut intc.lock().unwrap());
         assert_eq!(intc.lock().unwrap().pending(), None);
+    }
+
+    /// The driver writes the threshold for the first two bytes and for the last 18, and takes 16 each time in between.
+    #[test]
+    fn a_long_answer_comes_in_parts_of_sixteen() {
+        let mut s = SimState::new(Hz(235_000_000));
+        let mut intc = IntcState::default();
+        s.card = Some(Card::new());
+        let text: Vec<u8> = (0..50).collect();
+        s.answer = text.clone().into();
+        s.write(0x14, 1);
+        let (mut read, mut now) = (Vec::new(), 0);
+        for part in [2, 16, 16, 16] {
+            while !intc.line(0x92) {
+                now += s.byte;
+                s.poll(now, &mut intc);
+            }
+            assert_eq!(s.arrived.len(), part);
+            read.extend((0..part).map(|_| s.read(0x20) as u8));
+            s.poll(now, &mut intc);
+        }
+        assert_eq!(read, text);
     }
 
     #[test]
