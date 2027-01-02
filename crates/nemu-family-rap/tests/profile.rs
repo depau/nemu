@@ -67,6 +67,8 @@ fn flash(size: usize) -> Arc<[u8]> {
             write(table + 32 * i, &[*start, *size, 0, 0, 0, name(0), name(1), name(2)]);
         }
     }
+    // where the flash points to its own TOC (0x480 + this word = 0x4_0000)
+    write(0x480, &[0x4_0000 - 0x480]);
     write(0x14_0148, &[0x3D0]);
     write(0x14_03D0, &[0xEAFF_FFFE]);
     flash.into()

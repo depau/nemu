@@ -29,6 +29,8 @@ fn image(records: Vec<FpsxRecord>) -> FpsxImage {
         (b"NOR_DATA", 0x1_92C0, 0x484),
         (b"PPM\0\0\0\0\0", 0x14E_0000, 0x8A_0000),
     ]);
+    // where the flash points to its own TOC (0x480 + this word = 0x4_0000)
+    all.push(record(0x480, &[0x4_0000 - 0x480]));
     // the names that are longer
     all.push(record(0x4_0000 + 32 + 0x1C, &[u32::from(b'S')]));
     all.push(record(0x4_0000 + 4 * 32 + 0x1C, &[u32::from_le_bytes(*b"_CF\0")]));

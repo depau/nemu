@@ -313,16 +313,28 @@ pub struct OutsideNor {
 /// then data records and certificates, each at the flash address it carries.
 ///
 /// Each certificate exists once per root key; the copies differ in their
-/// signature bytes and the last one wins.
+/// signature bytes and the last one wins. RM-146's package writes no address into its
+/// PAPUBKEYS record (0xFFFFFFFF); the TOC of the half-built flash says where such a
+/// part belongs \[H, both files\].
 pub fn nor_from_fpsx(board: &Board, files: &[FpsxImage]) -> Result<std::sync::Arc<[u8]>, OutsideNor> {
     let mut nor = vec![0xFF; board.flash_size()];
-    let records = files.iter().flat_map(|f| &f.records).map(|r| (r.flash_addr, &r.data));
-    let certs = files.iter().flat_map(|f| &f.certificates).map(|c| (c.flash_addr, &c.data));
-    for (addr, data) in records.chain(certs) {
+    for (addr, data) in files.iter().flat_map(|f| &f.records).map(|r| (r.flash_addr, &r.data)) {
         let start = addr as usize;
         nor.get_mut(start..start.saturating_add(data.len()))
             .ok_or(OutsideNor { addr, len: data.len() })?
             .copy_from_slice(data);
+    }
+    for c in files.iter().flat_map(|f| &f.certificates) {
+        // A record with no address cannot be placed when the TOC does not know it either.
+        let addr = if c.flash_addr == u32::MAX {
+            bootinfo::toc_address(&nor, &c.name).unwrap_or(u32::MAX)
+        } else {
+            c.flash_addr
+        };
+        let start = addr as usize;
+        nor.get_mut(start..start.saturating_add(c.data.len()))
+            .ok_or(OutsideNor { addr, len: c.data.len() })?
+            .copy_from_slice(&c.data);
     }
     Ok(nor.into())
 }
@@ -1128,7 +1140,7 @@ impl RapMachine {
             let [has, wants] = [nor.len(), board.flash_size()].map(|n| n >> 20);
             return Err(Unfit(format!("its storage has {has} MB, but the model has {wants} MB")));
         }
-        let layout = Layout::read(nor)?;
+        let layout = Layout::read(nor, &board.loader_images)?;
         // The flash is at 0 as well, so the windows of its parts must lie behind it. What is mapped to
         // the last page of all addresses is there, too.
         let used = [("the flash", NOR_PA_BASE, board.flash.size), ("the IRAM", IRAM.0, IRAM.1), ("the memory", board.ram.0, board.ram.1), ("the last page", 0x3FFF_F000, 0x1000)];

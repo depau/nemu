@@ -188,6 +188,10 @@ pub struct Board {
     pub synthetic_drm_key: bool,
     /// 4 characters that a phone gets in the factory. Empty if unknown.
     pub(crate) hardware_version: String,
+    /// Flash parts that the stand-in loader lists in the boot tag's image table on top
+    /// of the standard set (PASUBTOC, PAPUBKEYS, the data parts, DSP0). The RM-146 audio
+    /// stack looks its images up there by name [H].
+    pub(crate) loader_images: Vec<String>,
     pub hz: Hz,
     pub usb: bool,
     pub vibra: bool,
@@ -259,6 +263,7 @@ impl Board {
         if ![0, 4].contains(&hardware_version.len()) || !hardware_version.is_ascii() {
             return error(line, "`hardware-version` must have 4 letters or digits");
         }
+        let loader_images = if f.has("loader-images") { f.texts("loader-images", 1..=8)? } else { Vec::new() };
         f.finish()?;
 
         let mut c = p.take("nor-flash")?;
@@ -456,6 +461,7 @@ impl Board {
             started_after,
             synthetic_drm_key,
             hardware_version,
+            loader_images,
             hz,
             usb,
             vibra,

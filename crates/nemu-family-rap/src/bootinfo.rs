@@ -226,8 +226,9 @@ const IMAGE_TABLE: u32 = 0x1_0800;
 /// no longer lies there; the reference run never touches the rest.
 pub const IRAM: (u32, u32) = (0x0800_0000, 0x4000);
 
-/// The chip's table of contents \[H\].
-const CONTENTS: u32 = 0x4_0000;
+/// Where the flash points to its own table of contents: the TOC lies at
+/// `0x480 + the word at 0x480`. RM-561: 0x40000, RM-146: 0x20000 \[H, both files\].
+const CONTENTS_AT: u32 = 0x480;
 /// Longer than any that was seen.
 const MAX_ENTRIES: u32 = 64;
 
@@ -252,8 +253,19 @@ pub(crate) struct Layout {
     /// Applications of the secure ROM.
     pub pa_crypt: u32,
     pub pa_esn: u32,
-    /// What else the image table must have.
-    images: [(&'static str, Part); 4],
+    /// What else the image table must have: the parts the loader copies, after the
+    /// applications. `NOR_DATA_CF` where the flash has one (RM-561); the parts that took
+    /// its place otherwise, each only if the flash names it (RM-146 has `PMM_CONF` and
+    /// `SBIF_CONF`) \[H, both files\].
+    images: Vec<(&'static str, Part)>,
+}
+
+/// Where in the flash the table of contents puts the part with this name. The RM-146
+/// package writes no address into its PAPUBKEYS certificate record (0xFFFFFFFF where
+/// RM-561's has the address); where the flasher puts it is in the TOC like for any
+/// other part \[H, both files\].
+pub(crate) fn toc_address(flash: &[u8], name: &str) -> Result<u32, Unfit> {
+    Ok(find(flash, CONTENTS_AT + word(flash, CONTENTS_AT)?, name)?.0)
 }
 
 fn word(flash: &[u8], at: u32) -> Result<u32, Unfit> {
@@ -281,8 +293,10 @@ fn find(flash: &[u8], table: u32, name: &str) -> Result<Part, Unfit> {
 }
 
 impl Layout {
-    pub fn read(flash: &[u8]) -> Result<Self, Unfit> {
-        let part = |name| find(flash, CONTENTS, name);
+    pub fn read(flash: &[u8], extra_images: &[String]) -> Result<Self, Unfit> {
+        // The flash says where its own TOC is, so different models can put it elsewhere.
+        let contents = CONTENTS_AT + word(flash, CONTENTS_AT)?;
+        let part = |name| find(flash, contents, name);
         let pages = |name| {
             let (start, size) = part(name)?;
             let size = size.next_multiple_of(0x1000);
@@ -304,13 +318,28 @@ impl Layout {
             return Err(Unfit("the program in the flash has no valid start".into()));
         }
         let applications = part("PASUBTOC")?.0;
+        // RM-561's TOC names `NOR_DATA_CF` where RM-146's names `PMM_CONF` and `SBIF_CONF`
+        // instead \[H, both files\]; whichever is there goes in, in that order.
+        let mut images = vec![written("PASUBTOC")?, written("PAPUBKEYS")?];
+        for name in ["NOR_DATA_CF", "PMM_CONF", "SBIF_CONF"] {
+            if find(flash, contents, name).is_ok() {
+                images.push(written(name)?);
+            }
+        }
+        images.push(written("DSP0")?);
+        for name in extra_images {
+            // the table wants names for as long as the machine is built; the board outlives
+            // every machine, so its declared names are simply kept
+            let name: &'static str = Box::leak(name.clone().into_boxed_str());
+            images.push(written(name)?);
+        }
         Ok(Layout {
             mcusw,
             ppm,
             entry,
             pa_crypt: find(flash, applications, "PA_CRYPT")?.0,
             pa_esn: find(flash, applications, "PA_ESN")?.0,
-            images: [written("PASUBTOC")?, written("PAPUBKEYS")?, written("NOR_DATA_CF")?, written("DSP0")?],
+            images,
         })
     }
 }
@@ -333,7 +362,7 @@ pub(crate) fn boot_info(board: &Board, layout: &Layout) -> [(u32, Vec<u8>); 2] {
     let table = ram + IMAGE_TABLE;
     let entry = |name, addr: u32, size| ImageEntry::new(addr.wrapping_sub(table), size, 0, 0, name);
     let mut entries = vec![entry("MCUSW", board.program_va, layout.mcusw.1)];
-    entries.extend(layout.images.map(|(name, (start, size))| entry(name, NOR_BASE + start, size)));
+    entries.extend(layout.images.iter().map(|&(name, (start, size))| entry(name, NOR_BASE + start, size)));
     entries.push(ImageEntry::terminator());
 
     let mcusw = physical(board.program_va);
@@ -349,7 +378,32 @@ pub(crate) fn boot_info(board: &Board, layout: &Layout) -> [(u32, Vec<u8>); 2] {
     tags.nor_bank(0x4000_0000, 0, board.flash.ids[0], board.flash.ids[1]);
     tags.nor_subregion(layout.mcusw.1, mcusw);
     tags.nor_subregion(layout.ppm.1, ppm);
+    // The certificates' subregion must also reach every image the loader lists below
+    // its base, or the boot cannot read them through the window: RM-146's PASUBTOC
+    // (0x29300) and PAPUBKEYS (0x38300) sit under 0x40000 and its boot walks PASUBTOC
+    // through the window [H], while RM-561's parts are all at or above 0x40000 and
+    // leave the subregion as it was.
+    let mut certs_lo = 0x4_0000u32;
+    for &(_name, (start, _size)) in layout.images.iter() {
+        if start >= 0xB_000 && start < certs_lo {
+            certs_lo = start & !0xF_FFF; // 64 KB
+        }
+    }
     tags.nor_subregion(0x10_0000, 0x4_0000); // -> VA 0xC0040000, certificates
+    if certs_lo < 0x4_0000 {
+        // a second subregion reaching down to the lowest image below the certificates:
+        // like them it stays inside the same 1 MB slot, which the mapper only adds
+        // pages to
+        tags.nor_subregion(0x4_0000 - certs_lo, certs_lo);
+    }
+    // The DSP's program, read in place through its image-table entry at
+    // `0xC0000000 + its start`, needs a page of its own whenever the whole-chip tag below
+    // does not reach it: RM-146's DSP0 sits at 0x1E0000 and its boot touched
+    // 0xC0200400 = DSP0 + 0x20400 \[H\], while RM-561's at 0x1380000 is already covered.
+    let (_, (dsp0, dsp0_len)) = *layout.images.iter().find(|&&(name, _)| name == "DSP0").expect("the layout always has DSP0");
+    if dsp0 < 0x0100_0000 {
+        tags.nor_subregion(dsp0_len.next_multiple_of(0x1000), dsp0);
+    }
     tags.nor_subregion(board.flash.size - 0x0100_0000, 0x0100_0000); // -> VA 0xC1000000
     tags.end();
 
@@ -440,18 +494,20 @@ mod tests {
         for last in [0x4_92C0 + 0xEA2B, 0x5_82C0 + 0x5C7, 0x138_0000 + 0x18_B443, 0x5_92C0 + 0x483] {
             flash[last] = 0;
         }
+        // the pointer to the TOC, as the retail flash has it at 0x480
+        flash[0x480..][..4].copy_from_slice(&(0x4_0000u32 - 0x480).to_le_bytes());
         flash[0x14_0148..][..4].copy_from_slice(&0x3D0u32.to_le_bytes());
         flash
     }
 
     #[test]
     fn the_layout_comes_from_the_tables_of_the_flash() {
-        let layout = Layout::read(&flash()).unwrap();
+        let layout = Layout::read(&flash(), &[]).unwrap();
         assert_eq!((layout.mcusw, layout.ppm), ((0x14_0000, 0x115_2000), (0x152_0000, 0x8A_0000)));
         assert_eq!((layout.entry, layout.pa_crypt, layout.pa_esn), (0x3D0, 0x5_01D0, 0x4_9460));
         // as long as in the records of the firmware's files
         let sizes = [("PASUBTOC", 0xEA40), ("PAPUBKEYS", 0x600), ("NOR_DATA_CF", 0x4C0), ("DSP0", 0x18_B480)];
-        assert_eq!(layout.images.map(|(name, (_, size))| (name, size)), sizes);
+        assert_eq!(layout.images.iter().map(|(name, (_, size))| (*name, *size)).collect::<Vec<_>>(), sizes);
     }
 
     #[test]
@@ -459,7 +515,7 @@ mod tests {
         let refused = |at: usize, value: u32| {
             let mut flash = flash();
             flash[at..at + 4].copy_from_slice(&value.to_le_bytes());
-            Layout::read(&flash).unwrap_err().to_string()
+            Layout::read(&flash, &[]).unwrap_err().to_string()
         };
         let mcusw = 0x4_0000 + 4 * 32;
         assert_eq!(refused(mcusw, 0xFFFF_0000), "the flash has no room for its part MCUSW");
@@ -467,13 +523,13 @@ mod tests {
         assert_eq!(refused(mcusw, 0x10_0040), "the part MCUSW of the flash does not begin and end with a page");
         assert_eq!(refused(0x14_0148, 0x8000_0000), "the program in the flash has no valid start");
         assert_eq!(refused(mcusw + 0x14, 0), "the flash has no part MCUSW; is this the firmware of another phone?");
-        assert!(Layout::read(&[0xFF; 0x100]).is_err());
+        assert!(Layout::read(&[0xFF; 0x100], &[]).is_err());
     }
 
     #[test]
     fn images_resolve_inside_sdram() {
         let board = Board::rm561();
-        let blocks = boot_info(&board, &Layout::read(&flash()).unwrap());
+        let blocks = boot_info(&board, &Layout::read(&flash(), &[]).unwrap());
         let word = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
 
         let tags = &blocks[0].1;
@@ -515,7 +571,7 @@ mod tests {
 
     #[test]
     fn nor_subregions_map_to_the_addresses_the_firmware_uses() {
-        let [(_, tags), _] = boot_info(&Board::rm561(), &Layout::read(&flash()).unwrap());
+        let [(_, tags), _] = boot_info(&Board::rm561(), &Layout::read(&flash(), &[]).unwrap());
         let mut words = tags.chunks(4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
         let (mut bank, mut regions) = (None, Vec::new());
         while let (Some(ty), Some(size)) = (words.next(), words.next()) {
@@ -526,7 +582,8 @@ mod tests {
                 _ => {}
             }
         }
-        // the firmware's formula (0xF0103B6A)
+        // the firmware's formula (0xF0103B6A). RM-561's DSP0 already lies in the last 16 MB tag,
+        // so its boot info stays as the retail loader left it.
         let mapped = regions.iter().map(|(base, size)| (0xC000_0000 + (base - bank.unwrap()), *size));
         assert_eq!(
             mapped.collect::<Vec<_>>(),
