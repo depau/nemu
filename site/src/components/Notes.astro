@@ -1,0 +1,6 @@
+---
+// The notes below a matrix, each with a way back to the rows that have it.
+const { notes, prefix = '' } = Astro.props
+---
+{notes.length > 0 && <ol class="notes">{notes.map(({ number, text, places }) =>
+  <li id={`${prefix}note-${number}`}>{text} {places.map(place => <a href={`#${prefix}${place}`} aria-label={`Back from note ${number}`}>↑</a>)}</li>)}</ol>}

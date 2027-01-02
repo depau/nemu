@@ -1,0 +1,25 @@
+---
+// The parts of one phone, from its file in models/, and if Nemu has them.
+import Legend from './Legend.astro'
+import Note from './Note.astro'
+import Notes from './Notes.astro'
+import Sign from './Sign.astro'
+import { device } from '../works.js'
+
+const { phone } = Astro.props
+const { parts, missing, notes } = device(phone), prefix = `${phone.stem}-`
+---
+<section class="group parts">
+  <h2>What works in Nemu</h2>
+  {phone.next && <p class="note">This phone is only in the nightly builds yet.</p>}
+  <table>
+    <thead class="hidden"><tr><th scope="col">Part</th><th scope="col">What it is</th><th scope="col">In Nemu</th></tr></thead>
+    <tbody>{parts.map(part => <tr id={prefix + part.id}>
+      <th scope="row">{part.name}</th><td>{part.what}</td>
+      <td><Sign state={part.state} /><Note numbers={part.notes} {prefix} />{part.untried.length > 0 && <small>Not tried: {part.untried.join(', ')}</small>}</td>
+    </tr>)}</tbody>
+  </table>
+  {missing.length > 0 && <p class="note">Not in this phone: {missing.map(name => /^(FM|Blue)/.test(name) ? name : name.toLowerCase()).join(', ')}.</p>}
+  <Notes {notes} {prefix} />
+  <p><a href="../works/">All phones side by side</a></p>
+</section>

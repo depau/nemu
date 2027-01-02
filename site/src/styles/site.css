@@ -39,7 +39,7 @@ svg, img { display: block }
 
 /* ---- Start page: first screen ---- */
 /* The picture goes up behind the bar. */
-.bar:has(+ .hero) { background: none }
+.bar:has(~ .hero) { background: none }
 .hero { margin-top: -4rem; padding-top: 5.25rem; overflow: hidden }
 /* The arms reach far beyond the edge of the picture, for any width of the window. It is as high as the window leaves
    room for beside the words, so that the button is seen at once. */
@@ -86,14 +86,9 @@ svg, img { display: block }
 .models h3 i { flex: 1; min-width: 14px; border-bottom: 5px dotted var(--bark); transform: translateY(-4px) }
 .models li p { margin-top: 6px; font-size: 18px; line-height: 1.4 }
 
-/* ---- What works: a line for each group ---- */
-.works { padding: 0 var(--side) 84px }
-.works h2 { border-top: var(--line) solid var(--bark); padding: 44px 0 20px }
-.works > div { display: grid; grid-template-columns: 250px 1fr; gap: 10px 40px; padding: 22px 0 }
-.works > div + div { border-top: 3px solid var(--bark) }
-.works h3 { font-size: 28px }
-.works ul { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 40px; font-size: 19px; line-height: 1.35 }
-.works li span { margin-left: .6em; color: var(--bark); font-size: 16px; font-weight: 500; white-space: nowrap }
+/* ---- What works: the matrix is in works.css ---- */
+.works { padding: 76px var(--side) 84px }
+.works h2 { margin-bottom: 20px }
 
 /* ---- Bluetooth, tune ---- */
 .bluetooth { display: grid; grid-template-columns: 430px 1fr; gap: 60px; align-items: center; padding: 70px var(--side) 0; overflow: hidden }
@@ -152,6 +147,14 @@ svg, img { display: block }
 .files a:hover { background: var(--pink) }
 code { display: inline-block; padding: 7px 12px; border-radius: 12px; background: var(--pink); font: 500 16px/1.5 ui-monospace, monospace; overflow-wrap: anywhere }
 
+.nightly { background: var(--paper) }
+.nightly > h2 { margin-bottom: 14px }
+.nightly .buttons { margin: 26px 0 34px }
+.nightly dl > div { display: grid; grid-template-columns: 180px 1fr; gap: 4px 20px; padding: 12px 0; border-top: 3px solid var(--bark) }
+.nightly dt { font: 600 22px/1.45 var(--display) }
+.nightly dd { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 4px 30px; font-size: 18px }
+.nightly dd a { display: inline-block; padding: 3px 0; font-weight: 500 }
+
 .browser { display: grid; grid-template-columns: 1fr 1.7fr; gap: 80px; align-items: start; padding: 76px var(--side) 84px }
 .browser h2 { margin-bottom: 14px }
 .browser .button { margin-top: 26px }
@@ -166,7 +169,6 @@ td svg.yes { stroke: var(--forest) }
 
 .more { display: grid; grid-template-columns: 1fr 1fr; gap: 80px; padding: 64px var(--side) 70px }
 .more h2 { margin-bottom: 12px; font-size: 38px }
-.more p:last-child a { display: inline; margin: 0 }
 .more a { display: inline-flex; align-items: center; min-height: 48px; margin-right: 26px }
 
 /* ---- No such page ---- */
@@ -194,7 +196,6 @@ td svg.yes { stroke: var(--forest) }
   .models a { grid-template-columns: 104px 1fr; gap: 18px }
   .models a svg { width: 104px; height: 112px }
   .models h3 { font-size: 23px }
-  .works > div { grid-template-columns: 180px 1fr }
   .bluetooth { grid-template-columns: 2fr 3fr; gap: 40px }
   .bluetooth h2, .tune h2 { font-size: 46px }
   .tune { grid-template-columns: 30% 1fr; padding-right: 0 }
@@ -232,11 +233,8 @@ td svg.yes { stroke: var(--forest) }
   .models a { gap: 16px }
   .models h3 { gap: 7px; font-size: 22px }
   .models li p { font-size: 17px }
-  .works { padding-bottom: 54px }
-  .works h2 { padding: 34px 0 10px }
-  .works > div, .works ul { grid-template-columns: 1fr }
-  .works h3 { font-size: 24px }
-  .works ul { font-size: 18px }
+  .works { padding-top: 50px; padding-bottom: 54px }
+  .works h2 { margin-bottom: 10px }
   .bluetooth { grid-template-columns: 1fr; gap: 30px; padding-top: 50px }
   .bluetooth > div { padding-bottom: 0 }
   .bluetooth h2 { margin-bottom: 12px; font-size: 38px }
@@ -261,6 +259,8 @@ td svg.yes { stroke: var(--forest) }
   .systems { padding-top: 46px; padding-bottom: 30px }
   .systems > h2 { margin-bottom: 24px }
   .system { grid-template-columns: 1fr; gap: 18px; padding: 30px 0 }
+  .nightly dl > div, .nightly dd { grid-template-columns: 1fr }
+  .nightly dd a { padding: 5px 0 }
   .system h3 { font-size: 30px }
   .system p, .steps { font-size: 17px }
   .files { gap: 9px }

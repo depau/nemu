@@ -4,8 +4,30 @@ import Icon from '../../components/Icon.astro'
 import MacFirst from '../../components/MacFirst.astro'
 import No from '../../components/No.astro'
 import Yes from '../../components/Yes.astro'
+import Note from '../../components/Note.astro'
+import Notes from '../../components/Notes.astro'
 import Page from '../../layouts/Page.astro'
+import '../../styles/works.css'
+import { nightly, stable } from '../../obtainium.js'
 import { asset, date, file, size, version } from '../../release.js'
+
+const notes = [
+  ['real-texts', 'Only if you allow it. Calls never go out.'],
+  ['online', 'Only if you allow it. The 3310 and the 8210 have no internet, and only the Series 40 phones have a radio.'],
+  ['adapter', 'The Series 40 phones. Tried with the 2700c.'],
+  ['infrared', 'The 8210, with another one in Nemu or on a linked device.'],
+].map(([place, text], at) => ({ number: at + 1, text, places: [place] }))
+
+// The files of a nightly build have no version in their names, so these links stay.
+const tonight = ending => `https://github.com/depau/nemu/releases/download/nightly/nemu-nightly${ending}`
+const linux = chip => [['Flatpak', 'flatpak'], ['AppImage', 'AppImage'], ['deb', 'deb'], ['rpm', 'rpm'], ['tar.gz', 'tar.gz']].map(([name, ending]) => [name, `-linux-${chip}.${ending}`])
+const windows = chip => [['installer', `-win-${chip}.msi`], ['ZIP', `-win-${chip}.zip`]]
+const mac = chip => [['DMG', `-mac-${chip}.dmg`]]
+const computers = [
+  ['Windows', ['Intel, AMD', windows('x86_64')], ['ARM', windows('arm64')]],
+  ['macOS', ['Apple chips', mac('arm64')], ['Intel', mac('x86_64')]],
+  ['Linux', ['Intel, AMD', linux('x86_64')], ['ARM', linux('aarch64')]],
+]
 ---
 <Page title="Download Nemu - Nokia emulator" description="Nemu for Android, Windows, macOS and Linux, or in the browser. Free and open source.">
   <script is:inline slot="head">
@@ -22,7 +44,7 @@ import { asset, date, file, size, version } from '../../release.js'
     <section class="yours mint android">
       <Give />
       <h2><Icon name="android" />For your Android phone</h2>
-      <div class="buttons"><a class="button" href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/depau/nemu">Get it with Obtainium</a><a class="button second" href={file('.apk')}>Download the APK</a></div>
+      <div class="buttons"><a class="button" href={stable}>Get it with Obtainium</a><a class="button second" href={file('.apk')}>Download the APK</a></div>
       <p>Version {version}, {date}, {size('.apk')}</p>
       <p>Android 10 or newer.</p>
     </section>
@@ -59,7 +81,7 @@ import { asset, date, file, size, version } from '../../release.js'
   <div class="system" id="android">
     <h3><Icon name="android" />Android</h3>
     <div>
-      <div class="files"><a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/depau/nemu">Obtainium<span>with updates</span></a><a href={file('.apk')}>APK<span>{size('.apk')}</span></a></div>
+      <div class="files"><a href={stable}>Obtainium<span>with updates</span></a><a href={file('.apk')}>APK<span>{size('.apk')}</span></a></div>
       <p>Android 10 or newer.</p>
     </div>
   </div>
@@ -88,10 +110,19 @@ import { asset, date, file, size, version } from '../../release.js'
   </div>
 </section>
 
+<section class="systems nightly">
+  <h2>Nightly builds</h2>
+  <p>The newest changes, before they are in a release. They can break. Nemu Nightly is installed beside Nemu and has its own phones.</p>
+  <div class="buttons"><a class="button" href={nightly}>Nightly with Obtainium</a><a class="button second" href={tonight('.apk')}>Nightly APK</a><a class="button second" href="https://github.com/depau/nemu/releases/tag/nightly">What is new</a></div>
+  <dl>
+    {computers.map(([name, ...chips]) => <div><dt>{name}</dt><dd>{chips.map(([chip, files]) => <span>{chip}: {files.map(([label, ending], at) => <>{at > 0 && ', '}<a href={tonight(ending)}>{label}</a></>)}</span>)}</dd></div>)}
+  </dl>
+</section>
+
 <section class="browser pink">
   <div>
     <h2>Or in the browser</h2>
-    <p>It lacks many features.</p>
+    <p>The browser version is limited. Install Nemu to get everything.</p>
     <a class="button second" href="../app/">Try it in the browser</a>
   </div>
   <table id="compare">
@@ -101,23 +132,23 @@ import { asset, date, file, size, version } from '../../release.js'
       <tr><th scope="row">Snapshots, memory card</th><td><Yes /></td><td><Yes /></td><td><Yes /></td></tr>
       <tr><th scope="row">Phones on at the same time</th><td>several</td><td>several</td><td>one</td></tr>
       <tr><th scope="row">Texts to a phone on another device</th><td><Yes /></td><td><Yes /></td><td><No /></td></tr>
-      <tr><th scope="row">Real texts with your SIM card</th><td><Yes /></td><td><No /></td><td><No /></td></tr>
-      <tr><th scope="row">Internet, FM radio</th><td><Yes /></td><td><Yes /></td><td><No /></td></tr>
+      <tr><th scope="row" id="real-texts">Real texts with your SIM card<Note numbers={[1]} /></th><td><Yes /></td><td><No /></td><td><No /></td></tr>
+      <tr><th scope="row" id="online">Internet, FM radio<Note numbers={[2]} /></th><td><Yes /></td><td><Yes /></td><td><No /></td></tr>
       <tr><th scope="row">USB cable to a computer</th><td><Yes /></td><td><Yes /></td><td><No /></td></tr>
-      <tr><th scope="row">USB Bluetooth adapter</th><td><Yes /></td><td><Yes /></td><td>not yet</td></tr>
+      <tr><th scope="row" id="adapter">USB Bluetooth adapter<Note numbers={[3]} /></th><td><Yes /></td><td><Yes /></td><td>not yet</td></tr>
       <tr><th scope="row">Camera and microphone</th><td><Yes /></td><td><Yes /></td><td>not yet</td></tr>
       <tr><th scope="row">Vibration</th><td><Yes /></td><td><No /></td><td>on Android</td></tr>
       <tr><th scope="row">Game controller</th><td><Yes /></td><td><Yes /></td><td>not yet</td></tr>
       <tr><th scope="row">Record a video</th><td><Yes /></td><td><Yes /></td><td>not yet</td></tr>
-      <tr><th scope="row">Infrared</th><td><Yes /></td><td><Yes /></td><td>not yet</td></tr>
+      <tr><th scope="row" id="infrared">Infrared<Note numbers={[4]} /></th><td><Yes /></td><td><Yes /></td><td>not yet</td></tr>
     </tbody>
   </table>
+  <div class="below"><p><a href="../works/">What works on which phone</a></p><Notes {notes} /></div>
 </section>
 
 <section class="more bark">
   <div><h2>You need the firmware of your phone</h2><p>None is in these files. Nemu asks for it when you add a phone.</p></div>
   <div><h2>On GitHub</h2><a href={asset('SHA256SUMS')}>Checksums</a><a href={`https://github.com/depau/nemu/releases/tag/v${version}`}>What is new</a><a href="https://github.com/depau/nemu/releases">Older versions</a></div>
-  <p><a href="https://github.com/depau/nemu/releases/tag/nightly">Nightly builds</a> have the newest changes.</p>
 </section>
 </main>
 </Page>

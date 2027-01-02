@@ -1,0 +1,7 @@
+---
+// How something works, as a sign and a word. The word is only for screen readers if there is `quiet`.
+import { states } from '../works.js'
+const { state, quiet } = Astro.props
+const signs = { yes: 'M5 16l7 7L25 7', part: 'M5 18c4-8 8-8 10-3s6 5 10-3', no: 'M8 8l14 14M22 8L8 22', none: 'M11 15h8', untried: 'M10.500 11c0-6 9-6 9 0 0 4-4.500 3.500-4.500 8M15 25v.1' }
+---
+<span class={`sign is-${state}`}><svg viewBox="0 0 30 30" aria-hidden="true"><path d={signs[state]}/></svg><span class={quiet && 'hidden'}>{states[state]}</span></span>

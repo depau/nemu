@@ -1,0 +1,5 @@
+---
+// The numbers of notes, as links to them
+const { numbers, prefix = '', page = '' } = Astro.props
+---
+{numbers.map(number => <sup><a href={`${page}#${prefix}note-${number}`} aria-label={`Note ${number}`}>{number}</a></sup>)}

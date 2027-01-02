@@ -172,10 +172,12 @@ export function readPhone(source) {
   if (properties.get('format').number !== 1) throw new Mistake(model.line, 'only files with format=1 can be read')
   for (const name of ['family', 'name'])
     if (!isText(properties.get(name))) throw new Mistake(model.line, `“${name}=” must be text in quotes, up to 100 letters`)
+  const released = properties.get('released') ?? ''
+  if (properties.has('released') && !/^[12]\d{3}-(0[1-9]|1[0-2])$/.test(released)) throw new Mistake(model.line, '“released=” must be a year and a month in quotes, such as "2009-07"')
   const [code] = model.values
   if (model.values.length !== 1 || !/^[a-z\d](?:[\w.-]{0,38}[\w-])?$/i.test(code)) throw new Mistake(model.line, '“model” needs its code: up to 40 letters, digits, “.”, “_” and “-”, in quotes')
 
-  const phone = { code, name: properties.get('name'), family: properties.get('family'), links: [], parts: [] }
+  const phone = { code, name: properties.get('name'), family: properties.get('family'), released, links: [], parts: [] }
   for (const node of model.children) {
     if (node.name === 'firmware-links') phone.links.push(...node.children.map(link))
     else if (node.name !== 'component') throw new Mistake(node.line, `a model has only “component” and “firmware-links”, not “${short(node.name)}”`)

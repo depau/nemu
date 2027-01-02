@@ -2,4 +2,4 @@
 // A phone in a list of all, with its front if there is one.
 const { phone, href } = Astro.props
 ---
-<a href={href}><span class:list={['face', { empty: !phone.skin }]}>{phone.skin && <img src={`/nemu/phones/${phone.stem}.svg`} alt="" loading="lazy">}</span><b>{phone.name}</b> <slot />{phone.next && <span> in the nightly builds</span>}</a>
+<a href={href}><span class:list={['face', { empty: !phone.skin }]}>{phone.skin && <img src={`/nemu/phones/${phone.stem}.svg`} alt="" loading="lazy">}</span><b>{phone.name}</b> <span class="year">{phone.year}</span> <slot />{phone.next && <span> In the nightly builds</span>}</a>

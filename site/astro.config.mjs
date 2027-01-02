@@ -22,7 +22,7 @@ export default defineConfig({
   base: '/nemu',
   trailingSlash: 'always',
   prefetch: false, // Starlight turns it on, with a script on every page
-  redirects: { '/docs/': '/nemu/handbook/' },
+  redirects: { '/docs/': '/nemu/handbook/', '/firmware-links/': '/nemu/specs/' },
   markdown: { processor: unified({ smartypants: false, remarkPlugins: [repository, diagrams], rehypePlugins: [evidence] }) },
   vite: { server: { fs: { allow: ['..'] } } },
   integrations: [starlight({

@@ -1,0 +1,83 @@
+/* The matrices of what works: all phones, and the parts of one. */
+.hidden { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%) }
+.sign { display: inline-flex; align-items: center; gap: 6px }
+.sign svg { flex: none; width: 24px; height: 24px; margin: 0; fill: none; stroke: var(--bark); stroke-width: 4; stroke-linecap: round; stroke-linejoin: round }
+.sign.is-yes svg { stroke: var(--forest); stroke-width: 5 }
+.sign.is-none svg, .sign.is-untried svg { stroke: var(--soft); stroke-width: 3 }
+.signs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 24px; margin-bottom: 22px; font-size: 16px }
+.next { display: inline-block; padding: 1px 7px 2px; border: 1.5px solid var(--bark); border-radius: 9px; font: 500 13px/1.3 var(--text); white-space: nowrap }
+sup a::after { content: ""; position: absolute; inset: -9px -6px } /* room for a finger */
+sup { line-height: 0; vertical-align: 7px }
+sup a { position: relative; margin: 0 2px; font: 500 13px/1 var(--text); text-underline-offset: 2px; text-decoration-thickness: 1px }
+:is(tr, th):target, .notes li:target { background: var(--pink) }
+
+.works-matrix { --ground: var(--paper); font-size: 17px; table-layout: fixed; border-collapse: separate; border-spacing: 0 }
+.mint .works-matrix { --ground: var(--mint) }
+.works-matrix col { width: 330px }
+.works-matrix :is(th, td) { height: 46px; padding: 6px 4px; border: 0; border-bottom: 1px solid var(--bark); background: var(--ground); font: 400 17px/1.3 var(--text) }
+.works-matrix tbody th { position: sticky; left: 0; z-index: 1; padding-right: 10px; text-align: left }
+.works-matrix tbody th .next { margin-left: 8px }
+.works-matrix .name th { height: 58px; padding-top: 22px; border-bottom-width: 3px; font: 600 22px/1.2 var(--display) }
+.works-matrix .name span { position: sticky; left: 0 }
+.works-matrix colgroup + colgroup + colgroup, .works-matrix thead tr:first-child th + th { border-left: 0 }
+.works-matrix thead :is(th, td) { position: sticky; top: 0; z-index: 2; height: 44px; padding: 6px 4px; border: 0 }
+.works-matrix thead tr + tr > * { top: 44px; height: 74px; border-bottom: 3px solid var(--bark); vertical-align: top }
+.works-matrix thead td { left: 0; z-index: 3 }
+.works-matrix thead tr:first-child th { font: 600 19px/1.2 var(--display); white-space: nowrap }
+.works-matrix thead small { font: 400 14px/1.3 var(--text) }
+.works-matrix thead a { display: block; font: 600 20px/1.3 var(--display) }
+.works-matrix thead small:not(.next) { display: inline-block }
+.works-matrix thead tr + tr small { display: block; width: fit-content; margin: 0 auto }
+/* below the header, when one comes back from a note */
+.works-matrix [id] { scroll-margin: 140px 0 0 300px }
+.cell { position: relative; display: inline-block }
+.cell sup { position: absolute; left: 100%; top: 9px }
+.matrix-box:focus-visible { outline: 3px solid var(--bark); outline-offset: 4px }
+
+.notes { max-width: 820px; margin-top: 26px; padding-left: 28px; list-style: decimal; font-size: 16px; line-height: 1.45 }
+.notes li { padding: 4px 0 }
+.notes a { display: inline-block; min-width: 24px; padding: 2px 6px; text-align: center; text-decoration: none }
+.notes a:hover { background: var(--pink) }
+
+.works .signs { font-size: 17px }
+.works > p:not(.signs) { margin-top: 20px; font-size: 19px }
+.below { grid-column: 2; margin-top: -50px; font-size: 18px }
+.below .notes { margin-top: 12px }
+
+.parts { padding-top: 0 }
+.groups > .parts + .legend { margin-top: 40px }
+.parts table { margin-bottom: 14px }
+.parts :is(th, td) { height: auto; padding: 8px 12px 8px 0; border: 0; border-bottom: 1px solid var(--thin); font: 400 17px/1.4 var(--text); text-align: left; vertical-align: baseline }
+.parts th { width: 30%; font-weight: 500 }
+.parts td:nth-child(2) { color: var(--soft) }
+.parts td:nth-child(3) { width: 34% }
+.parts .sign { vertical-align: bottom }
+.parts td small { display: block; color: var(--soft); font-size: 15px }
+.parts .notes { margin-top: 16px }
+
+.generation { margin: 0 0 20px; font-size: 30px }
+.generation small { margin-left: 6px; color: var(--soft); font: 400 16px/1.2 var(--text) }
+.phones + .generation { margin-top: 44px }
+
+@media (max-width: 1000px) {
+  .below { grid-column: auto; margin-top: 0 }
+  /* Too narrow for all phones: the table scrolls in its box, and the names stay. */
+  .matrix-box { max-height: 82svh; overflow: auto; overscroll-behavior-x: contain; border: 2px solid var(--bark); border-radius: 14px }
+  .works-matrix { width: max-content }
+  .works-matrix col { width: 250px }
+  .works-matrix td, .works-matrix thead tr + tr th { width: 72px; min-width: 72px }
+  .works-matrix tbody th { padding-left: 12px }
+  .works-matrix .name span { left: 12px }
+  .works-matrix thead tr:first-child th { text-align: left; line-height: 1.1 }
+  .works-matrix thead tr:first-child small { display: block }
+}
+@media (max-width: 700px) {
+  .signs { gap: 2px 18px; font-size: 15px }
+  .works-matrix col { width: 148px }
+  .works-matrix tbody th { font-size: 15.5px; line-height: 1.25; hyphens: auto }
+  .works-matrix tbody th .next { display: table; margin: 3px 0 0 }
+  .works-matrix td, .works-matrix thead tr + tr th { width: 62px; min-width: 62px }
+  .generation { font-size: 25px }
+  .parts :is(th, td) { padding-right: 8px; font-size: 16px }
+}
+@media print { .matrix-box { max-height: none; overflow: visible; border: 0 } .works-matrix * { position: static !important } }

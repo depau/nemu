@@ -1,6 +1,4 @@
 /* The specs of a phone: the colours of the website, but quiet, as there is much to read. */
-/* A page with a list of phones is narrower, so that the few that there are stand in the middle. */
-:root:not(.one):has(#phones):not(:has(#gallery[hidden])) { --side: max(clamp(22px, 6vw, 100px), calc(50% - 400px)) }
 main { min-height: 60vh; padding: 36px var(--side) 72px; background: var(--paper); font-size: 17px }
 code { padding: 0; border-radius: 0; background: none; font: 400 .92em/1.5 ui-monospace, "DejaVu Sans Mono", monospace; display: inline }
 .quiet { color: var(--soft) }
@@ -27,7 +25,8 @@ code { padding: 0; border-radius: 0; background: none; font: 400 .92em/1.5 ui-mo
 .plain a { display: inline-flex; align-items: center; min-height: 44px }
 
 #phone:not([hidden]) { display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 64px; align-items: start }
-aside { position: sticky; top: 28px }
+/* It stays in view only in a window that has room for all of it. */
+@media (min-height: 1060px) { aside { position: sticky; top: 28px } }
 .preview { width: 210px; margin: 0 auto }
 .preview img, .preview svg { width: 100%; height: auto; max-height: 62vh; object-fit: contain }
 figcaption { margin-top: 10px; color: var(--soft); font-size: 15px; line-height: 1.4 }
@@ -41,8 +40,8 @@ figcaption { margin-top: 10px; color: var(--soft); font-size: 15px; line-height:
 .summary dt { color: var(--soft) }
 .summary dd { margin: 0; font-weight: 500; text-align: right; overflow-wrap: anywhere }
 
-/* Below the quick facts, in their column */
-.more-about { display: flex; flex-wrap: wrap; gap: 0 24px; margin-top: 10px }
+/* Below the picture */
+.more-about { display: flex; flex-wrap: wrap; justify-content: center; gap: 0 24px; margin-top: 14px }
 .more-about a { display: inline-flex; align-items: center; min-height: 44px; font-weight: 500 }
 
 .legend { display: flex; flex-wrap: wrap; gap: 4px 24px; color: var(--soft); font-size: 15px }
@@ -142,26 +141,15 @@ pre code { display: block; width: max-content; min-width: 100% }
 
 .one #gallery { display: none }
 #gallery .own { max-width: 760px; margin-bottom: 30px }
-#filter:not([hidden]) { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 16px 32px; margin-bottom: 30px }
-.search { display: grid; gap: 4px; color: var(--soft); font-size: 15px }
-.search input { width: 260px; max-width: 100%; min-height: 48px; padding: 6px 16px; border: 2px solid var(--soft); border-radius: 24px; background: #fff; color: var(--ink); font: 400 17px var(--text) }
-.search input::placeholder { color: var(--soft); opacity: 1 }
-fieldset { min-width: 0; padding: 0; border: 0 }
-legend { padding: 0 0 4px; color: var(--soft); font-size: 15px }
-#families { display: flex; flex-wrap: wrap; gap: 6px }
-#families label { position: relative }
-#families input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer }
-#families span { display: flex; align-items: center; min-height: 48px; padding: 6px 18px; border: 2px solid var(--soft); border-radius: 24px; font-weight: 500 }
-#families input:checked + span { border-color: var(--ink); background: var(--ink); color: var(--mint) }
-.search input:focus-visible, #families input:focus-visible + span { outline: 3px solid var(--bark); outline-offset: 2px }
-#found { margin-left: auto; line-height: 48px; color: var(--soft) }
-#phones { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 24px }
-#phones a { display: grid; justify-items: center; padding: 22px 14px 20px; border: 1px solid var(--thin); border-radius: 28px; background: #fff; text-align: center; text-decoration: none }
-#phones a:hover { border-color: var(--bark); box-shadow: 0 0 0 2px var(--bark) }
+#gallery .last { margin: 44px 0 0 }
+/* On a wide screen each generation is one row. */
+main .phones { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 20px }
+main .phones a { display: grid; align-content: start; height: 100%; justify-items: center; padding: 22px 14px 20px; border: 1px solid var(--thin); border-radius: 28px; background: #fff; text-align: center; text-decoration: none }
+main .phones a:hover { border-color: var(--bark); box-shadow: 0 0 0 2px var(--bark) }
 .face { display: grid; place-items: center; height: 250px; margin-bottom: 16px }
 .face img, .face svg { width: auto; max-width: 150px; height: 250px }
-#phones b { font: 600 20px/1.2 var(--display) }
-#phones span { color: var(--soft); font-size: 15px }
+main .phones b { font: 600 20px/1.2 var(--display) }
+main .phones span { color: var(--soft); font-size: 15px }
 
 @media (max-width: 1000px) {
   #phone:not([hidden]) { grid-template-columns: 200px minmax(0, 1fr); gap: 36px }
@@ -174,23 +162,21 @@ legend { padding: 0 0 4px; color: var(--soft); font-size: 15px }
   .choice { padding-top: 16px }
   .choice h1 { font-size: 40px }
   .pick { margin-top: 14px }
-  #phones { grid-template-columns: 1fr 1fr; gap: 12px }
-  #phones a { padding: 16px 6px 14px; border-radius: 22px }
+  main .phones { grid-template-columns: 1fr 1fr; gap: 12px }
+  main .phones a { padding: 16px 6px 14px; border-radius: 22px }
   .face { height: 180px; margin-bottom: 12px }
   .face img, .face svg { max-width: 110px; height: 180px }
-  #phones b { font-size: 18px }
-  #found { margin: 0; line-height: 1.4 }
+  main .phones b { font-size: 18px }
   .open { margin-left: 0 }
   .at:not(td) { display: none }
   td.at, .readings td.at { width: 30px; padding-left: 4px }
   .readings th, .readings td { padding-right: 6px; font-size: 16px }
   .readings tbody th { padding-right: 8px }
   #phone:not([hidden]) { grid-template-columns: minmax(0, 1fr); gap: 26px }
-  aside { position: static; display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 22px; align-items: start }
+  aside { position: static; display: grid; grid-template: auto 1fr / 120px minmax(0, 1fr); gap: 0 22px; align-items: start }
   .preview { width: 120px }
   .preview figcaption { font-size: 14px }
-  .summary { margin-top: 0 }
-  .more-about { grid-column: 2; margin-top: -12px }
+  .summary { grid-area: 1 / 2 / 3; margin-top: 0 }
   .facts th { width: 38% }
   .whole { margin-right: 0 }
   .key { min-width: 58px; padding: 4px 6px }

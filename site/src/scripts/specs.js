@@ -420,6 +420,11 @@ const kinds = {
   avilma: { group: 'Power', title: 'AVILMA', facts: { 'chip-id': ['Chip ID', plain], 'irq-pin': irq, 'power-key': powerKey } },
   betty: { group: 'Power', title: 'BETTY', facts: { 'chip-id': ['Chip ID', plain], 'irq-pin': irq } },
   buzzer: { group: 'Sound and haptics', title: 'Buzzer', draw: response, drawn: ['response'], facts: { response: ['Frequency response', plain] } },
+  slider: { group: 'Keypad', title: 'Slide switch', facts: { 'switch-pin': ['GPIO, high = open', gpio] } },
+  stw5210: { group: 'Sound and haptics', title: 'Headset sound, STW5210', facts: { address, 'irq-pin': irq } },
+  tlv320dac33: { group: 'Sound and haptics', title: 'Headset sound, TLV320DAC33', facts: { address, 'irq-pin': irq } },
+  tea5760: { group: 'Sound and haptics', title: 'FM radio, TEA5760', facts: { address } },
+  tea5761: { group: 'Sound and haptics', title: 'FM radio, TEA5761', facts: {} },
   headset: { group: 'Sound and haptics', title: 'Headset', facts: { 'detect-pin': ['Plug-detect GPIO', gpio] } },
   'fm-radio': { group: 'Sound and haptics', title: 'FM radio', facts: { address, 'irq-pin': irq } },
   vibra: { group: 'Sound and haptics', title: 'Vibration motor', facts: {} },
@@ -597,9 +602,7 @@ const page = document.getElementById('phone'), message = document.getElementById
 const title = document.getElementById('name'), steps = document.getElementById('steps')
 const cards = [...gallery.querySelectorAll('li')].map(card => {
   const link = card.querySelector('a')
-  const family = card.dataset.family, words = families[family]?.name ?? family
-  card.querySelector('.family').textContent = words
-  return { card, link, family, stem: new URL(link.href).searchParams.get('phone'), name: card.querySelector('b').textContent, text: `${link.textContent} ${family}`.toLowerCase() }
+  return { card, link, stem: new URL(link.href).searchParams.get('phone'), name: card.querySelector('b').textContent }
 })
 let latest = 0
 
@@ -644,8 +647,9 @@ async function show(source, { stem = null, own }) {
   closeTip()
   page.replaceChildren(
     element('aside', { 'aria-label': 'Overview' }, element('figure', { class: 'preview' }, known ?? front(phone),
-      known ? null : element('figcaption', {}, 'Schematic front, generated from the file')), summary(phone), more(stem)),
+      known ? null : element('figcaption', {}, 'Schematic front, generated from the file')), more(stem), summary(phone)),
     element('div', { class: 'groups' },
+      stem && document.querySelector(`template[data-works="${stem}"]`)?.content.cloneNode(true),
       element('p', { class: 'legend' }, Object.entries(marks).map(([tag, words]) => element('span', {}, element('span', { class: `mark ${tag}`, 'aria-hidden': 'true' }), ' ', words)),
         element('span', {}, element('span', { class: 'mark derived', 'aria-hidden': 'true' }), ' Derived from family or chip ID'),
         element('span', { class: 'at' }, code('42'), ' Line in the file')),
@@ -706,8 +710,8 @@ async function open(file) {
 function showGallery() {
   latest++
   closeTip()
-  document.title = 'Tech specs - Nemu'
-  title.textContent = 'Tech specs'
+  document.title = 'Phones - Nemu'
+  title.textContent = 'Phones'
   message.replaceChildren()
   page.hidden = steps.hidden = true
   page.replaceChildren()
@@ -725,28 +729,6 @@ function showGallery() {
     }).catch(() => {})
   }
 }
-
-// With a few phones one sees them all, and there is nothing to search.
-const form = document.getElementById('filter'), found = document.getElementById('found')
-form.hidden = cards.length <= 8
-const byFamily = new Map([['', 'All families'], ...cards.map(({ family }) => [family, families[family]?.name ?? family])])
-document.getElementById('families').append(...[...byFamily].map(([family, name]) => {
-  const choice = element('input', { type: 'radio', name: 'family', value: family })
-  choice.checked = !family
-  return element('label', {}, choice, element('span', {}, name))
-}))
-function filter() {
-  const words = form.elements.search.value.toLowerCase().split(/\s+/).filter(Boolean), family = form.elements.family.value
-  let count = 0
-  for (const { card, text, family: its } of cards) {
-    card.hidden = (family && its !== family) || !words.every(word => text.includes(word))
-    count += !card.hidden
-  }
-  found.textContent = count ? plural(count, 'phone') : 'No phone matches'
-}
-form.addEventListener('input', filter)
-form.addEventListener('submit', event => event.preventDefault())
-filter()
 
 async function go() {
   if (history.state?.own) return show(history.state.source, { own: history.state.own })

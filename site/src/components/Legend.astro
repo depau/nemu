@@ -1,0 +1,5 @@
+---
+import Sign from './Sign.astro'
+import { states } from '../works.js'
+---
+<p class="signs">{Object.keys(states).map(state => <Sign {state} />)}<span><small class="next">nightly</small> Only in the nightly builds yet</span></p>

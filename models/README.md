@@ -2,14 +2,15 @@
 
 One KDL file for each model of phone. Nemu builds the phone from it. What belongs in one, how to write one and how to add a phone: [phones-as-data.md](../docs/phones-as-data.md). The files here are part of the program.
 
-- [rm561.kdl](rm561.kdl): Nokia 2700 classic
-- [rm495.kdl](rm495.kdl): Nokia 5130 XpressMusic
-- [rm303.kdl](rm303.kdl): Nokia 5310 XpressMusic
-- [rm146.kdl](rm146.kdl): Nokia 5300 XpressMusic
+- [nsm3.kdl](nsm3.kdl): Nokia 8210
 - [nhm5.kdl](nhm5.kdl): Nokia 3310
 - [nhm6.kdl](nhm6.kdl): Nokia 3330
 - [nhm2.kdl](nhm2.kdl): Nokia 3410
-- [nsm3.kdl](nsm3.kdl): Nokia 8210
+- [rm146.kdl](rm146.kdl): Nokia 5300 XpressMusic
+- [rm217.kdl](rm217.kdl): Nokia 6300
+- [rm303.kdl](rm303.kdl): Nokia 5310 XpressMusic
+- [rm495.kdl](rm495.kdl): Nokia 5130 XpressMusic
+- [rm561.kdl](rm561.kdl): Nokia 2700 classic
 - [downloads.json](downloads.json): where firmware for them can be downloaded, see below
 - [stations.json](stations.json): what the radio receives, see below
 
@@ -126,7 +127,7 @@ Nemu ignores fields that it does not know, and leaves out an entry that is not r
 
 ## What the radio receives: `stations.json`
 
-The FM radio of the 2700 finds these stations, and Nemu plays them from the internet. For others, put a file with the
+The FM radio of the 2700c finds these stations, and Nemu plays them from the internet. For others, put a file with the
 same name and format into Nemu's folder; it counts instead of this one, from the next start of a phone.
 
 ```json

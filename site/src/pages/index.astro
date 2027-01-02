@@ -1,25 +1,27 @@
 ---
 import { getImage } from 'astro:assets'
-import picture2700 from '../../../docs/pictures/2700-classic.png'
-import picture3310 from '../../../docs/pictures/3310.png'
-import picture3410 from '../../../docs/pictures/3410.png'
-import picture5130 from '../../../docs/pictures/5130.png'
-import picture8210 from '../../../docs/pictures/8210.png'
 import Page from '../layouts/Page.astro'
+import '../styles/works.css'
+import Matrix from '../components/Matrix.astro'
 import { phones } from '../phones.js'
 import { file } from '../release.js'
+import { stable } from '../obtainium.js'
 
-const [p3310, p3410, p2700, p8210, p5130] = await Promise.all([picture3310, picture3410, picture2700, picture8210, picture5130].map(src => getImage({ src, format: 'webp' })))
+// The phones on this page, at most five, with their words. Each needs a picture in docs/pictures. They stand in the order of phones.js.
+const picks = {
+  nsm3: 'The small one, with volume keys at its side.',
+  nhm5: 'One colour, 84 by 48 dots, and its own composer.',
+  nhm2: 'Five games, an editor for picture messages, and room for your own Java apps.',
+  rm146: 'Slide it open with your finger. Music keys at the side, a camera and FM radio.',
+  rm561: 'Colour, Snake III, a camera, a memory card, Bluetooth and the internet.',
+}
 
-// Each with the phones that have it, if not all do. See `can` in crates/nemu-host/src/model.rs.
-const works = [
-  ['Together', [['Calls between phones on one device'], ['Texts and picture messages'], ['Texts to your other devices'], ['Real texts with your SIM card', 'on Android'], ['Photo messages', '2700, 5130'], ['Bluetooth between phones', '2700, 5130'], ['Infrared, also Snake for two', '8210']]],
-  ['Online', [['Internet', 'not 3310 or 8210'], ['Nemu’s own home page', 'not 3310 or 8210'], ['Games and themes to download', '2700, 5130'], ['FM radio with internet stations', '2700, 5130']]],
-  ['Real things', [['Bluetooth with real phones', '2700'], ['USB cable to a real computer', '2700, 5130'], ['Camera and microphone', '2700, 5130'], ['Headset', '2700, 5130'], ['Vibration', 'on Android'], ['Game controller']]],
-  ['On the phone', [['Java apps and games you add', '2700, 3410, 5130'], ['Memory card', '2700, 5130'], ['Files and music', '2700, 5130'], ['Ringing tones from a piano', 'not 2700 or 5130']]],
-  ['Around it', [['Snapshots to save and go back'], ['Other skins'], ['Pictures and videos of the display'], ['Battery like your device', 'on Android'], ['Clock that keeps time']]],
-]
-// Not yet: ['Hidden features of the firmware'] on the phone.
+const files = import.meta.glob('../../../docs/pictures/*.png', { eager: true, import: 'default' })
+const picture = async name => getImage({ src: Object.entries(files).find(([path]) => path.split('/').pop().startsWith(name))[1], format: 'webp' })
+const [p3310, p3410, p2700] = await Promise.all(['3310', '3410', '2700'].map(picture))
+// These pictures have a black ground, so the page cuts the phone out: its symbol below, and how high it is at a width of 104.
+const cut = { nhm5: ['p3310', 247.9], nhm2: ['p3410', 247.1], rm561: ['p2700', 246.9] }
+const shown = await Promise.all(phones.filter(({ stem }) => stem in picks).map(async phone => ({ ...phone, src: !cut[phone.stem] && (await picture(phone.short)).src })))
 ---
 <Page title="Nemu - Nokia emulator" description="Nemu runs the real software of classic and S40 Nokia phones on your phone or computer. Free and open source." skip={['#get', 'Skip to the downloads']}>
 <!-- The phones on this page are Nemu's own pictures, cut out of their black ground here. The drawings around them are in art/. -->
@@ -47,7 +49,7 @@ const works = [
       <p>Nemu runs the real software of classic and S40 Nokia phones on your phone or computer.</p>
       <a class="button" href="download/">Get Nemu</a>
       <a class="button second" href="app/">Try it in the browser</a>
-      <p class="less">The browser version lacks <a href="download/#compare">many features</a>.</p>
+      <p class="less">The browser version is <a href="download/#compare">limited</a>. Install Nemu to get everything.</p>
     </div>
   </div>
 </header>
@@ -59,46 +61,34 @@ const works = [
     <div class="phone">
       <svg viewBox="0 0 480 1144" role="img" aria-label="Nokia 3310 with a game of Snake"><image href="phones/nhm5.svg" width="480" height="1144"/><image href="art/snake.svg" width="480" height="1144"/></svg>
       <svg class="ring" viewBox="0 0 44 74" aria-hidden="true"><path d="M30 14L14 2M30 60L14 72" stroke="#6d3620" stroke-width="5" stroke-linecap="round"/></svg>
-      <span style="left: 50%; top: 9.2%" aria-hidden="true">1</span><span style="left: 80%; top: 21%" aria-hidden="true">2</span><span style="left: 76%; top: 46%" aria-hidden="true">3</span><span style="left: 77%; top: 70%" aria-hidden="true">4</span><span style="left: 4.6%; top: 81.9%" aria-hidden="true">5</span>
+      <span style="left: 50%; top: 9.2%" aria-hidden="true">1</span><span style="left: 80%; top: 21%" aria-hidden="true">2</span><span style="left: 76%; top: 46%" aria-hidden="true">3</span><span style="left: 77%; top: 70%" aria-hidden="true">5</span><span style="left: 3%; top: 46%" aria-hidden="true">4</span><span style="left: 4.6%; top: 81.9%" aria-hidden="true">6</span>
     </div>
     <ol>
-      <li class="l" data-n="1" style="--y: 54; --l: 410"><h3>Calls</h3><p>One phone rings the other. No real calls, no emergency calls.</p></li>
+      <li class="l" data-n="1" style="--y: 54; --l: 410"><h3>Phone network</h3><p>Simulated. Your phones call and text each other. No emergency calls.</p></li>
       <li class="r" data-n="2" style="--y: 144; --l: 224"><h3>New cover</h3><p>Add another skin. No broken fingernails this time.</p></li>
       <li class="r" data-n="3" style="--y: 335; --l: 234"><h3>Snake</h3><p>What else do we need to say?</p></li>
-      <li class="r" data-n="4" style="--y: 518; --l: 234"><h3>Composer</h3><p>Every key is a note. Or play Nemu’s piano, and it presses the keys for you.</p></li>
-      <li class="l" data-n="5" style="--y: 609; --l: 266"><h3>Ringing tones</h3><p>Out of the side, and the whole bus knew it was yours.</p></li>
+      <li class="l" data-n="4" style="--y: 335; --l: 262"><h3>Vibration</h3><p>On Android your device shakes with the phone, and you feel each key.</p></li>
+      <li class="r" data-n="5" style="--y: 518; --l: 234"><h3>Composer</h3><p>Every key is a note. Or play Nemu’s piano, and it presses the keys for you.</p></li>
+      <li class="l" data-n="6" style="--y: 609; --l: 266"><h3>Ringing tones</h3><p>Out of the side, and the whole bus knew it was yours.</p></li>
     </ol>
   </div>
 </section>
 
 <section class="models mint" id="phones">
   <header><h2>Supported phones</h2><p>They ring and text each other. Texts also reach a phone on another device in your network. More phones are planned. <a href="handbook/">How they work inside</a></p></header>
-  <!-- By year, at most six. The last card leads to all of them. -->
   <ul>
-    <li><a href="specs/?phone=nsm3"><svg viewBox="0 0 148 148" preserveAspectRatio="xMidYMin meet" aria-hidden="true"><image href={p8210.src} x="22" y="16" width="104"/></svg><div><h3><span>Nokia 8210</span><i></i>1999</h3><p>The small one, with volume keys at its side.</p></div></a></li>
-    <li><a href="specs/?phone=nhm5"><svg viewBox="0 0 148 148" preserveAspectRatio="xMidYMin meet" aria-hidden="true"><use href="#p3310" x="22" y="16" width="104" height="247.9"/></svg><div><h3><span>Nokia 3310</span><i></i>2000</h3><p>One colour, 84 by 48 dots, and its own composer.</p></div></a></li>
-    <li><a href="specs/?phone=nhm2"><svg viewBox="0 0 148 148" preserveAspectRatio="xMidYMin meet" aria-hidden="true"><use href="#p3410" x="22" y="16" width="104" height="247.1"/></svg><div><h3><span>Nokia 3410</span><i></i>2002</h3><p>Five games, an editor for picture messages, and room for your own Java apps.</p></div></a></li>
-    <li><a href="specs/?phone=rm495"><svg viewBox="0 0 148 148" preserveAspectRatio="xMidYMin meet" aria-hidden="true"><image href={p5130.src} x="22" y="16" width="104"/></svg><div><h3><span>Nokia 5130</span><i></i>2009</h3><p>Music keys at its side, a player, and FM radio.</p></div></a></li>
-    <li><a href="specs/?phone=rm561"><svg viewBox="0 0 148 148" preserveAspectRatio="xMidYMin meet" aria-hidden="true"><use href="#p2700" x="22" y="16" width="104" height="246.9"/></svg><div><h3><span>Nokia 2700 classic</span><i></i>2009</h3><p>Colour, Snake III, a camera, a memory card, Bluetooth and the internet.</p></div></a></li>
-    <li><a class="every" href="specs/"><svg viewBox="0 0 148 148" aria-hidden="true"><path d="M44 74h58M78 48l26 26-26 26" fill="none" stroke="#6d3620" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/></svg><div><h3><span>All {phones.filter(phone => !phone.next).length} phones</span></h3><p>Tech specs in detail. You can also open a KDL file of your own there.</p></div></a></li>
+    {shown.map(({ stem, name, year, src, next }) => <li><a href={`specs/?phone=${stem}`}><svg viewBox="0 0 148 148" preserveAspectRatio="xMidYMin meet" aria-hidden="true">{src ? <image href={src} x="22" y="16" width="104"/> : <use href={`#${cut[stem][0]}`} x="22" y="16" width="104" height={cut[stem][1]}/>}</svg><div><h3><span>{name.replace(' XpressMusic', '')}</span><i></i>{year}</h3><p>{picks[stem]}{next && <> <small class="next">nightly</small></>}</p></div></a></li>)}
+    <li><a class="every" href="specs/"><svg viewBox="0 0 148 148" aria-hidden="true"><path d="M44 74h58M78 48l26 26-26 26" fill="none" stroke="#6d3620" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/></svg><div><h3><span>All {phones.length} phones</span></h3><p>Tech specs in detail. You can also open a KDL file of your own there.</p></div></a></li>
   </ul>
-</section>
-
-<section class="works mint">
-  <h2>What works</h2>
-  {works.map(([name, all]) => <div>
-    <h3>{name}</h3>
-    <ul>{all.map(([what, which]) => <li>{what}{which && <span>{which}</span>}</li>)}</ul>
-  </div>)}
 </section>
 
 <section class="bluetooth pink">
   <div>
     <h2>Bluetooth, for real</h2>
-    <p>Plug in a USB Bluetooth adapter, and the 2700 meets real phones again. Send one a photo!</p>
+    <p>Plug in a USB Bluetooth adapter, and the 2700c meets real phones again. Send one a photo!</p>
     <p>Nobody around? Two phones in Nemu play Snake III against each other.</p>
   </div>
-  <svg viewBox="20 0 780 540" role="img" aria-label="A green mitten carries a picture from a Nokia 2700 in Nemu to a real one in a hand">
+  <svg viewBox="20 0 780 540" role="img" aria-label="A green mitten carries a picture from a Nokia 2700 classic in Nemu to a real one in a hand">
       <g transform="translate(150 220) scale(1.5806) translate(-62 -127)">
         <image href="art/smartphone.svg" x="0" y="0" width="126" height="254"/>
         <use href="#p2700" x="19.73" y="33.42" width="84.26" height="200.03"/>
@@ -120,11 +110,18 @@ const works = [
   </svg>
 </section>
 
+<section class="works mint">
+  <h2>What works</h2>
+  <Matrix short specs="specs/" />
+  <p><a href="works/">Everything, with notes</a></p>
+  <p>On every phone: other skins, pictures and videos of the display, and a game controller.</p>
+</section>
+
 <section class="get pink" id="get">
   <div>
     <h2>Get Nemu</h2>
     <ul>
-      <li>Android, with updates<i></i><a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/depau/nemu">Obtainium</a></li>
+      <li>Android, with updates<i></i><a href={stable}>Obtainium</a></li>
       <li>Android, one file<i></i><a href={file('.apk')}>APK</a></li>
       <li>Windows<i></i><a href="download/#windows">Installer</a></li>
       <li>macOS<i></i><a href="download/#macos">DMG</a></li>
@@ -135,7 +132,7 @@ const works = [
   <div>
     <h2>You need the firmware of your phone</h2>
     <p>None is in the app. It is the phone’s own software and belongs to Nokia. Nemu asks for the files when you add a phone, and has links to places that have them.</p>
-    <p><a href="firmware-links/">Firmware for each phone</a></p>
+    <p><a href="specs/">Firmware for each phone</a></p>
   </div>
 </section>
 </main>

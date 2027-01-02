@@ -38,12 +38,13 @@ for (const { address, html } of pages.values()) {
 
 const needs = (address, link, html = pages.get(address).html) => html.includes(`"${link}"`) || faults.push(`${address}: no link to ${link}`)
 const start = pages.get(base).html
-needs(base, 'firmware-links/', start.slice(start.indexOf('You need the firmware')).split('</section>')[0])
+needs(base, 'specs/', start.slice(start.indexOf('You need the firmware')).split('</section>')[0])
 needs(base, 'handbook/', start.slice(start.indexOf('<main>')))
 for (const { address, html } of pages.values()) {
   if (html.includes('http-equiv="refresh"')) continue
-  for (const link of ['firmware-links', 'handbook']) for (const part of [/<div class="site-header[^]*?<\/nav>/, /<footer class="site-footer[^]*?<\/footer>/]) needs(address, `${base}${link}/`, html.match(part)?.[0] ?? '')
+  for (const link of ['specs', 'handbook']) for (const part of [/<div class="site-header[^]*?<\/nav>/, /<footer class="site-footer[^]*?<\/footer>/]) needs(address, `${base}${link}/`, html.match(part)?.[0] ?? '')
 }
+if (!pages.get(`${base}firmware-links/`)?.html.includes(`url=${base}specs/`)) faults.push('the old address firmware-links/ does not lead to the phones')
 // specs.js makes the links on the page of one phone from these.
 const specs = pages.get(`${base}specs/`).html
 for (const phone of phones) {

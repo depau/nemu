@@ -1,0 +1,10 @@
+---
+import Page from '../../layouts/Page.astro' // first, for its styles
+import '../../styles/specs.css'
+import '../../styles/works.css'
+import Matrix from '../../components/Matrix.astro'
+---
+<Page title="What works - Nemu" description="Which functions of each Nokia phone work in Nemu: calls, texts, sound, camera, internet, Bluetooth, games and more.">
+<header class="pink"><div class="choice"><h1>What works</h1><p class="pick">Each phone in Nemu, with Nokia’s own software.</p></div></header>
+<main class="works-page"><Matrix specs="../specs/" /></main>
+</Page>
