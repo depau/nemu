@@ -1,6 +1,6 @@
 # RM-146 (Nokia 5300) bring-up notes
 
-What was measured while the firmware 07.20 of the Nokia 5300 XpressMusic learned to run in Nemu, from 2026-12-31 to 2027-01-01. The handbook cites this page. The story, and what one can learn from it, is in [Bringing up another phone](../os/bringing-up-a-phone.md), and the comparison with the 2700 classic (RM-561) in [The 2700 classic and the 5300 side by side](../os/bb5/02b-2700-and-5300.md).
+What was measured while the firmware 07.20 of the Nokia 5300 XpressMusic learned to run in Nemu, from 2026-12-31 to 2027-01-02. The handbook cites this page. The story, and what one can learn from it, is in [Bringing up another phone](../os/bringing-up-a-phone.md), and the comparison with the 2700 classic (RM-561) in [The 2700 classic and the 5300 side by side](../os/bb5/02b-2700-and-5300.md).
 
 The marks [H], [M] and [I] are [those of the handbook](../os/README.md#evidence-marks). "Run" means the unmodified firmware in Nemu, not a real phone. "M" after a number means million instructions since the start, and 235 M are about one second. "Drawing" is Nokia's *Service Schematics RM-174, RM-181 / RM-146, RM-147*, version 1.0, 2006-08-14, with the page.
 
@@ -41,7 +41,9 @@ For the CPU, the main program is at 0xF0100000 and the flash also at 0xC0000000.
 
 Two RAM areas instead of one are refused. How Nokia's boot loader divides the 16 MB is not known.
 
-The flash chip answers to AMD's commands, with some of Intel's. The firmware accepts four Samsung IDs, 0x2204, 0x2208, 0x22FE and 0x2600, and which one the chip has is not known [M: read in 07.20].
+The flash chip answers to AMD's commands, with some of Intel's. The firmware accepts four Samsung IDs, 0x2204, 0x2208, 0x22FE and 0x2600 [M: read in 07.20].
+
+**The chip is 0x22FE.** The firmware works out the size of the blocks from the ID (0xF08A24EC): 64 KB, and 8 KB in the last one, with 0x22FE, and 128 KB with 0x2204 [M]. The file system in the content file has blocks of 64 KB. With 0x2204 the phone took it for damaged, and its gallery and its games were empty; with 0x22FE they are there [H: runs].
 
 ## The start
 
@@ -67,9 +69,11 @@ Each run is the same to the instruction. An early note that the start depended o
 
 It is the reader of the 2700, at physical 0x20036000 [H: run]. The phone first speaks to the card with class 0x00. A GSM card must refuse that with `6E 00`, and then the phone uses class 0xA0. The value 0x38 in the register at +0x10 empties both buffers, the one for sending and the one for receiving [H: run].
 
+The threshold at +0x14 counts only for the next bytes. After them it is 16 again: the driver takes a long answer in parts of 16 and writes the register only for the last one (0xF0DFA04C) [M]. With a threshold that stayed, the phone lost step with the card and said "SIM card registration failed" 25 to 33 s after the home screen [H: runs].
+
 ## Keys, slider and pins
 
-The driver pulls pins 0x27 to 0x2A low, one at a time, and reads pins 0x20 to 0x26 [H: run]. The names are from the drawing, pages 7 and 9. Each key was pressed on the home screen and does what its name says [H: run]. Forward and rewind do nothing there, so these two are from the drawing alone [M].
+The driver pulls pins 0x27 to 0x2A low, one at a time, and reads pins 0x20 to 0x26 [H: run]. The names are from the drawing, pages 7 and 9. Each key was pressed on the home screen and does what its name says [H: run]. Forward and rewind do nothing there, but they change the track of the music player [H: run].
 
 | Pin | 0x27 | 0x28 | 0x29 | 0x2A |
 |---|---|---|---|---|
@@ -89,6 +93,7 @@ Other pins [M: drawing, pages 3 and 5]:
 | Power key | not on the baseband chip, but on Retu's input `PwrOnX` |
 | Tearing signal of the display | 0x19 (25) |
 | Memory card inserted | 0x06 (6): high when a card is in [H: 07.20 at 0xF093C894, and run] |
+| Something in the headset socket, `AVPlugDet` | 0x00: low with a plug in [M: drawing, pages 2 and 5, and 07.20 at 0xF096AB56; H: run] |
 | Bluetooth: reset, wakes the phone, may send | 0x40 (64), 0x43 (67), 0x45 (69), the same as on the 2700 |
 | Infrared: receive, send, off | 0x38 (56), 0x39 (57), 0x3A (58) |
 
@@ -99,6 +104,29 @@ Other pins [M: drawing, pages 3 and 5]:
 ## Power chips
 
 Retu and Tahvo answer as AVILMA and BETTY do in the 2700, as far as the start needs them [H: run]. The firmware reaches their registers only through the virtual address 0xFFD30700, so a probe on the physical 0x20030700 sees nothing. When the firmware switches the phone off, it writes 0 to register 0x17 of Retu, the watchdog [H: run].
+
+**The FM radio** is device 3 of the same bus. Its registers 0 and 1 are the maker and the chip, and the firmware takes 0x5760 and 0x5761 (0xF0985464) [M]. It asks the chip again and again whether a search is over, and needs no interrupt (0xF09854B6) [M]. With a model of the TEA5761 it finds the stations and plays them [H: run]. It wants a headset first, and says "Connect an enhancement" without one [H: run].
+
+## I2C and the camera
+
+The driver writes the start and the stop of a transfer together (0xF0AFA06C) [M], and the 2700's writes the stop at the end.
+
+The helper chip of the camera answers at address 0x10, where the 2700 has its sensor [H: run]. The firmware's texts call it "0984" [H]. From the driver, 0xF08F0FDE to 0xF08F18E4:
+
+- It first writes 0xBE07 and 0xA080, then some settings and a patch of about 250 bytes from 0xE8D0 on [H: run].
+- A mode is written to 0x4700, and read at 0x4780 until the chip is there. Mode 0x39 ends as 0x11 [M].
+- The chip makes the finished picture, and JPEG for a photo [I: from the names in the texts].
+
+Nemu has no such chip, so the viewfinder stays black.
+
+## The radio of the network
+
+- Message 0x11 with 3 in its first byte asks the DSP for one block of system information, and names the frame it begins in, of 408 [M: 0xF0314B0C; H: run]. The phone asks so for type 13 if it did not get it with the others. Until then it says "Packet data connection not available" [H: run].
+- Bit 2 of byte 12 in message 0x02 puts the change of channel off until the frame in bytes 14 and 15. The phone looks so at type 13 while packets come, and goes back [H: run].
+
+## Bluetooth
+
+The phone negotiates with its chip, gets the answer to "are you alive", and then sends nothing more. "Switching on Bluetooth" ends without a word after some seconds [H: run]. What it waits for is not known.
 
 ## DSP and interrupt lines
 
@@ -161,12 +189,11 @@ The others were not looked at one by one.
 
 ## Open questions
 
-- Why does the one test fail? Perhaps it is the order of things during the start [I].
 - How does Nokia's boot loader divide the 16 MB of RAM?
-- Which ID do the flash and the panel have?
-- The camera and the radio are known from the drawing and not in Nemu. The radio is device 3 on the CBUS, and the firmware reads its registers 1 and 4 [H: run].
+- Which ID does the panel have?
+- What does the phone wait for after it has found its Bluetooth chip alive?
+- How the camera's helper chip hands its pictures over.
 - A card that is in at the start shows in the gallery [H: run]. One that is put in later is noticed, but the firmware had not read it after 3 s.
-- How a headset is noticed: the two interrupts of the 2700 stay off in the first 27 s.
 
 ## Sources and thanks
 
