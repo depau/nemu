@@ -99,14 +99,11 @@ mod real;
 static PHONES: OnceLock<Phones> = OnceLock::new();
 
 #[cfg(target_os = "linux")]
-extern "C" {
-    fn atexit(function: extern "C" fn()) -> i32;
-}
+mod display;
 
-/// When the display goes away, as at a logout, Xlib ends the process with `exit`, and Java's shutdown hooks do
-/// not run. After those, no phone is open any more.
+/// The process is about to end, and Java's shutdown hooks will not run.
 #[cfg(target_os = "linux")]
-extern "C" fn save_at_exit() {
+fn save_before_end() {
     let (saved, wait) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         if let Some(phones) = PHONES.get() {
@@ -267,10 +264,7 @@ fn setUp(env, data: JString<'l>, cache: JString<'l>, bundled: JString<'l>, legac
     #[cfg(windows)]
     sound::follow_headphones();
     #[cfg(target_os = "linux")]
-    // SAFETY: the function stays as long as this library, which Java never lets go
-    unsafe {
-        atexit(save_at_exit);
-    }
+    display::watch();
     Ok(())
 }
 

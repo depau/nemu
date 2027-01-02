@@ -130,6 +130,9 @@ fun main(arguments: Array<String>) {
     System.load(File(resources, System.mapLibraryName("nemu_jni")).path)
     val bundled = File(resources, "firmware").takeIf { it.exists() }
     requireGtk()
+    // Compose uses the event queue of AWT. With a connection of its own to X11, AWT would end Nemu before the phones
+    // are saved when the display goes away.
+    if (linux) System.setProperty("java.awt.headless", "true")
     sayCrashes(desk, socket)
     nucleusApplication(arguments, enableSingleInstance = false) {
         // On a Mac the windows live on the system's main thread, which has no context class loader; painterResource needs one.
