@@ -114,13 +114,13 @@ fun ImportDialog(file: PhoneFile, pages: Pages, store: Store, ways: Ways) {
     )
     // With two of them, it is not clear which one it would replace.
     val replace = file.same.size == 1
+    val off = store.running(here.id)?.status?.state?.on != true
     AlertDialog(
         close,
         confirmButton = {
             Column(horizontalAlignment = Alignment.End) {
                 TextButton({ import(asCopy = true, null) }) { Text("Add as a copy") }
                 if (replace) {
-                    val off = store.running(here.id)?.status?.state?.on != true
                     TextButton({ import(asCopy = false, here) }, enabled = off) {
                         Text("Replace", color = if (off) MaterialTheme.colorScheme.error else Color.Unspecified)
                     }
@@ -137,6 +137,7 @@ fun ImportDialog(file: PhoneFile, pages: Pages, store: Store, ways: Ways) {
                     else if (file.hasCard) "Replace deletes what is on it now for good, its memory card too."
                     else "Replace deletes what is on it now for good. Its memory card stays.",
                 )
+                if (replace && !off) Text("To replace it, turn it off first.")
             }
         },
     )

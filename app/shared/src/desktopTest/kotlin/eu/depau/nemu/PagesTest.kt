@@ -503,6 +503,17 @@ class PagesTest {
         assertEquals(listOf("import Snake phone copy=false replaces=${store.all[0].id}"), store.log)
     }
 
+    @Test fun aRunningPhoneSaysWhyItCannotBeReplaced() = show(Page.Home) {
+        store.on[store.all[0].id] = FakePhone()
+        onNodeWithText("Add a phone").performClick()
+        waitForIdle()
+        store.file = fileOf(listOf(store.all[0]))
+        onNodeWithText("Import").performClick()
+        waitForIdle()
+        onNodeWithText("Replace").assertIsNotEnabled()
+        onNodeWithText("To replace it, turn it off first.").assertIsDisplayed()
+    }
+
     @Test fun withTwoPhonesThatClashOnlyACopyIsPossible() = show(Page.Home) {
         onNodeWithText("Add a phone").performClick()
         waitForIdle()
