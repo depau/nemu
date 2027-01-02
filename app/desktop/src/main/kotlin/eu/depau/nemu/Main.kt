@@ -122,13 +122,15 @@ fun main(arguments: Array<String>) {
     } ?: return println(HELP)
     val data = dataFolder().apply { mkdirs() }
     val desk = Desk(data)
-    if (!onlyOne(File(data, "nemu.socket"), arguments) { runBlocking(Dispatchers.Main) { desk.again(it) } }) return
+    val socket = File(data, "nemu.socket")
+    if (!onlyOne(socket, arguments) { runBlocking(Dispatchers.Main) { desk.again(it) } }) return
 
     val resources = System.getProperty("compose.application.resources.dir")
     desk.about = describeApp(File(resources), desk.preferences)
     System.load(File(resources, System.mapLibraryName("nemu_jni")).path)
     val bundled = File(resources, "firmware").takeIf { it.exists() }
     requireGtk()
+    sayCrashes(desk, socket)
     nucleusApplication(arguments, enableSingleInstance = false) {
         // On a Mac the windows live on the system's main thread, which has no context class loader; painterResource needs one.
         Thread.currentThread().run { if (contextClassLoader == null) contextClassLoader = Desk::class.java.classLoader }
@@ -149,6 +151,24 @@ fun main(arguments: Array<String>) {
         desk.nemu?.let { NemuWindow(it, desk) }
         problem?.let { ProblemWindow(it, desk) }
         if (isOpen && desk.windows.isEmpty() && desk.nemu == null && problem == null) LaunchedEffect(Unit) { exitApplication() }
+    }
+}
+
+/**
+ * Show why Nemu crashed. The dialog of Nucleus keeps the process before anything else can know of the crash: the
+ * phones stay open, and a second start is handed to windows that are gone.
+ */
+private fun sayCrashes(desk: Desk, socket: File) {
+    System.setProperty("nucleus.tao.fatalErrorDialog", "false")
+    val main = Thread.currentThread()
+    val reports = Thread.getDefaultUncaughtExceptionHandler()
+    Thread.setDefaultUncaughtExceptionHandler { thread, e ->
+        if (thread == main) socket.delete()
+        reports?.uncaughtException(thread, e) ?: e.printStackTrace()
+        if (thread == main) {
+            desk.phones.closeAll()
+            showCrash(e)
+        }
     }
 }
 
@@ -316,6 +336,11 @@ private class Desk(private val data: File) {
         nemu?.pages?.go(Page.Settings)
     }
 
+    fun showAbout() {
+        home()
+        nemu?.pages?.go(Page.About)
+    }
+
     private val last get() = (windows + listOfNotNull(nemu)).maxByOrNull { it.usedAt }
 
     /** The window that was used last. */
@@ -449,6 +474,7 @@ private fun rememberSize(preferences: Preferences, name: String): WindowState {
 private fun NucleusDecoratedWindowScope.Nemu(window: Front, desk: Desk, phone: PhoneScreenState? = null, content: @Composable () -> Unit) {
     LaunchedEffect(Unit) {
         window.window = nucleusWindow
+        if (mac) completeMenus { desk.scope.launch { desk.showAbout() } }
         screens = TaoMonitors.all(nucleusWindow.unsafe.taoWindow).map { "${it.boundsPx.width}x${it.boundsPx.height} @${it.scaleFactor}x" }
     }
     val focused = LocalWindowInfo.current.isWindowFocused

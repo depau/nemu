@@ -1,5 +1,5 @@
 // The title bar of Nemu's windows, which is its own on every system. Made after that of Lo'ak, see docs/credits.md.
-@file:Suppress("INVISIBLE_REFERENCE") // for the layout of the buttons, which Nucleus itself only reads on GNOME
+@file:Suppress("INVISIBLE_REFERENCE") // for the window of GTK and the dialog for a crash, which Nucleus keeps to itself
 
 package eu.depau.nemu
 
@@ -143,22 +143,6 @@ internal fun parseButtonLayout(layout: String, onlyClose: Boolean): Pair<List<St
     return side(layout.substringBefore(':')) to side(layout.substringAfter(':', ""))
 }
 
-/** In full screen Nucleus draws traffic lights of its own over the window, and has no way to leave them out. */
-private fun hideTrafficLights(view: Long, hidden: Boolean) {
-    if (view == 0L) return
-    val objc = NativeLibrary.getInstance("objc")
-    val send = objc.getFunction("objc_msgSend")
-    fun selector(name: String) = objc.getFunction("sel_registerName").invokePointer(arrayOf(name))
-    fun Pointer.ask(name: String): Pointer? = send.invokePointer(arrayOf(this, selector(name)))
-    fun visit(view: Pointer) {
-        if (objc.getFunction("object_getClassName").invokeString(arrayOf(view), false) == "NucleusTaoButtonsView") {
-            send.invokeVoid(arrayOf(view, selector("setHidden:"), hidden))
-        }
-        val inside = view.ask("subviews") ?: return
-        for (i in 0 until send.invokeLong(arrayOf(inside, selector("count")))) {
-            send.invokePointer(arrayOf(inside, selector("objectAtIndex:"), i))?.let(::visit)
-        }
-    }
-    val content = Pointer(view).ask("window")?.ask("contentView") ?: return
-    visit(content.ask("superview") ?: content)
-}
+/** The dialog of Nucleus for [e], which needs no windows. It returns when the user closes it. */
+internal fun showCrash(e: Throwable) =
+    NativeTaoBridge.nativeShowErrorDialog(APP_NAME, "Nemu has to close because of an error.", e.stackTraceToString())
