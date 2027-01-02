@@ -80,6 +80,17 @@ pub(crate) struct Flash {
     pub block: u32,
     /// Of the manufacturer and the device.
     pub ids: [u32; 2],
+    /// Which command set its driver talks; see `nor.rs`. The profile text is
+    /// "intel" or "amd".
+    pub command_set: CommandSet,
+}
+
+/// The two drivers the phones' firmware brings. The variants are the profile's
+/// names; nothing of them is saved in a snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CommandSet {
+    Intel,
+    Amd,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -258,10 +269,14 @@ impl Board {
         if !size.is_power_of_two() || !block.is_power_of_two() {
             return error(line, "`size` and `erase-block-size` must be powers of 2");
         }
-        c.choice("command-set", &["intel"])?;
+        let command_set = match c.choice("command-set", &["intel", "amd"])?.as_str() {
+            "intel" => CommandSet::Intel,
+            "amd" => CommandSet::Amd,
+            _ => unreachable!("the choice lists them"),
+        };
         let ids = [c.number("manufacturer-id", 0..=0xFFFF)?, c.number("device-id", 0..=0xFFFF)?];
         c.finish()?;
-        let flash = Flash { size, block, ids };
+        let flash = Flash { size, block, command_set, ids };
 
         let mut c = p.take("sdram")?;
         let line = c.line_of("base");

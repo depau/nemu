@@ -693,6 +693,76 @@ fn nor_refuses_what_it_does_not_model() {
     assert_eq!(bus.write32(0x10_0000, 0xFF), Err(uc_error::WRITE_UNMAPPED), "not a halfword");
 }
 
+/// An RM-561 whose chip answers with the Samsung/AMD grammar, like rm146's.
+fn amd_machine(records: Vec<FpsxRecord>) -> RapMachine {
+    let source = nemu_profile::RM561.replace("command-set \"intel\"", "command-set \"amd\"");
+    let board = Board::load(&source).unwrap();
+    RapMachine::bare(&board, nor_from_fpsx(&board, &[image(records)]).unwrap(), &[]).unwrap()
+}
+
+/// The unlock addresses the driver writes (0xFE000702), offsets of the window.
+const UNLOCK: [(u32, u16); 2] = [(0x0AAA, 0xAA), (0x0554, 0x55)];
+
+#[test]
+fn nor_answers_the_samsung_driver() {
+    let mut m = amd_machine(vec![record(0x15_FFFC, &[0x1111_1111, 0x2222_2222])]);
+    let read = |m: &mut RapMachine, a: u32| m.cpu.bus_mut().read16(a).unwrap();
+
+    // its first write, the reset (0xFE000C04), puts the chip back in the array
+    nor_write(&mut m, &[(0x10_0000, 0xF0)]);
+    assert_eq!(read(&mut m, 0x10_0000), 0xFFFF);
+
+    // unlock and autoselect (0xFE000702, 0xFE000740): the ids answer
+    nor_write(&mut m, &[(UNLOCK[0].0, 0xAA), (UNLOCK[1].0, 0x55), (0x10_0000, 0x90)]);
+    assert_eq!(read(&mut m, 0x10_0000), 0x89, "maker");
+    assert_eq!(read(&mut m, 0x10_0002), 0x8982, "device");
+    nor_write(&mut m, &[(0x10_0000, 0xF0)]);
+    assert_eq!(read(&mut m, 0x10_0000), 0xFFFF, "reset ends it");
+
+    // unlock and program a word: 0xA0 at the word, then the data (0xFE00073C).
+    // AMD answers with the array again when it is done: the driver's DQ poll
+    // (0xFE0004E) reads the word back until it matches.
+    nor_write(&mut m, &[(UNLOCK[0].0, 0xAA), (UNLOCK[1].0, 0x55), (0x15_FFFC, 0xA0), (0x15_FFFC, 0x3302)]);
+    assert_eq!(read(&mut m, 0x15_FFFC), 0x1111 & 0x3302, "programming only clears bits");
+    nor_write(&mut m, &[(0x15_FFFC, 0xF0)]);
+    assert_eq!(read(&mut m, 0x15_FFFC), 0x1111 & 0x3302, "reset keeps the array out");
+    assert_eq!(m.bus().flash_changes, 1, "only the program changed the chip");
+
+    // unlock, arm the erase, unlock again, then the block's 0x30 (0xFE0009CA)
+    let block = 0x16_0000;
+    nor_write(&mut m, &[
+        (UNLOCK[0].0, 0xAA), (UNLOCK[1].0, 0x55), (block, 0x80),
+        (UNLOCK[0].0, 0xAA), (UNLOCK[1].0, 0x55), (block, 0x30),
+    ]);
+    assert_eq!(read(&mut m, block) & 0x80, 0, "busy first");
+    nor_write(&mut m, &[(block, 0x70)]);
+    assert_eq!(read(&mut m, block), 0x80, "then ready");
+    nor_write(&mut m, &[(block, 0xF0)]);
+    assert_eq!(m.cpu.bus_mut().read32(block), Ok(u32::MAX));
+    assert_eq!(read(&mut m, 0x15_FFFC), 0x1111 & 0x3302, "only its own block");
+}
+
+#[test]
+fn nor_refuses_a_half_command_of_the_samsung_driver() {
+    let mut m = amd_machine(vec![]);
+    // the unlock's 0x55 without the 0xAA before it
+    let bus = m.cpu.bus_mut();
+    assert_eq!(bus.write16(UNLOCK[1].0, 0x55), Err(uc_error::WRITE_UNMAPPED), "unlock's second write alone");
+}
+
+#[test]
+fn nor_programs_the_samsung_driver_s_buffer() {
+    let mut m = amd_machine(vec![record(0x16_0000, &[u32::MAX])]);
+    // unlock, 0x25 at the buffer, one less than the count, the words, 0x29
+    nor_write(&mut m, &[
+        (UNLOCK[0].0, 0xAA), (UNLOCK[1].0, 0x55), (0x16_0000, 0x25),
+        (0x16_0000 + 0x20, 1), (0x16_0000, 0x1234), (0x16_0002, 0x5678), (0x16_0000, 0x29),
+    ]);
+    nor_write(&mut m, &[(0x16_0000, 0xF0)]);
+    assert_eq!(m.cpu.bus_mut().read32(0x16_0000), Ok(0x5678_1234), "the buffer wrote both halfwords");
+    assert_eq!(m.bus().flash_changes, 1);
+}
+
 #[test]
 fn flash_writes_drop_decoded_code_in_every_window() {
     let function = 0x18_2000;

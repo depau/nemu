@@ -216,7 +216,8 @@ impl Snapshot {
         let mut machine = RapMachine::with_layout(&self.board, array.clone(), &layout, &[]);
         {
             let mut bus = machine.bus.borrow_mut();
-            bus.nor = Nor::restore(array, &self.flash.command);
+            bus.nor = Nor::restore(array, &self.flash.command, self.board.flash.command_set,
+                self.board.flash.ids.map(|id| id as u16));
             bus.windows.extend(self.ram.iter().map(|r| Window { base: r.base,
                 size: r.length as u32, backing: Backing::Ram(r.array()) }));
             bus.code_changes = self.code_changes.clone();

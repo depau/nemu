@@ -798,7 +798,8 @@ impl PhysBus {
             nor_window(bootinfo::ppm_physical(board, layout), ppm.1, ppm.0),
         ];
         PhysBus {
-            nor: Nor::new(nor, board.flash.block),
+            nor: Nor::new(nor, board.flash.block, board.flash.command_set,
+                board.flash.ids.map(|id| id as u16)),
             code_changes: Vec::new(),
             remap: false,
             timers: timers.clone(),

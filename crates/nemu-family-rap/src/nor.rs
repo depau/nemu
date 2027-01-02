@@ -1,8 +1,9 @@
-//! NOR flash chip: the array and the Intel command set.
+//! NOR flash chip: the array and one of the two command sets the firmware's
+//! drivers talk, named by the profile ("intel" or "amd").
 //!
-//! Only the commands of the firmware's driver for the Intel 0x8982 are here
-//! (RAM code at 0xFE001234..0xFE0014A3, picked at 0xF01993C0 by the chip IDs in
-//! the boot info) \[M\]:
+//! **Intel**, the commands of the driver for the 0x8982 in mcusw 09.98 (RAM
+//! code at 0xFE001234..0xFE0014A3, picked at 0xF01993C0 by the chip IDs in the
+//! boot info) \[M\]:
 //!
 //! | Write | Meaning |
 //! |---|---|
@@ -15,15 +16,44 @@
 //! | 0xE8, n - 1, n halfwords, 0xD0 | program from the buffer |
 //! | 0xB0 | suspend the erase |
 //!
-//! Anything else is refused, so that the boot stops there.
+//! **AMD**, the Samsung muxed NOR driver that rm146's mcusw 07.20 copies to
+//! 0xFE000000 \[H, dump of the driver\]. It talks a hybrid grammar: its erase,
+//! word program and status polling are Intel writes, but the reset, the
+//! unlock and the autoselect are AMD's:
 //!
-//! The driver polls status bit 7 (ready), bits 1, 3, 4 and 5 (errors, mask
+//! | Write | Meaning |
+//! |---|---|
+//! | 0xF0 | reset: read array (its first command, 0xFE000C00) |
+//! | 0xAA at +0xAAA, 0x55 at +0x554 | unlock: the next write is the command |
+//! | after unlock, 0x90 | autoselect: reads answer with the ids |
+//! | after unlock, 0xA0 at the word, then data | program |
+//! | after unlock, 0x80, unlock again, 0x30 at the block | erase the block |
+//! | 0xD0 from nowhere | resume: the erase is already over (0xFE000BD0) |
+//! | 0x60, 0x60 at the block, 0x60 at its 0x84, then 0xF0 | the lock register;
+//!   accepted, locks stay unenforced |
+//! | after unlock, 0x25 at the buffer, n - 1, n words, 0x29 | program the
+//!   buffer, like Intel's 0xE8 with 0xD0 |
+//!
+//! The Intel grammar that the same driver uses — 0x20/0xD0 erase, 0x40
+//! program, 0x70 status, 0x50 clear, 0xB0 suspend, 0xE8 buffer, 0x60 lock —
+//! is the same code, so the AMD set answers it too.
+//!
+//! Only what a driver really sends is modelled, everything else is refused, so
+//! that the boot stops there.
+//!
+//! Both drivers poll status bit 7 (ready), bits 1, 3, 4 and 5 (errors, mask
 //! 0x3A) and bit 6 (erase suspended). Errors and suspension are never reported,
-//! so the driver never sends the resume command (0xD0). Block locks are accepted
-//! but not enforced.
+//! so the drivers never resume. The Intel driver's block locks are accepted
+//! but not enforced. The AMD set has no lock commands in its loader driver.
+//!
+//! Which set a chip talks is not part of a snapshot: the board names it, and
+//! the cycle means what that set says, so the released snapshot shape of both
+//! sets stays the one type that it is.
 
 use std::ops::Range;
 use std::sync::Arc;
+
+use crate::board::CommandSet;
 
 /// Status register: ready.
 const READY: u16 = 0x80;
@@ -31,7 +61,9 @@ const READY: u16 = 0x80;
 /// Parts of the array as they were, oldest first.
 pub(crate) type Undo = Vec<(usize, Vec<u8>)>;
 
-/// What the next write means.
+/// What the next write means. Intel and AMD share the variants, with the
+/// command set saying which driver's grammar it is; the fields only ever carry
+/// what the set in use produces.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 enum Cycle {
     Command,
@@ -40,6 +72,7 @@ enum Cycle {
     Word,
     Count,
     /// Halfwords still to come, and the ones received (offset, value).
+    /// For the AMD set, the erased block, decided but not yet erased.
     Data(usize, Vec<(usize, u16)>),
 }
 
@@ -55,6 +88,10 @@ pub(crate) struct Nor {
     cycle: Cycle,
     /// An erase was started and no status read has seen it yet.
     erasing: bool,
+    /// Which driver's grammar `cycle` speaks, from the profile.
+    set: CommandSet,
+    /// The ids the autoselect answers with, from the profile.
+    ids: [u16; 2],
 }
 
 /// Command state only. The array is held separately as shared immutable base and blocks.
@@ -76,19 +113,20 @@ pub(crate) fn snapshot_schema(tracer: &mut serde_reflection::Tracer) {
 
 impl Nor {
     pub(crate) fn snapshot(&self) -> State {
-        let Self { array: _, shift, status, cycle, erasing } = self;
+        let Self { array: _, shift, status, cycle, erasing, .. } = self;
         State { shift: *shift, status: status.clone(), cycle: cycle.clone(), erasing: *erasing }
     }
 
-    pub(crate) fn restore(array: std::sync::Arc<[u8]>, state: &State) -> Self {
+    pub(crate) fn restore(array: std::sync::Arc<[u8]>, state: &State, set: CommandSet, ids: [u16; 2]) -> Self {
         let State { shift, status, cycle, erasing } = state;
-        Self { array, shift: *shift, status: status.clone(), cycle: cycle.clone(), erasing: *erasing }
+        Self { array, shift: *shift, status: status.clone(), cycle: cycle.clone(), erasing: *erasing, set, ids }
     }
 
-    /// `block` is the size of an erase block, a power of 2.
-    pub fn new(array: std::sync::Arc<[u8]>, block: u32) -> Self {
+    /// `block` is the size of an erase block, a power of 2. `ids` are the ones
+    /// the autoselect of the AMD set answers with: maker, then device.
+    pub fn new(array: std::sync::Arc<[u8]>, block: u32, set: CommandSet, ids: [u16; 2]) -> Self {
         let status = vec![false; array.len().div_ceil(block as usize)];
-        Nor { array, shift: block.trailing_zeros(), status, cycle: Cycle::Command, erasing: false }
+        Nor { array, shift: block.trailing_zeros(), status, cycle: Cycle::Command, erasing: false, set, ids }
     }
 
     /// What the chip holds.
@@ -106,6 +144,13 @@ impl Nor {
     }
 
     pub fn read<const N: usize>(&mut self, offset: usize) -> [u8; N] {
+        // The Samsung driver's autoselect (0x90): the word the command was
+        // written to answers with the maker, the next with the device. It
+        // ends with the 0xF0 reset.
+        if self.set == CommandSet::Amd && matches!(self.cycle, Cycle::Data(0, ref words) if words.is_empty()) {
+            let id = self.ids[usize::from(offset >> 1 & 1)].to_le_bytes();
+            return std::array::from_fn(|i| id[(offset + i) & 1]);
+        }
         if self.reads_array(offset) {
             return self.array[offset..offset + N].try_into().unwrap();
         }
@@ -137,6 +182,49 @@ impl Nor {
                 self.erasing = false; // it finished before it could be suspended
                 Cycle::Command
             }
+            // The AMD grammar of the Samsung driver, where its writes differ
+            // (0xFE000C00 reset, 0xFE000702 unlock). Its erase, word program,
+            // status and lock writes are the Intel ones below.
+            (Cycle::Command, 0xF0) if self.set == CommandSet::Amd => {
+                status = false;
+                Cycle::Command
+            }
+            (Cycle::Command, 0xAA) if self.set == CommandSet::Amd => Cycle::Lock, // unlock, first
+            (Cycle::Lock, 0x55) if self.set == CommandSet::Amd => Cycle::Erase, // unlock done
+            (Cycle::Erase, 0x90) if self.set == CommandSet::Amd => Cycle::Data(0, Vec::new()), // autoselect
+            // The lock-register entry of its entry routine (0xFE000C34): 0x60
+            // twice at the block, 0x60 at the block's 0x84, then 0xF0. The
+            // locks are not enforced, like the Intel set's.
+            (Cycle::Lock, 0x60) if self.set == CommandSet::Amd => Cycle::Lock,
+            (Cycle::Lock, 0xF0) if self.set == CommandSet::Amd => {
+                status = false;
+                Cycle::Command
+            }
+            (Cycle::Erase, 0xA0) if self.set == CommandSet::Amd => Cycle::Word, // program word
+            // its write buffer (0xFE00015A): unlock, 0x25 at the buffer, the
+            // count less one, that many words, 0x29 as the confirm
+            (Cycle::Erase, 0x25) if self.set == CommandSet::Amd => Cycle::Count,
+            // The confirm ends the programming and the chip answers with the
+            // array again, like AMD's do: its DQ poll (0xFE0004E) reads the
+            // programmed address until the word matches and then resets.
+            (Cycle::Data(0, ref words), 0x29) if self.set == CommandSet::Amd => {
+                changed = self.program(words, undo);
+                status = false;
+                Cycle::Command
+            }
+            (Cycle::Erase, 0x80) if self.set == CommandSet::Amd => Cycle::Count, // erase armed
+            (Cycle::Count, 0xAA) if self.set == CommandSet::Amd => Cycle::Lock, // unlock repeats
+            (Cycle::Erase, 0x30) if self.set == CommandSet::Amd => {
+                changed = block << self.shift..(block + 1) << self.shift;
+                self.keep(&changed, undo);
+                Arc::make_mut(&mut self.array)[changed.clone()].fill(0xFF);
+                self.erasing = true;
+                Cycle::Command
+            }
+            (Cycle::Data(0, ref words), 0xF0) if self.set == CommandSet::Amd && words.is_empty() => {
+                status = false; // the autoselect ends with the reset
+                Cycle::Command
+            }
             (Cycle::Command, 0x60) => Cycle::Lock,
             (Cycle::Command, 0x20) => Cycle::Erase,
             (Cycle::Command, 0x40) => Cycle::Word,
@@ -147,6 +235,11 @@ impl Nor {
                 self.keep(&changed, undo);
                 Arc::make_mut(&mut self.array)[changed.clone()].fill(0xFF);
                 self.erasing = true;
+                Cycle::Command
+            }
+            (Cycle::Word, _) if self.set == CommandSet::Amd => {
+                changed = self.program(&[(offset, value)], undo);
+                status = false; // AMD returns to the array when it is done
                 Cycle::Command
             }
             (Cycle::Word, _) => {
