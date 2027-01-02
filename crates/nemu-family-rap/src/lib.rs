@@ -381,6 +381,36 @@ impl Component for MmioLogger {
     }
 }
 
+/// The outputs of GPIO bank 0, with the pin that lets the Bluetooth chip sleep.
+struct WakePin {
+    others: MmioLogger,
+    bluetooth: Bluetooth,
+    timers: Arc<Mutex<TimersState>>,
+}
+
+impl WakePin {
+    const BASE: u32 = 0x2003_1CA4;
+    const SET: u32 = 0x2003_1CB4 - Self::BASE;
+    const CLEAR: u32 = 0x2003_1CB8 - Self::BASE;
+}
+
+impl Component for WakePin {
+    fn read(&mut self, offset: u32, width: Width) -> u32 {
+        self.others.read(offset, width)
+    }
+    fn write(&mut self, offset: u32, value: u32, width: Width) {
+        let mut bt = self.bluetooth.state.lock().unwrap();
+        if matches!(offset, Self::SET | Self::CLEAR) && value & bt.wake() != 0 {
+            bt.wake_pin(offset == Self::SET, self.timers.lock().unwrap().now);
+            bt.update_irq(&mut self.bluetooth.intc.lock().unwrap());
+        }
+        self.others.write(offset, value, width);
+    }
+    fn name(&self) -> &str {
+        self.others.name()
+    }
+}
+
 struct ResetRegister {
     written: Arc<AtomicBool>,
 }
@@ -710,6 +740,11 @@ impl PhysBus {
                     timers: timers.clone(),
                     intc: intc.clone(),
                     log: log.clone(),
+                }),
+                _ if base == WakePin::BASE && bt.state.lock().unwrap().wake() != 0 => Box::new(WakePin {
+                    others: MmioLogger { name, base, log: log.clone() },
+                    bluetooth: bt.clone(),
+                    timers: timers.clone(),
                 }),
                 "dma" => Box::new(Dma { state: bt.dma.clone(), intc: intc.clone(), log: log.clone() }),
                 "dsp" => Box::new(Dsp {

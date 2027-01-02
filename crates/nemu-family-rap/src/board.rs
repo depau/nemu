@@ -136,6 +136,9 @@ pub(crate) struct BluetoothChip {
     pub manufacturer: u8,
     pub version: u8,
     pub reset: u32,
+    /// This one in bank 0. 0 if the firmware does not let the chip sleep, or not in a way that Nemu knows.
+    #[serde(skip)]
+    pub wake: u32,
     pub host_wake: u32,
     pub cts: u32,
     pub cts_irq: u32,
@@ -179,6 +182,8 @@ pub struct Board {
     pub vibra: bool,
     /// Two registers of the clock control, see [`crate::CLOCK_RATIO`].
     pub(crate) clock_ratio: [u32; 2],
+    /// The object of the firmware's time server.
+    pub(crate) time_server: u8,
     pub(crate) program_va: u32,
     pub(crate) flash: Flash,
     /// Address and size of the SDRAM.
@@ -237,6 +242,7 @@ impl Board {
         let fake_sim = f.flag("fake-sim")?;
         let started_after = hz.millis(f.number("started-after-ms", 0..=600_000)?.into());
         let synthetic_drm_key = f.flag("synthetic-drm-key")?;
+        let time_server = if f.has("time-server") { f.number("time-server", 1..=0xFF)? as u8 } else { 0x33 };
         let line = f.line_of("hardware-version");
         let hardware_version = if f.has("hardware-version") { f.texts("hardware-version", 1..=1)?.remove(0) } else { String::new() };
         if ![0, 4].contains(&hardware_version.len()) || !hardware_version.is_ascii() {
@@ -370,9 +376,10 @@ impl Board {
                 let [manufacturer, version] = [c.number("manufacturer-id", 0..=0xFF)?, c.number("version-id", 0..=0xFF)?].map(|n| n as u8);
                 let mut pin = |name| c.number(name, 0x40..=0x4F);
                 let [reset, host_wake, cts] = [pin("reset-pin")?, pin("host-wake-pin")?, pin("cts-pin")?];
+                let wake = if c.has("wake-pin") { 1 << c.number("wake-pin", 0..=0x1F)? } else { 0 };
                 c.finish()?;
                 let bit = |pin| 1u32 << (pin - 0x40);
-                Some(BluetoothChip { manufacturer, version, reset: bit(reset), host_wake: bit(host_wake), cts: bit(cts), cts_irq: gpio::line(cts) })
+                Some(BluetoothChip { manufacturer, version, reset: bit(reset), wake, host_wake: bit(host_wake), cts: bit(cts), cts_irq: gpio::line(cts) })
             }
             None => None,
         };
@@ -438,6 +445,7 @@ impl Board {
             usb,
             vibra,
             clock_ratio,
+            time_server,
             program_va,
             flash,
             ram,

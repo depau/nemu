@@ -53,7 +53,7 @@ Pins 0 to 0x1F are GPIO bank 0, 0x20 to 0x3F bank 1, 0x40 to 0x4F bank 2. "Must"
 
 | Component | Facts |
 |---|---|
-| `firmware`, must | What every version for this model has in common. `program-va`: the address that the program is linked to. `started-after-ms`: the first screen is there by then. `fake-sim`: the firmware has a SIM card of its own. `synthetic-drm-key`: a setting; `#true` lets Nemu answer the request for a DRM key with a made-up one, see decision 5 in [architecture.md](../docs/architecture.md#decisions). The last two are `#false` if missing. `hardware-version`: 4 characters that the factory writes into the flash; without it, a phone that has none may restart itself when a computer starts to synchronise |
+| `firmware`, must | What every version for this model has in common. `program-va`: the address that the program is linked to. `started-after-ms`: the first screen is there by then. `fake-sim`: the firmware has a SIM card of its own. `synthetic-drm-key`: a setting; `#true` lets Nemu answer the request for a DRM key with a made-up one, see decision 5 in [architecture.md](../docs/architecture.md#decisions). The last two are `#false` if missing. `time-server`: the number of the object that keeps the time (resource 0x19); the 2700's 0x33 if missing. `hardware-version`: 4 characters that the factory writes into the flash; without it, a phone that has none may restart itself when a computer starts to synchronise |
 | `cpu`, must | `clock-hz`. `clock-ratio`: what the registers 0x20032D20 and 0x20032D24 hold when the program starts, for firmware that asks; 0 if missing |
 | `nor-flash`, must | `size` (32 to 128 MB), `erase-block-size`, `command-set` (`"intel"`), `manufacturer-id`, `device-id` |
 | `sdram`, must | `base`, `size` (4 to 128 MB) |
@@ -63,7 +63,7 @@ Pins 0 to 0x1F are GPIO bank 0, 0x20 to 0x3F bank 1, 0x40 to 0x4F bank 2. "Must"
 | `betty`, must | `chip-id`, `irq-pin` |
 | `battery`, must | `voltage-adc`, `type-adc`, `temperature-adc`: what the ADC measures, 0 to 1023. `lower-voltage-adc`: the same for less than a full battery, from one bar up; `voltage-adc` is the full one. Without it the battery is always full |
 | `i2c-chip` | `address`, `reset-values`: pairs of a register and its value; the other registers are 0. Each needs an `id` |
-| `bcm2048` | `manufacturer-id`, `version-id`, `reset-pin`, `host-wake-pin`, `cts-pin`: Bluetooth |
+| `bcm2048` | `manufacturer-id`, `version-id`, `reset-pin`, `host-wake-pin`, `cts-pin`: Bluetooth. `wake-pin`: for firmware that lets the chip sleep with it |
 | `card-slot` | `detect-pin`: high = card in. `rests-high`: `#true` if it is low only while a card goes in or out; `#false` if missing |
 | `headset` | `detect-pin`: low = a plug is in the socket; can be left out, but then the phone may not notice that the headset is gone |
 | `camera` | `address` on I2C, `width` and `height` as it is mounted, lying (640x480 to 4000x4000, multiples of 4). `record-version`: 20 for firmware that does not know version 30 of the tuning record, which Nemu writes otherwise. The sensor is Nemu's own and shows what the camera of the device sees |

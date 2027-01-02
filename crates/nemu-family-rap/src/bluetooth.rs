@@ -24,6 +24,10 @@
 //! | 0x43 | in: the chip keeps the host awake (line 215, 0xF01C0980) |
 //! | 0x45 | in: CTS, low = clear to send (line 207, 0xF01C08F8) |
 //!
+//! The 5310 lets the chip sleep, with `wake-pin` (BT_WAKEUP in Nokia's drawing). After 20 ms without a
+//! packet it makes the pin low, and CTS goes high (mcusw 10.10, 0xF034B318). To send, it makes the pin high
+//! and waits for CTS (0xF034B38E, 0xF034B0F8) \[M\].
+//!
 //! Every answer below is to a packet seen in a run of 09.98. Other packets of these kinds
 //! are logged and get none.
 
@@ -38,7 +42,7 @@ use crate::{board::BluetoothChip, dma::DmaState, intc::IntcState, Board, Hz, Phy
 /// request 0xB (table at 0xF0EC3258 \[M\]).
 pub const RX_DATA: u32 = 0x2002_0030;
 pub const TX_DATA: u32 = 0x2002_0124;
-/// From the end of a reset, or a change of speed, to CTS, in milliseconds \[I\]. Linux allows the
+/// From the end of a reset or of sleep, or a change of speed, to CTS, in milliseconds \[I\]. Linux allows the
 /// chip 200 ms.
 const START_TIME: u64 = 10;
 /// From the last byte of a packet to the answer, in milliseconds \[I\].
@@ -254,7 +258,8 @@ impl BtState {
             adapter.power_off();
         }
         self.hz = *hz;
-        self.chip = chip.clone();
+        let wake = self.chip.as_ref().map_or(0, |chip| chip.wake);
+        self.chip = chip.clone().map(|chip| BluetoothChip { wake, ..chip });
         self.running = *running;
         self.clear_to_send = *clear_to_send;
         self.clear_at = *clear_at;
@@ -282,6 +287,19 @@ impl BtState {
     /// The bit of the reset pin.
     pub(crate) fn reset(&self) -> u32 {
         self.chip.as_ref().map_or(0, |chip| chip.reset)
+    }
+
+    /// The bit of the pin that lets the chip sleep.
+    pub(crate) fn wake(&self) -> u32 {
+        self.chip.as_ref().map_or(0, |chip| chip.wake)
+    }
+
+    /// That pin is set; low = the chip may sleep.
+    pub(crate) fn wake_pin(&mut self, high: bool, now: u64) {
+        if self.running && high != (self.clear_to_send || self.clear_at.is_some()) {
+            self.clear_to_send = false;
+            self.clear_at = high.then(|| now + self.hz.millis(START_TIME));
+        }
     }
 
     /// The reset pin changed; low = reset.
@@ -395,5 +413,36 @@ impl Bluetooth {
                 s.packets.push(Packet { time: now, to_chip: false, bytes });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The 5310 sends only after CTS has come back.
+    #[test]
+    fn a_chip_that_was_allowed_to_sleep_is_clear_to_send_some_time_after_the_wake_pin() {
+        let bt = Bluetooth {
+            state: Arc::new(Mutex::new(BtState::new(&Board::load(nemu_profile::RM303).unwrap()))),
+            dma: Default::default(),
+            intc: Default::default(),
+        };
+        let clear = |now| {
+            let mut s = bt.state.lock().unwrap();
+            if s.clear_at.is_some_and(|t| t <= now) {
+                s.clear_at = None;
+                s.clear_to_send = true;
+            }
+            s.pins() & s.chip.as_ref().unwrap().cts == 0
+        };
+        let hz = bt.state.lock().unwrap().hz;
+        bt.state.lock().unwrap().reset_pin(true, 0);
+        assert!(clear(hz.millis(START_TIME)));
+        bt.state.lock().unwrap().wake_pin(false, hz.0);
+        assert!(!clear(2 * hz.0), "it sleeps until the pin is high");
+        bt.state.lock().unwrap().wake_pin(true, 2 * hz.0);
+        assert!(!clear(2 * hz.0));
+        assert!(clear(2 * hz.0 + hz.millis(START_TIME)));
     }
 }

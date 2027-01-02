@@ -46,7 +46,7 @@ const TUNING: [u8; 6] = [0x01, 0x63, 0, 1, 0, 0];
 const CALIBRATION: [u8; 6] = [0, 7, 0, 0, 0, 0];
 const FACTORS: [u8; 4] = [0, 0, 0x33, 0x8C];
 /// The same for the time server (0xF0E1741C) \[M\].
-const TIME: (u8, u8) = (0x19, 0x33);
+const TIME: u8 = 0x19;
 /// The same for the server for text messages. It takes any object.
 const TEXTS: (u8, u8) = (0x02, 0);
 /// Save a message centre for texts, with the number 6368 and the name "Nemu". The layout is that
@@ -104,6 +104,9 @@ pub(crate) struct Requests {
     /// That record is of version 20. The profile says it, so it is not saved.
     #[serde(skip)]
     pub old_record: bool,
+    /// The object that answers for [`TIME`]. From the profile.
+    #[serde(skip)]
+    pub time_server: u8,
     /// There was a calibration when the phone started.
     pub calibrated: bool,
     /// A charger is plugged in. The phone hears of it only if it is calibrated.
@@ -163,12 +166,12 @@ impl Requests {
 
     /// Ask for the phone's time at `at`, or as soon as it has started. [`Clock`] does the rest.
     pub fn ask_time(&mut self, at: u64) {
-        let time = |r: &Request| r.message[3] == TIME.0;
+        let time = |r: &Request| r.message[3] == TIME;
         if self.open.iter().any(|r| time(r) && r.state == State::Sent) {
             return; // it comes to that by itself
         }
         self.open.retain(|r| !time(r));
-        self.open.push(Request::new(TIME, &ASK_TIME, if self.up { State::At(at) } else { State::Waiting }));
+        self.open.push(Request::new((TIME, self.time_server), &ASK_TIME, if self.up { State::At(at) } else { State::Waiting }));
     }
 
     /// Look at a message from the phone.
@@ -190,9 +193,10 @@ impl Requests {
             return;
         }
         let request = self.open.remove(i);
-        if *resource == TIME.0 {
+        if *resource == TIME {
             let next = self.clock.hear(now, body);
-            self.open.extend(next.map(|(at, body)| Request::new(TIME, &body, State::At(at))));
+            let server = (TIME, self.time_server);
+            self.open.extend(next.map(|(at, body)| Request::new(server, &body, State::At(at))));
         }
         if *resource == TEXTS.0 && body.starts_with(&[0x15]) {
             if body[1..].starts_with(&[0x0A]) {

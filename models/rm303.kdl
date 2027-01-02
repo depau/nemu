@@ -12,6 +12,7 @@ model "RM-303" format=1 family="rap" name="Nokia 5310 XpressMusic" {
         started-after-ms 9000 evidence="M"    // the 2700's; 10.10 is at its first question after 7 s, in a run
         hardware-version "1000" evidence="I"  // copied from the 2700
         synthetic-drm-key #false
+        time-server 0x30 evidence="M"        // 0xF01E2130 makes it; it answers, in a run
     }
 
     component "cpu" {
@@ -106,6 +107,7 @@ model "RM-303" format=1 family="rap" name="Nokia 5310 XpressMusic" {
         manufacturer-id 0x04 evidence="I"
         version-id 0x12 evidence="I"
         reset-pin 0x40
+        wake-pin 0x1D evidence="M"  // BT_WAKEUP (drawing, page 5); 10.10 drives this pin for it (0xF034BBE4)
         host-wake-pin 0x43
         cts-pin 0x45
     }
