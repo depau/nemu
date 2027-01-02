@@ -154,6 +154,8 @@ impl Phones {
         let (known, unknown): (Vec<_>, Vec<_>) = installers.map(|f| (downloads::find(f.1, f.2), f)).partition(|(known, _)| known.is_some());
         let mut shown = match &unknown[..] {
             [] if known.is_empty() => self.variants(&package, &mut inside, name, progress)?,
+            // beside loose firmware, a program is something else
+            [_] if known.is_empty() && inside.contents.files().iter().any(|f| package::is_firmware_name(&f.0)) => self.variants(&package, &mut inside, name, progress)?,
             [(_, (one, ..))] if known.is_empty() => self.choose(&package, &mut inside, one, progress)?,
             [] => json!({}),
             unknown => json!({"installers": unknown.iter().map(|(_, (name, size, _))| json!({"name": name, "size": size})).collect::<Vec<_>>()}),
@@ -588,6 +590,9 @@ mod tests {
         let listed = zip(&[listed, vec![("a.vpl", list("0579811", "9.98", &files))]].concat());
         assert_eq!(test.open(&listed).unwrap()["variants"][0]["id"], "0579811 9.98");
         let [a, b, c] = files.map(|f| fs::read(f).unwrap());
+        let named = ["a.mcusw", "a.ppm_a", "a.image_a"].into_iter().zip([a.clone(), b.clone(), c.clone()]);
+        let beside: Vec<_> = named.chain([("Setup.exe", b"MZ".to_vec())]).collect();
+        assert_eq!(test.open(&zip(&beside)).unwrap()["variants"][0]["id"], "*", "a program of somebody does not hide the firmware");
         let plain = test.open(&zip(&[("x/a", a), ("x/b", b), ("../c", c), ("x/holiday.jpg", vec![1; 99])])).unwrap();
         assert_eq!(plain["variants"][0]["id"], "*");
         let added = test.add(&plain, &["*"]).unwrap();
