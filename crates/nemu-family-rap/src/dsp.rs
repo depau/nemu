@@ -248,6 +248,13 @@ fn answer(message: &[u8]) -> Option<Vec<u8>> {
         [MEDIUM, DEVICE, from, MODE, 0, 6, to, object, id, 0xF0, 0x15, _] => {
             Some(vec![MEDIUM, from, DEVICE, MODE, 0, 6, object, to, id, 0xF0, 0x16, 0])
         }
+        // How fast is the clock, measured against the sleep clock? The 5310's 10.10 asks in the self-test
+        // "ST_SLEEPCLK_FREQ_TEST" and takes 38397756 to 38412797 (0xF01F30F4) \[H\]; here it is the nominal
+        // 38.4 MHz \[I\]. Without an answer that version crashes 1 s later \[H, run\]. The 2700 and the 5130 never ask.
+        [MEDIUM, DEVICE, from, MODE, 0, 6, to, object, id, 0x0D, 0, 0] if to != 0 => {
+            let [a, b, c, d] = 38_400_000u32.to_be_bytes();
+            Some(vec![MEDIUM, from, DEVICE, MODE, 0, 10, object, to, id, 0x8A, 0, 0, a, b, c, d])
+        }
         _ => None,
     }
 }

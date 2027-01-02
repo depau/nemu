@@ -219,7 +219,7 @@ pub const PERIPHERALS: [(&str, u32, u32); 45] = [
     ("clock", 0x2003_2780, 0x594),
     ("reset", RESET, 4),
     ("dsp", dsp::START, 4),
-    ("clock-control", 0x2003_2D1C, 0x32E4),
+    ("clock-control", CLOCK_CONTROL, 0x32E4),
     ("sim", sim::BASE, 0x80),
     ("clock-control", 0x2003_6080, 0x580),
     ("usb", udc::BASE, udc::SIZE),
@@ -397,6 +397,13 @@ impl Component for ResetRegister {
     }
 }
 
+const CLOCK_CONTROL: u32 = 0x2003_2D1C;
+/// This register and the next one say how fast the clock of the inner bus is. The boot program sets them, and
+/// that is Nokia's and not here; some firmware asks for it, others never read them. From 0xF034B7A0 in the
+/// 5310's 10.10 \[H\]: with bit 4 of the first, it is 19.2 MHz * n / (bits 5-6 + 1) / 2, and n has its low 5
+/// bits in bits 7-11 of the first and the others in those of the second.
+const CLOCK_RATIO: u32 = 0x2003_2D20;
+
 /// Registers that must answer "ready" inside an otherwise unmodelled block:
 /// the firmware polls them in bounded loops and parks in a deliberate
 /// `b .` when they time out (observed at 0xF010330C for 0x20050014 bit 1).
@@ -407,7 +414,7 @@ struct ReadyRegs {
     name: &'static str,
     /// (offset, bits): reads return the bits, per the evidence named at the
     /// attach site.
-    ready: &'static [(u32, u32)],
+    ready: Vec<(u32, u32)>,
 }
 
 impl Component for ReadyRegs {
@@ -628,6 +635,7 @@ pub struct PhysBus {
 
 /// The devices behind the registers, shared with the [`RapMachine`].
 struct Devices<'a> {
+    clock_ratio: [u32; 2],
     log: &'a MmioLog,
     timers: &'a Arc<Mutex<TimersState>>,
     i2c: &'a Arc<Mutex<I2cState>>,
@@ -647,7 +655,7 @@ struct Devices<'a> {
 
 impl PhysBus {
     fn new(board: &Board, nor: std::sync::Arc<[u8]>, layout: &Layout, devices: Devices) -> Self {
-        let Devices { log, timers, i2c, cbus, bt, dsp, lcd, keypad, mmc, udc, reset, pins, tearing, camera, sim } = devices;
+        let Devices { clock_ratio, log, timers, i2c, cbus, bt, dsp, lcd, keypad, mmc, udc, reset, pins, tearing, camera, sim } = devices;
         let intc = &bt.intc;
         let mut regs = nemu_core::Bus::new();
         for (name, base, size) in PERIPHERALS {
@@ -678,7 +686,7 @@ impl PhysBus {
                     log: log.clone(),
                     base,
                     name,
-                    ready: &[(0x04, 1), (0x08, 1), (0x0C, 1), (0x10, 1), (0x14, 1), (0x18, 1)],
+                    ready: (1..=6).map(|n| (4 * n, 1)).collect(),
                 }),
                 "lcd" => Box::new(Lcd { state: lcd.clone(), log: log.clone() }),
                 "keypad" => Box::new(Keypad {
@@ -716,11 +724,17 @@ impl PhysBus {
                     log: log.clone(),
                 }),
                 // Clock control: bit 0 of 0x20032D80 = ready [M, lori47 models it].
+                "clock-control" if base == CLOCK_CONTROL => Box::new(ReadyRegs {
+                    log: log.clone(),
+                    base,
+                    name,
+                    ready: [(0x64, 1)].into_iter().chain((CLOCK_RATIO - base..).step_by(4).zip(clock_ratio)).collect(),
+                }),
                 "clock-control" => Box::new(ReadyRegs {
                     log: log.clone(),
                     base,
                     name,
-                    ready: &[(0x64, 0x1)],
+                    ready: vec![(0x64, 0x1)],
                 }),
                 // Unknown block: the boot polls bit 1 of 0x20050014 in a
                 // bounded loop and dead-loops on timeout [M, observed];
@@ -729,7 +743,7 @@ impl PhysBus {
                     log: log.clone(),
                     base,
                     name,
-                    ready: &[(0x14, 0x2)],
+                    ready: vec![(0x14, 0x2)],
                 }),
                 _ => Box::new(MmioLogger { name, base, log: log.clone() }),
             };
@@ -1113,6 +1127,7 @@ impl RapMachine {
         let camera = board.camera.as_ref().map(|c| Arc::new(Mutex::new(CameraState::new(c.size, board.hz))));
         let sim = Arc::new(Mutex::new(sim::SimState::new(board.hz)));
         let devices = Devices {
+            clock_ratio: board.clock_ratio,
             log: &mmio,
             timers: &timers,
             i2c: &i2c,
@@ -1203,7 +1218,7 @@ impl RapMachine {
             let mut i2c = i2c_bus.lock().unwrap();
             i2c.poll(now, &mut lines.lock().unwrap());
             if let (Some(chip), Some(registers)) = (converter, i2c.converter()) {
-                let wants = converter::asks(registers) && coprocessor.lock().unwrap().wants_music(now);
+                let wants = converter::asks(chip.kind, registers) && coprocessor.lock().unwrap().wants_music(now);
                 keys.lock().unwrap().set_edge(chip.pin, wants, &mut lines.lock().unwrap());
             }
             if let Some(tuner) = i2c.tuner() {

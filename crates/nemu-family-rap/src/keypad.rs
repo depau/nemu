@@ -260,6 +260,27 @@ mod tests {
         k.write(addr.wrapping_sub(k.base), value, Width::Word);
     }
 
+    /// Play and back of the 5310 are not in its matrix.
+    #[test]
+    fn a_key_with_a_pin_of_its_own_needs_no_scan() {
+        let board = Board::load(nemu_profile::RM303).unwrap();
+        let mut k = Keypad { base: 0, state: Arc::new(Mutex::new(KeypadState::new(&board))), intc: Default::default(), log: Default::default() };
+        let key = |name: &str| board.keys.iter().position(|k| k == name).unwrap();
+        let (rows, columns) = (0xFu32 << 7, 0x3F | 1 << 6 | 1 << 15);
+        write(&mut k, MAKE_INPUT, rows);
+        let mut low = |name: &str| {
+            k.state.lock().unwrap().set(key(name), true, &mut Default::default());
+            let low = !k.read(LEVEL, Width::Word) & columns;
+            k.state.lock().unwrap().set(key(name), false, &mut Default::default());
+            low
+        };
+        assert_eq!((low("play"), low("rewind"), low("forward")), (1 << 6, 1 << 15, 0));
+        write(&mut k, MAKE_OUTPUT, rows);
+        write(&mut k, CLEAR, rows);
+        k.state.lock().unwrap().set(key("forward"), true, &mut Default::default());
+        assert_eq!(!k.read(LEVEL, Width::Word) & columns, 1 << 5);
+    }
+
     /// As 0xF017749E does it: the keys whose column is low while their row is.
     fn scan(k: &mut Keypad) -> Vec<u8> {
         write(k, MAKE_INPUT, 0x1F);

@@ -204,7 +204,7 @@ impl I2cState {
         });
         let sensor = board.camera.iter().map(|c| Target { name: "camera".into(), address: c.address, chip: Chip::Sensor(Sensor::new(c.size)) });
         let tuner = board.tuner.iter().map(|t| Target { name: "tuner".into(), address: t.address, chip: Chip::Tuner(Tuner::new(board.hz).into()) });
-        let converter = board.converter.iter().map(|c| Target { name: converter::NAME.into(), address: c.address, chip: Chip::Small { pointer: 0, regs: [0; 256] } });
+        let converter = board.converter.iter().map(|c| Target { name: c.kind.into(), address: c.address, chip: Chip::Small { pointer: 0, regs: [0; 256] } });
         Self { targets: targets.chain(sensor).chain(tuner).chain(converter).collect(), nack_time: board.hz.micros(NACK_TIME), ..Self::default() }
     }
 
@@ -219,7 +219,7 @@ impl I2cState {
     /// The registers of the audio converter.
     pub(crate) fn converter(&self) -> Option<&[u8; 256]> {
         self.targets.iter().find_map(|t| match &t.chip {
-            Chip::Small { regs, .. } if *t.name == *converter::NAME => Some(regs),
+            Chip::Small { regs, .. } if converter::KINDS.contains(&&*t.name) => Some(regs),
             _ => None,
         })
     }

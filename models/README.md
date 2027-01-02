@@ -4,6 +4,7 @@ One KDL file for each model of phone. Nemu builds the phone from it. What belong
 
 - [rm561.kdl](rm561.kdl): Nokia 2700 classic
 - [rm495.kdl](rm495.kdl): Nokia 5130 XpressMusic
+- [rm303.kdl](rm303.kdl): Nokia 5310 XpressMusic
 - [nhm5.kdl](nhm5.kdl): Nokia 3310
 - [nhm6.kdl](nhm6.kdl): Nokia 3330
 - [nhm2.kdl](nhm2.kdl): Nokia 3410
@@ -53,11 +54,11 @@ Pins 0 to 0x1F are GPIO bank 0, 0x20 to 0x3F bank 1, 0x40 to 0x4F bank 2. "Must"
 | Component | Facts |
 |---|---|
 | `firmware`, must | What every version for this model has in common. `program-va`: the address that the program is linked to. `started-after-ms`: the first screen is there by then. `fake-sim`: the firmware has a SIM card of its own. `synthetic-drm-key`: a setting; `#true` lets Nemu answer the request for a DRM key with a made-up one, see decision 5 in [architecture.md](../docs/architecture.md#decisions). The last two are `#false` if missing. `hardware-version`: 4 characters that the factory writes into the flash; without it, a phone that has none may restart itself when a computer starts to synchronise |
-| `cpu`, must | `clock-hz` |
+| `cpu`, must | `clock-hz`. `clock-ratio`: what the registers 0x20032D20 and 0x20032D24 hold when the program starts, for firmware that asks; 0 if missing |
 | `nor-flash`, must | `size` (32 to 128 MB), `erase-block-size`, `command-set` (`"intel"`), `manufacturer-id`, `device-id` |
 | `sdram`, must | `base`, `size` (4 to 128 MB) |
 | `lcd`, must | `width`, `height` (16 to 1024), `controller` (`"mipi-dcs"`), `panel-id` (3 bytes), `byte-time-ns`. `tearing-pin`, on bank 0: the display says there when it begins to show its memory anew; can be left out |
-| `keypad`, must | `row-pins`: driven by the scan. `column-pins`: read by it. `keys`: the names, for the first column all rows, then for the second and so on; `""` where there is no key |
+| `keypad`, must | `row-pins`: driven by the scan. `column-pins`: read by it. `keys`: the names, for the first column all rows, then for the second and so on; `""` where there is no key. `direct-pins` and `direct-keys`, both or none: keys that have a pin of their own |
 | `avilma`, must | `chip-id`, `irq-pin`, `power-key`: the key that hangs on this chip |
 | `betty`, must | `chip-id`, `irq-pin` |
 | `battery`, must | `voltage-adc`, `type-adc`, `temperature-adc`: what the ADC measures, 0 to 1023. `lower-voltage-adc`: the same for less than a full battery, from one bar up; `voltage-adc` is the full one. Without it the battery is always full |
@@ -66,7 +67,7 @@ Pins 0 to 0x1F are GPIO bank 0, 0x20 to 0x3F bank 1, 0x40 to 0x4F bank 2. "Must"
 | `card-slot` | `detect-pin`: high = card in |
 | `headset` | `detect-pin`: low = a plug is in the socket; can be left out, but then the phone may not notice that the headset is gone |
 | `camera` | `address` on I2C, `width` and `height` as it is mounted, lying (640x480 to 4000x4000, multiples of 4). The sensor is Nemu's own and shows what the camera of the device sees |
-| `stw5210` | `address` on I2C, `irq-pin`: the audio converter between the DSP and the headset, on phones where the music for a headset goes through it |
+| `stw5210`, `tlv320dac33` | `address` on I2C, `irq-pin`: the audio converter between the DSP and the headset, on phones where the music for a headset goes through it |
 | `usb`, `vibra` | none |
 
 Names of keys: `0` to `9`, `star`, `hash`, `up`, `down`, `left`, `right`, `centre`, `soft_left`, `soft_right`, `call`, `end`, `menu`, `clear`, `power`, `volume_up`, `volume_down`, `play`, `forward`, `rewind`.

@@ -9,7 +9,7 @@ use std::time::Duration;
 use nemu_core::SAMPLE_RATE;
 use nemu_profile::{Link, Profile, ProfileError, KEYS};
 
-use crate::{bootinfo, gpio, NOR_BASE, PERIPHERALS};
+use crate::{bootinfo, converter, gpio, NOR_BASE, PERIPHERALS};
 
 const MB: u32 = 1 << 20;
 const PAGE: u32 = 0x1000;
@@ -20,8 +20,8 @@ const PAGE: u32 = 0x1000;
 pub const FIRMWARE_PARTS: [(&str, &str); 3] = [("Program", ".mcusw"), ("Languages", ".ppm_…"), ("Content", ".image_…")];
 
 /// The components that a profile of this family can have.
-const COMPONENTS: [&str; 18] = [
-    "firmware", "cpu", "nor-flash", "sdram", "lcd", "keypad", "avilma", "betty", "battery", "i2c-chip", "stw5210", "bcm2048", "fm-radio", "headset", "vibra",
+const COMPONENTS: [&str; 19] = [
+    "firmware", "cpu", "nor-flash", "sdram", "lcd", "keypad", "avilma", "betty", "battery", "i2c-chip", "stw5210", "tlv320dac33", "bcm2048", "fm-radio", "headset", "vibra",
     "usb", "card-slot", "camera",
 ];
 
@@ -104,6 +104,7 @@ pub(crate) struct TunerChip {
 /// bit of GPIO bank 1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ConverterChip {
+    pub kind: &'static str,
     pub address: u16,
     pub pin: u32,
 }
@@ -174,6 +175,8 @@ pub struct Board {
     pub hz: Hz,
     pub usb: bool,
     pub vibra: bool,
+    /// Two registers of the clock control, see [`crate::CLOCK_RATIO`].
+    pub(crate) clock_ratio: [u32; 2],
     pub(crate) program_va: u32,
     pub(crate) flash: Flash,
     /// Address and size of the SDRAM.
@@ -218,6 +221,7 @@ impl Board {
         let mut c = p.take("cpu")?;
         // the timers need some cycles for each of their ticks
         let hz = Hz(c.number("clock-hz", 10_000_000..=1_000_000_000)?.into());
+        let clock_ratio = if c.has("clock-ratio") { c.numbers("clock-ratio", 2..=2, 0..=0xFFFF)?.try_into().expect("2 values") } else { [0, 0] };
         c.finish()?;
 
         let mut f = p.take("firmware")?;
@@ -276,11 +280,24 @@ impl Board {
         let mut c = p.take("keypad")?;
         let bank_1 = |pins: Vec<u32>| pins.into_iter().map(|pin| 1 << (pin - 0x20)).collect::<Vec<u32>>();
         let line = c.line_of("column-pins");
-        let rows = bank_1(c.numbers("row-pins", 1..=8, 0x20..=0x3F)?);
-        let columns = bank_1(c.numbers("column-pins", 1..=8, 0x20..=0x3F)?);
-        let count = rows.len() * columns.len();
+        let mut rows = bank_1(c.numbers("row-pins", 1..=8, 0x20..=0x3F)?);
+        let mut columns = bank_1(c.numbers("column-pins", 1..=8, 0x20..=0x3F)?);
         let keys_line = c.line_of("keys");
-        let keys = c.texts("keys", count..=count)?;
+        let mut keys = c.texts("keys", rows.len() * columns.len()..=rows.len() * columns.len())?;
+        let mut pins = rows.iter().chain(&columns).copied().collect::<Vec<_>>();
+        if c.has("direct-pins") {
+            // Such a key connects its pin to the ground: a column of its own, and a row that is always low.
+            let direct = bank_1(c.numbers("direct-pins", 1..=4, 0x20..=0x3F)?);
+            let none = vec![String::new(); rows.len()];
+            keys = keys.chunks(rows.len()).flat_map(|column| column.iter().cloned().chain([String::new()])).collect();
+            for name in c.texts("direct-keys", direct.len()..=direct.len())? {
+                keys.extend(none.iter().cloned().chain([name]));
+            }
+            rows.push(u32::MAX);
+            columns.extend(&direct);
+            pins.extend(direct);
+        }
+        let count = keys.len();
         c.finish()?;
         let card = match p.find("card-slot") {
             Some(mut c) => {
@@ -290,9 +307,8 @@ impl Board {
             }
             None => None,
         };
-        if rows.iter().chain(&columns).chain(&card).fold(0u32, |all, pin| all | pin).count_ones() as usize
-            != rows.len() + columns.len() + card.iter().len()
-        {
+        pins.extend(card);
+        if pins.iter().fold(0u32, |all, pin| all | pin).count_ones() as usize != pins.len() {
             return error(line, "the pins of the rows, the columns and the card slot must all be different");
         }
 
@@ -389,14 +405,14 @@ impl Board {
             }
             None => (false, 0),
         };
-        let converter = match p.find("stw5210") {
-            Some(mut c) => {
+        let converter = match converter::KINDS.iter().find_map(|kind| Some((*kind, p.find(kind)?))) {
+            Some((kind, mut c)) => {
                 let (address, pin) = (c.number("address", 0..=0x3FF)? as u16, c.number("irq-pin", 0x20..=0x3F)?);
                 if i2c.iter().any(|other| other.address == address) {
                     return error(c.line, format!("there are two I2C chips at the address 0x{address:X}"));
                 }
                 c.finish()?;
-                Some(ConverterChip { address, pin: 1 << (pin - 0x20) })
+                Some(ConverterChip { kind, address, pin: 1 << (pin - 0x20) })
             }
             None => None,
         };
@@ -414,6 +430,7 @@ impl Board {
             hz,
             usb,
             vibra,
+            clock_ratio,
             program_va,
             flash,
             ram,

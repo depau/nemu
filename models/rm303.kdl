@@ -1,0 +1,122 @@
+// Nokia 5310 XpressMusic (RM-303). The format: README.md in this folder.
+//
+// "drawing" is Nokia's Service Schematics RM-303/RM-304, version 1.0, 2007-09-04, with the page; "manual"
+// is the service manual RM-303/RM-304, level 3 and 4, issue 1, September 2007. Both are in the Internet
+// Archive's collection of Nokia service documents. "10.10" means the retail rm303__10.10.mcusw, read or
+// run. The differences to the 2700 classic and the 5130, and how each was found, are in
+// docs/re/rm303-notes.md.
+model "RM-303" format=1 family="rap" name="Nokia 5310 XpressMusic" {
+    component "firmware" {
+        program-va 0xF0100000 evidence="H"
+        fake-sim #false evidence="M"          // 10.10 ignores the request that the 2700 takes, in a run
+        started-after-ms 9000 evidence="M"    // the 2700's; 10.10 is at its first question after 7 s, in a run
+        hardware-version "1000" evidence="I"  // copied from the 2700
+        synthetic-drm-key #false
+    }
+
+    component "cpu" {
+        clock-hz 235000000 evidence="I"  // the 2700's; RAPS v3.01 here and v3.03 there (drawing, page 4)
+        // 117.6 MHz. 10.10 asserts unless it is 88, 96, 110.9, 112, 117.6, 120, 121.6, 122.9 or 124.8
+        // (0xF034ADEA). Which of them a real phone has is unknown.
+        clock-ratio 0x8F1 0x80 evidence="I"
+    }
+
+    // ---- Memory ----
+
+    // K5G1257ATM-DF75, "32Mx16 NOR, 16Mx16 DDR DRAM" in one case (drawing, page 4).
+    component "nor-flash" evidence="M" size=0x4000000 {
+        // The 2700's. 10.10 takes them, and what it writes is there after a restart, in runs. The case is
+        // Samsung's, so a real phone surely has others.
+        manufacturer-id 0x0089 evidence="I"
+        device-id 0x8982 evidence="I"
+        erase-block-size 0x20000 evidence="I"
+        command-set "intel" evidence="I"
+    }
+    component "sdram" size=0x2000000 evidence="M" {
+        base 0x18000000 evidence="I"  // the 2700's
+    }
+
+    // ---- Off-chip parts ----
+
+    // 2 inches, 240 x 320, 16 million colours (manual).
+    component "lcd" width=240 height=320 evidence="M" {
+        controller "mipi-dcs" evidence="I"
+        panel-id 0x01 0x80 0x52 evidence="I"  // the 2700's
+        byte-time-ns 100 evidence="I"         // the 2700's
+        tearing-pin 0x19 evidence="M"         // TE, GenIO25 (drawing, page 4)
+    }
+
+    // The manual's table 8 and the drawing, pages 4 and 6. 10.10 pulls GenIO39 to 42 low and waits for a
+    // low level on GenIO32 to 37, so what the manual calls a row is read here. Play (the drawing's
+    // "Start/Stop") and one of the other music keys have a pin of their own. That one is "Forward" in the
+    // drawing and the last of the matrix "Rewind" in the manual, but held down they wind the other way
+    // round in a run.
+    component "keypad" evidence="H" {
+        row-pins 0x27 0x28 0x29 0x2A
+        column-pins 0x20 0x21 0x22 0x23 0x24 0x25
+        keys \
+            "soft_left" "left"  "soft_right" "up" \
+            "call"      "right" "end"        "down" \
+            "1"         "2"     "3"          "centre" \
+            "4"         "5"     "6"          "volume_up" \
+            "7"         "8"     "9"          "volume_down" \
+            "star"      "0"     "hash"       "forward"
+        direct-pins 0x26 0x2F
+        direct-keys "play" "rewind"
+    }
+
+    // AVILMA 1.05C (drawing, page 3).
+    component "avilma" evidence="M" {
+        chip-id 0x0280 evidence="I"  // the 2700's
+        irq-pin 0x4A evidence="I"
+        power-key "power"            // PWRONX, a key of its own on the top edge (drawing, page 6)
+    }
+    // BETTY 2.1 or 2.2 (drawing, page 3).
+    component "betty" evidence="M" {
+        chip-id 0x0B00 evidence="I"  // the 2700's
+        irq-pin 0x4B evidence="I"
+    }
+
+    // BL-4CT, 850 mAh (manual). The values are those of the 2700's BL-5C.
+    component "battery" evidence="I" {
+        voltage-adc 506
+        lower-voltage-adc 440 451 471
+        type-adc 786
+        temperature-adc 327
+    }
+
+    // "Audio codec", N2100, TLV320DAC33: between the DSP and the headset (drawing, page 2). 10.10 uses this
+    // address, and the music stops without the pin.
+    component "tlv320dac33" evidence="H" {
+        address 0x19
+        irq-pin 0x33    // INTP, GenIO51 (drawing, pages 2 and 4)
+    }
+    // "AF Amplifier", TPA6130A2 (drawing, page 2), as in the 2700.
+    component "i2c-chip" id="tpa6130a2" address=0x60 evidence="H" {
+        reset-values 4 2 evidence="I"    // its version, see rm561.kdl
+    }
+
+    // 2 megapixels (manual). 10.10 finds the 2700's sensor at this address, in a run.
+    component "camera" address=0x10 width=1600 height=1200 evidence="M"
+
+    // BCM2048KUBGT (drawing, page 5), on the pins of the 2700's (page 4).
+    component "bcm2048" evidence="M" {
+        manufacturer-id 0x04 evidence="I"
+        version-id 0x12 evidence="I"
+        reset-pin 0x40
+        host-wake-pin 0x43
+        cts-pin 0x45
+    }
+    component "fm-radio" evidence="H" {
+        address 0x22
+        irq-pin 0x3D    // FM_INTX, GenIO61 (drawing, pages 4 and 5)
+    }
+    component "headset" evidence="H" {
+        detect-pin 0x2C    // PLUG_DET, GenIO44 (drawing, pages 2 and 4); low = a plug is in the socket (0xF01DD270)
+    }
+    component "vibra" evidence="M"
+    component "usb" evidence="M"
+    component "card-slot" evidence="M" {
+        detect-pin 0x2E    // the 5130's; 10.10 finds a card with it, in a run
+    }
+}
