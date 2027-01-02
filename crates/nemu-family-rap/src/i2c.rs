@@ -25,6 +25,9 @@
 //! So the acknowledge must take its time on the bus: an instant one is cleared
 //! with the first, and the driver waits for it forever.
 //!
+//! The 5300's 07.20 writes start and stop together (0xF0AFA06C) \[M\]. Then the stop comes by itself after the last byte,
+//! as in TI's block, and its bit stays set until then \[H\].
+//!
 //! A target is a file of byte registers. The first byte of a write selects a
 //! register, and the pointer moves on with every byte after it, in both
 //! directions. Other addresses do not acknowledge. The sensor of the camera has numbers of two bytes
@@ -256,6 +259,11 @@ impl I2cState {
 
     /// Raise the event for the next data access, or for the end.
     fn next(&mut self) {
+        let control = &mut self.regs[CON as usize / 4];
+        if self.left == 0 && *control & STOP != 0 {
+            *control &= !STOP;
+            self.stat &= !BUSY;
+        }
         self.stat |= match (self.left, self.transfers.last()) {
             (0, _) => DONE,
             (1, Some(t)) if t.read => RX | SINGLE,
@@ -315,7 +323,8 @@ impl I2cState {
                 (self.regs, self.stat, self.left, self.nack_at) = Default::default();
             }
             CON => {
-                self.regs[CON as usize / 4] = value & !(START | STOP);
+                let both = value & (START | STOP) == START | STOP;
+                self.regs[CON as usize / 4] = value & !(START | STOP) | if both { STOP } else { 0 };
                 if value & STOP != 0 {
                     self.stat &= !BUSY;
                     self.nack_at = None;
@@ -414,6 +423,21 @@ mod tests {
             c.write(STAT, RX, Width::Word);
         }
         stat
+    }
+
+    /// As the 5300's 07.20 does it (0xF0AFA06C).
+    #[test]
+    fn a_stop_written_with_the_start_comes_after_the_last_byte() {
+        let (mut c, intc) = controller();
+        init(&mut c);
+        begin(&mut c, LP5521, 3, TRANSMIT | START | STOP);
+        let mut tx = vec![0x00, 0x40, 0x3F];
+        for left in [1, 0] {
+            assert_eq!((c.read(STAT, Width::Word) & BUSY, c.read(CON, Width::Word) & STOP), (BUSY, STOP));
+            service(&mut c, &intc, &mut tx);
+            assert_eq!(tx.len(), left);
+        }
+        assert_eq!((c.read(STAT, Width::Word) & (BUSY | DONE), c.read(CON, Width::Word) & STOP), (DONE, 0));
     }
 
     #[test]
