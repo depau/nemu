@@ -80,7 +80,7 @@ const works = [
     <li><a href="specs/?phone=nhm2"><svg viewBox="0 0 148 148" preserveAspectRatio="xMidYMin meet" aria-hidden="true"><use href="#p3410" x="22" y="16" width="104" height="247.1"/></svg><div><h3><span>Nokia 3410</span><i></i>2002</h3><p>Five games, an editor for picture messages, and room for your own Java apps.</p></div></a></li>
     <li><a href="specs/?phone=rm495"><svg viewBox="0 0 148 148" preserveAspectRatio="xMidYMin meet" aria-hidden="true"><image href={p5130.src} x="22" y="16" width="104"/></svg><div><h3><span>Nokia 5130</span><i></i>2009</h3><p>Music keys at its side, a player, and FM radio.</p></div></a></li>
     <li><a href="specs/?phone=rm561"><svg viewBox="0 0 148 148" preserveAspectRatio="xMidYMin meet" aria-hidden="true"><use href="#p2700" x="22" y="16" width="104" height="246.9"/></svg><div><h3><span>Nokia 2700 classic</span><i></i>2009</h3><p>Colour, Snake III, a camera, a memory card, Bluetooth and the internet.</p></div></a></li>
-    <li><a class="every" href="specs/"><svg viewBox="0 0 148 148" aria-hidden="true"><path d="M44 74h58M78 48l26 26-26 26" fill="none" stroke="#6d3620" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/></svg><div><h3><span>All {phones.length} phones</span></h3><p>Tech specs in detail. You can also open a KDL file of your own there.</p></div></a></li>
+    <li><a class="every" href="specs/"><svg viewBox="0 0 148 148" aria-hidden="true"><path d="M44 74h58M78 48l26 26-26 26" fill="none" stroke="#6d3620" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/></svg><div><h3><span>All {phones.filter(phone => !phone.next).length} phones</span></h3><p>Tech specs in detail. You can also open a KDL file of your own there.</p></div></a></li>
   </ul>
 </section>
 

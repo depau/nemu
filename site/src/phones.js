@@ -3,11 +3,14 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 
 const downloads = JSON.parse(readFileSync('../models/downloads.json', 'utf8')).models
 
+// These run, but are only in the nightly builds yet. Empty this with the next release.
+const NEXT = ['rm146', 'rm303']
+
 export const phones = readdirSync('../models').filter(name => name.endsWith('.kdl')).map(file => {
   const stem = file.slice(0, -4)
   const [, code, rest] = readFileSync(`../models/${file}`, 'utf8').match(/^model "([^"]+)"(.*)/m)
   const said = name => rest.match(new RegExp(`\\b${name}="([^"]+)"`))[1]
-  return { stem, code, name: said('name'), family: said('family'), skin: existsSync(`../docs/design/${stem}.svg`), downloads: downloads[code] }
+  return { stem, next: NEXT.includes(stem), code, name: said('name'), family: said('family'), skin: existsSync(`../docs/design/${stem}.svg`), downloads: downloads[code] }
 }).sort((a, b) => a.name < b.name ? -1 : 1)
 
 /** The generations of the handbook by their folder in docs/os, and the family that their phones have in models/. */
