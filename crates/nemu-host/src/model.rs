@@ -211,6 +211,7 @@ pub(crate) fn can(model: &Model) -> Vec<&'static str> {
         ("apps", matches!(&model.board, Board::Dct3(b) if b.java())),
         ("httpsProxy", matches!(model.board, Board::Rap(_))),
         ("simplifyPages", matches!(model.board, Board::Rap(_))),
+        ("gameUnlocks", matches!(model.board, Board::Rap(_))), // its games stop after some plays
         ("snapshots", true),
     ];
     can.into_iter().filter(|c| c.1).map(|c| c.0).collect()

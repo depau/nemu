@@ -41,6 +41,7 @@ use crate::phone::{SnapshotError, SnapshotInfo};
 
 mod calls;
 mod export;
+mod games;
 mod card_image;
 mod hardware;
 mod packages;
@@ -91,7 +92,7 @@ fn number(d: &Description, key: &str) -> u64 {
 }
 
 /// The names in the file, by those in [`Phones::list`] and [`Phones::change`].
-const FIELDS: [(&str, &str); 24] = [
+const FIELDS: [(&str, &str); 25] = [
     ("name", "name"),
     ("skin", "skin"),
     ("fakeSim", "fake_sim"),
@@ -117,6 +118,8 @@ const FIELDS: [(&str, &str); 24] = [
     // Sending through the real SIM of the device, and taking what comes in, see `mail.rs`.
     ("realOutgoing", "real_outgoing"),
     ("realIncoming", "real_incoming"),
+    // Answering the purchase texts of preinstalled games, see `games.rs`.
+    ("gameUnlocks", "answer_games"),
 ];
 
 /// The phone's date is still that of the factory: see [`Owner::needs_date`].
@@ -129,7 +132,7 @@ const CHOICES: [(&str, i64, i64); 5] =
 /// Can this field have this value?
 fn fits(name: &str, value: &Value) -> bool {
     match name {
-        "fakeSim" | "fakeNetwork" | "internet" | "httpsProxy" | "simplifyPages" | "card" | "realOutgoing" | "realIncoming" => value.is_boolean(),
+        "fakeSim" | "fakeNetwork" | "internet" | "httpsProxy" | "simplifyPages" | "card" | "realOutgoing" | "realIncoming" | "gameUnlocks" => value.is_boolean(),
         // a null is also a choice: it takes the choice back, so the phone's own value shows
         "netMonitor" => value.is_boolean() || value.is_null(),
         "charger" | "headset" => value.is_boolean() || value.is_null(),
@@ -874,6 +877,7 @@ impl Phones {
             shown["simplifyPages"] = flag(&d, "simplify_pages").into();
             shown["realOutgoing"] = flag(&d, "real_outgoing").into();
             shown["realIncoming"] = flag(&d, "real_incoming").into();
+            shown["gameUnlocks"] = games::unlocks(&d).into();
             shown["mmsWorks"] = dir.join(storage::MMS_WORKS).exists().into();
             let (inside, file) = card(&dir, &d);
             shown["card"] = inside.into();

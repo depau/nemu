@@ -21,6 +21,7 @@ use crate::range::Range;
 use sha2::{Digest, Sha256};
 
 use super::calls::Calls;
+use super::games::Games;
 use super::*;
 
 #[path = "multimedia.rs"]
@@ -43,8 +44,8 @@ const PACKET: usize = 4096;
 const RESEND: Duration = Duration::from_secs(5);
 
 /// Messages that wait for a phone, and those of them from one number. A long text is several.
-const WAITING: usize = 200;
-const FROM_ONE: usize = 40;
+pub(super) const WAITING: usize = 200;
+pub(super) const FROM_ONE: usize = 40;
 /// The same in Nemu's store.
 const STORED: usize = 1000;
 const STORED_FROM_ONE: usize = 250;
@@ -201,31 +202,31 @@ pub(super) fn id_bytes(id: &str) -> Option<[u8; 16]> {
 
 /// A message on its way, or in the store.
 #[derive(Debug, Clone, PartialEq)]
-struct Message {
-    from: String,
+pub(super) struct Message {
+    pub(super) from: String,
     /// When it was sent, in seconds since 1970, and the time zone in quarters of an hour.
-    at: (u64, i8),
-    content: Content,
+    pub(super) at: (u64, i8),
+    pub(super) content: Content,
     /// Where its delivery report goes, and how a repeated packet is recognised.
-    remote: Option<Remote>,
+    pub(super) remote: Option<Remote>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-struct Remote {
+pub(super) struct Remote {
     origin: [u8; 16],
     id: [u8; 16],
     device: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-enum Content {
+pub(super) enum Content {
     /// With the number under which the sender wants to know that it has arrived.
     Text(Text, Option<u8>),
     /// The message to `from` with this number has arrived, at this time.
     Arrived(u8, (u64, i8)),
 }
 
-fn time() -> (u64, i8) {
+pub(super) fn time() -> (u64, i8) {
     let now = crate::system::now();
     (now.timestamp().max(0) as u64, (now.offset().local_minus_utc() / (15 * 60)) as i8)
 }
@@ -314,7 +315,7 @@ fn stem(file: &Path) -> &str {
 }
 
 /// `false` if there is no room, or the disk is full.
-fn put(folder: &Path, message: &Message, (most, from_one): (usize, usize)) -> bool {
+pub(super) fn put(folder: &Path, message: &Message, (most, from_one): (usize, usize)) -> bool {
     /// So that the parts of a long text stay in order.
     static COUNT: AtomicU32 = AtomicU32::new(0);
     let (there, from) = (files(folder), format!("-{}", message.from));
@@ -455,6 +456,8 @@ pub(crate) struct Mail {
     outbox_look: Instant,
     resent: HashMap<[u8; 16], Instant>,
     calls: Calls,
+    /// The games that this phone buys and Nemu answers, see [`Games`].
+    games: Games,
 }
 
 impl Mail {
@@ -480,6 +483,7 @@ impl Mail {
             look: Instant::now(),
             outbox_look: Instant::now(),
             resent: HashMap::new(),
+            games: Games::default(),
         })
     }
 
@@ -504,6 +508,9 @@ impl Mail {
         if let Some(range) = range {
             self.sync(range);
         }
+        // One more push of a purchase's end, after everything else: no harm if it comes
+        // before the library could take it, only wasted if the phone already has one.
+        self.games.pushes(&self.dir);
         let exists = |number: &str| self.phones.iter().any(|p| p.number == number) || self.folder.with_number(number).is_some();
         self.calls.step(cell, &self.number, exists);
         if let Some(sent) = cell.take_sent() {
@@ -520,7 +527,9 @@ impl Mail {
         if self.coming.is_none() && self.look <= Instant::now() && cell.can_deliver() {
             self.look = Instant::now() + LOOK;
             multimedia::offer(&self.folder, &self.dir);
-            let Some(file) = files(&self.dir.join(BOX)).into_iter().next() else { return };
+            let Some(file) = files(&self.dir.join(BOX)).into_iter().next() else {
+                return;
+            };
             match Message::read(&file) {
                 Some(message) => {
                     cell.deliver(message.deliver());
@@ -534,6 +543,11 @@ impl Mail {
     /// The call, see [`Calls::talks`].
     pub fn calls(&mut self) -> &mut Calls {
         &mut self.calls
+    }
+
+    /// What the user of the phone should hear once, if anything: a game was unlocked.
+    pub fn told(&mut self) -> Option<String> {
+        self.games.notice().map(Into::into)
     }
 
     /// Does the phone ring, or is it in a call?
@@ -568,6 +582,13 @@ impl Mail {
             return Some(false);
         }
         self.sent.push_back(Instant::now());
+        // The games that ask to be bought are answered here, before any routing: there is
+        // no server left to send them to. Their answer goes into the phone's own box.
+        if read(&self.dir).is_some_and(|d| games::unlocks(&d)) {
+            if let Some(answer) = self.games.asks(&sent, &self.dir) {
+                return Some(answer);
+            }
+        }
         let at = time();
         let Sent { to, report, text } = sent;
         let content = Content::Text(text.clone(), if to == NEMU { None } else { report });
@@ -1423,5 +1444,116 @@ mod tests {
         }).unwrap();
         of_b.arrived(Ok(()), &file, &Message::read(&file).unwrap());
         assert_eq!(phones.waiting(&b).as_array().unwrap().len(), 4, "the taken text is gone");
+    }
+
+    /// A game that asks its price over a text is answered as the service that is gone
+    /// answered: what it costs, where to send the confirmation, and that it went through.
+    /// The whole purchase runs over these, and needs no real number to reach.
+    #[test]
+    fn games_ask_and_are_answered_and_pushed_until_done() {
+        let temp = Temp::new("games");
+        let phones = phones(&temp);
+        let (a, _b) = (add(&phones, "A"), add(&phones, "B"));
+        let mut of_a = mail(&phones, &a);
+        macro_rules! buy {
+            ($text:literal) => { of_a.accept(sent(games::PURCHASE, $text, None).remove(0)) };
+        }
+        let box_of_a = || {
+            files(&dir(&temp, &a).join(BOX)).into_iter().map(|f| Message::read(&f).unwrap()).collect::<Vec<_>>()
+        };
+        let texts = |box_of: Vec<Message>| box_of.into_iter().filter_map(|m| match m.content {
+            Content::Text(t, _) => Some(t),
+            _ => None,
+        }).collect::<Vec<Text>>();
+        // The answers are for a port, in octets, not letters.
+        let says = |t: &Text| String::from_utf8_lossy(t.content()).into_owned();
+
+        // The price question, as the library of the games writes it: what it buys, where
+        // it listens, and what its registration is.
+        assert_eq!(
+            buy!("mpg I1;001;01;001;01;en;cid:21463@content.nokia.com;85669;;Nokia2700c-2%2F09.95;1820;004400001409174;001010101300139;;"),
+            Some(true)
+        );
+        let answers = texts(box_of_a());
+        assert_eq!(answers.len(), 1);
+        assert_eq!(says(&answers[0]), "I1;1-1;nemu;0;;;;[F;RnJlZQ==;P;;]");
+        assert_eq!(answers[0].read_header().port, Some(1820), "it answers on the library's own port");
+        assert_eq!(box_of_a()[0].from, "0004567");
+
+        // The user took the offer: the answer says the text will cost nothing, and the
+        // end of the purchase is pushed after every step of the phone's mail, until the
+        // library asks whether the rights are there: they are, and nothing goes out.
+        assert_eq!(buy!("mpg C1;nemu;F;P;"), Some(true));
+        assert_eq!(says(&texts(box_of_a())[1]), "C1;1-1;nemu;P;1;;;");
+        let reg_of = |t: &Text| says(t).split(';').nth(4).unwrap().to_string();
+        of_a.games.pushes(&dir(&temp, &a));
+        assert_eq!(reg_of(&texts(box_of_a())[2]), "85669", "the push is of this purchase");
+        for _ in 0..4 {
+            assert!(of_a.games.pushes(&dir(&temp, &a)));
+        }
+        assert_eq!(texts(box_of_a()).len(), 7, "the price, the confirmation, and five pushes");
+        assert_eq!(buy!("mpg N1;0;cid:21463@content.nokia.com;nemu112;"), Some(true), "the service heard the rights question");
+        assert!(!of_a.games.pushes(&dir(&temp, &a)), "the purchase is over, and so is the pushing");
+        assert!(!of_a.games.pushes(&dir(&temp, &a)), "turning again does not push either");
+        assert_eq!(of_a.told().as_deref(), Some("A game of this phone was unlocked."));
+        assert_eq!(of_a.told(), None, "the user hears of it once");
+
+        // Anything else that the phone writes there is not a purchase: it goes as any
+        // other text of its would, and no answer is put behind it.
+        assert_eq!(texts(box_of_a()).len(), 7);
+        let before = box_of_a().len();
+        assert_eq!(buy!("mpg X1;anything"), Some(false), "it is not answered, nor does it reach anyone");
+        assert_eq!(box_of_a().len(), before);
+    }
+
+    /// The answers need the setting on, and it is on for every phone that has not turned
+    /// it off; what a phone asks without it goes as any other text of its would.
+    #[test]
+    fn games_are_not_answered_when_the_phone_turned_them_off() {
+        let temp = Temp::new("games-off");
+        let phones = phones(&temp);
+        let (a, b) = (add(&phones, "A"), add(&phones, "B"));
+        assert!(games::unlocks(&read(&dir(&temp, &a)).unwrap()), "on at first");
+        phones.change(&b, &Map::from_iter([("gameUnlocks".to_string(), Value::Bool(false))])).unwrap();
+        assert!(!games::unlocks(&read(&dir(&temp, &b)).unwrap()));
+        let mut of_b = mail(&phones, &b);
+        assert_eq!(
+            of_b.accept(sent(games::PURCHASE, "mpg I1;001;;", None).remove(0)),
+            Some(false),
+            "no such number, as any other text of a closed phone"
+        );
+        assert!(files(&dir(&temp, &b).join(BOX)).is_empty(), "no answer is put");
+        // The setting shows in the list of phones, as the app's toggle reads it.
+        let shown = |phones: &Phones, id: &str| {
+            phones.list().as_array().unwrap().iter().find(|p| p["id"] == *id).unwrap()["gameUnlocks"].clone()
+        };
+        assert_eq!(shown(&phones, &a), Value::Bool(true), "on at first");
+        assert_eq!(shown(&phones, &b), Value::Bool(false));
+    }
+
+    /// The purchase of a new game forgets the one before: the port and the registration
+    /// come from the last price question.
+    #[test]
+    fn a_new_price_question_starts_a_new_purchase() {
+        let temp = Temp::new("games-again");
+        let phones = phones(&temp);
+        let a = add(&phones, "A");
+        let mut of_a = mail(&phones, &a);
+        let price = "mpg I1;001;01;001;01;en;cid:21462@content.nokia.com;91234;;Nokia2700c-2%2F09.95;1820;004400001409174;001010101300139;";
+        let ask = |of_a: &mut Mail, text: &str| of_a.accept(sent(games::PURCHASE, text, None).remove(0));
+        ask(&mut of_a, price);
+        ask(&mut of_a, "mpg C1;nemu;F;P;");
+        // The other game's price comes before the library of the first is done: a phone
+        // could have more than one asking at once, and the later one is what is answered.
+        let again = "mpg I1;001;01;001;01;en;cid:21463@content.nokia.com;85669;;Nokia2700c-2%2F09.95;1830;004400001409174;001010101300139;";
+        ask(&mut of_a, again);
+        of_a.games.pushes(&dir(&temp, &a));
+        let last = files(&dir(&temp, &a).join(BOX)).into_iter().map(|f| Message::read(&f).unwrap()).find_map(|m| match m.content {
+            Content::Text(t, _) if String::from_utf8_lossy(t.content()).starts_with("S1;") => Some(t),
+            _ => None,
+        }).unwrap();
+        let says = String::from_utf8_lossy(last.content()).into_owned();
+        let fields: Vec<&str> = says.split(';').collect();
+        assert_eq!((fields[4], last.read_header().port), ("85669", Some(1830)), "the last question's");
     }
 }

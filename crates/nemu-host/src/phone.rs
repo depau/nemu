@@ -2047,6 +2047,9 @@ impl Runner {
                 None if cell.take_sent().is_some() => cell.answer_sent(false),
                 None => {}
             });
+            if let Some(message) = mail.as_mut().and_then(|mail| mail.told()) {
+                self.shared.update(|s| s.notice = Some(message));
+            }
             if let (Some(hub), Some(machine)) = (&mut hub, phone.machine.rap()) {
                 hub.step(machine, &self.shared.files);
             }
