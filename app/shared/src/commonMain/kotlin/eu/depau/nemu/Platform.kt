@@ -15,8 +15,8 @@ expect fun textOf(entry: ClipEntry): String
 /** Or throw [Refused]. */
 expect suspend fun writeFile(path: String, bytes: ByteArray)
 
-/** Null if it is not there. */
-internal expect suspend fun readFile(path: String): ByteArray?
+/** Null if it is not there, or has more than [most] bytes. */
+internal expect suspend fun readFile(path: String, most: Long = Long.MAX_VALUE): ByteArray?
 
 /** Large files, too. */
 internal expect suspend fun copyFile(from: String, to: String)

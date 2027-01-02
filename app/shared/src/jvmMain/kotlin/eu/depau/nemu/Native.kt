@@ -670,7 +670,7 @@ internal object Native {
      * - `kind`: `general`, `mobile`, `home`, `work` or `fax`.
      * - `more`: the phone has details of this contact that Nemu does not know.
      * - `error`: `notFound`, `exists`, `name` (the phone cannot store it), `full`, `noCard`, `notEmpty`,
-     *   `contact` (it cannot be written, see the reason), `refused`, `noAnswer`, `gone`, `cancelled`, or
+     *   `contact` (it cannot be written, see the reason), `refused`, `noAnswer`, `endless`, `gone`, `cancelled`, or
      *   `here` for a problem with the file on this device.
      */
     external fun results(phone: Long): String

@@ -39,6 +39,8 @@ const SUITE: &str = "predefhiddenfolder/SuiteConf.xml";
 const PIECE: usize = 8000;
 /// Without an answer for so long, a request fails.
 const PATIENCE: Duration = Duration::from_secs(30);
+/// No folder of a FAT file system has more entries.
+const MOST_ENTRIES: usize = 65_536;
 
 // messages
 const WRITE: u8 = 0x58;
@@ -155,6 +157,9 @@ pub enum Error {
     Refused(u8),
     #[error("the phone does not answer")]
     NoAnswer,
+    /// More than a file or folder can have.
+    #[error("the phone does not stop sending")]
+    Endless,
     #[error("the phone is no longer connected")]
     Gone,
     #[error("cancelled")]
@@ -185,8 +190,8 @@ enum Step {
     Check(usize),
     /// Make sure that nothing is there.
     Free,
-    /// Collect the entries.
-    List(Vec<Entry>),
+    /// Collect the entries. How many answers came, also those without a usable one.
+    List(Vec<Entry>, usize),
     Open,
     /// Copying, with the handle of the file.
     Copy([u8; 4]),
@@ -426,6 +431,10 @@ impl Client {
             }
         }
         if self.job.is_some() && now >= *self.deadline.get_or_insert(now + PATIENCE) {
+            if let Some(Job { step: Step::Copy(handle), .. }) = self.job {
+                // the phone should not keep the file open; its answer comes too late for anybody
+                self.close_file(handle, Step::Close, link);
+            }
             self.end(Err(Error::NoAnswer));
         }
         while self.job.is_none() {
@@ -472,7 +481,7 @@ impl Client {
         let (kind, content) = match &step {
             Step::Check(count) => (LOOK, place.above(count + 1).encode("")),
             Step::Free => (LOOK, place.encode("")),
-            Step::List(_) => (LIST, place.encode("/*")),
+            Step::List(..) => (LIST, place.encode("/*")),
             Step::Open => {
                 let mode = if job.request.changes() { [0x11, 2] } else { TO_READ };
                 (OPEN, [&mode, &place.encode("")[..]].concat())
@@ -519,7 +528,7 @@ impl Client {
     /// The first step after the checks.
     fn begin(&mut self, link: &mut dyn Link) {
         let step = match self.job.as_ref().map(|j| &j.request) {
-            Some(Request::List(_) | Request::DeleteFolder(_)) => Step::List(Vec::new()),
+            Some(Request::List(_) | Request::DeleteFolder(_)) => Step::List(Vec::new(), 0),
             Some(Request::Get(..)) => Step::Open,
             Some(Request::Put(..)) => Step::Free,
             _ => Step::Change,
@@ -644,7 +653,7 @@ impl Client {
                 OK => self.end(Err(Error::Exists)),
                 other => self.end(Err(error(other))),
             },
-            Step::List(mut entries) => {
+            Step::List(mut entries, count) => {
                 if matches!(status, OK | MORE) {
                     // Some phones have entries without a name. Others could have one that leads
                     // elsewhere on this computer.
@@ -652,7 +661,8 @@ impl Client {
                     entries.extend(entry(content, job.request.place()).filter(usable));
                 }
                 match status {
-                    MORE => job.step = Step::List(entries),
+                    MORE if count >= MOST_ENTRIES => self.end(Err(Error::Endless)),
+                    MORE => job.step = Step::List(entries, count + 1),
                     OK | EMPTY if !job.request.changes() => self.end(Ok(Reply::Entries(entries))),
                     OK | EMPTY if entries.is_empty() => self.go(Step::Change, link),
                     OK | EMPTY => self.end(Err(Error::NotEmpty)),
@@ -678,6 +688,9 @@ impl Client {
                         return self.close_file(handle, Step::Abandon(error(status)), link);
                     }
                     job.bytes += data.len() as u64;
+                    if job.bytes > u32::MAX.into() {
+                        return self.close_file(handle, Step::Abandon(Error::Endless), link);
+                    }
                     match to.write_all(data) {
                         // A short piece need not be the last one: a phone may give less at a time.
                         // The next answer says so.
@@ -706,5 +719,41 @@ impl Client {
             Step::Change if status == OK => self.end(Ok(Reply::Done)),
             Step::Change => self.end(Err(error(status))),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Status, Transfer};
+
+    #[derive(Default)]
+    struct Sent(Vec<Transfer>);
+
+    impl Link for Sent {
+        fn submit(&mut self, transfer: Transfer) {
+            self.0.push(transfer);
+        }
+    }
+
+    /// Here, because 4 GB would take too long.
+    #[test]
+    fn a_file_ends_where_its_size_cannot_grow() {
+        let parts: [(u8, &[u8]); 5] =
+            [(4, &[1, 0, 0, 2, 0xFE, 0]), (0x24, &[6, 1, 2]), (4, &[2, 1, 2, 10, 0, 0]), (5, &[0x81, 2, 64, 0]), (5, &[1, 2, 64, 0])];
+        let mut link = Sent::default();
+        let mut client = Client::open(Phone::Real, parts.into_iter(), &mut link).unwrap();
+        let opened = Finished { transfer: link.0.remove(0), status: Status::Done, length: 0 };
+        client.poll(Duration::ZERO, vec![opened], &mut link).unwrap();
+        let request = Request::Get(Place::new(Store::Card, "x"), Box::new(std::io::sink()));
+        client.job = Some(Job { id: 0, request, picture: None, step: Step::Copy([0; 4]), bytes: u64::from(u32::MAX) - 1 });
+        for kind in [READ, CLOSE] {
+            let answer = Message { resource: FILES, transaction: client.transaction, kind: 0, content: vec![0, 0, 0, 0, 0, 1, 7] };
+            client.answer(answer, &mut link);
+            assert_eq!(link.0.last().unwrap().data[9], kind);
+        }
+        let end = Message { resource: FILES, transaction: client.transaction, kind: 0, content: vec![0, 0] };
+        client.answer(end, &mut link);
+        assert!(matches!(client.outcomes()[..], [(0, Err(Error::Endless))]));
     }
 }

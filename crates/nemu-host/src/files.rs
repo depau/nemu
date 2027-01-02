@@ -126,6 +126,7 @@ fn word(e: &Error) -> &'static str {
         Error::Contact(_) => "contact",
         Error::Refused(_) => "refused",
         Error::NoAnswer => "noAnswer",
+        Error::Endless => "endless",
         Error::Gone => "gone",
         Error::Cancelled => "cancelled",
         Error::Io(_) => "here",

@@ -90,7 +90,10 @@ impl Function {
                 }
                 (0x24, &[6, _, slave, ..]) if control.is_some() => (union, data) = (control, Some(slave)),
                 (5, &[address, 2, low, high, ..]) if setting.is_some() => {
-                    let size = usize::from(u16::from_le_bytes([low, high]));
+                    let size = usize::from(u16::from_le_bytes([low, high]) & 0x7FF);
+                    if size == 0 {
+                        continue; // nothing can go through it
+                    }
                     if address & 0x80 != 0 {
                         from_phone = Some((address, size));
                     } else {

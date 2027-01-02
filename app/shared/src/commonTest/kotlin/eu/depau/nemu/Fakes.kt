@@ -150,6 +150,9 @@ class FakeRealPhone(override val id: String = "real", problem: RealProblem? = nu
 /** The files of a phone in memory: paths with a / at the end are folders. */
 class FakeFiles : PhoneFiles {
     val log = mutableListOf<String>()
+
+    /** What [get] does with the path. */
+    var arrives: (String) -> Unit = {}
     override var copying by mutableStateOf(false)
     val memory = mutableSetOf("predefgallery/predefphotos/", "predefgallery/predefphotos/holiday.jpg", "predefjava/")
     val card = mutableSetOf("Old.jpg")
@@ -177,6 +180,7 @@ class FakeFiles : PhoneFiles {
     override suspend fun get(file: Place, size: Long, to: String, progress: (Float) -> Unit) {
         progress(0.4f)
         gate.await()
+        arrives(to)
         work("get ${file.path} $to")
     }
     override suspend fun put(from: String, file: Place, progress: (Float) -> Unit) {

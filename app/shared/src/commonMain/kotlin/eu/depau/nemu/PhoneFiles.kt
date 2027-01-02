@@ -37,6 +37,8 @@ suspend fun ReadableFiles.rows(folder: Place, showSystem: Boolean, system: Boole
     // The user's folders of the phone's memory are one below its top, where all the others are the phone's.
     val found = if (folder != top) all(folder) else all(GALLERY) + (if (showSystem) all(top).filter { it.place != GALLERY } else emptyList())
     return found.filter { showSystem || !it.item.system }
+        // A damaged folder can have a name twice, and only one of them can be reached.
+        .distinctBy { it.place }
         .sortedWith(compareBy({ it.item.system }, { !it.item.folder }, { it.item.shown.lowercase() }))
 }
 

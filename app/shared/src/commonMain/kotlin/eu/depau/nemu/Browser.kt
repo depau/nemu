@@ -33,7 +33,7 @@ class Copying(val name: String, val to: String, val part: Float?)
 private const val THE_PHONE = "the phone"
 
 /** As the native side has it. */
-private const val MOST_BY_BLUETOOTH = 20_000_000
+private const val MOST_BY_BLUETOOTH = 20_000_000L
 private val HERE = if (onComputer) "this computer" else "this device"
 
 /** A file on the phone has the name of one that is to be copied there. */
@@ -254,13 +254,14 @@ class Browser(val source: HasFiles, private val ways: Ways, private val scope: C
 
     /** Read a file for the phone [name] in Nemu, and then [send] it there. */
     internal fun toNemu(row: Row, name: String, send: (ByteArray) -> Unit) = copy {
-        if (row.item.size > MOST_BY_BLUETOOTH) throw Refused("phones in Nemu take files of up to 20 MB")
+        fun tooLarge(): Nothing = throw Refused("phones in Nemu take files of up to 20 MB")
+        if (row.item.size > MOST_BY_BLUETOOTH) tooLarge()
         var bytes: ByteArray? = null
         withTemporary(ByteArray(0)) { path ->
             get(row, path, name)
-            bytes = readFile(path)
+            bytes = readFile(path, MOST_BY_BLUETOOTH) // the phone may have sent more than it said
         }
-        send(bytes ?: throw Refused("the file is gone"))
+        send(bytes ?: tooLarge())
     }
 
     fun toDevice(row: Row) = copy { ways.save(row.item.name) { get(row, it) }.let {} }

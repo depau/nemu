@@ -37,6 +37,8 @@ struct Server {
     /// The messages that came.
     kinds: Vec<u8>,
     silent: bool,
+    /// Lists do not end.
+    endless: bool,
 }
 
 impl Link for Server {
@@ -101,6 +103,9 @@ impl Server {
                 let folder = path(content).strip_suffix('*').unwrap().to_string();
                 let inside: Vec<_> = self.files.keys().filter(|p| p.strip_prefix(&folder).is_some_and(|n| !n.contains('/'))).collect();
                 answers = inside.iter().enumerate().map(|(i, p)| self.describe(p, if i + 1 < inside.len() { 0x0D } else { 0 })).collect();
+                if self.endless {
+                    answers = vec![self.describe("b:/trip", 0x0D); 70_000];
+                }
                 if answers.is_empty() {
                     answers.push(vec![0x0E; 30]);
                 }
@@ -387,6 +392,29 @@ fn a_phone_that_does_not_answer_fails_one_request_only() {
 }
 
 #[test]
+fn a_file_is_closed_when_the_phone_stops_answering() {
+    let mut b = Bench::new(Phone::Real);
+    b.files.request(Request::Get(card("trip/z"), Box::new(std::io::sink())));
+    while b.files.progress().is_none_or(|(_, n)| n == 0) {
+        b.step();
+    }
+    b.server.silent = true;
+    assert!(matches!(b.wait(), Err(Error::NoAnswer)));
+    b.server.silent = false;
+    b.server.kinds.clear();
+    b.step();
+    assert_eq!((b.server.kinds.as_slice(), &b.server.open), (&[0x74][..], &None));
+    assert_eq!(entries(b.ask(Request::List(card("")))).len(), 2);
+}
+
+#[test]
+fn a_list_that_never_ends_fails() {
+    let mut b = Bench::new(Phone::Real);
+    b.server.endless = true;
+    assert!(matches!(b.ask(Request::List(card(""))), Err(Error::Endless)));
+}
+
+#[test]
 fn phonet_is_found_wherever_a_model_has_it() {
     let found = Function::find(PARTS.into_iter());
     assert_eq!(found, Some(Function { control: 11, data: 12, alternate: 1, to_phone: 0x08, from_phone: 0x88, packet: 64 }));
@@ -410,6 +438,15 @@ fn phonet_is_found_wherever_a_model_has_it() {
     ];
     let found = Function::find(other.into_iter());
     assert_eq!(found, Some(Function { control: 3, data: 4, alternate: 1, to_phone: 0x03, from_phone: 0x83, packet: 64 }));
+}
+
+#[test]
+fn an_endpoint_without_room_is_none() {
+    for endpoint in [6, 7] {
+        let mut parts = PARTS;
+        parts[endpoint].1 = if endpoint == 6 { &[0x88, 2, 0, 0, 0] } else { &[0x08, 2, 0, 0, 0] };
+        assert_eq!(Function::find(parts.into_iter()), None);
+    }
 }
 
 #[test]

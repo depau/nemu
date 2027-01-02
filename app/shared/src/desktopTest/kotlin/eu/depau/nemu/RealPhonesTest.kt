@@ -9,6 +9,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.v2.runComposeUiTest
+import java.io.RandomAccessFile
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -16,6 +17,7 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 
 @OptIn(ExperimentalTestApi::class)
 class RealPhonesTest {
@@ -125,6 +127,26 @@ class RealPhonesTest {
             assertTrue(Regex("file to snake from .* as holiday.jpg of ").matches(store.log.single()), store.log.toString())
             assertEquals(listOf("holiday.jpg"), pages.sending.map { it.name })
         }
+    }
+
+    @Test fun aFileThatIsLargerThanThePhoneSaidIsNotSent() {
+        store.on["snake"] = FakePhone().apply { id = "snake"; status = status.copy(bluetoothName = "Nokia 2700 classic") }
+        real.files.arrives = { path -> RandomAccessFile(path, "rw").use { it.setLength(20_000_001) } }
+        show {
+            press("Files of Nokia 2700 classic")
+            tap("Phone memory", "Images")
+            press("More about holiday.jpg")
+            tap("Copy to a phone in Nemu", "Snake phone")
+            assertEquals(1, real.files.log.size)
+            assertEquals(emptyList(), store.log)
+        }
+    }
+
+    @Test fun aNameThatIsThereTwiceIsShownOnce() = runBlocking {
+        val files = object : ReadableFiles by real.files {
+            override suspend fun list(folder: Place) = listOf(Item("a", false), Item("b", false), Item("a", false))
+        }
+        assertEquals(listOf("a", "b"), files.rows(Place(true, ""), false).map { it.item.name })
     }
 
     @Test fun aPhoneThatIsOffGetsNothing() = show {
