@@ -14,7 +14,7 @@ fn image() -> Vec<u8> {
 
 fn settings() -> Settings {
     Settings { identity: Default::default(), fake_sim: true, fake_network: false,
-        internet: false, adapter: None, https_proxy: false, simplify_pages: false }
+        internet: false, adapter: None, https_proxy: false, simplify_pages: false, net_monitor: None }
 }
 
 pub(super) struct OwnerState {
@@ -30,6 +30,7 @@ struct TestOwner(Arc<OwnerState>);
 impl Owner for TestOwner {
     fn settings(&self) -> Result<Settings, String> { Ok(self.0.settings.lock().unwrap().clone()) }
     fn boots(&self) -> Result<Settings, String> { self.settings() }
+    fn took_monitor(&self, held: bool) { self.0.settings.lock().unwrap().net_monitor.take_if(|&mut chosen| chosen == held); }
     fn restored_settings(&self, restored: SnapshotSettings) -> Result<Settings, String> {
         let mut settings = self.0.settings.lock().unwrap();
         settings.fake_sim = restored.fake_sim;
@@ -495,6 +496,151 @@ fn snapshot_settings_and_automatic_undo_restore_running_configuration() {
     phone.close();
     let disk = Settings::read(&temp.0).unwrap().unwrap();
     assert!(disk.fake_sim && !disk.fake_network);
+}
+
+/// A phone that a service shop left with its own Net Monitor byte, 0x03: a value that is neither
+/// of Nemu's. Nobody chose anything in Nemu, so nothing is written, and the phone's own value shows.
+#[test]
+fn a_phone_with_the_service_monitor_byte_stays_as_it_is() {
+    let temp = Temp::new("service-monitor-byte");
+    // a journal as Dct3Machine::new makes it, with the monitor byte 0x03: on, as the service left it
+    let board = nemu_family_dct3::Board::nhm5();
+    let machine = nemu_family_dct3::Dct3Machine::new(board.clone(), &vec![0xFF; 2 << 20]);
+    let mut flash = machine.flash();
+    let journal = 0x1E_0000;
+    let (record, size) = (journal + 0x20, 0x4800);
+    let at = record + 6 + 0x57C;
+    flash[at] = 0x03;
+    let sum = flash[record + 6..record + 6 + size].iter().fold(0u8, |sum, &b| sum.wrapping_add(b));
+    flash[record + 1] = sum;
+    assert_eq!(nemu_family_dct3::net_monitor(&board, &flash), Some(true), "0x03 is on");
+    initial(&temp.0);
+    let storage = Storage::open(&temp.0).unwrap();
+    storage.save(&flash, &Rest { rtc: [32, 0, 0, 0], sim: None }, SystemTime::now(), &[]).unwrap();
+    drop(storage);
+    let (phone, owner) = open(&temp.0);
+    assert_eq!(phone.status().net_monitor, Some(true), "the phone's own value, on");
+    assert!(owner.settings.lock().unwrap().net_monitor.is_none(), "nobody chose");
+    assert_eq!(std::fs::read(temp.0.join("state/nor.bin")).unwrap(), flash, "nothing was written");
+    assert!(!temp.0.join("state.before-flags").exists(), "no backup was kept");
+    phone.close();
+}
+
+/// A choice whose backup does not come through leaves the phone as it was: nothing is written and
+/// nothing is kept, and the phone's own value shows.
+#[test]
+fn a_failed_backup_leaves_the_switch_alone() {
+    let temp = Temp::new("net-monitor-backup-fails");
+    // a journal with the switch off, as a new phone keeps it, so the write would have a place
+    let board = nemu_family_dct3::Board::nhm5();
+    let machine = nemu_family_dct3::Dct3Machine::new(board.clone(), &vec![0xFF; 2 << 20]);
+    let flash = machine.flash();
+    assert_eq!(nemu_family_dct3::net_monitor(&board, &flash), Some(false), "a new phone's switch is off");
+    let storage = Storage::open(&temp.0).unwrap();
+    storage.save(&flash, &Rest { rtc: [32, 0, 0, 0], sim: None }, SystemTime::now(), &[]).unwrap();
+    drop(storage);
+    // the backup cannot go where it belongs: a file is in the way
+    std::fs::write(temp.0.join("state.before-flags"), b"not a folder").unwrap();
+    let first = open(&temp.0);
+    let before = flash.clone();
+    let mut choice = settings();
+    choice.net_monitor = Some(true);
+    *first.1.settings.lock().unwrap() = choice;
+    drop(first.0);
+    let (phone, _) = open(&temp.0);
+    assert_eq!(phone.status().net_monitor, Some(false), "the phone's own value still shows");
+    let after = std::fs::read(temp.0.join("state/nor.bin")).unwrap();
+    assert_eq!(after, before, "the flash keeps what the phone holds: the write never came");
+    assert!(!temp.0.join("state/before-flags").exists());
+    assert!(!temp.0.join("state.copy").exists(), "the failed backup left nothing behind");
+    phone.close();
+}
+
+/// A phone that runs is saved and left for a moment (Restart): the choice the user made while it
+/// was Saving is applied before it starts again, without anyone turning it off first.
+#[test]
+fn a_restart_applies_a_changed_net_monitor_switch() {
+    let temp = Temp::new("net-monitor-restart");
+    // a journal with the switch off, as a new phone keeps it
+    let board = nemu_family_dct3::Board::nhm5();
+    let machine = nemu_family_dct3::Dct3Machine::new(board.clone(), &vec![0xFF; 2 << 20]);
+    let flash = machine.flash();
+    let storage = Storage::open(&temp.0).unwrap();
+    storage.save(&flash, &Rest { rtc: [32, 0, 0, 0], sim: None }, SystemTime::now(), &[]).unwrap();
+    drop(storage);
+    let (phone, owner) = open(&temp.0);
+    assert_eq!(phone.status().net_monitor, Some(false), "a new phone's switch is off");
+    // the user turns it on while the phone is paused, then asks for a restart
+    phone.pause(false);
+    owner.settings.lock().unwrap().net_monitor = Some(true);
+    phone.restart();
+    ready(&phone);
+    assert_eq!(phone.status().net_monitor, Some(true), "the restart applied the choice");
+    let held = inspect(&phone, |p| p.machine.saved().0.to_vec());
+    assert_eq!(nemu_family_dct3::net_monitor(&board, &held), Some(true), "the flash holds the switch");
+    phone.close();
+}
+
+/// A phone whose journal no service menu has ever touched: the switch it holds is read and shown
+/// at its start, so the banner can ask for a restart when the user chooses another value.
+#[test]
+fn a_new_phone_shows_the_switch_it_holds_at_its_first_start() {
+    let temp = Temp::new("net-monitor-first-start");
+    let model = model::known("NHM-5").unwrap();
+    let board = nemu_family_dct3::Board::nhm5();
+    let machine = nemu_family_dct3::Dct3Machine::new(board.clone(), &vec![0xFF; 2 << 20]);
+    let flash = machine.flash();
+    let storage = Storage::open(&temp.0).unwrap();
+    storage.save(&flash, &Rest { rtc: [32, 0, 0, 0], sim: None }, SystemTime::now(), &[]).unwrap();
+    drop(storage);
+    let (phone, owner) = open(&temp.0);
+    assert_eq!(phone.status().net_monitor, Some(false), "a new 3310's switch is off");
+    assert!(owner.settings.lock().unwrap().net_monitor.is_none(), "nobody chose anything");
+    // a choice that agrees with the phone asks for nothing; one that differs asks for a start
+    owner.settings.lock().unwrap().net_monitor = Some(true);
+    let chosen = owner.settings.lock().unwrap().clone();
+    phone.compare(&chosen, Some(&model));
+    assert!(phone.status().needs_restart, "the banner asks for a start");
+    owner.settings.lock().unwrap().net_monitor = Some(false);
+    let chosen = owner.settings.lock().unwrap().clone();
+    phone.compare(&chosen, Some(&model));
+    assert!(!phone.status().needs_restart, "the phone already holds what was chosen");
+    phone.close();
+}
+
+/// A phone that nobody ever closed chose the Net Monitor before its first start: the banner asks
+/// for a start until it has one, and the start applies the choice to the flash that the restart
+/// saves, so the fresh phone runs with what was chosen, which is then nobody's wish any more.
+#[test]
+fn a_first_start_applies_a_net_monitor_chosen_beforehand() {
+    let temp = Temp::new("net-monitor-first-start-choice");
+    // the boot helper has no firmware, so a first start cannot be run from it
+    let firmware = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../firmware/nhm5/files/noki3310");
+    if !firmware.exists() { return println!("skipped: retail firmware not present"); }
+    let model = model::known("NHM-5").unwrap();
+    let mut choice = settings();
+    choice.net_monitor = Some(true);
+    let state = Arc::new(OwnerState {
+        settings: Mutex::new(choice),
+        model: Mutex::new(model.clone()),
+        number: Mutex::new(None),
+        firmware: Mutex::new(Some(firmware)),
+    });
+    let storage = Storage::open(&temp.0).unwrap();
+    let phone = Phone::of(model.clone(), storage, Files::default(), Box::new(TestOwner(state.clone()))).unwrap();
+    let owner = state;
+    phone.start();
+    ready(&phone);
+    let chosen = owner.settings.lock().unwrap().clone();
+    phone.compare(&chosen, Some(&model));
+    assert!(phone.status().needs_restart, "the banner asks for a start");
+    phone.pause(false);
+    phone.restart();
+    ready(&phone);
+    assert_eq!(phone.status().net_monitor, Some(true), "the start applied the choice");
+    assert!(owner.settings.lock().unwrap().net_monitor.is_none(), "the choice has gone");
+    assert!(temp.0.join("state.before-flags").is_dir(), "the old flash was kept");
+    phone.close();
 }
 
 #[test]

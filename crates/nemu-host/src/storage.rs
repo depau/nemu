@@ -6,6 +6,7 @@
 //! | `state/sim.bin` | what the phone wrote to a SIM card that Nemu made, if it has one |
 //! | `state/nor.hashes` | tells the next save whether the flash has changed |
 //! | `state.before-charging` | a copy from before Nemu taught an old 3310 to charge |
+//! | `state.before-flags` | a copy from before Nemu's first Net Monitor change of the flash |
 //! | `card.img` | the memory card, if the phone has one |
 //! | `internet-offered` | the phone has got its settings since the internet is on; empty |
 //! | `phone.txt` | the identity and the fake SIM, see [`Settings`] |
@@ -68,9 +69,16 @@ pub(crate) struct Settings {
     pub adapter: Option<String>,
     pub https_proxy: bool,
     pub simplify_pages: bool,
+    /// The Net Monitor, the firmware's display for technicians: `Some` is what the user chose for
+    /// it, and `None` that they never did, so the phone's own value shows. A snapshot-restored phone
+    /// chooses nothing (the snapshot is self-contained), so the phone's restored value stands.
+    pub net_monitor: Option<bool>,
 }
 
 pub(crate) const BEFORE_CHARGING: &str = "state.before-charging";
+/// A copy from before the first flash change of the Net Monitor switch, as the charging copy
+/// is made before its mend: the flash as it would be with the switch off.
+pub(crate) const BEFORE_FLAGS: &str = "state.before-flags";
 const SETTINGS: &str = "phone.txt";
 /// See [`Storage::was_offered`].
 pub(crate) const OFFERED: &str = "internet-offered";
@@ -149,7 +157,7 @@ pub(crate) fn apply_snapshot_settings_locked(folder: &Path) -> io::Result<()> {
                 Some(settings) => settings,
                 None => Settings {
                     identity: new_identity().map_err(io::Error::other)?, fake_sim: false, fake_network: true,
-                    internet: false, adapter: None, https_proxy: false, simplify_pages: false,
+                    internet: false, adapter: None, https_proxy: false, simplify_pages: false, net_monitor: None,
                 },
             };
             d.fake_sim = settings.fake_sim;
@@ -201,11 +209,12 @@ impl Settings {
         line("adapter", self.adapter.clone());
         line("https-proxy", Some(if self.https_proxy { "yes" } else { "no" }.into()));
         line("simplify-pages", Some(if self.simplify_pages { "yes" } else { "no" }.into()));
+        line("net-monitor", self.net_monitor.map(|on| if on { "yes" } else { "no" }.into()));
         text
     }
 
     fn from_text(text: &str) -> Result<Self, String> {
-        let mut settings = Settings { identity: Identity::default(), fake_sim: false, fake_network: true, internet: false, adapter: None, https_proxy: false, simplify_pages: false };
+        let mut settings = Settings { identity: Identity::default(), fake_sim: false, fake_network: true, internet: false, adapter: None, https_proxy: false, simplify_pages: false, net_monitor: None };
         for line in text.lines().filter(|l| !l.is_empty()) {
             let (name, value) = line.split_once(" = ").ok_or_else(|| format!("not \"name = value\": {line}"))?;
             let unfit = |e: identity::Unfit| format!("{line}: {e}");
@@ -227,6 +236,8 @@ impl Settings {
                 ("https-proxy", "no") => settings.https_proxy = false,
                 ("simplify-pages", "yes") => settings.simplify_pages = true,
                 ("simplify-pages", "no") => settings.simplify_pages = false,
+                ("net-monitor", "yes") => settings.net_monitor = Some(true),
+                ("net-monitor", "no") => settings.net_monitor = Some(false),
                 _ => return Err(format!("unknown: {line}")),
             }
         }
@@ -347,11 +358,10 @@ impl Storage {
         Ok(Some(Saved { flash, at, rest: Rest { rtc, sim } }))
     }
 
-    /// Copy the saved phone to [`BEFORE_CHARGING`], unless there is such a copy.
-    pub fn keep_before_charging(&self) -> Result<(), String> {
-        let _held = self.hold();
+    /// Copy the saved phone to [`to`], unless there is such a copy.
+    fn keep_before(&self, to: &str) -> Result<(), String> {
         let Some(from) = saved_dir(&self.folder) else { return Ok(()) };
-        let (part, to) = (self.folder.join("state.copy"), self.folder.join(BEFORE_CHARGING));
+        let (part, to) = (self.folder.join("state.copy"), self.folder.join(to));
         if complete(&to) {
             return Ok(());
         }
@@ -370,6 +380,18 @@ impl Storage {
             let _ = fs::remove_dir_all(&part);
             reason(&e)
         })
+    }
+
+    /// See [`BEFORE_CHARGING`].
+    pub fn keep_before_charging(&self) -> Result<(), String> {
+        let _held = self.hold();
+        self.keep_before(BEFORE_CHARGING)
+    }
+
+    /// See [`BEFORE_FLAGS`].
+    pub fn keep_before_flags(&self) -> Result<(), String> {
+        let _held = self.hold();
+        self.keep_before(BEFORE_FLAGS)
     }
 
     /// `at` is when the clock was read, and `learned` what the JIT says, or nothing.
@@ -429,7 +451,7 @@ impl Storage {
         if let Some(settings) = Settings::read(&self.folder)? {
             return Ok(settings);
         }
-        let settings = Settings { identity: new_identity()?, fake_sim: self.is_new(), fake_network: true, internet: false, adapter: None, https_proxy: false, simplify_pages: false };
+        let settings = Settings { identity: new_identity()?, fake_sim: self.is_new(), fake_network: true, internet: false, adapter: None, https_proxy: false, simplify_pages: false, net_monitor: None };
         let path = self.folder.join(SETTINGS);
         replace(&path, settings.to_text().as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
         Ok(settings)
@@ -834,7 +856,9 @@ mod tests {
     fn a_copy_from_before_is_made_once() {
         let temp = Temp::new("before");
         let storage = Storage::open(&temp.0).unwrap();
-        storage.keep_before_charging().unwrap(); // nothing is saved yet
+        for kept in [storage.keep_before_charging(), storage.keep_before_flags()] {
+            kept.unwrap(); // nothing is saved yet
+        }
         let copy = temp.0.join(BEFORE_CHARGING);
         assert!(!copy.exists());
         let then = SystemTime::now() - Duration::from_secs(5000);
@@ -847,6 +871,14 @@ mod tests {
         assert_eq!(fs::metadata(copy.join("rtc.bin")).unwrap().modified().unwrap(), then);
         assert_eq!(storage.load().unwrap().unwrap().flash[0], 2);
         assert!(!temp.0.join("state.copy").exists());
+        // the switch has its own copy, older than any of its changes; the first keep
+        // sees the flash with the chargers already learned, and stays
+        storage.keep_before_flags().unwrap();
+        let flags = temp.0.join(BEFORE_FLAGS);
+        assert!(fs::read(flags.join("nor.bin")).unwrap() == vec![2; 1 << 20]);
+        storage.save(&vec![3; 1 << 20], &Rest { rtc: [3; 4], sim: None }, then, &[]).unwrap();
+        storage.keep_before_flags().unwrap();
+        assert!(fs::read(flags.join("nor.bin")).unwrap() == vec![2; 1 << 20]);
     }
 
     #[test]

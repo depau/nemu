@@ -210,6 +210,7 @@ pub(crate) fn can(model: &Model) -> Vec<&'static str> {
         ("serial", matches!(model.board, Board::Dct3(_))), // its service cable, over FBUS
         ("composer", matches!(&model.board, Board::Dct3(b) if b.composer())),
         ("tunes", matches!(model.board, Board::Dct3(_))), // ringing tones in messages
+        ("netMonitor", matches!(model.board, Board::Dct3(_))),
         ("apps", matches!(&model.board, Board::Dct3(b) if b.java())),
         ("httpsProxy", model.fake_sim && matches!(model.board, Board::Rap(_))),
         ("simplifyPages", model.fake_sim && matches!(model.board, Board::Rap(_))),
@@ -247,8 +248,9 @@ mod tests {
         for model in models() {
             assert_eq!(keys(model).count(), model.keys().count(), "{}", model.model);
         }
+        assert_eq!(first().model, "RM-561");
         let shows = can(&known("NHM-5").unwrap());
-        assert_eq!((&first().model[..], shows), ("RM-561", vec!["fakeSim", "fakeNetwork", "charger", "serial", "composer", "tunes", "snapshots"]));
+        assert_eq!(shows, vec!["fakeSim", "fakeNetwork", "charger", "serial", "composer", "tunes", "netMonitor", "snapshots"]);
         assert!(can(&first()).contains(&"camera"));
         let shows = can(&known("NHM-2").unwrap());
         assert!(["apps", "internet", "wap", "settingsMessage"].iter().all(|c| shows.contains(c)) && !shows.contains(&"httpsProxy"));
@@ -256,6 +258,8 @@ mod tests {
         assert!(["internet", "wap"].iter().all(|c| shows.contains(c)) && !shows.contains(&"settingsMessage"));
         assert!(!can(&known("NHM-5").unwrap()).contains(&"apps"));
         assert!(!can(&known("NSM-3").unwrap()).contains(&"composer"));
+        assert!(can(&known("NHM-6").unwrap()).contains(&"netMonitor"));
+        assert!(!can(&first()).contains(&"netMonitor"));
         assert!(Key::ALL.iter().map(|k| k.name()).eq(nemu_profile::KEYS.into_iter().chain(["headset"])));
     }
 }

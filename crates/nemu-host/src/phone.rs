@@ -186,6 +186,9 @@ pub struct Status {
     pub pictures: u64,
     /// Its composer edits a tune.
     pub composer: bool,
+    /// What its own firmware holds for the Net Monitor: true, false, or `None` when Nemu cannot
+    /// know, because it never started the phone or the phone is of another family.
+    pub net_monitor: Option<bool>,
     /// How long the recording of the display and the sound has come, in milliseconds of the
     /// phone's time, see [`Phone::record`]. 0 while there is none.
     pub recording: u64,
@@ -228,6 +231,10 @@ pub(crate) trait Owner: Send + Sync {
     fn changed(&self) {}
     /// The phone is about to boot: with what?
     fn boots(&self) -> Result<Settings, String>;
+    /// The Net Monitor choice has been taken: applied to the phone, or found already held by it.
+    /// `held` is that value. A choice made again meanwhile is not lost: only the previous one
+    /// is gone, and only if it is still `held`.
+    fn took_monitor(&self, _held: bool) {}
     /// Current host settings without booting, saving or changing the phone's description.
     fn settings(&self) -> Result<Settings, String>;
     /// The matching storage generation and its settings are durable. Refresh cached values
@@ -309,6 +316,10 @@ impl<F: Fn() + Send + Sync> Owner for Alone<F> {
     }
 
     fn boots(&self) -> Result<Settings, String> { self.settings() }
+
+    fn took_monitor(&self, held: bool) {
+        self.settings.lock().unwrap().net_monitor.take_if(|&mut chosen| chosen == held);
+    }
 
     fn settings(&self) -> Result<Settings, String> {
         Ok(self.settings.lock().unwrap().clone())
@@ -561,6 +572,7 @@ impl Phone {
             saved_at: storage.saved_at(),
             pictures: 0,
             composer: false,
+            net_monitor: None,
             texts: 0,
             failed_saves: 0,
             error: None,
@@ -755,7 +767,13 @@ impl Phone {
                 Authority::spawn(storage.folder().to_path_buf());
             }
         }
-        let other = booted.is_some_and(|b| b.0 != *settings || Some(&*b.1) != model);
+        // A choice that was never made leaves the phone's own value in place, which is what it
+        // runs with already, so only a choice that differs from the phone needs a start.
+        let mut view = settings.clone();
+        if view.net_monitor.is_none() {
+            view.net_monitor = booted.as_ref().and_then(|b| b.0.net_monitor);
+        }
+        let other = booted.is_some_and(|b| b.0 != view || Some(&*b.1) != model);
         self.shared.update(|s| s.needs_restart = other && s.state.on());
     }
 
@@ -1175,7 +1193,9 @@ impl Runner {
         mixer.quiet = self.shared.owner.quick_start();
         *self.shared.mixer.lock().unwrap() = mixer;
         self.shared.set(State::Starting);
-        let settings = self.shared.owner.boots()?;
+        let mut settings = self.shared.owner.boots()?;
+        // The choice, before the phone's own value replaces it below.
+        let chosen_monitor = settings.net_monitor;
         let model = self.shared.owner.model()?;
         let mut saved = self.storage.load()?;
         if let Some(has) = saved.as_ref().map(|s| s.flash.len()).filter(|&has| has != model.flash_size()) {
@@ -1186,6 +1206,35 @@ impl Runner {
             self.mend_charging(board, saved);
             nemu_family_dct3::mend_unused(board, &mut saved.flash);
             nemu_family_dct3::mend_modem(board, &mut saved.flash);
+            // The switch is a view of the phone, not a wish: what the user chose is applied while
+            // the phone is off — whatever it was doing before, so a restart or a crashed phone
+            // takes the change too — and what the phone holds wins when the choice was never
+            // made. A failed write leaves the flash as it is. The choice is gone once the phone
+            // holds it: the phone owns the switch, so a value set in its own menu stays.
+            if let Some(on) = chosen_monitor {
+                match nemu_family_dct3::switch_monitor(board, &saved.flash, Some(on)) {
+                    // changes: the flash takes them once its backup and the write come through
+                    Some(changes) if !changes.is_empty() => {
+                        // the old flash is kept first, and the write stops whole at any error
+                        let mut next = saved.flash.clone();
+                        for (place, byte) in &changes {
+                            next[*place] = *byte;
+                        }
+                        if self.storage.keep_before_flags().and_then(|()| self.storage.save(&next, &saved.rest, saved.at, &[])).is_ok() {
+                            saved.flash = next;
+                            eprintln!("the Net Monitor switch changed the flash; the old one is in state.before-flags");
+                            self.shared.owner.took_monitor(on);
+                        } else {
+                            eprintln!("the Net Monitor switch stays as it is: its backup did not come through");
+                        }
+                    }
+                    // empty: the phone holds the choice already. None: it could not be told, and
+                    // the choice stays asked for.
+                    Some(_) => self.shared.owner.took_monitor(on),
+                    None => {}
+                }
+            }
+            settings.net_monitor = nemu_family_dct3::net_monitor(board, &saved.flash).or(chosen_monitor);
         }
         let authorities = if matches!(model.board, Board::Rap(_)) { self.shared.owner.authorities() } else { None };
         if let (true, Some(saved), Some(profile)) = (was_off, &mut saved, &authorities) {
@@ -1205,6 +1254,13 @@ impl Runner {
         let authority = self.authority(&settings);
         let mut phone = Machine::new(&model, saved, || self.shared.owner.firmware(), &settings, self.shared.owner.jit(), self.storage.learned(), self.shared.owner.code().as_ref(), authority, authorities)?;
         phone.machine.update_names(&self.shared.owner.names());
+        // What the phone holds for the switch, read once here because it walks the whole flash,
+        // which must not happen again in the loop below. The record the banner compares against
+        // takes it: the phone wins over a choice once both are known — also when it never ran.
+        let held_monitor = phone.machine.net_monitor().or(settings.net_monitor);
+        if let Some(booted) = self.shared.booted.lock().unwrap().as_mut() {
+            booted.0.net_monitor = held_monitor;
+        }
         if let Some(number) = self.shared.owner.number() { phone.machine.set_number(&number); }
         if self.shared.owner.needs_date() {
             if let Some(machine) = phone.machine.rap_mut() {
@@ -1222,7 +1278,7 @@ impl Runner {
         }
         let adapter = settings.adapter.filter(|_| model.bluetooth()).zip(phone.machine.rap());
         let mut radio = adapter.map(|(id, machine)| Radio::new(id, self.radio.take(), machine));
-        let ended = self.drive(phone, &mut radio);
+        let ended = self.drive(phone, &mut radio, held_monitor);
         if let Ended::Restart = ended {
             self.radio.replace(radio);
         }
@@ -1239,6 +1295,9 @@ impl Runner {
     fn holds_without_start(&self, settings: &Settings, model: &Model, flash: &Arc<[u8]>) -> Settings {
         let mut holds = settings.clone();
         holds.adapter = settings.adapter.clone().filter(|_| !model.bluetooth());
+        if let Board::Dct3(board) = &model.board {
+            holds.net_monitor = nemu_family_dct3::net_monitor(board, flash).or(settings.net_monitor);
+        }
         if let Some((authority, record)) = self.authority(settings).and_then(|a| Some((a.clone(), a.record().ok()?))) {
             let lacks = nemu_firmware::add_authority(&mut flash.clone(), crate::certificates::NAME, &authority.certificate(), &record) == Some(true);
             holds.https_proxy = !(lacks && matches!(model.board, Board::Rap(_)));
@@ -1327,11 +1386,15 @@ impl Runner {
         }
     }
 
-    /// Save the phone. If that fails, say so.
-    fn save(&self, phone: &mut Machine, saver: &mut Saver) -> bool {
+    /// Save the phone. If that fails, say so. The monitor is read once more, because the phone
+    /// leaves (it switched itself off, or it restarts) and the next start shows what it holds.
+    fn save(&self, phone: &mut Machine, saver: &mut Saver, monitor: &mut Option<bool>) -> bool {
         self.shared.set(State::Saving);
         saver.finish();
         let learned = phone.machine.learned();
+        if matches!(self.model.borrow().board, crate::model::Board::Dct3(_)) {
+            *monitor = phone.machine.net_monitor().or(*monitor);
+        }
         if let Some(place) = self.shared.owner.code() {
             // Nobody waits for the phone now.
             place.write(&phone.machine.compiled_code());
@@ -1339,7 +1402,10 @@ impl Runner {
         let (flash, rest) = phone.machine.saved();
         let result = self.storage.save(&flash, &rest, phone.clock_time(), &learned);
         let saved = result.is_ok();
-        self.shared.update(|s| s.failed_saves += u32::from(!saved));
+        self.shared.update(|s| {
+            s.failed_saves += u32::from(!saved);
+            s.net_monitor = *monitor;
+        });
         self.saved(result);
         saved
     }
@@ -1468,8 +1534,11 @@ impl Runner {
         });
     }
 
-    fn drive(&self, mut phone: Machine, radio: &mut Option<Radio>) -> Ended {
+    fn drive(&self, mut phone: Machine, radio: &mut Option<Radio>, monitor: Option<bool>) -> Ended {
         let model = self.model.borrow().clone();
+        // What the phone holds for the Net Monitor. Read once at the start and after a restore:
+        // the read walks the whole flash, which has no place in the loop below.
+        let mut monitor = monitor;
         // A phone that starts over ends what was recorded, and what there is can be taken still.
         self.shared.record.lock().unwrap().end(None);
         // Presses and releases that the phone has not seen yet. A release waits until the key
@@ -1641,6 +1710,9 @@ impl Runner {
                                 // nothing of it is written past this point.
                                 phone.machine.rap_mut().map(RapMachine::remove_card);
                                 let (flash, rest) = candidate.machine.saved();
+                                let snapshot_monitor = if let crate::model::Board::Dct3(board) = &model.board {
+                                    nemu_family_dct3::net_monitor(board, &flash)
+                                } else { None };
                                 let settings = snapshot.settings();
                                 let mut waits_for_start = false;
                                 let saved = self.storage.restore(&flash, &rest, SystemTime::now(), Some(settings))
@@ -1648,7 +1720,13 @@ impl Runner {
                                         let restored = self.shared.owner.restored_settings(settings)
                                             .map_err(|reason| crate::storage::RestoreError { reason, pause: true })?;
                                         let holds = self.holds_without_start(&restored, &model, &flash);
-                                        waits_for_start = holds != restored;
+                                        // The banner waits for a start when the restored choice differs
+                                        // from what the user chose now; nothing else in these settings
+                                        // waits. The Net Monitor itself is a view of the phone, which
+                                        // is what `holds` read from the restored flash.
+                                        let mut view = holds.clone();
+                                        view.net_monitor = restored.net_monitor;
+                                        waits_for_start = view != restored;
                                         phone.pass_internet(&mut candidate, &holds, self.authority(&holds));
                                         *self.shared.booted.lock().unwrap() = Some((holds, model.clone()));
                                         Ok(())
@@ -1656,6 +1734,7 @@ impl Runner {
                                 drop(flash);
                                 match saved {
                                     Ok(()) => {
+                                        monitor = snapshot_monitor.or(monitor);
                                         self.disconnect(&mut phone, &mut cable, &mut range, radio, &mut mail);
                                         // Exactly the normal Stop path. Keep all queued pictures and
                                         // sound for the encoder, ending before guest time goes back.
@@ -1692,6 +1771,7 @@ impl Runner {
                                         self.shared.update(|s| {
                                             (s.save_error, s.saved_at) = (None, milliseconds(SystemTime::now()));
                                             s.recording = 0;
+                                            s.net_monitor = monitor;
                                             s.needs_restart = waits_for_start;
                                             s.error.take_if(|e| e.starts_with("Could not go back:"));
                                         });
@@ -1758,7 +1838,7 @@ impl Runner {
                         phone.machine.advance_clock(std::mem::take(&mut behind));
                         let mut needed = false;
                         self.shared.update(|s| needed = std::mem::take(&mut s.needs_restart));
-                        if self.save(&mut phone, &mut saver) {
+                        if self.save(&mut phone, &mut saver, &mut monitor) {
                             return if matches!(order, Order::Restart) { Ended::Restart } else { Ended::Off };
                         }
                         self.shared.update(|s| s.needs_restart = needed);
@@ -1824,7 +1904,7 @@ impl Runner {
                             continue;
                         }
                         behind += phone.late();
-                        if self.save(&mut phone, &mut saver) {
+                        if self.save(&mut phone, &mut saver, &mut monitor) {
                             let _ = ready.send(Ok(()));
                             let _ = release.recv(); // there is only silence at the end
                         } else {
@@ -1910,7 +1990,7 @@ impl Runner {
                 }
             }
             if machine.powered_off() {
-                if self.save(&mut phone, &mut saver) {
+                if self.save(&mut phone, &mut saver, &mut monitor) {
                     return Ended::OffByItself;
                 }
                 (paused, user) = (true, true); // going on tries again
@@ -1932,7 +2012,7 @@ impl Runner {
                 }
                 behind += phone.late();
                 phone.machine.advance_clock(std::mem::take(&mut behind));
-                if self.save(&mut phone, &mut saver) {
+                if self.save(&mut phone, &mut saver, &mut monitor) {
                     self.shared.update(|s| s.notice = Some("The phone restarted itself.".into()));
                     self.restarted.set(true);
                     return Ended::Restart;
@@ -2109,6 +2189,7 @@ impl Runner {
                 (s.cable, s.wants_camera, s.wants_microphone) = (end, looks, listens);
                 if new {
                     s.composer = phone.composer();
+                    s.net_monitor = monitor;
                 }
                 let record = self.shared.record.lock().unwrap();
                 s.recording = if record.runs() { record.millis() } else { 0 };

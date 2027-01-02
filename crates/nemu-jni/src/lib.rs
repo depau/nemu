@@ -369,7 +369,8 @@ fn status(env, phone: jlong, out: JIntArray<'l>) -> () {
         };
         let [speed, clock, target, megahertz] = [s.speed, s.clock, s.target, s.megahertz].map(|n| n as jint);
         let (picture, texts, not_saved) = (s.pictures as jint, s.texts as jint, s.failed_saves as jint);
-        [state, speed, clock, target, megahertz, s.vibra.into(), picture, texts, not_saved, flags, cable, s.results as jint, s.brightness.into()]
+        let monitor = s.net_monitor.map(|on| if on { 2 } else { 1 }).unwrap_or(0);
+        [state, speed, clock, target, megahertz, s.vibra.into(), picture, texts, not_saved, flags, cable, s.results as jint, s.brightness.into(), monitor]
     });
     Ok(env.set_int_array_region(&out, 0, &numbers)?)
 }

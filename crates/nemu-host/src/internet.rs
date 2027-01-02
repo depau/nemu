@@ -1393,7 +1393,7 @@ mod tests {
             panic!("still {}", phone.sockets.get::<Socket>(old).state());
         };
         until(&mut phone, |s| s.can_send());
-        let settings = crate::storage::Settings { identity: Default::default(), fake_sim: true, fake_network: true, internet: true, adapter: None, https_proxy: true, simplify_pages: true };
+        let settings = crate::storage::Settings { identity: Default::default(), fake_sim: true, fake_network: true, internet: true, adapter: None, https_proxy: true, simplify_pages: true, net_monitor: None };
         phone.internet.names.push(NameEntry { virtual_address: Ipv4Addr::from(NAMES_BASE + 1), real_address: NEMU, name: "a".into(), last_used: WallInstant::now() });
         phone.internet = phone.internet.after_snapshot(&settings, None);
         assert!(phone.internet.on && phone.internet.secure && phone.internet.web.is_some() && phone.internet.names.len() == 1);
@@ -1695,7 +1695,7 @@ mod tests {
         assert!(phone.internet.wap.is_idle());
         phone.internet.code = "NHM-2".into();
         // also after the phone went back to a snapshot
-        let settings = crate::storage::Settings { identity: Default::default(), fake_sim: true, fake_network: true, internet: true, adapter: None, https_proxy: false, simplify_pages: false };
+        let settings = crate::storage::Settings { identity: Default::default(), fake_sim: true, fake_network: true, internet: true, adapter: None, https_proxy: false, simplify_pages: false, net_monitor: None };
         phone.internet = phone.internet.after_snapshot(&settings, None);
         phone.internet.allowed = |_| true;
         wap_connect(&mut phone);

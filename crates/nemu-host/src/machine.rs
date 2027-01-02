@@ -112,6 +112,14 @@ fn cycles(instructions: u64) -> u64 {
 }
 
 impl AnyMachine {
+    /// What its own firmware holds for the Net Monitor, when Nemu can know it.
+    pub fn net_monitor(&self) -> Option<bool> {
+        match self {
+            Dct3(m) => nemu_family_dct3::net_monitor(m.board(), &m.flash()),
+            Rap(_) => None,
+        }
+    }
+
     /// For what only this family has: Bluetooth, the cable, the memory card, a network.
     pub fn rap(&self) -> Option<&RapMachine> {
         if let Rap(m) = self { Some(m) } else { None }

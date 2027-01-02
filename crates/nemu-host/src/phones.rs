@@ -80,12 +80,18 @@ fn flag(d: &Description, key: &str) -> bool {
     d.get(key).and_then(Value::as_bool).unwrap_or(false)
 }
 
+/// What the user chose for the Net Monitor: nothing at all when the key is missing or null, which
+/// is how a phone whose choice nobody ever made reads.
+fn monitor_choice(d: &Description) -> Option<bool> {
+    d.get("net_monitor").and_then(|value| match value { Value::Null => None, value => value.as_bool() })
+}
+
 fn number(d: &Description, key: &str) -> u64 {
     d.get(key).and_then(Value::as_u64).unwrap_or(0)
 }
 
 /// The names in the file, by those in [`Phones::list`] and [`Phones::change`].
-const FIELDS: [(&str, &str); 23] = [
+const FIELDS: [(&str, &str); 24] = [
     ("name", "name"),
     ("skin", "skin"),
     ("fakeSim", "fake_sim"),
@@ -93,6 +99,7 @@ const FIELDS: [(&str, &str); 23] = [
     ("internet", "internet"),
     ("httpsProxy", "https_proxy"),
     ("simplifyPages", "simplify_pages"),
+    ("netMonitor", "net_monitor"),
     ("imei", "imei"),
     ("bluetooth", "bluetooth"),
     ("serial", "serial"),
@@ -123,6 +130,8 @@ const CHOICES: [(&str, i64, i64); 5] =
 fn fits(name: &str, value: &Value) -> bool {
     match name {
         "fakeSim" | "fakeNetwork" | "internet" | "httpsProxy" | "simplifyPages" | "card" | "realOutgoing" | "realIncoming" => value.is_boolean(),
+        // a null is also a choice: it takes the choice back, so the phone's own value shows
+        "netMonitor" => value.is_boolean() || value.is_null(),
         "charger" | "headset" => value.is_boolean() || value.is_null(),
         _ => match CHOICES.iter().find(|c| c.0 == name) {
             Some(&(_, least, most)) => value.is_null() || value.as_i64().is_some_and(|n| (least..=most).contains(&n)),
@@ -183,6 +192,9 @@ fn describe(model: &str, name: &str, skin: &str, settings: &Settings) -> Descrip
     d.insert("internet".into(), settings.internet.into());
     d.insert("https_proxy".into(), settings.https_proxy.into());
     d.insert("simplify_pages".into(), settings.simplify_pages.into());
+    if let Some(on) = settings.net_monitor {
+        d.insert("net_monitor".into(), on.into());
+    }
     for key in ["sim_used", "packed", "failed", "moving"] {
         d.insert(key.into(), false.into());
     }
@@ -212,7 +224,7 @@ fn settings(d: &Description) -> Settings {
     };
     // Keep the chosen network value even without a SIM, so a snapshot can restore it exactly.
     let fake_sim = flag(d, "fake_sim");
-    Settings { identity, fake_sim, fake_network: network(d), internet: flag(d, "internet"), adapter: adapter(d), https_proxy: flag(d, "https_proxy"), simplify_pages: flag(d, "simplify_pages") }
+    Settings { identity, fake_sim, fake_network: network(d), internet: flag(d, "internet"), adapter: adapter(d), https_proxy: flag(d, "https_proxy"), simplify_pages: flag(d, "simplify_pages"), net_monitor: monitor_choice(d) }
 }
 
 fn read(dir: &Path) -> Option<Description> {
@@ -506,6 +518,17 @@ impl Owner for Keeper {
         Ok(settings(&description))
     }
 
+    fn took_monitor(&self, held: bool) {
+        // Only the choice that was applied goes: one made again meanwhile is a new wish.
+        if let Err(e) = self.folder.edit(&self.id, |d| {
+            if d.get("net_monitor").is_some_and(|v| v == &serde_json::json!(held)) {
+                drop(d.remove("net_monitor"));
+            }
+        }) {
+            complain(format_args!("{}: {e}", self.id));
+        }
+    }
+
     fn restored_settings(&self, restored: storage::SnapshotSettings) -> Result<Settings, String> {
         let description = self.folder.edit(&self.id, |d| {
             d.insert("fake_sim".into(), restored.fake_sim.into());
@@ -677,7 +700,7 @@ impl Phones {
         }
         folder.take_app_state(legacy)?;
         if first && folder.dirs().is_empty() && folder.bundled_state().is_some() {
-            let mut d = describe(&model::first().model, &model::first().name, BUILT_IN, &Settings { identity: new_identity()?, fake_sim: true, fake_network: true, internet: false, adapter: None, https_proxy: false, simplify_pages: false });
+            let mut d = describe(&model::first().model, &model::first().name, BUILT_IN, &Settings { identity: new_identity()?, fake_sim: true, fake_network: true, internet: false, adapter: None, https_proxy: false, simplify_pages: false, net_monitor: None });
             d.insert(NEEDS_DATE.into(), true.into());
             d.insert("packed".into(), true.into());
             folder.create(&d)?;
@@ -873,7 +896,7 @@ impl Phones {
             hardware => hardware.map(Into::into),
         }.unwrap_or_default();
         let model = self.folder.hardware(model, &hardware)?;
-        let mut d = describe(&model.model, name, skin, &Settings { identity: new_identity()?, fake_sim: true, fake_network: true, internet: false, adapter: None, https_proxy: false, simplify_pages: false });
+        let mut d = describe(&model.model, name, skin, &Settings { identity: new_identity()?, fake_sim: true, fake_network: true, internet: false, adapter: None, https_proxy: false, simplify_pages: false, net_monitor: None });
         d.insert(NEEDS_DATE.into(), true.into());
         d.insert("hardware".into(), hardware.into());
         let sets = self.folder.store().list(&model.model);
@@ -1040,6 +1063,7 @@ impl Phones {
                 }
             }
             delete_all(&dir.join(storage::BEFORE_CHARGING)).map_err(failed)?;
+            delete_all(&dir.join(storage::BEFORE_FLAGS)).map_err(failed)?;
             delete_all(&dir.join("snapshots")).map_err(failed)?;
             delete_all(&dir.join(mail::BOX)).map_err(failed)?;
             delete_all(&dir.join(mail::REALBOX)).map_err(failed)?;
@@ -1219,7 +1243,7 @@ impl Folder {
     /// A copy of the phone in `from`, whose storage nobody writes now.
     fn copy(&self, from: &Path, name: &str) -> Result<String, String> {
         let old = read(from).ok_or("its description is damaged")?;
-        let settings = Settings { identity: new_identity()?, fake_sim: flag(&old, "fake_sim"), fake_network: network(&old), internet: flag(&old, "internet"), adapter: None, https_proxy: flag(&old, "https_proxy"), simplify_pages: flag(&old, "simplify_pages") };
+        let settings = Settings { identity: new_identity()?, fake_sim: flag(&old, "fake_sim"), fake_network: network(&old), internet: flag(&old, "internet"), adapter: None, https_proxy: flag(&old, "https_proxy"), simplify_pages: flag(&old, "simplify_pages"), net_monitor: monitor_choice(&old) };
         let mut d = old.clone();
         d.extend(describe(&code(&old), name, text(&old, "skin"), &settings));
         d.remove("card");
@@ -1281,7 +1305,7 @@ impl Folder {
         }
         let settings = match desktop {
             Some(settings) => settings,
-            None => Settings { identity: new_identity()?, fake_sim: false, fake_network: true, internet: false, adapter: None, https_proxy: false, simplify_pages: false },
+            None => Settings { identity: new_identity()?, fake_sim: false, fake_network: true, internet: false, adapter: None, https_proxy: false, simplify_pages: false, net_monitor: None },
         };
         self.adopt(dir, &model::first().name, &settings)
     }
@@ -1341,7 +1365,7 @@ impl Folder {
             Some(begun) => begun,
             None => {
                 let skin = legacy.skin.as_deref().unwrap_or(BUILT_IN);
-                let mut d = describe(&model::first().model, &model::first().name, skin, &Settings { identity: new_identity()?, fake_sim: false, fake_network: true, internet: false, adapter: None, https_proxy: false, simplify_pages: false });
+                let mut d = describe(&model::first().model, &model::first().name, skin, &Settings { identity: new_identity()?, fake_sim: false, fake_network: true, internet: false, adapter: None, https_proxy: false, simplify_pages: false, net_monitor: None });
                 let started = if legacy.started { now() } else { 0 };
                 d.insert("started".into(), started.into());
                 d.insert("failed".into(), legacy.failed.into());
