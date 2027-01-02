@@ -779,6 +779,18 @@ fn nor_lets_the_samsung_driver_write_during_an_erase() {
     assert_eq!(m.cpu.bus_mut().read32(block), Ok(u32::MAX), "erased");
 }
 
+/// The chip's last block is eight small ones, as 0xF08A24EC in the 5300's 07.20 counts.
+#[test]
+fn nor_erases_a_small_block_at_the_end_of_samsungs_chip() {
+    let size = 0x400_0000;
+    for (at, block) in [(size - 0x4_0000, 0x2_0000), (size - 0x8000, 0x4000)] {
+        let mut m = amd_machine(vec![record(at - 4, &[0, 0]), record(at + block - 4, &[0, 0])]);
+        nor_write(&mut m, &[(0xAAA, 0xAA), (0x554, 0x55), (at, 0x80), (0xAAA, 0xAA), (0x554, 0x55), (at, 0x30), (at, 0xF0), (at + block, 0xF0)]);
+        let words = [at - 4, at, at + block - 4, at + block].map(|a| m.cpu.bus_mut().read32(a).unwrap());
+        assert_eq!(words, [0, u32::MAX, u32::MAX, 0]);
+    }
+}
+
 #[test]
 fn nor_refuses_a_half_command_of_the_samsung_driver() {
     let mut m = amd_machine(vec![]);

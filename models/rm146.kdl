@@ -31,10 +31,12 @@ model "RM-146" format=1 family="rap" name="Nokia 5300 XpressMusic" {
 
     // D3000, "COMBO 256M NOR + 128M SDRAM" in one case (drawing, page 5).
     component "nor-flash" evidence="H" size=0x2000000 {
-        // 07.20 knows Samsung's 0x2204, 0x2208, 0x22FE and 0x2600 (0xF08A2918). Which one it is, is not known.
+        // 07.20 knows Samsung's 0x2204, 0x2208, 0x22FE and 0x2600 (0xF08A2918). Only with 0x22FE it counts in
+        // blocks of 64 KB, 8 KB in the last one (0xF08A24EC), and the file system in the content file has such blocks.
+        // With another one it finds no files there, in a run.
         manufacturer-id 0x00EC evidence="M"
-        device-id 0x2204 evidence="I"
-        erase-block-size 0x20000 evidence="M"  // its parts begin at multiples of it
+        device-id 0x22FE evidence="H"
+        erase-block-size 0x10000
         command-set "amd"                      // what its driver sends, in a run
     }
     // The drawing says 128 Mbit, 16 MB, and the program's own memory ends at 0xD8EC9240, within them. But with

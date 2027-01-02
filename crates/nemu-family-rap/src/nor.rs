@@ -220,7 +220,7 @@ impl Nor {
             (Cycle::Erase, 0x80) if self.set == CommandSet::Amd => Cycle::Count, // erase armed
             (Cycle::Count, 0xAA) if self.set == CommandSet::Amd => Cycle::Lock, // unlock repeats
             (Cycle::Erase, 0x30) if self.set == CommandSet::Amd => {
-                changed = block << self.shift..(block + 1) << self.shift;
+                changed = self.erase_block(offset);
                 self.keep(&changed, undo);
                 Arc::make_mut(&mut self.array)[changed.clone()].fill(0xFF);
                 self.erasing = true;
@@ -236,7 +236,7 @@ impl Nor {
             (Cycle::Command, 0xE8) => Cycle::Count,
             (Cycle::Lock, 0x01 | 0xD0) => Cycle::Command,
             (Cycle::Erase, 0xD0) => {
-                changed = block << self.shift..(block + 1) << self.shift;
+                changed = self.erase_block(offset);
                 self.keep(&changed, undo);
                 Arc::make_mut(&mut self.array)[changed.clone()].fill(0xFF);
                 self.erasing = true;
@@ -264,6 +264,14 @@ impl Nor {
         };
         self.status[block] = status;
         Some(changed)
+    }
+
+    /// The block with this offset. The last one of a chip with AMD's commands is eight small ones: the 5300's 07.20
+    /// counts so for the chip 0x22FE (0xF08A251C) \[M\].
+    fn erase_block(&self, offset: usize) -> Range<usize> {
+        let boot = self.set == CommandSet::Amd && offset >> self.shift == self.status.len() - 1;
+        let shift = self.shift - if boot { 3 } else { 0 };
+        offset >> shift << shift..((offset >> shift) + 1) << shift
     }
 
     fn keep(&self, range: &Range<usize>, undo: Option<&mut Undo>) {
