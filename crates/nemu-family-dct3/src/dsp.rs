@@ -104,15 +104,32 @@ impl Dsp {
     pub(crate) fn disconnect(&mut self, now: u64) {
         let light = std::mem::replace(&mut self.infrared, Infrared::new()).speed().is_some();
         let serial = self.fbus.take().is_some();
-        let radio = self.radio.is_some();
+        let radio = self.radio().is_some();
         // Packets not yet delivered by these connections must not become stale replies.
         self.waiting.retain(|packet| {
             let kind = packet.first().copied().unwrap_or(0) as u8;
             !(radio && matches!(kind, 0x80 | 0x83 | 0x84 | 0x86 | 0x89..=0x8C | 0x8F | 0x9C)
                 || (serial || light) && matches!(kind, 0x8D | 0x8E | infrared::RECEIVED))
         });
-        if let Some(radio) = &mut self.radio {
+        if let Some(radio) = self.radio() {
             radio.disconnect(now);
+            self.due = self.due.min(now);
+        }
+    }
+
+    /// The one that the phone is in the reach of.
+    pub(crate) fn radio(&mut self) -> Option<&mut Radio> {
+        self.radio.as_mut().filter(|radio| !radio.is_away())
+    }
+
+    pub(crate) fn come_into_reach(&mut self, network: nemu_gsm::Network, now: u64) {
+        self.radio.get_or_insert_with(|| Radio::new(network)).come();
+        self.due = self.due.min(now);
+    }
+
+    pub(crate) fn leave_reach(&mut self, now: u64) {
+        if let Some(radio) = self.radio() {
+            radio.leave(now);
             self.due = self.due.min(now);
         }
     }

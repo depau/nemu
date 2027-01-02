@@ -133,7 +133,6 @@ use keypad::{Keypad, KeypadState};
 use lcd::{Lcd, LcdState};
 use mmc::{CardError, Mmc, MmcState};
 use nor::Nor;
-use radio::Radio;
 use secure_rom::SecureCall;
 use tearing::{Tearing, TearingState};
 use udc::{Port, Udc, UdcState};
@@ -1458,14 +1457,22 @@ impl RapMachine {
 
     /// Let the phone find a GSM network that lives in this machine: it registers and shows the
     /// network's name. It refuses calls and messages, and the phone does not even
-    /// try emergency calls. IP packets go to [`RapMachine::take_packet`] and no further. Before the first [`RapMachine::run`], at every
-    /// start. Without a call to this, there is no network.
+    /// try emergency calls. IP packets go to [`RapMachine::take_packet`] and no further. At every
+    /// start; a phone that runs finds it when it searches again. Without a call to this, there is no network.
     ///
     /// Panics if there is no SIM: call [`RapMachine::insert_fake_sim`] first.
     pub fn start_network(&mut self, network: Network) {
         let mut dsp = self.dsp.lock().unwrap();
         assert!(dsp.requests.has_fake_sim() || self.sim.lock().unwrap().card.is_some(), "a phone without a SIM does not register");
-        dsp.radio = Some(Radio::new(network, self.board.hz));
+        dsp.come_into_reach(network);
+    }
+
+    /// Take the phone out of the reach of its network, as in a tunnel. Its calls end. To the caller there is no network
+    /// then, until [`RapMachine::start_network`] brings the phone back to this one. A phone that is to find a network
+    /// later needs this before its first [`RapMachine::run`]: one that gets no answer when it searches waits for minutes.
+    pub fn leave_network(&mut self) {
+        let now = self.guest_time();
+        self.dsp.lock().unwrap().leave_reach(now);
     }
 
     /// Let the network tell the phone the time when it registers: seconds since 1970 in UTC,
@@ -1476,7 +1483,7 @@ impl RapMachine {
     /// moves it too. An input like a key press.
     pub fn set_network_clock(&mut self, utc: u64, zone: i8) {
         let now = self.guest_time();
-        if let Some(radio) = &mut self.dsp.lock().unwrap().radio {
+        if let Some(radio) = self.dsp.lock().unwrap().radio() {
             radio.set_clock(now, utc, zone);
         }
     }
@@ -1557,14 +1564,14 @@ impl RapMachine {
     /// How well the phone receives its network, 0 to 4 bars; 4 in a new machine. It gets at least
     /// one, so that it stays in the network. Ignored without a network. An input like a key press.
     pub fn set_signal(&mut self, bars: u8) {
-        if let Some(radio) = &mut self.dsp.lock().unwrap().radio {
+        if let Some(radio) = self.dsp.lock().unwrap().radio() {
             radio.set_signal(bars);
         }
     }
 
     /// The same in dBm, whatever the phone does then. A good one has -60, and below -110 there is hardly any.
     pub fn set_signal_level(&mut self, dbm: i8) {
-        if let Some(radio) = &mut self.dsp.lock().unwrap().radio {
+        if let Some(radio) = self.dsp.lock().unwrap().radio() {
             radio.set_level(dbm);
         }
     }
@@ -1573,14 +1580,14 @@ impl RapMachine {
     /// with this start page for the browser. The phone shows them to its user, who can save them.
     /// Ignored without a network; until the phone has registered, the message waits.
     pub fn send_settings(&mut self, page: &str) {
-        if let Some(radio) = &mut self.dsp.lock().unwrap().radio {
+        if let Some(radio) = self.dsp.lock().unwrap().radio() {
             radio.send_settings(page);
         }
     }
 
     /// Has the phone not received all of [`RapMachine::send_settings`] yet?
     pub fn is_sending_settings(&self) -> bool {
-        self.dsp.lock().unwrap().radio.as_ref().is_some_and(|r| r.is_sending())
+        self.dsp.lock().unwrap().radio().is_some_and(|r| r.is_sending())
     }
 
     /// Let the phone send text messages to the network, see [`nemu_gsm::Cell::take_texts`].
@@ -1599,30 +1606,30 @@ impl RapMachine {
     /// The network, for text messages. `None` without one. Messages for the phone are an input
     /// like a key press.
     pub fn with_cell<T>(&mut self, f: impl FnOnce(&mut nemu_gsm::Cell) -> T) -> Option<T> {
-        self.dsp.lock().unwrap().radio.as_mut().map(|radio| f(radio.cell()))
+        self.dsp.lock().unwrap().radio().map(|radio| f(radio.cell()))
     }
 
     /// The next IP packet that the phone sends over its data connection. Between two calls of
     /// [`RapMachine::run`], like everything that comes from the outside. The network itself
     /// leads nowhere: what becomes of the packets is up to the caller.
     pub fn take_packet(&mut self) -> Option<Vec<u8>> {
-        self.dsp.lock().unwrap().radio.as_mut()?.take_packet()
+        self.dsp.lock().unwrap().radio()?.take_packet()
     }
 
     /// Has the phone a data connection?
     pub fn is_connected(&self) -> bool {
-        self.dsp.lock().unwrap().radio.as_ref().is_some_and(|r| r.is_connected())
+        self.dsp.lock().unwrap().radio().is_some_and(|r| r.is_connected())
     }
 
     /// Has the phone a data connection, with room for another packet? The radio is slow.
     pub fn has_packet_room(&self) -> bool {
-        self.dsp.lock().unwrap().radio.as_ref().is_some_and(|r| r.has_packet_room())
+        self.dsp.lock().unwrap().radio().is_some_and(|r| r.has_packet_room())
     }
 
     /// Send the phone an IP packet, to the address [`PHONE`] and of at most [`LONGEST`] octets.
     /// An input like a key press.
     pub fn send_packet(&mut self, packet: &[u8]) {
-        if let Some(radio) = &mut self.dsp.lock().unwrap().radio {
+        if let Some(radio) = self.dsp.lock().unwrap().radio() {
             radio.send_packet(packet);
         }
     }

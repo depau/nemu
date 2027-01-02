@@ -85,7 +85,7 @@ use std::sync::{Arc, Mutex};
 
 use nemu_core::{Component, Event, Output, Width, SAMPLE_RATE};
 
-use crate::{intc::IntcState, microphone::Microphone, note, radio::Radio, requests::Requests, speech::{self, Speech}, Board, Hz, MmioLog, PhysBus, TimersState};
+use crate::{intc::IntcState, microphone::Microphone, note, radio::{self, Radio}, requests::Requests, speech::{self, Speech}, Board, Hz, MmioLog, PhysBus, TimersState};
 
 pub(crate) const START: u32 = 0x2003_2D18;
 /// Base of the doorbell block.
@@ -350,6 +350,11 @@ pub(crate) fn snapshot_schema(tracer: &mut serde_reflection::Tracer) {
     tracer.trace_simple_type::<Saved>().unwrap();
 }
 
+/// What comes from the radio to the phone.
+fn is_on_air(message: &[u8]) -> bool {
+    matches!(message.get(3), Some(0xF0 | 0xFD))
+}
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename = "DspPart")]
 pub(crate) struct Saved {
@@ -387,12 +392,37 @@ impl DspState {
             shared: *shared, lent: lent.clone(), streams: streams.clone(),
             outputs: outputs.clone(), log: false, messages: Vec::new() };
         // DSP audio and local requests continue. Old radio deliveries do not.
-        state.outbox.retain(|(_, out)| !matches!(out,
-            Out::Long(message) if matches!(message.get(3), Some(0xF0 | 0xFD))));
-        if let Some(message) = state.radio.as_mut().and_then(Radio::disconnect) {
+        let away = state.radio.as_ref().is_some_and(Radio::is_away);
+        state.outbox.retain(|(_, out)| away || !matches!(out, Out::Long(message) if is_on_air(message)));
+        if let Some(message) = state.radio().and_then(Radio::disconnect) {
             state.queue(now + state.hz.millis(DELAY), Out::Long(message));
         }
         state
+    }
+
+    /// The one that the phone is in the reach of.
+    pub(crate) fn radio(&mut self) -> Option<&mut Radio> {
+        self.radio.as_mut().filter(|radio| !radio.is_away())
+    }
+
+    pub(crate) fn come_into_reach(&mut self, network: nemu_gsm::Network) {
+        let hz = self.hz;
+        self.radio.get_or_insert_with(|| Radio::new(network, hz)).come();
+    }
+
+    pub(crate) fn leave_reach(&mut self, now: u64) {
+        let Some(radio) = self.radio() else { return };
+        let lost = radio.leave(now);
+        if now == 0 {
+            return; // it has not found it yet
+        }
+        self.outbox.retain_mut(|(_, out)| match out {
+            Out::Long(message) if is_on_air(message) => Radio::nothing_found(message).map(|nothing| *message = nothing).is_some(),
+            _ => true,
+        });
+        if let Some(lost) = lost {
+            self.queue(now + self.hz.millis(DELAY), Out::Long(lost));
+        }
     }
 
     pub(crate) fn new(board: &Board) -> Self {
@@ -583,6 +613,10 @@ impl DspState {
         self.requests.hear(now, &bytes);
         if let Some((at, answer)) = self.radio.as_mut().and_then(|r| r.hear(now, &bytes)) {
             self.send(at, &answer);
+            // What it tuned to out of reach is lost again.
+            if self.radio.as_ref().is_some_and(Radio::is_away) && bytes[9] == 0x02 {
+                self.queue(at + self.hz.millis(DELAY), Out::Long(radio::lost()));
+            }
         }
         if let Some(a) = answer(&bytes) {
             self.send(now + self.hz.millis(DELAY), &a);

@@ -759,6 +759,45 @@ fn calls_go_out_and_in() {
     assert_eq!(phone.reboots(), 0);
 }
 
+/// Out of reach at any moment, also while it searches or in a call, it goes on and finds its network again.
+#[test]
+fn it_loses_its_network_and_finds_it_again() {
+    let Some(mut phone) = phone() else { return };
+    phone.insert_fake_sim(None);
+    phone.start_network(nemu_family_dct3::Network::default());
+    phone.take_texts();
+    phone.with_cell(|cell| cell.take_calls());
+    phone.run(15_000 * MS).unwrap();
+    let standby = phone.lcd().to_string();
+    let events = |phone: &mut Dct3Machine| phone.with_cell(|cell| std::iter::from_fn(|| cell.take_call()).collect::<Vec<_>>()).unwrap();
+    for (call, gone) in [(false, 90_000), (true, 70_000), (false, 50), (false, 700), (false, 1300), (false, 20_000)] {
+        if call {
+            for key in ["1", "2", "call"] {
+                tap(&mut phone, key, 2000);
+            }
+            assert!(events(&mut phone).contains(&nemu_gsm::CallEvent::Dials("12".into())));
+        }
+        phone.leave_network();
+        phone.run(gone * MS).unwrap();
+        assert!(phone.with_cell(|_| ()).is_none() && !phone.is_registered());
+        if gone > 60_000 {
+            assert_ne!(phone.lcd().to_string(), standby, "no name of a network, and no call");
+        }
+        phone.start_network(nemu_family_dct3::Network::default());
+        phone.run(60_000 * MS).unwrap();
+        assert_eq!(phone.reboots(), 0, "after {gone} ms");
+        // It hears when somebody calls.
+        events(&mut phone);
+        phone.with_cell(|cell| cell.call("6368"));
+        phone.run(15_000 * MS).unwrap();
+        assert!(events(&mut phone).contains(&nemu_gsm::CallEvent::Rings), "after {gone} ms: {}", phone.lcd());
+        if gone > 1000 {
+            phone.with_cell(|cell| cell.hang_up(nemu_gsm::cause::NORMAL));
+            phone.run(5000 * MS).unwrap();
+        } // and otherwise it rings when it leaves
+    }
+}
+
 /// A MIDlet suite that the host installs into the Java storage of an off phone lists in
 /// Applications, opens from the menu and draws its own screen - also after a restart.
 /// The suite is `fixtures/midlet`: a MIDP 1.0 stub API, a MIDlet without branches

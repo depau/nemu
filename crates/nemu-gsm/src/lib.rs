@@ -362,6 +362,11 @@ impl Cell {
         self.wanted = groups;
     }
 
+    /// Is the phone on a channel of its own, for a conversation with the network?
+    pub fn on_own_channel(&self) -> bool {
+        self.tuned == Tuned::Dedicated
+    }
+
     /// Is the phone on the channel of a call of data, whose information goes in RLP frames?
     pub fn data_call(&self) -> bool {
         self.on_traffic() && self.call.as_ref().is_some_and(|call| call.data)

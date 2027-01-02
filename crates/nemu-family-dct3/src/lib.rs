@@ -422,11 +422,20 @@ impl Dct3Machine {
         self.hardware.borrow_mut().mad2.simi.card = Some(card);
     }
 
-    /// Put it into a GSM network, before the first [`Dct3Machine::run`].
+    /// Put it into a GSM network. A phone that runs finds it when it searches again, within a minute or so. The one
+    /// that it was taken out of with [`Dct3Machine::leave_network`] is the same as before, whatever `network` says.
     pub fn start_network(&mut self, network: Network) {
         let hardware = &mut *self.hardware.borrow_mut();
-        hardware.dsp.radio = Some(Radio::new(network));
+        let now = hardware.now;
+        hardware.dsp.come_into_reach(network, now);
         hardware.dsp.configure(&self.board);
+    }
+
+    /// Take it out of the reach of its network, as in a tunnel. Its calls end. To the caller there is no network then.
+    pub fn leave_network(&mut self) {
+        let hardware = &mut *self.hardware.borrow_mut();
+        let now = hardware.now;
+        hardware.dsp.leave_reach(now);
     }
 
     /// The time that the network tells: seconds since 1970 in UTC, and the time zone in quarters of
@@ -434,17 +443,17 @@ impl Dct3Machine {
     pub fn set_network_clock(&mut self, utc: u64, zone: i8) {
         let mut hardware = self.hardware.borrow_mut();
         let now = hardware.now;
-        if let Some(radio) = &mut hardware.dsp.radio {
+        if let Some(radio) = hardware.dsp.radio() {
             radio.set_clock(now, utc, zone);
         }
     }
 
     /// Let the phone send text messages to the network, see [`nemu_gsm::Cell::take_texts`], and give
-    /// its SIM card a number for the message centre if it has none: without one it does not send.
-    /// Before the first [`Dct3Machine::run`]. Ignored without a network.
+    /// its SIM card a number for the message centre if it has none: without one it does not send. The phone reads that
+    /// when it starts, so the first time is before the first [`Dct3Machine::run`]. Ignored without a network.
     pub fn take_texts(&mut self) {
         let hardware = &mut *self.hardware.borrow_mut();
-        if let Some(radio) = &mut hardware.dsp.radio {
+        if let Some(radio) = hardware.dsp.radio() {
             radio.cell.take_texts();
             if let Some(card) = &mut hardware.mad2.simi.card {
                 card.set_message_centre();
@@ -455,14 +464,14 @@ impl Dct3Machine {
     /// The network, for text messages. `None` without one. Messages for the phone are an input
     /// like a key press.
     pub fn with_cell<T>(&mut self, f: impl FnOnce(&mut nemu_gsm::Cell) -> T) -> Option<T> {
-        self.hardware.borrow_mut().dsp.radio.as_mut().map(|radio| f(&mut radio.cell))
+        self.hardware.borrow_mut().dsp.radio().map(|radio| f(&mut radio.cell))
     }
 
     /// The next IP packet that the phone sends over its call of data. Between two calls of
     /// [`Dct3Machine::run`]. The network itself leads nowhere: what becomes of the packets is up
     /// to the caller.
     pub fn take_packet(&mut self) -> Option<Vec<u8>> {
-        self.hardware.borrow_mut().dsp.radio.as_mut()?.ppp.take_packet()
+        self.hardware.borrow_mut().dsp.radio()?.ppp.take_packet()
     }
 
     /// Has the phone a call of data, and an address?
@@ -478,7 +487,7 @@ impl Dct3Machine {
     /// Send the phone an IP packet, to the address [`nemu_gsm::PHONE`] and of at most
     /// [`nemu_gsm::LONGEST`] octets. An input like a key press.
     pub fn send_packet(&mut self, packet: &[u8]) {
-        if let Some(radio) = &mut self.hardware.borrow_mut().dsp.radio {
+        if let Some(radio) = self.hardware.borrow_mut().dsp.radio() {
             radio.send_packet(packet);
         }
     }

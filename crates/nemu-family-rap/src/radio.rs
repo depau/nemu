@@ -64,6 +64,8 @@ const INFORMATION: u16 = 1 << 15;
 /// Levels in dBm that the 2700 shows as 1 to 4 bars \[H\]: it changes between -80 and -85, -90 and
 /// -95, -95 and -100. At -105 there is no bar.
 const BARS: [i8; 4] = [-100, -95, -87, LEVEL];
+/// The phone is out of reach.
+const AWAY: i8 = i8::MIN;
 /// So many reports after a change. The phone shows an average; 8 were enough and 4 were not \[H\].
 const REPORTS: u8 = 10;
 /// Between two of them, in microseconds, as often as a phone in use measures.
@@ -76,7 +78,7 @@ pub(crate) struct Radio {
     /// Cycles in a millisecond and in a microsecond.
     delay: u64,
     cycles: u64,
-    /// How strong the phone receives the cell, in dBm.
+    /// How strong the phone receives the cell, in dBm. [`AWAY`]: it does not.
     level: i8,
     /// While the phone receives the cell: how many more reports it gets, and when the next.
     reports: Option<(u8, u64)>,
@@ -97,7 +99,35 @@ impl Radio {
         self.slots = None;
         self.failed.clear();
         // Keep local registration, but finish a dedicated call before dropping its channel.
-        (!self.cell.disconnect()).then(|| to_phone(0x8C, &[]))
+        (!self.cell.disconnect()).then(lost)
+    }
+
+    pub fn is_away(&self) -> bool {
+        self.level == AWAY
+    }
+
+    /// Out of the reach of the cell. Who is registered stays so: a phone that comes back to where it was does not
+    /// register again. Returns what tells the phone. On a channel of its own it would not listen to that \[H, 2700\]:
+    /// then the network ends the conversation first.
+    pub fn leave(&mut self, now: u64) -> Option<Vec<u8>> {
+        let lost = self.disconnect();
+        if lost.is_some() {
+            self.cell.tune(self.micros(now), Tuned::Nothing);
+        }
+        (self.level, self.reports) = (AWAY, None);
+        lost
+    }
+
+    /// Nothing comes from the cell, and nothing gets there.
+    fn hears_nothing(&self) -> bool {
+        self.is_away() && !self.cell.on_own_channel()
+    }
+
+    /// Back in its reach.
+    pub fn come(&mut self) {
+        if self.is_away() {
+            self.level = LEVEL;
+        }
     }
 
     fn micros(&self, now: u64) -> Time {
@@ -121,7 +151,7 @@ impl Radio {
 
     /// See [`crate::RapMachine::set_signal_level`].
     pub fn set_level(&mut self, level: i8) {
-        if level != self.level {
+        if level != self.level && !self.is_away() {
             self.level = level;
             if let Some((left, _)) = &mut self.reports {
                 *left = REPORTS;
@@ -200,8 +230,11 @@ impl Radio {
 
     /// A message from the phone. Returns the answer and when to send it.
     pub fn hear(&mut self, now: u64, message: &[u8]) -> Option<(u64, Vec<u8>)> {
+        let here = !self.is_away();
         if let [MEDIUM, DEVICE, _, PACKETS, _, _, _, _, _, 0x01, _, _, block @ .., _] = message {
-            self.cell.packet_from_phone(block);
+            if here {
+                self.cell.packet_from_phone(block);
+            }
             return None;
         }
         let [MEDIUM, DEVICE, _, RADIO, _, _, _, _, _, number, body @ ..] = message else { return None };
@@ -213,14 +246,14 @@ impl Radio {
                 let [high, low] = ARFCN.to_be_bytes();
                 // the search takes a while on a real phone, but nothing waits for that
                 let cell = [high, low, 0, self.level as u8];
-                let found: &[u8] = if bands & 3 != 0 { &cell } else { &[] };
+                let found: &[u8] = if here && bands & 3 != 0 { &cell } else { &[] };
                 let end = [0, 0, 0, i8::MIN as u8];
                 Some((soon, to_phone(0x8B, &[&[0, bands << 4], found, &end].concat())))
             }
             (0x56, [_, _, channels @ ..]) => {
                 self.failed.clear();
                 self.cell.tune(time, Tuned::Nothing);
-                let here = channels.chunks(4).any(|c| c.starts_with(&ARFCN.to_be_bytes()));
+                let here = here && channels.chunks(4).any(|c| c.starts_with(&ARFCN.to_be_bytes()));
                 if !here {
                     let carriers = channels.chunks_exact(4).map(|c| u16::from_be_bytes([c[0], c[1]])).filter(|c| *c != u16::MAX);
                     self.failed.extend(carriers.enumerate().map(|(i, c)| (soon + i as u64 * self.delay, c)));
@@ -231,6 +264,13 @@ impl Radio {
                 }
                 Some(self.sync(time))
             }
+            (0x11, [_, _, _, _, _, _, high, low, ..]) if !here => Some((soon, failed_sync(frame_number(time), u16::from_be_bytes([*high, *low])))),
+            // A phone that has just lost its cell tunes to it once more. It can, see [`crate::dsp`].
+            (0x02, [_, _, _, _, _, _, _, _, _, _, _, _, toggle, ..]) if !here => {
+                self.cell.tune(time, Tuned::Nothing);
+                Some((soon, to_phone(0x89, &[toggle >> 6 & 1])))
+            }
+            (0x1B, _) if self.hears_nothing() => None,
             (0x11, [3, _, _, _, a, b, high, low, ..]) if [*high, *low] == ARFCN.to_be_bytes() => {
                 let (at, group) = self.information_at(time, u16::from_be_bytes([a & 0x7F, *b]));
                 Some((at, self.information(at, group)))
@@ -294,6 +334,15 @@ impl Radio {
         }
     }
 
+    /// The answer to the same question out of reach, if this one is the result of a search.
+    pub fn nothing_found(message: &[u8]) -> Option<Vec<u8>> {
+        match message.get(9..)? {
+            [0x8B, _, bands, ..] => Some(to_phone(0x8B, &[0, *bands, 0, 0, 0, i8::MIN as u8])),
+            [0x80, SCH, _, _, _, a, b, high, low, ..] => Some(failed_sync(u16::from_be_bytes([*a, *b]).into(), u16::from_be_bytes([*high, *low]))),
+            _ => None,
+        }
+    }
+
     /// The next message for the phone, if one is due.
     pub fn due(&mut self, now: u64) -> Option<Vec<u8>> {
         if self.failed.front().is_some_and(|(at, _)| *at <= now) {
@@ -313,6 +362,9 @@ impl Radio {
             self.slots = None;
             return Some(packets(0x82, &[0, 0, 0, 0, 0, 1, 0, 0]));
         }
+        if self.hears_nothing() {
+            return None;
+        }
         Some(match self.cell.to_phone(self.micros(now))? {
             // so many blocks, and that the phone has heard its turn, in the frame that is over
             Event::Turn(Channel::Packet) => {
@@ -330,6 +382,11 @@ impl Radio {
             Event::Block { channel, frame, data } => received(number(channel), frame, &[&[0, 0], &data[..]].concat()),
         })
     }
+}
+
+/// The phone does not receive its cell any more.
+pub(crate) fn lost() -> Vec<u8> {
+    to_phone(0x8C, &[])
 }
 
 fn number(channel: Channel) -> u8 {

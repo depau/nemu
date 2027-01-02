@@ -147,3 +147,31 @@ fn the_end_key_does_not_switch_a_starting_phone_off() {
     m.run(10 * HZ as usize).unwrap();
     assert!(!m.powered_off(), "a short end key cannot switch it off while it starts");
 }
+
+/// Out of reach at any moment, also while it searches or rings, it goes on and finds its network again. So does one that
+/// started out of reach.
+#[test]
+fn it_loses_its_network_and_finds_it_again() {
+    let Some(mut m) = phone() else { return };
+    let calls = |m: &mut RapMachine| m.with_cell(|cell| std::iter::from_fn(|| cell.take_call()).collect::<Vec<_>>()).unwrap();
+    m.start_network(nemu_family_rap::Network::default());
+    m.with_cell(|cell| cell.take_calls());
+    m.leave_network();
+    m.run(40 * HZ as usize).unwrap();
+    for gone in [0, 300, 2000, 30_000] {
+        m.start_network(nemu_family_rap::Network::default());
+        calls(&mut m);
+        let mut rings = false;
+        for _ in 0..60 {
+            m.with_cell(|cell| cell.call("6368"));
+            m.run(HZ as usize).unwrap();
+            rings |= calls(&mut m).contains(&nemu_gsm::CallEvent::Rings);
+            if rings { break; }
+        }
+        assert!(rings, "it hears nobody, after {gone} ms");
+        m.leave_network();
+        assert!(m.with_cell(|_| ()).is_none() && !m.is_connected());
+        m.run((gone * HZ / 1000) as usize).unwrap();
+        assert_eq!((m.fault(), m.restart().is_some()), (None, false), "after {gone} ms");
+    }
+}
