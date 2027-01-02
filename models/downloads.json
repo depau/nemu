@@ -2236,6 +2236,18 @@
         }
       ]
     },
+    "RM-217": {
+      "note": "Only pages to look at: the files there are too large or an archive that Nemu does not open. What was used in Nemu on 2027-01-02 is 7.30, out of the first one.",
+      "suggested": [],
+      "versions": {
+        "7.30": {}
+      },
+      "pages": [
+        {"address": "https://archive.org/details/nokia-phone-firmwares", "label": "Internet Archive: \"nokia_firmwares.zip\", 24 GB, no account", "note": "Looked at on 2027-01-02. In it are nokia_rm217__07.30.zip, 63 MB, and nokia_rm217__07.21.zip, 18 MB."},
+        {"address": "https://firmware.center/firmware/Nokia/6300%20(RM-217)/Flash%20Files", "label": "firmware.center: 06.60 as a RAR, no account", "note": "Looked at on 2027-01-02."}
+      ],
+      "sources": []
+    },
     "RM-303": {
       "note": "Suggested: Great Britain, red, which speaks eleven languages; Scandinavia; Central Europe; Russia and its neighbours; Arabic. Only 10.10 is known without an account. 0546966 and 0545809 were put into Nemu from this file on 2027-01-02, and the first was started; the files of all others were read, but not started.",
       "suggested": ["0546966 10.10", "0545809 10.10", "0546931 10.10", "0547038 10.10", "0547348 10.10"],

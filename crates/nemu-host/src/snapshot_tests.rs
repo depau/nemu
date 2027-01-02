@@ -789,6 +789,10 @@ fn rm303_firmware() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../firmware/rm303/files")
 }
 
+fn rm217_firmware() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../firmware/rm217/files")
+}
+
 fn open_rm561(folder: &Path) -> (Phone, Arc<OwnerState>) {
     open_rap("RM-561", rm561_firmware(), folder)
 }
@@ -835,6 +839,12 @@ fn the_5130_snapshot_file_round_trip_in_a_new_process() {
 #[ignore = "needs the firmware files"]
 fn the_5310_snapshot_file_round_trip_in_a_new_process() {
     round_trip("RM-303", rm303_firmware());
+}
+
+#[test]
+#[ignore = "needs the firmware files"]
+fn the_6300_snapshot_file_round_trip_in_a_new_process() {
+    round_trip("RM-217", rm217_firmware());
 }
 
 fn round_trip(model: &str, firmware: PathBuf) {

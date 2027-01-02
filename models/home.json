@@ -76,6 +76,10 @@
     "RM-146": {
       "name": "Nokia 5300 XpressMusic",
       "like": "RM-561"
+    },
+    "RM-217": {
+      "name": "Nokia 6300",
+      "like": "RM-561"
     }
   }
 }
