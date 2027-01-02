@@ -135,6 +135,8 @@ impl Gprs {
             // Attach request. No updates after a time, and the phone gets a number.
             (GMM, 0x01) => {
                 self.connections.clear();
+                // The phone counts from 0 again. It takes the 32 numbers before that for frames that it has had.
+                self.frames = [0; 16];
                 [&[GMM, 0x02, 1, 0xE0, 0x11], &area[..], &[0x18, 5, 0xF4], &NUMBER].concat()
             }
             // Detach request, unless the phone switches off
@@ -243,5 +245,21 @@ mod tests {
             0x30, 0x87,
         ];
         assert_eq!(checked(frame[..frame.len() - 3].to_vec()), frame);
+    }
+
+    #[test]
+    fn a_phone_that_attaches_again_hears_frames_from_0() {
+        let (mut network, mut out) = (Gprs::default(), VecDeque::new());
+        let connect = |network: &mut Gprs, out: &mut VecDeque<Vec<u8>>| {
+            network.hear(&unconfirmed(SIGNALS, &[GMM, 1, 2, 0xE5, 0xE0]), &[0; 6], out);
+            network.hear(&unconfirmed(SIGNALS, &[SM, 0x41, 5, 3, 3, 0, 0, 0, 2, 1, 0x21]), &[0; 6], out);
+        };
+        connect(&mut network, &mut out);
+        for _ in 0..480 { network.send(&[0x45; 20], &mut out); }
+        out.clear();
+        connect(&mut network, &mut out);
+        network.send(&[0x45; 20], &mut out);
+        let numbers: Vec<_> = out.iter().map(|f| (f[0] & 0xF, (u16::from(f[1]) << 8 | u16::from(f[2])) >> 2 & 0x1FF)).collect();
+        assert_eq!(numbers, [(SIGNALS, 0), (SIGNALS, 1), (3, 0)]);
     }
 }
