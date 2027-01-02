@@ -78,6 +78,9 @@ impl SimState {
                 if value & 0x38 == 0x38 {
                     self.transmit.clear();
                     self.transmit_at = None;
+                    // The same strobe resets the RX FIFO \[M ngfxe: RAMCR b3..b5\]:
+                    // a command the driver abandons leaves no stale bytes for the next one.
+                    self.arrived.clear();
                 }
                 self.regs[4] = value;
             }
