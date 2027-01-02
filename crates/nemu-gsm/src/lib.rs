@@ -349,6 +349,13 @@ impl Cell {
         self.wanted = if tuned == Tuned::Broadcast { 0xFF } else { 0 };
     }
 
+    /// The phone leaves the CCCH for a moment and then tunes to it again. It would miss a call in between.
+    pub fn look_away(&mut self, now: Time) {
+        if self.tuned == Tuned::Common {
+            self.tune(now, Tuned::Nothing);
+        }
+    }
+
     /// The phone wants these parts of the system information again, while it listens to the
     /// CCCH: a bit for each group of 51 frames in 8, the highest for the first.
     pub fn want_broadcast(&mut self, groups: u8) {

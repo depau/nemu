@@ -383,6 +383,17 @@ fn a_phone_that_does_not_come_is_left_alone() {
 }
 
 #[test]
+fn a_phone_that_looks_away_is_called_when_it_is_back() {
+    let mut d = Data::new();
+    d.connect();
+    d.p.cell.send_packet(&[1; 40]);
+    d.p.cell.look_away(d.p.now);
+    assert_eq!(d.p.listen(434), []);
+    d.p.cell.tune(d.p.now, Tuned::Common);
+    assert!(!d.p.listen(434).is_empty());
+}
+
+#[test]
 fn a_phone_that_wants_to_send_a_lot_can_do_it_once_in_each_visit() {
     // it names itself, and sends all it has
     let sends = |packets: &mut packet::Packets| {

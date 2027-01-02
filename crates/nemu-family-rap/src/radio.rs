@@ -236,11 +236,12 @@ impl Radio {
                 Some((at, self.information(at, group)))
             }
             (0x11, [_, _, _, _, _, _, high, low, ..]) if [*high, *low] == ARFCN.to_be_bytes() => Some(self.sync(time)),
-            // the phone stays where it is, and looks at the block in between
+            // the phone looks at the block in between, and goes back
             (0x02, [_, _, _, _, _, _, _, _, BCCH, _, _, _, toggle, _, a, b, ..]) if toggle & TIMED != 0 => {
                 let start = self.start_of(time, u16::from_be_bytes([*a, *b]));
                 let (at, group) = self.information_at(start, u16::from_be_bytes([*a, *b]));
                 self.failed.push_back((at, INFORMATION | group));
+                self.cell.look_away(time);
                 Some((start * self.cycles, to_phone(0x89, &[toggle >> 6 & 1])))
             }
             (0x02, [_, _, _, _, _, _, _, _, channel, _, _, _, toggle, _, a, b, ..]) => {
