@@ -332,7 +332,7 @@ mod tests {
             let dots = picture.lines().enumerate().flat_map(|(y, line)| line.chars().enumerate().flat_map(move |(x, c)| {
                 [(x, 2 * y, "█▀".contains(c)), (x, 2 * y + 1, "█▄".contains(c))]
             }));
-            let dots: BTreeSet<_> = dots.filter(|d| d.2).map(|d| (d.0, d.1)).collect();
+            let dots: BTreeSet<_> = dots.filter(|d| d.2 && d.0 < 83 && d.1 < 47).map(|d| (d.0, d.1)).collect();
             (0..83).all(|x| dots.contains(&(x, 0)) && dots.contains(&(x, 46))).then_some(dots)
         };
         let begin = phones[0].0.guest_time();

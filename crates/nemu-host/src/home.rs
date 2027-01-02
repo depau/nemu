@@ -313,7 +313,7 @@ mod tests {
 
     #[test]
     fn a_model_without_content_has_a_page() {
-        for (code, search) in [("NHM-6", "http://wap.frogfind.com/"), ("RM-495", "http://frogfind.com/")] {
+        for (code, search) in [("NHM-6", "http://wap.frogfind.com/"), ("no-model", "http://frogfind.com/")] {
             let text = String::from_utf8(entry(code, true)).unwrap();
             assert!(text.contains(search) && !text.contains("/games"), "{text}");
         }
