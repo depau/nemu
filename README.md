@@ -24,7 +24,7 @@ Targets:
 | **Nokia 5130 XpressMusic** (RM-495, BB5) | 2009 | Series 40 5th Ed. FP1 | RAPS V3.03: ARM926EJ-S, DSP in RAPS | Boots with calls, messages, internet, Bluetooth, games, sound, music keys and radio |
 | **Nokia 5300 XpressMusic** (RM-146, BB5) | 2006 | Series 40 3rd Ed. | RAPGSM V1.1: ARM9, DSP in RAPGSM | Boots with calls, messages, internet, Bluetooth, sound, camera, slider, music keys and radio |
 | **Nokia 5310 XpressMusic** (RM-303, BB5) | 2007 | Series 40 5th Ed. | RAPS V3.01: ARM926EJ-S, DSP in RAPS | Boots with calls, messages, internet, Bluetooth, sound, camera, music keys and radio. Restarts after a video recording |
-| **Nokia 6300** (RM-217, BB5) | 2007 | Series 40 3rd Ed. | RAPGSM v1.1: ARM926EJ-S, DSP in RAPGSM | Boots with calls, messages, internet, Bluetooth, sound, camera, video and radio |
+| **Nokia 6300** (RM-217, BB5) | 2007 | Series 40 3rd Ed. FP2 | RAPGSM v1.1: ARM926EJ-S, DSP in RAPGSM | Boots with calls, messages, internet, Bluetooth, sound, camera, video and radio |
 
 Core idea: **one emulator, phones as data** (memory maps, LCD geometry, keypad matrices, ADC defaults, firmware entry points per model profile), Rust implementation, high-fidelity Android haptics (physical-feeling button clicks; firmware-driven vibration rendered faithfully).
 

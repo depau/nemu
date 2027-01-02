@@ -37,6 +37,10 @@ Five videos after each other were recorded without a restart, unlike on the [531
 
 The table is at 0xF0D70D3C, 21 entries of 16 bytes; the results start at 0xD838D268, 0 = passed, 3 = not run. Only `ST_TAHVOINT_TEST` fails, as on the 2700 and the 5300. Without the radio, `ST_RADIO_TEST` fails as well [H: runs].
 
+## Other versions
+
+6.60 and 7.21 run with the same profile: home screen, a call from a 2700, and a photo that the gallery shows [H: runs]. Addresses in these notes are those of 07.30.
+
 ## Not known
 
 - The module of the camera in a real 6300. The firmware knows 19 (0xF0D978D8) and takes any other as it is; Nemu has its own.

@@ -2237,16 +2237,31 @@
       ]
     },
     "RM-217": {
-      "note": "Only pages to look at: the files there are too large or an archive that Nemu does not open. What was used in Nemu on 2027-01-02 is 7.30, out of the first one.",
-      "suggested": [],
+      "note": "Nemu is tested with 7.30, 7.21 and 6.60, 2027-01-02. 7.30 is the newest here and brings twelve designs at once. 7.21 speaks Russian, Bulgarian, Ukrainian and Romanian. Nemu opens both files as they are.",
+      "suggested": ["7.30", "7.21"],
       "versions": {
-        "7.30": {}
+        "7.30": {"date": "2009-05-07"},
+        "7.21": {"date": "2008-11-05"},
+        "6.60": {"date": "2008-05-21"}
       },
       "pages": [
-        {"address": "https://archive.org/details/nokia-phone-firmwares", "label": "Internet Archive: \"nokia_firmwares.zip\", 24 GB, no account", "note": "Looked at on 2027-01-02. In it are nokia_rm217__07.30.zip, 63 MB, and nokia_rm217__07.21.zip, 18 MB."},
-        {"address": "https://firmware.center/firmware/Nokia/6300%20(RM-217)/Flash%20Files", "label": "firmware.center: 06.60 as a RAR, no account", "note": "Looked at on 2027-01-02."}
+        {"address": "https://firmware.center/firmware/Nokia/6300%20(RM-217)/Flash%20Files", "label": "firmware.center: 6.60 as a RAR, 15 MB, no account", "note": "Looked at on 2027-01-02. Unpack \"RM-217 v.06.60 6300.rar\" first, with 7-Zip or \"unrar x\", then choose the three files in it. Nemu cannot read the .exe of 7.21 there."}
       ],
-      "sources": []
+      "sources": [
+        {
+          "address": "https://archive.org/download/nokia-phone-firmwares/nokia_firmwares.zip/{file}",
+          "label": "Internet Archive, no account",
+          "note": "Put there by somebody, looked at on 2027-01-02. One file out of a large archive, and slow. A program InstallerDU lies beside the firmware; Nemu leaves it out.",
+          "files": [
+            {"name": "nokia_rm217__07.30.zip", "size": 62749227, "crc": "db8fc2cb", "variants": [
+              {"version": "7.30", "languages": ["en", "de", "fr", "it", "nl", "es", "tr", "pt"]}
+            ]},
+            {"name": "nokia_rm217__07.21.zip", "size": 18258895, "crc": "d2cf7fd5", "variants": [
+              {"version": "7.21", "languages": ["en", "de", "ru", "bg", "uk", "ro"]}
+            ]}
+          ]
+        }
+      ]
     },
     "RM-303": {
       "note": "Suggested: Great Britain, red, which speaks eleven languages; Scandinavia; Central Europe; Russia and its neighbours; Arabic. Only 10.10 is known without an account. 0546966 and 0545809 were put into Nemu from this file on 2027-01-02, and the first was started; the files of all others were read, but not started.",
