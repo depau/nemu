@@ -96,7 +96,7 @@ val renderSkins = tasks.register("renderSkins") {
     val to = layout.buildDirectory.dir("skins")
     val script = file("render-skin.sh")
     val clipart = file("src/commonMain/composeResources/files/samples/clipart")
-    inputs.files(drawings.resolve("rm561.svg"), drawings.resolve("rm495.svg"), drawings.resolve("rm303.svg"), drawings.resolve("nhm5.svg"), drawings.resolve("nhm5-red.svg"), drawings.resolve("nhm2.svg"), drawings.resolve("nhm6.svg"), drawings.resolve("nsm3.svg"), drawings.resolve("rm146.svg"), drawings.resolve("rm146-closed.svg"), script)
+    inputs.files(drawings.resolve("rm561.svg"), drawings.resolve("rm495.svg"), drawings.resolve("rm303.svg"), drawings.resolve("rm217.svg"), drawings.resolve("nhm5.svg"), drawings.resolve("nhm5-red.svg"), drawings.resolve("nhm2.svg"), drawings.resolve("nhm6.svg"), drawings.resolve("nsm3.svg"), drawings.resolve("rm146.svg"), drawings.resolve("rm146-closed.svg"), script)
     inputs.dir(clipart)
     outputs.dir(to)
     outputs.cacheIf { true }
@@ -108,6 +108,7 @@ val renderSkins = tasks.register("renderSkins") {
         render("rm561.svg", "eu.depau.nemu.rm561-onyx", "RM-561", "2700 classic Onyx Black", "screen_glare")
         render("rm495.svg", "eu.depau.nemu.rm495-red", "RM-495", "5130 XpressMusic Red", "screen_glare")
         render("rm303.svg", "eu.depau.nemu.rm303-red", "RM-303", "5310 Black Red", "screen_glare")
+        render("rm217.svg", "eu.depau.nemu.rm217-silver", "RM-217", "6300 Silver Black", "screen_glare")
         render("rm146.svg", "eu.depau.nemu.rm146-red", "RM-146", "5300 White Red", "screen_glare", drawings.resolve("rm146-closed.svg").path)
         render("nhm5.svg", "eu.depau.nemu.nhm5-blue", "NHM-5", "3310 Dark Blue", "screen_frame")
         render("nhm5-red.svg", "eu.depau.nemu.nhm5-red", "NHM-5", "3310 Vesuvius Red", "screen_frame")

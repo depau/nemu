@@ -21,6 +21,7 @@ val BUILT_IN_SKINS = mapOf(
     "RM-561" to listOf("eu.depau.nemu.rm561-onyx"),
     "RM-495" to listOf("eu.depau.nemu.rm495-red"),
     "RM-303" to listOf("eu.depau.nemu.rm303-red"),
+    "RM-217" to listOf("eu.depau.nemu.rm217-silver"),
     "RM-146" to listOf("eu.depau.nemu.rm146-red"),
     "NHM-5" to listOf("eu.depau.nemu.nhm5-blue", "eu.depau.nemu.nhm5-red"),
     "NHM-2" to listOf("eu.depau.nemu.nhm2-blue"),
