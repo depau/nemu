@@ -1514,6 +1514,11 @@ impl RapMachine {
         self.dsp.lock().unwrap().requests.charger = on;
     }
 
+    /// Open a slide phone or close it. It starts closed; other phones have no slider.
+    pub fn set_slider(&mut self, open: bool) {
+        self.keypad.lock().unwrap().set_slider(open, &mut self.intc.lock().unwrap());
+    }
+
     /// Plug a headset in or pull it out. An input like a key press. Its own key is `headset` in [`RapMachine::set_key`].
     pub fn set_headset(&mut self, on: bool) {
         let (on, mut intc) = (on && self.board.headset, self.intc.lock().unwrap());
@@ -1637,6 +1642,7 @@ impl RapMachine {
             self.card_passed.set(self.guest_time() + self.board.hz.millis(CARD_PASSES));
         }
         self.keypad.lock().unwrap().set_card(card && !passes, &mut self.intc.lock().unwrap());
+        self.tearing.lock().unwrap().set_card(card, &mut self.intc.lock().unwrap());
     }
 
     /// Does the phone want pictures of the host's camera now? Never without a camera. It goes on

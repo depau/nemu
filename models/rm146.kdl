@@ -1,0 +1,127 @@
+// Nokia 5300 XpressMusic (RM-146). The format: README.md in this folder.
+//
+// "drawing" is Nokia's Service Schematics RM-174, RM-181 / RM-146, RM-147, version 1.0, 2006-08-14, with
+// the page; "manual" is the service manual of the same phones, level 3 and 4, 2007-03-15, and "guide" the
+// user guide of 2007. "mcusw 07.20" means read in the retail rm146__07.20.mcusw, "in a run" the same
+// program in Nemu. The measurements are in docs/re/rm146-notes.md.
+//
+// What the phone has and a profile cannot say yet:
+// - FM radio: TEA5761, device 3 on the CBUS (drawing, page 6; 07.20 reads its registers 1 and 4 in a run).
+//   `fm-radio` is another chip on another bus.
+// - Camera: 1280 x 960 in a run, behind a chip called HWA, D3300, on I2C (drawing, page 9).
+// - Infrared: GP2W1302YP on GenIO56 to 58 (drawing, page 5).
+// - Headset: on HookDet and HeadDet of Retu (drawing, page 3), but 07.20 has not listened to what
+//   `headset` does, in runs of 27 s.
+model "RM-146" format=1 family="rap" name="Nokia 5300 XpressMusic" {
+    component "firmware" {
+        program-va 0xF0100000 evidence="H"
+        fake-sim #true evidence="M"            // 07.20 gets to its home screen with it, in a run
+        started-after-ms 22000 evidence="M"    // 07.20 is at its first question after 21 s, in a run
+        // The sound code looks for its program in the boot loader's table of images, and stops without it.
+        loader-images "UPDAPP" evidence="H"    // mcusw 07.20, and in a run
+        lock-server 1 evidence="I"             // it asks at its start
+        synthetic-drm-key #false
+    }
+
+    // RAPGSM v1.1 (drawing, page 5).
+    component "cpu" {
+        clock-hz 235000000 evidence="I"  // the 2700's; the 5300's boot loader names 235.2 MHz
+        // 96 MHz. 07.20 accepts that, 112, 117.6, 121.6 and 124.8 MHz (0xF0A9D416), and stops at 0. Bit 0 of
+        // the first is "the clock is on", for infrared (0xF0A7D500). Which speed it really is, is not known.
+        clock-ratio 0x511 0x0 evidence="I"
+    }
+
+    // ---- Memory ----
+
+    // D3000, "COMBO 256M NOR + 128M SDRAM" in one case (drawing, page 5).
+    component "nor-flash" evidence="H" size=0x2000000 {
+        // 07.20 knows Samsung's 0x2204, 0x2208, 0x22FE and 0x2600 (0xF08A2918). Which one it is, is not known.
+        manufacturer-id 0x00EC evidence="M"
+        device-id 0x2204 evidence="I"
+        erase-block-size 0x20000 evidence="M"  // its parts begin at multiples of it
+        command-set "amd"                      // what its driver sends, in a run
+    }
+    // The drawing says 128 Mbit, 16 MB, and the program's own memory ends at 0xD8EC9240, within them. But with
+    // 16 MB it stops at once, for Nemu's boot loader lays out the memory in another way than Nokia's: 07.20 wants
+    // 0xECA000 bytes from a full megabyte on, and 256 KB for the DSP (0xF08B2806), next to its page tables.
+    component "sdram" size=0x2000000 evidence="I" {
+        base 0x18000000 evidence="H"  // in runs
+    }
+
+    // ---- Off-chip parts ----
+
+    // 240 x 320 (manual); DCS commands, in a run.
+    component "lcd" width=240 height=320 evidence="H" {
+        controller "mipi-dcs"
+        // Not known. 07.20 has 17 panels (0xF0D55940). Eight of them, xx 80 22 to xx 87 22, have the same start
+        // sequence, which is also that of any other panel.
+        panel-id 0x01 0x80 0x22 evidence="I"
+        byte-time-ns 100 evidence="I"  // the 2700's
+        tearing-pin 0x19               // TE, GenIO25 (drawing, page 5; mcusw 07.20, 0xF08A7DEA)
+    }
+
+    // Drawing, pages 7 and 9. ROW and COL are the other way round there: 07.20 drives COL0 to 3 (its table at
+    // 0xF0D7C6B0). All keys were pressed in a run and do what they should; "forward" and "rewind" do nothing
+    // on the home screen, and these two are from the drawing alone.
+    component "keypad" evidence="H" {
+        row-pins 0x27 0x28 0x29 0x2A
+        column-pins 0x20 0x21 0x22 0x23 0x24 0x25 0x26
+        keys \
+            "soft_left" "soft_right" "left"        "right" \
+            "centre"    "call"       "up"          "down" \
+            "7"         "2"          "3"           "8" \
+            "5"         "camera"     "1"           "6" \
+            "9"         "star"       "volume_up"   "hash" \
+            ""          "0"          "volume_down" "4" \
+            "forward"   "play"       "rewind"      "end"
+    }
+
+    // Hall sensor N2400, on GenIO44 (drawing, page 5). Low = closed: when the pin goes low, 07.20 offers to lock the
+    // keypad, and when it goes high it unlocks it, in a run, as the guide says of closing and opening. The
+    // drawing has it the other way round: "Slide open: 0V, Slide closed: 1.8V", for a test with a magnet.
+    component "slider" evidence="H" {
+        switch-pin 0x2C
+    }
+
+    // Retu 3.02 (drawing, page 3). It takes the place of AVILMA.
+    component "avilma" evidence="H" {
+        chip-id 0x0280 evidence="I"  // the 2700's; 07.20 is content with it
+        irq-pin 0x4A evidence="M"    // in a run
+        power-key "power"            // S2403 on PwrOnX (drawing, page 3); in a run it opens the profiles and switches off
+    }
+    // Tahvo 5.2 (drawing, page 4), in the place of BETTY. Its PWM300 dims the display's light and GenOut3 switches
+    // that of the keys; 07.20 writes the registers that the 2700 does.
+    component "betty" evidence="H" {
+        chip-id 0x0B00 evidence="I"  // the 2700's; 07.20 is content with it
+        irq-pin 0x4B evidence="M"    // in a run
+    }
+
+    // BL-5B (manual).
+    component "battery" evidence="M" {
+        // The 2700's: 3.73, 3.76, 3.81 and 3.90 V. In a run 07.20 shows one to four bars for them.
+        voltage-adc 506
+        lower-voltage-adc 440 451 471
+        // 75 kOhm in the battery, against 120 kOhm at 2.5 V (R2201; drawing, page 3). 07.20 makes 830 mAh of it
+        // (0xF0A73F6A), and the battery has 820 to 890.
+        type-adc 729 evidence="H"
+        // 25 degrees: an NTC of 47 kOhm, R2417, against 100 kOhm, R2200 (drawing, page 3).
+        temperature-adc 327 evidence="M"
+    }
+
+    // BlueCore4, "BC4-ROM1.0RDL" (drawing, page 6), on the pins of the 2700's BCM2048 (page 5).
+    component "bcm2048" evidence="H" {
+        manufacturer-id 0x0A          // CSR: 07.20 then speaks to it in CSR's way (0xF01BE8B8)
+        version-id 0x12 evidence="I"  // the 2700's
+        reset-pin 0x40
+        host-wake-pin 0x43
+        cts-pin 0x45
+    }
+
+    // microSD. "SD_PUSH", GenIO6 (drawing, page 5); high = card in, and the gallery shows it (mcusw 07.20,
+    // 0xF093C894, and in a run).
+    component "card-slot" evidence="H" {
+        detect-pin 0x06
+    }
+    component "vibra" evidence="M"  // M2100 on VibraP and VibraN of Retu (drawing, page 3)
+    component "usb" evidence="H"    // Tahvo's D+ and D- (drawing, page 4); the controller is the 2700's (mcusw 07.20, 0xF0A88FAC)
+}

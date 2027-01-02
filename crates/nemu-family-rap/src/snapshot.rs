@@ -246,6 +246,7 @@ impl Snapshot {
         *machine.udc.lock().unwrap() = self.udc.clone();
         *machine.pins.lock().unwrap() = self.pins.clone();
         *machine.tearing.lock().unwrap() = self.tearing.clone();
+        machine.tearing.lock().unwrap().card = self.board.card_on_bank_0.unwrap_or(0);
         machine.charging.set(self.charging);
         machine.irq_count = self.irq_count;
         machine.synthetic_drm_key = self.synthetic_drm_key;

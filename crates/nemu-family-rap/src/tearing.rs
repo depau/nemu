@@ -1,5 +1,5 @@
-//! GPIO bank 0 (pins 0 to 0x1F) with the only pin that nemu knows there: the tearing signal of the
-//! display, a pulse each time the panel begins to show its memory anew.
+//! GPIO bank 0 (pins 0 to 0x1F) with the pins that nemu knows there: the tearing signal of the
+//! display, a pulse each time the panel begins to show its memory anew, and in some phones the switch of the card slot.
 //!
 //! The firmware switches the pin's interrupt on for a single pulse, before pictures that change often, such as
 //! those of the camera: "LCD Driver: Update - tearing: 1" (mcusw 09.98). It starts the transfer
@@ -7,10 +7,15 @@
 //!
 //! | PA | Meaning \[M\] |
 //! |---|---|
+//! | `0x20031D48` | input levels |
 //! | `0x20031D4C` | mask, only stored \[I\] |
 //! | `0x20031D50`, `0x20031D54` | enable, disable pin interrupts |
 //! | `0x20031D60` | drop the interrupts of these pins |
+//! | `0x20031D74`, `0x20031D78` | interrupt on high, on low |
 //! | `0x20031D7C` | number of a pin with an interrupt, 0xFFFFFFFF = none |
+//!
+//! The card's switch is high while a card is in, as in [`crate::keypad`]. The 5300's 07.20 reads it at 0xF093C894 and
+//! then waits for the other level \[M\].
 
 use std::sync::{Arc, Mutex};
 
@@ -19,10 +24,13 @@ use nemu_core::{Component, Width};
 use crate::{gpio, intc::IntcState, note, Board, MmioLog, TimersState};
 
 pub(crate) const BASE: u32 = 0x2003_1D40;
+const LEVEL: u32 = 0x08;
 const MASK: u32 = 0x0C;
 const ENABLE: u32 = 0x10;
 const DISABLE: u32 = 0x14;
 const CLEAR: u32 = 0x20;
+const ON_HIGH: u32 = 0x34;
+const ON_LOW: u32 = 0x38;
 const PENDING: u32 = 0x3C;
 /// Pulses in a second \[I\], as most panels do.
 const RATE: u64 = 60;
@@ -37,12 +45,25 @@ pub(crate) struct TearingState {
     pending: u32,
     /// The next pulse that counts; `u64::MAX` = nobody waits.
     next: u64,
+    // Not in snapshots, for their format is fixed. One that is opened has no card in, and the firmware then looks at the
+    // switch once.
+    /// The card's switch, as a bit, or 0.
+    #[serde(skip)]
+    pub card: u32,
+    #[serde(skip)]
+    card_in: bool,
+    #[serde(skip, default = "all")]
+    on_high: u32,
+}
+
+fn all() -> u32 {
+    u32::MAX
 }
 
 impl TearingState {
     pub fn new(board: &Board) -> Self {
         let pin = board.panel.tearing_pin.map(|pin| (1 << pin, gpio::line(pin)));
-        TearingState { pin, period: board.hz.0 / RATE, mask: 0, enabled: 0, pending: 0, next: u64::MAX }
+        TearingState { pin, period: board.hz.0 / RATE, mask: 0, enabled: 0, pending: 0, next: u64::MAX, card: board.card_on_bank_0.unwrap_or(0), card_in: false, on_high: all() }
     }
 
     pub fn poll(&mut self, now: u64, intc: &mut IntcState) {
@@ -59,9 +80,27 @@ impl TearingState {
         self.next = if waits { (now / self.period + 1) * self.period } else { u64::MAX };
     }
 
+    fn level(&self) -> u32 {
+        if self.card_in { self.card } else { 0 }
+    }
+
+    /// The pins with an interrupt.
+    fn interrupts(&self) -> u32 {
+        (self.pending | !(self.level() ^ self.on_high) & self.card) & self.enabled
+    }
+
+    /// Put a memory card in or take it out.
+    pub fn set_card(&mut self, card: bool, intc: &mut IntcState) {
+        self.card_in = card;
+        self.update_irq(intc);
+    }
+
     fn update_irq(&self, intc: &mut IntcState) {
-        if let Some((pin, line)) = self.pin {
-            intc.set_line(line, self.pending & self.enabled & pin != 0);
+        let pins = self.interrupts();
+        let card = (self.card != 0).then(|| (self.card, gpio::line(self.card.trailing_zeros())));
+        for (_, line) in self.pin.into_iter().chain(card) {
+            let on = self.pin.into_iter().chain(card).any(|(pin, other)| other == line && pins & pin != 0);
+            intc.set_line(line, on);
         }
     }
 }
@@ -78,8 +117,14 @@ impl Component for Tearing {
     fn read(&mut self, offset: u32, _: Width) -> u32 {
         let s = self.state.lock().unwrap();
         match offset {
+            LEVEL => {
+                if s.card == 0 {
+                    note(&self.log, BASE + offset, false, 0, "gpio-0");
+                }
+                s.level()
+            }
             MASK => s.mask,
-            PENDING => match s.pending & s.enabled {
+            PENDING => match s.interrupts() {
                 0 => u32::MAX,
                 pins => pins.trailing_zeros(),
             },
@@ -97,12 +142,14 @@ impl Component for Tearing {
             ENABLE => s.enabled |= value,
             DISABLE => s.enabled &= !value,
             CLEAR => s.pending &= !value,
+            ON_HIGH if s.card != 0 => s.on_high |= value,
+            ON_LOW if s.card != 0 => s.on_high &= !value,
             _ => note(&self.log, BASE + offset, true, value, "gpio-0"),
         }
         if [ENABLE, DISABLE, CLEAR].contains(&offset) {
             s.wait(self.timers.lock().unwrap().now);
-            s.update_irq(&mut self.intc.lock().unwrap());
         }
+        s.update_irq(&mut self.intc.lock().unwrap());
     }
 
     fn name(&self) -> &str {
@@ -113,6 +160,28 @@ impl Component for Tearing {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::intc::RapIntc;
+
+    /// As 0xF093C894 in the 5300's 07.20: read the level, and wait for the other one.
+    #[test]
+    fn the_card_switch_reports_both_changes() {
+        const PIN: u32 = 1 << 6;
+        const LINE: u32 = 210;
+        let board = Board::load(nemu_profile::RM146).unwrap();
+        let (state, intc) = (Arc::new(Mutex::new(TearingState::new(&board))), Arc::new(Mutex::new(IntcState::default())));
+        let mut t = Tearing { state: state.clone(), timers: Default::default(), intc: intc.clone(), log: Default::default() };
+        RapIntc::new(intc.clone(), &MmioLog::default()).write(0x0C, LINE, Width::Word);
+        let pending = || intc.lock().unwrap().pending();
+        t.write(ON_HIGH, PIN, Width::Word);
+        t.write(ENABLE, PIN, Width::Word);
+        assert_eq!((t.read(LEVEL, Width::Word), pending()), (0, None));
+        for (card, next) in [(true, ON_LOW), (false, ON_HIGH)] {
+            state.lock().unwrap().set_card(card, &mut intc.lock().unwrap());
+            assert_eq!((t.read(LEVEL, Width::Word) != 0, pending(), t.read(PENDING, Width::Word)), (card, Some(LINE), 6));
+            t.write(next, PIN, Width::Word);
+            assert_eq!(pending(), None);
+        }
+    }
 
     #[test]
     fn a_pulse_comes_only_while_the_firmware_waits_for_one() {

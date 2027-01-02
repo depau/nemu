@@ -20,9 +20,9 @@ const PAGE: u32 = 0x1000;
 pub const FIRMWARE_PARTS: [(&str, &str); 3] = [("Program", ".mcusw"), ("Languages", ".ppm_…"), ("Content", ".image_…")];
 
 /// The components that a profile of this family can have.
-const COMPONENTS: [&str; 19] = [
+const COMPONENTS: [&str; 20] = [
     "firmware", "cpu", "nor-flash", "sdram", "lcd", "keypad", "avilma", "betty", "battery", "i2c-chip", "stw5210", "tlv320dac33", "bcm2048", "fm-radio", "headset", "vibra",
-    "usb", "card-slot", "camera",
+    "usb", "card-slot", "slider", "camera",
 ];
 
 /// The clock of the CPU, at one instruction for each cycle \[I\]. Guest time is counted in its
@@ -207,6 +207,10 @@ pub struct Board {
     pub(crate) ram: (u32, u32),
     pub(crate) panel: Panel,
     pub(crate) matrix: Matrix,
+    /// The switch of the card slot if it hangs on GPIO bank 0, as a bit of it. Otherwise it is in `matrix`.
+    pub(crate) card_on_bank_0: Option<u32>,
+    /// The pin that is high while a slide phone is open, as a bit of GPIO bank 1.
+    pub(crate) slider: Option<u32>,
     /// The names of the keys in the matrix, by column, then row; empty where there is none.
     pub(crate) keys: Vec<String>,
     pub(crate) power_key: String,
@@ -333,18 +337,28 @@ impl Board {
         let count = keys.len();
         c.finish()?;
         let mut card_rests_high = false;
-        let card = match p.find("card-slot") {
+        let (mut card, mut card_on_bank_0) = (None, None);
+        if let Some(mut c) = p.find("card-slot") {
+            let line = c.line_of("detect-pin");
+            card_rests_high = c.has("rests-high") && c.flag("rests-high")?;
+            let pin = c.number("detect-pin", 0..=0x3F)?;
+            c.finish()?;
+            if Some(pin) == tearing_pin {
+                return error(line, "the card slot and the tearing signal must have different pins");
+            }
+            *if pin < 0x20 { &mut card_on_bank_0 } else { &mut card } = Some(1 << (pin % 0x20));
+        }
+        let slider = match p.find("slider") {
             Some(mut c) => {
-                card_rests_high = c.has("rests-high") && c.flag("rests-high")?;
-                let pin = 1 << (c.number("detect-pin", 0x20..=0x3F)? - 0x20);
+                let pin = 1 << (c.number("switch-pin", 0x20..=0x3F)? - 0x20);
                 c.finish()?;
                 Some(pin)
             }
             None => None,
         };
-        pins.extend(card);
+        pins.extend(card.iter().chain(&slider));
         if pins.iter().fold(0u32, |all, pin| all | pin).count_ones() as usize != pins.len() {
-            return error(line, "the pins of the rows, the columns and the card slot must all be different");
+            return error(line, "the pins of the rows, the columns, the card slot and the slider must all be different");
         }
 
         let mut c = p.take("avilma")?;
@@ -476,6 +490,8 @@ impl Board {
             ram,
             panel,
             matrix: Matrix { rows, columns, card },
+            card_on_bank_0,
+            slider,
             keys,
             power_key,
             power: PowerChips { ids: chip_ids, irqs, battery, battery_levels },
@@ -517,7 +533,7 @@ impl Board {
     }
 
     pub fn card_slot(&self) -> bool {
-        self.matrix.card.is_some()
+        self.matrix.card.or(self.card_on_bank_0).is_some()
     }
 
     pub fn bluetooth(&self) -> bool {

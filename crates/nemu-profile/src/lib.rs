@@ -30,14 +30,16 @@ pub const NSM3: &str = include_str!("../../../models/nsm3.kdl");
 pub const RM495: &str = include_str!("../../../models/rm495.kdl");
 /// Nokia 5310 XpressMusic.
 pub const RM303: &str = include_str!("../../../models/rm303.kdl");
+/// Nokia 5300 XpressMusic. Not in [`MODELS`]: it does not work well enough yet to be offered.
+pub const RM146: &str = include_str!("../../../models/rm146.kdl");
 /// Nokia 2700 classic.
 pub const RM561: &str = include_str!("../../../models/rm561.kdl");
 
 /// The keys that a phone can have, by what they mean. Skins use the same names.
-pub const KEYS: [&str; 29] = [
+pub const KEYS: [&str; 30] = [
     "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "star", "hash", "up", "down", "left", "right", "centre",
     "soft_left", "soft_right", "call", "end", "menu", "clear", "power",
-    "volume_up", "volume_down", "play", "forward", "rewind",
+    "volume_up", "volume_down", "play", "forward", "rewind", "camera",
 ];
 
 /// The version of the format, `format` of a model.
@@ -507,7 +509,7 @@ mod tests {
 
     #[test]
     fn our_profiles_are_real_kdl() {
-        for source in MODELS {
+        for source in MODELS.into_iter().chain([RM146]) {
             Profile::load(source).unwrap();
             ::kdl::KdlDocument::parse(source).unwrap();
         }

@@ -31,6 +31,9 @@
 //! interrupt has to be over at once \[H, probe\]: so it is stored when the pin goes low. The other inputs of the bank read low.
 //!
 //! The converter's pin ([`crate::converter`]) is stored in the same way.
+//!
+//! The switch of a slide phone is high while the phone is open. The firmware waits for the other level each time
+//! (0xF096B1F8 in the 5300's 07.20), as it does for the card.
 
 use std::sync::{Arc, Mutex};
 
@@ -83,13 +86,16 @@ const FALLEN: u32 = u32::MAX - 1;
 /// The same, for the switch of the headset socket, and for that pin while the socket is empty.
 const SOCKET: u32 = u32::MAX - 4;
 const EMPTY: u32 = u32::MAX - 5;
+/// The same, for the pin of the slider, and for that pin while the phone is open.
+const SLIDER: u32 = u32::MAX - 2;
+const OPEN: u32 = u32::MAX - 3;
 
 impl KeypadState {
     pub(crate) fn new(board: &Board) -> Self {
         let matrix = board.matrix.clone();
         let mut lines = Vec::<(u32, u32)>::new();
         let tuner = board.tuner.map_or(0, |t| t.pin);
-        for pin in matrix.columns.iter().chain(&matrix.card).chain(Some(&tuner).filter(|t| **t != 0)) {
+        for pin in matrix.columns.iter().chain(&matrix.card).chain(&board.slider).chain(Some(&tuner).filter(|t| **t != 0)) {
             let line = gpio::line(0x20 + pin.trailing_zeros());
             match lines.iter_mut().find(|l| l.0 == line) {
                 Some((_, pins)) => *pins |= pin,
@@ -99,6 +105,9 @@ impl KeypadState {
         if let Some(converter) = board.converter {
             lines.push((gpio::line(0x20 + converter.pin.trailing_zeros()), converter.pin));
             lines.extend([(LOW, 0), (FALLEN, 0)]);
+        }
+        if let Some(slider) = board.slider {
+            lines.extend([(SLIDER, slider), (OPEN, 0)]);
         }
         let mut state = KeypadState { matrix, lines, outputs: 0, inputs: 0, pressed: 0, mask: 0, irq_enabled: 0, irq_on_high: 0, card: false, tuner: (tuner, false, false) };
         state.add_socket(board.headset_pin);
@@ -126,7 +135,7 @@ impl KeypadState {
 
     fn levels(&self) -> u32 {
         let low = !self.inputs & !self.outputs;
-        let card = self.matrix.card.filter(|_| self.card).unwrap_or(0) | if self.tuner.1 { 0 } else { self.tuner.0 } | self.entry(EMPTY);
+        let card = self.matrix.card.filter(|_| self.card).unwrap_or(0) | if self.tuner.1 { 0 } else { self.tuner.0 } | self.entry(EMPTY) | self.entry(OPEN);
         let rows = &self.matrix.rows;
         self.matrix.columns.iter().enumerate().fold(card, |levels, (c, column)| {
             let connected = rows.iter().enumerate().any(|(r, row)| self.pressed >> (c * rows.len() + r) & 1 != 0 && low & row != 0);
@@ -135,7 +144,7 @@ impl KeypadState {
     }
 
     fn pending(&self) -> u32 {
-        let levels = self.matrix.columns.iter().chain(&self.matrix.card).fold(self.entry(SOCKET), |all, pin| all | pin);
+        let levels = self.matrix.columns.iter().chain(&self.matrix.card).fold(self.entry(SOCKET) | self.entry(SLIDER), |all, pin| all | pin);
         let stored = if self.tuner.2 { self.tuner.0 } else { 0 } | self.entry(FALLEN);
         (!(self.levels() ^ self.irq_on_high) & levels | stored) & self.irq_enabled
     }
@@ -149,6 +158,13 @@ impl KeypadState {
     /// Put a memory card in or take it out.
     pub(crate) fn set_card(&mut self, card: bool, intc: &mut IntcState) {
         self.card = card;
+        self.update_irq(intc);
+    }
+
+    /// Open a slide phone, or close it, as it is after the start.
+    pub(crate) fn set_slider(&mut self, open: bool, intc: &mut IntcState) {
+        let pin = if open { self.entry(SLIDER) } else { 0 };
+        self.lines.iter_mut().filter(|l| l.0 == OPEN).for_each(|l| l.1 = pin);
         self.update_irq(intc);
     }
 
@@ -367,6 +383,30 @@ mod tests {
             state.lock().unwrap().set_plug(plug, &mut intc.lock().unwrap());
             assert_eq!((pending(), k.read(PENDING, Width::Word)), (Some(IRQ), 12));
             write(&mut k, next, SWITCH);
+            assert_eq!(pending(), None);
+        }
+    }
+
+    /// As the 5300's 07.20 does it at 0xF096B1F8: read the level and wait for the other one.
+    #[test]
+    fn a_slider_starts_closed_and_reports_both_changes() {
+        const PIN: u32 = 1 << 12;
+        let mut k = keypad();
+        let state = Arc::new(Mutex::new(KeypadState::new(&Board::load(nemu_profile::RM146).unwrap())));
+        k.state = state.clone();
+        let intc = k.intc.clone();
+        RapIntc::new(intc.clone(), &MmioLog::default()).write(0x0C, IRQ, Width::Word);
+        let pending = || intc.lock().unwrap().pending();
+        assert_eq!(k.read(LEVEL, Width::Word) & PIN, 0);
+        write(&mut k, IRQ_ON_HIGH, PIN);
+        write(&mut k, IRQ_ENABLE, PIN);
+        assert_eq!(pending(), None);
+        for (open, next) in [(true, IRQ_ON_LOW), (false, IRQ_ON_HIGH)] {
+            state.lock().unwrap().set_slider(open, &mut intc.lock().unwrap());
+            assert_eq!(pending(), Some(IRQ));
+            assert_eq!(k.read(PENDING, Width::Word), 12);
+            assert_eq!(k.read(LEVEL, Width::Word) & PIN != 0, open);
+            write(&mut k, next, PIN);
             assert_eq!(pending(), None);
         }
     }
