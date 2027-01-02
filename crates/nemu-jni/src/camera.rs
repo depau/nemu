@@ -377,6 +377,13 @@ mod camera_of {
     /// The default camera, in the size nearest what the phone wants: index 0, which each system
     /// opens first and which the device's own "back" camera would be.
     pub(super) fn open() -> Result<Sees, NokhwaError> {
+        // macOS asks its user only when the app itself asks for the camera, and nokhwa does not: without
+        // this the camera stays closed and the user is never asked. The next try opens it once allowed.
+        #[cfg(target_os = "macos")]
+        if !nokhwa::nokhwa_check() {
+            nokhwa::nokhwa_initialize(|_| {});
+            return Err(NokhwaError::GeneralError("the camera is not allowed".into()));
+        }
         let mut camera = Camera::new(
             CameraIndex::Index(0),
             RequestedFormat::with_formats(
