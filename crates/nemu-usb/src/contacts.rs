@@ -106,6 +106,11 @@ pub enum Refusal {
     Number,
 }
 
+/// Messages that leave the phonebook as it is.
+pub(crate) fn only_reads(kind: u8) -> bool {
+    matches!(kind, COUNT | READ)
+}
+
 pub(crate) enum Next {
     Send(u8, Vec<u8>),
     /// What was found, or the place that was written.

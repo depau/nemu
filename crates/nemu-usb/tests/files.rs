@@ -5,10 +5,12 @@ use std::io::{Cursor, Write};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use nemu_usb::files::{Client, Entry, Error, Outcome, Phone, Place, Reply, Request, Store, Time};
+use nemu_usb::files::{only_reads, Client, Entry, Error, Outcome, Phone, Place, Reply, Request, Store, Time};
+use nemu_usb::phonet::Function;
 use nemu_usb::{Finished, Link, Status, Transfer};
 
-/// The Phonet function of the 2700 between two others: (type, content).
+/// The Phonet function of the 2700 between two others: (type, content). The 5130 and the 2730
+/// have the same configuration, byte for byte.
 const PARTS: [(u8, &[u8]); 11] = [
     (4, &[10, 0, 2, 10, 0, 0, 0]),
     (5, &[0x87, 2, 64, 0, 0]),
@@ -40,10 +42,6 @@ struct Server {
 impl Link for Server {
     fn submit(&mut self, transfer: Transfer) {
         self.waiting.push(transfer);
-    }
-
-    fn cancel(&mut self, _: u64) -> bool {
-        unreachable!()
     }
 }
 
@@ -89,7 +87,8 @@ impl Server {
             0x5E => {
                 let number = |at: usize| u32::from_be_bytes(content[at..at + 4].try_into().unwrap()) as usize;
                 let file = self.files[self.open.as_ref().unwrap()].0.as_ref().unwrap();
-                let part = &file[number(6)..file.len().min(number(6) + number(10))];
+                // less than asked for, as a phone may do
+                let part = &file[number(6)..file.len().min(number(6) + number(10).min(3000))];
                 let status = if part.is_empty() { 0x10 } else { 0 };
                 answers.push([&[status, 0], &(part.len() as u32).to_be_bytes()[..], part, &[0x55; 3]].concat());
             }
@@ -174,6 +173,7 @@ impl Bench {
             ("b:/secret", None, true),
             ("b:/secret/y", Some(vec![3; 3]), false),
             ("b:/trip", None, false),
+            ("b:/..", Some(vec![4; 3]), false),
             ("b:/trip/z", Some((0..20_000u32).map(|i| i as u8).collect()), false),
         ] {
             server.files.insert(path.into(), (content, hidden));
@@ -384,6 +384,50 @@ fn a_phone_that_does_not_answer_fails_one_request_only() {
     b.step();
     let left = b.files.close();
     assert!(left.len() == 2 && left.iter().all(|o| matches!(o.1, Err(Error::Gone))));
+}
+
+#[test]
+fn phonet_is_found_wherever_a_model_has_it() {
+    let found = Function::find(PARTS.into_iter());
+    assert_eq!(found, Some(Function { control: 11, data: 12, alternate: 1, to_phone: 0x08, from_phone: 0x88, packet: 64 }));
+    // the 6303 classic, between its AT commands and the first of OBEX
+    let other: [(u8, &[u8]); 15] = [
+        (4, &[1, 0, 1, 2, 2, 1, 0]),
+        (0x24, &[6, 1, 2]),
+        (5, &[0x81, 3, 64, 0, 32]),
+        (4, &[2, 0, 2, 10, 0, 0, 0]),
+        (5, &[0x82, 2, 64, 0, 0]),
+        (5, &[0x02, 2, 64, 0, 0]),
+        (4, &[3, 0, 0, 2, 0xFE, 0, 0]),
+        (0x24, &[6, 3, 4]),
+        (4, &[4, 0, 0, 10, 0, 0, 0]),
+        (4, &[4, 1, 2, 10, 0, 0, 0]),
+        (5, &[0x83, 2, 64, 0, 0]),
+        (5, &[0x03, 2, 64, 0, 0]),
+        (4, &[5, 0, 0, 2, 11, 0, 0]),
+        (0x24, &[6, 5, 6]),
+        (4, &[6, 0, 0, 10, 0, 0, 0]),
+    ];
+    let found = Function::find(other.into_iter());
+    assert_eq!(found, Some(Function { control: 3, data: 4, alternate: 1, to_phone: 0x03, from_phone: 0x83, packet: 64 }));
+}
+
+#[test]
+fn only_known_messages_count_as_reading() {
+    let frame = |resource: u8, kind: u8, content: &[u8]| {
+        [&[0x1B, 0, 0x0C, resource, 0, content.len() as u8 + 4, 0, 1, 9, kind], content].concat()
+    };
+    let allowed = |resource: u8, content: &[u8]| (0..=255).filter(|&kind| only_reads(&frame(resource, kind, content))).collect::<Vec<u8>>();
+    assert_eq!(allowed(0x6D, &[0, 2, 0, 0]), [0x5E, 0x68, 0x72, 0x74]);
+    assert_eq!(allowed(0x6D, &[0x11, 2, 0, 0]), [0x5E, 0x68, 0x74], "not to open a file for writing");
+    assert_eq!(allowed(0x03, &[0; 9]), [0x03, 0x07]);
+    // the clock, text messages and all the others
+    for resource in (0..=255).filter(|r| ![0x03, 0x6D].contains(r)) {
+        assert_eq!(allowed(resource, &[0, 2]), []);
+    }
+    // a second message behind the first one
+    let list = frame(0x6D, 0x68, &[0, 2]);
+    assert!(only_reads(&list) && !only_reads(&[&list[..], &frame(0x6D, 0x62, &[0, 2])].concat()) && !only_reads(&list[..11]) && !only_reads(&[]));
 }
 
 #[test]

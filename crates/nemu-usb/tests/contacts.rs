@@ -36,10 +36,6 @@ impl Link for Book {
     fn submit(&mut self, transfer: Transfer) {
         self.waiting.push(transfer);
     }
-
-    fn cancel(&mut self, _: u64) -> bool {
-        unreachable!()
-    }
 }
 
 impl Book {

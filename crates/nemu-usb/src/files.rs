@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::contacts::{self, Next};
-use crate::phonet::{Broken, Message, Phonet};
+use crate::phonet::{self, Broken, Message, Phonet};
 use crate::{Finished, Link};
 
 const FILES: u8 = 0x6D;
@@ -50,6 +50,9 @@ const DELETE_FOLDER: u8 = 0x6A;
 const LOOK: u8 = 0x6C;
 const OPEN: u8 = 0x72;
 const CLOSE: u8 = 0x74;
+
+/// How to [`OPEN`] a file that must not change.
+const TO_READ: [u8; 2] = [0, 2];
 
 // status
 const OK: u8 = 0;
@@ -316,6 +319,17 @@ fn largest_png(icon: &[u8]) -> Option<&[u8]> {
     pictures.max_by_key(|p| p.0).map(|p| p.1)
 }
 
+/// Does this message to the phone only read, whatever asked for it? A list of what does, so
+/// what is not known does not. Real phones get nothing else.
+pub fn only_reads(frame: &[u8]) -> bool {
+    match phonet::sent(frame) {
+        Some((FILES, LIST | READ | CLOSE, _)) => true,
+        Some((FILES, OPEN, content)) => content.starts_with(&TO_READ),
+        Some((contacts::PHONEBOOK, kind, _)) => contacts::only_reads(kind),
+        _ => false,
+    }
+}
+
 fn error(status: u8) -> Error {
     match status {
         EXISTS => Error::Exists,
@@ -460,7 +474,7 @@ impl Client {
             Step::Free => (LOOK, place.encode("")),
             Step::List(_) => (LIST, place.encode("/*")),
             Step::Open => {
-                let mode = if job.request.changes() { [0x11, 2] } else { [0, 2] };
+                let mode = if job.request.changes() { [0x11, 2] } else { TO_READ };
                 (OPEN, [&mode, &place.encode("")[..]].concat())
             }
             Step::Change | Step::Remove(_) => {
@@ -632,8 +646,10 @@ impl Client {
             },
             Step::List(mut entries) => {
                 if matches!(status, OK | MORE) {
-                    // some phones have entries without a name
-                    entries.extend(entry(content, job.request.place()).filter(|e| !e.name.is_empty()));
+                    // Some phones have entries without a name. Others could have one that leads
+                    // elsewhere on this computer.
+                    let usable = |e: &Entry| !e.name.contains(['/', '\\']) && !e.name.chars().all(|c| c == '.');
+                    entries.extend(entry(content, job.request.place()).filter(usable));
                 }
                 match status {
                     MORE => job.step = Step::List(entries),
@@ -663,9 +679,9 @@ impl Client {
                     }
                     job.bytes += data.len() as u64;
                     match to.write_all(data) {
-                        // a full piece may be the last one; the next answer says so
-                        Ok(()) if length == PIECE => self.copy(handle, link),
-                        Ok(()) => self.close_file(handle, Step::Close, link),
+                        // A short piece need not be the last one: a phone may give less at a time.
+                        // The next answer says so.
+                        Ok(()) => self.copy(handle, link),
                         Err(e) => self.close_file(handle, Step::Abandon(e.into()), link),
                     }
                 }

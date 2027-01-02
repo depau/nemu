@@ -69,8 +69,6 @@ pub struct Finished {
 /// phone on it. The owner of the link gives the client what is [`Finished`].
 pub trait Link {
     fn submit(&mut self, transfer: Transfer);
-    /// Take back a transfer. False if it is over already.
-    fn cancel(&mut self, id: u64) -> bool;
 }
 
 impl Link for Port {
@@ -79,14 +77,6 @@ impl Link for Port {
             log.submit(&transfer);
         }
         self.waiting.push(Running { transfer, stage: Stage::Request, sent: 0 });
-    }
-
-    fn cancel(&mut self, id: u64) -> bool {
-        let found = self.waiting.iter().position(|r| r.transfer.id == id).map(|i| self.waiting.remove(i));
-        if let Some(log) = &mut self.log {
-            log.cancel(id, found.as_ref().map(|r| r.sent.max(r.transfer.data.len())));
-        }
-        found.is_some()
     }
 }
 
@@ -158,6 +148,15 @@ impl Port {
         if self.state != State::Empty {
             self.state = State::Settling(Duration::ZERO);
         }
+    }
+
+    /// Take back a transfer. False if it is over already.
+    pub fn cancel(&mut self, id: u64) -> bool {
+        let found = self.waiting.iter().position(|r| r.transfer.id == id).map(|i| self.waiting.remove(i));
+        if let Some(log) = &mut self.log {
+            log.cancel(id, found.as_ref().map(|r| r.sent.max(r.transfer.data.len())));
+        }
+        found.is_some()
     }
 
     /// How many transfers wait.

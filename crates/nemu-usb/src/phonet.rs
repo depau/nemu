@@ -22,6 +22,18 @@ const OPEN: u64 = 0;
 const READ: u64 = 1;
 const WRITE: u64 = READ + READS;
 
+/// Take a message to the phone apart: its resource, what it is, and its content. `None` if the
+/// bytes are not exactly one message as [`Phonet::send`] makes it.
+pub(crate) fn sent(frame: &[u8]) -> Option<(u8, u8, &[u8])> {
+    match *frame {
+        [USB, PHONE, COMPUTER, resource, high, low, 0, OBJECT, _, kind, ref content @ ..] => {
+            let length = usize::from(u16::from_be_bytes([high, low]));
+            (length == content.len() + 4).then_some((resource, kind, content))
+        }
+        _ => None,
+    }
+}
+
 /// A message from the phone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message {
@@ -35,6 +47,19 @@ pub struct Message {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Broken;
 
+/// Where a phone has Phonet among its interfaces. Each model has other numbers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Function {
+    pub control: u8,
+    /// The interface with the endpoints, and the alternate setting in which it has them.
+    pub data: u8,
+    pub alternate: u8,
+    pub to_phone: u8,
+    pub from_phone: u8,
+    /// The size of a packet from the phone.
+    pub packet: usize,
+}
+
 /// The two bulk endpoints of a phone.
 pub struct Phonet {
     to_phone: u8,
@@ -47,23 +72,23 @@ pub struct Phonet {
     next: u64,
 }
 
-impl Phonet {
-    /// Look for the function in the descriptors of a configuration and open it: a control
-    /// interface of class 02/FE, whose union names the data interface. The data interface has
-    /// endpoints only in another alternate setting.
-    pub fn open<'a>(parts: impl Iterator<Item = (u8, &'a [u8])>, link: &mut dyn Link) -> Option<Self> {
-        let (mut control, mut data, mut setting) = (false, None, None);
+impl Function {
+    /// Look for it in the descriptors of a configuration: a control interface of class 02/FE,
+    /// whose union names the data interface. The data interface has endpoints only in another
+    /// alternate setting.
+    pub fn find<'a>(parts: impl Iterator<Item = (u8, &'a [u8])>) -> Option<Self> {
+        let (mut control, mut union, mut data, mut setting) = (None, None, None, None);
         let (mut to_phone, mut from_phone) = (None, None);
         for (kind, d) in parts {
             match (kind, d) {
                 (4, &[number, alternate, _, class, subclass, ..]) => {
-                    control = (class, subclass) == (2, 0xFE);
+                    control = ((class, subclass) == (2, 0xFE)).then_some(number);
                     setting = (data == Some(number)).then_some([number, alternate]).or(setting.filter(|_| from_phone.is_some()));
                     if data != Some(number) && from_phone.is_some() {
                         break;
                     }
                 }
-                (0x24, &[6, _, slave, ..]) if control => data = Some(slave),
+                (0x24, &[6, _, slave, ..]) if control.is_some() => (union, data) = (control, Some(slave)),
                 (5, &[address, 2, low, high, ..]) if setting.is_some() => {
                     let size = usize::from(u16::from_le_bytes([low, high]));
                     if address & 0x80 != 0 {
@@ -75,8 +100,16 @@ impl Phonet {
                 _ => {}
             }
         }
-        let ([interface, alternate], to_phone, (from_phone, packet)) = (setting?, to_phone?, from_phone?);
-        link.submit(Transfer { id: OPEN, request: [1, 11, alternate, 0, interface, 0, 0, 0], ..Default::default() });
+        let ([data, alternate], (from_phone, packet)) = (setting?, from_phone?);
+        Some(Function { control: union?, data, alternate, to_phone: to_phone?, from_phone, packet })
+    }
+}
+
+impl Phonet {
+    /// Open the function that is in these descriptors, if there is one.
+    pub fn open<'a>(parts: impl Iterator<Item = (u8, &'a [u8])>, link: &mut dyn Link) -> Option<Self> {
+        let Function { data, alternate, to_phone, from_phone, packet, .. } = Function::find(parts)?;
+        link.submit(Transfer { id: OPEN, request: [1, 11, alternate, 0, data, 0, 0, 0], ..Default::default() });
         Some(Phonet { to_phone, from_phone, packet, open: false, input: Vec::new(), queue: Vec::new(), next: WRITE })
     }
 

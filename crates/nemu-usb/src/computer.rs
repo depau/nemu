@@ -25,6 +25,19 @@ pub enum Offer {
     Unknown,
 }
 
+impl Offer {
+    /// By the class, subclass and protocol of each interface. Product ids are other ones for each
+    /// model.
+    pub fn of(classes: impl Iterator<Item = [u8; 3]>) -> Self {
+        classes.fold(Offer::Unknown, |offer, class| match class {
+            [2, 0xFE, _] => Offer::Files,
+            [8, 6, 0x50] => Offer::Storage,
+            [6, 1, 1] => Offer::Media,
+            _ => offer,
+        })
+    }
+}
+
 /// Put it on the cable with `plug_usb`.
 #[derive(Default)]
 pub struct Computer {
@@ -111,14 +124,14 @@ impl Computer {
     /// The phone is configured. See what it can do by its interfaces.
     fn look(&mut self) {
         let parts: Vec<(u8, Vec<u8>)> = self.port.parts().map(|(kind, d)| (kind, d.to_vec())).collect();
-        let classes = parts.iter().filter(|(kind, d)| *kind == 4 && d.len() >= 6).map(|(_, d)| [d[3], d[4], d[5]]);
-        let offer = classes.fold(Offer::Unknown, |offer, class| match class {
-            [8, 6, 0x50] => Offer::Storage,
-            [6, 1, 1] => Offer::Media,
-            _ => offer,
-        });
         let files = Client::open(Phone::Emulated, parts.iter().map(|(kind, d)| (*kind, &d[..])), &mut self.port);
-        self.stage = files.map_or(Stage::Ready(offer), |f| Stage::Files(Box::new(f)));
+        self.stage = files.map_or_else(
+            || {
+                let classes = parts.iter().filter(|(kind, d)| *kind == 4 && d.len() >= 6).map(|(_, d)| [d[3], d[4], d[5]]);
+                Stage::Ready(Offer::of(classes.filter(|class| class[..2] != [2, 0xFE])))
+            },
+            |files| Stage::Files(Box::new(files)),
+        );
     }
 }
 
