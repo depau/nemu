@@ -90,8 +90,13 @@ pub(super) struct Model {
 }
 
 impl Model {
+    /// The model whose content this one has.
+    fn other(&self) -> Option<&'static Model> {
+        CONTENT.iter().find(|m| m.code == self.like && m.like.is_empty())
+    }
+
     fn list(&self, kind: Kind) -> &[Item] {
-        if let Some(other) = CONTENT.iter().find(|m| m.code == self.like && m.like.is_empty()) {
+        if let Some(other) = self.other() {
             return other.list(kind);
         }
         match kind {
@@ -161,7 +166,7 @@ pub(super) fn entry(code: &str, on: bool) -> Vec<u8> {
     };
     let phone = model(code).map(|m| m.name.as_str()).unwrap_or("the phone");
     // A model without content has at least the links of the first one.
-    let links: String = model(code).or_else(|| model("RM-561")).filter(|_| on).map_or(String::new(), |m| m.links.iter().map(|link| {
+    let links: String = model(code).map(|m| m.other().unwrap_or(m)).or_else(|| model("RM-561")).filter(|_| on).map_or(String::new(), |m| m.links.iter().map(|link| {
         format!("<p><a href=\"{}\">{}</a>, {}</p>", link.address, link.name, link.about)
     }).collect());
     let body = format!(
@@ -317,6 +322,12 @@ mod tests {
             let text = String::from_utf8(entry(code, true)).unwrap();
             assert!(text.contains(search) && !text.contains("/games"), "{text}");
         }
+    }
+
+    #[test]
+    fn a_model_like_another_has_its_content() {
+        let text = String::from_utf8(entry("RM-495", true)).unwrap();
+        assert!(text.contains("Nokia 5130") && text.contains("http://frogfind.com/") && text.contains("/games"), "{text}");
     }
 
     #[test]
