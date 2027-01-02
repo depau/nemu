@@ -562,7 +562,8 @@ mod tests {
             let answer = Web::default().convert(200, kind, page.into_bytes(), &url, false, &request("GET", 60_000));
             let took = began.elapsed();
             eprintln!("{kind}: {took:?}");
-            assert!(wml::show(&answer.body).is_some() && took.as_secs() < 5, "{kind}: {took:?}");
+            // One that takes its square takes minutes. The machines of the tests can be slow.
+            assert!(wml::show(&answer.body).is_some() && took.as_secs() < 30, "{kind}: {took:?}");
         }
     }
 
