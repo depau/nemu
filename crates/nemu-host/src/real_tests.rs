@@ -313,16 +313,16 @@ fn a_phone_that_is_pulled_out_or_changes_its_mode_ends_the_connection() {
     assert_eq!(get(&mut session, place.clone()).len(), 200_000);
 
     // pulled out in the middle
-    session.client.request(Request::Get(place, Box::new(Shared::default())));
+    session.client.request(Request::Get(place.clone(), Box::new(Shared::default())));
     while session.client.progress().is_none_or(|(_, n)| n < 20_000) {
         step(&mut session).unwrap();
     }
     session.link.socket.phone.machine.unplug_usb();
     assert_eq!(step(&mut session), Err(UNPLUGGED.into()));
 
-    // It comes back and asks for its mode. The emulated 2700 answers no message any more after this,
-    // until it is restarted; whether real ones do is not known.
+    // the phone had something to send then, and still answers after that
     let mut session = open(plug_again(session.link.socket.phone));
+    assert_eq!(get(&mut session, place).len(), 200_000);
 
     // the user chooses the last one, Data storage
     let phone = &mut session.link.socket.phone;

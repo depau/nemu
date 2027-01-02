@@ -970,6 +970,24 @@ fn enter(cpu: &mut Cpu<'static>, mode: u32, vector: u32, lr: u32) {
 /// Distinct code blocks remembered for the transcript.
 const TRAIL: usize = 16;
 
+/// What the phone notices of a cable that is pulled out, in milliseconds since then: first nothing
+/// comes any more, which the controller calls suspended after 3 ms (USB 2.0, 7.1.7.6), and then the power goes.
+/// The firmware needs this order. If the power goes first while it has something to send, its
+/// servers answer nothing any more until the phone is restarted \[H\].
+const SUSPEND: u64 = 3;
+const POWER_OFF: u64 = 10;
+/// Another computer gets the phone only then.
+const PLUG_AGAIN: u64 = 100;
+
+/// The phone's USB socket.
+#[derive(Default)]
+struct Cable {
+    /// At the other end.
+    computer: Option<Arc<Mutex<dyn UsbHost>>>,
+    /// When it was pulled out, until the phone has noticed all of it.
+    pulled: Option<u64>,
+}
+
 /// CPU, bus and bring-up diagnostics.
 pub struct RapMachine {
     board: Board,
@@ -995,8 +1013,7 @@ pub struct RapMachine {
     mmc: Arc<Mutex<MmcState>>,
     sim: Arc<Mutex<sim::SimState>>,
     camera: Option<Arc<Mutex<CameraState>>>,
-    /// The computer at the other end of the USB cable.
-    usb: Rc<RefCell<Option<Arc<Mutex<dyn UsbHost>>>>>,
+    usb: Rc<RefCell<Cable>>,
     dma: Arc<Mutex<DmaState>>,
     udc: Arc<Mutex<UdcState>>,
     pins: Arc<Mutex<GpioState>>,
@@ -1087,7 +1104,7 @@ impl RapMachine {
         let keypad = Arc::new(Mutex::new(KeypadState::new(board)));
         let mmc = Arc::new(Mutex::new(MmcState::default()));
         let udc = Arc::new(Mutex::new(UdcState::default()));
-        let usb: Rc<RefCell<Option<Arc<Mutex<dyn UsbHost>>>>> = Default::default();
+        let usb: Rc<RefCell<Cable>> = Default::default();
         let reset: Arc<AtomicBool> = Default::default();
         let faults: Rc<Cell<Faults>> = Default::default();
         let tearing = Arc::new(Mutex::new(TearingState::new(board)));
@@ -1152,7 +1169,20 @@ impl RapMachine {
                 &mut memory.borrow_mut(),
                 &mut lines.lock().unwrap(),
             );
-            if let Some(computer) = &*cable.borrow() {
+            let mut cable = cable.borrow_mut();
+            if let Some(since) = cable.pulled {
+                let gone = now.saturating_sub(since);
+                if gone >= hz.millis(SUSPEND) {
+                    controller.lock().unwrap().suspend(&mut lines.lock().unwrap());
+                }
+                if gone >= hz.millis(POWER_OFF) {
+                    power.lock().unwrap().set_usb_power(false, &mut lines.lock().unwrap());
+                }
+                if gone >= hz.millis(PLUG_AGAIN) {
+                    cable.pulled = None;
+                    power.lock().unwrap().set_usb_power(cable.computer.is_some(), &mut lines.lock().unwrap());
+                }
+            } else if let Some(computer) = &cable.computer {
                 let mut port = Port {
                     udc: &mut controller.lock().unwrap(),
                     dma: &mut chip.dma.lock().unwrap(),
@@ -1161,6 +1191,7 @@ impl RapMachine {
                 };
                 computer.lock().unwrap().poll(hz.duration(now), &mut port);
             }
+            drop(cable);
             let mut avilma = power.lock().unwrap();
             avilma.poll(now, &mut lines.lock().unwrap());
             if avilma.powered_off || stops.load(Relaxed) {
@@ -1569,14 +1600,21 @@ impl RapMachine {
         if !self.board.usb {
             return;
         }
-        *self.usb.borrow_mut() = Some(computer);
-        self.cbus.lock().unwrap().set_usb_power(true, &mut self.intc.lock().unwrap());
+        let mut cable = self.usb.borrow_mut();
+        cable.computer = Some(computer);
+        if cable.pulled.is_none() {
+            self.cbus.lock().unwrap().set_usb_power(true, &mut self.intc.lock().unwrap());
+        }
     }
 
-    /// Pull the USB cable out. The computer hears about it before this returns.
+    /// Pull the USB cable out. The computer hears about it before this returns, the phone within
+    /// the next milliseconds of its time.
     pub fn unplug_usb(&mut self) {
-        self.cbus.lock().unwrap().set_usb_power(false, &mut self.intc.lock().unwrap());
-        if let Some(computer) = self.usb.borrow_mut().take() {
+        let mut cable = self.usb.borrow_mut();
+        if cable.pulled.is_none() && self.cbus.lock().unwrap().has_usb_power() {
+            cable.pulled = Some(self.guest_time());
+        }
+        if let Some(computer) = cable.computer.take() {
             computer.lock().unwrap().poll(self.duration(self.guest_time()), &mut Unplugged);
         }
     }

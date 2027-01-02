@@ -399,6 +399,10 @@ impl CbusState {
         }
     }
 
+    pub(crate) fn has_usb_power(&self) -> bool {
+        self.usb_power
+    }
+
     /// Put the USB cable in or take it out.
     pub(crate) fn set_usb_power(&mut self, on: bool, intc: &mut IntcState) {
         if self.usb_power != on {

@@ -1561,11 +1561,24 @@ fn usb_requests_reach_the_firmware_except_the_address() {
     assert_eq!(computer.lock().unwrap().got, [0x12, 1, 0x77]);
     assert_eq!(m.cpu.bus_mut().read32(USB + 0x30), Ok(1), "sent");
 
-    // the cable goes: the computer knows at once, the phone by an interrupt
+    // The cable goes. The computer knows at once. The phone finds itself suspended first, and then
+    // without power: the other way round its firmware gets stuck.
     m.cpu.bus_mut().write32(USB + 0x30, 1).unwrap();
     m.unplug_usb();
     assert!(!computer.lock().unwrap().seen);
+    assert_eq!(pending(&mut m), u32::MAX);
+    // another computer has to wait until the phone has noticed
+    m.plug_usb(computer.clone());
+    m.run(5 * MS).unwrap();
+    assert_eq!(m.cpu.bus_mut().read32(USB + 0x20), Ok(0x17), "suspended");
+    assert_eq!(pending(&mut m), 153);
+    m.cpu.bus_mut().write32(USB + 0x30, 8).unwrap();
+    m.run(10 * MS).unwrap();
     assert_eq!(pending(&mut m), 217);
+    assert!(!computer.lock().unwrap().seen);
+    m.cpu.bus_mut().write32(0x2003_0720, 1).unwrap();
+    m.run(100 * MS).unwrap();
+    assert!(computer.lock().unwrap().seen);
 }
 
 #[test]

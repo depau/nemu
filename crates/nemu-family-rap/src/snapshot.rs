@@ -252,9 +252,8 @@ impl Snapshot {
         machine.cpu.restore(&self.cpu);
         *machine.snapshot_base.borrow_mut() = Arc::downgrade(&self.flash.base);
         machine.bluetooth.lock().unwrap().restore(&self.bluetooth, machine.guest_time());
-        // Detach at the guest side even if the snapshot had no current outside host handle.
+        // The snapshot has no computer. If it was taken with the cable in, the phone finds it pulled out.
         machine.unplug_usb();
-        machine.udc.lock().unwrap().disconnect(&mut machine.intc.lock().unwrap());
         machine.keypad.lock().unwrap().set_card(false, &mut machine.intc.lock().unwrap());
         Ok(machine)
     }

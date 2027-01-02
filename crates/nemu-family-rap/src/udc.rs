@@ -14,7 +14,7 @@
 //! | `+0x14` | RXFSTAT | bytes received |
 //! | `+0x18` | SYSCON1 | bit 0 = pull-up |
 //! | `+0x1C` | SYSCON2 | 8 configured, 4 not configured, 0x20 refuse the request |
-//! | `+0x20` | DEVSTAT | bits 0 to 3: attached, default, addressed, configured |
+//! | `+0x20` | DEVSTAT | bits 0 to 4: attached, default, addressed, configured, suspended |
 //! | `+0x28` | IRQ_EN | bit 0 endpoint 0, 3 DEVSTAT, 4 and 5 the others |
 //! | `+0x30` | IRQ_SRC | write 1 to clear. Bits 0 to 2 endpoint 0: sent, received, request; 3 DEVSTAT; 4 sent, 5 received; 8 and 10 the same by DMA |
 //! | `+0x34`, `+0x38` | EPN_STAT, DMAN_STAT | endpoint of bits 4 and 5, 8 and 10: bits 0 to 3 to the computer, 8 to 11 from it |
@@ -71,6 +71,7 @@ const ATTACHED: u32 = 1;
 const DEFAULT: u32 = 2;
 const ADDRESSED: u32 = 4;
 const CONFIGURED: u32 = 8;
+const SUSPENDED: u32 = 0x10;
 
 // IRQ_SRC
 const SENT_0: u32 = 1;
@@ -122,13 +123,12 @@ impl Default for UdcState {
 }
 
 impl UdcState {
-    pub(crate) fn disconnect(&mut self, intc: &mut IntcState) {
-        self.endpoints = Default::default();
-        self.request.clear();
-        self.addressing = false;
-        self.dma_left = [0; 3];
-        self.set_devstat(0);
-        self.update_irq(intc);
+    /// Nothing has come from the computer for a while.
+    pub(crate) fn suspend(&mut self, intc: &mut IntcState) {
+        if self.regs[DEVSTAT] & ATTACHED != 0 {
+            self.set_devstat(self.regs[DEVSTAT] | SUSPENDED);
+            self.update_irq(intc);
+        }
     }
 
     fn set_devstat(&mut self, value: u32) {
