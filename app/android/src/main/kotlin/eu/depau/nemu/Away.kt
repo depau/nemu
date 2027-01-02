@@ -95,11 +95,11 @@ class Away(private val app: NemuApp, preferences: Preferences) : Leaving(prefere
     }
     private val watches = mutableMapOf<String, Watch>()
 
-    /** The phones that were on when the process last knew. */
-    val wasRunning = settings.getStringSet(RUNNING, emptySet())?.toSet().orEmpty()
+    /** The phones that were on when a process of Nemu ended, and did not start since. */
+    private val wasRunning = settings.getStringSet(RUNNING, emptySet()).orEmpty().toMutableSet()
 
-    /** Android ended Nemu while this phone was on. */
-    fun ended(id: String) = id in wasRunning && !(!background && swipedAway())
+    /** Android ended Nemu while this phone was on. This is for its next start, and true only once. */
+    fun ended(id: String) = wasRunning.remove(id) && !(!background && swipedAway())
 
     /** The user took Nemu out of the recent apps; without the background, that ends it at once. */
     private fun swipedAway() = Build.VERSION.SDK_INT >= 30 && app.getSystemService(ActivityManager::class.java)
@@ -223,7 +223,7 @@ class Away(private val app: NemuApp, preferences: Preferences) : Leaving(prefere
             notifications.endAlarm(app.slot(id))
             if (overLockPhone == id) lockScreen(null)
         }
-        val running = open.filter { it.phone.status.state.on }.map { it.phone.id }.toSet()
+        val running = open.filter { it.phone.status.state.on }.map { it.phone.id }.toSet() + wasRunning
         if (settings.getStringSet(RUNNING, emptySet()) != running) settings.edit { putStringSet(RUNNING, running) }
         var needWake = false
         for (entry in open) {
@@ -288,7 +288,8 @@ class Away(private val app: NemuApp, preferences: Preferences) : Leaving(prefere
 
     /** Android has woken Nemu for the alarm of one phone. */
     fun wake(id: String) {
-        val phone = app.opened(id)?.phone ?: return
+        // Turning a phone off takes its alarm back, so this one was on when Android ended Nemu. It does not start by itself.
+        val phone = app.opened(id)?.phone ?: return app.phones.find(id)?.let { notifications.missedAlarm(id, it.name) } ?: Unit
         val watch = watches.getOrPut(id) { Watch() }
         watch.set = 0
         val status = phone.status

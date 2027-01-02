@@ -130,7 +130,7 @@ class NemuApp : Application() {
     private val preparing = Mutex()
     private var isPrepared = false
 
-    /** The phones are there, and the one that ran last is shown. */
+    /** The phones are there. */
     val ready = CompletableDeferred<Unit>()
 
     /** Read the phones. Also when Android starts this process for a text, without a window. */
@@ -145,8 +145,8 @@ class NemuApp : Application() {
         isPrepared = true
     }
 
-    /** Show the phone that ran last, if nothing speaks against starting it, or else Home. Once in each
-     *  process. Without [jit] its code is not translated into the device's own. */
+    /** Once in each process. No phone starts by itself: nobody wants to hear them when he opens Nemu. Without [jit]
+     *  their code is not translated into the device's own. */
     suspend fun setUp(jit: Boolean) {
         if (isSetUp) return
         isSetUp = true
@@ -160,8 +160,6 @@ class NemuApp : Application() {
         phones.quickStart(preferences.boolean(QUICK_START, false))
         away.begin()
         withContext(Dispatchers.IO) { picked(this@NemuApp).deleteRecursively() } // left over from the last time
-        val back = phones.all.filter { it.id in away.wasRunning && it.canStart && !it.failed }
-        back.forEach { start(it, away.ended(it.id)) }
         ready.complete(Unit)
         followNetworks()
         scope.launch { realTexts.follow() }
@@ -214,8 +212,8 @@ class NemuApp : Application() {
         }
     }
 
-    /** Start a phone and show it, beside the others that are on. [ended]: Android has ended Nemu while it was on. */
-    suspend fun start(entry: Entry, ended: Boolean = false) {
+    /** Start a phone and show it, beside the others that are on. */
+    suspend fun start(entry: Entry) {
         var open = opened(entry.id)
         if (open == null) {
             lateinit var device: AndroidDevice
@@ -226,7 +224,7 @@ class NemuApp : Application() {
             opened[entry.id] = open
         }
         // Before it is saved again.
-        if (ended) open.phone.run { tell("Nemu was stopped while the phone was on. ${lost()}") }
+        if (away.ended(entry.id)) open.phone.run { tell("Nemu was stopped while the phone was on. ${lost()}") }
         open.phone.start()
     }
 

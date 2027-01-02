@@ -40,7 +40,7 @@ class Notifications(private val context: Context) {
         // The phone rings by itself.
         val alarms = NotificationChannel(ALARMS, "Alarms", NotificationManager.IMPORTANCE_HIGH)
         alarms.setSound(null, null)
-        val paused = NotificationChannel(PAUSED_ALARMS, "Alarms of a paused phone", NotificationManager.IMPORTANCE_HIGH)
+        val paused = NotificationChannel(PAUSED_ALARMS, "Alarms of a phone that is paused or off", NotificationManager.IMPORTANCE_HIGH)
         val running = NotificationChannel(RUNNING, "Running phone", NotificationManager.IMPORTANCE_LOW)
         running.setShowBadge(false)
         manager.createNotificationChannels(listOf(running, alarms, paused))
@@ -48,9 +48,9 @@ class Notifications(private val context: Context) {
 
     private fun time(at: Long) = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(at))
 
-    private fun about(channel: String, title: String, text: String, phone: String) = Notification.Builder(context, channel)
+    private fun about(channel: String, title: String, text: String, phone: String, does: String = PhoneActivity.OPEN) = Notification.Builder(context, channel)
         .setSmallIcon(R.drawable.ic_notification).setColor(COLOUR).setContentTitle(title).setContentText(text)
-        .setContentIntent(PhoneActivity.pending(context, phone, PhoneActivity.OPEN)).setAutoCancel(true)
+        .setContentIntent(PhoneActivity.pending(context, phone, does)).setAutoCancel(true)
 
     /** The alarm clock of the phone rings. [full]: show the phone at once, over the lock screen. */
     fun alarm(phone: String, name: String, at: Long, full: Boolean) {
@@ -67,6 +67,13 @@ class Notifications(private val context: Context) {
         noticeId(slot(phone)),
         about(PAUSED_ALARMS, "Alarm on $name", "${time(at)}. The phone is paused.", phone).setCategory(Notification.CATEGORY_ALARM)
             .addAction(button("Resume", PhoneActivity.pending(context, phone, PhoneActivity.RESUME))).build(),
+    )
+
+    /** Android has ended Nemu, and the phone with it. */
+    fun missedAlarm(phone: String, name: String) = manager.notify(
+        noticeId(slot(phone)),
+        about(PAUSED_ALARMS, "Alarm on $name", "The phone is off. Tap to start it.", phone, PhoneActivity.START)
+            .setCategory(Notification.CATEGORY_ALARM).build(),
     )
 
     fun notice(phone: String, name: String, text: String) = manager.notify(noticeId(slot(phone)), about(RUNNING, name, text, phone).build())
