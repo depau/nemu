@@ -133,7 +133,7 @@ The clear register's bits and their lines [M: `crates/nemu-family-rap/src/dsp.rs
 | Bit | Line | Meaning |
 |---|---|---|
 | 0x02 | 19 | a message is in the ring |
-| 0x08 | 21 | room again in the ring to the DSP |
+| 0x08 | 21 | the DSP has taken back buffers of long messages, or there is room again in a ring that was full [M: mcusw 07.20 of the 5300, 0xF08B2BA6] |
 | 0x20 | 23 | link setup |
 | 0x4000, 0x8000 | 32, 33 | the CPU rang for itself: an interrupt handler has left a call in a queue, which runs after the interrupt [M: mcusw 07.15, 0xF044B16C and 0xF044B1D2] |
 

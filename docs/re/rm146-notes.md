@@ -125,6 +125,9 @@ The handbook names these rounds. They followed one fault, a restart at 6490 M.
 - **Round 9b.** The task gives the three buffers back with one cell of kind 2, 0x19, and then waits for line 21, which Nemu had never raised. Its handler sends a message on another way, and that clears the flag. The 2700 has line 21 switched off.
 - **Round 9c.** With line 21 raised after each emptied batch, the restart is gone, and two runs reached 20,000 M. Both had only waited at the question about the missing SIM card.
 - **After that.** The same change brings another fault: with a SIM card the phone shows "Contact service" at 2285 M and switches itself off at 3095 M. Without the change it reaches its home screen with the same input.
+- **Round 10.** Task 0x30 stops taking messages from its queue in two cases only: it has sent a cell that gives buffers back (0xF08B29EA), or the ring is full (0xF08B32E0) [M: 0xF08B2BA6]. Line 21 starts it again. So Nemu raises the line in these two cases, and no longer after other cells.
+  - Without the line the queue, which has room for 31 messages, fills up. The next message is refused with -6, and the self-tests stop at 0xF09E1592 when they cannot send theirs. A headset bus that answers brings twelve more messages, so this came at 1808 M instead of 6994 M [H: runs of both].
+  - "Contact service" at 2285 M has nothing to do with how often the line comes: it is the same with this rule. Without the answer on the headset bus, the self-tests send the same messages up to then [H: runs].
 
 ## Battery, lights and display
 
@@ -158,7 +161,6 @@ The others were not looked at one by one.
 
 ## Open questions
 
-- When does a real DSP raise line 21? After each emptied batch is too much, and never is too little.
 - Why does the one test fail? Perhaps it is the order of things during the start [I].
 - How does Nokia's boot loader divide the 16 MB of RAM?
 - Which ID do the flash and the panel have?

@@ -18,6 +18,14 @@ first boot, which is what the entries before "settings survive" describe.
 - **The reference is new:** the `java` run ends with state hash 4a47c752d16f35bb instead of
   000071060cafb87c.
 
+## 2027-01-02: the DSP says when it has room
+
+**Result:** the DSP raises line 21 when it has taken back buffers, or when a full ring has room again. The 5300 needs
+it; see its [notes](../re/rm146-notes.md). Nothing else changes on the 2700 \[H\].
+
+- **The reference is new:** the `java` run ends with state hash 6256cec755507ee8 instead of
+  000071060cafb87c.
+
 ## 2027-01-02: 7.15 sees a headset
 
 **Result:** 7.15 shows the sign of a headset when one is plugged in, as 7.80 and later did before \[H\].

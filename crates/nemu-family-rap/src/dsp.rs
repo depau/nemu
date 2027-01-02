@@ -19,7 +19,7 @@
 //! | Line | Meaning |
 //! |---|---|
 //! | 19 | the DSP sent a message |
-//! | 21 | room again in the ring to the DSP; never raised, nemu empties it at once |
+//! | 21 | the DSP has taken back buffers of long messages, or there is room again in a ring that was full |
 //! | 23 | twice after the start: the boot code runs, then the rings may be set up |
 //! | 32, 33 | an interrupt handler has left work in a queue, for after the interrupt (0xF044B16C, 0xF044B1D2 in 07.15) |
 //!
@@ -97,11 +97,12 @@ const BELL_SENT: u32 = 0x01;
 const BELL_LINK: u32 = 0x10;
 
 const MESSAGE: u32 = 0x02;
+const ROOM: u32 = 0x08;
 const LINK: u32 = 0x20;
 /// The CPU rings for itself with these.
 const TO_ITSELF: u32 = 1 << 14 | 1 << 15;
 /// Bits of the clear register and their interrupt lines \[M\].
-const LINES: [(u32, u32); 4] = [(MESSAGE, 19), (LINK, 23), (1 << 14, 32), (1 << 15, 33)];
+const LINES: [(u32, u32); 5] = [(MESSAGE, 19), (ROOM, 21), (LINK, 23), (1 << 14, 32), (1 << 15, 33)];
 
 /// The rings, at fixed offsets in the 16 KB of IRAM (0xF04542DE) \[M\].
 const TO_DSP: u32 = 0x0800_3800;
@@ -635,7 +636,14 @@ impl DspState {
             }
         }
         if std::mem::take(&mut self.rung) {
+            let mut taken = 0;
             while let Some(cell) = next_cell(bus) {
+                taken += 1;
+                // The 5300 waits for this after it gave buffers back, or found the ring full (0xF08B2BA6 in
+                // mcusw 07.20). Until then it takes nothing from the queue of messages to the DSP \[M\].
+                if cell[10] == 2 || taken == CELLS {
+                    self.raised |= ROOM;
+                }
                 if self.take(cell, now, bus).is_none() {
                     eprintln!("warning: dsp: message not understood: {cell:02X?}");
                 }

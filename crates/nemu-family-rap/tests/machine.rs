@@ -1047,6 +1047,26 @@ fn dsp_speaks_first_and_answers_the_alive_poll_and_the_mode_request() {
 }
 
 #[test]
+fn dsp_says_when_it_took_buffers_back_or_a_full_ring_has_room() {
+    let mut m = dsp_machine();
+    m.cpu.bus_mut().write32(0x4000_000C, 21).unwrap();
+    let message = [0x12, 0x7C, 0, 0xF2, 0, 6, 1, 0x30, 1, 0x0C, 0, 4, 0, 0, 0, 0];
+    let mut give_back = [0; 16];
+    give_back[8..12].copy_from_slice(&[1, 0, 2, 0x19]);
+    let mut sent = 0;
+    for (cells, cell, line) in [(1, message, u32::MAX), (1, give_back, 21), (15, message, u32::MAX), (16, message, 21)] {
+        for _ in 0..cells {
+            dsp_send(&mut m, sent % 32, 0, &cell);
+            sent += 1;
+        }
+        m.run(3 * MS).unwrap();
+        assert_eq!(pending(&mut m), line, "after {sent} cells");
+        m.cpu.bus_mut().write32(DSP_CLEAR, 8).unwrap();
+        assert_eq!(pending(&mut m), u32::MAX);
+    }
+}
+
+#[test]
 fn dsp_reads_long_messages_from_memory_and_gives_the_buffer_back() {
     let mut m = dsp_machine();
     let message: Vec<u8> = [0x12, 0x7C, 0, 0x15, 0, 0x10].into_iter().chain(1..=16).collect();

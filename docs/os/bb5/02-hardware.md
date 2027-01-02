@@ -69,7 +69,7 @@ The RM-146 has a helper chip for the camera on this bus, and its FM radio is on 
 
 ### The bus in the headset socket
 
-An accessory in the headset socket can say what it is, over a block at PA 0x20032000 with line 110 [M: `crates/nemu-family-rap/src/accessory.rs`]. The phone asks after a plug goes in. Without an answer, the block has to report that nobody is there. 07.15 goes on only after that report; 07.80 and later also go on after 200 ms [M: mcusw 07.15, 0xF011C33E; mcusw 07.80, 0xF011C476].
+An accessory in the headset socket can say what it is, over a block at PA 0x20032000 with line 110 [M: `crates/nemu-family-rap/src/accessory.rs`]. The phone asks after a plug goes in. Without an answer, the block has to report that nobody is there. 07.15 goes on only after that report; 07.80 and later also go on after 200 ms [M: mcusw 07.15, 0xF011C33E; mcusw 07.80, 0xF011C476]. 07.20 of the 5300 has the same driver and takes the same report [M: 0xFE0011A8]: after it, the phone asks again later, and without it, it asked only once in the first 1000 M instructions [H: runs].
 
 The socket has a switch on pin 0x2C of the 2700 and the 5130, which is low while a plug is in [I: what the pin is; M: its handler, mcusw 09.98, 0xF011C732]. The phone looks for a headset 30 ms after the pin goes low, and forgets the headset as soon as it goes high. It does not ask AVILMA for that: bit 7 of its status tells that a headset is in, but the phone switches that interrupt off while it knows of one [H: runs of 07.15, 09.98 and the 5130's 07.97].
 
