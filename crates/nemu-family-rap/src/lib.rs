@@ -53,6 +53,7 @@ pub mod dma;
 pub mod dsp;
 pub mod gpio;
 pub mod i2c;
+mod irda;
 pub mod identity;
 pub mod intc;
 pub mod keypad;
@@ -188,7 +189,7 @@ impl Pace {
 /// window around the CBUS, accessory bus and I2C controllers, the GPIO banks and the DSP's
 /// start bit, the 0x20040000 window around the semaphore block, the DSP's
 /// doorbell and the DMA controller.
-pub const PERIPHERALS: [(&str, u32, u32); 45] = [
+pub const PERIPHERALS: [(&str, u32, u32); 46] = [
     ("block-14000000", 0x1400_0000, 0x1000),
     ("block-20010000", 0x2001_0000, 0x1000),
     ("block-20020000", 0x2002_0000, 0x700),
@@ -196,7 +197,8 @@ pub const PERIPHERALS: [(&str, u32, u32); 45] = [
     ("block-20020000", 0x2002_0740, 0x1AC0),
     ("lcd", lcd::BASE, lcd::SIZE),
     ("block-20020000", 0x2002_2220, 0xDE0),
-    ("block-20030000", 0x2003_0000, 0x700),
+    ("irda", irda::BASE, irda::SIZE),
+    ("block-20030000", 0x2003_0300, 0x400),
     ("cbus", cbus::BASE, 0x40),
     ("pin-mux (0x20031C00)", 0x2003_0740, 0x1560),
     ("gpio-2", gpio::FUNCTION, 4),
@@ -766,6 +768,7 @@ impl PhysBus {
                     intc: intc.clone(),
                     log: log.clone(),
                 }),
+                "irda" => Box::new(irda::Irda::default()),
                 "cbus" => Box::new(Cbus { state: cbus.clone(), timers: timers.clone(), intc: intc.clone(), log: log.clone() }),
                 "i2c" => Box::new(RapI2c {
                     state: i2c.clone(),
