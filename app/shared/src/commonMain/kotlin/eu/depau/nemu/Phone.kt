@@ -330,6 +330,12 @@ interface Haptics {
     fun click()
     fun tick()
 
+    /** A slide scratches along a little further, with this strength of 1. */
+    fun scratch(strength: Float) = Unit
+
+    /** It hits its end. */
+    fun bump(strength: Float) = Unit
+
     object None : Haptics {
         override fun click() = Unit
         override fun tick() = Unit
@@ -350,6 +356,7 @@ const val SYSTEM_FILES = "system_files_for_apps"
 /** What fingers, mouse and keyboard press. */
 class Keypad(private val phone: Phone, private val haptics: Haptics, private val swipeOn: () -> Boolean = { true }) {
     private val down = mutableStateSetOf<Key>()
+    val slider = Slider(phone, haptics, ::releaseAll)
 
     /** All that the phone has. */
     val keys get() = phone.model.keys.keys
@@ -380,10 +387,7 @@ class Keypad(private val phone: Phone, private val haptics: Haptics, private val
 
     /** Open or close a slide phone. A finger that is on a key leaves it. */
     fun slide(open: Boolean) {
-        if (!phone.model.slides || phone.status.open == open) return
-        releaseAll()
-        haptics.click()
-        phone.slide(open)
+        if (phone.model.slides && phone.status.open != open) slider.go(open)
     }
 
     /** A finger on the display presses the scroll key now. */

@@ -1,7 +1,5 @@
 package eu.depau.nemu
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -22,8 +20,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,6 +53,7 @@ import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.Role
@@ -131,17 +134,41 @@ private fun Modifier.keys(keypad: Keypad, onDown: () -> Unit, keyAt: (Offset, In
         }
     }
 
-/** A finger that pulls the upper part of a slide phone up opens it, and down closes it. [upper] gets pixels. */
-private fun Modifier.slider(keypad: Keypad, upper: (Offset, IntSize) -> Boolean) = pointerInput(keypad, upper) {
+/** A finger or the mouse moves the upper part of a slide phone. [upper] and [way] get pixels: whether that is there, and how
+ *  far it goes from open to closed. */
+private fun Modifier.slider(slider: Slider, upper: (Offset, IntSize) -> Boolean, way: (IntSize) -> Float) = pointerInput(slider) {
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
         if (!upper(down.position, size)) return@awaitEachGesture
-        while (true) {
-            val change = awaitPointerEvent().changes.find { it.id == down.id }?.takeIf { it.pressed } ?: break
-            val way = change.position.y - down.position.y
-            if (abs(way) < 32.dp.toPx()) continue
-            keypad.slide(way < 0)
-            break
+        val speed = VelocityTracker().apply { addPosition(down.uptimeMillis, down.position) }
+        // Where the finger was when it got hold of the slide, and where that was.
+        var from = down.position.y
+        var start = slider.at
+        var begun = slider.moves // a finger stops it at once
+        if (begun) slider.grab()
+        try {
+            while (!begun || slider.held) {
+                val change = awaitPointerEvent().changes.find { it.id == down.id } ?: break
+                speed.addPosition(change.uptimeMillis, change.position)
+                val now = speed.calculateVelocity().y / way(size)
+                if (!change.pressed) {
+                    // Android takes a touch away with an end that is consumed already.
+                    if (begun) slider.release(if (change.isConsumed) 0f else now)
+                    break
+                }
+                val moved = change.position.y - from
+                if (!begun) {
+                    if (abs(moved) <= viewConfiguration.touchSlop) continue
+                    from += sign(moved) * viewConfiguration.touchSlop
+                    slider.grab()
+                    start = slider.at
+                    begun = true
+                }
+                change.consume()
+                slider.drag(start + (change.position.y - from) / way(size), now, change.uptimeMillis)
+            }
+        } finally {
+            if (begun) slider.release() // if it is still held
         }
     }
 }
@@ -214,33 +241,51 @@ fun SkinFace(
     val closed = loaded.closed
     val shown = closed?.takeUnless { phone.status.open } ?: loaded
     val skin = shown.skin
-    // 0 is open, 1 is closed.
-    val slid = animateFloatAsState(if (shown === closed) 1f else 0f, tween(180, easing = Motion.Standard))
+    val slider = keypad.slider
+    if (phone.model.slides) {
+        val scope = rememberCoroutineScope()
+        DisposableEffect(slider, scope) {
+            slider.attach(scope)
+            onDispose { slider.detach(scope) }
+        }
+        LaunchedEffect(slider, phone.status.open) {
+            delay(150) // what the phone says can be a little behind
+            slider.follow()
+        }
+    }
     val slide = remember(skin) { Slide(open, skin) }
     val model = phone.model.takeIf { sharp }
     val keyAt = remember(slide, model) {
-        { at: Offset, area: IntSize -> slide.keyAt(Fit(open, area, model).front(at, slide, slid.value), slid.value) }
+        { at: Offset, area: IntSize -> slide.keyAt(Fit(open, area, model).front(at, slide, slider.at), slider.at) }
     }
     // All of the phone but its keys and its display. What is below the closed one is the lower part.
     val upper = remember(slide, model) {
         { at: Offset, area: IntSize ->
-            val on = Fit(open, area, model).front(at, slide, slid.value)
+            val on = Fit(open, area, model).front(at, slide, slider.at)
             val height = (open.closed ?: open).size.height
-            Rect(0f, 0f, skin.size.width, height).contains(on) && !skin.screen.contains(on) && slide.keyAt(on, slid.value) == null
+            Rect(0f, 0f, skin.size.width, height).contains(on) && !skin.screen.contains(on) && slide.keyAt(on, slider.at) == null
         }
     }
+    // A gesture goes on while the phone changes from open to closed, and these with it.
+    val upperNow by rememberUpdatedState(upper)
+    val modelNow by rememberUpdatedState(model)
     val order = remember(skin) { skin.keys.keys.toList() }
     Layout(
-        modifier = modifier.fillMaxSize().keys(keypad, onDown, keyAt).then(if (phone.model.slides) Modifier.slider(keypad, upper) else Modifier),
+        modifier = modifier.fillMaxSize().keys(keypad, onDown, keyAt).then(
+            if (phone.model.slides) Modifier.slider(slider, { at, area -> upperNow(at, area) }) { area ->
+                // A skin that always looks the same is moved unseen.
+                if (slide.way == 0f) area.height / 6f else Fit(open, area, modelNow).scale * slide.way / 2
+            } else Modifier,
+        ),
         content = {
             // Each layer is a node of its own, so that a new picture on the display draws only that.
-            Spacer(Modifier.drawBehind { lower(loaded, slid.value, if (keypad.blocked) Dimmed else null) })
-            Spacer(Modifier.drawBehind { closed?.let { upper(it, slid.value, if (keypad.blocked) Dimmed else null) } })
+            Spacer(Modifier.drawBehind { lower(loaded, slider.at, if (keypad.blocked) Dimmed else null) })
+            Spacer(Modifier.drawBehind { closed?.let { upper(it, slider.at, if (keypad.blocked) Dimmed else null) } })
             Spacer(Modifier.isDisplay().drawBehind { lcd(phone) })
             Spacer(Modifier.drawBehind { shown.overlay?.takeIf { !phone.status.dark }?.let { picture(it) } })
             Spacer(Modifier.drawBehind { pressed(shown, keypad.held) })
-            Spacer(Modifier.drawBehind { if (phone.status.keyLight) light(loaded, slid.value) })
-            Spacer(Modifier.drawBehind { closed?.lit?.takeIf { phone.status.keyLight && slid.value > 0 }?.let { picture(it) } })
+            Spacer(Modifier.drawBehind { if (phone.status.keyLight) light(loaded, slider.at) })
+            Spacer(Modifier.drawBehind { closed?.lit?.takeIf { phone.status.keyLight && slider.at > 0 }?.let { picture(it) } })
             Box(Modifier.swipe(keypad).wheel(keypad), content = sign)
             for (key in order) Spacer(Modifier.pointerHoverIcon(PointerIcon.Hand).keySemantics(key, keypad))
         },
@@ -263,7 +308,7 @@ fun SkinFace(
         }
         layout(constraints.maxWidth, constraints.maxHeight) {
             // Read here, so that a movement only places the parts again.
-            val now = slid.value
+            val now = slider.at
             val down = fit.down(slide, now)
             val keys = placed.size - order.size
             placed.forEachIndexed { i, (part, at) ->

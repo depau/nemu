@@ -50,7 +50,8 @@ do not stand at the top level, but in `states.open` and in `states.closed`, with
   part goes down by half the way while the phone closes, and the lower part comes up behind it. For that,
   `closed` has the same `screen` and the same width as `open`, and it is not higher. The app refuses other skins.
 - Both pictures have the upper part at the top, and it has the size of the closed phone. Where it has no key and no display,
-  a finger can pull it up or down.
+  a finger can move it up and down. It stays where the finger holds it. Released, it goes on to the nearer end, or the
+  way a fast finger went.
 - While the phone slides, the lower half of the open picture goes up behind the closed one. So `closed` is transparent
   outside the phone.
 - A skin of format 1 also works for such a phone, but always looks the same.

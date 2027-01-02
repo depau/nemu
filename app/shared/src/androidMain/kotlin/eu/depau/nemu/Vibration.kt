@@ -1,11 +1,13 @@
 package eu.depau.nemu
 
 import android.content.Context
+import android.media.AudioAttributes
 import android.os.Build
 import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.VibrationEffect.Composition
 import android.os.Vibrator
+import kotlin.math.roundToInt
 
 /** One call to the vibrator lasts this long, so it ends by itself if the app is stopped. */
 private const val LASTS_MS = 5000L
@@ -60,6 +62,17 @@ class KeyHaptics(context: Context, private val preferences: Preferences, private
         vibrator.areAllPrimitivesSupported(Composition.PRIMITIVE_CLICK, Composition.PRIMITIVE_TICK)
     private var click: VibrationEffect? = null
     private var tick: VibrationEffect? = null
+
+    /** What the slide of a phone feels like. These two are easy to change for others; the numbers are in [SlideFeel]. */
+    private val scratches = Composition.PRIMITIVE_TICK
+    private val bumps = Composition.PRIMITIVE_CLICK
+    private val thud = primitives && vibrator!!.areAllPrimitivesSupported(Composition.PRIMITIVE_THUD)
+
+    /** Weaker or stronger, as the user has it. 0 is none at all. */
+    private var slide = 0f
+
+    /** The ticks from the weakest to the strongest: they come fast. */
+    private var scratching: List<VibrationEffect> = emptyList()
     override val there get() = vibrator != null
     override val hasStrength get() = primitives || vibrator?.hasAmplitudeControl() == true
 
@@ -71,9 +84,13 @@ class KeyHaptics(context: Context, private val preferences: Preferences, private
     override fun configure() {
         click = null
         tick = null
+        slide = 0f
+        scratching = emptyList()
         if (vibrator == null || !preferences.boolean(VIBRATION, true)) return
         val strength = preferences.float(STRENGTH, 1f).toInt()
+        slide = floatArrayOf(0.6f, 1f, 1.4f)[strength]
         if (primitives) {
+            scratching = List(8) { one(scratches, (it + 1) / 8f * SlideFeel.TICK_HARD) }
             click = VibrationEffect.startComposition()
                 .addPrimitive(Composition.PRIMITIVE_CLICK, floatArrayOf(0.5f, 0.85f, 1f)[strength]).compose()
             tick = VibrationEffect.startComposition()
@@ -92,6 +109,30 @@ class KeyHaptics(context: Context, private val preferences: Preferences, private
 
     override fun click() = play(click)
     override fun tick() = play(tick)
+
+    override fun scratch(strength: Float) {
+        if (scratching.isNotEmpty())
+            touch(scratching[(strength / SlideFeel.TICK_HARD * scratching.size).roundToInt().coerceIn(1, scratching.size) - 1])
+    }
+
+    override fun bump(strength: Float) {
+        if (slide == 0f) return
+        if (!primitives) return touch(VibrationEffect.createOneShot(SlideFeel.PLAIN_BUMP_MS, VibrationEffect.DEFAULT_AMPLITUDE))
+        val effect = VibrationEffect.startComposition().addPrimitive(bumps, (strength * slide).coerceAtMost(1f))
+        if (thud && strength >= SlideFeel.SLAM) effect.addPrimitive(Composition.PRIMITIVE_THUD, (SlideFeel.THUD * slide).coerceAtMost(1f))
+        touch(effect.compose())
+    }
+
+    private fun one(primitive: Int, strength: Float) =
+        VibrationEffect.startComposition().addPrimitive(primitive, (strength * slide).coerceAtMost(1f)).compose()
+
+    /** As feedback to a touch: Android leaves it out if the user has switched that off for the device. */
+    @Suppress("DEPRECATION") // the other way is only there from Android 13
+    private fun touch(effect: VibrationEffect) {
+        if (phoneVibrates()) return
+        if (Build.VERSION.SDK_INT >= 33) vibrator!!.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH))
+        else vibrator!!.vibrate(effect, AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION).build())
+    }
 
     // It would end the phone's own vibration, under which nobody feels it anyway.
     private fun play(effect: VibrationEffect?) {

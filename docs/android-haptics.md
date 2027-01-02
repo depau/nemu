@@ -29,6 +29,18 @@ Rules (from Google haptics UX guidance + Kaaresoja latency study):
 - Play the mechanical click sound with/just after the haptic for realism (dual-cue beats haptic-only in tap-typing study).
 - Fire on `ACTION_DOWN` in the UI layer before the emulated keypad scan, and queue the emulated keypress across emulated-time scan cycles (firmware scans and debounces; a 1-frame pulse is missed — djr's keypad doc).
 
+## Channel A: the slide of a slide phone
+
+It is feedback to a touch too, so B comes first here as well, and Android's own switch for touch feedback counts. All numbers stand in `SlideFeel` in `Slider.kt`, with names, and the two primitives in `KeyHaptics`. They are chosen by hand and wait for a try on real phones.
+
+| | With CLICK and TICK as primitives | Any other motor |
+|---|---|---|
+| While a finger moves the slide | faint TICKs, one for each 1/24 of the way, at least 20 ms apart, a little stronger when it is faster. Nothing while it is held still | nothing |
+| At an end | one CLICK, stronger the faster the slide arrives. A slam has a weak THUD after it, if there is one | one vibration of 30 ms |
+
+- TICK lasts 5 ms on a Pixel 9 Pro and LOW_TICK 12 ms: the short one smears less. THUD lasts 300 ms there, too long for the clack itself.
+- The spring and the button bump as well. The button always does it in the same way.
+
 ## Channel B: firmware vibra
 
 - Core emits `(on/off, raw mode/freq regs, timestamp)`; Kotlin maps to effects. Keep raw registers in the event so the mapping can evolve without core changes.
