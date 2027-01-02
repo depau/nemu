@@ -37,7 +37,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
 /** The version that Nemu is tested with. */
-private val TESTED = mapOf("RM-561" to "9.98", "RM-495" to "7.97", "RM-303" to "10.10")
+private val TESTED = mapOf("RM-561" to "9.98", "RM-495" to "7.97", "RM-303" to "10.10", "RM-146" to "7.20")
 
 /** A page of settings: as wide as a large smartphone, and it scrolls. [back] is false on the Settings tab. */
 @Composable

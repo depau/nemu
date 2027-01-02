@@ -116,6 +116,14 @@ model "RM-146" format=1 family="rap" name="Nokia 5300 XpressMusic" {
         cts-pin 0x45
     }
 
+    // 1.3 megapixels (service manual, level 1 and 2), behind the picture chip D3300 (drawing, page 9).
+    component "camera" evidence="H" {
+        address 0x10
+        width 1280
+        height 960
+        processor "d3300"
+    }
+
     // microSD. "SD_PUSH", GenIO6 (drawing, page 5); high = card in, and the gallery shows it (mcusw 07.20,
     // 0xF093C894, and in a run).
     component "card-slot" evidence="H" {

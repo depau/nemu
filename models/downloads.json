@@ -2501,6 +2501,43 @@
         }
       ]
     },
+    "RM-146": {
+      "note": "Suggested: 7.20 without the changes of an operator, in English, Arabic and Urdu; and the one of Era in Poland, which also speaks German, French, Polish, Romanian and Hungarian. The newest seen is 7.20. All three files were started in Nemu on 2027-01-02.",
+      "suggested": ["7.20", "0543652 7.20"],
+      "versions": {
+        "7.20": {"date": "2008-10-23"},
+        "7.00": {"date": "2008-08-19"}
+      },
+      "pages": [
+        {"address": "https://archive.org/details/nokia-bb5-euro3-firmwares", "label": "Internet Archive: \"RM-146 Nokia 5300.zip\", 19 MB, no account"},
+        {"address": "https://archive.org/details/Nokia_BB5_firmwares", "label": "Internet Archive: \"5300 RM-146.zip\", 969 MB, free account", "note": "Looked at on 2027-01-02, only its list. The file for this phone is in the folder non-Symbian."}
+      ],
+      "sources": [
+        {
+          "address": "https://archive.org/download/nokia-bb5-euro3-firmwares/{file}",
+          "label": "Internet Archive, no account",
+          "note": "Put there by somebody, tried on 2027-01-02. Nokia's own files, without an installer.",
+          "files": [
+            {"name": "RM-146 Nokia 5300.zip", "size": 18748463, "crc": "ffc63198", "variants": [
+              {"product": "0543652", "version": "7.20", "languages": ["en", "de", "fr", "pl", "ro", "hu"], "games": ["Music Guess"], "description": "EURO-C, Latin, PL ERA GREY"}
+            ]}
+          ]
+        },
+        {
+          "address": "https://pakistanmobiles.weebly.com/uploads/2/1/0/4/2104105/{file}",
+          "label": "no account, unpack the .rar first",
+          "note": "From a page of Pakistani phone shops, tried on 2027-01-02. Nemu cannot unpack a .rar.",
+          "files": [
+            {"name": "nokia_5300_v07.20.rar", "size": 15363968, "crc": "0dd9fad2", "variants": [
+              {"version": "7.20", "languages": ["en", "ar", "ur"], "games": ["Music Guess"], "description": "MEA 4"}
+            ]},
+            {"name": "nokia_5300_v07.00.rar", "size": 14094000, "crc": "5d3d0836", "variants": [
+              {"version": "7.00", "languages": ["en", "ar", "ur"], "games": ["Music Guess"], "description": "MEA 4"}
+            ]}
+          ]
+        }
+      ]
+    },
     "RM-495": {
       "note": "Suggested: Australia, blue and red, with Bounce Tales; India with Rally 3D; Indonesia; Arabic and French. Only 7.97 for Asia and the Pacific is known without an account. 0571940 was used in Nemu on 2027-01-01, the others only read.",
       "suggested": ["0571940 7.97", "0571939 7.97", "0571965 7.97", "0571955 7.97", "0581455 7.97"],

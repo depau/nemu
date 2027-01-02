@@ -5,7 +5,7 @@ One KDL file for each model of phone. Nemu builds the phone from it. What belong
 - [rm561.kdl](rm561.kdl): Nokia 2700 classic
 - [rm495.kdl](rm495.kdl): Nokia 5130 XpressMusic
 - [rm303.kdl](rm303.kdl): Nokia 5310 XpressMusic
-- [rm146.kdl](rm146.kdl): Nokia 5300 XpressMusic, not offered in the app yet
+- [rm146.kdl](rm146.kdl): Nokia 5300 XpressMusic
 - [nhm5.kdl](nhm5.kdl): Nokia 3310
 - [nhm6.kdl](nhm6.kdl): Nokia 3330
 - [nhm2.kdl](nhm2.kdl): Nokia 3410
