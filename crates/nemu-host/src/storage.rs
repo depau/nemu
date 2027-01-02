@@ -9,6 +9,7 @@
 //! | `state.before-flags` | a copy from before Nemu's first Net Monitor change of the flash |
 //! | `card.img` | the memory card, if the phone has one |
 //! | `internet-offered` | the phone has got its settings since the internet is on; empty |
+//! | `internet-asked` | its user asked for them again, and it does not use them yet; empty |
 //! | `phone.txt` | the identity and the fake SIM, see [`Settings`] |
 //! | `snapshots/*.snap`, `snapshot-id` | versioned captures and this phone's snapshot identity |
 //! | `state/snapshot-settings` | a committed restore whose two guest settings still need applying |
@@ -82,6 +83,8 @@ pub(crate) const BEFORE_FLAGS: &str = "state.before-flags";
 const SETTINGS: &str = "phone.txt";
 /// See [`Storage::was_offered`].
 pub(crate) const OFFERED: &str = "internet-offered";
+/// See [`Storage::was_asked`].
+pub(crate) const ASKED: &str = "internet-asked";
 pub(crate) const MMS_OFFERED: &str = "multimedia-offered";
 /// A phone that has fetched or acknowledged its first multimedia message: its settings work.
 pub(crate) const MMS_WORKS: &str = "multimedia-works";
@@ -323,6 +326,17 @@ impl Storage {
         let _ = if offered { fs::write(path, []) } else { fs::remove_file(path) };
     }
 
+    /// Did the user ask for the settings again, and does the phone not use them yet?
+    pub fn was_asked(&self) -> bool {
+        self.folder.join(ASKED).exists()
+    }
+
+    /// If this fails, the phone goes on with the settings that its user selected, if they can work.
+    pub fn set_asked(&self, asked: bool) {
+        let path = self.folder.join(ASKED);
+        let _ = if asked { fs::write(path, []) } else { fs::remove_file(path) };
+    }
+
     pub fn was_mms_offered(&self) -> bool {
         self.folder.join(MMS_OFFERED).exists()
     }
@@ -331,6 +345,7 @@ impl Storage {
     pub fn send_settings(&self) {
         self.set_offered(false);
         self.set_mms_offered(false);
+        self.set_asked(true);
     }
 
     /// If this fails, the phone gets them once more, as the internet ones do: see

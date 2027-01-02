@@ -829,6 +829,12 @@ pub fn mend_modem(board: &Board, flash: &mut [u8]) -> bool {
     settings::mend_modem(settings, board.settings.size, firmware)
 }
 
+/// Let a 3410 that is off use Nemu's settings for Services, if those that are selected lead nowhere or the user `asked`
+/// for Nemu's. Returns whether the phone has saved these.
+pub fn select_services(board: &Board, flash: &mut [u8], asked: bool) -> bool {
+    settings::select_services(&mut flash[board.settings.start..], board.settings.size, asked)
+}
+
 /// Whether the Net Monitor is on, as at a normal start: the journal whose counter counts up, and a
 /// change after its record. `None` on a phone whose current journal does not hold. `flash` is the
 /// whole chip as [`Dct3Machine::flash`] gives it and [`Dct3Machine::new`] takes it.

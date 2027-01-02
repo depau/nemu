@@ -679,6 +679,60 @@ fn a_new_phone_and_a_mended_one_go_online_with_the_operators_settings() {
     }
 }
 
+/// The set of Services that is selected is empty: it says "Check service settings", and saves the operator's settings as
+/// another. After a start they are in use, also if the message comes only then.
+#[test]
+fn a_phone_with_an_empty_set_selected_goes_online() {
+    fn keys(phone: &mut Dct3Machine, keys: &[(&str, u64)]) {
+        for &(key, ms) in keys {
+            tap(phone, key, ms);
+        }
+    }
+    // Options / Save
+    const SAVE: [(&str, u64); 3] = [("soft_left", 900), ("down", 700), ("soft_left", 6000)];
+    // Menu / Services / Home
+    const HOME: [(&str, u64); 4] = [("soft_left", 900), ("up", 900), ("soft_left", 1200), ("soft_left", 10_000)];
+    for version in ["3410_5-06c.fls", "3410_5-46.fls"] {
+        for saved_before in [true, false] {
+            let case = format!("{version}, saved before: {saved_before}");
+            let Some(mut phone) = phone_of(version) else { continue };
+            phone.insert_fake_sim(None);
+            phone.set_first_clock(1_798_461_240);
+            phone.start_network(nemu_family_dct3::Network::default());
+            phone.run(16_000 * MS).unwrap();
+            // Menu / Services / Settings / Connection settings / Set 2 / Options / Activate
+            keys(&mut phone, &[("soft_left", 900), ("up", 900), ("soft_left", 1200), ("down", 900), ("down", 900), ("down", 900),
+                ("soft_left", 1200), ("soft_left", 1500), ("down", 900), ("soft_left", 1200), ("soft_left", 1800), ("end", 1200)]);
+            if saved_before {
+                phone.with_cell(|cell| cell.send_browser_settings("http://nemu/"));
+                phone.run(15_000 * MS).unwrap();
+                keys(&mut phone, &SAVE);
+            }
+            keys(&mut phone, &HOME);
+            assert!(!phone.is_connected(), "{case}: not without help");
+            let (mut flash, clock) = (phone.flash(), phone.clock());
+            assert_eq!(nemu_family_dct3::select_services(&Board::nhm2(), &mut flash, false), saved_before, "{case}");
+            let once = flash.clone();
+            nemu_family_dct3::select_services(&Board::nhm2(), &mut flash, false);
+            assert!(flash == once, "{case}: every start adds something");
+
+            let mut phone = Dct3Machine::new(Board::nhm2(), &flash);
+            phone.set_clock(clock);
+            phone.insert_fake_sim(None);
+            phone.start_network(nemu_family_dct3::Network::default());
+            phone.run(16_000 * MS).unwrap();
+            if !saved_before {
+                phone.with_cell(|cell| cell.send_browser_settings("http://nemu/"));
+                phone.run(15_000 * MS).unwrap();
+                keys(&mut phone, &SAVE);
+            }
+            keys(&mut phone, &HOME);
+            assert!(phone.is_connected(), "{case}: {}", phone.lcd());
+            assert_eq!(phone.reboots(), 0);
+        }
+    }
+}
+
 /// A call goes out, and one comes in.
 #[test]
 fn calls_go_out_and_in() {

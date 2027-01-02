@@ -1214,6 +1214,10 @@ impl Runner {
             self.mend_charging(board, saved);
             nemu_family_dct3::mend_unused(board, &mut saved.flash);
             nemu_family_dct3::mend_modem(board, &mut saved.flash);
+            // The phone saves Nemu's settings beside those that it uses, without using them.
+            if settings.internet && model.takes_settings() && nemu_family_dct3::select_services(board, &mut saved.flash, self.storage.was_asked()) {
+                self.storage.set_asked(false);
+            }
             // The switch is a view of the phone, not a wish: what the user chose is applied while
             // the phone is off — whatever it was doing before, so a restart or a crashed phone
             // takes the change too — and what the phone holds wins when the choice was never
@@ -1694,6 +1698,7 @@ impl Runner {
                     Ok(Order::SendSettings) => {
                         if self.model.borrow().takes_settings() {
                             phone.machine.send_settings();
+                            self.storage.set_asked(self.model.borrow().wap());
                             phone.machine.rap_mut().map(RapMachine::take_texts);
                             offering = phone.machine.is_sending_settings();
                         }

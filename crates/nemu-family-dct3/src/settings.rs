@@ -571,6 +571,55 @@ pub(crate) fn mend_modem(settings: &mut [u8], size: usize, firmware: &[u8]) -> b
     size == 0x1390 && fill_erased(settings, size, &modem(firmware))
 }
 
+/// Let the 3410 use Nemu's settings for Services. It has five sets of them, and saves those of a message as the first
+/// that is free, but goes on with the set that was selected. If that one is empty, it says "Check service settings",
+/// however often the message comes \[H, 4.26, v5.06c, 5.42, 5.46\].
+///
+/// A selected set that has a gateway and a number to call stays, unless the user `asked` for Nemu's. Otherwise
+/// Nemu's is selected, or without one the free set that the next message will fill. No set changes. `settings` is as
+/// for [`install`]. Returns whether Nemu's set is there.
+pub(crate) fn select_services(settings: &mut [u8], size: usize, asked: bool) -> bool {
+    const SELECTED: u8 = 6;
+    const SET: u8 = 7;
+    const TEXT: u8 = 10;
+    const SETS: u8 = 5;
+    if size != 0x1390 {
+        return false;
+    }
+    let Some(base) = area(settings) else { return false };
+    let Some(Catalogue { end, .. }) = catalogue(settings, base) else { return false };
+    // The one that counts of this kind and number: where it is, and its data, which begins with 3.
+    let find = |kind: u8, instance: u8| {
+        let mut at = base + 0x20;
+        while at < end {
+            let length = usize::from(u16::from_be_bytes([settings[at + 8], settings[at + 9]]));
+            if settings[at] & 0x40 != 0 && settings[at + 1..at + 4] == [kind, 0, instance] {
+                return settings[at + 12..][..length].split_first().map(|(_, data)| (at, data));
+            }
+            at += 12 + length;
+        }
+        None
+    };
+    let Some((old, &[_, selected])) = find(SELECTED, 0) else { return false };
+    // Each set has two ways to connect, with six texts each. The third is the gateway, and the fourth the number.
+    let way = |way: u8| [12, 13].map(|text| find(TEXT, 6 * way + text).map_or(&[][..], |(_, data)| data));
+    let ways = |set: u8| [way(2 * set), way(2 * set + 1)];
+    let ours = ["10.0.0.1", "6368"].map(|text| text.encode_utf16().flat_map(u16::to_be_bytes).collect::<Vec<u8>>());
+    let is_ours = |set: u8| ways(set).iter().any(|way| *way == ours);
+    let nemu = if is_ours(selected) { Some(selected) } else { (0..SETS).find(|&set| is_ours(set)) };
+    let works = ways(selected).iter().any(|way| way.iter().all(|text| !text.is_empty()));
+    let free = || (0..SETS).find(|&set| find(SET, set).is_some_and(|(_, data)| data.get(1) == Some(&0)));
+    let wanted = if works && !asked { None } else { nemu.or_else(|| if works { None } else { free() }) };
+    if let Some(set) = wanted.filter(|&set| set != selected) {
+        let new = record(SELECTED, 0, end - base, &[3, 1, set]);
+        if end + new.len() - base < 0x10000 {
+            settings[old] &= !0x50; // as the firmware marks it
+            settings[end..][..new.len()].copy_from_slice(&new);
+        }
+    }
+    nemu.is_some()
+}
+
 /// Where the firmware keeps the Net Monitor switch, a display for technicians, off in a new phone:
 /// directory 0603 as the firmware's table says it for the 3410, 0x560 in the 8210 and in the others
 /// the place of 5.79 as its model's EEPROM has it \[H, the same table and the directories of the
@@ -1092,5 +1141,62 @@ mod tests {
         later[3] = 0xF7;
         two[0x3_0000..][..later.len()].copy_from_slice(&later);
         assert_eq!(net_monitor(&two, SIZE, &firmware()), Some(false));
+    }
+
+    /// The storage of a 3410 with this set selected, and these sets, each with its gateway and number.
+    fn services_of(selected: u8, sets: &[(u8, [&str; 2])]) -> Vec<u8> {
+        let mut storage = catalog(0x1390).unwrap();
+        let mut put = |kind: u8, instance: u8, data: &[u8]| storage.extend(record(kind, instance.into(), storage.len(), data));
+        put(6, 0, &[3, 1, selected]);
+        for set in 0..5 {
+            // the phone also counts the selected one as used
+            let used = set == selected || sets.iter().any(|(own, _)| *own == set);
+            put(7, set, &[3, 1, used.into(), 0, 2 * set, 0, 2 * set + 1, 0, 0]);
+            for (way, text) in [(2 * set, 0), (2 * set, 1), (2 * set + 1, 0), (2 * set + 1, 1)] {
+                let words = sets.iter().find(|(own, _)| *own == set).map_or("", |(_, texts)| texts[text]);
+                put(10, 12 + 6 * way + text as u8, &[vec![3], words.encode_utf16().flat_map(u16::to_be_bytes).collect()].concat());
+            }
+        }
+        storage.resize(0x8_0000, 0xFF);
+        storage
+    }
+
+    #[test]
+    fn nemus_settings_are_selected_only_where_none_work_or_the_user_asks() {
+        const NEMU: [&str; 2] = ["10.0.0.1", "6368"];
+        const OTHER: [&str; 2] = ["192.0.2.7", "555"];
+        let full = [(0, OTHER), (1, OTHER), (2, OTHER), (3, OTHER), (4, ["", ""])];
+        for (selected, sets, asked, found, expected) in [
+            (1, &[(0, NEMU)][..], false, true, 0),
+            (1, &[(0, OTHER), (3, NEMU)], false, true, 3),
+            // the next message fills the first that is free
+            (2, &[], false, false, 0),
+            (2, &[(0, OTHER)], true, false, 1),
+            // half of one leads nowhere
+            (0, &[(0, ["", "555"]), (1, NEMU)], false, true, 1),
+            // the user's own stays, until he asks for Nemu's
+            (0, &[(0, OTHER), (1, NEMU)], false, true, 0),
+            (0, &[(0, OTHER), (1, NEMU)], true, true, 1),
+            (0, &[(0, OTHER)], true, false, 0),
+            (1, &[(0, NEMU), (1, NEMU)], true, true, 1),
+            // all are taken: that is for the phone to ask
+            (4, &full, true, false, 4),
+        ] {
+            let case = format!("{selected} {sets:?} {asked}");
+            let before = services_of(selected, sets);
+            let mut after = before.clone();
+            assert_eq!(select_services(&mut after, 0x1390, asked), found, "{case}");
+            assert_eq!(after == before, selected == expected, "{case}");
+            if selected != expected {
+                let end = catalogue(&before, 0).unwrap().end;
+                assert_eq!(after[end..][..15], record(6, 0, end, &[3, 1, expected]), "{case}");
+                // apart from the mark of the old choice, all is as it was
+                assert_eq!(before[..end].iter().zip(&after).filter(|(a, b)| a != b).count(), 1, "{case}");
+            }
+            let once = after.clone();
+            select_services(&mut after, 0x1390, asked);
+            assert!(after == once, "{case}");
+        }
+        assert!(!select_services(&mut vec![0xFF; 0x8_0000], 0x1390, true) && !select_services(&mut services_of(1, &[(0, NEMU)]), SIZE, true));
     }
 }

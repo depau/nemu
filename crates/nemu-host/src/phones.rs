@@ -1061,7 +1061,7 @@ impl Phones {
             if dir.join("state").exists() {
                 fs::rename(dir.join("state"), dir.join(ERASED)).map_err(failed)?;
             }
-            for name in ["nor.bin", "rtc.bin", storage::OFFERED, storage::MMS_OFFERED, storage::MMS_WORKS] {
+            for name in ["nor.bin", "rtc.bin", storage::OFFERED, storage::ASKED, storage::MMS_OFFERED, storage::MMS_WORKS] {
                 if dir.join(name).exists() {
                     fs::remove_file(dir.join(name)).map_err(failed)?;
                 }
@@ -1429,6 +1429,7 @@ mod tests {
             if open { phones.close(phones.handle(&id), false).unwrap(); }
             let storage = Storage::open(&dir(&temp, &id)).unwrap();
             assert!(!storage.was_offered() && !storage.was_mms_offered(), "open: {open}");
+            assert!(storage.was_asked(), "open: {open}");
         }
     }
 
