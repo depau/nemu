@@ -9,7 +9,7 @@
 //! |---|---|
 //! | 0x55, 0x57 | search the bands in the mask in byte 0: 3 = 900 and 1800 MHz, 0xC = the American ones. The second comes when the networks found are not the phone's own |
 //! | 0x56 | find the synchronisation burst on these channels, 40 entries of 4 bytes |
-//! | 0x11 | the same for one channel, bytes 6 and 7, while the phone listens to a cell. A phone that knew the cell before it had read its SIM card asks for it after 0x57, and waits without end \[H\] |
+//! | 0x11 | the same for one channel, bytes 6 and 7, while the phone listens to a cell. A phone that knew the cell before it had read its SIM card asks for it after 0x57, and waits without end \[H\]. With 3 in byte 0 it is a block of system information: bytes 4 and 5 are 0x8000 plus the frame it begins in, of 408. The 5300 asks so for type 13 if it has not got it while it read the others, and until then it does not try to send packets (0xF0319A3E) \[M, H\] |
 //! | 0x02 | receive a channel: bytes 7 and 8; bit 6 of byte 12 is a toggle |
 //! | 0x0F | measure these neighbours; the level of the cell is wanted too |
 //! | 0x03 | stop receiving |
@@ -206,6 +206,15 @@ impl Radio {
                 }
                 Some(self.sync(time))
             }
+            (0x11, [3, _, _, _, a, b, high, low, ..]) if [*high, *low] == ARFCN.to_be_bytes() => {
+                let (group, last) = (u32::from(u16::from_be_bytes([a & 0x7F, *b])) / 51 % 8, 5);
+                let mut at = next_frame(time);
+                while frame_number(at) % 408 != group * 51 + last {
+                    at = next_frame(at);
+                }
+                let block = self.cell.system_information(group);
+                Some((next_frame(at) * self.cycles, received(BCCH, frame_number(at), &[&[0, 0], &block[..]].concat())))
+            }
             (0x11, [_, _, _, _, _, _, high, low, ..]) if [*high, *low] == ARFCN.to_be_bytes() => Some(self.sync(time)),
             (0x02, [_, _, _, _, _, _, _, _, channel, _, _, _, toggle, ..]) => {
                 self.failed.clear();
@@ -385,6 +394,9 @@ mod tests {
         assert_eq!(burst, [0x80, 0x40, 1, 0, 0, 0, 1, 0, 20, 0, 0, 4, 0, 4, 0]);
         // as a phone sends it that has not read its SIM card yet
         assert_eq!(say(0, &from_phone(0x11, &[6, 0, 0, 0, 0, 0, 0, 20, 0, 5, 1, 0, 0, 0])).unwrap(), (at, burst));
+        // as the 5300 asks for type 13
+        let (after, block) = say(at, &from_phone(0x11, &[3, 1, 0, 0, 0x80, 0xCE, 0, 20, 0, 0, 1, 0])).unwrap();
+        assert_eq!((after / frame, &block[..2], &block[11..14]), (210, &[0x80, BCCH][..], &[0x01, 0x06, 0x00][..]));
         assert_eq!(say(at, &channel(BCCH, 0x40)).unwrap().1, [0x89, 1]);
         assert_eq!(say(at, &channel(CCCH, 0)).unwrap().1, [0x89, 0]);
         // the phone compares both (0xF05903F6)

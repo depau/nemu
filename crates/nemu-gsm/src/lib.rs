@@ -360,6 +360,11 @@ impl Cell {
         self.on_traffic() && self.call.as_ref().is_some_and(|call| call.data)
     }
 
+    /// The system information in this group of 51 frames, of 8.
+    pub fn system_information(&self, group: u32) -> Block {
+        self.network.system_information(group % 8)
+    }
+
     /// The content of a synchronisation burst.
     pub fn sync_burst(frame: u32) -> [u8; 4] {
         messages::sync_burst(frame)
