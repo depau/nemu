@@ -35,10 +35,13 @@ use crate::identity::Identity;
 use crate::Hz;
 
 /// Resource and object of the server for cards (0xF0ED3AC4) \[M\].
-const CARDS: (u8, u8) = (0x48, 0x43);
+///
+/// With object 0 the phone finds the server by its resource \[H\]. Each model numbers its objects in its own way: 0x39
+/// is the information server of the 2700, and the OBEX server of the 5300, which crashes when it gets a message too early.
+const CARDS: (u8, u8) = (0x48, 0);
 /// The same for the server that knows the phone's numbers.
-const INFORMATION: (u8, u8) = (0x1B, 0x39);
-/// The same for the server that keeps the permanent settings. Any object will do \[H\].
+const INFORMATION: (u8, u8) = (0x1B, 0);
+/// The same for the server that keeps the permanent settings.
 const SETTINGS: (u8, u8) = (0x23, 0);
 /// Where the tuning of the camera is: group and item, then 0.
 const TUNING: [u8; 6] = [0x01, 0x63, 0, 1, 0, 0];
@@ -46,8 +49,8 @@ const TUNING: [u8; 6] = [0x01, 0x63, 0, 1, 0, 0];
 const CALIBRATION: [u8; 6] = [0, 7, 0, 0, 0, 0];
 const FACTORS: [u8; 4] = [0, 0, 0x33, 0x8C];
 /// The same for the time server (0xF0E1741C) \[M\].
-const TIME: u8 = 0x19;
-/// The same for the server for text messages. It takes any object.
+const TIME: (u8, u8) = (0x19, 0);
+/// The same for the server for text messages.
 const TEXTS: (u8, u8) = (0x02, 0);
 /// Save a message centre for texts, with the number 6368 and the name "Nemu". The layout is that
 /// of Gammu (GPL-2.0-or-later, `n6510.c`, `N6510_SetSMSC`); the lengths count from the block's kind.
@@ -104,9 +107,6 @@ pub(crate) struct Requests {
     /// That record is of version 20. The profile says it, so it is not saved.
     #[serde(skip)]
     pub old_record: bool,
-    /// The object that answers for [`TIME`]. From the profile.
-    #[serde(skip)]
-    pub time_server: u8,
     /// There was a calibration when the phone started.
     pub calibrated: bool,
     /// A charger is plugged in. The phone hears of it only if it is calibrated.
@@ -166,12 +166,12 @@ impl Requests {
 
     /// Ask for the phone's time at `at`, or as soon as it has started. [`Clock`] does the rest.
     pub fn ask_time(&mut self, at: u64) {
-        let time = |r: &Request| r.message[3] == TIME;
+        let time = |r: &Request| r.message[3] == TIME.0;
         if self.open.iter().any(|r| time(r) && r.state == State::Sent) {
             return; // it comes to that by itself
         }
         self.open.retain(|r| !time(r));
-        self.open.push(Request::new((TIME, self.time_server), &ASK_TIME, if self.up { State::At(at) } else { State::Waiting }));
+        self.open.push(Request::new(TIME, &ASK_TIME, if self.up { State::At(at) } else { State::Waiting }));
     }
 
     /// Look at a message from the phone.
@@ -193,10 +193,9 @@ impl Requests {
             return;
         }
         let request = self.open.remove(i);
-        if *resource == TIME {
+        if *resource == TIME.0 {
             let next = self.clock.hear(now, body);
-            let server = (TIME, self.time_server);
-            self.open.extend(next.map(|(at, body)| Request::new(server, &body, State::At(at))));
+            self.open.extend(next.map(|(at, body)| Request::new(TIME, &body, State::At(at))));
         }
         if *resource == TEXTS.0 && body.starts_with(&[0x15]) {
             if body[1..].starts_with(&[0x0A]) {
@@ -283,7 +282,7 @@ mod tests {
         requests.set_identity(&identity);
         requests.hear(0, &from_phone(MODE, &[0xF0, 0x15, 1]));
         let read = requests.due(DELAY_INSNS).unwrap();
-        assert_eq!(read, [0x12, 0, 0x7C, 0x1B, 0, 6, 0x39, 0, 1, 0x0B, 0, 1]);
+        assert_eq!(read, [0x12, 0, 0x7C, 0x1B, 0, 6, 0, 0, 1, 0x0B, 0, 1]);
         assert_eq!(requests.due(DELAY_INSNS).unwrap()[9..], [0x07, 0, 2]);
         requests.hear(0, &from_phone(0x1B, &[0x08, 0, 1, 0x49, 12, 0, 5]));
         // a new phone has one empty number

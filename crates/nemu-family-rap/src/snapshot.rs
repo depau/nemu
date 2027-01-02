@@ -231,7 +231,6 @@ impl Snapshot {
         *machine.i2c.lock().unwrap() = self.i2c.clone();
         *machine.cbus.lock().unwrap() = self.cbus.clone();
         *machine.dsp.lock().unwrap() = DspState::restore(&self.dsp, self.pace.time(self.cpu_icount()));
-        machine.dsp.lock().unwrap().requests.time_server = self.board.time_server;
         machine.dsp.lock().unwrap().requests.old_record = self.board.camera.as_ref().is_some_and(|c| c.old_record);
         *machine.lcd.lock().unwrap() = self.lcd.clone();
         *machine.keypad.lock().unwrap() = self.keypad.clone();

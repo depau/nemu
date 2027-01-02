@@ -8,7 +8,7 @@ The marks [H], [M] and [I] are [those of the handbook](../os/README.md#evidence-
 
 1. **Too slow can look like broken.** Bluetooth seemed to hang. It came on after 75 s, because each command waited 4 s for a pin that Nemu did not know. Write down when each packet goes, not only which.
 2. **A switch may say "something moves" and not "something is there".** The card slot was read like the 2700's, and the phone wanted to format a card that did not exist.
-3. **Numbers of the firmware's own objects change.** The time server answers under 0x30 here and under 0x33 in the 2700 and the 5130. A wrong number gives silence, not an error.
+3. **Numbers of the firmware's own objects change.** The time server answers under 0x30 here and under 0x33 in the 2700 and the 5130. A wrong number gives silence, not an error. With object 0 the phone finds the server by its resource, so Nemu sends that to every phone; the 5310 gets its date and time this way [H: run].
 4. **"No crash" proves nothing without a picture.** Two experiments with a slower processor seemed to cure a fault. In one of them the phone had never done the thing that fails.
 
 ## Differences to the 5130

@@ -397,7 +397,6 @@ impl DspState {
 
     pub(crate) fn new(board: &Board) -> Self {
         let mut requests = Requests::new(board.hz, &board.hardware_version, board.camera());
-        requests.time_server = board.time_server;
         requests.old_record = board.camera.as_ref().is_some_and(|c| c.old_record);
         DspState { hz: board.hz, requests, ..Default::default() }
     }

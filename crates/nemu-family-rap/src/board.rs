@@ -199,8 +199,6 @@ pub struct Board {
     pub vibra: bool,
     /// Two registers of the clock control, see [`crate::CLOCK_RATIO`].
     pub(crate) clock_ratio: [u32; 2],
-    /// The object of the firmware's time server.
-    pub(crate) time_server: u8,
     pub(crate) program_va: u32,
     pub(crate) flash: Flash,
     /// Address and size of the SDRAM.
@@ -263,7 +261,6 @@ impl Board {
         let fake_sim = f.flag("fake-sim")?;
         let started_after = hz.millis(f.number("started-after-ms", 0..=600_000)?.into());
         let synthetic_drm_key = f.flag("synthetic-drm-key")?;
-        let time_server = if f.has("time-server") { f.number("time-server", 1..=0xFF)? as u8 } else { 0x33 };
         let lock_server = f.has("lock-server") && f.number("lock-server", 0..=1)? != 0;
         let line = f.line_of("hardware-version");
         let hardware_version = if f.has("hardware-version") { f.texts("hardware-version", 1..=1)?.remove(0) } else { String::new() };
@@ -484,7 +481,6 @@ impl Board {
             usb,
             vibra,
             clock_ratio,
-            time_server,
             program_va,
             flash,
             ram,
