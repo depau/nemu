@@ -453,6 +453,22 @@ No code of these projects is in Nemu. What it knows from them is named where it 
 - Licence: LGPL-2.1-or-later
 - What: its `wbxml2xml` read the pages that the gateway makes, as a check. It is not in Nemu
 
+### Nokia 5310 XpressMusic skin references
+
+- Visited: 2027-01-02
+- Nokia, *5310 Xpress Music RM-303/RM-304 Service Manual Level 1 & 2*, Issue 1 (2007), pp. 1, 6: https://www.s-manuals.com/phone/nokia_5310xm and https://www.s-manuals.com/manuals/phone/nokia/nokia_5310xm_rm-303_rm-304_service_manual-12_v1.pdf
+- Nokia, *5310 XpressMusic User Guide*, 9203494 Issue 1, printed p. 13: http://download-support.webapps.microsoft.com/supportFiles/phones/files/guides/Nokia_5310_Xpress_Music_UG_en.pdf
+- Nokia, *5310 XpressMusic Data Sheet*, regional edition with planned introduction May 2008, hosted by Mobile Phone Museum: https://cms.mobilephonemuseum.com/assets/3a6e5dc2-d6ac-4705-8b74-169c7e152b9d
+- Licence: copyright 2007 Nokia, all rights reserved; assembly, control and specification facts only, no drawings copied
+- Mobile Phone Museum: https://www.mobilephonemuseum.com/phone-detail/nokia-5310-xpressmusic and https://static-mpm-optimized.s3.eu-west-2.amazonaws.com/79c21ebc-dd89-4255-b1c7-c29316af310a_large.png
+- Licence: no open licence or photographer stated; all rights reserved
+- The Nokia Collection: https://nokiacollection.com/phone/nokia-5310-xpressmusic/ and https://nokiacollection.com/img/phones/nokia-5310-xpressmusic/1326-651.webp
+- Licence: photographs credited to The Nokia Collection, CC-BY-4.0 as stated there
+- GSMArena: https://www.gsmarena.com/nokia_5310_xpressmusic-2087.php
+- Licence: copyright GSMArena, no open licence stated
+- What: the 2007 phone's black/red case, left-only music controls, square navigation cap and numeric grid for the independently drawn `docs/design/rm303.svg`; evidence, the primary-source display-size choice and uncertainties are in `docs/design/rm303.md`
+- Legends and XpressMusic text: Liberation Sans Regular (OFL-1.1); public-domain NOKIA wordmark source already credited for `nhm5.svg`
+
 ### LegacyProxy
 
 - Link: https://github.com/zenwheel/legacyproxy
