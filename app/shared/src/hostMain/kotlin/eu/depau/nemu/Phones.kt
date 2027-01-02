@@ -13,7 +13,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
@@ -174,6 +173,36 @@ private suspend fun sent(progress: (Pair<Long, Long>) -> Unit, begin: suspend ()
 /** The same, as how far it has gone from 0 to 1. */
 private suspend fun job(progress: (Float) -> Unit, begin: suspend () -> Long): String =
     sent({ pair -> if (pair.second > 0) progress(pair.first.toFloat() / pair.second) }, begin)
+
+/** What is different in [entry], as the native side wants it. */
+internal fun changes(before: Entry, entry: Entry) = buildJsonObject {
+    if (entry.name != before.name) put("name", entry.name)
+    if (entry.skin != before.skin) put("skin", entry.skin)
+    if (entry.fakeSim != before.fakeSim) put("fakeSim", entry.fakeSim)
+    if (entry.fakeNetwork != before.fakeNetwork) put("fakeNetwork", entry.fakeNetwork)
+    if (entry.internet != before.internet) put("internet", entry.internet)
+    if (entry.httpsProxy != before.httpsProxy) put("httpsProxy", entry.httpsProxy)
+    if (entry.simplifyPages != before.simplifyPages) put("simplifyPages", entry.simplifyPages)
+    if (entry.netMonitor != before.netMonitor) put("netMonitor", entry.netMonitor)
+    if (entry.realOutgoing != before.realOutgoing) put("realOutgoing", entry.realOutgoing)
+    if (entry.realIncoming != before.realIncoming) put("realIncoming", entry.realIncoming)
+    if (entry.card != before.card) put("card", entry.card)
+    if (entry.headset != before.headset) put("headset", entry.headset)
+    if (entry.cardFile != before.cardFile) put("cardFile", entry.cardFile)
+    val (new, old) = entry.identity to before.identity
+    if (new.imei != old.imei) put("imei", new.imei)
+    if (new.bluetooth != old.bluetooth) put("bluetooth", new.bluetooth)
+    if (new.serial != old.serial) put("serial", new.serial)
+    if (new.longSerial != old.longSerial) put("longSerial", new.longSerial)
+    if (entry.adapter != before.adapter) put("adapter", entry.adapter)
+    val (now, then) = entry.power to before.power
+    if (now.level != then.level) put("batteryLevel", now.level)
+    if (now.voltage != then.voltage) put("batteryVoltage", now.voltage)
+    if (now.temperature != then.temperature) put("batteryTemperature", now.temperature)
+    if (now.charger != then.charger) put("charger", now.charger)
+    if (now.bars != then.bars) put("signal", now.bars)
+    if (now.strength != then.strength) put("signalLevel", now.strength)
+}
 
 /** The phones of the native side, and those that are open in this process. There is one for the process.
  *  Everything here is for the UI thread, which [scope] must use. */
@@ -512,34 +541,7 @@ class Phones(private val scope: CoroutineScope) : Store {
 
     override suspend fun change(entry: Entry) {
         val before = find(entry.id) ?: return
-        val fields = buildJsonObject {
-            if (entry.name != before.name) put("name", entry.name)
-            if (entry.skin != before.skin) put("skin", entry.skin)
-            if (entry.fakeSim != before.fakeSim) put("fakeSim", entry.fakeSim)
-            if (entry.fakeNetwork != before.fakeNetwork) put("fakeNetwork", entry.fakeNetwork)
-            if (entry.internet != before.internet) put("internet", entry.internet)
-            if (entry.httpsProxy != before.httpsProxy) put("httpsProxy", entry.httpsProxy)
-            if (entry.simplifyPages != before.simplifyPages) put("simplifyPages", entry.simplifyPages)
-            if (entry.netMonitor != before.netMonitor) entry.netMonitor?.let { put("netMonitor", it) } ?: put("netMonitor", JsonNull)
-            if (entry.realOutgoing != before.realOutgoing) put("realOutgoing", entry.realOutgoing)
-            if (entry.realIncoming != before.realIncoming) put("realIncoming", entry.realIncoming)
-            if (entry.card != before.card) put("card", entry.card)
-            if (entry.headset != before.headset) put("headset", entry.headset)
-            if (entry.cardFile != before.cardFile) put("cardFile", entry.cardFile)
-            val (new, old) = entry.identity to before.identity
-            if (new.imei != old.imei) put("imei", new.imei)
-            if (new.bluetooth != old.bluetooth) put("bluetooth", new.bluetooth)
-            if (new.serial != old.serial) put("serial", new.serial)
-            if (new.longSerial != old.longSerial) put("longSerial", new.longSerial)
-            if (entry.adapter != before.adapter) put("adapter", entry.adapter)
-            val (now, then) = entry.power to before.power
-            if (now.level != then.level) put("batteryLevel", now.level)
-            if (now.voltage != then.voltage) put("batteryVoltage", now.voltage)
-            if (now.temperature != then.temperature) put("batteryTemperature", now.temperature)
-            if (now.charger != then.charger) put("charger", now.charger)
-            if (now.bars != then.bars) put("signal", now.bars)
-            if (now.strength != then.strength) put("signalLevel", now.strength)
-        }
+        val fields = changes(before, entry)
         if (fields.isEmpty()) return
         entries = entries.map { if (it.id == entry.id) entry else it } // at once on the screen
         try {
