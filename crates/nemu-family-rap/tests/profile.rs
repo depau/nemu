@@ -25,7 +25,7 @@ fn a_wrong_profile_is_refused_with_the_reason_and_the_line() {
         ("width=240", "width=240 depth=3", "Nemu does not know the fact `depth` of `lcd` <- component \"lcd\" width=240 depth=3 height=320 evidence=\"H\" {"),
         ("width=240", "width=100000", "`width` must be from 16 to 1024 <- component \"lcd\" width=100000 height=320 evidence=\"H\" {"),
         ("\"mipi-dcs\"", "\"pcd8544\"", "`controller` must be \"mipi-dcs\" <- controller \"pcd8544\""),
-        ("component \"vibra\"", "component \"vibrator\"", "Nemu does not know the component `vibrator`. This family has firmware, cpu, nor-flash, sdram, lcd, keypad, avilma, betty, battery, i2c-chip, stw5210, tlv320dac33, bcm2048, fm-radio, headset, vibra, usb, card-slot, slider, camera <- component \"vibrator\" evidence=\"H\""),
+        ("component \"vibra\"", "component \"vibrator\"", "Nemu does not know the component `vibrator`. This family has firmware, cpu, nor-flash, sdram, lcd, keypad, avilma, betty, battery, i2c-chip, stw5210, tlv320dac33, bcm2048, fm-radio, tea5761, headset, vibra, usb, card-slot, slider, camera <- component \"vibrator\" evidence=\"H\""),
         ("family=\"rap\"", "family=\"dct3\"", "the family must be \"rap\", not \"dct3\" <- model \"RM-561\" format=1 family=\"dct3\" name=\"Nokia 2700 classic\" {"),
         ("size=0x2000000", "size=0x40000000", "`size` must be from 0x400000 to 0x8000000 <- component \"sdram\" size=0x40000000 evidence=\"H\" {"),
         ("base 0x18000000", "base 0x20000000", "the memory at 0x20000000 overlaps block-20010000 at 0x20010000 <- base 0x20000000 evidence=\"I\""),

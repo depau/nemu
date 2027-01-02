@@ -46,13 +46,13 @@ pub struct Station {
 const ADDRESS: u8 = 0x22;
 const BASE: u32 = 64_000;
 /// The bands, in kHz.
-const BAND: [u32; 2] = [87_500, 108_000];
-const JAPAN: [u32; 2] = [76_000, 90_000];
+pub(crate) const BAND: [u32; 2] = [87_500, 108_000];
+pub(crate) const JAPAN: [u32; 2] = [76_000, 90_000];
 /// Stations are so far apart at least.
-const STEP: u32 = 50;
+pub(crate) const STEP: u32 = 50;
 /// The time for tuning, and for each step of a search, in milliseconds. Not measured.
-const TUNE: u64 = 20;
-const SEARCH: u64 = 5;
+pub(crate) const TUNE: u64 = 20;
+pub(crate) const SEARCH: u64 = 5;
 /// A group of 4 blocks takes 104 bits at 1187.5 Hz: 87.6 ms.
 const GROUP: u64 = 87_579;
 /// The store for RDS, in blocks.

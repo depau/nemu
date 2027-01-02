@@ -66,6 +66,7 @@ mod sim;
 mod requests;
 pub mod secure_rom;
 mod speech;
+mod tea5761;
 pub mod tuner;
 mod tearing;
 mod snapshot;
@@ -1526,18 +1527,23 @@ impl RapMachine {
         let key = cbus.has_headset_key();
         cbus.set_headset(on, key, &mut intc);
         self.keypad.lock().unwrap().set_plug(on, &mut intc);
+        self.tearing.lock().unwrap().set_switch(self.board.plug, !on, &mut intc);
     }
 
     /// The stations that the FM radio can receive.
     pub fn set_stations(&mut self, stations: Vec<Station>) {
-        if let Some(tuner) = self.i2c.lock().unwrap().tuner() {
-            tuner.stations = stations;
+        match self.i2c.lock().unwrap().tuner() {
+            Some(tuner) => tuner.stations = stations,
+            None => self.cbus.lock().unwrap().radio.stations = stations,
         }
     }
 
     /// While the FM radio is on: its frequency in kHz, and whether it is to be heard. The host has to play the station.
     pub fn radio(&self) -> Option<(u32, bool)> {
-        self.i2c.lock().unwrap().tuner()?.plays()
+        match self.i2c.lock().unwrap().tuner() {
+            Some(tuner) => tuner.plays(),
+            None => self.cbus.lock().unwrap().plays(),
+        }
     }
 
     /// How well the phone receives its network, 0 to 4 bars; 4 in a new machine. It gets at least
@@ -1642,7 +1648,7 @@ impl RapMachine {
             self.card_passed.set(self.guest_time() + self.board.hz.millis(CARD_PASSES));
         }
         self.keypad.lock().unwrap().set_card(card && !passes, &mut self.intc.lock().unwrap());
-        self.tearing.lock().unwrap().set_card(card, &mut self.intc.lock().unwrap());
+        self.tearing.lock().unwrap().set_switch(self.board.card_on_bank_0.unwrap_or(0), card, &mut self.intc.lock().unwrap());
     }
 
     /// Does the phone want pictures of the host's camera now? Never without a camera. It goes on

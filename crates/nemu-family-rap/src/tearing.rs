@@ -1,5 +1,6 @@
 //! GPIO bank 0 (pins 0 to 0x1F) with the pins that nemu knows there: the tearing signal of the
-//! display, a pulse each time the panel begins to show its memory anew, and in some phones the switch of the card slot.
+//! display, a pulse each time the panel begins to show its memory anew, and in some phones the switches of the card slot
+//! and of the headset socket.
 //!
 //! The firmware switches the pin's interrupt on for a single pulse, before pictures that change often, such as
 //! those of the camera: "LCD Driver: Update - tearing: 1" (mcusw 09.98). It starts the transfer
@@ -15,7 +16,7 @@
 //! | `0x20031D7C` | number of a pin with an interrupt, 0xFFFFFFFF = none |
 //!
 //! The card's switch is high while a card is in, as in [`crate::keypad`]. The 5300's 07.20 reads it at 0xF093C894 and
-//! then waits for the other level \[M\].
+//! then waits for the other level \[M\]. The one of the headset is low while a plug is in (0xF096AB56) \[M, H\].
 
 use std::sync::{Arc, Mutex};
 
@@ -46,12 +47,12 @@ pub(crate) struct TearingState {
     /// The next pulse that counts; `u64::MAX` = nobody waits.
     next: u64,
     // Not in snapshots, for their format is fixed. One that is opened has no card in, and the firmware then looks at the
-    // switch once.
-    /// The card's switch, as a bit, or 0.
+    // switches once.
+    /// The switches, as bits, and those that are high.
     #[serde(skip)]
-    pub card: u32,
+    switches: u32,
     #[serde(skip)]
-    card_in: bool,
+    high: u32,
     #[serde(skip, default = "all")]
     on_high: u32,
 }
@@ -63,7 +64,7 @@ fn all() -> u32 {
 impl TearingState {
     pub fn new(board: &Board) -> Self {
         let pin = board.panel.tearing_pin.map(|pin| (1 << pin, gpio::line(pin)));
-        TearingState { pin, period: board.hz.0 / RATE, mask: 0, enabled: 0, pending: 0, next: u64::MAX, card: board.card_on_bank_0.unwrap_or(0), card_in: false, on_high: all() }
+        TearingState { pin, period: board.hz.0 / RATE, mask: 0, enabled: 0, pending: 0, next: u64::MAX, switches: board.switches(), high: board.plug, on_high: all() }
     }
 
     pub fn poll(&mut self, now: u64, intc: &mut IntcState) {
@@ -81,26 +82,31 @@ impl TearingState {
     }
 
     fn level(&self) -> u32 {
-        if self.card_in { self.card } else { 0 }
+        self.high
     }
 
     /// The pins with an interrupt.
     fn interrupts(&self) -> u32 {
-        (self.pending | !(self.level() ^ self.on_high) & self.card) & self.enabled
+        (self.pending | !(self.level() ^ self.on_high) & self.switches) & self.enabled
     }
 
-    /// Put a memory card in or take it out.
-    pub fn set_card(&mut self, card: bool, intc: &mut IntcState) {
-        self.card_in = card;
+    /// What a snapshot leaves out.
+    pub fn restore_switches(&mut self, board: &Board, headset: bool) {
+        (self.switches, self.high) = (board.switches(), if headset { 0 } else { board.plug });
+    }
+
+    /// Open or close the switch with this bit.
+    pub fn set_switch(&mut self, switch: u32, high: bool, intc: &mut IntcState) {
+        self.high = self.high & !switch | if high { switch & self.switches } else { 0 };
         self.update_irq(intc);
     }
 
     fn update_irq(&self, intc: &mut IntcState) {
         let pins = self.interrupts();
-        let card = (self.card != 0).then(|| (self.card, gpio::line(self.card.trailing_zeros())));
-        for (_, line) in self.pin.into_iter().chain(card) {
-            let on = self.pin.into_iter().chain(card).any(|(pin, other)| other == line && pins & pin != 0);
-            intc.set_line(line, on);
+        let all = self.switches | self.pin.map_or(0, |pin| pin.0);
+        let bits = |pins: u32| (0..32).filter(move |bit| pins >> bit & 1 != 0);
+        for line in bits(all).map(gpio::line) {
+            intc.set_line(line, bits(pins & all).any(|bit| gpio::line(bit) == line));
         }
     }
 }
@@ -118,7 +124,7 @@ impl Component for Tearing {
         let s = self.state.lock().unwrap();
         match offset {
             LEVEL => {
-                if s.card == 0 {
+                if s.switches == 0 {
                     note(&self.log, BASE + offset, false, 0, "gpio-0");
                 }
                 s.level()
@@ -142,8 +148,8 @@ impl Component for Tearing {
             ENABLE => s.enabled |= value,
             DISABLE => s.enabled &= !value,
             CLEAR => s.pending &= !value,
-            ON_HIGH if s.card != 0 => s.on_high |= value,
-            ON_LOW if s.card != 0 => s.on_high &= !value,
+            ON_HIGH if s.switches != 0 => s.on_high |= value,
+            ON_LOW if s.switches != 0 => s.on_high &= !value,
             _ => note(&self.log, BASE + offset, true, value, "gpio-0"),
         }
         if [ENABLE, DISABLE, CLEAR].contains(&offset) {
@@ -174,13 +180,29 @@ mod tests {
         let pending = || intc.lock().unwrap().pending();
         t.write(ON_HIGH, PIN, Width::Word);
         t.write(ENABLE, PIN, Width::Word);
-        assert_eq!((t.read(LEVEL, Width::Word), pending()), (0, None));
+        assert_eq!((t.read(LEVEL, Width::Word) & PIN, pending()), (0, None));
         for (card, next) in [(true, ON_LOW), (false, ON_HIGH)] {
-            state.lock().unwrap().set_card(card, &mut intc.lock().unwrap());
-            assert_eq!((t.read(LEVEL, Width::Word) != 0, pending(), t.read(PENDING, Width::Word)), (card, Some(LINE), 6));
+            state.lock().unwrap().set_switch(PIN, card, &mut intc.lock().unwrap());
+            assert_eq!((t.read(LEVEL, Width::Word) & PIN != 0, pending(), t.read(PENDING, Width::Word)), (card, Some(LINE), 6));
             t.write(next, PIN, Width::Word);
             assert_eq!(pending(), None);
         }
+    }
+
+    /// As 0xF096AB56 in the 5300's 07.20. Both switches share an interrupt line.
+    #[test]
+    fn the_switch_of_the_headset_is_low_with_a_plug() {
+        let board = Board::load(nemu_profile::RM146).unwrap();
+        let mut state = TearingState::new(&board);
+        let mut intc = IntcState::default();
+        assert_eq!(state.level(), board.plug);
+        (state.enabled, state.on_high) = (board.plug, !board.plug);
+        state.set_switch(board.card_on_bank_0.unwrap(), true, &mut intc);
+        assert!(!intc.line(210));
+        state.set_switch(board.plug, false, &mut intc);
+        assert!(intc.line(210) && state.level() & board.plug == 0);
+        state.restore_switches(&board, true);
+        assert_eq!(state.level(), 0);
     }
 
     #[test]

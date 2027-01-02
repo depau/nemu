@@ -6,12 +6,8 @@
 // program in Nemu. The measurements are in docs/re/rm146-notes.md.
 //
 // What the phone has and a profile cannot say yet:
-// - FM radio: TEA5761, device 3 on the CBUS (drawing, page 6; 07.20 reads its registers 1 and 4 in a run).
-//   `fm-radio` is another chip on another bus.
 // - Camera: 1280 x 960 in a run, behind a chip called HWA, D3300, on I2C (drawing, page 9).
 // - Infrared: GP2W1302YP on GenIO56 to 58 (drawing, page 5).
-// - Headset: on HookDet and HeadDet of Retu (drawing, page 3), but 07.20 has not listened to what
-//   `headset` does, in runs of 27 s.
 model "RM-146" format=1 family="rap" name="Nokia 5300 XpressMusic" {
     component "firmware" {
         program-va 0xF0100000 evidence="H"
@@ -122,6 +118,10 @@ model "RM-146" format=1 family="rap" name="Nokia 5300 XpressMusic" {
     component "card-slot" evidence="H" {
         detect-pin 0x06
     }
+    component "headset" evidence="M" {
+        detect-pin 0x00  // "AVPlugDet", GenIO0 (drawing, pages 2 and 5; mcusw 07.20, 0xF096AB56)
+    }
+    component "tea5761" evidence="H"  // FM radio (drawing, page 6; mcusw 07.20, 0xF0985464)
     component "vibra" evidence="M"  // M2100 on VibraP and VibraN of Retu (drawing, page 3)
     component "usb" evidence="H"    // Tahvo's D+ and D- (drawing, page 4); the controller is the 2700's (mcusw 07.20, 0xF0A88FAC)
 }

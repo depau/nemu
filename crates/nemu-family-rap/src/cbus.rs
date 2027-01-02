@@ -14,7 +14,7 @@
 //!
 //! Device 1 is AVILMA, device 2 is BETTY. Their registers match Linux's drivers
 //! for the older pair, Retu and Tahvo, as far as this boot uses them. Registers
-//! that are not listed store what is written \[I\].
+//! that are not listed store what is written \[I\]. Device 3 can be a radio, see [`crate::tea5761`].
 //!
 //! | Register | Meaning |
 //! |---|---|
@@ -38,7 +38,7 @@ use std::sync::{Arc, Mutex};
 
 use nemu_core::{Component, Width};
 
-use crate::{board::PowerChips, intc::IntcState, nor::Undo, note, Board, Hz, MmioLog, TimersState};
+use crate::{board::PowerChips, intc::IntcState, nor::Undo, note, tea5761::{self, Tea5761}, Board, Hz, MmioLog, TimersState};
 
 pub(crate) const BASE: u32 = 0x2003_0700;
 
@@ -219,6 +219,8 @@ pub struct CbusState {
     sim_timer: Option<u64>,
     /// Enable the reader's waiting-time timer only for Nemu's card.
     pub(crate) sim_reader: bool,
+    #[serde(skip)]
+    pub(crate) radio: Tea5761,
     /// Transactions by (device, register, is-write): count and last value.
     #[serde(skip)]
     pub log: BTreeMap<(u32, u32, bool), (u64, u16)>,
@@ -270,7 +272,11 @@ impl CbusState {
     }
 
     pub(crate) fn new(board: &Board) -> Self {
-        CbusState { hz: board.hz, chips: board.power.clone(), full: true, ..Default::default() }
+        let mut regs = BTreeMap::new();
+        if board.tea5761 {
+            Tea5761::install(&mut regs);
+        }
+        CbusState { hz: board.hz, chips: board.power.clone(), full: true, regs, ..Default::default() }
     }
 
     /// What a read of this register returns.
@@ -422,6 +428,10 @@ impl CbusState {
         }
     }
 
+    pub(crate) fn has_headset(&self) -> bool {
+        self.headset & HEADSET != 0
+    }
+
     /// Plug a headset in or pull it out, and press its key.
     pub(crate) fn set_headset(&mut self, on: bool, key: bool, intc: &mut IntcState) {
         let headset = if on { HEADSET | if key { HEADSET_KEY } else { 0 } } else { 0 };
@@ -430,12 +440,13 @@ impl CbusState {
         self.update_irq(intc);
     }
 
-    pub(crate) fn has_headset(&self) -> bool {
-        self.headset & HEADSET != 0
-    }
-
     pub(crate) fn has_headset_key(&self) -> bool {
         self.headset & HEADSET_KEY != 0
+    }
+
+    /// See [`crate::RapMachine::radio`].
+    pub(crate) fn plays(&self) -> Option<(u32, bool)> {
+        self.radio.plays(&self.regs)
     }
 
     fn betty(&self, register: u32) -> u16 {
@@ -469,6 +480,7 @@ impl CbusState {
             self.interrupts |= 0x400;
         }
         self.unsettled.take_if(|u| u.until <= now);
+        self.radio.poll(&mut self.regs, now);
         if self.seconds() / 60 != minute {
             self.interrupts |= MINUTE;
             // hours, minutes and bit 15, which would make it a time to set
@@ -498,6 +510,12 @@ impl CbusState {
             self.interrupts &= !(self.data as u16);
         } else if write && (device, register) == (BETTY, 1) {
             self.betty_interrupts &= !(self.data as u16);
+        } else if device == tea5761::DEVICE && Tea5761::is_in(&self.regs) {
+            if write {
+                self.radio.write(&mut self.regs, register, self.data as u16, self.now, self.hz);
+            } else {
+                self.data = self.radio.read(&mut self.regs, register).into();
+            }
         } else if write {
             if device == AVILMA && [3, 5, 6].contains(&register) {
                 self.unsettle();

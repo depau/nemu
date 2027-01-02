@@ -20,8 +20,8 @@ const PAGE: u32 = 0x1000;
 pub const FIRMWARE_PARTS: [(&str, &str); 3] = [("Program", ".mcusw"), ("Languages", ".ppm_…"), ("Content", ".image_…")];
 
 /// The components that a profile of this family can have.
-const COMPONENTS: [&str; 20] = [
-    "firmware", "cpu", "nor-flash", "sdram", "lcd", "keypad", "avilma", "betty", "battery", "i2c-chip", "stw5210", "tlv320dac33", "bcm2048", "fm-radio", "headset", "vibra",
+const COMPONENTS: [&str; 21] = [
+    "firmware", "cpu", "nor-flash", "sdram", "lcd", "keypad", "avilma", "betty", "battery", "i2c-chip", "stw5210", "tlv320dac33", "bcm2048", "fm-radio", "tea5761", "headset", "vibra",
     "usb", "card-slot", "slider", "camera",
 ];
 
@@ -215,13 +215,17 @@ pub struct Board {
     pub(crate) power: PowerChips,
     pub(crate) i2c: Vec<I2cChip>,
     pub(crate) tuner: Option<TunerChip>,
+    /// The FM radio of CBUS.
+    pub(crate) tea5761: bool,
     pub(crate) converter: Option<ConverterChip>,
     /// The switch of the card slot is low only while a card goes in or out, see [`crate::RapMachine::insert_card`].
     pub(crate) card_rests_high: bool,
     /// It has a socket for a headset.
     pub headset: bool,
-    /// The pin of the switch in that socket, as a bit of GPIO bank 1; 0 = not known.
+    /// The pin of the switch in that socket, as a bit of GPIO bank 1; 0 = not known, or on bank 0.
     pub(crate) headset_pin: u32,
+    /// The same, as a bit of bank 0.
+    pub(crate) plug: u32,
     pub(crate) bluetooth: Option<BluetoothChip>,
     pub(crate) camera: Option<CameraChip>,
 }
@@ -445,14 +449,19 @@ impl Board {
             }
             None => None,
         };
-        let (headset, headset_pin) = match p.find("headset") {
-            Some(mut c) => {
-                let pin = if c.has("detect-pin") { 1 << (c.number("detect-pin", 0x20..=0x3F)? - 0x20) } else { 0 };
-                c.finish()?;
-                (true, pin)
+        let (mut headset, mut headset_pin, mut plug) = (false, 0, 0);
+        if let Some(mut c) = p.find("headset") {
+            let line = c.line;
+            if c.has("detect-pin") {
+                let pin = c.number("detect-pin", 0..=0x3F)?;
+                *if pin < 0x20 { &mut plug } else { &mut headset_pin } = 1 << (pin % 0x20);
             }
-            None => (false, 0),
-        };
+            c.finish()?;
+            if plug & (card_on_bank_0.unwrap_or(0) | tearing_pin.map_or(0, |pin| 1 << pin)) != 0 {
+                return error(line, "the headset must have another pin than the card slot and the tearing signal");
+            }
+            headset = true;
+        }
         let converter = match converter::KINDS.iter().find_map(|kind| Some((*kind, p.find(kind)?))) {
             Some((kind, mut c)) => {
                 let (address, pin) = (c.number("address", 0..=0x3FF)? as u16, c.number("irq-pin", 0x20..=0x3F)?);
@@ -465,7 +474,7 @@ impl Board {
             None => None,
         };
         let mut plain = |kind| p.find(kind).map(|c| c.finish()).transpose().map(|found| found.is_some());
-        let (usb, vibra) = (plain("usb")?, plain("vibra")?);
+        let (usb, vibra, tea5761) = (plain("usb")?, plain("vibra")?, plain("tea5761")?);
 
         let board = Board {
             model: p.model.clone(),
@@ -493,10 +502,12 @@ impl Board {
             power: PowerChips { ids: chip_ids, irqs, battery, battery_levels },
             i2c,
             tuner,
+            tea5761,
             converter,
             card_rests_high,
             headset,
             headset_pin,
+            plug,
             bluetooth,
             camera,
         };
@@ -526,6 +537,11 @@ impl Board {
     /// The size of one erase block of the flash, in bytes.
     pub fn erase_block(&self) -> usize {
         self.flash.block as usize
+    }
+
+    /// The switches on GPIO bank 0, as bits.
+    pub(crate) fn switches(&self) -> u32 {
+        self.card_on_bank_0.unwrap_or(0) | self.plug
     }
 
     pub fn card_slot(&self) -> bool {
