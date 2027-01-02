@@ -6,7 +6,7 @@ body:
     attributes: { label: 'What happened?', description: 'What did you do, what did you expect, and what came instead?' }
     validations: { required: true }
   - type: dropdown
-    attributes: { label: Phone, options: [Nokia 8210, Nokia 3310, Nokia 3330, Nokia 3410, Nokia 5130 XpressMusic, Nokia 5300 XpressMusic, Nokia 5310 XpressMusic, Nokia 2700 classic, Another one, It is not about a phone] }
+    attributes: { label: Phone, options: [Nokia 8210, Nokia 3310, Nokia 3330, Nokia 3410, Nokia 5130 XpressMusic, Nokia 5300 XpressMusic, Nokia 5310 XpressMusic, Nokia 6300, Nokia 2700 classic, Another one, It is not about a phone] }
     validations: { required: true }
   - type: input
     attributes: { label: Version of the firmware, description: 'It is in the settings of the phone. Please do not attach firmware.' }
