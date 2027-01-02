@@ -38,9 +38,14 @@ def main(folder):
     print(f"The newest changes, from {date}, commit [{short}]({REPO}/commit/{commit}). "
           "Nemu Nightly is installed beside Nemu and has its own phones.")
     changes = {kind: [] for kind in GROUPS}
+    taken_out = set()
     for subject in git("log", "--no-merges", "--format=%s", f"{release}..HEAD").splitlines():
         found = re.fullmatch(r"(\w+)(?:\(([^)]*)\))?!?: (.+)", subject)
-        if found and found[1] in changes and found[2] not in ELSEWHERE:
+        if found and found[1] == "revert":
+            taken_out.add(found[3])
+        elif found and found[3] in taken_out:
+            taken_out.remove(found[3])
+        elif found and found[1] in changes and found[2] not in ELSEWHERE:
             changes[found[1]].append(found[3][0].upper() + found[3][1:])
     for kind, heading in GROUPS.items():
         if changes[kind]:
