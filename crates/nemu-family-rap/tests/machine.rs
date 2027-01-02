@@ -605,6 +605,7 @@ fn the_secure_rom_gives_out_the_identity() {
     };
     let [a, b, c, d, e, f] = identity.bluetooth.unwrap().0;
     assert_eq!(bluetooth(b"BT_ID\0\0\0"), [1, 0, 0, 0, f, e, d, c, b, a]);
+    assert_eq!(bluetooth(b"BT_ID\0\x85\xD8"), [1, 0, 0, 0, f, e, d, c, b, a], "the 5300 does not clear the rest");
     assert_eq!(bluetooth(b"GSM\0\0\0\0\0"), [0; 10]);
 }
 

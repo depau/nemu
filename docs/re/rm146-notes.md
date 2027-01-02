@@ -131,7 +131,7 @@ The chip is a BlueCore4 of CSR, and the wake pin is GenIO29, as on the 5310 [M: 
 - **The maker in the negotiation.** The firmware looks only at its upper half: 0x0_ is Broadcom, 0x2_ is CSR and 0x3_ a third one (0xF0A9CD06) [M]. With CSR's usual number, 0x0A, the phone took the chip for Broadcom's and then sent nothing more [H: run].
 - **The start** (0xF0A9E0EC) [M, H: run]: the chip says "ready" with a status of no command. The phone asks for the chip's program, a text of four digits, and knows seven of them. Then it writes about 45 settings, the first of which is the address, lets the chip start anew, and switches on with the usual commands.
 - **Which program the chip has** is not known. Nemu says `06cc`, the newest that 07.20 knows [I].
-- Nemu does not answer this phone's question for its address yet, so it uses CSR's default one, 00:02:5B:00:A5:A5 [H: run].
+- **The address.** The phone tests the chip 1.3 s after the start, before it can ask for its address, and then uses CSR's default one, 00:02:5B:00:A5:A5. When Bluetooth is on it starts the chip again later, with the phone's own address [H: run].
 
 ## DSP and interrupt lines
 

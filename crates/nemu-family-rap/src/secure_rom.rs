@@ -72,7 +72,8 @@ pub(crate) struct Applications {
 /// The command for the DRM key: operation 12 (byte 2), item 15 (`+4`), variant 1
 /// (`+8`) and 16 bytes of input (`+0x10`) (0xF0750824, 0xF0401BEC) \[M\].
 const DRM_KEY_COMMAND: [u32; 4] = [12, 15, 1, 16];
-/// The command for the Bluetooth address: operation 0x21 (byte 2), then the name at `+4`.
+/// The command for the Bluetooth address: operation 0x21 (byte 2), then the name at `+4`, up to its
+/// zero: the 5300 leaves what was in the memory behind it (0xF0A54780) \[M\].
 const BT_ID_COMMAND: [u32; 3] = [0x21, u32::from_le_bytes(*b"BT_I"), b'D' as u32];
 /// What PA_SL answers for a phone that never had a SIM lock.
 const SL_UNLOCKED: [u8; 0x30] = {
@@ -236,7 +237,7 @@ impl RapMachine {
     fn answer_bluetooth_address(&mut self) -> Option<()> {
         let mut address = self.identity.bluetooth?.0;
         let (command, result) = self.application_call()?;
-        let asked = [self.ram_word(command)? >> 16 & 0xFF, self.ram_word(command + 4)?, self.ram_word(command + 8)?];
+        let asked = [self.ram_word(command)? >> 16 & 0xFF, self.ram_word(command + 4)?, self.ram_word(command + 8)? & 0xFFFF];
         if asked != BT_ID_COMMAND {
             return None;
         }
