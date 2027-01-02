@@ -39,7 +39,7 @@ use std::sync::{Arc, Mutex};
 
 use nemu_core::{CameraFrame, Component, Width};
 
-use crate::{dma::DmaState, intc::IntcState, Hz, PhysBus};
+use crate::{d3300, dma::DmaState, intc::IntcState, Hz, PhysBus};
 
 pub(crate) const BASE: u32 = 0x2002_0700;
 pub(crate) const SIZE: u32 = 0x40;
@@ -215,6 +215,11 @@ impl Sensor {
         }
     }
 
+    /// The sensor behind a D3300, see [`d3300`]. Its registers follow those of that chip.
+    pub fn behind_d3300(size: [u16; 2]) -> Self {
+        Sensor { size, regs: d3300::registers([u16::from(MAKER), MODEL, u16::from(REVISION)], &Self::new(size).regs), pointer: 0 }
+    }
+
     pub fn read(&mut self) -> u8 {
         let value = self.regs.get(usize::from(self.pointer)).copied().unwrap_or(0);
         self.pointer = self.pointer.wrapping_add(1);
@@ -230,7 +235,9 @@ impl Sensor {
         if let Some(r) = self.regs.get_mut(usize::from(self.pointer)) {
             *r = byte;
         }
-        if usize::from(self.pointer) == RESET && byte & 1 != 0 {
+        if self.regs.len() > REGISTERS {
+            d3300::written(&mut self.regs, self.pointer.into());
+        } else if usize::from(self.pointer) == RESET && byte & 1 != 0 {
             self.reset();
         }
         self.pointer = self.pointer.wrapping_add(1);
@@ -246,7 +253,7 @@ impl Sensor {
     }
 
     fn streams(&self) -> bool {
-        self.regs[STREAM] & 1 != 0
+        if self.regs.len() > REGISTERS { d3300::streams(&self.regs) } else { self.regs[STREAM] & 1 != 0 }
     }
 
     /// The lines before a picture: a tag before each byte, 0xAA and 0xA5 for the two halves of
@@ -384,11 +391,57 @@ impl CameraState {
         }
         self.next = now + self.period;
         if dma.listens(DATA) {
-            self.expose(sensor);
+            if sensor.regs.len() > REGISTERS {
+                self.finish(&sensor.regs);
+            } else {
+                self.expose(sensor);
+            }
             dma.run_from(DATA, &self.raw, bus, intc);
         }
         self.status |= END;
         self.update_irq(intc);
+    }
+
+    /// What a D3300 sends, into `raw`. For the display: 5, 6 and 5 bits for red, green and blue \[H\]. In each word of 32
+    /// bits the last byte comes first \[H\].
+    fn finish(&mut self, regs: &[u8]) {
+        self.raw.clear();
+        if let Some(size) = d3300::shown(regs) {
+            self.picture(size, 2, |to, _, [red, green, blue]| {
+                to.copy_from_slice(&((red >> 3 << 11 | green >> 2 << 5 | blue >> 3) as u16).to_le_bytes());
+            });
+        }
+        if let Some(size) = d3300::kept(regs) {
+            if d3300::takes_photo(regs) {
+                self.picture(size, 3, |to, _, rgb| to.copy_from_slice(&rgb.map(|c| c as u8)));
+                self.raw = d3300::photo(regs, size, &self.raw);
+            } else {
+                self.picture(size, 2, |to, x, [red, green, blue]| {
+                    // ITU-R BT.601
+                    let y = 16 + ((66 * red + 129 * green + 25 * blue + 128) >> 8);
+                    let colour = if x % 2 == 0 { 112 * blue + 32896 - 74 * green - 38 * red } else { 112 * red + 32896 - 94 * green - 18 * blue };
+                    to.copy_from_slice(&[(colour >> 8) as u8, y as u8]);
+                });
+            }
+        }
+        self.raw.chunks_exact_mut(4).for_each(<[u8]>::reverse);
+    }
+
+    /// The middle of what the sensor sees, in this size, behind what `raw` has. `put` makes `bytes` of the red, green and
+    /// blue of a dot, and gets its column.
+    fn picture(&mut self, size: [usize; 2], bytes: usize, mut put: impl FnMut(&mut [u8], usize, [usize; 3])) {
+        let ([width, height], [w, h]) = (size, self.size);
+        let start = self.raw.len();
+        self.raw.resize(start + bytes * width * height, 0);
+        if self.frame.size[0] == 0 || width * height == 0 {
+            return;
+        }
+        let part = if w * height > h * width { [h * width / height, h] } else { [w, w * height / width] };
+        let edge = |axis: usize, n: usize| (self.size[axis] - part[axis]) / 2 + n * part[axis] / size[axis];
+        let (view, raw) = (View::new(&self.frame, self.size), &mut self.raw[start..]);
+        means(&self.frame, view, self.size, size, edge, &mut self.spans, &mut self.sums, |[x, y], rgb| {
+            put(&mut raw[bytes * (y * width + x)..][..bytes], x, rgb);
+        });
     }
 
     /// Take a picture into `raw`.
@@ -411,22 +464,9 @@ impl CameraState {
             return;
         }
 
-        // The part of the host's picture that has the sensor's shape, from its middle, as it lies in the sensor.
-        // Upright needs `rotation`, and the sensor is a quarter turn behind that.
-        let turn = (self.frame.rotation + 270) % 360;
-        let [w, h] = self.frame.size;
-        let lying = if turn % 180 == 0 { [w, h] } else { [h, w] };
-        let [sw, sh] = self.size;
-        let part = if lying[0] * sh > lying[1] * sw { [lying[1] * sw / sh, lying[1]] } else { [lying[0], lying[0] * sh / sw] };
-        let half = w.div_ceil(2);
-        let upright = turn % 180 == 0;
-        // from which end the host's columns or rows go along a direction of the sensor
-        let back = |axis: usize| match turn {
-            0 => false,
-            90 => axis == 0,
-            180 => true,
-            _ => axis == 1,
-        };
+        let view = View::new(&self.frame, self.size);
+        let View { lying, part, .. } = view;
+        let (w, half, upright) = (self.frame.size[0], self.frame.size[0].div_ceil(2), view.upright());
 
         // brightness of the screen to that of the scene: x to the power of 2.2, in whole numbers so that it is the
         // same everywhere, times the exposure, in 1/64
@@ -436,60 +476,22 @@ impl CameraState {
             let linear = 64 * i * i * (4 * 255 + i) * (255 - u64::from(BLACK)) * light / (5 * 255 * 255 * 255 * NOMINAL);
             linear.min(1 << 16) as u32
         });
-        let rgb = |y: i32, u: i32, v: i32| {
-            let (u, v) = (u - 128, v - 128);
-            [y + ((359 * v) >> 8), y - ((88 * u + 183 * v) >> 8), y + ((454 * u) >> 8)].map(|c| c.clamp(0, 255) as usize)
-        };
         let value = |level: u32| (level / 64 + u32::from(BLACK)).min(255) as u8;
         let (luma, chroma) = (&self.frame.luma[..], &self.frame.chroma[..]);
-
         if sensor.scales() {
             let scale = sensor.get(SCALE);
-            for (axis, (count, first)) in [(width / 2, left), (height / 2, top)].into_iter().enumerate() {
-                let edge = |n: usize| (lying[axis] - part[axis]) / 2 + (first + n * scale / 8).min(self.size[axis]) * part[axis] / self.size[axis];
-                let spans = &mut self.spans[axis ^ usize::from(!upright)];
-                spans.clear();
-                spans.extend((0..count).map(|n| {
-                    let end = edge(n + 1).max(1);
-                    let start = edge(n).min(end - 1);
-                    if back(axis) { lying[axis] - end..lying[axis] - start } else { start..end }
-                }));
-            }
-            let [across, down] = &self.spans;
-            let [y_sums, uv_sums] = &mut self.sums;
-            for (j, rows) in down.iter().enumerate() {
-                let rows = rows.start..rows.end.min(rows.start + 256); // more do not fit into a sum
-                // rows first, which the compiler makes fast
-                let add = |sums: &mut Vec<u16>, from: &[u8], row: usize, rows: &Range<usize>| {
-                    sums.clear();
-                    sums.resize(row, 0);
-                    for values in from[rows.start * row..rows.end * row].chunks_exact(row) {
-                        sums.iter_mut().zip(values).for_each(|(sum, &value)| *sum += u16::from(value));
-                    }
-                };
-                let half_rows = rows.start / 2..rows.end.div_ceil(2);
-                add(y_sums, luma, w, &rows);
-                add(uv_sums, chroma, 2 * half, &half_rows);
-                for (i, columns) in across.iter().enumerate() {
-                    let y = y_sums[columns.clone()].iter().map(|&n| u32::from(n)).sum::<u32>() / (columns.len() * rows.len()) as u32;
-                    let half_columns = columns.start / 2..columns.end.div_ceil(2);
-                    let count = (half_columns.len() * half_rows.len()) as u32;
-                    let [mut u, mut v] = [0; 2];
-                    for uv in uv_sums[2 * half_columns.start..2 * half_columns.end].chunks_exact(2) {
-                        u += u32::from(uv[0]);
-                        v += u32::from(uv[1]);
-                    }
-                    let clean = rgb(y as i32, (u / count) as i32, (v / count) as i32);
-                    let all = clean.iter().sum::<usize>();
-                    let [red, green, blue] = clean.map(|c| value(levels[(2 * c + all) / 5]));
-                    let [x, y] = if upright { [i, j] } else { [j, i] };
-                    let at = (2 + 2 * y) * width + 2 * x;
-                    self.raw[at ^ 3] = green;
-                    self.raw[(at + 1) ^ 3] = red;
-                    self.raw[(at + width) ^ 3] = blue;
-                    self.raw[(at + width + 1) ^ 3] = green;
-                }
-            }
+            let raw = &mut self.raw;
+            let counts = [width / 2, height / 2];
+            let edge = |axis: usize, n: usize| ([left, top][axis] + n * scale / 8).min(self.size[axis]);
+            means(&self.frame, view, self.size, counts, edge, &mut self.spans, &mut self.sums, |[x, y], clean| {
+                let all = clean.iter().sum::<usize>();
+                let [red, green, blue] = clean.map(|c| value(levels[(2 * c + all) / 5]));
+                let at = (2 + 2 * y) * width + 2 * x;
+                raw[at ^ 3] = green;
+                raw[(at + 1) ^ 3] = red;
+                raw[(at + width) ^ 3] = blue;
+                raw[(at + width + 1) ^ 3] = green;
+            });
             return;
         }
 
@@ -498,7 +500,7 @@ impl CameraState {
         let place = |n: usize, first: usize, axis: usize| {
             let on_sensor = (first + n).min(self.size[axis] - 1);
             let at = (lying[axis] - part[axis]) / 2 + on_sensor * part[axis] / self.size[axis];
-            let at = if back(axis) { lying[axis] - 1 - at } else { at };
+            let at = if view.back(axis) { lying[axis] - 1 - at } else { at };
             // along the host's rows or its columns
             if (axis == 0) == upright { [at, at / 2 * 2] } else { [at * w, at / 2 * half * 2] }
         };
@@ -525,6 +527,89 @@ impl CameraState {
                     [green(d), blue(c), green(b), blue(a)]
                 });
             }
+        }
+    }
+}
+
+/// How the host's picture lies in the sensor.
+#[derive(Clone, Copy)]
+struct View {
+    turn: u32,
+    /// The size of the host's picture, along the lines of the sensor and across.
+    lying: [usize; 2],
+    /// The part of it that has the sensor's shape, from its middle.
+    part: [usize; 2],
+}
+
+impl View {
+    fn new(frame: &CameraFrame, [sw, sh]: [usize; 2]) -> Self {
+        // Upright needs `rotation`, and the sensor is a quarter turn behind that.
+        let turn = (frame.rotation + 270) % 360;
+        let [w, h] = frame.size;
+        let lying = if turn % 180 == 0 { [w, h] } else { [h, w] };
+        let part = if lying[0] * sh > lying[1] * sw { [lying[1] * sw / sh, lying[1]] } else { [lying[0], lying[0] * sh / sw] };
+        View { turn, lying, part }
+    }
+
+    /// Lines of the sensor are lines of the host's picture, not its columns.
+    fn upright(self) -> bool {
+        self.turn % 180 == 0
+    }
+
+    /// From which end the host's columns or rows go along a direction of the sensor.
+    fn back(self, axis: usize) -> bool {
+        match self.turn {
+            0 => false,
+            90 => axis == 0,
+            180 => true,
+            _ => axis == 1,
+        }
+    }
+}
+
+/// The host's picture made smaller: `put` gets the mean red, green and blue of each place. `edge` says where place `n`
+/// begins on the sensor, along its lines or across.
+#[allow(clippy::too_many_arguments)]
+fn means(frame: &CameraFrame, view: View, size: [usize; 2], counts: [usize; 2], edge: impl Fn(usize, usize) -> usize,
+    spans: &mut [Vec<Range<usize>>; 2], [y_sums, uv_sums]: &mut [Vec<u16>; 2], mut put: impl FnMut([usize; 2], [usize; 3])) {
+    let View { lying, part, .. } = view;
+    let (w, half, upright) = (frame.size[0], frame.size[0].div_ceil(2), view.upright());
+    for (axis, count) in counts.into_iter().enumerate() {
+        let edge = |n: usize| (lying[axis] - part[axis]) / 2 + edge(axis, n) * part[axis] / size[axis];
+        let spans = &mut spans[axis ^ usize::from(!upright)];
+        spans.clear();
+        spans.extend((0..count).map(|n| {
+            let end = edge(n + 1).max(1);
+            let start = edge(n).min(end - 1);
+            if view.back(axis) { lying[axis] - end..lying[axis] - start } else { start..end }
+        }));
+    }
+    let [across, down] = spans;
+    for (j, rows) in down.iter().enumerate() {
+        let rows = rows.start..rows.end.min(rows.start + 256); // more do not fit into a sum
+        // rows first, which the compiler makes fast
+        let add = |sums: &mut Vec<u16>, from: &[u8], row: usize, rows: &Range<usize>| {
+            sums.clear();
+            sums.resize(row, 0);
+            for values in from[rows.start * row..rows.end * row].chunks_exact(row) {
+                sums.iter_mut().zip(values).for_each(|(sum, &value)| *sum += u16::from(value));
+            }
+        };
+        let half_rows = rows.start / 2..rows.end.div_ceil(2);
+        add(y_sums, &frame.luma, w, &rows);
+        add(uv_sums, &frame.chroma, 2 * half, &half_rows);
+        for (i, columns) in across.iter().enumerate() {
+            let y = y_sums[columns.clone()].iter().map(|&n| u32::from(n)).sum::<u32>() / (columns.len() * rows.len()) as u32;
+            let half_columns = columns.start / 2..columns.end.div_ceil(2);
+            let count = (half_columns.len() * half_rows.len()) as u32;
+            let [mut u, mut v] = [0; 2];
+            for uv in uv_sums[2 * half_columns.start..2 * half_columns.end].chunks_exact(2) {
+                u += u32::from(uv[0]);
+                v += u32::from(uv[1]);
+            }
+            let (y, u, v) = (y as i32, (u / count) as i32 - 128, (v / count) as i32 - 128);
+            let clean = [y + ((359 * v) >> 8), y - ((88 * u + 183 * v) >> 8), y + ((454 * u) >> 8)].map(|c| c.clamp(0, 255) as usize);
+            put(if upright { [i, j] } else { [j, i] }, clean);
         }
     }
 }
@@ -682,5 +767,29 @@ mod tests {
         // register 0x0103 puts everything back
         [1, 3, 1].into_iter().enumerate().for_each(|(n, b)| sensor.write(n, b));
         assert_eq!([sensor.get(WIDTH), sensor.get(EXPOSURE)], [1600, 0]);
+    }
+
+    /// The chip D3300 sends the second dot of a pair first, and for a video one picture for the display and one to keep.
+    #[test]
+    fn a_d3300_sends_both_pictures_of_a_video() {
+        let mut regs = d3300::registers([0; 3], &[]);
+        (regs[0x4780], regs[0x4898], regs[0x489C], regs[0x4884], regs[0x4888]) = (0x15, 4, 2, 2, 4);
+        let mut camera = CameraState::new([8, 4], Hz(235_000_000));
+        // the upper quarter red, the rest black
+        let luma = (0..4 * 8).map(|i| if i < 8 { 76 } else { 0 }).collect();
+        let chroma = (0..2 * 4).flat_map(|i| if i < 2 { [85, 255] } else { [128, 128] }).collect();
+        camera.frame = CameraFrame { size: [4, 8], rotation: 0, luma, chroma };
+        camera.finish(&regs);
+        let (shown, kept) = camera.raw.split_at(2 * 4 * 2);
+        // each line goes down the upright picture
+        for line in shown.chunks_exact(8) {
+            assert_eq!(line[..2], [0, 0]);
+            assert!(line[2] >= 0xF0 && line[3] < 0x20, "{line:02X?}");
+            assert_eq!(line[4..], [0; 4]);
+        }
+        assert_eq!(kept.len(), 2 * 2 * 4);
+        for pair in kept.chunks_exact(4) {
+            assert_eq!(pair, [16, 128, 16, 128]); // the part that has this shape is from the middle
+        }
     }
 }

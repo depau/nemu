@@ -205,7 +205,7 @@ impl I2cState {
             }
             Target { name: chip.name[..].into(), address: chip.address, chip: Chip::Small { pointer: 0, regs } }
         });
-        let sensor = board.camera.iter().map(|c| Target { name: "camera".into(), address: c.address, chip: Chip::Sensor(Sensor::new(c.size)) });
+        let sensor = board.camera.iter().map(|c| Target { name: "camera".into(), address: c.address, chip: Chip::Sensor(if c.d3300 { Sensor::behind_d3300(c.size) } else { Sensor::new(c.size) }) });
         let tuner = board.tuner.iter().map(|t| Target { name: "tuner".into(), address: t.address, chip: Chip::Tuner(Tuner::new(board.hz).into()) });
         let converter = board.converter.iter().map(|c| Target { name: c.kind.into(), address: c.address, chip: Chip::Small { pointer: 0, regs: [0; 256] } });
         Self { targets: targets.chain(sensor).chain(tuner).chain(converter).collect(), nack_time: board.hz.micros(NACK_TIME), ..Self::default() }

@@ -18,6 +18,7 @@ nemu-gsm = { path = "../nemu-gsm" }
 nemu-sim = { path = "../nemu-sim" }
 nemu-profile = { path = "../nemu-profile" }
 amr-nb = "0.2.4"
+jpeg-encoder = { version = "0.7", default-features = false, features = ["std"] }
 chacha20 = { workspace = true }
 serde = { workspace = true }
 serde-reflection = { version = "0.7", default-features = false, optional = true }

@@ -160,6 +160,8 @@ pub(crate) struct BluetoothChip {
 pub(crate) struct CameraChip {
     /// Its tuning record is of version 20, see [`crate::camera::record`].
     pub old_record: bool,
+    /// A chip between the sensor and the phone, see [`crate::d3300`].
+    pub d3300: bool,
     pub address: u16,
     /// Width and height as it is mounted, lying.
     pub size: [u16; 2],
@@ -433,8 +435,13 @@ impl Board {
                     return error(c.line, "`width` and `height` of the camera must be multiples of 4");
                 }
                 let old_record = c.has("record-version") && c.number("record-version", 20..=20)? == 20;
+                let d3300 = match c.has("processor").then(|| c.texts("processor", 1..=1)).transpose()?.as_deref() {
+                    None => false,
+                    Some([name]) if name == "d3300" => true,
+                    _ => return error(c.line, "`processor` can only be \"d3300\""),
+                };
                 c.finish()?;
-                Some(CameraChip { old_record, address, size })
+                Some(CameraChip { old_record, d3300, address, size })
             }
             None => None,
         };

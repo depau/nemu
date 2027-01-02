@@ -415,6 +415,13 @@ No code of these projects is in Nemu. What it knows from them is named where it 
 - Licence: GPL-2.0
 - What: names and meaning of the registers of the audio converter in the 5310. Facts only, no code was copied
 
+### STMicroelectronics STV0984
+
+- Address: https://www.alldatasheet.com/datasheet-pdf/pdf/130488/STMICROELECTRONICS/STV0984.html (data brief, September 2005)
+- Licence: copyright STMicroelectronics, all rights reserved; facts only
+- What: what the camera chip D3300 is: a processor between the sensor and the phone
+- Visited 2027-01-02
+
 ### STMicroelectronics AV5205
 
 - What: the data sheet DM00026637, visited 2027-01-01: the two I2C addresses of a relative of the STW5210, and how its pin CID chooses between them
