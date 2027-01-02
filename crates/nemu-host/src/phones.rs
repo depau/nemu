@@ -927,23 +927,33 @@ impl Phones {
     }
 
     /// The new list, as `stations.json` in form. A wrong entry is a reason for the user; only then
-    /// is the whole of it taken, at once, and a phone hears it from its next start.
+    /// is the whole of it taken, at once. Phones that are on hear it, too.
     pub fn set_stations(&self, json: &str) -> Result<(), String> {
         let stations = crate::radio::checked(json)?;
         let bytes = crate::radio::saved(&stations).to_string();
-        let _lock = self.folder.lock()?;
-        storage::replace(&self.folder.data.join("stations.json"), bytes.as_bytes()).map_err(failed)
+        {
+            let _lock = self.folder.lock()?;
+            storage::replace(&self.folder.data.join("stations.json"), bytes.as_bytes()).map_err(failed)?;
+        }
+        self.change_stations();
+        Ok(())
     }
 
-    /// Back to the stations of Nemu itself: the user's file is deleted. A phone hears it from its
-    /// next start.
+    /// Back to the stations of Nemu itself: the user's file is deleted.
     pub fn own_stations(&self) -> Result<(), String> {
-        let _lock = self.folder.lock()?;
-        let file = self.folder.data.join("stations.json");
-        match fs::remove_file(&file) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            other => other.map_err(failed),
+        {
+            let _lock = self.folder.lock()?;
+            match fs::remove_file(self.folder.data.join("stations.json")) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(failed(e)),
+                _ => {}
+            }
         }
+        self.change_stations();
+        Ok(())
+    }
+
+    fn change_stations(&self) {
+        self.open.lock().unwrap().phones.values().for_each(|(_, phone)| phone.change_stations());
     }
 
     /// Whether this stream can be heard: a sentence. Waits for at most a few seconds.
@@ -1454,7 +1464,7 @@ mod tests {
         assert!(phones.set_stations(r#"{"format": 1, "stations": [{"mhz": 150.0, "name": "A", "stream": "https://a/"}]}"#).is_err());
         assert!(!temp.0.join("stations.json").exists());
 
-        // the whole list at once, and the phone hears it from its next start
+        // the whole list at once
         phones.set_stations(wrong).unwrap();
         assert_eq!(phones.stations()["own"], json!(true));
         let second = phones.stations();

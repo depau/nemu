@@ -16,8 +16,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 
-/** The page about what the FM radio plays. A phone takes a new list at its next start; the notes
- *  above the list say so. */
+/** The page about what the FM radio plays. */
 @Composable
 fun Stations(pages: Pages, store: Store, ways: Ways) {
     var list by remember { mutableStateOf<RadioStations?>(null) }
@@ -72,7 +71,7 @@ fun Stations(pages: Pages, store: Store, ways: Ways) {
                         }
                     }
                     Dim(
-                        "The radio needs the phone's internet. A running phone takes the list at its next start.",
+                        "The radio needs the phone's internet.",
                         Modifier.padding(32.dp, 16.dp),
                     )
                 }

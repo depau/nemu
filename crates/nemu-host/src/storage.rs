@@ -179,6 +179,15 @@ pub(crate) fn apply_snapshot_settings_locked(folder: &Path) -> io::Result<()> {
 }
 
 impl Settings {
+    /// Take over what only Nemu itself reads, so a phone that runs has it at once. The rest is in the phone, which
+    /// reads it when it starts. Returns whether anything is new.
+    pub fn take_live(&mut self, wanted: &Settings) -> bool {
+        let live = |s: &Settings| (s.fake_network, s.internet, s.simplify_pages);
+        let new = live(self) != live(wanted);
+        (self.fake_network, self.internet, self.simplify_pages) = live(wanted);
+        new
+    }
+
     /// `None` if the folder has none.
     pub fn read(folder: &Path) -> Result<Option<Self>, String> {
         apply_snapshot_settings(folder).map_err(|e| reason(&e))?;

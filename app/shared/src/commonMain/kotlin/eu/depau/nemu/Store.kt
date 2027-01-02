@@ -499,7 +499,7 @@ interface Store {
      *  right, and then nothing is changed. Slow. */
     suspend fun putStations(stations: List<RadioStation>)
 
-    /** Back to Nemu's own stations, from the next start of a phone. Slow. */
+    /** Back to Nemu's own stations. Slow. */
     suspend fun ownStations()
 
     /** Send the settings message again. A phone that is on gets it at once, one that is off at

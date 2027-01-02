@@ -383,6 +383,16 @@ impl Internet {
             authority, secure, names, next_name, code, wap: std::mem::take(&mut self.wap).hang_up(), ..Internet::new(false) };
     }
 
+    /// What the user wants now. What is open goes on, unless the internet ends.
+    pub fn switch(&mut self, on: bool, simplify: bool) {
+        if !on {
+            return if self.on { self.switch_off() };
+        }
+        self.on = true;
+        self.proxy = (self.secure || simplify).then_some(HTTP);
+        self.web = simplify.then(|| self.web.take().unwrap_or_default());
+    }
+
     /// A packet from the phone. `time` is the phone's, since its start.
     pub fn from_phone(&mut self, time: Duration, packet: Vec<u8>) {
         let now = instant(time);
@@ -1633,6 +1643,41 @@ mod tests {
         phone.internet.switch_off();
         assert!(phone.internet.web.is_none());
         assert!(Internet::with_proxy(false, false, true).web.is_none());
+    }
+
+    /// The user switches it on, and simple pages on and off, while the phone is connected.
+    #[test]
+    fn the_switches_count_for_a_phone_that_is_connected() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let to = at([127, 0, 0, 1], server.local_addr().unwrap().port());
+        let echo = thread::spawn(move || for _ in 0..2 {
+            let mut stream = server.accept().unwrap().0;
+            let mut first = [0; 4];
+            stream.read_exact(&mut first).unwrap();
+            stream.write_all(&first).unwrap();
+        });
+        let mut phone = Phone::new(false);
+        phone.internet.allowed = |_| true;
+        assert_eq!(phone.talk(to, b"ping"), b"", "only the page");
+        phone.internet.switch(true, false);
+        assert_eq!(phone.talk(to, b"ping"), b"ping");
+        assert!(phone.internet.proxy.is_none() && phone.internet.web.is_none());
+
+        // what is open goes on
+        let handle = phone.call(to);
+        while !phone.sockets.get::<Socket>(handle).may_send() { phone.step(); }
+        phone.internet.switch(true, true);
+        let web = phone.internet.web.clone().expect("simple pages");
+        assert_eq!(phone.internet.proxy, Some(HTTP));
+        phone.internet.switch(true, true);
+        assert!(Arc::ptr_eq(&web, phone.internet.web.as_ref().unwrap()), "it keeps the pages that it has");
+        phone.sockets.get_mut::<Socket>(handle).send_slice(b"pong").unwrap();
+        while !phone.sockets.get::<Socket>(handle).can_recv() { phone.step(); }
+        echo.join().unwrap();
+        phone.internet.switch(true, false);
+        assert!(phone.internet.proxy.is_none() && phone.internet.web.is_none());
+        phone.internet.switch(false, true);
+        assert!(!phone.internet.is_on() && phone.internet.web.is_none() && phone.internet.calls.is_empty());
     }
 
     /// What a 3410 does. Returns what WTP brings, without its headers.

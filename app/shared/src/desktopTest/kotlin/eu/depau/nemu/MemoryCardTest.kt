@@ -45,7 +45,7 @@ class MemoryCardTest {
         store.all = listOf(snake.copy(internet = true))
         page {
             onNodeWithText("Internet").performScrollTo().assertIsOn()
-            onNodeWithText("After the next start, save the settings message on the phone.").performScrollTo().assertIsDisplayed()
+            onNodeWithText("Save the settings message on the phone.").performScrollTo().assertIsDisplayed()
         }
     }
 

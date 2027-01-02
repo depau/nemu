@@ -163,6 +163,42 @@ impl AnyMachine {
         self.with_cell(|cell| cell.is_sending()).unwrap_or(false)
     }
 
+    /// Nemu's network comes into its reach. It needs a SIM card.
+    fn find_network(&mut self) {
+        // The phone takes the time only if its user wants that.
+        let (time, zone) = network_time();
+        match self {
+            Rap(m) => {
+                m.start_network(Network::default());
+                m.take_texts();
+                m.set_network_clock(time, zone);
+            }
+            Dct3(m) => {
+                m.start_network(Network::default());
+                m.take_texts();
+                m.set_network_clock(time, zone);
+            }
+        }
+    }
+
+    fn leave_network(&mut self) {
+        match self {
+            Rap(m) => m.leave_network(),
+            Dct3(m) => m.leave_network(),
+        }
+    }
+
+    pub fn has_network(&mut self) -> bool {
+        self.with_cell(|_| ()).is_some()
+    }
+
+    /// Certificates need the right date, and a new phone does not take it from the network.
+    fn correct_date(&mut self) {
+        if let Rap(m) = self {
+            m.correct_clock(local_time(), 86400);
+        }
+    }
+
     /// Its network, for text messages, if it has one.
     pub fn with_cell<T>(&mut self, f: impl FnOnce(&mut Cell) -> T) -> Option<T> {
         match self {
@@ -172,7 +208,7 @@ impl AnyMachine {
     }
 
     /// Has the phone a data connection?
-    fn is_connected(&self) -> bool {
+    pub fn is_connected(&self) -> bool {
         match self {
             Rap(m) => m.is_connected(),
             Dct3(m) => m.is_connected(),
@@ -582,19 +618,22 @@ impl Machine {
                 let sim = rest.as_ref().and_then(|rest| rest.sim.clone());
                 if settings.fake_sim {
                     machine.insert_fake_sim(sim.as_deref());
-                    if settings.fake_network {
-                        machine.start_network(Network::default());
-                        machine.take_texts();
-                        let (time, zone) = network_time();
-                        machine.set_network_clock(time, zone);
+                }
+                let mut machine = Dct3(Box::new(machine));
+                if settings.fake_sim {
+                    machine.find_network();
+                    if !settings.fake_network {
+                        machine.leave_network();
                     }
                 }
-                if let Some(rest) = rest {
+                if let (Dct3(machine), Some(rest)) = (&mut machine, rest) {
                     machine.set_clock(clock(rest.rtc));
                     machine.advance_clock(lag.take());
                 }
-                machine.set_outputs(true);
-                return Ok(Self { machine: Dct3(Box::new(machine)), internet: Internet::with_secure(settings.internet, false, false, None, model.model.clone()), started: false, received: u64::MAX, lag });
+                if let Dct3(machine) = &mut machine {
+                    machine.set_outputs(true);
+                }
+                return Ok(Self { machine, internet: Internet::with_secure(settings.internet, false, false, None, model.model.clone()), started: false, received: u64::MAX, lag });
             }
         };
         let (flash, clock, sim) = match saved {
@@ -637,28 +676,37 @@ impl Machine {
         machine.set_random_seed(seed);
         if settings.fake_sim {
             machine.insert_sim(sim.as_deref());
-            if settings.fake_network {
-                machine.start_network(Network::default());
-                machine.take_texts();
-                // The phone takes the time only if its user wants that.
-                let (time, zone) = network_time();
-                machine.set_network_clock(time, zone);
-                if settings.internet {
-                    // Certificates need the right date, and that setting is off in a new phone.
-                    machine.correct_clock(local_time(), 86400);
-                }
+        }
+        let mut machine = Rap(Box::new(machine));
+        if settings.fake_sim {
+            machine.find_network();
+            if settings.fake_network && settings.internet {
+                machine.correct_date();
+            } else if !settings.fake_network {
+                machine.leave_network();
             }
         }
-        Ok(Self { machine: Rap(Box::new(machine)), internet: Internet::with_secure(settings.internet, settings.https_proxy, settings.simplify_pages, authority, model.model.clone()), started: false, received: 0, lag })
+        Ok(Self { machine, internet: Internet::with_secure(settings.internet, settings.https_proxy, settings.simplify_pages, authority, model.model.clone()), started: false, received: 0, lag })
     }
 
     pub fn set_message_centre(&mut self, centre: Option<crate::phones::Centre>) {
         self.internet.set_message_centre(centre);
     }
 
-    /// Until the next start, the phone's data connection leads only to Nemu's page.
-    pub fn switch_off_internet(&mut self) {
-        self.internet.switch_off();
+    /// What the user has switched since, see [`Settings::take_live`]. Returns whether the phone is online now and was not.
+    pub fn take_over(&mut self, settings: &Settings) -> bool {
+        let was = self.internet.is_on() && self.machine.has_network();
+        self.internet.switch(settings.internet, settings.simplify_pages && self.machine.rap().is_some());
+        match (self.machine.has_network(), settings.fake_sim && settings.fake_network) {
+            (false, true) => self.machine.find_network(),
+            (true, false) => self.machine.leave_network(),
+            _ => {}
+        }
+        let online = settings.internet && self.machine.has_network() && !was;
+        if online {
+            self.machine.correct_date();
+        }
+        online
     }
 
     /// What its FM radio plays.

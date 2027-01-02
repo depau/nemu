@@ -119,10 +119,10 @@ fun PhoneSettings(entry: Entry, pages: Pages, store: Store, ways: Ways) {
                             if (status == null || !status.state.on) pages.say("They come at the next start.")
                         }
                     }
-                    if (message) GroupNote("After the next start, save the settings message on the phone.")
+                    if (message) GroupNote("Save the settings message on the phone.")
                     if (online && "simplifyPages" in can) Toggle(
                         "Simplify pages",
-                        "Nemu can read pages and passwords. Counts from the next start.",
+                        "Nemu can read pages and passwords.",
                         entry.simplifyPages,
                     ) { change(entry.copy(simplifyPages = it)) }
                     if (online && "httpsProxy" in can) Toggle(
@@ -204,7 +204,6 @@ fun PhoneSettings(entry: Entry, pages: Pages, store: Store, ways: Ways) {
     }
 }
 
-/** Counts at once when it is switched off, and from the next start when it is switched on. */
 @Composable
 fun InternetSwitch(entry: Entry, pages: Pages, store: Store) {
     val network = entry.fakeNetwork && entry.fakeSim

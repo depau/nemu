@@ -719,14 +719,14 @@ internal object Native {
      * - `fakeNetwork`: the phone finds a GSM network called Nemu that leads nowhere. True for all phones at
      *   first, but nothing happens without the fake SIM.
      * - `internet`: that network leads to the internet. False for all phones at first, also for one that comes
-     *   from a file. At the first start with it, the phone gets a message with the settings, and its user has to
-     *   save them ("Show", "Save"); to get it again, start the phone once without it. Programs on the phone reach
+     *   from a file. With it, the phone gets a message with the settings, and its user has to save them ("Show",
+     *   "Save"); to get it again, switch it off and on, or see [sendSettings]. Programs on the phone reach
      *   public addresses only, not the user's own network.
       * - `httpsProxy`: off by default. Nemu reads pages and passwords while opening secure connections for
       *   the phone; the phone's padlock does not verify the site. Needs internet and takes effect at the next start.
      * - `simplifyPages`: off by default. Simplifies modern pages, shrinks pictures and splits long pages.
      *   Also uses the secure-page proxy, even if `httpsProxy` is off. Some layouts and sites do not work.
-     *   Needs internet and takes effect at the next start. Downloads and mobile-profile pages are unchanged.
+     *   Needs internet. Downloads and mobile-profile pages are unchanged.
      * - `netMonitor`: off by default, and only for phones whose firmware has the display for technicians.
      *   It comes with the next start: while the phone is off, Nemu writes the switch into its flash as
      *   its own service menu would, with a backup first. It shows test 1.
@@ -841,8 +841,8 @@ internal object Native {
 
     /**
      * Change what [fields] names, a JSON object with some of `name`, `skin`, `fakeSim`, `fakeNetwork`, `internet`, `httpsProxy`, `simplifyPages`, `imei`, `bluetooth`,
-     * `serial`, `longSerial`, `card`, `cardFile`, `adapter`, and those below. `fakeSim`, `fakeNetwork`, `internet`, `httpsProxy`, `simplifyPages`, `adapter` and the identifiers count from the phone's next start,
-     * see [Numbers.NEEDS_RESTART]. Slow.
+     * `serial`, `longSerial`, `card`, `cardFile`, `adapter`, and those below. `fakeSim`, `httpsProxy`, `netMonitor`, `adapter` and the identifiers count from the phone's next start,
+     * see [Numbers.NEEDS_RESTART], and all others at once. A phone that gets back into the network needs up to a minute to find it. Slow.
      *
      * `realOutgoing` and `realIncoming` see [realTexts] and [realTextCame]: they count at once, without a start.
      *
@@ -896,8 +896,7 @@ internal object Native {
      * ```
      * {"own": false, "stations": [{"mhz": 90.6, "name": "RAI 1", "stream": "https://…"}, …]}
      * ```
-     * The stations of Nemu's own are there until a file of the user's takes their place, from the
-     * next start of a phone. Slow.
+     * The stations of Nemu's own are there until a file of the user's takes their place. Slow.
      */
     @Throws(IOException::class)
     external fun stationsList(): String
@@ -910,7 +909,7 @@ internal object Native {
     @Throws(IOException::class)
     external fun stationsPut(stations: String)
 
-    /** Delete the user's list of stations, so that the phones play Nemu's own again from their next start. Slow. */
+    /** Delete the user's list of stations, so that the phones play Nemu's own again. Slow. */
     @Throws(IOException::class)
     external fun stationsOwn()
 

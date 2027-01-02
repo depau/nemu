@@ -411,7 +411,7 @@ struct Shared {
     card: Mutex<(bool, Option<PathBuf>)>,
     /// The results of requests that nobody has taken yet.
     results: Mutex<Vec<Value>>,
-    /// What the phone was booted with last, but without the internet once that is switched off.
+    /// What the phone was booted with last, with what it has taken over since, see [`Phone::compare`].
     booted: Mutex<Option<(Settings, Arc<Model>)>>,
     /// The flash of a first boot of the firmware, made once for the snapshot files.
     flash_base: Mutex<Option<Arc<snapshot::files::FlashBase>>>,
@@ -479,8 +479,10 @@ enum Order {
     Request(Job),
     Cancel(u64),
     Key(Key, bool),
-    /// The user has switched the internet off.
-    Offline,
+    /// Take over what is new in [`Shared::booted`]. Without the news itself: one from before a start would be wrong after it.
+    Settings,
+    /// The user has changed the stations of the FM radio.
+    Stations,
     /// Send the settings message again, see [`Phone::send_settings`].
     SendSettings,
     Pause(bool),
@@ -782,14 +784,12 @@ impl Phone {
         result
     }
 
-    /// Does it run with these settings and this hardware? Only the internet can be switched off at
-    /// once. On again, it waits for the next start like everything else.
+    /// Does it run with these settings and this hardware? What needs no start, it has at once.
     pub(crate) fn compare(&self, settings: &Settings, model: Option<&Model>) {
         let booted = {
             let mut booted = self.shared.booted.lock().unwrap();
-            if let Some((has, _)) = booted.as_mut().filter(|b| b.0.internet && !settings.internet) {
-                has.internet = false;
-                self.order(Order::Offline);
+            if booted.as_mut().is_some_and(|(has, _)| has.take_live(settings)) {
+                self.order(Order::Settings);
             }
             booted.clone()
         };
@@ -872,6 +872,11 @@ impl Phone {
     /// Save the phone in the middle of what it does, and boot it again. If it cannot be saved, it stays on.
     pub fn restart(&self) {
         self.order(Order::Restart);
+    }
+
+    /// The user has changed the stations of the FM radio.
+    pub(crate) fn change_stations(&self) {
+        self.order(Order::Stations);
     }
 
     /// Send the settings message again: at once if the phone is on, or at its next start.
@@ -1255,7 +1260,8 @@ impl Runner {
             nemu_family_dct3::mend_unused(board, &mut saved.flash);
             nemu_family_dct3::mend_modem(board, &mut saved.flash);
             // The phone saves Nemu's settings beside those that it uses, without using them.
-            if settings.internet && model.takes_settings() && nemu_family_dct3::select_services(board, &mut saved.flash, self.storage.was_asked()) {
+            // Also with the internet off, as its user can switch that on while it runs.
+            if model.takes_settings() && nemu_family_dct3::select_services(board, &mut saved.flash, self.storage.was_asked()) {
                 self.storage.set_asked(false);
             }
             // The switch is a view of the phone, not a wish: what the user chose is applied while
@@ -1319,15 +1325,7 @@ impl Runner {
                 machine.correct_clock(local_time(), 60);
             }
         }
-        // Switching it off and on again sends the settings again.
-        if !settings.internet {
-            self.storage.set_offered(false);
-        }
-        // A phone for WAP does without MMS.
-        let offers = !model.wap() && !self.storage.was_mms_offered() || settings.internet && !self.storage.was_offered();
-        if offers && model.takes_settings() && settings.fake_sim && settings.fake_network {
-            phone.machine.send_settings();
-        }
+        self.offer(&mut phone, &settings, &model);
         let adapter = settings.adapter.filter(|_| model.bluetooth()).zip(phone.machine.rap());
         let mut radio = adapter.map(|(id, machine)| Radio::new(id, self.radio.take(), machine));
         let ended = self.drive(phone, &mut radio, held_monitor);
@@ -1335,6 +1333,38 @@ impl Runner {
             self.radio.replace(radio);
         }
         Ok(ended)
+    }
+
+    /// Send the phone its operator's settings if it has not got them.
+    fn offer(&self, phone: &mut Machine, settings: &Settings, model: &Model) {
+        // Switching it off and on again sends the settings again.
+        if !settings.internet {
+            self.storage.set_offered(false);
+        }
+        // A phone for WAP does without MMS.
+        let offers = !model.wap() && !self.storage.was_mms_offered() || settings.internet && !self.storage.was_offered();
+        if offers && model.takes_settings() && !phone.machine.is_sending_settings() {
+            phone.machine.send_settings();
+        }
+    }
+
+    /// What the user has switched since the start or the last time, see [`Phone::compare`].
+    fn take_over(&self, phone: &mut Machine, mail: &mut Option<Mail>, offering: &mut bool) {
+        let Some((settings, model)) = self.shared.booted.lock().unwrap().clone() else { return };
+        let had = phone.machine.has_network();
+        let online = phone.take_over(&settings);
+        let has = phone.machine.has_network();
+        if had && !has {
+            // Its calls have ended, and the settings that were on their way come again.
+            if let Some(mail) = mail {
+                mail.disconnect(self.shared.owner.number().as_deref());
+            }
+            *offering = false;
+        }
+        if online || has && !had || !settings.internet {
+            self.offer(phone, &settings, &model);
+            *offering = phone.machine.is_sending_settings();
+        }
     }
 
     /// Who answers the phone's secure pages, if the user wants that.
@@ -1719,6 +1749,14 @@ impl Runner {
                     Ok(Order::ShutDown(again)) if restore_blocked => Ok(if again { Order::Restart } else { Order::TurnOff }),
                     order => order,
                 };
+                // A snapshot says what the phone has, and that is what was ordered before it.
+                if matches!(order, Ok(Order::Settings | Order::Snapshot(_) | Order::SaveSnapshot(_) | Order::Restore(..))) {
+                    let had = phone.machine.has_network();
+                    self.take_over(&mut phone, &mut mail, &mut offering);
+                    if !had && phone.machine.has_network() {
+                        shown = Shown::NEW; // the signal is a good one again, whatever the user chose
+                    }
+                }
                 match order {
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => return Ended::Dropped,
@@ -1752,7 +1790,11 @@ impl Runner {
                         shuts_down = Some(again);
                         self.shared.update(|s| (s.rests, s.shuts_down) = (false, shuts_down));
                     }
-                    Ok(Order::Offline) => phone.switch_off_internet(),
+                    Ok(Order::Settings) => {}
+                    Ok(Order::Stations) => {
+                        fm = radio::Radio::new(self.shared.owner.stations());
+                        phone.machine.rap_mut().map(|machine| machine.set_stations(fm.receives()));
+                    }
                     Ok(Order::SendSettings) => {
                         if self.model.borrow().takes_settings() {
                             phone.machine.send_settings();

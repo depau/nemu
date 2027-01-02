@@ -1415,3 +1415,171 @@ fn a_start_puts_our_root_in_place_of_an_old_one() {
     assert_eq!(nemu_firmware::add_authority(&mut old_copy, NAME, &old_certificate, &old_record), Some(true), "the old root is gone");
     assert!(temp.0.join(KEY_FILE).exists(), "the key is in the phone's folder");
 }
+
+/// Each of these switches, and how the settings look with it the other way.
+fn switched(change: impl Fn(&mut Settings)) -> Settings {
+    let mut all = settings();
+    change(&mut all);
+    all
+}
+
+#[test]
+fn only_what_the_phone_itself_reads_asks_for_a_start() {
+    let temp = Temp::new("live-settings");
+    initial(&temp.0);
+    let (phone, _) = open(&temp.0);
+    let model = model::known("NHM-5").unwrap();
+    let compare = |settings: &Settings| {
+        phone.compare(settings, Some(&model));
+        (phone.status().needs_restart, phone.take_snapshot().unwrap().settings().fake_network, inspect(&phone, |p| (p.machine.has_network(), p.internet().is_on())))
+    };
+    assert_eq!(compare(&settings()), (false, false, (false, false)));
+    assert_eq!(compare(&switched(|s| s.fake_network = true)), (false, true, (true, false)));
+    assert_eq!(compare(&switched(|s| s.internet = true)), (false, false, (false, true)));
+    assert_eq!(compare(&switched(|s| s.simplify_pages = true)), (false, false, (false, false)));
+    for needs in [
+        switched(|s| s.fake_sim = false), switched(|s| s.https_proxy = true), switched(|s| s.adapter = Some("1-1".into())),
+        switched(|s| s.net_monitor = Some(true)), switched(|s| s.identity = crate::storage::new_identity().unwrap()),
+    ] {
+        assert!(compare(&needs).0, "{needs:?}");
+        // the rest still counts at once, and the banner goes when it is taken back
+        assert_eq!(compare(&Settings { internet: true, ..needs }), (true, false, (false, true)));
+        assert_eq!(compare(&settings()), (false, false, (false, false)));
+    }
+    // Fast ones: the last one counts, also for a snapshot that was asked for right after it.
+    for last in [true, false] {
+        for on in [last, !last, last, !last, last] {
+            phone.compare(&switched(|s| (s.fake_network, s.internet) = (on, on)), Some(&model));
+        }
+        assert_eq!(phone.take_snapshot().unwrap().settings().fake_network, last);
+        assert_eq!(inspect(&phone, |p| (p.machine.has_network(), p.internet().is_on())), (last, last));
+        assert!(!phone.status().needs_restart);
+    }
+    phone.close();
+}
+
+/// A restored phone and a phone that starts again have what the user switched last.
+#[test]
+fn a_switch_holds_over_a_restore_and_a_start() {
+    let temp = Temp::new("live-settings-start");
+    initial(&temp.0);
+    let (phone, owner) = open(&temp.0);
+    let model = model::known("NHM-5").unwrap();
+    let switch = |on: bool| {
+        let mut settings = owner.settings.lock().unwrap();
+        (settings.fake_network, settings.internet) = (on, on);
+        phone.compare(&settings, Some(&model));
+    };
+    let has = || inspect(&phone, |p| (p.machine.has_network(), p.internet().is_on()));
+    switch(true);
+    let with = phone.take_snapshot().unwrap();
+    switch(false);
+    let without = phone.take_snapshot().unwrap();
+    // The network belongs to the moment, and the internet to the user.
+    drop(phone.restore_snapshot(&with).unwrap());
+    assert_eq!(has(), (true, false));
+    drop(phone.restore_snapshot(&without).unwrap());
+    assert_eq!(has(), (false, false));
+    assert!(!phone.status().needs_restart);
+    // An order that is still there when it starts again says nothing old.
+    phone.pause(false);
+    phone.restart();
+    switch(true);
+    ready(&phone);
+    phone.compare(&owner.settings.lock().unwrap().clone(), Some(&model));
+    assert_eq!(has(), (true, true));
+    phone.close();
+}
+
+/// Run it for so long, as the runner does, with the packets that it sends.
+fn go(phone: &mut Machine, hz: u64, ms: u64) {
+    for _ in 0..ms / 10 {
+        phone.machine.run(hz / 100).unwrap();
+        phone.exchange_packets();
+    }
+}
+
+fn open_dct3(code: &str, wants: Settings, folder: &Path) -> (Phone, Arc<Model>) {
+    let model = model::known(code).unwrap();
+    let state = Arc::new(OwnerState {
+        settings: Mutex::new(wants), model: Mutex::new(model.clone()), number: Mutex::new(None),
+        firmware: Mutex::new(Some(dct3_firmware(code).parent().unwrap().to_path_buf())),
+    });
+    let phone = Phone::of(model.clone(), Storage::open(folder).unwrap(), Files::default(), Box::new(TestOwner(state))).unwrap();
+    phone.start();
+    started(&phone);
+    (phone, model)
+}
+
+/// With only the switch, while it runs: the settings come, and with them it opens its home page.
+#[test]
+fn a_3410_that_runs_goes_online_without_a_start() {
+    if !dct3_firmware("NHM-2").exists() { return println!("skipped: retail firmware not present"); }
+    let temp = Temp::new("live-internet-3410");
+    let wants = Settings { fake_network: true, ..settings() };
+    let (phone, model) = open_dct3("NHM-2", wants.clone(), &temp.0);
+    let hz = model.hz.0;
+    inspect(&phone, move |p| go(p, hz, 20_000));
+    phone.compare(&Settings { internet: true, ..wants }, Some(&model));
+    assert!(!phone.status().needs_restart);
+    let online = inspect(&phone, move |p| {
+        assert!(p.machine.is_sending_settings(), "the settings are on their way");
+        go(p, hz, 20_000);
+        assert!(!p.machine.is_sending_settings());
+        // Options / Save, then Menu / Services / Home
+        for (key, ms) in [(Key::SoftLeft, 900), (Key::Down, 700), (Key::SoftLeft, 6000), (Key::SoftLeft, 900), (Key::Up, 900), (Key::SoftLeft, 1200), (Key::SoftLeft, 20_000)] {
+            p.set_key(key, true);
+            go(p, hz, 200);
+            p.set_key(key, false);
+            go(p, hz, ms);
+        }
+        p.machine.is_connected()
+    });
+    assert!(online, "it has a connection");
+    phone.close();
+}
+
+/// It gets the message and the date, and loses the network and finds it again.
+#[test]
+fn a_2700_that_runs_takes_the_internet_and_the_network_without_a_start() {
+    if !rm561_firmware().exists() { return println!("skipped: retail firmware not present"); }
+    let temp = Temp::new("live-internet-2700");
+    let (phone, _) = open_rm561(&temp.0); // with no network
+    started(&phone);
+    let model = model::known("RM-561").unwrap();
+    let hz = model.hz.0;
+    phone.compare(&switched(|s| (s.fake_network, s.internet) = (true, true)), Some(&model));
+    assert!(!phone.status().needs_restart);
+    inspect(&phone, move |p| {
+        assert!(p.machine.is_sending_settings() && p.machine.rap().unwrap().is_correcting());
+        for _ in 0..60 {
+            go(p, hz, 1000);
+            if !p.machine.is_sending_settings() { return; }
+        }
+        panic!("it does not find the network, or takes no settings from it");
+    });
+    for on in [false, true] {
+        phone.compare(&switched(|s| (s.fake_network, s.internet) = (on, true)), Some(&model));
+        assert_eq!(inspect(&phone, move |p| {
+            go(p, hz, 3000);
+            (p.machine.has_network(), p.machine.rap_mut().unwrap().restart().is_some())
+        }), (on, false));
+    }
+    assert!(!phone.status().needs_restart);
+    // with the signal that its user has chosen
+    phone.choose(Chosen { bars: Some(1), ..Chosen::default() });
+    phone.pause(false);
+    let weak = |phone: &Phone| {
+        let until = Instant::now() + PATIENCE;
+        while !inspect(phone, |p| serde_json::to_string(&p.snapshot().unwrap()).unwrap()).contains(r#""level":-100,"#) {
+            assert!(Instant::now() < until, "a weak signal");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    weak(&phone);
+    for on in [false, true] {
+        phone.compare(&switched(|s| (s.fake_network, s.internet) = (on, true)), Some(&model));
+    }
+    weak(&phone);
+    phone.close();
+}
