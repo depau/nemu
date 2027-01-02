@@ -36,4 +36,5 @@ package() {
     ln -s /opt/nemu/bin/nemu "$pkgdir/usr/bin/nemu"
     install -Dm644 packaging/flatpak/eu.depau.nemu.desktop "$pkgdir/usr/share/applications/nemu.desktop"
     install -Dm644 site/public/icon.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/eu.depau.nemu.svg"
+    install -Dm644 packaging/linux/70-nemu-phone.rules "$pkgdir/usr/lib/udev/rules.d/70-nemu-phone.rules"
 }

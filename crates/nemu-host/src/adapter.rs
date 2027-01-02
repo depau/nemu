@@ -141,11 +141,16 @@ fn maker_needs_firmware(bluetooth: u16) -> bool {
     matches!(bluetooth, 2 | 93 | 70 | 29 | 69) // the same, Qualcomm, Atheros
 }
 
-fn name(product: Option<&str>, vendor: u16, id: u16) -> String {
+/// What a device calls itself, as far as it is text.
+pub(crate) fn printable(product: Option<&str>) -> String {
     let product: String = product.unwrap_or_default().chars().filter(|c| !c.is_control()).take(60).collect();
-    match product.trim() {
-        "" => format!("Bluetooth adapter {vendor:04x}:{id:04x}"),
-        product => product.into(),
+    product.trim().into()
+}
+
+fn name(product: Option<&str>, vendor: u16, id: u16) -> String {
+    match printable(product) {
+        product if product.is_empty() => format!("Bluetooth adapter {vendor:04x}:{id:04x}"),
+        product => product,
     }
 }
 
@@ -491,6 +496,12 @@ fn count(status: Result<(), TransferError>, errors: &mut u32) -> Result<(), Stri
     }
 }
 
+/// Take back everything that is under way, until `end` at most.
+pub(crate) fn settle<T: nusb::transfer::BulkOrInterrupt, D: nusb::transfer::EndpointDirection>(endpoint: &mut Endpoint<T, D>, end: Instant) {
+    endpoint.cancel_all();
+    while endpoint.pending() > 0 && endpoint.wait_next_complete(end.saturating_duration_since(Instant::now())).is_some() {}
+}
+
 fn receive<T: nusb::transfer::BulkOrInterrupt>(
     from: &mut Endpoint<T, In>, errors: &mut u32, adapter: &mut Adapter, mut each: impl FnMut(&mut Adapter, &[u8]),
 ) -> Result<(), String> {
@@ -522,13 +533,9 @@ impl Drop for Usb {
         }
         // The system gets it back when nothing is under way any more.
         let end = Instant::now() + Duration::from_millis(500);
-        let left = || end.saturating_duration_since(Instant::now());
-        self.events.cancel_all();
-        self.incoming.cancel_all();
-        self.outgoing.cancel_all();
-        while self.events.pending() > 0 && self.events.wait_next_complete(left()).is_some() {}
-        while self.incoming.pending() > 0 && self.incoming.wait_next_complete(left()).is_some() {}
-        while self.outgoing.pending() > 0 && self.outgoing.wait_next_complete(left()).is_some() {}
+        settle(&mut self.events, end);
+        settle(&mut self.incoming, end);
+        settle(&mut self.outgoing, end);
     }
 }
 

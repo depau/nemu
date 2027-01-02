@@ -65,6 +65,12 @@ impl Jobs {
         self.0.iter().find(|(_, j)| j.0 == id).map(|(&theirs, _)| theirs)
     }
 
+    /// Those that have no result yet.
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+    pub fn all(&self) -> impl Iterator<Item = u64> + '_ {
+        self.0.keys().copied()
+    }
+
     /// The results, for the frontend.
     pub fn finish(&mut self, outcomes: Vec<(u64, Outcome)>) -> Vec<Value> {
         let known = outcomes.into_iter().filter_map(|(theirs, outcome)| Some((self.0.remove(&theirs)?, outcome)));
