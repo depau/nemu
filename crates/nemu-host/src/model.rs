@@ -20,8 +20,6 @@ pub struct Model {
     pub firmware_links: Vec<Link>,
     /// The unit of its time.
     pub hz: Hz,
-    /// Nemu has a SIM card for it.
-    pub fake_sim: bool,
     pub usb: bool,
     pub(crate) board: Board,
 }
@@ -44,7 +42,6 @@ impl Model {
                 name: b.name.clone(),
                 firmware_links: b.firmware_links.clone(),
                 hz: Hz(nemu_family_dct3::mad2::CLOCK),
-                fake_sim: true,
                 usb: false,
                 board: Board::Dct3(b),
             }
@@ -55,7 +52,6 @@ impl Model {
                 name: b.name.clone(),
                 firmware_links: b.firmware_links.clone(),
                 hz: b.hz,
-                fake_sim: b.fake_sim,
                 usb: b.usb,
                 board: Board::Rap(b),
             }
@@ -121,7 +117,7 @@ impl Model {
 
     /// It can reach the internet, over Nemu's network.
     pub fn internet(&self) -> bool {
-        self.fake_sim && (matches!(self.board, Board::Rap(_)) || self.wap())
+        matches!(self.board, Board::Rap(_)) || self.wap()
     }
 
     /// It gets its pages from Nemu's gateway.
@@ -198,9 +194,9 @@ pub(crate) fn can(model: &Model) -> Vec<&'static str> {
         ("cable", model.usb),
         ("bluetooth", model.bluetooth()),
         ("camera", model.camera()),
-        ("fakeSim", model.fake_sim),
+        ("fakeSim", true),
         // a phone without a SIM does not look for one
-        ("fakeNetwork", model.fake_sim),
+        ("fakeNetwork", true),
         ("internet", model.internet()),
         ("wap", model.wap()), // Nemu opens its pages
         ("settingsMessage", model.takes_settings()),
@@ -212,8 +208,8 @@ pub(crate) fn can(model: &Model) -> Vec<&'static str> {
         ("tunes", matches!(model.board, Board::Dct3(_))), // ringing tones in messages
         ("netMonitor", matches!(model.board, Board::Dct3(_))),
         ("apps", matches!(&model.board, Board::Dct3(b) if b.java())),
-        ("httpsProxy", model.fake_sim && matches!(model.board, Board::Rap(_))),
-        ("simplifyPages", model.fake_sim && matches!(model.board, Board::Rap(_))),
+        ("httpsProxy", matches!(model.board, Board::Rap(_))),
+        ("simplifyPages", matches!(model.board, Board::Rap(_))),
         ("snapshots", true),
     ];
     can.into_iter().filter(|c| c.1).map(|c| c.0).collect()

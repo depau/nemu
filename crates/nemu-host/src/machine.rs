@@ -621,7 +621,7 @@ impl Machine {
         let mut seed = [0; 32];
         getrandom::fill(&mut seed).map_err(|e| format!("random numbers: {e}"))?;
         machine.set_random_seed(seed);
-        if settings.fake_sim && model.fake_sim {
+        if settings.fake_sim {
             machine.insert_sim(sim.as_deref());
             if settings.fake_network {
                 machine.start_network(Network::default());
