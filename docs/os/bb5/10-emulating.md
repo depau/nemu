@@ -44,7 +44,7 @@ The RM-146 adds one step before the DSP runs: its loader copies the DSP image's 
 
 ## 8. The rings and the doorbell bits
 
-Model the whole doorbell pair (PA 0x20040280, +4 to ring, +8 to clear) with all three bits of chapter 05. The trap that cost the RM-146 its longest bug: bit 0x08, line 21, "the DSP made room in the ring", must be raised [H: RM-146 round 9b]. Raise it after a cell that gives buffers back, and when a full ring has room again [H: runs of the 5300, 2027-01-02]. Without it, a 5300 arms its "skip pending" flag (chapter 04) at 416 M instructions, parks forever, and restarts at 6490 M, about 28 s after its start [H: RM-146 rounds 6 and 9b]. The 2700 happens not to need it: its boot never enables line 21 [H: RM-146 round 9b].
+Model the whole doorbell pair (PA 0x20040280, +4 to ring, +8 to clear) with all three bits of chapter 05. The trap that cost the RM-146 its longest bug: bit 0x08, line 21, "the DSP made room in the ring", must be raised [H: RM-146 round 9b]. Raise it after a cell that gives buffers back, and when a full ring has room again [H: runs of the 5300, 2027-01-02]. Without it, a 5300 arms its "skip pending" flag (chapter 04) at 416 M instructions, parks forever, and restarts at 6490 M, about 28 s after its start [H: RM-146 rounds 6 and 9b]. The 2700c happens not to need it: its boot never enables line 21 [H: RM-146 round 9b].
 
 ## 9. Self-tests and service groups
 

@@ -6,13 +6,13 @@ After this page you know the short names that the chapters use. Where a short na
 
 | Word | What it is |
 |---|---|
-| ASIC, baseband chip | the one large chip with the processor, the DSP or the link to it, and most of the circuits around them. MAD2 in the 3310, a RAP chip in the 2700 |
+| ASIC, baseband chip | the one large chip with the processor, the DSP or the link to it, and most of the circuits around them. MAD2 in the 3310, a RAP chip in the 2700c |
 | CPU | the ARM processor that runs the phone's main program |
 | DSP | a second processor for radio and sound, with a program of its own |
 | Access burst | the short first call of a phone to the network: "give me a channel" |
 | Content, image | the files that are in the phone when it is new: games, tones, pictures |
 | Doorbell | a register. One processor writes to it to tell the other that there is something to read |
-| M (as in 4800 M) | million instructions of the CPU since the start, the clock of all our runs. In the 2700, 235 M are about one second |
+| M (as in 4800 M) | million instructions of the CPU since the start, the clock of all our runs. In the 2700c, 235 M are about one second |
 | PPM | the language pack: the texts of one region's languages, and on the 3310 the fonts and tones too. We found no official long form |
 | Journal | a list to which one only adds. The newest entry for a place counts. The settings of the 3310 are kept like this |
 | Queue, mailbox | where messages for a task wait |
@@ -44,12 +44,12 @@ After this page you know the short names that the chapters use. Where a short na
 | Pump | our word for the task that serves the link to the DSP |
 | RAP | the family of baseband chips in these phones |
 | Resource | the number of a server inside the phone, such as 0x02 for text messages |
-| Retu, Tahvo | the two power chips of earlier phones of this family, such as the 5300: what AVILMA and BETTY are in the 2700 |
+| Retu, Tahvo | the two power chips of earlier phones of this family, such as the 5300: what AVILMA and BETTY are in the 2700c |
 | Ring | a row of cells that is used in a circle. One side writes, the other reads |
 | RM-561, RM-146 | Nokia's type codes of the 2700 classic and the 5300 |
 | Service group | a number of servers that are started together |
 | Tag | one entry of the list that the loader gives to the kernel: the size of the RAM, or a part of the flash |
-| TOC | the table of contents of the flash, at 0x40000 in the 2700 and at 0x20000 in the 5300 |
+| TOC | the table of contents of the flash, at 0x40000 in the 2700c and at 0x20000 in the 5300 |
 | Trace port | addresses to which the firmware writes its own log, such as "Divide by zero". A phone in use shows it nowhere |
 | VA | virtual address: the number that the program uses. The memory unit turns it into a PA |
 

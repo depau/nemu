@@ -25,9 +25,9 @@ What the drawings of the 5300 settled [M: service schematics RM-146, version 1.0
 |---|---|---|
 | Which key is where in the matrix? | two keys found by trying all places, the others guessed | every key with its row and column |
 | Which pin is the slider, and which way round? | a secondary source said high when open | pin 44, 1.8 V when closed, 0 V when open. The pin is right, but the firmware takes the levels the other way round: the secondary source had it right [H: run] |
-| Which Bluetooth chip? | guessed from texts in the program | `BC4-ROM1.0RDL`, on the same pins as the 2700's |
-| Which key switches the phone on? | the End key, copied from the 2700 | a key of its own, on the power chip |
-| Is the display's tearing signal on pin 25? | copied from the 2700 | yes |
+| Which Bluetooth chip? | guessed from texts in the program | `BC4-ROM1.0RDL`, on the same pins as the 2700c's |
+| Which key switches the phone on? | the End key, copied from the 2700c | a key of its own, on the power chip |
+| Is the display's tearing signal on pin 25? | copied from the 2700c | yes |
 | How much RAM? | 32 MB, because the start failed with 16 MB | 16 MB. This contradicts our profile, see [the first obstacle](#1-memory-the-loader-runs-out-of-ram) |
 
 A drawing can be wrong too: the service manual of the 5300 lists a miniSD card, the schematics of the same phone a microSD connector.
@@ -39,14 +39,14 @@ Compare the baseband chip and the power chips, not the year or the look. Both de
 | New phone | Chips | Start from |
 |---|---|---|
 | 6300 | RAPGSM v1.1, Retu and Tahvo, a camera chip called D3300 | the 5300. Its drawing shows RAPGSM v1.1, Retu, Tahvo and a D3300 too [M: schematics, pages 3, 4, 5 and 9] |
-| 5130 | RAPS v3.03 | the 2700, whose chip is of the same line |
+| 5130 | RAPS v3.03 | the 2700c, whose chip is of the same line |
 | 5310 | RAPS v3.01 in the drawing [M] | the 5130, and it runs in Nemu: [notes](../re/rm303-notes.md) |
 
 Then copy the profile of that phone. [Phones as data](../phones-as-data.md) says how a profile is written and run.
 
 ### Mark what you copied
 
-A copied value is a guess that looks like a fact. Give every one of them the mark [I] and a comment saying from which phone it is, and remove the mark only when the new phone's firmware or drawing says so. On the 5300 the roles of the keypad's pins, the power key, the values of the battery and the IDs of the flash chip were all copied from the 2700. Three of the four were wrong, and the battery's are still not proven.
+A copied value is a guess that looks like a fact. Give every one of them the mark [I] and a comment saying from which phone it is, and remove the mark only when the new phone's firmware or drawing says so. On the 5300 the roles of the keypad's pins, the power key, the values of the battery and the IDs of the flash chip were all copied from the 2700c. Three of the four were wrong, and the battery's are still not proven.
 
 If you have the real phone as well, [the page on reviving phones](../hardware-bringup.md) says what can be measured on it without risk. A bring-up does not need one.
 
@@ -71,7 +71,7 @@ Each part has the same five points. The [table of the differences](bb5/02b-2700-
 ### 0. The image: where the parts are
 
 - **How it shows:** the program that builds the flash refuses the files, or the CPU starts in empty flash.
-- **What was missing:** the table of contents (TOC) was expected at 0x40000, as on the 2700. On the 5300 it is at 0x20000. One certificate in the package has no address, only 0xFFFFFFFF, and belongs where the table says [H: RM-146 notes, "Memory map"].
+- **What was missing:** the table of contents (TOC) was expected at 0x40000, as on the 2700c. On the 5300 it is at 0x20000. One certificate in the package has no address, only 0xFFFFFFFF, and belongs where the table says [H: RM-146 notes, "Memory map"].
 - **How it was found:** both flash images were laid side by side. In both, the word at 0x480 leads to the table: its address is 0x480 plus that word.
 - **What fixed it:** reading the address from the flash, not from a constant.
 - **On another phone:** look at the word at 0x480 and for the texts `RAP3` and `TOC` near it. The header of the main program was the same on both phones, and so was its address, 0xF0100000.
@@ -81,25 +81,25 @@ Each part has the same five points. The [table of the differences](bb5/02b-2700-
 - **How it shows:** a restart after 143,580 instructions, long before any picture. The firmware itself says why, through its trace port: `BSE: out of RAM` [H: RM-146 notes, "The start"].
 - **What was missing:** the loader wanted a block of 0xECA000 bytes that begins at a full megabyte. In 16 MB, with what was reserved, there was none.
 - **How it was found:** by reading the firmware's own log, which goes to an address that the emulator had ignored.
-- **What fixed it:** 32 MB in the profile. That is probably not the truth. The drawing shows a memory of 128 Mbit, which is 16 MB, and the block would fit if the top of the RAM were free. What ended the free memory 1 MB early was an area that our stand-in for the loader reserves with the sizes of the 2700 [I: RM-146 notes, "Memory map", and the schematics, page 5]. So look at the reserved areas before you enlarge the RAM.
+- **What fixed it:** 32 MB in the profile. That is probably not the truth. The drawing shows a memory of 128 Mbit, which is 16 MB, and the block would fit if the top of the RAM were free. What ended the free memory 1 MB early was an area that our stand-in for the loader reserves with the sizes of the 2700c [I: RM-146 notes, "Memory map", and the schematics, page 5]. So look at the reserved areas before you enlarge the RAM.
 - **On another phone:** a stop in the first million instructions is nearly always memory, or the list that describes it. Make the trace port readable before the first run.
 
 ### 2. The flash chip: its name and its language
 
 - **How it shows:** two stops. First a restart at 37.5 M. Then, with another chip ID, an endless loop at 80 M in code that runs from RAM [H: RM-146 notes, "The start"].
-- **What was missing:** first the ID: the firmware has a list of the chips it knows and asserts for any other, and the 2700's Intel chip is not in the 5300's list. Then the commands: the 5300's chip is from Samsung and is spoken to in the AMD way, with 0xAA and 0x55 before each command, not in the Intel way.
+- **What was missing:** first the ID: the firmware has a list of the chips it knows and asserts for any other, and the 2700c's Intel chip is not in the 5300's list. Then the commands: the 5300's chip is from Samsung and is spoken to in the AMD way, with 0xAA and 0x55 before each command, not in the Intel way.
 - **How it was found:** the list is in the program, as a row of comparisons. The commands were read in the driver, and then confirmed in a log of every write to the chip.
 - **What fixed it:** the new ID in the profile and a second set of commands in the emulator. One detail needed the log: after a program command the AMD chip must answer with the data, not with a status, or the driver waits for ever.
 - **On another phone:** read the list of IDs first. If your ID is not in it, the phone cannot start. All four Samsung IDs in the list start the phone, so a start does not prove that you have the right one.
 
-Once this works there is a picture: the NOKIA logo at about 190 M. Until then the phone writes much of its flash anew, which takes 370 M instructions and is normal. The 2700 does it too [H: RM-146 notes, "The start"].
+Once this works there is a picture: the NOKIA logo at about 190 M. Until then the phone writes much of its flash anew, which takes 370 M instructions and is normal. The 2700c does it too [H: RM-146 notes, "The start"].
 
 ### 3. The boot information: what the loader must tell
 
 The loader in a real phone hands the kernel a list of **tags**: how much RAM there is, where the parts of the flash are, which of them to map ([chapter 03](bb5/03-start.md)). An emulator that starts the main program directly has to write this list itself. Three obstacles of the 5300 were gaps in it.
 
 - **How it shows:** a data abort at an address from 0xC0000000, which is the window to the flash, or an assert because a part that was looked up by its name is not there [H: RM-146 notes, "The start"].
-- **What was missing:** a tag for the DSP's program, a tag for a part in the first 256 KB of the flash, and the name `UPDAPP` in the table of images. On the 2700 all these parts happen to lie inside areas that another tag covers, so nobody had noticed.
+- **What was missing:** a tag for the DSP's program, a tag for a part in the first 256 KB of the flash, and the name `UPDAPP` in the table of images. On the 2700c all these parts happen to lie inside areas that another tag covers, so nobody had noticed.
 - **How it was found:** the address of the abort minus 0xC0000000 is a place in the flash, and the table of contents says which part is there. For the missing name, the arguments of the lookup were printed: `ADL`, then `UPDAPP`, then `SUSD`.
 - **What fixed it:** the two tags and the one name. What differs between phones is in the profile.
 - **On another phone:** compare the table of contents with the list of tags and check every part. A part that no tag covers is the next abort.
@@ -107,7 +107,7 @@ The loader in a real phone hands the kernel a list of **tags**: how much RAM the
 ### 4. The clock registers
 
 - **How it shows:** the firmware writes "Divide by zero" to its trace port and restarts. It came twice, at 406 M from the kernel's time service and at 1812 M from the driver of the infrared port [H: RM-146 notes, "The start"].
-- **What was missing:** two registers, 0x20032D20 and 0x20032D24, that say how the clock is divided. The emulator answered 0 for a register it did not know. The 2700 reads them too but lives with the 0.
+- **What was missing:** two registers, 0x20032D20 and 0x20032D24, that say how the clock is divided. The emulator answered 0 for a register it did not know. The 2700c reads them too but lives with the 0.
 - **How it was found:** the first from the code that ends in the message: a hook showed that the register had been read 14 instructions before. The second cost much longer. The place that reports the fault was far from the cause, and for a time the disassembly was of the wrong part of the flash (see [the method](#check-your-tools-first)).
 - **What fixed it:** a value in the profile. It must give one of the five clock rates that the kernel accepts, and its bit 0, "the generator is on", must be set.
 - **On another phone:** list all reads that the emulator answered with 0 because it did not know the register. A phone with chips that the first one lacks, such as infrared, reads registers that nobody had needed before.
@@ -115,7 +115,7 @@ The loader in a real phone hands the kernel a list of **tags**: how much RAM the
 ### 5. Keys
 
 - **How it shows:** a question stands on the display and no key does anything.
-- **What was missing:** rows and columns were exchanged. The 5300's driver drives pins 0x27 to 0x2A and reads 0x20 to 0x26. The 2700 does it the other way round [H: RM-146 notes, "Keys, slider and pins"].
+- **What was missing:** rows and columns were exchanged. The 5300's driver drives pins 0x27 to 0x2A and reads 0x20 to 0x26. The 2700c does it the other way round [H: RM-146 notes, "Keys, slider and pins"].
 - **How it was found:** by watching which pins the driver pulls low and which it reads. Then every place was pressed once, and two of 28 did something.
 - **What fixed it:** the roles of the pins. The names of the keys came later, from the drawing, and were tried in a run: 1, 2, 3, 4, the centre key and both soft keys do what is printed on them ([chapter 07](bb5/07-display-and-keys.md#the-matrix)).
 - **On another phone:** take the matrix from the drawing. The drawing's words "row" and "column" need not be the driver's.
@@ -125,9 +125,9 @@ The loader in a real phone hands the kernel a list of **tags**: how much RAM the
 The phone's ROM runs small signed programs for the firmware, the **protected applications**. An emulator has no copy of this ROM and must answer in its place.
 
 - **How it shows:** the phone runs for a long time and then shows "Phone restricted" with a stop sign, at 3600 M [H: RM-146 notes, "The start"]. Later it restarts at 4700 M, just before the home screen.
-- **What was missing:** answers to two requests. For the first, the emulator left the caller's memory as it was, and the firmware took for an answer what happened to be in it. For the second, a database wanted a key, which the 2700 had needed as well.
-- **How it was found:** backwards from the screen. Who draws this text? Which condition did it check? Who should have set that? The restart was known from the 2700, and one sentence from somebody who remembered it was enough.
-- **What fixed it:** complete answers in the emulator, and for the key the switch that the 2700 already used.
+- **What was missing:** answers to two requests. For the first, the emulator left the caller's memory as it was, and the firmware took for an answer what happened to be in it. For the second, a database wanted a key, which the 2700c had needed as well.
+- **How it was found:** backwards from the screen. Who draws this text? Which condition did it check? Who should have set that? The restart was known from the 2700c, and one sentence from somebody who remembered it was enough.
+- **What fixed it:** complete answers in the emulator, and for the key the switch that the 2700c already used.
 - **On another phone:** log every request to the ROM, with its arguments, from the first run on. A request that is not answered should be loud in the log. What the emulator invents, such as the key, must be marked as invented, and it opens nothing on a real phone.
 
 This is about an emulated phone. Nothing here changes a real one.
@@ -138,17 +138,17 @@ This is about an emulated phone. Nothing here changes a real one.
 - **What was missing:** two small things. The phone first greets the card as a newer kind, with class 0x00. An old GSM card must refuse this with `6E 00`, and then the phone uses class 0xA0. And a reset of the sending buffer must empty the receiving one too, or the next command finds old bytes [H: RM-146 notes, "SIM reader", and `crates/nemu-family-rap/src/sim.rs`].
 - **How it was found:** by a log of both directions, and by asking what a real card of that age would answer. Accepting class 0x00 first looked like progress, and was wrong: the phone then expected answers that such a card does not have.
 - **What fixed it:** the refusal and the reset.
-- **On another phone:** the reader was the same as the 2700's. Before you blame it, make sure that there is a card in it. The question "Start up phone without SIM card?" once came only because the test had prepared the DSP for a card and had put none into the reader.
+- **On another phone:** the reader was the same as the 2700c's. Before you blame it, make sure that there is a card in it. The question "Start up phone without SIM card?" once came only because the test had prepared the DSP for a card and had put none into the reader.
 
 ### 8. The link to the DSP
 
 - **How it shows:** nothing for a long time, then a restart with reason 0x1D8 at 6490 M, 28 seconds after the start.
-- **What was missing:** one interrupt, line 21, "there is room again in the ring". The 5300 waits for it after three long messages from the DSP. The 2700 has this line switched off. The whole story is in [chapter 04](bb5/04-kernel.md#the-nap-giving-buffers-back-and-waiting-for-room).
+- **What was missing:** one interrupt, line 21, "there is room again in the ring". The 5300 waits for it after three long messages from the DSP. The 2700c has this line switched off. The whole story is in [chapter 04](bb5/04-kernel.md#the-nap-giving-buffers-back-and-waiting-for-room).
 - **How it was found:** by comparing both phones step by step, [see below](#compare-with-a-phone-that-works).
 - **What fixed it:** raising the line cures this restart. When exactly it has to be raised is open, as the next part shows.
 - **On another phone:** look which lines of the DSP link the firmware switches on. Each one that is on and never comes is a suspect.
 
-The mode server, which decides between normal, flight mode and off, needed nothing new: the DSP answers written for the 2700 were right for the 5300 as well [H: RM-146 round 7].
+The mode server, which decides between normal, flight mode and off, needed nothing new: the DSP answers written for the 2700c were right for the 5300 as well [H: RM-146 round 7].
 
 ### 9. The right finding, and the next fault
 
@@ -172,7 +172,7 @@ So the finding "the phone waits for line 21" was right, and the phone only came 
 
 Two things to keep from it. A fix is proven only for what was tested, here one restart, so try everything again that worked before. And keep the exact input of each good run, because without it there is nothing to compare with.
 
-**On another phone:** "Contact service" means a failed check at the start. Print the table of results before you think about causes. On the 2700 it came when the table of protected applications was damaged ([chapter 04](bb5/04-kernel.md#restart-reasons)).
+**On another phone:** "Contact service" means a failed check at the start. Print the table of results before you think about causes. On the 2700c it came when the table of protected applications was damaged ([chapter 04](bb5/04-kernel.md#restart-reasons)).
 
 ## The method
 
@@ -184,7 +184,7 @@ Nokia's phones of one generation share most of their kernel. So the strongest to
 
 The 5300's restart at 6490 M was studied for a whole day by reading the code around it. Each round ended with a theory, and the next one disproved it: a message lost in the router, an empty table, a wrong kind of wait. Then one probe wrote down, for both phones, every message to the task of the DSP link and every change of its flags. The first thing that only the 5300 had was a note of the task to itself. From there the cause was found in hours [H: RM-146 rounds 4 to 9b].
 
-- Line the events up by what they are, not by the instruction count. The 2700 is faster at some points and slower at others.
+- Line the events up by what they are, not by the instruction count. The 2700c is faster at some points and slower at others.
 - The first difference counts. Everything after it is a consequence.
 - The same works with two versions of the emulator, as [above](#9-the-right-finding-and-the-next-fault), and with two inputs.
 
@@ -217,7 +217,7 @@ Some faults need time: the restart at 6490 M has its cause at 416 M. Others need
 
 ### "There is no such thing" needs a test that would have found it
 
-"Nobody sends this message", "the register is never written", "the 2700 does not do this": such sentences closed wrong ways and sometimes right ones. Before you write one, name the test, and show that it finds a case you know. And write how far it reached: "not seen in 8000 M instructions of waiting at the home screen" is a finding, "never" is not.
+"Nobody sends this message", "the register is never written", "the 2700c does not do this": such sentences closed wrong ways and sometimes right ones. Before you write one, name the test, and show that it finds a case you know. And write how far it reached: "not seen in 8000 M instructions of waiting at the home screen" is a finding, "never" is not.
 
 ### Ask the phone first
 
@@ -241,7 +241,7 @@ What we expect to be new for each phone [I: from [the chips of the generations p
 | Phone | Likely new |
 |---|---|
 | 6300 | done: the camera chip and the radio were new, see its [notes](../re/rm217-notes.md) |
-| 5130 | little against the 2700: the keys, the sound chip, the panel. It was so: [what came of it](../re/rm495-notes.md) |
+| 5130 | little against the 2700c: the keys, the sound chip, the panel. It was so: [what came of it](../re/rm495-notes.md) |
 | 5310 | done, see its [notes](../re/rm303-notes.md) |
 
 ## Still open on the 5300

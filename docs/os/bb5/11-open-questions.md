@@ -38,7 +38,7 @@ Nemu answers the panel ID check with values that pass (chapter 07) without being
 The figure is the secondary-source class value (chapter 02) [M]. The boot's mapper asks for a range that fits in 32 MB, which proves a lower bound only [I]. How to find out: the RAM count that the second-stage loader writes into the boot-info tags, read straight from a phone's start with a service trace.
 
 **Q: And the RM-146's?**
-Nokia's drawing shows 128 Mbit, 16 MB [M: service schematics RM-146, version 1.0, 2006-08-14, page 5]. In Nemu the start fails with 16 MB and works with 32 MB [H: RM-146 bring-up notes, "Memory map"]. The likely reason is an area that Nemu reserves at the top of the RAM with the size that the 2700 has [I]. How to find out: start with 16 MB and a smaller reserved area.
+Nokia's drawing shows 128 Mbit, 16 MB [M: service schematics RM-146, version 1.0, 2006-08-14, page 5]. In Nemu the start fails with 16 MB and works with 32 MB [H: RM-146 bring-up notes, "Memory map"]. The likely reason is an area that Nemu reserves at the top of the RAM with the size that the 2700c has [I]. How to find out: start with 16 MB and a smaller reserved area.
 
 ## CPU core revision
 
@@ -65,7 +65,7 @@ The routine that does the reset writes the value 4 for this one reason and 2 for
 **Q: Do messages between servers on the CPU carry the medium byte 0x00?**
 On the links we can watch, the byte is 0x12 (DSP) or 0x1B (USB). Messages that stay on the CPU were not dumped with their first byte. How to find out: a hook on the router that hands messages to the servers, in a run that opens the Gallery.
 
-## What a real 2700 does with a changed firmware
+## What a real 2700c does with a changed firmware
 
 **Q: Does a real phone refuse a changed program, and does it take a changed language pack or content image?**
 Nemu answers every signature check with yes, so no run of ours can tell. What points one way or the other is collected in [What a real phone accepts](12-first-change.md#what-a-real-phone-accepts). How to find out: flash a changed content image, then a changed language pack, to a spare phone whose own files are saved.

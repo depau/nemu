@@ -12,7 +12,7 @@ The phone has one 64 MB NOR flash chip [H]. It is an Intel command-set chip: the
 
 ## The map of the chip
 
-![The 64 MB flash of the 2700 to scale: the start area, the program MCUSW from 0x0140000, the DSP's program DSP0 from 0x1380000, the texts PPM from 0x1520000, the settings from 0x1DC0000, the folders and files of the content from 0x2160000, which fill almost half of the chip, and a second small settings area from 0x3FC0000.](img/flash.svg)
+![The 64 MB flash of the 2700c to scale: the start area, the program MCUSW from 0x0140000, the DSP's program DSP0 from 0x1380000, the texts PPM from 0x1520000, the settings from 0x1DC0000, the folders and files of the content from 0x2160000, which fill almost half of the chip, and a second small settings area from 0x3FC0000.](img/flash.svg)
 
 ![The first 1.25 MB of the flash to scale: the boot marker at 0x0000400, this phone's certificates at 0x0020000, the table of contents at 0x0040000, the boot loaders NOLO at 0x00402C0, UPDAPP at 0x0060000, SUSD at 0x00BF000, and the start of MCUSW at 0x0140000.](img/flash-start.svg)
 
@@ -84,7 +84,7 @@ A fresh phone fills this area with 480 valid records at its first start [M]. To 
 
 ## The user folders
 
-At `0x2160000` the ready-made folders and files of the image file begin. They are not a plain disk. The area is a **sector store**, blocks of 128 KiB, each with 252 slots of 520 bytes [M]. Each slot holds a state word, `FFFF`, a 4-byte sector number, then 512 bytes of data [H]. The older note read the area as 64 KiB blocks of 126 slots, a measurement taken on a 3220 by the ngfxe project [M]. This phone's own boot measurement settled the question at 128 KiB blocks of 252 slots [M]. Slot states: `FFFF` free, `FFFC` being written, `FFF0` live, `FFC0` being replaced, `FF00` dead [M: measured by ngfxe on a 3220, a phone of the generation before, DCT4. In the 2700's own image file we saw `FFF0` and `FFFF`, see [firmware formats](../../research/2026-12-26-firmware-formats.md)].
+At `0x2160000` the ready-made folders and files of the image file begin. They are not a plain disk. The area is a **sector store**, blocks of 128 KiB, each with 252 slots of 520 bytes [M]. Each slot holds a state word, `FFFF`, a 4-byte sector number, then 512 bytes of data [H]. The older note read the area as 64 KiB blocks of 126 slots, a measurement taken on a 3220 by the ngfxe project [M]. This phone's own boot measurement settled the question at 128 KiB blocks of 252 slots [M]. Slot states: `FFFF` free, `FFFC` being written, `FFF0` live, `FFC0` being replaced, `FF00` dead [M: measured by ngfxe on a 3220, a phone of the generation before, DCT4. In the 2700c's own image file we saw `FFF0` and `FFFF`, see [firmware formats](../../research/2026-12-26-firmware-formats.md)].
 
 Behind the slot map the firmware runs a FAT volume, which gives the phone a filesystem view of its own files [M]. Any host-side tool that reads out built-in Java games from an image file needs the slot map, not a plain copy [H].
 

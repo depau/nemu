@@ -309,7 +309,7 @@ for i, (byte, name, what, fill) in enumerate((("12", "Medium", "the link to the 
         p.text(188 + wide + 8, y + 32, what)
 p.save()
 
-p = Picture("bb5/img/flash.svg", "The 64 MB of the 2700, to scale", 800)
+p = Picture("bb5/img/flash.svg", "The 64 MB of the 2700c, to scale", 800)
 top, per = 70, 10.8
 areas = [(0, 0x140000, "Start area, next picture", MINT), (0x140000, 0x1292000, "MCUSW, the program", PINK), (0x1380000, 0x150B480, "DSP0, the DSP's program", MINT), (0x1520000, 0x1DC0000, "PPM, the texts", PINK),
     (0x1DC0000, 0x2160000, "Settings", FOREST), (0x2160000, 0x3FC0000, "Content: folders and files", WHITE), (0x3FC0000, 0x4000000, "A second settings area", FOREST)]

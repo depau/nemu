@@ -22,7 +22,7 @@ The medium is the link, and a device number picks one peer on it. The same heade
 | Medium | Link |
 |---|---|
 | 0x12 | MDI, between the CPU and the DSP [M: `crates/nemu-family-rap/src/dsp.rs`, 0xF04535CA] |
-| 0x1B | the USB cable, in PC Suite mode, see [chapter 09](09-connections.md) [H: [Real-phone filesystem access](../../research/2026-12-27-real-phone-filesystem.md), measured on a real 2700. Linux has the same number as `PN_MEDIA_USB`] |
+| 0x1B | the USB cable, in PC Suite mode, see [chapter 09](09-connections.md) [H: [Real-phone filesystem access](../../research/2026-12-27-real-phone-filesystem.md), measured on a real 2700c. Linux has the same number as `PN_MEDIA_USB`] |
 | 0x00 | not seen in our notes. An earlier version of this page called it "internal", see [Open questions](11-open-questions.md#medium-0x00) |
 
 0x1B is also the number of a resource, the information server below. The two have nothing to do with each other: one is byte 0, the other byte 3.

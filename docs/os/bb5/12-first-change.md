@@ -120,7 +120,7 @@ The script `card` in that program presses the keys for you: it accepts the start
 
 Nemu answers each signature check of the firmware with yes. So a changed file that runs in Nemu says nothing about a real phone. This is what we know, and nobody of this project has tried the last three rows:
 
-| What you add or change | In Nemu | On a real 2700 |
+| What you add or change | In Nemu | On a real 2700c |
 |---|---|---|
 | A Java program on the card | starts, without a signature [H] | should start: it is the phone's own firmware that took it [I] |
 | A theme, a tune, a picture | works [H] | should work, for the same reason [I] |
@@ -128,7 +128,7 @@ Nemu answers each signature check of the firmware with yes. So a changed file th
 | The language pack, `ppm` | not checked in any run [M] | not known, and not in that list either |
 | The program, `mcusw` | starts, as Nemu's ROM says yes | probably refused. The loaders, the program and the DSP's program are in the list of signed areas [H: the same ATF log], and the ROM has services that check them. For the DSP's program the check is certain: any answer but yes restarts the phone [M: boot log, 0xF0453D00] |
 
-A flashing tool writes what it is told to. Keep a copy of your phone's own files before you try one, and see the [open question](11-open-questions.md#what-a-real-2700-does-with-a-changed-firmware).
+A flashing tool writes what it is told to. Keep a copy of your phone's own files before you try one, and see the [open question](11-open-questions.md#what-a-real-2700c-does-with-a-changed-firmware).
 
 ## What was tried
 

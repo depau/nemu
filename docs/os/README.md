@@ -37,7 +37,7 @@ Each chapter stands alone, but the one on start-up uses the words of the one on 
 |---|---|
 | [01 Overview](bb5/01-overview.md) | what BB5 is, the RAP chipset, Series 40 |
 | [02 Hardware](bb5/02-hardware.md) | the RAP ASIC, AVILMA, BETTY, flash and RAM |
-| [02b The 2700 and the 5300](bb5/02b-2700-and-5300.md) | what two phones of this family share, and where they differ |
+| [02b The 2700c and the 5300](bb5/02b-2700-and-5300.md) | what two phones of this family share, and where they differ |
 | [03 Start-up](bb5/03-start.md) | boot ROM, secure calls, to the home screen |
 | [04 Kernel](bb5/04-kernel.md) | tasks, queues, the nap protocol, timers, the watchdog |
 | [05 Messages](bb5/05-messages.md) | the Phonet/ISI message system, the DSP link |

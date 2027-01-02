@@ -6,7 +6,7 @@ The firmware's kernel is small and non-standard. It is not Linux, and its names 
 
 ## Tasks
 
-The kernel runs up to 68 tasks: the 5300's table holds 68 live blocks, and the 2700's twin 69 [H: RM-146 bring-up notes round 6, the task tables of both phones, traced live]. Each task has a control block:
+The kernel runs up to 68 tasks: the 5300's table holds 68 live blocks, and the 2700c's twin 69 [H: RM-146 bring-up notes round 6, the task tables of both phones, traced live]. Each task has a control block:
 
 | Offset | Meaning |
 |---|---|
@@ -59,7 +59,7 @@ So the phone gives three buffers back, and waits until the DSP has noticed.
 
 The counter is at [0xD83853C8+8]. It counts the long messages, not everything in a session. It goes back to 0 at one place only, where the sentinel is posted, and a wake with another kind of message does not reset it [H: RM-146 round 9]. Byte 8 of the give-back cell says which of its words count [H: RM-146 round 9b, and `crates/nemu-family-rap/src/dsp.rs`, cell kinds].
 
-An emulator that empties the CPU's ring without raising line 21 leaves out step 5. Then the pump stays parked with its flag set, a later message that should stop the sound lies in the ring unread, and the phone restarts about 28 s after its start, at 6490 M instructions. That was the 5300's longest bring-up bug [H: RM-146 round 9b]. The 2700 keeps line 21 masked at boot and has no sentinel in its image at all, so it cannot get into this wait [H: RM-146 rounds 9 and 9b].
+An emulator that empties the CPU's ring without raising line 21 leaves out step 5. Then the pump stays parked with its flag set, a later message that should stop the sound lies in the ring unread, and the phone restarts about 28 s after its start, at 6490 M instructions. That was the 5300's longest bring-up bug [H: RM-146 round 9b]. The 2700c keeps line 21 masked at boot and has no sentinel in its image at all, so it cannot get into this wait [H: RM-146 rounds 9 and 9b].
 
 **Nemu raises line 21 in two cases:** after a cell that gives buffers back, and when a full ring has room again. The pump waits for the line only then [M: 07.20, 0xF08B2BA6; H: runs of the 5300]. Whether a real DSP raises it at other moments too is not known.
 
@@ -89,17 +89,17 @@ When the phone resets itself, it gives a number as the reason. Here all of them 
 
 | Reason | What it means | Where it comes from |
 |---|---|---|
-| 0x03 (3) | the security self-test failed, and the screen says "Contact service" | 2700, in a run where the table of protected applications was damaged [M: boot log, the security self-test]. The 5300 showed the same screen until its test `ST_SIM_LOCK_TEST` passed, see [Bringing up another phone](../bringing-up-a-phone.md#9-the-right-finding-and-the-next-fault) |
+| 0x03 (3) | the security self-test failed, and the screen says "Contact service" | 2700c, in a run where the table of protected applications was damaged [M: boot log, the security self-test]. The 5300 showed the same screen until its test `ST_SIM_LOCK_TEST` passed, see [Bringing up another phone](../bringing-up-a-phone.md#9-the-right-finding-and-the-next-fault) |
 | 0x09 (9) | the DSP was there, but later did not answer the question whether it is alive | read from the program, never seen [M: `crates/nemu-family-rap/src/dsp.rs`, 0xF04537E4] |
 | 0x0C (12) | not known. It is the only reason that is written with the value 4 | read from the program, never seen [M: `crates/nemu-family-rap/src/lib.rs`]. See [Open questions](11-open-questions.md#restart-reason-0x0c) |
 | 0x0D (13) | an assert: the program checked something that must be true, and it was not. A Bluetooth chip that is silent for 2.5 s ends this way | both phones [M: boot log, pc 0xF029A26A] |
-| 0x16 (22) | the memory manager found a free block of size 0. An interrupt had come between two unmaskings, which was a fault of the emulator | 2700 [H: `crates/nemu-family-rap/src/intc.rs`, boot log] |
+| 0x16 (22) | the memory manager found a free block of size 0. An interrupt had come between two unmaskings, which was a fault of the emulator | 2700c [H: `crates/nemu-family-rap/src/intc.rs`, boot log] |
 | 0x18 (24) | the DSP never spoke in the 5 s that it has, or the ROM's check of its program failed | both phones [M: boot log, 0xF0453D00, 0xF0D882F8] |
 | 0x1D8 (472) | a wait in the transport task of the file service, OBEX, ended with an error that it has no answer to | 5300 [H: RM-146 notes, "Restarts"] |
 
 So 0x18 and 0x09 are both about a silent DSP, but at different times: 0x18 when it never began, 0x09 when it stopped.
 
-Reason 0x1D8 is worth a line of its own. On the 5300 it was also the end of the nap story above: with the pump parked for good, the wait ran out. With line 21 raised this restart is gone [H: RM-146 rounds 9b and 9c], but another fault comes instead, see [the nap](#the-nap-giving-buffers-back-and-waiting-for-room). The 2700 never showed it.
+Reason 0x1D8 is worth a line of its own. On the 5300 it was also the end of the nap story above: with the pump parked for good, the wait ran out. With line 21 raised this restart is gone [H: RM-146 rounds 9b and 9c], but another fault comes instead, see [the nap](#the-nap-giving-buffers-back-and-waiting-for-room). The 2700c never showed it.
 
 One pitfall for readers of these records: a restart reason is sometimes a return address that happens to sit in the reason slot, not a reason at all. The 5300 once reported "0xF0A56DED", which is the return address of the message-0x1259 restart path, not a number the firmware chose [H: RM-146 notes, "Restarts"]. Treat any reason that looks like a code address as a stack artefact first.
 
