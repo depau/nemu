@@ -5,27 +5,30 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.only
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -48,9 +51,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,12 +66,17 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.findRootCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.coerceAtLeast
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -610,10 +620,39 @@ fun PagesScreen(
     }
 }
 
+/** What the buttons of a window without a title bar take in its upper corners, where the bars of the pages are. Over a
+ *  phone, which has no such bar, a [strip] stays free. */
+@Immutable
+data class Corners(val left: Dp = 0.dp, val right: Dp = 0.dp, val strip: Dp = 0.dp)
+val LocalCorners = compositionLocalOf { Corners() }
+
+/** Keep clear of the window's buttons, if this lies beside them. */
+@Composable
+private fun Modifier.besideCorners(): Modifier {
+    val corners = LocalCorners.current
+    val density = LocalDensity.current
+    var left by remember { mutableStateOf(0.dp) }
+    var right by remember { mutableStateOf(0.dp) }
+    return onGloballyPositioned {
+        val start = it.positionInRoot().x
+        val end = it.findRootCoordinates().size.width - start - it.size.width
+        with(density) {
+            left = start.toDp()
+            right = end.toDp()
+        }
+    }.padding(start = (corners.left - left).coerceAtLeast(0.dp), end = (corners.right - right).coerceAtLeast(0.dp))
+}
+
+/** What lies at the upper edge beside a phone, below the strip of the window. */
+@Composable
+internal fun BelowStrip(content: @Composable () -> Unit) = Box(Modifier.padding(top = LocalCorners.current.strip)) {
+    CompositionLocalProvider(LocalCorners provides Corners(), content = content)
+}
+
 /** The bar of a page, 64 dp high. [back] is null on Home. */
 @Composable
 fun PageBar(title: String, back: (() -> Unit)?, action: @Composable RowScope.() -> Unit) = Row(
-    Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(4.dp, 8.dp), verticalAlignment = Alignment.CenterVertically,
+    Modifier.fillMaxWidth().besideCorners().heightIn(min = 64.dp).padding(4.dp, 8.dp), verticalAlignment = Alignment.CenterVertically,
 ) {
     if (back != null) Sign(Icons.Back, "Back", back)
     Text(
@@ -658,7 +697,8 @@ private fun Tabs(pages: Pages, store: Store, wide: Boolean) {
     val scheme = MaterialTheme.colorScheme
     if (wide) {
         val colours = NavigationRailItemDefaults.colors(scheme.onPrimaryContainer, scheme.onSurface, indicatorColor = scheme.primaryContainer)
-        NavigationRail(content = { tabs { chosen, go, sign, tell, say -> NavigationRailItem(chosen, go, sign, tell, label = say, colors = colours) } })
+        val corner: @Composable ColumnScope.() -> Unit = { Spacer(Modifier.height(48.dp)) }
+        NavigationRail(header = corner.takeIf { LocalCorners.current.left > 0.dp }, content = { tabs { chosen, go, sign, tell, say -> NavigationRailItem(chosen, go, sign, tell, label = say, colors = colours) } })
     } else {
         val colours = NavigationBarItemDefaults.colors(scheme.onPrimaryContainer, scheme.onSurface, indicatorColor = scheme.primaryContainer)
         NavigationBar(content = { tabs { chosen, go, sign, tell, say -> NavigationBarItem(chosen, go, sign, tell, label = say, colors = colours) } })

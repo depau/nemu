@@ -277,6 +277,8 @@ Other documents refer to these numbers.
     - The costs were accepted: a rewrite of the Android screens, a desktop app of
       perhaps 60 to 100 MB because Java comes with it, XWayland instead of
       native Wayland at first, and a build that downloads libraries.
+      Since 2027-01-02 the windows are those of Nucleus instead of Java's own:
+      native on Wayland, and the title bar is a part of the app everywhere.
     - Both old frontends stay until the new one does what they do; then they
       are deleted.
     - The mockups for a computer are approved. The phone fits the window; no

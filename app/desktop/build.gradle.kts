@@ -9,6 +9,9 @@ plugins {
 
 dependencies {
     implementation(project(":shared"))
+    implementation(libs.nucleus)
+    implementation(libs.filekit)
+    implementation(libs.jna)
     testImplementation(kotlin("test"))
 }
 
@@ -19,7 +22,6 @@ val nightlyNumber: Int by rootProject.extra
 val nightly = nightlyVersion.isNotEmpty()
 
 val app = if (nightly) "nemu-nightly" else "nemu"
-val start = if (nightly) "eu.depau.nemu.Nightly" else "eu.depau.nemu.MainKt"
 val icons = file(if (nightly) "../../packaging/nightly" else "../../packaging")
 // 0.8.661 for the 661st commit, after 0.8.0: more than numbers Windows does not take.
 val packaged = if (nightly) "${appVersion.substringBeforeLast('.')}.$nightlyNumber" else appVersion
@@ -53,7 +55,7 @@ tasks.named("licences") { dependsOn(cargo) }
 tasks.configureEach { if (name == "prepareAppResources") dependsOn(cargo, firmware, "licences") }
 
 nucleus.application {
-    mainClass = start
+    mainClass = "eu.depau.nemu.MainKt"
     // It starts faster and takes 100 MB less than with the defaults, which are for servers.
     jvmArgs("-XX:+UseSerialGC", "-Xms32m", "-Xmx256m", "-XX:TieredStopAtLevel=1")
     nativeDistributions {
@@ -99,7 +101,8 @@ nucleus.application {
             }
         }
         linux {
-            startupWMClass = start.replace('.', '-')
+            // What X11 calls the windows; also in ../../packaging/flatpak.
+            startupWMClass = if (nightly) "eu-depau-nemu-Nightly" else "eu-depau-nemu-MainKt"
             appCategory = "Game;Emulator"
             debMaintainer = "Davide Depau <davide@depau.eu>"
             iconFile = icons.resolve("icon.png")
@@ -110,10 +113,12 @@ nucleus.application {
             debDepends = listOf(
                 "libc6 (>= 2.39)", "libasound2t64 | libasound2", "libudev1", "libfontconfig1",
                 "libgl1", "libegl1", "libx11-6", "libxext6", "libxi6", "libxrender1", "libxtst6",
+                "libgtk-3-0t64 | libgtk-3-0", "libdbus-1-3", "xdg-utils",
             )
             rpmRequires = listOf(
                 "libc.so.6(GLIBC_2.39)(64bit)", "alsa-lib", "systemd-libs", "fontconfig",
                 "libGL.so.1()(64bit)", "libEGL.so.1()(64bit)", "libX11", "libXext", "libXi", "libXrender", "libXtst",
+                "gtk3", "dbus-libs", "xdg-utils",
             )
         }
     }
@@ -125,10 +130,11 @@ nucleus.application {
 if (System.getProperty("os.name") == "Linux") {
     val script = file("nemu.sh")
     val launcher = app
-    val words = mapOf("NAME" to launcher, "VERSION" to packaged, "MAIN" to start)
+    val words = mapOf("NAME" to launcher, "VERSION" to packaged)
     val modules = listOf(
         "java.base", "java.datatransfer", "java.xml", "java.prefs", "java.desktop",
         "java.logging", "jdk.crypto.ec", "java.management", "jdk.management", "jdk.unsupported",
+        "jdk.security.auth", // for the desktop portal, which shows the file dialogs
     )
     val javaHome = System.getProperty("java.home")
     val image = layout.buildDirectory.dir("compose/binaries/main/app/$app")

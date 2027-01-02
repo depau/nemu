@@ -92,7 +92,14 @@ Parts of these projects are in Nemu. Their licences ask to be named.
 - Link: https://github.com/loakapp/loak
 - Licence: GPL-3.0-or-later
 - Copyright: Davide Depau
-- What: how the nightly builds are made and published, in `.github/workflows/nightly.yml` and `.github/scripts`
+- What: how the nightly builds are made and published, in `.github/workflows/nightly.yml` and `.github/scripts`; how
+  the title bar of the desktop app is a part of its pages, in `app/desktop/src/main/kotlin/eu/depau/nemu/Chrome.kt`
+
+### Nucleus
+
+- Link: https://github.com/NucleusFramework/Nucleus
+- Licence: MIT
+- What: the windows of the desktop app
 
 ## Thanks
 

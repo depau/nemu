@@ -2,10 +2,14 @@ package eu.depau.nemu
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.draganddrop.dragAndDropTarget
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -17,8 +21,9 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draganddrop.DragAndDropEvent
 import androidx.compose.ui.draganddrop.DragAndDropTarget
@@ -31,20 +36,32 @@ import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.utf16CodePoint
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.FrameWindowScope
-import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowState
-import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
-import java.awt.Desktop
-import java.awt.Dimension
-import java.awt.EventQueue
-import java.awt.FileDialog
-import java.awt.Frame
+import dev.nucleusframework.application.DecoratedWindow
+import dev.nucleusframework.application.NucleusDecoratedWindowScope
+import dev.nucleusframework.application.NucleusWindow
+import dev.nucleusframework.application.nucleusApplication
+import dev.nucleusframework.application.withFileKitDialogSettings
+import dev.nucleusframework.core.runtime.ActivationToken
+import dev.nucleusframework.window.WindowAppearance
+import dev.nucleusframework.window.WindowAppearanceMode
+import dev.nucleusframework.window.tao.TaoMonitors
+import io.github.vinceglb.filekit.FileKit
+import io.github.vinceglb.filekit.dialogs.FileKitDialogException
+import io.github.vinceglb.filekit.dialogs.FileKitDialogSettings
+import io.github.vinceglb.filekit.dialogs.FileKitMode
+import io.github.vinceglb.filekit.dialogs.openFilePicker
+import io.github.vinceglb.filekit.dialogs.openFileSaver
+import io.github.vinceglb.filekit.path
+import java.awt.HeadlessException
 import java.io.File
 import java.io.IOException
 import java.net.StandardProtocolFamily
@@ -55,9 +72,9 @@ import java.nio.channels.Channels
 import java.nio.channels.ServerSocketChannel
 import java.nio.channels.SocketChannel
 import java.nio.file.Files
+import java.util.concurrent.TimeUnit
 import javax.swing.JOptionPane
 import kotlin.concurrent.thread
-import kotlin.coroutines.resume
 import kotlin.system.exitProcess
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -66,15 +83,17 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import org.jetbrains.skiko.MainUIDispatcher
 
-private val mac = System.getProperty("os.name").startsWith("Mac")
+internal val mac = System.getProperty("os.name").startsWith("Mac")
+internal val linux = System.getProperty("os.name") == "Linux"
 private val COMMAND = if (mac) "⌘" else "Ctrl"
 /** Not the phones of the release. nemu.sh has it too. */
 internal val FOLDER = if (NIGHTLY) "nemu-nightly" else "nemu"
 private const val KEYBOARD_KNOWN = "keyboard_known"
+
+/** Before what a desktop has given a second start, so that the window of the first one may come to the front. */
+private const val TOKEN = "--activation-token="
 
 /** Where programs keep the user's data. */
 private fun dataFolder(): File {
@@ -103,25 +122,70 @@ fun main(arguments: Array<String>) {
     } ?: return println(HELP)
     val data = dataFolder().apply { mkdirs() }
     val desk = Desk(data)
-    if (!onlyOne(File(data, "nemu.socket"), arguments) { runBlocking(MainUIDispatcher) { desk.again(it) } }) return
+    if (!onlyOne(File(data, "nemu.socket"), arguments) { runBlocking(Dispatchers.Main) { desk.again(it) } }) return
 
     val resources = System.getProperty("compose.application.resources.dir")
     desk.about = describeApp(File(resources), desk.preferences)
     System.load(File(resources, System.mapLibraryName("nemu_jni")).path)
     val bundled = File(resources, "firmware").takeIf { it.exists() }
-    try {
-        runBlocking(MainUIDispatcher) { desk.open(bundled, start) }
-    } catch (e: Refused) {
-        System.err.println("nemu: ${e.reason}")
-        JOptionPane.showMessageDialog(null, "Nemu cannot start: ${e.reason}.", APP_NAME, JOptionPane.ERROR_MESSAGE)
-        exitProcess(1)
-    }
-    // The end of the session, or a signal.
-    Runtime.getRuntime().addShutdownHook(Thread(desk.phones::closeAll))
-    application {
+    requireGtk()
+    nucleusApplication(arguments, enableSingleInstance = false) {
+        var problem by remember { mutableStateOf<String?>(null) }
+        var isOpen by remember { mutableStateOf(false) }
+        LaunchedEffect(Unit) {
+            try {
+                desk.open(bundled, start)
+                // The end of the session, or a signal.
+                Runtime.getRuntime().addShutdownHook(Thread(desk.phones::closeAll))
+            } catch (e: Refused) {
+                System.err.println("nemu: ${e.reason}")
+                problem = e.reason
+            }
+            isOpen = true
+        }
         for (window in desk.windows) key(window) { PhoneWindow(window, desk) }
         desk.nemu?.let { NemuWindow(it, desk) }
-        if (desk.windows.isEmpty() && desk.nemu == null) LaunchedEffect(Unit) { exitApplication() }
+        problem?.let { ProblemWindow(it, desk) }
+        if (isOpen && desk.windows.isEmpty() && desk.nemu == null && problem == null) LaunchedEffect(Unit) { exitApplication() }
+    }
+}
+
+/** The windows need GTK on Linux. The AppImage and the archive do not bring it, and no package asks for it there. */
+private fun requireGtk() {
+    val folder = System.getProperty("nucleus.native.libraryPath") ?: return
+    if (!linux) return
+    try {
+        System.load("$folder/libnucleus_tao.so")
+    } catch (e: UnsatisfiedLinkError) {
+        val problem = "Nemu cannot start: it needs GTK 3, which is not on this computer.\n" +
+            "Install the package gtk3, which Debian, Ubuntu and openSUSE call libgtk-3-0."
+        System.err.println("nemu: $problem\n${e.message}")
+        try {
+            JOptionPane.showMessageDialog(null, problem, APP_NAME, JOptionPane.ERROR_MESSAGE)
+        } catch (_: HeadlessException) {
+            // without X11 there are only the lines above
+        }
+        exitProcess(1)
+    }
+}
+
+/** Nemu cannot start. */
+@Composable
+private fun ProblemWindow(problem: String, desk: Desk) {
+    val end = { exitProcess(1) }
+    DecoratedWindow(end, rememberWindowState(size = DpSize(480.dp, 220.dp)), title = APP_NAME, icon = painterResource("icon.png"), resizable = false) {
+        NemuTheme(desk.preferences.look) {
+            val dark = MaterialTheme.colorScheme.isDark
+            WindowAppearance(if (dark) WindowAppearanceMode.Dark else WindowAppearanceMode.Light)
+            Chrome(low = true, dark, dark) {
+                Surface(Modifier.fillMaxSize()) {
+                    Column(Modifier.padding(24.dp, 40.dp, 24.dp, 16.dp)) {
+                        Text("Nemu cannot start: $problem.", Modifier.weight(1f))
+                        TextButton(end, Modifier.align(Alignment.End)) { Text("OK") }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -133,7 +197,8 @@ private fun onlyOne(socket: File, words: Array<String>, again: (Start) -> String
     val address = UnixDomainSocketAddress.of(socket.path)
     try {
         SocketChannel.open(address).use { channel ->
-            channel.write(ByteBuffer.wrap(listOf(File("").absolutePath, *words).joinToString("\u0000").toByteArray()))
+            val token = listOfNotNull(System.getenv("XDG_ACTIVATION_TOKEN")?.let { TOKEN + it })
+            channel.write(ByteBuffer.wrap((listOf(File("").absolutePath) + token + words).joinToString("\u0000").toByteArray()))
             channel.shutdownOutput()
             val problem = Channels.newInputStream(channel).readBytes().decodeToString()
             if (problem.isNotEmpty()) {
@@ -154,8 +219,10 @@ private fun onlyOne(socket: File, words: Array<String>, again: (Start) -> String
                     try {
                         channel.use {
                             val given = Channels.newInputStream(it).readNBytes(1 shl 16).decodeToString().split('\u0000')
+                            val (tokens, asked) = given.drop(1).partition { word -> word.startsWith(TOKEN) }
+                            tokens.forEach { token -> ActivationToken.offer(token.removePrefix(TOKEN)) }
                             val problem = try {
-                                again(parse(given.drop(1), File(given[0])) ?: Start())
+                                again(parse(asked, File(given[0])) ?: Start())
                             } catch (e: Refused) {
                                 e.reason
                             }
@@ -175,7 +242,7 @@ private fun onlyOne(socket: File, words: Array<String>, again: (Start) -> String
 
 /** All windows of Nemu: one for each phone that is open, and at most one for the pages. */
 private class Desk(private val data: File) {
-    val scope = CoroutineScope(SupervisorJob() + MainUIDispatcher)
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     val phones = Phones(scope)
     val preferences = FilePreferences(File(data, "app.properties"))
     val windows = mutableStateListOf<PhoneWindow>()
@@ -247,9 +314,11 @@ private class Desk(private val data: File) {
         nemu?.pages?.go(Page.Settings)
     }
 
+    private val last get() = (windows + listOfNotNull(nemu)).maxByOrNull { it.usedAt }
+
     /** The window that was used last. */
     fun front() {
-        (windows + listOfNotNull(nemu)).maxByOrNull { it.usedAt }?.front()
+        last?.front()
     }
 
     /** Show the window of a phone, and [start] the phone if it is off. */
@@ -262,6 +331,27 @@ private class Desk(private val data: File) {
     fun closeAll() {
         nemu = null
         windows.forEach(PhoneWindow::close)
+    }
+
+    /** Show a dialog of the system over the window that was used last. */
+    private suspend fun <T> dialog(show: suspend (FileKitDialogSettings) -> T): T = try {
+        val window = last?.window
+        if (window == null) show(FileKitDialogSettings.createDefault()) else window.withFileKitDialogSettings(block = show)
+    } catch (e: FileKitDialogException) {
+        println("dialog: $e, ${e.cause}")
+        throw Refused("the file dialog of this computer does not open")
+    }
+
+    private suspend fun pick(several: Boolean): List<String> = dialog { settings ->
+        if (several) FileKit.openFilePicker(mode = FileKitMode.Multiple(), dialogSettings = settings).orEmpty().map { it.path }
+        else listOfNotNull(FileKit.openFilePicker(dialogSettings = settings)?.path)
+    }
+
+    private suspend fun save(name: String, write: suspend (String) -> Unit): Boolean {
+        val file = File(name)
+        val to = dialog { FileKit.openFileSaver(file.nameWithoutExtension, file.extension.ifEmpty { null }, dialogSettings = it) } ?: return false
+        write(to.path)
+        return true
     }
 
     /** What the pages of a window can ask for. */
@@ -288,64 +378,49 @@ private class Desk(private val data: File) {
     )
 }
 
-/** Shows it and waits. It lets the windows go on, but they must not do so inside a coroutine, or Compose resumes
- * others in the middle of it: so it is an event of its own. */
-private suspend fun FileDialog.ask() = suspendCancellableCoroutine { after ->
-    EventQueue.invokeLater {
-        isVisible = true // returns when it is closed
-        after.resume(files.map { it.path })
-    }
-}
-
-/** The system's dialog for opening files. */
-private suspend fun pick(several: Boolean) = FileDialog(null as Frame?, APP_NAME, FileDialog.LOAD).run {
-    isMultipleMode = several
-    ask()
-}
-
-/** The system's dialog for saving a file. */
-private suspend fun save(name: String, write: suspend (String) -> Unit): Boolean {
-    val path = FileDialog(null as Frame?, APP_NAME, FileDialog.SAVE).run {
-        file = name
-        ask()
-    }.firstOrNull() ?: return false
-    write(path)
-    return true
-}
-
 /** Files that other programs show, until Nemu ends. */
 private val opened by lazy { Files.createTempDirectory("nemu").toFile().apply { deleteOnExit() } }
+
+/** Let the program that the user has for it show a file or an address. False if there is none. */
+private suspend fun openElsewhere(what: String) = withContext(Dispatchers.IO) {
+    val open = when {
+        mac -> arrayOf("open")
+        System.getProperty("os.name").startsWith("Windows") -> arrayOf("rundll32", "url.dll,FileProtocolHandler")
+        else -> arrayOf("xdg-open")
+    }
+    try {
+        val process = ProcessBuilder(*open, what).inheritIO().start()
+        // xdg-open can stay until the other program ends.
+        !process.waitFor(5, TimeUnit.SECONDS) || process.exitValue() == 0
+    } catch (e: IOException) {
+        println("open: $e")
+        false
+    }
+}
 
 private suspend fun view(name: String, write: suspend (String) -> Unit) {
     val file = File(opened, File(name).name)
     file.deleteOnExit()
     write(file.path)
-    withContext(Dispatchers.IO) {
-        try {
-            Desktop.getDesktop().open(file)
-        } catch (e: Exception) { // it is not there, or no program opens such files
-            println("open: $e")
-            throw Refused("no program on this computer opens such files")
-        }
-    }
+    if (!openElsewhere(file.path)) throw Refused("no program on this computer opens such files")
 }
 
 /** A window of the system. */
 private abstract class Front {
-    var awt: java.awt.Window? = null
+    var window: NucleusWindow? = null
 
     /** When it was last made the one for the keyboard, in [System.nanoTime]. */
     var usedAt = System.nanoTime()
 
     fun front() {
-        (awt as? Frame)?.apply { extendedState = extendedState and Frame.ICONIFIED.inv() }
-        awt?.toFront()
+        window?.setMinimized(false)
+        window?.toFront()
     }
 }
 
 private class NemuWindow(val pages: Pages) : Front()
 
-private val SMALLEST = Dimension(360, 560)
+private val SMALLEST = DpSize(360.dp, 560.dp)
 
 /** Its size, as it was left. */
 @Composable
@@ -354,8 +429,8 @@ private fun rememberSize(preferences: Preferences, name: String): WindowState {
         // A tiling desktop can make a window smaller than it may be.
         size = remember {
             DpSize(
-                preferences.float("width_$name", 1280f).coerceAtLeast(SMALLEST.width.toFloat()).dp,
-                preferences.float("height_$name", 800f).coerceAtLeast(SMALLEST.height.toFloat()).dp,
+                preferences.float("width_$name", 1280f).dp.coerceAtLeast(SMALLEST.width),
+                preferences.float("height_$name", 800f).dp.coerceAtLeast(SMALLEST.height),
             )
         },
     )
@@ -367,23 +442,30 @@ private fun rememberSize(preferences: Preferences, name: String): WindowState {
     return state
 }
 
-/** What all windows have in common. */
+/** What all windows have in common. [phone] if it shows one and no page. */
 @Composable
-private fun FrameWindowScope.Nemu(window: Front, desk: Desk, content: @Composable () -> Unit) {
+private fun NucleusDecoratedWindowScope.Nemu(window: Front, desk: Desk, phone: PhoneScreenState? = null, content: @Composable () -> Unit) {
     LaunchedEffect(Unit) {
-        window.awt = this@Nemu.window
-        this@Nemu.window.minimumSize = SMALLEST
+        window.window = nucleusWindow
+        screens = TaoMonitors.all(nucleusWindow.unsafe.taoWindow).map { "${it.boundsPx.width}x${it.boundsPx.height} @${it.scaleFactor}x" }
     }
     val focused = LocalWindowInfo.current.isWindowFocused
     LaunchedEffect(focused) { if (focused) window.usedAt = System.nanoTime() }
-    CompositionLocalProvider(LocalShortcuts provides COMMAND) {
+    // The one of Compose starts AWT.
+    val links = remember {
+        object : UriHandler {
+            override fun openUri(uri: String) {
+                desk.scope.launch { openElsewhere(uri) }
+            }
+        }
+    }
+    CompositionLocalProvider(LocalShortcuts provides COMMAND, LocalUriHandler provides links) {
         NemuTheme(desk.preferences.look) {
             val dark = MaterialTheme.colorScheme.isDark
-            LaunchedEffect(dark) {
-                withFrameNanos {} // by then the window is there
-                titleBar(this@Nemu.window, dark)
+            WindowAppearance(if (dark || phone != null) WindowAppearanceMode.Dark else WindowAppearanceMode.Light)
+            Chrome(low = phone != null, dark || phone != null, dark || phone != null && !phone.panelOpen) {
+                WithApp(desk.about, desk.preferences, content)
             }
-            WithApp(desk.about, desk.preferences, content)
         }
     }
 }
@@ -396,7 +478,7 @@ private val KeyEvent.closesWindow get() = mac && isMetaPressed && key == Key.W
 @Composable
 private fun NemuWindow(window: NemuWindow, desk: Desk) {
     var showKeys by remember { mutableStateOf(false) }
-    Window({ desk.nemu = null }, rememberSize(desk.preferences, "nemu"), title = APP_NAME, icon = painterResource("icon.png"), onPreviewKeyEvent = {
+    DecoratedWindow({ desk.nemu = null }, rememberSize(desk.preferences, "nemu"), title = APP_NAME, icon = painterResource("icon.png"), minimumSize = SMALLEST, onPreviewKeyEvent = {
         val quit = it.command && it.key == Key.Q
         if (it.type == KeyEventType.KeyDown) {
             if (quit) desk.closeAll() else if (it.closesWindow) desk.nemu = null else if (it.key == Key.F1) showKeys = true
@@ -451,8 +533,28 @@ private class PhoneWindow(val phone: NativePhone, desk: Desk) : Front() {
         if (phone.files.copying) stops = true else screen.closing = true
     }
 
+    /** The key that went down last, if what it writes is still to come. */
+    private var written: KeyEvent? = null
+
     /** Everything that is not for a dialog, a text field or the panel. */
+    @OptIn(InternalComposeUiApi::class)
     fun key(event: KeyEvent, closeAll: () -> Unit): Boolean {
+        // On Linux Nucleus says for a key what it writes without Shift, and for the number pad nothing. The right
+        // character comes right after it, as an event of its own.
+        if (linux && !event.command) {
+            if (event.type == KeyEventType.KeyDown) {
+                written = event
+                if (event.utf16CodePoint.toChar() in '!'..'~') return false
+            } else if (event.type == KeyEventType.Unknown) {
+                val down = written ?: return false
+                written = null
+                return handle(KeyEvent(down.key, KeyEventType.KeyDown, event.utf16CodePoint), closeAll)
+            }
+        }
+        return handle(event, closeAll)
+    }
+
+    private fun handle(event: KeyEvent, closeAll: () -> Unit): Boolean {
         if (event.type == KeyEventType.KeyDown) {
             if (error != null || stops) return false
             if (event.command && event.key == Key.Q) {
@@ -469,7 +571,7 @@ private class PhoneWindow(val phone: NativePhone, desk: Desk) : Front() {
 
     /** The game controllers, which all windows hear. */
     fun pad(state: Long) {
-        val here = awt?.isFocused == true && error == null && !stops && controls.reachPhone
+        val here = window?.isFocused == true && error == null && !stops && controls.reachPhone
         if (here) controls.pad.update(state) else controls.pad.releaseAll()
     }
 }
@@ -482,12 +584,12 @@ private fun PhoneWindow(window: PhoneWindow, desk: Desk) {
     val preferences = desk.preferences
     val gone = { desk.windows -= window }
     val state = rememberSize(preferences, phone.id)
-    Window(
-        window::close, state, title = "${phone.name} – $APP_NAME", icon = painterResource("icon.png"),
+    DecoratedWindow(
+        window::close, state, title = "${phone.name} – $APP_NAME", icon = painterResource("icon.png"), minimumSize = SMALLEST,
         onPreviewKeyEvent = { window.key(it, desk::closeAll) },
         onKeyEvent = { it.back && window.pages.page != Page.Running && window.pages.back() },
     ) {
-        Nemu(window, desk) {
+        Nemu(window, desk, screen.takeIf { window.pages.page == Page.Running }) {
             val pages = window.pages
             val ways = remember {
                 val ways = desk.ways(pages)

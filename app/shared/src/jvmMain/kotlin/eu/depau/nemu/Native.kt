@@ -56,9 +56,6 @@ internal object Native {
      */
     external fun waitForPads(seen: Long): Long
 
-    /** On Windows only: whether the title bar of this window (an HWND) is dark. */
-    external fun darkTitle(window: Long, dark: Boolean)
-
     /**
      * Translate the phones' code into the computer's own, which makes them faster. It counts from the next
      * start of each phone. On at first; where the computer cannot do it, this changes nothing. For a

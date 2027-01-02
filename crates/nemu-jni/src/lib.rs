@@ -284,20 +284,6 @@ fn waitForPads(env, seen: jlong) -> jlong {
     Ok(pads::wait(seen))
 }
 
-fn darkTitle(env, window: jlong, dark: jboolean) -> () {
-    #[cfg(windows)]
-    {
-        #[link(name = "dwmapi")]
-        extern "system" {
-            fn DwmSetWindowAttribute(window: isize, attribute: u32, value: *const i32, size: u32) -> i32;
-        }
-        const USE_IMMERSIVE_DARK_MODE: u32 = 20;
-        // Windows before 10 20H1 refuses it, and keeps its light bar.
-        unsafe { DwmSetWindowAttribute(window as isize, USE_IMMERSIVE_DARK_MODE, &i32::from(dark != 0), 4) };
-    }
-    Ok(())
-}
-
 fn setJit(env, on: jboolean) -> () {
     list()?.set_jit(on != 0);
     Ok(())

@@ -8,6 +8,7 @@ navigation-event = "1.1.0"
 test-runner = "1.7.0"
 sentry = "8.61.0"
 nucleus = "3.0.10"
+filekit = "0.17.1"
 
 [libraries]
 runtime = { module = "org.jetbrains.compose.runtime:runtime", version.ref = "compose" }
@@ -24,6 +25,11 @@ activity = { module = "androidx.activity:activity-compose", version.ref = "activ
 sentry = { module = "io.sentry:sentry", version.ref = "sentry" }
 sentry-android = { module = "io.sentry:sentry-android-core", version.ref = "sentry" }
 sentry-android-ndk = { module = "io.sentry:sentry-android-ndk", version.ref = "sentry" }
+# Windows of the desktop app, native on Wayland too.
+nucleus = { module = "dev.nucleusframework:nucleus.nucleus-application", version.ref = "nucleus" }
+# File dialogs, which on Linux are those of the desktop portal.
+filekit = { module = "io.github.vinceglb:filekit-dialogs", version.ref = "filekit" }
+jna = { module = "net.java.dev.jna:jna", version = "5.19.1" }
 test-runner = { module = "androidx.test:runner", version.ref = "test-runner" }
 
 [plugins]

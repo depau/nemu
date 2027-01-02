@@ -106,15 +106,17 @@ abstract class Licences @Inject constructor(private val exec: ExecOperations) : 
     }
 
     private fun libraries(): List<Map<String, Any>> {
-        class Library(val group: String, val name: String, val version: String, val licence: String, val link: String)
+        class Library(val group: String, val name: String, val version: String, val licence: String, val link: String, val who: String)
         fun Element.child(name: String): Element? = (0 until childNodes.length).map(childNodes::item).filterIsInstance<Element>().find { it.tagName == name }
         val all = poms.files.map { file ->
             val pom = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file).documentElement
             fun of(name: String) = (pom.child(name) ?: pom.child("parent")?.child(name))?.textContent?.trim().orEmpty()
             val licence = pom.child("licenses")?.child("license")?.child("name")?.textContent.orEmpty()
-            // That of Guava stands only in the POM above its own.
-            val short = if ("Apache" in licence || of("groupId") == "com.google.guava") "Apache-2.0" else licence
-            Library(of("groupId"), of("artifactId"), of("version"), short, pom.child("url")?.textContent.orEmpty().trim())
+            // Those of Guava and dbus-java stand only in the POMs above their own. JNA is LGPL or Apache.
+            val short = if ("Apache" in licence || of("groupId") in listOf("com.google.guava", "net.java.dev.jna")) "Apache-2.0" else if (Regex("(The )?MIT( License)?").matches(licence) || of("groupId") in listOf("com.github.hypfvieh", "org.slf4j")) "MIT" else licence
+            val developers = pom.child("developers")?.getElementsByTagName("name")
+            val who = (0 until (developers?.length ?: 0)).joinToString { developers!!.item(it).textContent.trim() }.ifEmpty { "the authors of ${of("artifactId")}" }
+            Library(of("groupId"), of("artifactId"), of("version"), short, pom.child("url")?.textContent.orEmpty().trim(), who)
         }
         val entries = all.groupBy { it.group to it.licence }.map { (key, libraries) ->
             val (group, licence) = key
@@ -122,6 +124,10 @@ abstract class Licences @Inject constructor(private val exec: ExecOperations) : 
                 licence == "Apache-2.0" -> listOf(shared("Apache-2.0"))
                 licence == "MIT" && group == "io.sentry" -> listOf(shared("Sentry"), shared("Apache-2.0"))
                 group == "com.abovevacant" -> listOf(shared("epitaph")) // a part of Sentry
+                group == "dev.nucleusframework" && licence.startsWith("BSD") -> listOf(shared("ANGLE"))
+                // With tao, which is Apache-2.0, and AccessKit, which is both.
+                licence == "MIT" -> libraries.map { it.who }.distinct().map { text("Copyright (c) $it\n" + textOf("MIT").substringAfter('\n')) } +
+                    if (group == "dev.nucleusframework") listOf(shared("Apache-2.0")) else emptyList()
                 else -> throw GradleException("The licence \"$licence\" of ${libraries.map { "$group:${it.name}" }} is not known in licences.gradle.kts")
             }
             val what = libraries.groupBy { it.version }.map { (version, some) -> some.map { it.name }.sorted().joinToString() + " $version" }.joinToString("; ")

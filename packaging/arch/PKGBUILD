@@ -8,7 +8,7 @@ arch=(x86_64 aarch64)
 url="https://github.com/depau/nemu"
 license=(GPL-3.0-or-later)
 # The second line is for the Java runtime inside, which is made from Arch's own.
-depends=(alsa-lib fontconfig gcc-libs libglvnd libudev.so libx11 libxext libxi libxrender libxtst ttf-font
+depends=(alsa-lib dbus fontconfig gcc-libs gtk3 libglvnd libudev.so libx11 libxext libxi libxrender libxtst ttf-font xdg-utils
          freetype2 giflib harfbuzz lcms2 libjpeg-turbo libpng zlib)
 makedepends=(git jdk21-openjdk librsvg resvg rust)
 provides=(nemu)
@@ -34,6 +34,6 @@ package() {
     install -d "$pkgdir/opt" "$pkgdir/usr/bin"
     cp -r app/desktop/build/compose/binaries/main/app/nemu "$pkgdir/opt/nemu"
     ln -s /opt/nemu/bin/nemu "$pkgdir/usr/bin/nemu"
-    install -Dm644 packaging/flatpak/eu.depau.nemu.desktop "$pkgdir/usr/share/applications/eu.depau.nemu.desktop"
+    install -Dm644 packaging/flatpak/eu.depau.nemu.desktop "$pkgdir/usr/share/applications/nemu.desktop"
     install -Dm644 site/public/icon.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/eu.depau.nemu.svg"
 }

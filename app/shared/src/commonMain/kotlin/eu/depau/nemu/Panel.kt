@@ -115,7 +115,7 @@ fun Panel(phone: Phone, cable: CableState, skins: List<Skin>, preview: suspend (
         shape = if (docked) RoundedCornerShape(0.dp) else RoundedCornerShape(topStart = left, bottomStart = left),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
-        Column {
+        Column(Modifier.padding(top = LocalCorners.current.strip)) {
             Column(
                 Modifier.weight(1f).verticalScroll(rememberScrollState())
                     .animateContentSize(tween(250, easing = Motion.Standard)).padding(8.dp),

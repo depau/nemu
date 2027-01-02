@@ -17,20 +17,12 @@ cache=${XDG_CACHE_HOME:-$HOME/.cache}/@NAME@
 mkdir -p -m 700 "$cache" 2>/dev/null
 find "$cache/classes.jsa" -size -20M -delete 2>/dev/null
 
-# Java waits for the window manager to put its windows into frames, and until then ignores the sizes they get. On
-# Wayland only the relatives of GNOME's Mutter have frames for X11 programs. Where there are some, this must not be
-# set: Java would take places inside the frame for places on the screen.
-if [ -n "$WAYLAND_DISPLAY" ]; then
-  case $XDG_CURRENT_DESKTOP in
-    *GNOME* | *Cinnamon* | *Pantheon*) ;;
-    *) export _JAVA_AWT_WM_NONREPARENTING=1 ;;
-  esac
-fi
-
+# Wayland finds the icon of a window by the name of the desktop file, which a Flatpak has to call after its ID. There
+# the compositor says the scale of each window; without uiScale, Nucleus takes one for all from GNOME's settings.
 exec "$dir/lib/runtime/bin/java" \
   -XX:+AutoCreateSharedArchive "-XX:SharedArchiveFile=$cache/classes.jsa" \
   "-Dcompose.application.resources.dir=$dir/lib/app/resources" \
-  -Dcompose.application.configure.swing.globals=true \
+  -Dnucleus.app.linux.desktop.entry.id="${FLATPAK_ID:-@NAME@}" ${WAYLAND_DISPLAY:+-Dsun.java2d.uiScale=1} \
   -Djpackage.app-version=@VERSION@ -XX:+UseSerialGC -Xms32m -Xmx256m -XX:TieredStopAtLevel=1 \
-  "-Dskiko.library.path=$dir/lib/app" \
-  -cp "$dir/lib/app/*" @MAIN@ "$@"
+  "-Dskiko.library.path=$dir/lib/app" "-Dnucleus.native.libraryPath=$dir/lib/app" \
+  -cp "$dir/lib/app/*" eu.depau.nemu.MainKt "$@"

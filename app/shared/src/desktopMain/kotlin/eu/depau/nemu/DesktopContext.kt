@@ -1,12 +1,10 @@
 package eu.depau.nemu
 
-import androidx.compose.ui.awt.ComposeWindow
 import com.sun.management.OperatingSystemMXBean
 import io.sentry.Sentry
 import io.sentry.SentryEvent
 import io.sentry.protocol.Device
 import io.sentry.protocol.OperatingSystem
-import java.awt.GraphicsEnvironment
 import java.io.File
 import java.lang.management.ManagementFactory
 import java.util.Locale
@@ -20,12 +18,9 @@ fun describeApp(resources: File, preferences: Preferences): App {
     return App(build.version, reports) { File(resources, "licences.json").readText() }
 }
 
-/** Make the title bar of a window that is on the screen [dark] or light. On Linux the desktop decides itself. */
-fun titleBar(window: ComposeWindow, dark: Boolean) {
-    val system = System.getProperty("os.name")
-    if (system.startsWith("Mac")) window.rootPane.putClientProperty("apple.awt.windowAppearance", if (dark) "NSAppearanceNameDarkAqua" else "NSAppearanceNameAqua")
-    else if (system.startsWith("Windows")) Native.darkTitle(window.windowHandle, dark)
-}
+/** The size of each screen, for problem reports. Only the windows can ask for it. */
+@Volatile
+var screens = emptyList<String>()
 
 /** The system and the computer, which the SDK for Android finds by itself. Nothing here says whose it is. */
 private fun describeComputer(event: SentryEvent) {
@@ -40,10 +35,7 @@ private fun describeComputer(event: SentryEvent) {
         }
         locale = Locale.getDefault().toLanguageTag()
     })
-    if (!GraphicsEnvironment.isHeadless()) event.contexts.put("screens", GraphicsEnvironment.getLocalGraphicsEnvironment().screenDevices.withIndex().associate { (i, screen) ->
-        val mode = screen.displayMode
-        "screen $i" to "${mode.width}x${mode.height} @${screen.defaultConfiguration.defaultTransform.scaleX}x ${mode.refreshRate} Hz"
-    })
+    event.contexts.put("screens", screens.withIndex().associate { (i, screen) -> "screen $i" to screen })
     System.getenv("XDG_SESSION_TYPE")?.let { event.setTag("session", it) }
     System.getenv("XDG_CURRENT_DESKTOP")?.let { event.setTag("desktop.environment", it) }
 }

@@ -175,6 +175,9 @@ class PhoneScreenState(val phone: Phone, val preferences: Preferences, haptics: 
     /** It covers the phone. */
     val covered get() = !docked && panel.targetValue
 
+    /** It is at the right edge of the window. */
+    val panelOpen get() = panel.targetValue
+
     fun showOverlay(on: Boolean) {
         overlay = on
         preferences.set(OVERLAY, on)
@@ -264,7 +267,7 @@ fun PhoneScreen(
         }
         // Docked, the phone gets the space that the panel leaves.
         val taken = if (docked) with(LocalDensity.current) { (width - screen.panel.requireOffset()).toDp() } else 0.dp
-        OnBlack { Column(Modifier.fillMaxSize().padding(end = taken)) {
+        OnBlack { Column(Modifier.fillMaxSize().padding(top = LocalCorners.current.strip, end = taken)) {
             val state = phone.status.state
             phone.typing?.takeIf { it.error == null }?.let { typing -> TypingCard(typing, phone.model.composer.way) { typing.stop(); phone.typing = null } }
             Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -547,9 +550,9 @@ private fun BoxScope.PanelLayer(
     val place = Modifier.focusRequester(focus).focusGroup().align(Alignment.CenterEnd).fillMaxHeight().graphicsLayer { translationX = panel.requireOffset() }.then(drag)
     if (visible && shotPage != null && screen.store != null && screen.pages != null && screen.ways != null)
     Surface(place.width(pane), color = MaterialTheme.colorScheme.surfaceContainerLow) {
-        SnapshotsPage(screen.store!!, shotPage.id, screen.pages!!, screen.preferences, screen.ways!!.open) { screen.pages?.leaveShots() }
+        BelowStrip { SnapshotsPage(screen.store!!, shotPage.id, screen.pages!!, screen.preferences, screen.ways!!.open) { screen.pages?.leaveShots() } }
     } else if (visible && browser != null) Surface(place.width(pane), color = MaterialTheme.colorScheme.surfaceContainerLow) {
-        Files(browser) { browser.leave() }
+        BelowStrip { Files(browser) { browser.leave() } }
     } else if (visible) Panel(
         phone, screen.cable, all, skins::preview, screen.overlay, screen.piano,
         remember(screen) {
