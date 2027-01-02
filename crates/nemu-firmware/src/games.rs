@@ -114,6 +114,19 @@ mod tests {
         assert_eq!(games(&content()), ["Snake III", "Sudoku"]);
     }
 
+    /// The sector of the game's text is in the second block of 64 KB.
+    #[test]
+    fn a_5300_has_smaller_blocks() {
+        let large = content();
+        let (first, second) = large[8..].split_at(5 * 520);
+        let mut small = vec![0xF0; 8];
+        small.extend(first);
+        small.resize(64 << 10, 0xFF);
+        small.extend([0xF0; 8]);
+        small.extend(second);
+        assert_eq!(games(&small), ["Snake III", "Sudoku"]);
+    }
+
     #[test]
     fn a_game_to_try_says_so() {
         let jad = |name, more| described(&format!("MIDlet-Name: {name}\r\nMIDlet-Vendor: Nokia\r\n{more}"));

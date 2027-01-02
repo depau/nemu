@@ -1,6 +1,8 @@
 //! FAT16 sectors in Nokia's 128 KiB flash erase blocks [H]. No host filesystem is mounted.
 
 const BLOCK: usize = 128 << 10;
+/// The first bytes of a block.
+const HEAD: [u8; 2] = [0xF0, 0xF0];
 const SECTOR: usize = 512;
 const LONGEST: usize = 1 << 20;
 const ABSENT: usize = usize::MAX;
@@ -30,12 +32,16 @@ fn half(bytes: &[u8], at: usize) -> usize {
 impl<'a> Files<'a> {
     pub fn new(flash: &'a [u8]) -> Option<Self> {
         let mut sectors = vec![ABSENT; flash.len() / SECTOR];
-        for (block_index, block) in flash.chunks(BLOCK).enumerate() {
+        // the 5300's blocks have half the size: then there are heads in the middle, too
+        let halves = flash.chunks(BLOCK).filter(|b| b.starts_with(&HEAD)).map(|b| b[b.len().min(BLOCK / 2)..].starts_with(&HEAD));
+        let (small, large): (Vec<_>, Vec<_>) = halves.partition(|&small| small);
+        let size = if small.len() > large.len() { BLOCK / 2 } else { BLOCK };
+        for (block_index, block) in flash.chunks(size).enumerate() {
             for (sector_index, sector) in block.get(8..).unwrap_or_default().chunks_exact(8 + SECTOR).enumerate() {
                 let number = u32::from_le_bytes(sector[4..8].try_into().ok()?) as usize;
                 if sector[..4] == [0xF0, 0xFF, 0xFF, 0xFF] {
                     if let Some(place) = sectors.get_mut(number) {
-                        *place = block_index * BLOCK + 8 + sector_index * (8 + SECTOR) + 8;
+                        *place = block_index * size + 8 + sector_index * (8 + SECTOR) + 8;
                     }
                 }
             }
