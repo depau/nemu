@@ -75,7 +75,7 @@ Names of keys: `0` to `9`, `star`, `hash`, `up`, `down`, `left`, `right`, `centr
 The 3310, 3330, 3410 and 8210 share MAD2, CCONT and the DSP transport. Memory sizes, display dimensions,
 key matrix and factory journal location come from the profile. The 3410 is experimental:
 stock v5.06c reaches Insert SIM without a card, or standby and menus with Nemu's SIM.
-Its offline menu navigation is tested. Java, WAP and network services are not yet qualified.
+Its offline menu navigation is tested. Java apps and its browser work, too.
 
 The `soc` component's optional `dsp-reset-ready` supplies the read-only status mask for
 register 2's bit-2 reset request (zero when absent). `dsp-ping-pong`, false when absent,
