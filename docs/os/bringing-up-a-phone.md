@@ -24,7 +24,7 @@ What the drawings of the 5300 settled [M: service schematics RM-146, version 1.0
 | Question | Before | In the drawing |
 |---|---|---|
 | Which key is where in the matrix? | two keys found by trying all places, the others guessed | every key with its row and column |
-| Which pin is the slider, and which way round? | a secondary source said high when open | pin 44, 1.8 V when closed, 0 V when open |
+| Which pin is the slider, and which way round? | a secondary source said high when open | pin 44, 1.8 V when closed, 0 V when open. The pin is right, but the firmware takes the levels the other way round: the secondary source had it right [H: run] |
 | Which Bluetooth chip? | guessed from texts in the program | `BC4-ROM1.0RDL`, on the same pins as the 2700's |
 | Which key switches the phone on? | the End key, copied from the 2700 | a key of its own, on the power chip |
 | Is the display's tearing signal on pin 25? | copied from the 2700 | yes |
@@ -249,8 +249,8 @@ What we expect to be new for each phone [I: from [the chips of the generations p
 - When the DSP raises line 21, and why the test `ST_SIM_LOCK_TEST` then fails.
 - Without a SIM card, "Contact service" came at 1905 M after the question was accepted, with the version before line 21 as well. Whether it is the same fault is not known [H: two runs in Nemu, 2027-01-01].
 - The real size of the RAM, and with it the reserved areas.
-- The values of the battery, and the ID of the display, which are still those of the 2700.
-- The power key of its own, the slider, the media keys, the camera and the radio, which are known from the drawing and not yet in the emulator.
+- The ID of the display, and of the flash chip.
+- The camera and the radio, which are known from the drawing and not yet in the emulator.
 
 ## Sources and thanks
 

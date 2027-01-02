@@ -33,7 +33,13 @@ In the flash [H: read in the files of 07.20]:
 
 For the CPU, the main program is at 0xF0100000 and the flash also at 0xC0000000. The RAM begins at physical 0x18000000 [H: run].
 
-**How much RAM.** The drawing says 16 MB. The loader asks for 0xECA000 bytes that begin at a full megabyte. In Nemu that fails with 16 MB, and 32 MB work [H: run]. The reason is probably an area that Nemu reserves at the top of the RAM, with the size it has for the 2700 [I].
+**How much RAM.** The drawing says 16 MB, and the program's own memory ends at 0xD8EC9240, which is within them [M: 07.20]. In Nemu 32 MB work and 16 MB do not [H: runs]. The reason is the boot info of Nemu's own boot loader:
+
+- It reserves two areas of 1 MB at the top, as for the 2700. With them the firmware finds no room for 0xECA000 bytes that begin at a full megabyte, and stops after 0.15 M.
+- With smaller areas it goes on to 404 M. There it wants the area of tag 0x10 to have 256 KB or more, for the DSP (0xF08B2806).
+- With exactly 256 KB it stops after 0.16 M again: 40 KB are missing, because the page tables and the boot info are in the first megabyte.
+
+Two RAM areas instead of one are refused. How Nokia's boot loader divides the 16 MB is not known.
 
 The flash chip answers to AMD's commands, with some of Intel's. The firmware accepts four Samsung IDs, 0x2204, 0x2208, 0x22FE and 0x2600, and which one the chip has is not known [M: read in 07.20].
 
@@ -63,7 +69,7 @@ It is the reader of the 2700, at physical 0x20036000 [H: run]. The phone first s
 
 ## Keys, slider and pins
 
-The driver pulls pins 0x27 to 0x2A low, one at a time, and reads pins 0x20 to 0x26 [H: run]. The names are from the drawing, pages 7 and 9 [M]. The keys 1, 2, 3, 4, centre and both soft keys were tried [H: run].
+The driver pulls pins 0x27 to 0x2A low, one at a time, and reads pins 0x20 to 0x26 [H: run]. The names are from the drawing, pages 7 and 9. Each key was pressed on the home screen and does what its name says [H: run]. Forward and rewind do nothing there, so these two are from the drawing alone [M].
 
 | Pin | 0x27 | 0x28 | 0x29 | 0x2A |
 |---|---|---|---|---|
@@ -79,12 +85,16 @@ Other pins [M: drawing, pages 3 and 5]:
 
 | What | Pin |
 |---|---|
-| Slider, from a magnet switch | 0x2C (44): high when closed, low when open |
+| Slider, from a magnet switch | 0x2C (44): high when open, low when closed, see below |
 | Power key | not on the baseband chip, but on Retu's input `PwrOnX` |
 | Tearing signal of the display | 0x19 (25) |
-| Memory card inserted | 0x06 (6) |
+| Memory card inserted | 0x06 (6): high when a card is in [H: 07.20 at 0xF093C894, and run] |
 | Bluetooth: reset, wakes the phone, may send | 0x40 (64), 0x43 (67), 0x45 (69), the same as on the 2700 |
 | Infrared: receive, send, off | 0x38 (56), 0x39 (57), 0x3A (58) |
+
+**Which way the slider is.** The drawing says "Slide open: 0V, Slide closed: 1.8V", for a test with a loose magnet. The firmware takes it the other way round. When the pin goes low, it shows "Lock" and "Cancel"; with "Lock" the keypad is locked, and when the pin goes high it says "Keypad unlocked" [H: run]. Nokia's user guide describes the same: close the phone and select Lock, and open the phone to unlock it.
+
+**The power key** opens the list of profiles, and held down it switches the phone off [H: run].
 
 ## Power chips
 
@@ -116,6 +126,14 @@ The handbook names these rounds. They followed one fault, a restart at 6490 M.
 - **Round 9c.** With line 21 raised after each emptied batch, the restart is gone, and two runs reached 20,000 M. Both had only waited at the question about the missing SIM card.
 - **After that.** The same change brings another fault: with a SIM card the phone shows "Contact service" at 2285 M and switches itself off at 3095 M. Without the change it reaches its home screen with the same input.
 
+## Battery, lights and display
+
+- The battery has a resistor of 75 kOhm [M: two lists of batteries], against 120 kOhm at 2.5 V on the board [M: drawing, page 3]. The firmware computes 830 mAh from it, with the formula of the 2700 (0xF0A73F6A) [H: run]. The guide names a BL-5B, which has 820 to 890 mAh.
+- The temperature comes from an NTC of 47 kOhm against 100 kOhm [M: drawing, page 3].
+- The voltages of the 2700's four bars give one to four bars here as well [H: run].
+- The display's light hangs on Tahvo's PWM300, that of the keys on GenOut3 [M: drawing, page 4]. The firmware writes the same registers as on the 2700, 5 and 9 [H: run].
+- The table of panels is at 0xF0D55940, with 17 entries of 16 bytes: three ID bytes, where 0xFF is "any", and two command sequences [M: 07.20].
+
 ## Restarts
 
 | M | Reason | What is known |
@@ -142,10 +160,11 @@ The others were not looked at one by one.
 
 - When does a real DSP raise line 21? After each emptied batch is too much, and never is too little.
 - Why does the one test fail? Perhaps it is the order of things during the start [I].
-- How much RAM is there, and which areas must be reserved?
+- How does Nokia's boot loader divide the 16 MB of RAM?
 - Which ID do the flash and the panel have?
-- The values of the battery are still those of the 2700, although the 5300 has a smaller one, a BL-5B.
-- The slider, the media keys, the camera, the radio and the power key of its own are known from the drawing and not tried.
+- The camera and the radio are known from the drawing and not in Nemu. The radio is device 3 on the CBUS, and the firmware reads its registers 1 and 4 [H: run].
+- A card that is in at the start shows in the gallery [H: run]. One that is put in later is noticed, but the firmware had not read it after 3 s.
+- How a headset is noticed: the two interrupts of the 2700 stay off in the first 27 s.
 
 ## Sources and thanks
 
