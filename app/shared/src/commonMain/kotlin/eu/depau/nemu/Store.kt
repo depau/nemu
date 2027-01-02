@@ -208,6 +208,9 @@ data class Entry(
     val httpsProxy: Boolean = false,
     /** Makes modern pages readable in the phone's browser. */
     val simplifyPages: Boolean = false,
+    /** The Net Monitor, the firmware's display for technicians, for the phones that have one.
+     *  What the user chose for it, or null when they never did, so the phone's own value shows. */
+    val netMonitor: Boolean? = null,
     /** Its texts go out through the real SIM of this device, see `Native.realTexts`. */
     val realOutgoing: Boolean = false,
     /** The real texts that this device gets come to it, see `Native.realTextCame`. */

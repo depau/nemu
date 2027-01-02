@@ -125,6 +125,15 @@ fun PhoneSettings(entry: Entry, pages: Pages, store: Store, ways: Ways) {
                         entry.httpsProxy,
                     ) { change(entry.copy(httpsProxy = it)) }
                 }
+                if ("netMonitor" in can) PageGroup("Tweaks") {
+                    // The firmware's own setting, as a service phone has it, off in every phone that
+                    // was sold. Without a choice of the user, the phone's own value shows.
+                    val on = entry.netMonitor ?: status?.netMonitor ?: false
+                    Toggle("Net Monitor", "A display for technicians, from the next start.", on) { on ->
+                        change(entry.copy(netMonitor = on))
+                        if (status == null || !status.state.on) pages.say("It comes at the next start.")
+                    }
+                }
                 if (ways.realTexts != null && entry.fakeNetwork && entry.fakeSim)
                     PageGroup("Texts of this device") { RealTexts(entry, pages, store, ways.realTexts, ways.preferences) }
                 PageGroup("Manage") {

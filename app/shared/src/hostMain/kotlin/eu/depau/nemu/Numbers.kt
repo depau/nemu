@@ -27,7 +27,9 @@ internal object Numbers {
     const val RESULTS = 11
     /** Display-light intensity, 0 to 100. Monochrome pictures already contain their unlit colours. */
     const val BRIGHTNESS = 12
-    const val STATUS_SIZE = 13
+    /** The Net Monitor as the phone's own firmware holds it: 0 unknown, 1 off, 2 on. */
+    const val MONITOR = 13
+    const val STATUS_SIZE = 14
 
     // Values of STATE.
     const val OFF = 0

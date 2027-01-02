@@ -13,6 +13,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
@@ -106,6 +107,7 @@ private fun entry(json: JsonObject, models: List<Model>) = Entry(
     firmwareName(json.text("firmware"), json.text("content")), json.text("firmwareId"), json.long("savedAt"), json.long("started"),
     json.boolean("hasStorage"), json.boolean("canStart"), json.boolean("hardwareMissing"), json.boolean("failed"),
     json.boolean("fakeSim"), json.boolean("simUsed"), json.boolean("fakeNetwork"), json.boolean("internet"), json.boolean("httpsProxy"), json.boolean("simplifyPages"),
+    (json["netMonitor"] as? JsonPrimitive)?.booleanOrNull,
     json.boolean("realOutgoing"), json.boolean("realIncoming"), json.boolean("mmsWorks"),
     json.boolean("ownCard"), json.long("cardSize"),
     Identity(json.text("imei"), json.text("bluetooth"), json.text("serial"), json.text("longSerial")),
@@ -518,6 +520,7 @@ class Phones(private val scope: CoroutineScope) : Store {
             if (entry.internet != before.internet) put("internet", entry.internet)
             if (entry.httpsProxy != before.httpsProxy) put("httpsProxy", entry.httpsProxy)
             if (entry.simplifyPages != before.simplifyPages) put("simplifyPages", entry.simplifyPages)
+            if (entry.netMonitor != before.netMonitor) entry.netMonitor?.let { put("netMonitor", it) } ?: put("netMonitor", JsonNull)
             if (entry.realOutgoing != before.realOutgoing) put("realOutgoing", entry.realOutgoing)
             if (entry.realIncoming != before.realIncoming) put("realIncoming", entry.realIncoming)
             if (entry.card != before.card) put("card", entry.card)

@@ -692,7 +692,7 @@ internal object Native {
      *  "hardware": "", "hardwareMissing": false,
      *  "open": true, "handle": 3, "used": 1798…, "started": 1798…, "savedAt": 1798…, "failed": false,
      *  "hasStorage": true, "canStart": true, "fakeSim": true, "simUsed": true,
-     *  "fakeNetwork": true, "internet": false, "httpsProxy": false, "simplifyPages": false, "mmsWorks": false, "adapter": "", "number": "482913",
+     *  "fakeNetwork": true, "internet": false, "httpsProxy": false, "simplifyPages": false, "netMonitor": null, "mmsWorks": false, "adapter": "", "number": "482913",
      *  "imei": "…", "bluetooth": "…", "serial": "…", "longSerial": "…",
      *  "card": true, "cardFile": "", "ownCard": true, "cardSize": 125829120,
      *  "batteryLevel": null, "batteryVoltage": 3200, "batteryTemperature": null, "charger": true, "signal": null, "signalLevel": null}
@@ -718,6 +718,9 @@ internal object Native {
      * - `simplifyPages`: off by default. Simplifies modern pages, shrinks pictures and splits long pages.
      *   Also uses the secure-page proxy, even if `httpsProxy` is off. Some layouts and sites do not work.
      *   Needs internet and takes effect at the next start. Downloads and mobile-profile pages are unchanged.
+     * - `netMonitor`: off by default, and only for phones whose firmware has the display for technicians.
+     *   It comes with the next start: while the phone is off, Nemu writes the switch into its flash as
+     *   its own service menu would, with a backup first. It shows test 1.
      * - `number`: the phone's number for text messages from the other phones here, 6 digits. It stays the same, also
      *   for a phone that comes from a file, unless another one here has it. The phone cannot show it. Nemu has 6368.
      *   Nothing else can be reached, and nothing leaves this device.

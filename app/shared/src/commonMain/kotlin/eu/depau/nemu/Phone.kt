@@ -171,6 +171,9 @@ data class PhoneStatus(
     val wantsMicrophone: Boolean = false,
     /** Its composer edits a tune. */
     val composer: Boolean = false,
+    /** The Network Monitor as the phone's own firmware holds it: null when Nemu cannot know.
+     *  What the Tweaks page shows while the user chose nothing. */
+    val netMonitor: Boolean? = null,
     /** It makes a sound. */
     val sounds: Boolean = false,
     /** It stands still and is saved, because nobody needs it now. */

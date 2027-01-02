@@ -142,7 +142,7 @@ class NativeTest {
         val added = Json.parseToJsonElement(Native.addFirmware(arrayOf(firmware))).jsonObject
         assertEquals("NHM-5", added.getValue("added").jsonArray.single().text("model"))
         val model = Json.parseToJsonElement(Native.models()).jsonArray.first { it.text("model") == "NHM-5" }.jsonObject
-        assertEquals(listOf("fakeSim", "fakeNetwork"), model.getValue("can").jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(listOf("fakeSim", "fakeNetwork", "netMonitor"), model.getValue("can").jsonArray.map { it.jsonPrimitive.content })
         val menu = model.getValue("keys").jsonObject.getValue("menu").jsonPrimitive.int
 
         val id = Native.add("NHM-5", null, null, "Old phone", "skin")
