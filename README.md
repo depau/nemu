@@ -22,6 +22,7 @@ Targets:
 | **Nokia 8210** (NSM-3, DCT3) | 1999 | DCT3 | TI MAD2WD1: big-endian ARM7TDMI @ 13 MHz + TMS320C54x DSP | Boots with sound, calls, messages, clock, alarm and its four games. Infrared between phones in Nemu: Snake for two, and names |
 | **Nokia 2700 classic** (RM-561, BB5) | 2009 | Series 40 5th Ed. FP1 | RAPGSM-class (RAP3Gv3 service family): ARM926EJ-S @ ~200 MHz, DSP in RAP | Boots with calls, messages, internet, Bluetooth, games and sound |
 | **Nokia 5130 XpressMusic** (RM-495, BB5) | 2009 | Series 40 5th Ed. FP1 | RAPS V3.03: ARM926EJ-S, DSP in RAPS | Boots with calls, messages, internet, Bluetooth, games, sound, music keys and radio |
+| **Nokia 5310 XpressMusic** (RM-303, BB5) | 2007 | Series 40 5th Ed. | RAPS V3.01: ARM926EJ-S, DSP in RAPS | Boots with calls, messages, internet, Bluetooth, sound, camera, music keys and radio. Restarts after a video recording |
 
 Core idea: **one emulator, phones as data** (memory maps, LCD geometry, keypad matrices, ADC defaults, firmware entry points per model profile), Rust implementation, high-fidelity Android haptics (physical-feeling button clicks; firmware-driven vibration rendered faithfully).
 
