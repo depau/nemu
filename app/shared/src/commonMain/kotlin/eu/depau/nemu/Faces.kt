@@ -1,5 +1,7 @@
 package eu.depau.nemu
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,7 +33,9 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
@@ -39,6 +43,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.PointerId
@@ -77,6 +82,7 @@ import kotlinx.coroutines.launch
 
 /** Over the last picture while the phone stands still. */
 private val Dim = Color(0xA0000000)
+private val Dimmed = ColorFilter.tint(Dim, BlendMode.SrcAtop)
 
 /** The phone's display fills the whole of `this`. A new picture only draws it again. */
 private fun DrawScope.lcd(phone: Phone) = display(phone, Rect(Offset.Zero, size))
@@ -197,26 +203,32 @@ private fun Modifier.keySemantics(key: Key, keypad: Keypad): Modifier {
 
 // ---- A skin ----
 
-/** The phone: a skin with the live display in its window. `sign` is laid over the display. [sharp]: see [sharpDisplay]. */
+/** The phone: a skin with the live display in its window. `sign` is laid over the display. [sharp]: see [sharpDisplay].
+ *  A slide phone has room for the open one, and only its lower part moves. */
 @Composable
 fun SkinFace(
     loaded: LoadedSkin, phone: Phone, keypad: Keypad, onDown: () -> Unit, modifier: Modifier = Modifier, sharp: Boolean = false,
     sign: @Composable BoxScope.() -> Unit,
 ) {
-    val skin = loaded.skin
+    val open = loaded.skin
+    val closed = loaded.closed
+    val shown = closed?.takeUnless { phone.status.open } ?: loaded
+    val skin = shown.skin
+    // 0 is open, 1 is closed.
+    val slid = animateFloatAsState(if (shown === closed) 1f else 0f, tween(180, easing = Motion.Standard))
     val model = phone.model.takeIf { sharp }
     val keyAt = remember(skin, model) {
         { at: Offset, area: IntSize ->
-            val fit = Fit(skin, area, model)
+            val fit = Fit(open, area, model)
             skin.keyAt((at - fit.corner) / fit.scale)
         }
     }
     // All of the phone but its keys and its display. What is below the closed one is the lower part.
     val upper = remember(skin, model) {
         { at: Offset, area: IntSize ->
-            val fit = Fit(skin, area, model)
+            val fit = Fit(open, area, model)
             val on = (at - fit.corner) / fit.scale
-            val height = (skin.closed ?: skin).size.height
+            val height = (open.closed ?: open).size.height
             Rect(0f, 0f, skin.size.width, height).contains(on) && !skin.screen.contains(on) && skin.keyAt(on) == null
         }
     }
@@ -225,21 +237,25 @@ fun SkinFace(
         modifier = modifier.fillMaxSize().keys(keypad, onDown, keyAt).then(if (phone.model.slides) Modifier.slider(keypad, upper) else Modifier),
         content = {
             // Each layer is a node of its own, so that a new picture on the display draws only that.
-            Spacer(Modifier.drawBehind { picture(loaded.idle); if (keypad.blocked) drawRect(Dim) })
+            Spacer(Modifier.drawBehind { lower(loaded, slid.value, if (keypad.blocked) Dimmed else null) })
+            Spacer(Modifier.drawBehind { closed?.let { upper(it, slid.value, if (keypad.blocked) Dimmed else null) } })
             Spacer(Modifier.isDisplay().drawBehind { lcd(phone) })
-            Spacer(Modifier.drawBehind { loaded.overlay?.takeIf { !phone.status.dark }?.let { picture(it) } })
-            Spacer(Modifier.drawBehind { pressed(loaded, keypad.held) })
-            Spacer(Modifier.drawBehind { loaded.lit?.takeIf { phone.status.keyLight }?.let { picture(it) } })
+            Spacer(Modifier.drawBehind { shown.overlay?.takeIf { !phone.status.dark }?.let { picture(it) } })
+            Spacer(Modifier.drawBehind { pressed(shown, keypad.held) })
+            Spacer(Modifier.drawBehind { if (phone.status.keyLight) light(loaded, slid.value) })
+            Spacer(Modifier.drawBehind { closed?.lit?.takeIf { phone.status.keyLight && slid.value > 0 }?.let { picture(it) } })
             Box(Modifier.swipe(keypad).wheel(keypad), content = sign)
             for (key in order) Spacer(Modifier.pointerHoverIcon(PointerIcon.Hand).keySemantics(key, keypad))
         },
     ) { parts, constraints ->
-        val fit = Fit(skin, IntSize(constraints.maxWidth, constraints.maxHeight), model)
+        val fit = Fit(open, IntSize(constraints.maxWidth, constraints.maxHeight), model)
         val front = Rect(Offset.Zero, skin.size)
-        val areas = listOf(skin.idle.area, skin.screen, skin.overlay?.area ?: skin.screen, front, skin.lit?.area ?: front, skin.screen) +
-            order.map { skin.keys.getValue(it) }
+        val areas = listOf(
+            open.idle.area, closed?.skin?.idle?.area ?: front, skin.screen, skin.overlay?.area ?: skin.screen, front,
+            open.lit?.area ?: front, closed?.skin?.lit?.area ?: front, skin.screen,
+        ) + order.map { skin.keys.getValue(it) }
         val placed = parts.mapIndexed { i, part ->
-            if (i == 1 || i == 5) fit.display?.let { return@mapIndexed part.measure(Constraints.fixed(it.width, it.height)) to it.topLeft }
+            if (i == 2 || i == 7) fit.display?.let { return@mapIndexed part.measure(Constraints.fixed(it.width, it.height)) to it.topLeft }
             val area = areas[i]
             // From edge to edge, so that neighbours meet.
             val left = (fit.corner.x + area.left * fit.scale).roundToInt()
@@ -281,8 +297,49 @@ private fun Modifier.displaySize(model: Model, sharp: Boolean) = layout { part, 
 /** Between two keys there is none: that is better than the wrong one. */
 private fun Skin.keyAt(at: Offset): Key? = keys.entries.find { (_, area) -> area.contains(at) }?.key
 
-private fun DrawScope.picture(image: ImageBitmap) =
-    drawImage(image, dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()), filterQuality = FilterQuality.Medium)
+private fun DrawScope.picture(image: ImageBitmap, alpha: Float = 1f, filter: ColorFilter? = null) = drawImage(
+    image, dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()), alpha = alpha, colorFilter = filter,
+    filterQuality = FilterQuality.Medium,
+)
+
+/** Where this height of the front is, in the picture of [layer], which `this` is. A whole pixel: two parts that meet there show no line. */
+private fun DrawScope.heightIn(layer: Skin.Layer, height: Float) =
+    ((height - layer.area.top) * size.height / layer.area.height).roundToInt().toFloat()
+
+/** The open phone. Its lower half goes up behind the closed one, which [upper] draws over it. */
+private fun DrawScope.lower(loaded: LoadedSkin, slid: Float, filter: ColorFilter?) {
+    val closed = loaded.skin.closed
+    if (closed == null || slid == 0f) return picture(loaded.idle, filter = filter)
+    if (slid == 1f) return
+    val idle = loaded.skin.idle
+    val middle = heightIn(idle, closed.size.height / 2)
+    clipRect(top = middle) { translate(top = -slid * travel(loaded.skin, closed, idle)) { picture(loaded.idle, filter = filter) } }
+    // One row more: the closed one may begin a row later.
+    clipRect(bottom = middle + 1) { picture(loaded.idle, filter = filter) }
+}
+
+/** The closed phone. Keys at the side of the lower part are elsewhere in the two pictures: those fade. */
+private fun DrawScope.upper(closed: LoadedSkin, slid: Float, filter: ColorFilter?) {
+    if (slid == 0f) return
+    if (slid == 1f) return picture(closed.idle, filter = filter)
+    val middle = heightIn(closed.skin.idle, closed.skin.size.height / 2)
+    clipRect(bottom = middle) { picture(closed.idle, slid, filter) }
+    clipRect(top = middle) { picture(closed.idle, filter = filter) }
+}
+
+/** The light of the keys of the open phone, as far as they look out. */
+private fun DrawScope.light(loaded: LoadedSkin, slid: Float) {
+    val image = loaded.lit ?: return
+    val closed = loaded.skin.closed
+    if (closed == null || slid == 0f) return picture(image)
+    val lit = loaded.skin.lit!!
+    clipRect(top = heightIn(lit, closed.size.height), bottom = Float.MAX_VALUE) {
+        translate(top = -slid * travel(loaded.skin, closed, lit)) { picture(image) }
+    }
+}
+
+private fun DrawScope.travel(open: Skin, closed: Skin, layer: Skin.Layer) =
+    (open.size.height - closed.size.height) * size.height / layer.area.height
 
 /** `this` is the whole front. */
 private fun DrawScope.pressed(loaded: LoadedSkin, held: Set<Key>) {

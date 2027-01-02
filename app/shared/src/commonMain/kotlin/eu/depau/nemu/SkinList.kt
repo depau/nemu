@@ -106,14 +106,15 @@ private fun SkinRow(name: String, chosen: Boolean, choose: () -> Unit, side: Dp,
 }
 
 /** The front of a phone, small; without a skin its large keys. The display is dark, or shows what [phone]
- *  shows. */
+ *  shows. A slide phone is as large closed as it is open. */
 @Composable
 fun SmallPhone(skin: Skin?, preview: suspend (Skin, Int) -> ImageBitmap, width: Dp, phone: Phone? = null) {
     if (skin == null) return SmallLargeKeys(width, phone)
     val pixels = with(LocalDensity.current) { width.roundToPx() }
-    val image by produceState<ImageBitmap?>(null, skin, pixels) {
+    val shown = skin.closed?.takeIf { phone?.status?.open == false } ?: skin
+    val image by produceState<ImageBitmap?>(null, shown, pixels) {
         value = try {
-            preview(skin, pixels)
+            preview(shown, pixels)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

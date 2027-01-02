@@ -6,8 +6,6 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -90,7 +88,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.IntOffset
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -438,14 +435,7 @@ internal fun Face(screen: PhoneScreenState, skins: Skins) {
         val sharp = screen.preferences.sharpDisplay
         if (loaded == null) LargeKeys(phone, screen.keypad, {}, sharp = sharp, sign = sign)
         else Box {
-            AnimatedContent(loaded.closed != null && !phone.status.open, Modifier.fillMaxSize(), {
-                val (way, fade) = tween<IntOffset>(180, easing = Motion.Standard) to tween<Float>(180, easing = LinearEasing)
-                // The upper part goes down, and the rest up under it.
-                val down = if (targetState) 1 else -1
-                slideInVertically(way) { -down * it / 16 } + fadeIn(fade) togetherWith slideOutVertically(way) { down * it / 16 } + fadeOut(fade)
-            }) { closed ->
-                SkinFace(if (closed) loaded.closed!! else loaded, phone, screen.keypad, {}, sharp = sharp, sign = sign)
-            }
+            SkinFace(loaded, phone, screen.keypad, {}, sharp = sharp, sign = sign)
             if (phone.model.slides) SlideButton(phone, screen.keypad, Modifier.align(Alignment.BottomStart))
         }
     }

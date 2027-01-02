@@ -51,6 +51,10 @@ class ManifestTest {
         assertEquals(listOf("Test is damaged: skin.json has no valid states.closed."), read("{\"open\": ${state(keys)}}").second)
         val bad = state(few).replace("[10, 10, 50", "[10, 10, 500")
         assertEquals(listOf("Test is damaged: skin.json has no valid closed.screen."), read("{\"open\": ${state(keys)}, \"closed\": $bad}").second)
+        for ((change, field) in listOf(("[100, 200]" to "[90, 200]") to "size", ("[100, 200]" to "[100, 201]") to "size", ("[10, 10, 50" to "[10, 11, 50") to "screen")) {
+            val moved = state(few).replace(change.first, change.second)
+            assertEquals(listOf("Test is damaged: skin.json has no valid closed.$field."), read("{\"open\": ${state(keys)}, \"closed\": $moved}").second)
+        }
         assertEquals(1, read("{\"open\": ${state(few)}, \"closed\": ${state(keys)}}").second.size)
     }
 

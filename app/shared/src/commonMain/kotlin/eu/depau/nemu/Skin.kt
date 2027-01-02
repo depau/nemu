@@ -157,6 +157,11 @@ fun readManifest(text: String, model: Model): Pair<Skin?, List<String>> {
                 else if (key !in EDGE_KEYS && (key != Key.END || !leftOut)) missing += key
             }
         }
+        // The upper part of a slide phone stays where it is.
+        if (closed != null) {
+            if ((closed.size.width != width || closed.size.height > height) && "closed.size" !in bad) bad += "closed.size"
+            if (screen != null && closed.screen != screen) bad += "closed.screen"
+        }
         if (idle == null || screen == null) return null
         return Skin(id, name, text("author"), text("license"), text("version"), front.size, screen, idle, pressed, overlay, lit, keys, closed)
     }

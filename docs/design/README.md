@@ -46,9 +46,12 @@ do not stand at the top level, but in `states.open` and in `states.closed`, with
 ```
 
 - The keys that the slider covers are left out of `closed`. The open phone has all keys.
-- Each state fills the space that the app has. The app shows the state that the emulated phone is in.
+- The app makes the open phone as large as it fits, and the closed one keeps that scale: only the lower part moves. So
+  `closed` has the same `screen` and the same width as `open`, and it is not higher. The app refuses other skins.
 - Both pictures have the upper part at the top, and it has the size of the closed phone. Where it has no key and no display,
   a finger can pull it up or down.
+- While the phone slides, the lower half of the open picture goes up behind the closed one. So `closed` is transparent
+  outside the phone.
 - A skin of format 1 also works for such a phone, but always looks the same.
 
 A second face, large keys, is a layout in the app and not a package. It
