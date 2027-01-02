@@ -1,6 +1,6 @@
 # Software
 
-After this chapter you know what the two phones run, how Java worked on the 3410, how the tones and the composer make their sound, how the community makes changed firmware, and what you need to add a function to one.
+After this chapter you know what the two phones run, how Java worked on the 3410, how the tones and the composer make their sound, what the Net Monitor is and how it is turned on, how the community makes changed firmware, and what you need to add a function to one.
 
 ## What runs
 
@@ -78,6 +78,16 @@ What a modder does today [M: the community's practice. Steps 1, 2 and 4 are done
 
 DCT3 images are not encrypted or signed [H: the forum threads in chapter 6, and changed images that run]. The sums are there to find damage, and public tools compute them for repair and for changes. The next generation, DCT4, added scrambling, and DCT4+ and BB5 added signatures. No secret key is needed here, and nothing in this handbook helps to open a lock.
 
+## The Net Monitor
+
+DCT3 phones have a built-in test display for technicians, the Net Monitor, that Nokia's service staff used. When it is on, the standby screen is replaced by numbered test pages of live network and phone data: the channel in use and the received signal strength in dBm, the identifiers of the base station and of neighbouring cells, the transmit power and the time slot, and battery and charging figures [M: [PanuWorld's Network Monitor pages](http://panuworld.net/nuukiaworld/misc/netmon/index.htm)]. The pages are turned with the arrow keys, and page numbers typed at the prompt jump straight to a page: 01 is the current link, 02 tells more about it, 03 to 05 list the neighbouring cells [M: the same pages].
+
+A retail phone has the switch off, and nothing in the user menu turns it on: Nokia's service staff had it, not the buyer [M]. The community turns it on over the FBUS cable: LogoManager and `gnokii --netmonitor` send one command that makes the phone switch the byte in its settings area, and a "Net monitor" item then appears in the phone's own menu, from which the pages are chosen [M: [PanuWorld's Network Monitor pages](http://panuworld.net/nuukiaworld/misc/netmon/index.htm) and [gnokii's manual](https://manpages.debian.org/testing/gnokii-cli/gnokii.1.en.html); how the later generations closed this road is in the [NetMonitor note](../../research/2027-01-01-rm561-native-software.md)].
+
+The whole switch is one byte of the settings area (chapter 6): 0 at 0x57C in the 3310's EEPROM is off, and 0xFF is on with test page 1. The 8210 has it at 0x560, and the 3410 where entry 0603 of its directory points [H: read in the dumps of 5.79 and 5.31, and the [implementation note](../../research/2026-12-27-3310-implementation-research.md); the 3410's place is found in the directory of its 5.06c, as in chapter 6, and falls back to 0x54E when the directory is not there]. Nemu's app has a Net Monitor toggle for the phones whose firmware it knows: the toggle changes that byte in place, as in chapter 6, while the phone is off [H: Nemu's tests, which start a phone with the byte changed and read the switch back from the flash]. The phone's own menu still wins: a switch made on the phone itself is what the host shows at the next start.
+
+On a 3310 in Nemu the menu then has "Net monitor" as entry 15, and test 01 shows its page over the standby screen [M: one run]. What the pages of the 3330, 3410 and 8210 show there has not been looked at.
+
 ## What a modder needs to add a function
 
 Chapter 4 has the calls of the operating system, chapter 5 says which task does what, and chapter 12 has a small working patch that hooks a routine and sends a message to the sound task.
@@ -91,6 +101,7 @@ The short list [M, distilled from the tools above and our own runs]:
 | For a real phone: a tool for the flash check and the FAID | [chapter 6](06-storage.md#the-flash-check-and-the-faid) |
 | An emulator that shows the screen, keys and sound | chapter 10 |
 | Settings for the phone | none needed for Nemu, which makes them for a new phone. For a real phone: a copy of its own |
+| The Net Monitor | one byte, [above](#the-net-monitor); gnokii or LogoManager for a real phone, the app's toggle in Nemu |
 
 Example works to study: the RetroHack and ShadoW firmwares above, and MADos as a from-scratch system.
 
@@ -104,4 +115,7 @@ Example works to study: the RetroHack and ShadoW firmwares above, and MADos as a
 - **RetroHack project**, [the 3310 RetroHack firmware page](https://retrohack.eu/gsm/nokia-3310-retrohack-firmware/) (visited 2026-12): their release notes and list of changes.
 - **djr-747**, the [ESP32 service tool](https://github.com/djr-747/nokia-dct3-esp32-service-tool) (GPL-2.0, visited 2026-12): checksum and FAID repair in open code.
 - **wumpus and the archived nokiafree threads** (as in chapter 6): the flash-check story behind the checksum repair.
+- **PanuWorld**, [The Nokia Network Monitor](http://panuworld.net/nuukiaworld/misc/netmon/index.htm) and [its test page examples](http://panuworld.net/nuukiaworld/misc/netmon/tests.htm) (visited 2027-01): what the test pages show and how the monitor is used on the phone.
+- **gnokii**, [the `--netmonitor` option in its manual](https://manpages.debian.org/testing/gnokii-cli/gnokii.1.en.html) (visited 2027-01): activation over the cable.
+- The Net Monitor byte at 0x57C, its 0xFF value and the places in the 8210 and the 3410's NHM-2 were read in this project from the dumps of 5.79, 5.31 and 5.06c, and the app's toggle was checked by Nemu's own tests. See the [implementation note](../../research/2026-12-27-3310-implementation-research.md) and the [NetMonitor note](../../research/2027-01-01-rm561-native-software.md).
 - The buzzer widths at 0x32C9F8, the composer timings, the Snake timings of both tables, the Java addresses 0x4C486C, 0x33393C and the PMMCAT record kinds were measured in this project by reading firmware 5.79, 6.39 and 5.06c and running them. See the [implementation note](../../research/2026-12-27-3310-implementation-research.md) and the [Java note](../../research/2026-12-31-3410-java.md).

@@ -29,7 +29,24 @@ The area is a small filing system of its own [H: bitplane's analysis, and runs o
 - A header, then one record with the whole contents, then later changes. This is a journal: a power cut mid-write costs one change, not the area.
 A **journal** is a list to which one only adds: the newest entry for a place is the valid one.
 
-Whoever reads the contents uses addresses in them, counted from their start. These matter to modders and testers, in 5.79 [H: runs with changed values, in the [implementation note](../../research/2026-12-27-3310-implementation-research.md)]:
+### How the journal is built
+
+The header is 32 bytes and starts `F0 F0 FF F8` — with `EEPROM` as its name — and a journal is looked for every 0x100 bytes of the area [M: bitplane's analysis of v3 journals, checked in the dumps of 5.79]. The fourth byte tells the generations apart: `F8` is the one in use, and a journal that starts `D0` has been replaced by a newer one — for instance when a journal runs full, the phone begins another elsewhere [M]. A version below, such as `F7`, loses in the same way [M].
+
+The first record after the header holds the whole contents at once: a 6-byte head of its own, then the full image of the EEPROM as it left the factory [M]. The head is a zero byte, then an 8-bit sum of the whole image, then its length as two bytes, then two more zeros. The image is as large as the phone's contents: 0x4800 bytes for the 3310, 0x1390 for the 3410's NHM-2, 0x3800 for the 3330's NHM-6 and 0x8000 for the 8210 [H: read in the dumps of each version].
+
+Every later change is appended after that record. A change begins with a kind byte: four times the length of the change, or a zero followed by the length as two bytes when it does not fit in one byte. Then comes an 8-bit sum of the place and the bytes, the place as two bytes, and the bytes themselves [M]. A single `FF` byte ends the journal, and a change whose sum does not hold is left uncommitted: the phone ignores it and everything after it, and the previous state stands [M].
+
+```mermaid
+flowchart LR
+  H["header, 32 bytes\nF0 F0 FF F8"] --- R["first record\nsum, length,\nthe whole EEPROM"] --- C1["change\nkind, sum, place, bytes"] --- C2["later change"] --- E["FF\nend"]
+```
+
+To read one byte, the phone walks the journal: the value in the first record, replaced by any later change that covers its place. The newest change that covers it wins [M].
+
+A tool can also change a byte of a phone that is off without adding anything: it writes the byte where the newest value stands, in the first record or in the last change that covers the place, and corrects the sum there. Nemu does so, and the firmware takes it [H: runs with a changed byte]. In real flash this needs the block erased and written again, as bits only go from 1 to 0.
+
+Whoever reads the contents uses addresses in them, counted from the start of the EEPROM's image, whether the value comes from the record or from a change [M]. These matter to modders and testers, in 5.79 [H: runs with changed values, in the [implementation note](../../research/2026-12-27-3310-implementation-research.md)]:
 
 | Address | What |
 |---|---|
@@ -121,4 +138,4 @@ On the 3410 the same settings area holds a file catalogue, PMMCAT, that serves t
 - **nokia-tuning.net**, [the flash layout table](https://www.nokia-tuning.net/index.php?s=flashadress) (visited 2026-12): the per-version MCU and PPM boundaries.
 - **Mr. Tek**, *fchk.c* (not located, named in the threads above): the original flash-check implementation.
 - **archive.org**, [Nokia_DCT3_firmwares](https://archive.org/download/Nokia_DCT3_firmwares) (visited 2026-12): the retail images checked here.
-- The directory at 0x323852, the settings offsets, the erased-area behaviour and the PMMCAT record format were measured in this project by reading firmware 5.79 and 5.06c and running them. See the [implementation note](../../research/2026-12-27-3310-implementation-research.md) and the [Java note](../../research/2026-12-31-3410-java.md).
+- The directory at 0x323852, the settings offsets, the erased-area behaviour, the PMMCAT record format and the journal's shape — its header, its generations, its changes and the end byte — were measured in this project by reading firmware 5.79, 5.31 and 5.06c, their dumps and Nemu's own walks of the area. See the [implementation note](../../research/2026-12-27-3310-implementation-research.md) and the [Java note](../../research/2026-12-31-3410-java.md).
