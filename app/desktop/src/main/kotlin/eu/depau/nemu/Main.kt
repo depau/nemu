@@ -390,14 +390,18 @@ private fun FrameWindowScope.Nemu(window: Front, desk: Desk, content: @Composabl
 
 private val KeyEvent.back get() = type == KeyEventType.KeyDown && key == Key.Escape
 private val KeyEvent.command get() = if (mac) isMetaPressed else isCtrlPressed
+/** ⌘W, as in every window on a Mac. */
+private val KeyEvent.closesWindow get() = mac && isMetaPressed && key == Key.W
 
 @Composable
 private fun NemuWindow(window: NemuWindow, desk: Desk) {
     var showKeys by remember { mutableStateOf(false) }
     Window({ desk.nemu = null }, rememberSize(desk.preferences, "nemu"), title = APP_NAME, icon = painterResource("icon.png"), onPreviewKeyEvent = {
         val quit = it.command && it.key == Key.Q
-        if (it.type == KeyEventType.KeyDown) if (quit) desk.closeAll() else if (it.key == Key.F1) showKeys = true
-        quit || it.key == Key.F1
+        if (it.type == KeyEventType.KeyDown) {
+            if (quit) desk.closeAll() else if (it.closesWindow) desk.nemu = null else if (it.key == Key.F1) showKeys = true
+        }
+        quit || it.closesWindow || it.key == Key.F1
     }, onKeyEvent = { it.back && window.pages.back() }) {
         Nemu(window, desk) {
             val ways = remember { desk.ways(window.pages) }
@@ -453,6 +457,10 @@ private class PhoneWindow(val phone: NativePhone, desk: Desk) : Front() {
             if (error != null || stops) return false
             if (event.command && event.key == Key.Q) {
                 closeAll()
+                return true
+            }
+            if (event.closesWindow) {
+                close()
                 return true
             }
         }
