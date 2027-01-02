@@ -14,6 +14,7 @@ import eu.depau.nemu.resources.Res
 import kotlin.math.roundToInt
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.decodeToImageBitmap
 
@@ -48,13 +49,15 @@ class FileSkins(private val added: String, private val model: Model) : Skins {
 
     override suspend fun load(id: String): LoadedSkin? {
         if (id == LARGE_KEYS) return null
-        return withContext(slow) {
-            val skin = manifest(id)
-            // All at the same time: nothing is on the screen before they are there.
-            val (idle, pressed, overlay, lit) = listOf(skin.idle, skin.pressed, skin.overlay, skin.lit)
-                .map { layer -> async { layer?.let { picture(skin, it) } } }.awaitAll()
-            LoadedSkin(skin, idle!!, pressed, overlay, lit)
-        }
+        return withContext(slow) { load(manifest(id)) }
+    }
+
+    private suspend fun load(skin: Skin): LoadedSkin = coroutineScope {
+        // All at the same time: nothing is on the screen before they are there.
+        val closed = async { skin.closed?.let { load(it) } }
+        val (idle, pressed, overlay, lit) = listOf(skin.idle, skin.pressed, skin.overlay, skin.lit)
+            .map { layer -> async { layer?.let { picture(skin, it) } } }.awaitAll()
+        LoadedSkin(skin, idle!!, pressed, overlay, lit, closed.await())
     }
 
     override suspend fun preview(skin: Skin, width: Int): ImageBitmap = withContext(slow) {

@@ -226,6 +226,7 @@ const PAUSED_BY_USER: jint = 8192;
 const WANTS_MICROPHONE: jint = 16384;
 const COMPOSER: jint = 32768;
 const KEY_LIGHT: jint = 65536;
+const OPEN: jint = 131072;
 /// Bits of `recordingState`: the recording runs, it is over with nothing more to take, and it
 /// ended without a video that could be saved. The last says why, in `recordingFailed`.
 const REC_RUNS: jint = 32768;
@@ -350,6 +351,7 @@ fn status(env, phone: jlong, out: JIntArray<'l>) -> () {
             (s.lit, LIT),
             (s.light, LIGHT),
             (s.key_light, KEY_LIGHT),
+            (s.open, OPEN),
             (s.wants_camera, WANTS_CAMERA),
             (s.wants_microphone, WANTS_MICROPHONE),
             (s.rests, RESTS),
@@ -699,6 +701,11 @@ fn key(env, phone: jlong, key: jint, down: jboolean) -> () {
     open(phone)?.key(*key, down != 0);
     #[cfg(not(target_os = "android"))]
     player::use_phone(phone);
+    Ok(())
+}
+
+fn slide(env, phone: jlong, open_it: jboolean) -> () {
+    open(phone)?.slide(open_it != 0);
     Ok(())
 }
 

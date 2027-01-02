@@ -38,6 +38,22 @@ class ManifestTest {
         }
     }
 
+    @Test fun aSlidePhoneHasTwoStates() {
+        val fields = listOf("size" to "[100, 200]", "screen" to "[10, 10, 50, 60]", "layers" to "{\"idle\": {\"file\": \"idle.png\"}}")
+        fun state(keys: String) = (fields + ("keys" to "{$keys}")).joinToString(",", "{", "}") { "\"${it.first}\": ${it.second}" }
+        val few = "\"call\": [0, 0, 10, 10]"
+        fun read(states: String) = read("format" to "2", "size" to "0", "states" to states)
+        val (skin, problems) = read("{\"open\": ${state(keys)}, \"closed\": ${state(few)}}")
+        assertEquals(emptyList(), problems)
+        assertEquals(setOf(Key.CALL), assertNotNull(skin?.closed).keys.keys)
+        assertEquals("Test", skin.closed.name)
+
+        assertEquals(listOf("Test is damaged: skin.json has no valid states.closed."), read("{\"open\": ${state(keys)}}").second)
+        val bad = state(few).replace("[10, 10, 50", "[10, 10, 500")
+        assertEquals(listOf("Test is damaged: skin.json has no valid closed.screen."), read("{\"open\": ${state(keys)}, \"closed\": $bad}").second)
+        assertEquals(1, read("{\"open\": ${state(few)}, \"closed\": ${state(keys)}}").second.size)
+    }
+
     @Test fun rubbishIsNotASkin() {
         for (text in listOf("", "[]", "{", "null")) assertNull(readManifest(text, RM561).first)
     }

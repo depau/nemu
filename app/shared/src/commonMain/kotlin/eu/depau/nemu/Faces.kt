@@ -2,7 +2,9 @@ package eu.depau.nemu
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
@@ -25,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -122,6 +125,33 @@ private fun Modifier.keys(keypad: Keypad, onDown: () -> Unit, keyAt: (Offset, In
         }
     }
 
+/** A finger that pulls the upper part of a slide phone up opens it, and down closes it. [upper] gets pixels. */
+private fun Modifier.slider(keypad: Keypad, upper: (Offset, IntSize) -> Boolean) = pointerInput(keypad, upper) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        if (!upper(down.position, size)) return@awaitEachGesture
+        while (true) {
+            val change = awaitPointerEvent().changes.find { it.id == down.id }?.takeIf { it.pressed } ?: break
+            val way = change.position.y - down.position.y
+            if (abs(way) < 32.dp.toPx()) continue
+            keypad.slide(way < 0)
+            break
+        }
+    }
+}
+
+/** A button that opens a slide phone and closes it. */
+internal fun Modifier.slide(phone: Phone, keypad: Keypad): Modifier {
+    val what = slideLabel(phone)
+    return clickable(role = Role.Button, onClickLabel = what) { keypad.slide(!phone.status.open) }.semantics { contentDescription = what }
+}
+
+internal fun slideLabel(phone: Phone) = if (phone.status.open) "Close the phone" else "Open the phone"
+
+/** Where the upper part goes. */
+@Composable
+internal fun SlideIcon(phone: Phone, colour: Color) = Icon(Icons.Expand, null, Modifier.rotate(if (phone.status.open) 0f else 180f), colour)
+
 /** The wheel of a mouse over the display: Up or Down, once for each step. */
 private fun Modifier.wheel(keypad: Keypad) = pointerInput(keypad) {
     awaitPointerEventScope {
@@ -146,7 +176,7 @@ private fun Modifier.keySemantics(key: Key, keypad: Keypad): Modifier {
     return semantics {
         contentDescription = key.label
         role = Role.Button
-        if (keypad.blocked) disabled()
+        if (keypad.blocked || keypad.covers(key)) disabled()
         onClick {
             keypad.press(key).also { if (it) keypad.release(key) }
         }
@@ -170,9 +200,10 @@ private fun Modifier.keySemantics(key: Key, keypad: Keypad): Modifier {
 /** The phone: a skin with the live display in its window. `sign` is laid over the display. [sharp]: see [sharpDisplay]. */
 @Composable
 fun SkinFace(
-    loaded: LoadedSkin, phone: Phone, keypad: Keypad, onDown: () -> Unit, modifier: Modifier = Modifier, sharp: Boolean = false,
+    face: LoadedSkin, phone: Phone, keypad: Keypad, onDown: () -> Unit, modifier: Modifier = Modifier, sharp: Boolean = false,
     sign: @Composable BoxScope.() -> Unit,
 ) {
+    val loaded = face.closed?.takeIf { !phone.status.open } ?: face
     val skin = loaded.skin
     val model = phone.model.takeIf { sharp }
     val keyAt = remember(skin, model) {
@@ -181,9 +212,18 @@ fun SkinFace(
             skin.keyAt((at - fit.corner) / fit.scale)
         }
     }
+    // All of the phone but its keys and its display. What is below the closed one is the lower part.
+    val upper = remember(face, skin, model) {
+        { at: Offset, area: IntSize ->
+            val fit = Fit(skin, area, model)
+            val on = (at - fit.corner) / fit.scale
+            val height = (face.skin.closed ?: skin).size.height
+            Rect(0f, 0f, skin.size.width, height).contains(on) && !skin.screen.contains(on) && skin.keyAt(on) == null
+        }
+    }
     val order = remember(skin) { skin.keys.keys.toList() }
     Layout(
-        modifier = modifier.fillMaxSize().keys(keypad, onDown, keyAt),
+        modifier = modifier.fillMaxSize().keys(keypad, onDown, keyAt).then(if (phone.model.slides) Modifier.slider(keypad, upper) else Modifier),
         content = {
             // Each layer is a node of its own, so that a new picture on the display draws only that.
             Spacer(Modifier.drawBehind { picture(loaded.idle); if (keypad.blocked) drawRect(Dim) })
@@ -285,6 +325,8 @@ fun LargeKeys(
         if (Key.VOLUME_UP in phone.model.keys) Row(Modifier.fillMaxWidth().height(48.dp)) {
             FlatKey(Key.VOLUME_DOWN, keypad, onDown, Modifier.weight(1f)) { KeyLabel("Vol −") }
             FlatKey(Key.VOLUME_UP, keypad, onDown, Modifier.weight(1f)) { KeyLabel("Vol +") }
+            if (Key.CAMERA in phone.model.keys) FlatKey(Key.CAMERA, keypad, onDown, Modifier.weight(1f)) { KeyLabel("Photo") }
+            if (phone.model.slides) Box(Modifier.weight(1f).fillMaxHeight().slide(phone, keypad), Alignment.Center) { SlideIcon(phone, KeyText) }
             if (Key.POWER in phone.model.keys) FlatKey(Key.POWER, keypad, onDown, Modifier.weight(1f)) { Icon(Icons.Power, null, tint = KeyText) }
         }
         if (Key.PLAY in phone.model.keys) Row(Modifier.fillMaxWidth().height(48.dp)) {
@@ -344,7 +386,7 @@ fun LargeKeys(
 private fun FlatKey(key: Key, keypad: Keypad, onDown: () -> Unit, modifier: Modifier, content: @Composable BoxScope.() -> Unit) {
     val keyAt = remember(key) { { _: Offset, _: IntSize -> key } }
     Box(
-        modifier.fillMaxSize().alpha(if (keypad.blocked) 0.38f else 1f).pointerHoverIcon(PointerIcon.Hand).keySemantics(key, keypad).keys(keypad, onDown, keyAt)
+        modifier.fillMaxSize().alpha(if (keypad.blocked || keypad.covers(key)) 0.38f else 1f).pointerHoverIcon(PointerIcon.Hand).keySemantics(key, keypad).keys(keypad, onDown, keyAt)
             .drawBehind { if (key in keypad.held) drawRect(Color.White.copy(alpha = 0.24f)) },
         Alignment.Center,
         content = content,

@@ -48,7 +48,11 @@ enum class Key(val id: String, val label: String) {
 
     /** The two halves of the key at the side. */
     VOLUME_UP("volume_up", "Volume up key"), VOLUME_DOWN("volume_down", "Volume down key"),
-    REWIND("rewind", "Back key of the music"), PLAY("play", "Play and pause key"), FORWARD("forward", "Forward key of the music");
+    REWIND("rewind", "Back key of the music"), PLAY("play", "Play and pause key"), FORWARD("forward", "Forward key of the music"),
+    CAMERA("camera", "Camera key");
+
+    /** Below the slider of a slide phone: it can only be pressed while the phone is open. */
+    val covered get() = this <= HASH
 
     companion object {
         private val byId = entries.associateBy { it.id }
@@ -78,7 +82,7 @@ class Model(
     val links: List<Link> = emptyList(),
     /** The shape of one pixel, width to height. */
     val pixel: Float = 1f,
-    /** What else it has: "card", "cable", "bluetooth", "composer", "tunes", "fakeSim", "fakeNetwork", "snapshots". */
+    /** What else it has: "card", "cable", "bluetooth", "slider", "composer", "tunes", "fakeSim", "fakeNetwork", "snapshots". */
     val can: Set<String> = emptySet(),
     /** Nemu has a model file for it. If not, it is there because of the user's. */
     val builtIn: Boolean = true,
@@ -90,6 +94,9 @@ class Model(
 ) {
     /** What stands below the name of a phone. */
     val code get() = if (file.isEmpty()) id else "$id · your file"
+
+    /** It is slid open and closed. */
+    val slides = "slider" in can
 
     /** The shape of the display, width to height. */
     val shape = width * pixel / height
@@ -214,6 +221,8 @@ data class PhoneStatus(
     val brightness: Int = 100,
     /** The keypad's backlight, independent of the display on a colour phone. */
     val keyLight: Boolean = light,
+    /** A slide phone is open. Always true for the others. */
+    val open: Boolean = true,
 ) {
     /** The display shows the picture. One without a light of its own does so also while the phone sleeps. */
     val shows get() = state == PhoneState.RUNNING || lit && (state == PhoneState.STARTING || state == PhoneState.SLEEPING)
@@ -255,6 +264,9 @@ interface Phone : HasFiles {
     fun lost(): String
 
     fun key(key: Key, down: Boolean)
+
+    /** Open or close a slide phone. */
+    fun slide(open: Boolean)
     fun start()
     fun resetImeiAndStart()
     fun pause(paused: Boolean)
@@ -350,7 +362,7 @@ class Keypad(private val phone: Phone, private val haptics: Haptics, private val
 
     /** False when the phone takes no keys now. */
     fun press(key: Key): Boolean {
-        if (blocked || !phone.status.state.takesKeys || key !in phone.model.keys) return false
+        if (blocked || !phone.status.state.takesKeys || key !in phone.model.keys || covers(key)) return false
         if (!down.add(key)) return true
         haptics.click()
         phone.key(key, true)
@@ -361,6 +373,17 @@ class Keypad(private val phone: Phone, private val haptics: Haptics, private val
         if (!down.remove(key)) return // let go already, by releaseAll
         haptics.tick()
         phone.key(key, false)
+    }
+
+    /** The phone is closed, and the key is below its slider. */
+    fun covers(key: Key) = key.covered && !phone.status.open
+
+    /** Open or close a slide phone. A finger that is on a key leaves it. */
+    fun slide(open: Boolean) {
+        if (!phone.model.slides || phone.status.open == open) return
+        releaseAll()
+        haptics.click()
+        phone.slide(open)
     }
 
     /** A finger on the display presses the scroll key now. */

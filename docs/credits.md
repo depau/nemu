@@ -435,6 +435,27 @@ No code of these projects is in Nemu. What it knows from them is named where it 
 - Licence: none stated for the picture
 - What: size, proportions and colours of `docs/design/rm495.svg`, drawn independently
 
+### Nokia 5300 XpressMusic skin references
+
+- Visited: 2027-01-01
+- Nokia, *5200/5300 Service Manual Level 1 & 2*, approved 4.0, 24 September 2007, pp. 1, 4, 40–42: https://www.s-manuals.com/phone/nokia_5300
+- Nokia, *5300 User's guide*, “Keys and parts”, printed p. 5: https://www.manualslib.com/manual/505184/Nokia-5300.html?page=20
+- Licence: copyright Nokia, all rights reserved; facts only, no drawings copied
+- What: slider construction, QVGA display and names and placement of the separate power, music, volume and camera keys in `docs/design/rm146.md`
+- GSMArena: https://www.gsmarena.com/nokia_5300-pictures-1718.php and https://www.gsmarena.com/nokia_5300-review-117.php
+- Licence: copyright GSMArena; official product photograph Nokia/GSMArena, no open licence stated
+- What: red/white open-slider proportions, grey open and closed samples, front and side controls; viewed and measured, never traced
+- The Nokia Collection: https://nokiacollection.com/phone/nokia-5300/
+- Licence: CC-BY-4.0, photographs credited to The Nokia Collection
+- What: closed red-cover colours and materials, checked against the press photograph
+- Eric Zeman, Phone Scoop, 5 April 2007: https://www.phonescoop.com/articles/article.php?a=118&p=710
+- Licence: copyright Phone Factor LLC, all rights reserved
+- What: near-frontal closed geometry and the description of blue numeric illumination; no operator branding or screen content reproduced
+- Dimensions: https://www.gsmarena.com/nokia_5300-1718.php and https://www.nokiamuseum.net/nokia-5300-xpressmusic---2006
+- Licence: no open licence stated; the latter reproduces marketing-style specifications, not an authenticated original Nokia data sheet
+- What: the closed 92.4 × 48.2 × 20.7 mm size; open travel and physical glass size remain marked as estimates
+- Legends: drawn for Nemu, no font; wordmark source as already credited for `nhm5.svg`
+
 ### WAP Forum specifications
 
 - Link: https://www.openmobilealliance.org/specifications/affiliates/wap-forum

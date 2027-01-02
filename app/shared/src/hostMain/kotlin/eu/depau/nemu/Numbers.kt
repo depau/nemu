@@ -89,6 +89,8 @@ internal object Numbers {
     const val COMPOSER = 32768
     /** The keypad's backlight is on. */
     const val KEY_LIGHT = 65536
+    /** A slide phone is open, see [Native.slide]. Always, for the others. */
+    const val OPEN = 131072
 
     /** Bits of [Native.recordingState]. */
     const val REC_RUNS = 1 shl 15

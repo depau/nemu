@@ -212,6 +212,7 @@ internal object Native {
     fun setTarget(phone: Long, percent: Int) = order("setTarget", phone, percent)
     fun key(phone: Long, key: Int, down: Boolean) = order("key", phone, key, down)
     fun plugCable(phone: Long, end: Int, address: String?) = order("plugCable", phone, end, address)
+    fun slide(phone: Long, open: Boolean) = order("slide", phone, open)
     fun switchSerial(phone: Long, on: Boolean) = order("switchSerial", phone, on)
     fun addresses() = "[]"
 

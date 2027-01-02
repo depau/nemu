@@ -393,6 +393,15 @@ private fun NoteButton(modifier: Modifier, onClick: () -> Unit) {
     }
 }
 
+/** Opens a slide phone and closes it. The large keys have their own. */
+@Composable
+private fun SlideButton(phone: Phone, keypad: Keypad, modifier: Modifier) = Box(modifier.padding(12.dp)) {
+    val scheme = MaterialTheme.colorScheme
+    Hint("${slideLabel(phone)} (F5)") {
+        Box(Modifier.size(48.dp).clip(CircleShape).background(scheme.surfaceContainerHigh).slide(phone, keypad), Alignment.Center) { SlideIcon(phone, scheme.onSurface) }
+    }
+}
+
 /** The skin of the phone, or the large keys. A new one fades in when its pictures are read. */
 @Composable
 internal fun Face(screen: PhoneScreenState, skins: Skins) {
@@ -425,7 +434,10 @@ internal fun Face(screen: PhoneScreenState, skins: Skins) {
         }
         val sharp = screen.preferences.sharpDisplay
         if (loaded == null) LargeKeys(phone, screen.keypad, {}, sharp = sharp, sign = sign)
-        else SkinFace(loaded, phone, screen.keypad, {}, sharp = sharp, sign = sign)
+        else Box {
+            SkinFace(loaded, phone, screen.keypad, {}, sharp = sharp, sign = sign)
+            if (phone.model.slides) SlideButton(phone, screen.keypad, Modifier.align(Alignment.BottomStart))
+        }
     }
 }
 

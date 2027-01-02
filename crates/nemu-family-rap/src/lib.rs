@@ -1520,6 +1520,12 @@ impl RapMachine {
         self.keypad.lock().unwrap().set_slider(open, &mut self.intc.lock().unwrap());
     }
 
+    /// Whether a slide phone is open. `None` for the others.
+    pub fn slider(&self) -> Option<bool> {
+        self.board.slider?;
+        Some(self.keypad.lock().unwrap().is_open())
+    }
+
     /// Plug a headset in or pull it out. An input like a key press. Its own key is `headset` in [`RapMachine::set_key`].
     pub fn set_headset(&mut self, on: bool) {
         let (on, mut intc) = (on && self.board.headset, self.intc.lock().unwrap());

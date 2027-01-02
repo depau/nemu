@@ -126,6 +126,7 @@ private fun Keypad.phoneKey(event: KeyEvent): Key? = when (event.key) {
         'e' -> if (Key.SOFT_RIGHT in keys) Key.SOFT_RIGHT else Key.MENU
         'c' -> Key.CALL
         'p' -> Key.PLAY
+        'k' -> Key.CAMERA
         ',' -> Key.REWIND
         '.' -> Key.FORWARD
         else -> null
@@ -150,8 +151,8 @@ class Controls(private val screen: PhoneScreenState, private val pages: Pages) {
     /** Tab has led from the phone into the panel. */
     private var inPanel = false
 
-    /** The letter keys that hold a note of the piano now, so that one that repeats itself does not play twice. */
-    private val notes = mutableSetOf<Button>()
+    /** The keys that hold a note of the piano now, or have moved the slider, so that one that repeats itself does so only once. */
+    private val once = mutableSetOf<Button>()
 
     /** There is something that needs the keys itself. */
     private val busy get() = showKeys || screen.asks || (pages.browser?.holds ?: 0) > 0
@@ -164,7 +165,7 @@ class Controls(private val screen: PhoneScreenState, private val pages: Pages) {
     fun key(event: KeyEvent, command: Boolean): Boolean {
         // Letting go is always for the phone, wherever the focus went meanwhile.
         if (event.type != KeyEventType.KeyDown) {
-            notes.remove(event.key)
+            once.remove(event.key)
             return keyboard.handle(event)
         }
         if (busy) return false
@@ -189,6 +190,10 @@ class Controls(private val screen: PhoneScreenState, private val pages: Pages) {
             return true
         }
         if (pages.page != Page.Running) return false
+        if (event.key == Button.F5 && screen.phone.model.slides) {
+            if (once.add(event.key)) screen.keypad.slide(!screen.phone.status.open)
+            return true
+        }
         if (event.key == Button.Escape && (screen.covered || inPanel)) {
             if (screen.covered) openPanel(false)
             toPhone()
@@ -198,7 +203,7 @@ class Controls(private val screen: PhoneScreenState, private val pages: Pages) {
         // While the piano is on, the letters c d e f g a b are the notes of its octave.
         val letter = event.utf16CodePoint.toChar().lowercaseChar()
         if (screen.piano && state.awake && reachPhone && letter in "cdefgab") {
-            if (notes.add(event.key)) screen.pianoPad.play(letter.toString())
+            if (once.add(event.key)) screen.pianoPad.play(letter.toString())
             return true
         }
         return reachPhone && keyboard.handle(event)
@@ -230,7 +235,7 @@ class Controls(private val screen: PhoneScreenState, private val pages: Pages) {
     }
 
     fun releaseAll() {
-        notes.clear()
+        once.clear()
         keyboard.releaseAll()
         pad.releaseAll()
     }
@@ -280,6 +285,8 @@ fun KeyboardDialog(models: List<Model>, snapshots: Boolean, close: () -> Unit) {
                         Keys("Left and right selection key", "Q _, E _or Backspace")
                         Keys("Call", "C")
                         if (Key.VOLUME_UP in model.keys) Keys("Volume", "PgUp PgDn")
+                        if (Key.CAMERA in model.keys) Keys("Camera", "K")
+                        if (model.slides) Keys("Open or close the phone", "F5")
                         if (Key.PLAY in model.keys) Keys("Music: back, play, forward", ", P .")
                         Keys(if (Key.POWER in model.keys) "End" else "End. Hold to switch the phone off", "Esc")
                     } else {

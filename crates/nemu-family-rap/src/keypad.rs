@@ -168,6 +168,10 @@ impl KeypadState {
         self.update_irq(intc);
     }
 
+    pub(crate) fn is_open(&self) -> bool {
+        self.entry(OPEN) != 0
+    }
+
     /// The FM radio wants something, or not any more.
     pub(crate) fn set_tuner(&mut self, low: bool, intc: &mut IntcState) {
         if self.tuner.1 != low {

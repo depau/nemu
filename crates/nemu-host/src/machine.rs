@@ -187,6 +187,20 @@ impl AnyMachine {
     }
 
     /// Has it room for another packet?
+    /// A slide phone is open. `None` for the others.
+    pub fn slider(&self) -> Option<bool> {
+        match self {
+            Rap(m) => m.slider(),
+            Dct3(_) => None,
+        }
+    }
+
+    pub fn set_slider(&mut self, open: bool) {
+        if let Rap(m) = self {
+            m.set_slider(open);
+        }
+    }
+
     fn has_packet_room(&self) -> bool {
         match self {
             Rap(m) => m.has_packet_room(),

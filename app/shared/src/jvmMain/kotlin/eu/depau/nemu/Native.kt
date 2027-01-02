@@ -317,6 +317,9 @@ internal object Native {
      */
     external fun plugCable(phone: Long, end: Int, address: String?)
 
+    /** Open a slide phone, or close it, also while it is off or paused. [Numbers.OPEN] says how it is; at first it is open. */
+    external fun slide(phone: Long, open: Boolean)
+
     /**
      * Switch the serial port of a phone on or off, only when the user asks for it. It stays on during a
      * restart. With it on, `serial` in [texts] says where its cable ends on this computer: a terminal that

@@ -18,7 +18,7 @@ Nemu's data folder. `Skin.kt` reads and checks both.
 
 | field | content |
 |---|---|
-| `format` | Version of this format, 1. nemu refuses a higher one and ignores fields that it does not know. |
+| `format` | Version of this format: 1, or 2 for a [slide phone](#slide-phones). nemu refuses a higher one and ignores fields that it does not know. |
 | `id` | `a-z 0-9 . _ -`, a letter first. The same id again replaces an added skin; the id of a built-in one is refused. |
 | `version`, `author` | Shown as written. |
 | `name` | Shown as written, and the same everywhere. Begin with the phone, without "Nokia", then what is special about the skin: `2700 classic Onyx Black`. Skins of several phones can stand in one list. For a skin that fits several models, name the series. Up to about 25 characters stay on one line. |
@@ -27,12 +27,29 @@ Nemu's data folder. `Skin.kt` reads and checks both.
 | `size` | Width and height of the front, in skin units. |
 | `screen` | The area of the LCD. All areas are `[x, y, width, height]` in skin units, inside the front. |
 | `layers` | `idle`; `overlay`, drawn over the LCD; `pressed`, drawn over everything, clipped to a held key. Each has a `file` and may have an `area`; without one it fills the front. Only `idle` is needed. |
-| `keys` | The touch area of each key by its name: `soft_left`, `soft_right`, `call`, `end`, `up`, `down`, `left`, `right`, `centre`, `0` to `9`, `star`, `hash`. |
+| `keys` | The touch area of each key by its name: `soft_left`, `soft_right`, `call`, `end`, `up`, `down`, `left`, `right`, `centre`, `0` to `9`, `star`, `hash`. Keys at the edges, such as `power`, `volume_up` and `camera`, can be missing. |
 | `optional` | Keys that the skin leaves out on purpose. For the RM-561 only `end` can be one. |
 
 Pictures may have any resolution up to 4096 pixels a side. Here they have 2
 pixels per unit: `idle.png` is the whole front, `pressed.png` the same with every
 key lit, `glare.png` only `screen_glare`, cropped to its area.
+
+### Slide phones
+
+Format 2 is for a phone that is slid open and closed. It has both states, each complete. `size`, `screen`, `layers` and `keys`
+do not stand at the top level, but in `states.open` and in `states.closed`, with their own pictures:
+
+```json
+{"format": 2, "id": "…", "name": "…", "models": ["RM-146"],
+ "states": {"open":   {"size": [482, 1314], "screen": […], "layers": {"idle": {"file": "open-idle.png"}}, "keys": {…}},
+            "closed": {"size": [482, 924],  "screen": […], "layers": {"idle": {"file": "closed-idle.png"}}, "keys": {…}}}}
+```
+
+- The keys that the slider covers are left out of `closed`. The open phone has all keys.
+- Each state fills the space that the app has. The app shows the state that the emulated phone is in.
+- Both pictures have the upper part at the top, and it has the size of the closed phone. Where it has no key and no display,
+  a finger can pull it up or down.
+- A skin of format 1 also works for such a phone, but always looks the same.
 
 A second face, large keys, is a layout in the app and not a package. It
 fits every display, and it is what the app shows when a skin cannot be loaded.
@@ -41,7 +58,7 @@ fits every display, and it is what the app shows when a skin cannot be loaded.
 fill the viewBox from 0,0), `screen`, `screen_glare`, and every `key_*` without
 its prefix, except `key_dpad`. That is the bounding box of a whole group, so the
 artwork of a key must stay inside its touch region. Otherwise the region in the
-app grows.
+app grows. For a slide phone it gets the drawing of the closed one too.
 
 ## Geometry
 

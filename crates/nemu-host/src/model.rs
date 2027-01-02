@@ -202,6 +202,7 @@ pub(crate) fn can(model: &Model) -> Vec<&'static str> {
         ("settingsMessage", model.takes_settings()),
         ("charger", true),
         ("headset", matches!(&model.board, Board::Rap(b) if b.headset)),
+        ("slider", matches!(&model.board, Board::Rap(b) if b.slides())), // the keys below it only work while it is open
         ("signal", matches!(model.board, Board::Rap(_))), // and the temperature of the battery
         ("serial", matches!(model.board, Board::Dct3(_))), // its service cable, over FBUS
         ("composer", matches!(&model.board, Board::Dct3(b) if b.composer())),

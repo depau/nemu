@@ -21,15 +21,16 @@ val BUILT_IN_SKINS = mapOf(
     "RM-561" to listOf("eu.depau.nemu.rm561-onyx"),
     "RM-495" to listOf("eu.depau.nemu.rm495-red"),
     "RM-303" to listOf("eu.depau.nemu.rm303-red"),
+    "RM-146" to listOf("eu.depau.nemu.rm146-red"),
     "NHM-5" to listOf("eu.depau.nemu.nhm5-blue", "eu.depau.nemu.nhm5-red"),
     "NHM-2" to listOf("eu.depau.nemu.nhm2-blue"),
     "NHM-6" to listOf("eu.depau.nemu.nhm6-silver"),
     "NSM-3" to listOf("eu.depau.nemu.nsm3-blue"),
 )
-private const val FORMAT = 1
+private const val FORMAT = 2
 
 /** They are on the edges of a phone, so a picture of its front can do without them. */
-private val EDGE_KEYS = setOf(Key.POWER, Key.VOLUME_UP, Key.VOLUME_DOWN, Key.REWIND, Key.PLAY, Key.FORWARD)
+private val EDGE_KEYS = setOf(Key.POWER, Key.VOLUME_UP, Key.VOLUME_DOWN, Key.REWIND, Key.PLAY, Key.FORWARD, Key.CAMERA)
 
 /** A skin package: a manifest, skin.json, and its pictures. The format is described in
  *  docs/design/README.md. */
@@ -48,17 +49,22 @@ class Skin(
     /** The light of the keys, over all others. */
     val lit: Layer?,
     val keys: Map<Key, Rect>,
+    /** A slide phone while it is closed; then this is the open one. Null if the skin does not show it. */
+    val closed: Skin? = null,
 ) {
     val builtIn get() = BUILT_IN_SKINS.values.any { id in it }
 
     /** The picture in `file` fills `area`. */
     class Layer(val file: String, val area: Rect)
 
-    val layers get() = listOfNotNull(idle, pressed, overlay, lit)
+    val layers: List<Layer> get() = listOfNotNull(idle, pressed, overlay, lit) + closed?.layers.orEmpty()
 }
 
 /** A skin with its pictures decoded, ready to draw. */
-class LoadedSkin(val skin: Skin, val idle: ImageBitmap, val pressed: ImageBitmap?, val overlay: ImageBitmap?, val lit: ImageBitmap?)
+class LoadedSkin(
+    val skin: Skin, val idle: ImageBitmap, val pressed: ImageBitmap?, val overlay: ImageBitmap?, val lit: ImageBitmap?,
+    val closed: LoadedSkin? = null,
+)
 
 /** A skin that the user wants to add. */
 class SkinCandidate(
@@ -104,46 +110,60 @@ fun readManifest(text: String, model: Model): Pair<Skin?, List<String>> {
         .replace(Regex("\\s+"), " ").trim().let { if (it.length > 60) it.take(60) + "…" else it }
 
     val name = text("name").ifEmpty { "This skin" }
-    if (((json["format"] as? JsonPrimitive)?.intOrNull ?: (FORMAT + 1)) > FORMAT)
+    val format = (json["format"] as? JsonPrimitive)?.intOrNull ?: (FORMAT + 1)
+    if (format > FORMAT)
         return null to listOf("$name needs a newer version of Nemu.") // nothing else is certain
 
     val bad = mutableListOf<String>()
     val id = text("id")
     if (!Regex("[a-z][a-z0-9._-]{0,99}").matches(id) || id == LARGE_KEYS) bad += "id"
-    val (width, height) = json["size"].numbers(2) ?: listOf(0f, 0f)
-    if (!(width > 0 && height > 0 && width <= 1e5 && height <= 1e5)) bad += "size"
-    val front = Rect(0f, 0f, width, height)
-    val screen = json["screen"].area(front)
-    if (screen == null) bad += "screen"
-    val layers = json["layers"] as? JsonObject
-    fun layer(name: String): Skin.Layer? {
-        val layer = layers?.get(name) as? JsonObject ?: return null
-        val file = (layer["file"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-        val area = if ("area" in layer) layer["area"].area(front) else front
-        // Only a name, never a path.
-        if (area == null || file == "skin.json" || !Regex("[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}").matches(file)) {
-            bad += name
-            return null
-        }
-        return Skin.Layer(file, area)
-    }
-    val idle = layer("idle")
-    if (idle == null && "idle" !in bad) bad += "idle"
-    val pressed = layer("pressed")
-    val overlay = layer("overlay")
-    val lit = layer("lit")
+    val missing = mutableListOf<Key>()
+    val leftOut = (json["optional"] as? JsonArray)?.any { (it as? JsonPrimitive)?.contentOrNull == Key.END.id } == true
 
-    val areas = json["keys"] as? JsonObject
-    val endLeftOut = (json["optional"] as? JsonArray)?.any { (it as? JsonPrimitive)?.contentOrNull == Key.END.id } == true
-    val missing = mutableListOf<String>()
-    val keys = buildMap {
-        for (key in model.keys.keys) {
-            val value = areas?.get(key.id)
-            val area = value.area(front)
-            if (area != null) put(key, area)
-            else if (value != null) bad += "keys.${key.id}"
-            else if (key !in EDGE_KEYS && (key != Key.END || !endLeftOut)) missing += key.label.replaceFirstChar(Char::lowercase)
+    /** The phone as it is described in [json]; [state] stands before the names of its fields if they are wrong. */
+    fun front(json: JsonObject, state: String, closed: Skin?): Skin? {
+        val (width, height) = json["size"].numbers(2) ?: listOf(0f, 0f)
+        if (!(width > 0 && height > 0 && width <= 1e5 && height <= 1e5)) bad += "${state}size"
+        val front = Rect(0f, 0f, width, height)
+        val screen = json["screen"].area(front)
+        if (screen == null) bad += "${state}screen"
+        val layers = json["layers"] as? JsonObject
+        fun layer(name: String): Skin.Layer? {
+            val layer = layers?.get(name) as? JsonObject ?: return null
+            val file = (layer["file"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val area = if ("area" in layer) layer["area"].area(front) else front
+            // Only a name, never a path.
+            if (area == null || file == "skin.json" || !Regex("[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}").matches(file)) {
+                bad += state + name
+                return null
+            }
+            return Skin.Layer(file, area)
         }
+        val idle = layer("idle")
+        if (idle == null && "${state}idle" !in bad) bad += "${state}idle"
+        val pressed = layer("pressed")
+        val overlay = layer("overlay")
+        val lit = layer("lit")
+
+        val areas = json["keys"] as? JsonObject
+        missing.clear() // what a closed phone covers counts when it is open
+        val keys = buildMap {
+            for (key in model.keys.keys) {
+                val value = areas?.get(key.id)
+                val area = value.area(front)
+                if (area != null) put(key, area)
+                else if (value != null) bad += "${state}keys.${key.id}"
+                else if (key !in EDGE_KEYS && (key != Key.END || !leftOut)) missing += key
+            }
+        }
+        if (idle == null || screen == null) return null
+        return Skin(id, name, text("author"), text("license"), text("version"), front.size, screen, idle, pressed, overlay, lit, keys, closed)
+    }
+    val states = json["states"] as? JsonObject
+    val skin = if (format < 2) front(json, "", null) else {
+        fun state(name: String, closed: Skin?) = (states?.get(name) as? JsonObject)?.let { front(it, "$name.", closed) }
+            .also { if (states?.get(name) !is JsonObject) bad += "states.$name" }
+        state("open", state("closed", null))
     }
 
     val problems = mutableListOf<String>()
@@ -153,12 +173,10 @@ fun readManifest(text: String, model: Model): Pair<Skin?, List<String>> {
         models.isEmpty() -> problems += "$name does not say which phone it is for."
         model.id !in models -> problems += "$name is for ${models.joinToString()}, which Nemu does not support."
         // The keys of a phone that Nemu does not know are not known either.
-        missing.isNotEmpty() -> problems += "$name has no area for: ${missing.joinToString()}. " +
+        missing.isNotEmpty() -> problems += "$name has no area for: ${missing.joinToString { it.label.replaceFirstChar(Char::lowercase) }}. " +
             "The ${model.name} cannot be used without ${if (missing.size == 1) "it" else "them"}."
     }
-    if (problems.isNotEmpty() || idle == null || screen == null) return null to problems
-    return Skin(id, name, text("author"), text("license"), text("version"), front.size, screen, idle, pressed,
-        overlay, lit, keys) to emptyList()
+    return skin.takeIf { problems.isEmpty() } to problems
 }
 
 private fun JsonElement?.numbers(count: Int): List<Float>? =

@@ -119,6 +119,8 @@ pub struct Status {
     pub brightness: u8,
     /// The keypad's backlight, independent of the display on a RAP phone.
     pub key_light: bool,
+    /// A slide phone is open, see [`Phone::slide`]. True for the others.
+    pub open: bool,
     /// Of the processor, in percent of a real phone, over the last second.
     pub speed: u32,
     /// Of the phone's clock, the same way. Below 100, time runs slow for the phone.
@@ -573,6 +575,7 @@ impl Phone {
             pictures: 0,
             composer: false,
             net_monitor: None,
+            open: true,
             texts: 0,
             failed_saves: 0,
             error: None,
@@ -906,6 +909,11 @@ impl Phone {
     /// if that did not work.
     pub fn switch_serial(&self, on: bool) {
         self.order(Order::Serial(on));
+    }
+
+    /// Open a slide phone, or close it, also while it is off or paused. It is open at first.
+    pub fn slide(&self, open: bool) {
+        self.shared.update(|s| s.open = open);
     }
 
     fn send(&self, request: Request, part: Option<Part>, id: u64) -> u64 {
@@ -1963,6 +1971,12 @@ impl Runner {
                 }
             }
             let machine = &mut phone.machine;
+            if let Some(open) = machine.slider() {
+                let wanted = self.shared.status.lock().unwrap().open;
+                if open != wanted {
+                    machine.set_slider(wanted);
+                }
+            }
             let device = Shown::now(&self.shared.chosen.lock().unwrap());
             if device != shown {
                 shown = device;

@@ -12,15 +12,15 @@ import kotlinx.coroutines.flow.emptyFlow
 
 private val MUSIC_KEYS = setOf(Key.REWIND, Key.PLAY, Key.FORWARD)
 
-val RM561 = Model("RM-561", "Nokia 2700 classic", 240, 320, (Key.entries - Key.MENU - Key.CLEAR - Key.POWER - Key.VOLUME_UP - Key.VOLUME_DOWN - MUSIC_KEYS).associateWith { it.ordinal },
+val RM561 = Model("RM-561", "Nokia 2700 classic", 240, 320, (Key.entries - Key.MENU - Key.CLEAR - Key.POWER - Key.VOLUME_UP - Key.VOLUME_DOWN - Key.CAMERA - MUSIC_KEYS).associateWith { it.ordinal },
     listOf(Firmware("a", "9.98", "mh_black")), setOf("imei", "bluetooth", "serial", "longSerial"),
     listOf(Part("Program", ".mcusw"), Part("Content", ".image_…")), listOf(Link("Firmware collection", "archive.org", "https://archive.org/x")), can = setOf("card", "cable", "bluetooth", "fakeSim", "fakeNetwork", "internet", "settingsMessage", "charger", "signal"),
     battery = BatteryLimits(2580..5250, 3299, 3299, 30))
 
-val NHM5 = Model("NHM-5", "Nokia 3310", 84, 48, (Key.entries - setOf(Key.LEFT, Key.RIGHT, Key.CENTRE, Key.SOFT_LEFT, Key.SOFT_RIGHT, Key.CALL, Key.VOLUME_UP, Key.VOLUME_DOWN) - MUSIC_KEYS).associateWith { it.ordinal },
+val NHM5 = Model("NHM-5", "Nokia 3310", 84, 48, (Key.entries - setOf(Key.LEFT, Key.RIGHT, Key.CENTRE, Key.SOFT_LEFT, Key.SOFT_RIGHT, Key.CALL, Key.VOLUME_UP, Key.VOLUME_DOWN) - Key.CAMERA - MUSIC_KEYS).associateWith { it.ordinal },
     can = setOf("serial", "composer", "tunes", "netMonitor", "snapshots"), battery = BatteryLimits(140..6500, 3100, 3200, 480))
 
-val NHM2 = Model("NHM-2", "Nokia 3410", 96, 64, (Key.entries - setOf(Key.LEFT, Key.RIGHT, Key.CENTRE, Key.SOFT_LEFT, Key.SOFT_RIGHT, Key.CALL, Key.VOLUME_UP, Key.VOLUME_DOWN) - MUSIC_KEYS).associateWith { it.ordinal },
+val NHM2 = Model("NHM-2", "Nokia 3410", 96, 64, (Key.entries - setOf(Key.LEFT, Key.RIGHT, Key.CENTRE, Key.SOFT_LEFT, Key.SOFT_RIGHT, Key.CALL, Key.VOLUME_UP, Key.VOLUME_DOWN) - Key.CAMERA - MUSIC_KEYS).associateWith { it.ordinal },
     can = setOf("serial", "composer", "tunes", "snapshots", "apps"), battery = BatteryLimits(140..6500, 3100, 3200, 480))
 
 /** Nemu's own stations, as the host knows them. */
@@ -51,6 +51,10 @@ class FakePhone(state: PhoneState = PhoneState.RUNNING, override val model: Mode
     override fun savedAgo() = "12 min ago"
     override fun lost() = "Everything since 14:20 today is lost."
     override fun key(key: Key, down: Boolean) { log += (if (down) "+" else "-") + key.id }
+    override fun slide(open: Boolean) {
+        log += if (open) "open" else "close"
+        status = status.copy(open = open)
+    }
     override fun start() { log += "start" }
     override fun resetImeiAndStart() { log += "reset" }
     override fun pause(paused: Boolean) {

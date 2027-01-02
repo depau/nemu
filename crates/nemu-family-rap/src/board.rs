@@ -544,6 +544,10 @@ impl Board {
         self.card_on_bank_0.unwrap_or(0) | self.plug
     }
 
+    pub fn slides(&self) -> bool {
+        self.slider.is_some()
+    }
+
     pub fn card_slot(&self) -> bool {
         self.matrix.card.or(self.card_on_bank_0).is_some()
     }
