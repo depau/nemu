@@ -212,8 +212,11 @@ class NemuApp : Application() {
         }
     }
 
-    /** Start a phone and show it, beside the others that are on. */
-    suspend fun start(entry: Entry) {
+    private val starting = Mutex()
+
+    /** Start a phone and show it, beside the others that are on. One at a time: Android can bring back the old window of
+     *  a phone and tell it to start in the same moment, and then both ask for it. */
+    suspend fun start(entry: Entry) = starting.withLock {
         var open = opened(entry.id)
         if (open == null) {
             lateinit var device: AndroidDevice

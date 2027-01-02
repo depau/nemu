@@ -86,6 +86,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 internal val mac = System.getProperty("os.name").startsWith("Mac")
@@ -364,8 +366,10 @@ internal class Desk(private val data: File, on: CoroutineContext = Dispatchers.M
         last?.front() ?: home()
     }
 
-    /** Show the window of a phone, and [start] the phone if it is off. */
-    suspend fun show(entry: Entry, start: Boolean) {
+    private val showing = Mutex()
+
+    /** Show the window of a phone, and [start] the phone if it is off. One at a time, also after a double click. */
+    suspend fun show(entry: Entry, start: Boolean) = showing.withLock {
         val window = windows.find { it.phone.id == entry.id }?.also { it.front() }
             ?: PhoneWindow(phones.open(entry, ::NativeSound), this).also(windows::add)
         if (start && !window.phone.status.state.on) window.phone.start()
