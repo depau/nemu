@@ -85,7 +85,7 @@ class Model(
     val links: List<Link> = emptyList(),
     /** The shape of one pixel, width to height. */
     val pixel: Float = 1f,
-    /** What else it has: "card", "cable", "bluetooth", "slider", "composer", "tunes", "fakeSim", "fakeNetwork", "snapshots". */
+    /** What else it has: "card", "cable", "bluetooth", "slider", "composer", "fakeSim", "fakeNetwork", "snapshots". */
     val can: Set<String> = emptySet(),
     /** Nemu has a model file for it. If not, it is there because of the user's. */
     val builtIn: Boolean = true,

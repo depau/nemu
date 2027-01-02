@@ -17,8 +17,7 @@ const notes = {
   sound: 'Both sides hear each other. Tried with the 3310 and the 2700c, and not yet with a real microphone.',
   pictures: 'Small black and white pictures on the monochrome phones, photos (MMS) on Series 40. For photos, save the settings that Nemu sends to the phone.',
   receive: 'Receiving works. Sending was not tried.',
-  tunes: 'The piano presses the keys of the composer. The 8210 has no composer and gets tunes as messages.',
-  offer: 'You cannot choose these phones in Nemu’s piano yet.',
+  tunes: 'The piano presses the keys of the composer. The 8210 and the Series 40 phones have none, so they get tunes as messages. Series 40 only in the nightly builds yet.',
   socket: 'The real phone takes one. Nemu does not have that yet.',
   lights: 'The music keys have a light of their own on the real phone. In Nemu they light up with the others.',
   rest: 'The alarm rings as long as the phone runs. When Nemu lets the phone sleep in the background, it stays silent.',
@@ -76,10 +75,10 @@ const groups = [
     { id: 'texts', name: 'Texts', start: true, note: 'near', yes: 'nsm3 nhm5 nhm6 nhm2 rm146 rm217 rm303 rm495 rm561' },
     // tests pictures_and_tunes_come_in, a_picture_message_…; releases 0.2.0 and 0.5.0; 2026-12-28-multimedia-messages.md
     { id: 'pictures', name: 'Picture messages', start: true, note: 'pictures', yes: 'nsm3 nhm5 nhm6 nhm2 rm217 rm303 rm561', part: [['rm146 rm495', 'receive']] },
-    // `tunes` and `composer` in model.rs; tests composer.rs, nhm2.rs, nhm6.rs, nsm3.rs
-    { id: 'tunes', name: 'Ringing tones that you play on Nemu’s piano', start: true, note: 'tunes', yes: 'nsm3 nhm5 nhm6 nhm2', no: [['s40', 'offer']] },
+    // `composer` in model.rs; tests composer.rs, nhm2.rs, nhm6.rs, nsm3.rs; 2026-12-28-text-messages.md for Series 40
+    { id: 'tunes', name: 'Ringing tones that you play on Nemu’s piano', start: true, note: 'tunes', yes: 'nsm3 nhm5 nhm6 nhm2 rm146 rm217 rm303 rm495 rm561' },
     // tests of nhm2, nhm6, nsm3; docs/os/dct3/08-software.md; 2026-12-28-text-messages.md: a tune of a 3310 in the 2700 classic
-    { id: 'toned', name: 'Ringing tones from another phone', yes: 'nsm3 nhm5 nhm6 nhm2 rm561', untried: 'rm146 rm217 rm303 rm495' },
+    { id: 'toned', name: 'Ringing tones from another phone', yes: 'nsm3 nhm5 nhm6 nhm2 rm146 rm217 rm303 rm495 rm561' },
   ]],
   ['Sound and camera', [
     { id: 'tones', name: 'Ringing and key tones', yes: 'nsm3 nhm5 nhm6 nhm2 rm146 rm217 rm303 rm495 rm561' },

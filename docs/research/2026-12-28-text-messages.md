@@ -19,6 +19,9 @@ New and erased 2700s use [Nemu's own SIM card](2026-12-28-rm561-sim.md): Contact
 | a text of 300 letters, 2700 to 6368 and back | one message, complete |
 | a tune that a 3310 composed, into the 2700 | "Tone received", saved as `A.nrt`, it plays |
 | a tune made by Nemu from RTTTL, a text, a picture message | arrive, about 3 s each |
+| a tune made by Nemu, into the 2700, 5130, 5300, 5310 and 6300 (2027-01-02) | "Tone received", saved in "Received files", it plays, and rings as the ringing tone \[H\] |
+| three tunes one after the other, into the same five | "3 files received" |
+| a tune of 200 notes in three messages, into the same five | arrives whole, but they play only about the first 100 notes \[M\]. 50, as many as the piano writes, play to the end |
 
 A part of a picture whose other parts had come before a restart was refused with cause 111 and dropped.
 

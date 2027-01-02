@@ -18,10 +18,10 @@ val RM561 = Model("RM-561", "Nokia 2700 classic", 240, 320, (Key.entries - Key.M
     battery = BatteryLimits(2580..5250, 3299, 3299, 30))
 
 val NHM5 = Model("NHM-5", "Nokia 3310", 84, 48, (Key.entries - setOf(Key.LEFT, Key.RIGHT, Key.CENTRE, Key.SOFT_LEFT, Key.SOFT_RIGHT, Key.CALL, Key.VOLUME_UP, Key.VOLUME_DOWN) - Key.CAMERA - MUSIC_KEYS).associateWith { it.ordinal },
-    can = setOf("serial", "composer", "tunes", "netMonitor", "snapshots"), battery = BatteryLimits(140..6500, 3100, 3200, 480))
+    can = setOf("serial", "composer", "netMonitor", "snapshots"), battery = BatteryLimits(140..6500, 3100, 3200, 480))
 
 val NHM2 = Model("NHM-2", "Nokia 3410", 96, 64, (Key.entries - setOf(Key.LEFT, Key.RIGHT, Key.CENTRE, Key.SOFT_LEFT, Key.SOFT_RIGHT, Key.CALL, Key.VOLUME_UP, Key.VOLUME_DOWN) - Key.CAMERA - MUSIC_KEYS).associateWith { it.ordinal },
-    can = setOf("serial", "composer", "tunes", "snapshots", "apps"), battery = BatteryLimits(140..6500, 3100, 3200, 480))
+    can = setOf("serial", "composer", "snapshots", "apps"), battery = BatteryLimits(140..6500, 3100, 3200, 480))
 
 /** Nemu's own stations, as the host knows them. */
 val nemuStations = listOf(

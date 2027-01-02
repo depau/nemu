@@ -42,12 +42,11 @@ class TunePageTest {
         onNodeWithText("4 of 50 notes").assertIsDisplayed()
         onNodeWithContentDescription("e, octave 1, dotted quarter").assertIsDisplayed()
         onNodeWithText("Send to a phone").performClick()
-        onNodeWithText("Other phone").assertDoesNotExist()
-        onNodeWithText("Arrives when it starts").assertIsDisplayed()
-        onNodeWithText("Nokia 3310").performClick()
+        onNodeWithText("Nokia 3310").assertIsDisplayed()
+        onNodeWithText("Other phone").performClick() // a 2700: Series 40 takes tunes, too
         waitForIdle()
-        assertEquals(listOf("tune to old: New tune:d=4,o=5,b=112:4c5,4d#5,4e5.,4p"), store.log)
-        onNodeWithText("Sent to Nokia 3310").assertIsDisplayed()
+        assertEquals(listOf("tune to other: New tune:d=4,o=5,b=112:4c5,4d#5,4e5.,4p"), store.log)
+        onNodeWithText("Sent to Other phone").assertIsDisplayed()
         assertEquals(pages.tune.tune, TuneDraft(preferences).tune)
     }
 
