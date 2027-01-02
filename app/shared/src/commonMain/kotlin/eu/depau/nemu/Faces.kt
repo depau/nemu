@@ -200,10 +200,9 @@ private fun Modifier.keySemantics(key: Key, keypad: Keypad): Modifier {
 /** The phone: a skin with the live display in its window. `sign` is laid over the display. [sharp]: see [sharpDisplay]. */
 @Composable
 fun SkinFace(
-    face: LoadedSkin, phone: Phone, keypad: Keypad, onDown: () -> Unit, modifier: Modifier = Modifier, sharp: Boolean = false,
+    loaded: LoadedSkin, phone: Phone, keypad: Keypad, onDown: () -> Unit, modifier: Modifier = Modifier, sharp: Boolean = false,
     sign: @Composable BoxScope.() -> Unit,
 ) {
-    val loaded = face.closed?.takeIf { !phone.status.open } ?: face
     val skin = loaded.skin
     val model = phone.model.takeIf { sharp }
     val keyAt = remember(skin, model) {
@@ -213,11 +212,11 @@ fun SkinFace(
         }
     }
     // All of the phone but its keys and its display. What is below the closed one is the lower part.
-    val upper = remember(face, skin, model) {
+    val upper = remember(skin, model) {
         { at: Offset, area: IntSize ->
             val fit = Fit(skin, area, model)
             val on = (at - fit.corner) / fit.scale
-            val height = (face.skin.closed ?: skin).size.height
+            val height = (skin.closed ?: skin).size.height
             Rect(0f, 0f, skin.size.width, height).contains(on) && !skin.screen.contains(on) && skin.keyAt(on) == null
         }
     }
