@@ -39,7 +39,7 @@
         { "id": "magpie", "name": "Magpie", "size": 57229, "source": "https://upload.wikimedia.org/wikipedia/commons/2/20/Magpie_bird.jpg", "file": "Magpie_bird.jpg", "licence": "CC BY 4.0; TechyLibrarian; unchanged; https://creativecommons.org/licenses/by/4.0/ ; https://commons.wikimedia.org/wiki/File:Magpie_bird.jpg" },
         { "id": "blueberry", "name": "Blueberry", "size": 7220, "source": "https://upload.wikimedia.org/wikipedia/commons/1/19/Blueberry.jpg", "file": "Blueberry.jpg", "licence": "Public domain; Famest; https://commons.wikimedia.org/wiki/File:Blueberry.jpg" },
         { "id": "panda", "name": "Panda", "size": 135645, "source": "https://upload.wikimedia.org/wikipedia/commons/b/b0/Panda.jpg", "file": "Panda.jpg", "licence": "CC BY 2.0; Hobbes vs Boyle (Harald, Flickr haarald); unchanged; https://creativecommons.org/licenses/by/2.0/ ; https://commons.wikimedia.org/wiki/File:Panda.jpg" },
-        { "id": "red-fox", "name": "Red Fox", "size": 57857, "source": "https://upload.wikimedia.org/wikipedia/commons/0/0c/RedFox.jpg", "file": "RedFox.jpg", "licence": "CC BY-SA 4.0; Panchenko o; unchanged; https://creativecommons.org/licenses/by-sa/4.0/ ; https://commons.wikimedia.org/wiki/File:RedFox.jpg" }
+        { "id": "red-fox", "name": "Red Fox", "size": 43524, "source": "https://upload.wikimedia.org/wikipedia/commons/d/d5/Vulpes_vulpes_sitting.jpg", "file": "RedFox.jpg", "licence": "Public domain; National Park Service; https://commons.wikimedia.org/wiki/File:Vulpes_vulpes_sitting.jpg" }
       ]
     },
     "RM-495": {
