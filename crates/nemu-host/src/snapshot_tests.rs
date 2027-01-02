@@ -28,6 +28,15 @@ pub(in crate::phone) struct OwnerState {
 /// Its model is the last thing that a start asks for before it loads the phone: a test can hold it up there.
 struct TestOwner(Arc<OwnerState>);
 
+impl OwnerState {
+    /// The settings after this change.
+    pub(in crate::phone) fn switch(&self, change: impl FnOnce(&mut Settings)) -> Settings {
+        let mut settings = self.settings.lock().unwrap();
+        change(&mut settings);
+        settings.clone()
+    }
+}
+
 impl Owner for TestOwner {
     fn settings(&self) -> Result<Settings, String> { Ok(self.0.settings.lock().unwrap().clone()) }
     fn boots(&self) -> Result<Settings, String> { self.settings() }
@@ -52,7 +61,7 @@ impl Owner for TestOwner {
     fn number(&self) -> Option<String> { self.0.number.lock().unwrap().clone() }
 }
 
-pub(super) fn inspect<T: Send + 'static>(phone: &Phone, inspect: impl FnOnce(&mut Machine) -> T + Send + 'static) -> T {
+pub(in crate::phone) fn inspect<T: Send + 'static>(phone: &Phone, inspect: impl FnOnce(&mut Machine) -> T + Send + 'static) -> T {
     let (done, result) = mpsc::channel();
     phone.order(Order::Inspect(Box::new(move |machine| { let _ = done.send(inspect(machine)); })));
     result.recv_timeout(PATIENCE).expect("the runner answers")

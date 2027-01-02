@@ -77,3 +77,44 @@ fn a_snapshot_does_not_hold_the_power_key() {
     thread::sleep(Duration::from_secs(2));
     assert_ne!(columns(&phone), held);
 }
+
+/// Whatever its user switches meanwhile, it goes off, without a banner, and starts with what was switched last.
+fn goes_off_while_its_user_switches(code: &str, firmware: PathBuf) {
+    if !firmware.exists() { return println!("skipped: retail firmware not present"); }
+    let temp = Temp::new(&format!("host-shut-down-switches-{code}"));
+    let (phone, owner) = open_new(code, firmware, &temp.0);
+    until(&phone, "it starts", |s| s.state.awake());
+    let model = crate::model::known(code).unwrap();
+    let switch = |on: bool, sim: bool| {
+        let wanted = owner.switch(|s| (s.fake_network, s.internet, s.fake_sim) = (on, on, sim));
+        phone.compare(&wanted, Some(&model));
+    };
+    switch(true, true);
+    phone.shut_down(true);
+    until(&phone, "it says so", |s| s.shuts_down == Some(true));
+    for i in 0.. {
+        if phone.with_status(|s| s.shuts_down.is_none()) { break; }
+        assert!(i < 3000, "it goes off: {:?}", phone.status());
+        switch(i % 2 == 1, i % 4 < 2);
+        phone.send_settings();
+        assert!(phone.with_status(|s| !s.needs_restart || s.shuts_down.is_none()), "no banner");
+        thread::sleep(Duration::from_millis(100));
+    }
+    switch(true, true);
+    until(&phone, "it has started again", |s| s.state.awake());
+    assert!(phone.with_status(|s| !s.off_by_itself && s.notice.is_none() && s.crash.is_none()));
+    let (has, online) = super::snapshot::tests::inspect(&phone, |p| (p.machine.has_network(), p.internet().is_on()));
+    assert!(online, "what was switched last");
+    // if it started just when the card was out, that waits for the next start
+    assert_ne!(has, phone.with_status(|s| s.needs_restart));
+}
+
+#[test]
+fn a_2700_goes_off_while_its_user_switches() {
+    goes_off_while_its_user_switches("RM-561", rm561_firmware());
+}
+
+#[test]
+fn a_3410_goes_off_while_its_user_switches() {
+    goes_off_while_its_user_switches("NHM-2", Path::new(env!("CARGO_MANIFEST_DIR")).join("../../firmware/nhm2/files"));
+}

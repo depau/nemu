@@ -422,7 +422,7 @@ struct Shared {
 }
 
 impl Shared {
-    /// The banner, if the phone runs with something else than this.
+    /// The banner, if the phone runs with something else than this. One that is on its way out needs no new one.
     fn ask_for_start(&self, settings: &Settings, model: Option<&Model>) {
         let booted = self.booted.lock().unwrap().clone();
         // A choice that was never made leaves the phone's own value in place, which is what it
@@ -432,7 +432,7 @@ impl Shared {
             view.net_monitor = booted.as_ref().and_then(|b| b.0.net_monitor);
         }
         let other = booted.is_some_and(|b| b.0 != view || Some(&*b.1) != model);
-        self.update(|s| s.needs_restart = other && s.state.on());
+        self.update(|s| s.needs_restart = other && s.state.on() && (s.needs_restart || s.shuts_down.is_none()));
     }
 
     fn changed(&self) {
@@ -1364,12 +1364,16 @@ impl Runner {
         }
     }
 
-    /// What the user has switched since the start or the last time, see [`Phone::compare`].
-    fn take_over(&self, phone: &mut Machine, mail: &mut Option<Mail>, offering: &mut bool) {
+    /// What the user has switched since the start or the last time, see [`Phone::compare`]. `stays`: it is not
+    /// switching itself off. Then a message would only be in its way, and comes at the next start.
+    fn take_over(&self, phone: &mut Machine, mail: &mut Option<Mail>, offering: &mut bool, stays: bool) {
         let Some((settings, model)) = self.shared.booted.lock().unwrap().clone() else { return };
         let had = phone.machine.has_network();
         let online = phone.take_over(&settings);
         let has = phone.machine.has_network();
+        if !settings.internet {
+            self.storage.set_offered(false);
+        }
         if had && !has {
             // Its calls have ended, and the settings that were on their way come when it is back.
             if let Some(mail) = mail {
@@ -1377,7 +1381,7 @@ impl Runner {
             }
             *offering = false;
         }
-        if online || has && !had || !settings.internet {
+        if stays && (online || has && !had || !settings.internet) {
             self.offer(phone, &settings, &model);
             *offering = phone.machine.is_sending_settings();
         }
@@ -1768,7 +1772,7 @@ impl Runner {
                 // A snapshot says what the phone has, and that is what was ordered before it.
                 if matches!(order, Ok(Order::Settings | Order::Snapshot(_) | Order::SaveSnapshot(_) | Order::Restore(..))) {
                     let had = phone.machine.has_network();
-                    self.take_over(&mut phone, &mut mail, &mut offering);
+                    self.take_over(&mut phone, &mut mail, &mut offering, shuts_down.is_none());
                     if !had && phone.machine.has_network() {
                         shown = Shown::NEW; // the signal is a good one again, whatever the user chose
                     }
@@ -1813,7 +1817,9 @@ impl Runner {
                     }
                     Ok(Order::SendSettings) => {
                         if self.model.borrow().takes_settings() {
-                            phone.machine.send_settings();
+                            if shuts_down.is_none() {
+                                phone.machine.send_settings();
+                            }
                             self.storage.set_asked(self.model.borrow().wap());
                             // Until they have arrived: the phone may lose its network, or be switched off.
                             self.storage.set_offered(false);
