@@ -119,6 +119,10 @@ The helper chip of the camera answers at address 0x10, where the 2700 has its se
 
 Nemu has a model of this chip, `crates/nemu-family-rap/src/d3300.rs`. Viewfinder, photo and video work with it [H: run].
 
+## Looking away from the channel
+
+About every 30 s the phone leaves its channel for one block of system information, and then goes back. It does so from the packet channel and from the common channel (CCCH). On the common channel it misses a call in that time. Nemu called it just then, took the call for heard, and did not answer when the phone asked for a channel. A download of 204 KB stopped there [H: run, trace of the radio messages]. Now Nemu waits until the phone is back, and the same download ended well twice [H: run].
+
 ## In the phone's storage
 
 The file system lies in blocks of 64 KB, where the 2700 has 128 KB. The heads of the blocks and the sectors in them are the same [H: read in three content files]. With that Nemu finds the games in a content file, and can put its certificate for secure pages into the phone, which shows it in its list as "Nemu Internet" [H: run].
