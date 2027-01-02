@@ -52,9 +52,12 @@ private fun startNative(): Promise<NativePage> = js("globalThis.nemuNative()")
 @OptIn(ExperimentalWasmJsInterop::class)
 private fun choose(several: Boolean): Promise<JsArray<JsAny>> = js(
     """new Promise((tell) => {
-        const input = Object.assign(document.createElement("input"), { type: "file", multiple: several });
-        input.onchange = () => tell([...input.files]);
-        input.oncancel = () => tell([]);
+        // Safari loses an input that is in no document while its panel is open: then neither change nor cancel comes.
+        const input = Object.assign(document.createElement("input"), { type: "file", multiple: several, hidden: true });
+        const done = (files) => { input.remove(); tell(files); };
+        input.onchange = () => done([...input.files]);
+        input.oncancel = () => done([]);
+        document.body.append(input);
         input.click();
     })""",
 )
