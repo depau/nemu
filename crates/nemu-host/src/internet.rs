@@ -63,7 +63,9 @@ const PACKETS: usize = 4;
 const ANSWERS: usize = 32;
 /// How long the other side may take to pick up, and either side to say nothing at all.
 const PICK_UP: Duration = Duration::from_secs(20);
-const SILENCE: Duration = Duration::from_secs(300);
+pub(crate) const SILENCE: Duration = Duration::from_secs(300);
+/// How long the phone may take to say that it is its browser. A server may also be the one that speaks first.
+const DECISION: Duration = Duration::from_secs(3);
 pub(crate) mod local;
 use crate::if_addrs;
 use crate::phones::Centre;
@@ -186,7 +188,9 @@ impl Device for Wire {
 enum Peer {
     /// Nemu itself; the request so far.
     Page(local::Local),
-    ProxyRequest { request: Vec<u8>, to: SocketAddrV4, allowed: fn(Ipv4Addr) -> bool, threads: Arc<()>, web: Option<Arc<Session>> },
+    /// It is not known yet whether this is the phone's browser. What the phone says stays in the socket until then.
+    Undecided { since: WallInstant, proxy: Proxy },
+    ProxyRequest { request: Vec<u8>, proxy: Proxy },
     /// And what goes to the phone now, and how much of it is there.
     ProxyWaiting(ProxyJob, Vec<u8>, usize),
     ProxyAnswer(Vec<u8>, usize),
@@ -196,6 +200,14 @@ enum Peer {
     Open(TcpStream),
     /// Nobody any more. What is on its way to the phone still goes there.
     Gone,
+}
+
+/// What Nemu needs to ask a site for the phone's browser.
+struct Proxy {
+    to: SocketAddrV4,
+    allowed: fn(Ipv4Addr) -> bool,
+    threads: Arc<()>,
+    web: Option<Arc<Session>>,
 }
 
 struct ProxyJob {
@@ -502,28 +514,13 @@ impl Internet {
                 return;
             }
             Peer::Secure(SecureJob { to_thread, to_thread_pending: vec![], from_thread, pending: vec![], sent: 0, cancel })
-        } else if self.on && self.proxy == Some(real.port()) && (self.allowed)(*real.ip()) || self.web.is_some() && *real.ip() == NEMU && real.port() == crate::web::PORT {
-            Peer::ProxyRequest { request: vec![], to: real, allowed: self.allowed, threads: self.threads.clone(), web: self.web.clone() }
-        } else if self.on && Arc::strong_count(&self.threads) <= THREADS && (self.allowed)(*real.ip()) {
-            let Some(permit) = Worker::take() else { return };
-            let (sender, receiver) = channel();
-            let (thread, allowed) = (self.threads.clone(), self.allowed);
-            let call = move || {
-                let (_thread, _permit) = (thread, permit);
-                if !allowed(*real.ip()) {
-                    return;
-                }
-                let stream = TcpStream::connect_timeout(&SocketAddr::V4(real), PICK_UP);
-                let _ = sender.send(stream.ok().filter(|s| {
-                    allowed(*real.ip())
-                        && source_address(*real.ip()).is_some_and(|source| s.local_addr().is_ok_and(|local| local.ip() == IpAddr::V4(source)))
-                        && s.set_nonblocking(true).is_ok()
-                }));
-            };
-            if thread::Builder::new().name("nemu-call".into()).spawn(call).is_err() {
-                return;
-            }
-            Peer::Calling(receiver)
+        } else if self.web.is_some() && *real.ip() == NEMU && real.port() == crate::web::PORT {
+            Peer::ProxyRequest { request: vec![], proxy: self.proxy_to(real) }
+        } else if self.on && self.proxy == Some(real.port()) && (self.allowed)(*real.ip()) {
+            Peer::Undecided { since: WallInstant::now(), proxy: self.proxy_to(real) }
+        } else if self.on && (self.allowed)(*real.ip()) {
+            let Some(peer) = Peer::calling(real, self.allowed, &self.threads) else { return };
+            peer
         } else {
             return;
         };
@@ -533,6 +530,10 @@ impl Internet {
         if socket.listen(endpoint).is_ok() {
             self.calls.push(Call { port, to, handle: self.sockets.add(socket), peer, app: App::default() });
         }
+    }
+
+    fn proxy_to(&self, to: SocketAddrV4) -> Proxy {
+        Proxy { to, allowed: self.allowed, threads: self.threads.clone(), web: self.web.clone() }
     }
 
     /// UDP from the phone to somebody.
@@ -936,13 +937,56 @@ fn unreachable_page(status: u16) -> String {
 }
 
 impl Peer {
+    /// Start to connect with `to`. None if too much is going on.
+    fn calling(to: SocketAddrV4, allowed: fn(Ipv4Addr) -> bool, threads: &Arc<()>) -> Option<Self> {
+        if Arc::strong_count(threads) > THREADS { return None; }
+        let permit = Worker::take()?;
+        let (sender, receiver) = channel();
+        let thread = threads.clone();
+        let call = move || {
+            let (_thread, _permit) = (thread, permit);
+            if !allowed(*to.ip()) {
+                return;
+            }
+            let stream = TcpStream::connect_timeout(&SocketAddr::V4(to), PICK_UP);
+            let _ = sender.send(stream.ok().filter(|s| {
+                allowed(*to.ip())
+                    && source_address(*to.ip()).is_some_and(|source| s.local_addr().is_ok_and(|local| local.ip() == IpAddr::V4(source)))
+                    && s.set_nonblocking(true).is_ok()
+            }));
+        };
+        thread::Builder::new().name("nemu-call".into()).spawn(call).ok()?;
+        Some(Peer::Calling(receiver))
+    }
+
     /// Move data between the phone's `socket` and the other side.
     fn poll(&mut self, socket: &mut Socket<'_>, on: bool, centre: &mut Option<Centre>, app: &mut App) {
         match self {
             Peer::Page(request) => {
                 if !request.poll(socket, on, centre) { *self = Peer::Gone; }
             }
-            Peer::ProxyRequest { request, to, allowed, threads, web } => {
+            Peer::Undecided { since, proxy } => {
+                // Nothing is taken out, so this is all in one piece.
+                let browser = match socket.peek(UP) {
+                    Ok(said) => crate::https::from_browser(said).or((said.len() == UP).then_some(false)),
+                    Err(_) => None,
+                };
+                let ended = socket.state() == tcp::State::CloseWait;
+                match browser.or((ended || since.elapsed() > DECISION).then_some(false)) {
+                    Some(true) => {
+                        let Peer::Undecided { proxy, .. } = std::mem::replace(self, Peer::Gone) else { unreachable!() };
+                        *self = Peer::ProxyRequest { request: vec![], proxy };
+                    }
+                    Some(false) => {
+                        *self = Peer::calling(proxy.to, proxy.allowed, &proxy.threads).unwrap_or_else(|| {
+                            socket.abort();
+                            Peer::Gone
+                        });
+                    }
+                    None => {}
+                }
+            }
+            Peer::ProxyRequest { request, proxy: Proxy { to, allowed, threads, web } } => {
                 while socket.can_recv() {
                     let _ = socket.recv(|data| (data.len(), request.extend_from_slice(data)));
                 }
@@ -961,7 +1005,7 @@ impl Peer {
                               let (_thread, _permit) = (thread, permit);
                               match web {
                                   Some(web) => web.fetch(parsed, &Way { first: to, allowed, cancel: &worker_cancel }, &sender),
-                                  None => { let _ = sender.send(crate::https::fetch(parsed, to, allowed, &worker_cancel)); }
+                                  None => crate::https::fetch(parsed, to, allowed, &worker_cancel, &sender),
                               }
                         }).is_ok() {
                             *self = Peer::ProxyWaiting(ProxyJob { answer: receiver, cancel }, vec![], 0);
@@ -1712,6 +1756,111 @@ mod tests {
         }
     }
 
+    /// How the browser of the 2700 asks \[H\].
+    const BROWSER: &[u8] = b"GET / HTTP/1.1\r\nHost: localhost\r\nAccept: application/vnd.wap.wmlscriptc, text/vnd.wap.wml, application/vnd.wap.xhtml+xml, \
+        application/xhtml+xml, text/html, multipart/mixed, */*\r\nUser-Agent: Nokia2700c-2/2.0 (09.98) Profile/MIDP-2.1 Configuration/CLDC-1.1\r\n";
+
+    /// The phone says the first of each step and hears the second, which the server only says after the phone has
+    /// heard all before. Returns what each of them heard instead.
+    fn script(phone: &mut Phone, steps: &'static [(&'static [u8], &'static [u8])]) -> (Vec<u8>, Vec<u8>) {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let to = at([127, 0, 0, 1], server.local_addr().unwrap().port());
+        phone.internet.proxy = Some(to.port());
+        let (heard, next) = channel();
+        let worker = thread::spawn(move || {
+            let (mut stream, _) = server.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+            let mut got = vec![];
+            for (say, answer) in steps {
+                let begin = got.len();
+                got.resize(begin + say.len(), 0);
+                if stream.read_exact(&mut got[begin..]).is_err() { break; }
+                stream.write_all(answer).unwrap();
+                if next.recv().is_err() { break; }
+            }
+            got
+        });
+        let (handle, mut got, mut want) = (phone.call(to), vec![], 0);
+        let deadline = WallInstant::now() + Duration::from_secs(30);
+        'steps: for (say, answer) in steps {
+            let mut sent = 0;
+            want += answer.len();
+            while sent < say.len() || got.len() < want {
+                phone.step();
+                let socket = phone.sockets.get_mut::<Socket>(handle);
+                if socket.can_send() && sent < say.len() { sent += socket.send_slice(&say[sent..]).unwrap(); }
+                while socket.can_recv() { socket.recv(|d| (d.len(), got.extend_from_slice(d))).unwrap(); }
+                if WallInstant::now() > deadline || !socket.is_open() { break 'steps; }
+                thread::sleep(Duration::from_micros(200));
+            }
+            let _ = heard.send(());
+        }
+        drop(heard);
+        phone.sockets.get_mut::<Socket>(handle).abort();
+        phone.step();
+        (worker.join().unwrap(), got)
+    }
+
+    #[test]
+    fn only_the_browser_is_read_and_everything_else_passes_as_it_is() {
+        const PROGRAM: &[(&[u8], &[u8])] = &[
+            // As Opera Mini does; the firmware adds the name of the browser.
+            (b"POST / HTTP/1.1\r\nhost: a\r\naccept: */*\r\nUser-Agent: Nokia2700c-2/2.0 (09.98) Profile/MIDP-2.1 Configuration/CLDC-1.1\r\nConnection: Keep-Alive\r\nContent-Length: 4\r\n\r\n\0\xFF\r\n",
+             b"HTTP/1.1 302 Elsewhere\r\nlocation: http://b/\r\nContent-Length: 0\r\n\r\n"),
+            (b"POST /2 HTTP/1.1\r\nhost: a\r\nAccept: text/html\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n", b"HTTP/1.1 100 Continue\r\n\r\n"),
+            (b"hi\r\n0\r\n\r\n", b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nSet-Cookie: a=b; Secure\r\nContent-Length: 14\r\n\r\n<script>x</scr"),
+            (b"GET /3 HTTP/1.1\r\nhost: a\r\n\r\n", b"HTTP/1.0 200 OK\r\nContent-Type: application/octet-stream\r\n\r\n\0\x01"),
+            (b"", b"\xFF\xFE\r\n"),
+            (b"", b"the end"),
+        ];
+        const ODD: &[(&[u8], &[u8])] = &[(b"\x01\0GET", b"\x02"), (b"GET", b"\x03")];
+        const LISTENS: &[(&[u8], &[u8])] = &[(b"", b"hello"), (b"GET ", b"what?")];
+        for web in [None, Some(Arc::new(Session::default()))] {
+            for steps in [PROGRAM, ODD, LISTENS] {
+                let mut phone = Phone::new(true);
+                phone.internet.allowed = |_| true;
+                phone.internet.web = web.clone();
+                let (server, heard) = script(&mut phone, steps);
+                let whole = |part: fn(&(&'static [u8], &'static [u8])) -> &'static [u8]| steps.iter().flat_map(part).copied().collect::<Vec<u8>>();
+                assert_eq!(String::from_utf8_lossy(&server), String::from_utf8_lossy(&whole(|s| s.0)));
+                assert_eq!(heard, whole(|s| s.1));
+            }
+        }
+    }
+
+    #[test]
+    fn a_download_of_the_browser_comes_in_pieces() {
+        for web in [None, Some(Arc::new(Session::default()))] {
+            let server = TcpListener::bind("127.0.0.1:0").unwrap();
+            let to = at([127, 0, 0, 1], server.local_addr().unwrap().port());
+            let mut phone = Phone::new(true);
+            phone.internet.allowed = |_| true;
+            (phone.internet.web, phone.internet.proxy) = (web, Some(to.port()));
+            let (heard, next) = channel::<()>();
+            let worker = thread::spawn(move || {
+                let (mut stream, _) = server.accept().unwrap();
+                let _ = stream.read(&mut [0; 4096]);
+                stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/java-archive\r\n\r\nPK\0").unwrap();
+                let early = next.recv_timeout(Duration::from_secs(15)).is_ok();
+                stream.write_all(b"\xFF\0").unwrap();
+                early
+            });
+            let (handle, mut got) = (phone.call(to), vec![]);
+            let (mut heard, deadline) = (Some(heard), WallInstant::now() + Duration::from_secs(30));
+            let mut asked = false;
+            while !got.ends_with(b"PK\0\xFF\0") && WallInstant::now() < deadline {
+                phone.step();
+                let socket = phone.sockets.get_mut::<Socket>(handle);
+                if !asked && socket.can_send() { asked = socket.send_slice(&[BROWSER, b"\r\n"].concat()).is_ok(); }
+                while socket.can_recv() { socket.recv(|d| (d.len(), got.extend_from_slice(d))).unwrap(); }
+                if got.ends_with(b"PK\0") { if let Some(heard) = heard.take() { let _ = heard.send(()); } }
+                thread::sleep(Duration::from_micros(200));
+            }
+            assert!(worker.join().unwrap(), "the first piece comes before the last is there");
+            assert!(got.ends_with(b"\r\n\r\nPK\0\xFF\0"), "{got:?}");
+        }
+    }
+
     #[test]
     fn proxy_serves_a_phone_request() {
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1741,7 +1890,7 @@ mod tests {
             while WORKERS.load(Ordering::Relaxed) >= THREADS && std::time::Instant::now() < deadline {
                 thread::sleep(Duration::from_millis(10));
             }
-            answer = phone.talk(to, b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+            answer = phone.talk(to, &[BROWSER, b"\r\n"].concat());
             if !answer.starts_with(b"HTTP/1.0 503") { break; }
         }
         assert!(answer.ends_with(b"\r\n\r\nhello"), "{answer:?}");

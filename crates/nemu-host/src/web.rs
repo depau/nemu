@@ -134,8 +134,8 @@ impl Session {
             request.url = real(&request.url).ok_or(FAILED)?;
             first = None;
         }
-        // Not a game, which can call its data a page and has cookies of its own.
-        let browser = request.headers.iter().any(|(n, v)| n.eq_ignore_ascii_case("accept") && String::from_utf8_lossy(v).contains("html"));
+        // Not the part that loads programs, which has no use for a page.
+        let browser = https::is_browser(request.headers.iter().map(|(n, v)| (n.as_str(), v.as_slice())));
         if browser {
             // It would name Nemu instead of the page, and what the phone has from before can be the page as it was.
             request.headers.retain(|(n, _)| !["referer", "if-modified-since", "if-none-match"].iter().any(|own| n.eq_ignore_ascii_case(own)));
@@ -145,7 +145,7 @@ impl Session {
         let kind = content_type.split(';').next().unwrap_or_default().trim();
         let page = kind.eq_ignore_ascii_case("text/html") || kind.eq_ignore_ascii_case("application/xhtml+xml");
         if !browser || !page || request.method == "HEAD" || opened.header("content-disposition").trim_start().to_ascii_lowercase().starts_with("attachment") {
-            opened.pass_on(|piece| answer.send(piece).is_ok());
+            opened.pass_on(&request.method, answer);
             return Ok(());
         }
         let (code, headers, body) = opened.whole(&request.method).map_err(|_| FAILED)?;
@@ -214,6 +214,9 @@ mod tests {
 
     use super::*;
 
+    /// What the browser of the 2700 accepts \[H\].
+    const KINDS: &str = "application/vnd.wap.wmlscriptc, text/vnd.wap.wml, application/vnd.wap.xhtml+xml, application/xhtml+xml, text/html, multipart/mixed, */*";
+
     /// A site at 127.0.0.1 that gives these answers, and what it was asked.
     fn site(answers: Vec<Vec<u8>>) -> (SocketAddrV4, std::thread::JoinHandle<Vec<String>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -233,7 +236,7 @@ mod tests {
         let (sender, receiver) = sync_channel(1000);
         let url = Url::parse(url).unwrap();
         let first = SocketAddrV4::new(Ipv4Addr::LOCALHOST, url.port().unwrap());
-        let headers = vec![("Accept".into(), accept.into()), ("Cookie".into(), b"own=1".to_vec())];
+        let headers = vec![("Accept".into(), accept.into()), ("User-Agent".into(), b"Nokia2700c-2/2.0 (09.98) Profile/MIDP-2.1 Configuration/CLDC-1.1".to_vec()), ("Cookie".into(), b"own=1".to_vec())];
         session.fetch(Request { method: "GET".into(), url, headers, body: vec![] }, &Way { first, allowed, cancel: &Cancel::default() }, &sender);
         drop(sender);
         receiver.iter().flatten().collect()
@@ -252,7 +255,7 @@ mod tests {
         let html = format!("<p>{}</p><p id=end>End</p><a href='#end'>To the end</a><a href='https://example.com/a?b=1'>Other</a>", "word ".repeat(3000));
         let (at, site) = site(vec![ok("Content-Type: text/html\r\n", html.as_bytes())]);
         let session = Session::default();
-        let first = ask(&session, &format!("http://{at}/page"), "text/html", |_| true);
+        let first = ask(&session, &format!("http://{at}/page"), KINDS, |_| true);
         site.join().unwrap();
         assert!(String::from_utf8_lossy(&first).contains("Part 1 of 2 | <a href=\"http://nemu:81/part/"));
         let id = session.pages.lock().unwrap()[0].id.clone();
@@ -270,18 +273,19 @@ mod tests {
         let page = b"<h1>x</h1><script>y</script>";
         let old = b"<!DOCTYPE html PUBLIC '-//WAPFORUM//DTD XHTML Mobile 1.0//EN' 'x'><p>x</p>";
         for (accept, headers, content) in [
-            ("text/html", "Content-Type: application/java-archive\r\n", &vec![0xFF; 5 << 20][..]),
-            ("text/html", "Content-Type: application/vnd.wap.xhtml+xml\r\n", page),
-            ("text/html", "Content-Type: text/html\r\nContent-Disposition: attachment\r\n", page),
-            ("text/html", "Content-Type: text/html\r\n", old),
+            (KINDS, "Content-Type: application/java-archive\r\n", &vec![0xFF; 5 << 20][..]),
+            (KINDS, "Content-Type: application/vnd.wap.xhtml+xml\r\n", page),
+            (KINDS, "Content-Type: text/html\r\nContent-Disposition: attachment\r\n", page),
+            (KINDS, "Content-Type: text/html\r\n", old),
             ("*/*", "Content-Type: text/html\r\nSet-Cookie: game=1\r\n", page),
+            ("text/html, */*", "Content-Type: text/html\r\nSet-Cookie: game=1\r\n", page),
         ] {
             let (at, site) = site(vec![ok(headers, content)]);
             let answer = ask(&Session::default(), &format!("http://{at}/"), accept, |_| true);
             assert!(body(&answer) == content, "{headers}");
             // a game has cookies of its own
             let asked = site.join().unwrap().remove(0);
-            assert_eq!((asked.contains("own=1"), String::from_utf8_lossy(&answer[..200.min(answer.len())]).contains("game=1")), (accept == "*/*", accept == "*/*"));
+            assert_eq!((asked.contains("own=1"), String::from_utf8_lossy(&answer[..200.min(answer.len())]).contains("game=1")), (accept != KINDS, accept != KINDS));
         }
     }
 

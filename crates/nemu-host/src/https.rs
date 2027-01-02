@@ -3,11 +3,13 @@ use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::SyncSender;
 use std::time::{Duration, Instant};
 
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use url::Url;
 
+use crate::internet::SILENCE;
 use crate::web::Cookies;
 
 const HEADER: usize = 16 * 1024;
@@ -130,6 +132,32 @@ pub(crate) fn request(data: &[u8]) -> io::Result<Option<Request>> {
     let headers = parsed.headers.iter().filter(|h| !["host", "connection", "proxy-connection", "content-length", "transfer-encoding", "accept-encoding"].iter().any(|n| h.name.eq_ignore_ascii_case(n)))
         .map(|h| (h.name.to_owned(), h.value.to_vec())).collect();
     Ok(Some(Request { method, url, headers, body }))
+}
+
+/// Whether the phone's browser begins to ask for something here, if that can be said already. All that is not surely so
+/// is for somebody else, and not for Nemu to read.
+pub(crate) fn from_browser(data: &[u8]) -> Option<bool> {
+    if data.is_empty() { return None; }
+    if !["GET ", "POST ", "HEAD "].iter().any(|m| data.iter().zip(m.as_bytes()).all(|(a, b)| a == b)) { return Some(false); }
+    let mut headers = [httparse::EMPTY_HEADER; 64];
+    let mut parsed = httparse::Request::new(&mut headers);
+    match parsed.parse(data) {
+        Ok(httparse::Status::Partial) => None,
+        Ok(_) => Some(is_browser(parsed.headers.iter().map(|h| (h.name, h.value))) && request(data).is_ok()),
+        Err(_) => Some(false),
+    }
+}
+
+/// The firmware gives the requests of Java programs the `User-Agent` of its browser, so that does not tell them apart
+/// \[H\]. Only the browser names all kinds of pages that it knows.
+pub(crate) fn is_browser<'a>(headers: impl Iterator<Item = (&'a str, &'a [u8])>) -> bool {
+    let (mut phone, mut pages) = (false, false);
+    for (name, value) in headers {
+        let has = |what: &[u8]| value.windows(what.len()).any(|w| w.eq_ignore_ascii_case(what));
+        if name.eq_ignore_ascii_case("user-agent") { phone = value.starts_with(b"Nokia") && has(b"Profile/MIDP"); }
+        if name.eq_ignore_ascii_case("accept") { pages = has(b"text/html") && has(b"application/vnd.wap.xhtml+xml") && has(b"text/vnd.wap.wml"); }
+    }
+    phone && pages
 }
 
 trait Stream: Read + Write {}
@@ -287,13 +315,24 @@ impl Opened {
     }
 
     /// The body as it comes, however long it is, while `to` takes it.
-    pub(crate) fn pass_on(mut self, mut to: impl FnMut(Vec<u8>) -> bool) {
-        let mut left = self.header("content-length").trim().parse::<u64>().unwrap_or(u64::MAX).saturating_sub(self.data.len() as u64);
+    pub(crate) fn pass_on(mut self, method: &str, to: &SyncSender<Vec<u8>>) {
+        let empty = method == "HEAD" || self.code == 204 || self.code == 304;
+        let length = if empty { 0 } else { self.header("content-length").trim().parse().unwrap_or(u64::MAX) };
+        let mut left = length.saturating_sub(self.data.len() as u64);
         let mut piece = [head(self.code, self.headers, None), self.data].concat();
-        while to(piece) && left > 0 {
-            piece = vec![0; 16 * 1024];
-            let Ok(n @ 1..) = self.stream.read(&mut piece) else { return };
-            piece.truncate(n);
+        let mut buffer = [0; 16 * 1024];
+        while to.send(piece).is_ok() && left > 0 {
+            let heard = Instant::now();
+            let n = loop {
+                match self.stream.read(&mut buffer) {
+                    Ok(n) => break n,
+                    // The site may think for a while.
+                    Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted) && heard.elapsed() < SILENCE => {}
+                    Err(_) => return,
+                }
+            };
+            if n == 0 { return; }
+            piece = buffer[..n].to_vec();
             left = left.saturating_sub(n as u64);
         }
     }
@@ -386,13 +425,12 @@ pub(crate) fn stream(mut url: Url, allowed: fn(Ipv4Addr) -> bool, cancel: &Cance
     Err(bad())
 }
 
-pub(crate) fn fetch(mut request: Request, first: SocketAddrV4, allowed: fn(Ipv4Addr) -> bool, cancel: &Cancel) -> Vec<u8> {
-    fetch_with_roots(&mut request, first, allowed, roots(), cancel).unwrap_or_else(|_| b"HTTP/1.0 502 Bad Gateway\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nNemu could not load this page.\n".to_vec())
-}
-
-fn fetch_with_roots(request: &mut Request, first: SocketAddrV4, allowed: fn(Ipv4Addr) -> bool, roots: Arc<ClientConfig>, cancel: &Cancel) -> io::Result<Vec<u8>> {
-    let (code, headers, body) = open(request, Some(first), allowed, roots, cancel, None)?.whole(&request.method)?;
-    Ok(answer(&request.method, code, headers, body))
+/// Answer in pieces, as it comes.
+pub(crate) fn fetch(mut request: Request, first: SocketAddrV4, allowed: fn(Ipv4Addr) -> bool, cancel: &Cancel, answer: &SyncSender<Vec<u8>>) {
+    match open(&mut request, Some(first), allowed, roots(), cancel, None) {
+        Ok(opened) => opened.pass_on(&request.method, answer),
+        Err(_) => { let _ = answer.send(b"HTTP/1.0 502 Bad Gateway\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nNemu could not load this page.\n".to_vec()); }
+    }
 }
 
 /// Send `request` to `first`, or to where its address is, and follow redirects. `cookies`: the phone does not keep its own.
@@ -449,6 +487,7 @@ pub(crate) fn answer(method: &str, code: u16, headers: Headers, body: Vec<u8>) -
 mod tests {
     use super::*;
     use std::net::TcpListener;
+    use std::sync::mpsc::sync_channel;
     use std::thread;
     use rustls::{ServerConfig, ServerConnection};
     use rustls::pki_types::PrivatePkcs8KeyDer;
@@ -609,7 +648,8 @@ mod tests {
     fn redirect_to_tls_checks_certificate_and_decodes_chunks() {
         let (port, roots, tls) = pair(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nTransfer-Encoding: chunked\r\nSet-Cookie: secret=x; Secure\r\n\r\n5\r\nhello\r\n0\r\n\r\n".to_vec());
         let (first, redirect) = redirect(format!("https://localhost:{port}/page"));
-        let answer = fetch_with_roots(&mut get(), first, |_| true, roots, &Cancel::default()).unwrap();
+        let (code, headers, body) = open(&mut get(), Some(first), |_| true, roots, &Cancel::default(), None).unwrap().whole("GET").unwrap();
+        let answer = answer("GET", code, headers, body);
         assert!(answer.ends_with(b"\r\n\r\nhello"));
         assert!(!answer.windows(10).any(|s| s.eq_ignore_ascii_case(b"set-cookie")));
         redirect.join().unwrap(); tls.join().unwrap();
@@ -619,7 +659,9 @@ mod tests {
     fn untrusted_certificate_returns_error_page() {
         let (port, _, tls) = pair(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec());
         let (first, redirect) = redirect(format!("https://localhost:{port}/"));
-        let answer = fetch(get(), first, |_| true, &Cancel::default());
+        let (sender, answer) = sync_channel(1);
+        fetch(get(), first, |_| true, &Cancel::default(), &sender);
+        let answer = answer.recv().unwrap();
         assert!(answer.starts_with(b"HTTP/1.0 502"));
         redirect.join().unwrap(); tls.join().unwrap();
     }
@@ -628,14 +670,16 @@ mod tests {
     fn wrong_certificate_name_is_rejected() {
         let (port, roots, tls) = pair(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec());
         let (first, redirect) = redirect(format!("https://127.0.0.1:{port}/"));
-        assert!(fetch_with_roots(&mut get(), first, |_| true, roots, &Cancel::default()).is_err());
+        assert!(open(&mut get(), Some(first), |_| true, roots, &Cancel::default(), None).is_err());
         redirect.join().unwrap(); tls.join().unwrap();
     }
 
     #[test]
     fn redirect_to_forbidden_address_is_rejected() {
         let (first, redirect) = redirect("http://127.0.0.2/".into());
-        let answer = fetch(get(), first, |ip| ip == Ipv4Addr::LOCALHOST, &Cancel::default());
+        let (sender, answer) = sync_channel(1);
+        fetch(get(), first, |ip| ip == Ipv4Addr::LOCALHOST, &Cancel::default(), &sender);
+        let answer = answer.recv().unwrap();
         assert!(answer.starts_with(b"HTTP/1.0 502"));
         redirect.join().unwrap();
     }
@@ -646,7 +690,7 @@ mod tests {
         response.resize(BODY + HEADER + 8192, b'x');
         let (port, roots, tls) = pair(response);
         let (first, redirect) = redirect(format!("https://localhost:{port}/"));
-        assert!(fetch_with_roots(&mut get(), first, |_| true, roots, &Cancel::default()).is_err());
+        assert!(open(&mut get(), Some(first), |_| true, roots, &Cancel::default(), None).unwrap().whole("GET").is_err());
         redirect.join().unwrap(); tls.join().unwrap();
     }
 
@@ -674,7 +718,11 @@ mod tests {
         let address = match listener.local_addr().unwrap() { SocketAddr::V4(a) => a, _ => unreachable!() };
         let cancel = Arc::new(Cancel::default());
         let worker_cancel = cancel.clone();
-        let worker = thread::spawn(move || fetch(get(), address, |_| true, &worker_cancel));
+        let worker = thread::spawn(move || {
+            let (sender, answer) = sync_channel(1);
+            fetch(get(), address, |_| true, &worker_cancel, &sender);
+            answer.recv().unwrap()
+        });
         let mut socket = accept(listener).expect("the worker did not connect");
         let mut buffer = [0; 4096];
         assert!(socket.read(&mut buffer).unwrap() > 0);
