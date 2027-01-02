@@ -51,7 +51,7 @@ class LiveCardsTest {
             onAllNodes(hasText("Restart"))[1].performClick()
             assertEquals(emptyList(), phone.log)
             onNode(hasText("Restart") and hasAnyAncestor(isDialog())).performClick()
-            assertEquals(listOf("restart"), phone.log)
+            assertEquals(listOf("shut down for RESTART"), phone.log)
         }
     }
 

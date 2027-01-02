@@ -205,6 +205,7 @@ internal object Native {
     fun start(phone: Long) = order("start", phone)
     fun pause(phone: Long, on: Boolean) = order("pause", phone, on)
     fun rest(phone: Long, on: Boolean) = order("rest", phone, on)
+    fun shutDown(phone: Long, again: Boolean) = order("shutDown", phone, again)
     fun restart(phone: Long) = order("restart", phone)
     fun turnOff(phone: Long) = order("turnOff", phone)
     suspend fun sendSettings(phone: String) = act("sendSettings", phone)

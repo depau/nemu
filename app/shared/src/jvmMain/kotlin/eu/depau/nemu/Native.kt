@@ -282,10 +282,16 @@ internal object Native {
     /** Do not wait any more for the phone in `waitsFor`: end the Bluetooth connection with it. */
     external fun continueAlone(phone: Long)
 
-    /** Save the phone and boot it again. If it cannot be saved it stays on, see [Numbers.NOT_SAVED]. */
+    /**
+     * Hold the phone's power key until it has switched itself off, and boot it [again] or not. A phone that stands still goes on
+     * for this. One that does not react stays on: [turnOff] and [restart] work meanwhile. See [Numbers.TURNS_OFF].
+     */
+    external fun shutDown(phone: Long, again: Boolean)
+
+    /** Save the phone in the middle of what it does and boot it again. If it cannot be saved it stays on, see [Numbers.NOT_SAVED]. */
     external fun restart(phone: Long)
 
-    /** Save the phone and turn it off. If it cannot be saved it stays on, see [Numbers.NOT_SAVED]. */
+    /** Save the phone in the middle of what it does and turn it off. If it cannot be saved it stays on, see [Numbers.NOT_SAVED]. */
     external fun turnOff(phone: Long)
 
     /**

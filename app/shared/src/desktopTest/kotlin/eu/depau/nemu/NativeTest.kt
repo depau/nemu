@@ -505,6 +505,7 @@ class NativeTest {
                 { Native.start(wrong) },
                 { Native.pause(wrong, true) },
                 { Native.rest(wrong, true) },
+                { Native.shutDown(wrong, false) },
                 { Native.restart(wrong) },
                 { Native.turnOff(wrong) },
                 { Native.save(wrong) },

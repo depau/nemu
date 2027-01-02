@@ -224,6 +224,8 @@ const WANTS_MICROPHONE: jint = 16384;
 const COMPOSER: jint = 32768;
 const KEY_LIGHT: jint = 65536;
 const OPEN: jint = 131072;
+const TURNS_OFF: jint = 262144;
+const RESTARTS: jint = 524288;
 /// Bits of `recordingState`: the recording runs, it is over with nothing more to take, and it
 /// ended without a video that could be saved. The last says why, in `recordingFailed`.
 const REC_RUNS: jint = 32768;
@@ -351,6 +353,8 @@ fn status(env, phone: jlong, out: JIntArray<'l>) -> () {
             (s.rests, RESTS),
             (s.paused_by_user, PAUSED_BY_USER),
             (s.composer, COMPOSER),
+            (s.shuts_down == Some(false), TURNS_OFF),
+            (s.shuts_down == Some(true), RESTARTS),
         ]);
         let cable = match s.cable {
             Cable::Unplugged => 0,
@@ -663,6 +667,11 @@ fn rest(env, phone: jlong, on: jboolean) -> () {
 
 fn continueAlone(env, phone: jlong) -> () {
     open(phone)?.continue_alone();
+    Ok(())
+}
+
+fn shutDown(env, phone: jlong, again: jboolean) -> () {
+    open(phone)?.shut_down(again != 0);
     Ok(())
 }
 

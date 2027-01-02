@@ -82,8 +82,10 @@ internal fun howLong(millis: Long): String {
 /** What the panel asks for that needs a question or changes something outside it. */
 class PanelActions(
     val pauseOrResume: () -> Unit,
-    val restart: () -> Unit,
-    val turnOff: () -> Unit,
+    /** Restart or turn off, with a question if one is needed. */
+    val end: (Question) -> Unit,
+    /** The same at once. */
+    val force: (Question) -> Unit,
     val start: () -> Unit,
     val wear: (String) -> Unit,
     val overlay: (Boolean) -> Unit,
@@ -122,7 +124,7 @@ fun Panel(phone: Phone, cable: CableState, skins: List<Skin>, preview: suspend (
                 Arrangement.spacedBy(8.dp),
             ) {
                 PhoneCard(phone, status, actions)
-                if (status.state.on && status.needsRestart) RestartBanner(status.state != PhoneState.SAVING, restart = actions.restart)
+                if (status.state.on && status.needsRestart) RestartBanner(status, force = { actions.force(Question.RESTART) }) { actions.end(Question.RESTART) }
                 if (phone.canSnapshot) SnapshotsCard(phone, status, actions)
                 SkinCard(phone, skins, preview, actions.library, actions.wear)
                 if ("composer" in phone.model.can) PanelCard(0.dp) {
@@ -179,7 +181,7 @@ fun Condition(state: PhoneState, modifier: Modifier = Modifier) {
         PhoneState.RUNNING -> Icons.Dot to scheme.primary
         PhoneState.SLEEPING -> Icons.Moon to scheme.onSurfaceVariant
         PhoneState.PAUSED -> Icons.Pause to scheme.onSurfaceVariant
-        PhoneState.STARTING, PhoneState.SAVING -> null to scheme.primary
+        PhoneState.STARTING, PhoneState.SAVING, PhoneState.TURNING_OFF -> null to scheme.primary
         PhoneState.OFF -> Icons.Power to scheme.onSurfaceVariant
         PhoneState.CRASHED -> Icons.Error to scheme.error
     }
@@ -254,17 +256,16 @@ private fun PhoneCard(phone: Phone, status: PhoneStatus, actions: PanelActions) 
     }
     val paused = state == PhoneState.PAUSED
     val saving = state == PhoneState.SAVING
-    Controls(
-        "PRT",
-        Triple(if (paused) Icons.Play else Icons.Pause, if (paused) "Resume" else "Pause", paused || state.awake) to actions.pauseOrResume,
-        Triple(Icons.Restart, "Restart", !saving) to actions.restart,
-        Triple(Icons.Power, "Turn off", !saving) to actions.turnOff,
-    )
+    Controls(listOf(
+        { Hinted(if (paused) Icons.Play else Icons.Pause, if (paused) "Resume" else "Pause", 'P', paused || state.awake, actions.pauseOrResume) },
+        { End(Icons.Restart, Question.RESTART, 'R', status, actions) },
+        { End(Icons.Power, Question.TURN_OFF, 'T', status, actions) },
+    ))
 }
 
 /** Side by side, or one below the other when a label is wider than its share, with large text. */
 @Composable
-private fun Controls(shortcuts: String, vararg controls: Pair<Triple<ImageVector, String, Boolean>, () -> Unit>) {
+private fun Controls(controls: List<@Composable () -> Unit>) {
     val measurer = rememberTextMeasurer()
     val style = MaterialTheme.typography.labelLarge
     val density = LocalDensity.current
@@ -273,28 +274,35 @@ private fun Controls(shortcuts: String, vararg controls: Pair<Triple<ImageVector
         with(density) { listOf("Resume", "Restart", "Turn off").all { measurer.measure(it, style).size.width.toDp() <= 80.dp } }
     }
     @Composable
-    fun All(modifier: Modifier) = controls.forEachIndexed { i, (control, run) ->
-        Box(modifier) {
-            Hint(control.second, shortcuts[i]) {
-                Control(control.first, control.second, control.third, Modifier.fillMaxWidth(), run)
-            }
-        }
-    }
+    fun All(modifier: Modifier) = controls.forEach { Box(modifier) { it() } }
     if (narrow) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { All(Modifier.weight(1f)) }
     else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { All(Modifier.fillMaxWidth()) }
 }
 
+/** Restart or turn off. Holding it does so at once. */
 @Composable
-private fun Control(icon: ImageVector, label: String, enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
+private fun End(icon: ImageVector, how: Question, shortcut: Char, status: PhoneStatus, actions: PanelActions) =
+    Hinted(icon, how.label(status.shutsDown), shortcut, status.state != PhoneState.SAVING, { actions.end(how) }, how.force) { actions.force(how) }
+
+@Composable
+private fun Hinted(
+    icon: ImageVector, label: String, shortcut: Char, enabled: Boolean, onClick: () -> Unit, holds: String? = null, onHold: (() -> Unit)? = null,
+) = Hint(label, shortcut) { Control(icon, label, enabled, Modifier.fillMaxWidth(), onClick, holds, onHold) }
+
+@Composable
+private fun Control(
+    icon: ImageVector, label: String, enabled: Boolean, modifier: Modifier, onClick: () -> Unit, holds: String? = null, onHold: (() -> Unit)? = null,
+) {
     val scheme = MaterialTheme.colorScheme
-    Surface(
-        onClick, modifier.heightIn(min = 64.dp), enabled, RoundedCornerShape(12.dp),
-        color = if (enabled) scheme.secondaryContainer else scheme.surfaceContainer,
-        contentColor = if (enabled) scheme.onSecondaryContainer else scheme.outline,
+    Holdable(
+        onClick, holds, onHold, enabled, RoundedCornerShape(12.dp),
+        if (enabled) scheme.secondaryContainer else scheme.surfaceContainer,
+        if (enabled) scheme.onSecondaryContainer else scheme.outline, modifier,
     ) {
-        Column(Modifier.padding(8.dp), Arrangement.spacedBy(4.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
+        Column(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(8.dp), Arrangement.spacedBy(4.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
             Icon(icon, null)
-            Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+            val style = MaterialTheme.typography.labelLarge
+            Text(label, style = style, maxLines = 1, softWrap = false, autoSize = TextAutoSize.StepBased(6.sp, style.fontSize))
         }
     }
 }

@@ -1,7 +1,9 @@
 package eu.depau.nemu
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -10,15 +12,17 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.semantics.Role
@@ -85,13 +89,32 @@ fun Act(icon: ImageVector, label: String, about: String?, enabled: Boolean = tru
 
 /** Something was changed that the phone only takes over at its next start. */
 @Composable
-fun RestartBanner(enabled: Boolean, modifier: Modifier = Modifier, restart: () -> Unit) = Surface(
+fun RestartBanner(status: PhoneStatus, modifier: Modifier = Modifier, force: () -> Unit, restart: () -> Unit) = Surface(
     modifier.fillMaxWidth(), RoundedCornerShape(16.dp), MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer,
 ) {
     Row(Modifier.padding(16.dp, 12.dp, 12.dp, 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
         Text("Restart the phone to apply your changes", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-        FilledTonalButton(restart, enabled = enabled) { Text("Restart") }
+        val label = Question.RESTART.label(status.shutsDown)
+        val enabled = status.state != PhoneState.SAVING
+        val colours = ButtonDefaults.filledTonalButtonColors()
+        Holdable(
+            if (status.shutsDown == Question.RESTART) force else restart, Question.RESTART.force, force, enabled, ButtonDefaults.filledTonalShape,
+            if (enabled) colours.containerColor else colours.disabledContainerColor, if (enabled) colours.contentColor else colours.disabledContentColor,
+        ) {
+            Box(Modifier.heightIn(min = ButtonDefaults.MinHeight).padding(ButtonDefaults.ContentPadding), Alignment.Center) {
+                Text(label, style = MaterialTheme.typography.labelLarge)
+            }
+        }
     }
+}
+
+/** A button that can also be held, for what [holds] says. */
+@Composable
+fun Holdable(
+    onClick: () -> Unit, holds: String?, onHold: (() -> Unit)?, enabled: Boolean, shape: Shape, colour: Color, content: Color,
+    modifier: Modifier = Modifier, inside: @Composable () -> Unit,
+) = Surface(modifier.minimumInteractiveComponentSize(), shape, colour, content) {
+    Box(Modifier.combinedClickable(enabled, role = Role.Button, onLongClickLabel = holds, onLongClick = onHold, onClick = onClick), propagateMinConstraints = true) { inside() }
 }
 
 /** What an empty page is for, in the middle of it. */

@@ -415,7 +415,7 @@ internal class Desk(private val data: File, on: CoroutineContext = Dispatchers.M
             windows.find { it.phone.id == entry.id }?.apply {
                 front()
                 this.pages.go(Page.Running)
-                screen.question = Question.RESTART
+                screen.end(Question.RESTART)
             }
         },
         pick = ::pick,

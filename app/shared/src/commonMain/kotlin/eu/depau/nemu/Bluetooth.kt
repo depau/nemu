@@ -29,7 +29,7 @@ fun Bluetooth(entry: Entry, pages: Pages, store: Store, ways: Ways) {
                 fun use(adapter: String) = pages.work(null, FAILED) { store.change(entry.copy(adapter = adapter)) }
                 val status = store.running(entry.id)?.status
                 if (status != null && status.state.on && status.needsRestart)
-                    RestartBanner(status.state != PhoneState.SAVING, Modifier.padding(16.dp, 0.dp)) { ways.restart(entry) }
+                    RestartBanner(status, Modifier.padding(16.dp, 0.dp), { store.running(entry.id)?.restart() }) { ways.restart(entry) }
                 PageGroup("This phone reaches") {
                     Choose("Phones in Nemu and on linked devices", "Files to and from the Hub work too.", entry.adapter.isEmpty()) { use("") }
                     if (on.isEmpty() && entry.adapter.isEmpty()) GroupNote("To reach real devices, plug in a USB Bluetooth adapter.")

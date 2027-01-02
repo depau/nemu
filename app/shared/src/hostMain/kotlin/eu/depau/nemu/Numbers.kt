@@ -91,6 +91,9 @@ internal object Numbers {
     const val KEY_LIGHT = 65536
     /** A slide phone is open, see [Native.slide]. Always, for the others. */
     const val OPEN = 131072
+    /** It switches itself off, see [Native.shutDown], and stays off or starts again. */
+    const val TURNS_OFF = 262144
+    const val RESTARTS = 524288
 
     /** Bits of [Native.recordingState]. */
     const val REC_RUNS = 1 shl 15

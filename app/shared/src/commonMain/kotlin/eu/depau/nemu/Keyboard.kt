@@ -173,8 +173,8 @@ class Controls(private val screen: PhoneScreenState, private val pages: Pages) {
         if (command) {
             when (event.key) {
                 Button.P -> if (state.awake || state == PhoneState.PAUSED) screen.pauseOrResume()
-                Button.R -> if (state.on && state != PhoneState.SAVING) screen.question = Question.RESTART
-                Button.T -> if (state.on && state != PhoneState.SAVING) screen.question = Question.TURN_OFF
+                Button.R -> if (state.on && state != PhoneState.SAVING) screen.end(Question.RESTART)
+                Button.T -> if (state.on && state != PhoneState.SAVING) screen.end(Question.TURN_OFF)
                 in SPEED_KEYS -> screen.phone.setTarget(SPEEDS[SPEED_KEYS.indexOf(event.key)])
                 else -> return false
             }

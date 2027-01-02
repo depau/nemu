@@ -1,16 +1,23 @@
 package eu.depau.nemu
 
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.test.v2.runComposeUiTest
@@ -29,7 +36,11 @@ class PhoneScreenTest {
 
     private fun show(docked: Boolean = false, test: ComposeUiTest.() -> Unit) = runComposeUiTest {
         screen = PhoneScreenState(phone, preferences, Haptics.None)
-        setContent { NemuTheme { PhoneScreen(screen, NoSkins, { docked }, {}, {}, {}, {}, null, { _, _ -> true }) } }
+        setContent {
+            CompositionLocalProvider(LocalShortcuts provides "Ctrl") { // and so its tooltips, which are also there when a button is held
+                NemuTheme { PhoneScreen(screen, NoSkins, { docked }, {}, {}, {}, {}, null, { _, _ -> true }) }
+            }
+        }
         waitForIdle()
         test()
     }
@@ -185,6 +196,25 @@ class PhoneScreenTest {
         onNodeWithText("Turn off the phone?").assertIsDisplayed()
         onNodeWithText("Cancel").performClick()
         assertEquals(emptyList(), phone.log)
+    }
+
+    @Test fun aPhoneThatShutsDownCanBeForcedAndTheOtherButtonChangesWhatComesAfter() = show(docked = true) {
+        onNodeWithText("Turn off").performClick()
+        onNode(hasText("Turn off") and hasAnyAncestor(isDialog())).performClick()
+        onNodeWithText("Turning off…").assertIsDisplayed()
+        onNodeWithText("Restart").performClick()
+        assertEquals(listOf("shut down for TURN_OFF", "shut down for RESTART"), phone.log)
+        onNodeWithText("Turn off").assertIsDisplayed()
+        onNodeWithText("Force restart").performClick()
+        assertFalse(screen.asks)
+        assertEquals("restart", phone.log.last())
+    }
+
+    @Test fun holdingTheButtonForcesAtOnce() = show(docked = true) {
+        onNodeWithText("Turn off").performTouchInput { longClick() }
+        onNodeWithText("Restart").performSemanticsAction(SemanticsActions.OnLongClick)
+        assertFalse(screen.asks)
+        assertEquals(listOf("off", "restart"), phone.log)
     }
 
     @Test fun aFailureToSaveIsSaidUntilItIsRead() = show {

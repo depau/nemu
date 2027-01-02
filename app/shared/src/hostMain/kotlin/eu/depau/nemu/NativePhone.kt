@@ -165,6 +165,11 @@ class NativePhone internal constructor(
             if (videoStarted && !videoStopRequested) recordingAt().coerceAtLeast(1) else 0,
             videoJob != null && (!videoStarted || videoStopRequested || recordingState() and Numbers.REC_RUNS == 0),
             numbers[Numbers.BRIGHTNESS], flags and Numbers.KEY_LIGHT != 0, flags and Numbers.OPEN != 0,
+            when {
+                flags and Numbers.TURNS_OFF != 0 -> Question.TURN_OFF
+                flags and Numbers.RESTARTS != 0 -> Question.RESTART
+                else -> null
+            },
         )
     }
 
@@ -235,6 +240,7 @@ class NativePhone internal constructor(
     }
 
     override fun pause(paused: Boolean) = Native.pause(handle, paused)
+    override fun shutDown(how: Question) = Native.shutDown(handle, how == Question.RESTART)
     override fun restart() = Native.restart(handle)
     override fun turnOff() = Native.turnOff(handle)
     override val batteryTooLow get() = entry().power.voltage?.let { it <= (model.battery?.noStart ?: 0) } == true

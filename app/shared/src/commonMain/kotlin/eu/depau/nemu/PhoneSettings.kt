@@ -61,7 +61,7 @@ fun PhoneSettings(entry: Entry, pages: Pages, store: Store, ways: Ways) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp + LocalBelow.current)) {
                 val status = phone?.status
                 if (status != null && status.state.on && status.needsRestart)
-                    RestartBanner(status.state != PhoneState.SAVING, Modifier.padding(16.dp, 0.dp)) { ways.restart(entry) }
+                    RestartBanner(status, Modifier.padding(16.dp, 0.dp), { store.running(entry.id)?.restart() }) { ways.restart(entry) }
                 val can = entry.model.can
                 PageGroup("About this phone") {
                     Fact("Model", "${entry.model.name} (${entry.model.code})")

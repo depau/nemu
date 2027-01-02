@@ -65,6 +65,10 @@ class FakePhone(state: PhoneState = PhoneState.RUNNING, override val model: Mode
         log += "rest $on"
         status = status.copy(state = if (on) PhoneState.PAUSED else PhoneState.RUNNING, rests = on)
     }
+    override fun shutDown(how: Question) {
+        log += "shut down for $how"
+        status = status.copy(shutsDown = how)
+    }
     override fun restart() { log += "restart" }
     override fun turnOff() { log += "off" }
     override var batteryTooLow by mutableStateOf(false)

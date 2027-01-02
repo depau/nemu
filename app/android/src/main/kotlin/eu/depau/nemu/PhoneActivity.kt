@@ -398,7 +398,7 @@ class PhoneActivity : NemuActivity() {
             start = { entry -> if (shortOfMemory()) askStart = entry else openPhone(entry, true) },
             open = { entry -> openPhone(entry) },
             home = { openPages(MainActivity.intent(this, MainActivity.HOME)) },
-            restart = { screen?.question = Question.RESTART },
+            restart = { screen?.end(Question.RESTART) },
             pick = ::pick,
             look = { look(true) },
             forget = { picked(this).deleteRecursively() },
@@ -452,8 +452,8 @@ class PhoneActivity : NemuActivity() {
             if (screen == null || !status.state.on) return@LaunchedEffect
             when (asked) {
                 RESUME -> screen.phone.pause(false)
-                TURN_OFF -> screen.question = Question.TURN_OFF
-                RESTART -> screen.question = Question.RESTART
+                TURN_OFF -> screen.end(Question.TURN_OFF)
+                RESTART -> screen.end(Question.RESTART)
             }
             action = null
         }

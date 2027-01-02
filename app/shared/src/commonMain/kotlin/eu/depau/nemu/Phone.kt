@@ -20,7 +20,10 @@ enum class PhoneState(val word: String) {
 
     /** During a restart or turning off. */
     SAVING("Saving…"),
-    CRASHED("Crashed");
+    CRASHED("Crashed"),
+
+    /** Only for the user, see [PhoneStatus.said]: it runs until it has switched itself off. */
+    TURNING_OFF("Turning off…");
 
     val on get() = this != OFF && this != CRASHED
 
@@ -223,12 +226,18 @@ data class PhoneStatus(
     val keyLight: Boolean = light,
     /** A slide phone is open. Always true for the others. */
     val open: Boolean = true,
+    /** It switches itself off for this. */
+    val shutsDown: Question? = null,
 ) {
     /** The display shows the picture. One without a light of its own does so also while the phone sleeps. */
     val shows get() = state == PhoneState.RUNNING || lit && (state == PhoneState.STARTING || state == PhoneState.SLEEPING)
 
     /** The state for the user, to whom a phone with a picture does not sleep. */
-    val said get() = if (state == PhoneState.SLEEPING && lit) PhoneState.RUNNING else state
+    val said get() = when {
+        shutsDown != null && state.takesKeys -> PhoneState.TURNING_OFF
+        state == PhoneState.SLEEPING && lit -> PhoneState.RUNNING
+        else -> state
+    }
 
     /** Nothing is on the display, not even the last picture. */
     val dark get() = !shows && (unlit || state != PhoneState.PAUSED && state != PhoneState.CRASHED)
@@ -273,6 +282,11 @@ interface Phone : HasFiles {
 
     /** Let it stand still while nobody needs it, or let it go on. */
     fun rest(on: Boolean)
+
+    /** Let it switch itself off, as with its power key, for this. One that does not react stays on. */
+    fun shutDown(how: Question)
+
+    /** At once, in the middle of what it does. */
     fun restart()
     fun turnOff()
 

@@ -101,10 +101,16 @@ private const val LOSS = "Open apps and unfinished text, such as a half-written 
     "Contacts, messages, settings and apps are kept."
 
 /** The questions before something is lost. */
-enum class Question(val title: String, val text: String, val yes: String) {
-    RESTART("Restart the phone?", "$LOSS Starting takes about 20 seconds.", "Restart"),
-    TURN_OFF("Turn off the phone?", LOSS, "Turn off"),
+enum class Question(val title: String, val text: String, val yes: String, /** To do it at once. */ val force: String) {
+    RESTART("Restart the phone?", "$LOSS Starting takes about 20 seconds.", "Restart", "Force restart"),
+    TURN_OFF("Turn off the phone?", LOSS, "Turn off", "Force off");
+
+    /** What a button for it says while a phone shuts down for [now], or does not. */
+    fun label(now: Question?) = if (now == this) force else yes
 }
+
+/** Without waiting for the phone. */
+fun Phone.force(how: Question) = if (how == Question.RESTART) restart() else turnOff()
 
 /** The start of a sentence about why something could not be saved. */
 fun reason(error: String?) = when (error) {
@@ -207,6 +213,20 @@ class PhoneScreenState(val phone: Phone, val preferences: Preferences, haptics: 
         val paused = phone.status.state == PhoneState.PAUSED
         if (!paused) keypad.releaseAll()
         phone.pause(!paused)
+    }
+
+    /** A button for this was pressed: ask, or force a phone that does it already. */
+    fun end(how: Question) = when (phone.status.shutsDown) {
+        null -> question = how
+        how -> force(how)
+        else -> phone.shutDown(how)
+    }
+
+    /** Without waiting for the phone. */
+    fun force(how: Question) {
+        question = null
+        keypad.releaseAll()
+        phone.force(how)
     }
 
     suspend fun openPanel(open: Boolean) {
@@ -340,7 +360,7 @@ fun PhoneScreen(
         Ask(question.title, text, question.yes, { screen.question = null }) {
             screen.keypad.releaseAll()
             if (!screen.docked) scope.launch { screen.openPanel(false) }
-            if (question == Question.RESTART) phone.restart() else phone.turnOff()
+            phone.shutDown(question)
         }
     }
 
@@ -465,10 +485,10 @@ private fun BoxScope.Spoken(phone: Phone) {
 private fun BoxScope.Sign(phone: Phone, first: Modifier) {
     val fade = tween<Float>(150, easing = LinearEasing)
     // Nothing covers a picture, for example the hands of the start.
-    val state = phone.status.state.takeUnless { phone.status.shows }
+    val state = phone.status.said.takeUnless { phone.status.shows }
     AnimatedContent(state, Modifier.align(Alignment.Center), { fadeIn(fade) togetherWith fadeOut(fade) }, Alignment.Center) { state ->
         when (state) {
-            PhoneState.STARTING, PhoneState.SAVING, PhoneState.SLEEPING -> Chip(state)
+            PhoneState.STARTING, PhoneState.SAVING, PhoneState.SLEEPING, PhoneState.TURNING_OFF -> Chip(state)
             PhoneState.PAUSED -> BigButton(Icons.Play, "Resume", first) { phone.pause(false) }
             PhoneState.OFF -> if (phone.status.refusesImei) Notice(
                 Icons.Power, MaterialTheme.colorScheme.onSurface, "The phone switched itself off.", "It does not accept its IMEI.",
@@ -569,7 +589,7 @@ private fun BoxScope.PanelLayer(
         phone, screen.cable, all, skins::preview, screen.overlay, screen.piano,
         remember(screen) {
             PanelActions(
-                screen::pauseOrResume, { screen.question = Question.RESTART }, { screen.question = Question.TURN_OFF },
+                screen::pauseOrResume, screen::end, screen::force,
                 {
                     if (!screen.docked) open(false)
                     phone.start()

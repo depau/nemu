@@ -116,7 +116,9 @@ class PhoneService : Service() {
         it.phone.id != app.away.pip && (it.phone.status.state.on || it.phone.status.videoSaving)
     }
 
-    private fun said(phone: NativePhone): Triple<String, String, Boolean> {
+    private data class Said(val name: String, val text: String, val paused: Boolean, val off: String)
+
+    private fun said(phone: NativePhone): Said {
         val paused = phone.status.pausedByUser == true
         val status = phone.status
         val text = when {
@@ -124,9 +126,10 @@ class PhoneService : Service() {
             status.recordingMs > 0 -> "Recording video"
             status.saveError != null -> "Could not save: ${status.saveError}."
             paused -> "Paused"
+            status.said == PhoneState.TURNING_OFF -> status.said.word
             else -> "Running"
         }
-        return Triple(phone.name, text, paused)
+        return Said(phone.name, text, paused, Question.TURN_OFF.label(status.shutsDown))
     }
 
     private fun emptyNotification() = Notification.Builder(this, RUNNING)
@@ -170,7 +173,7 @@ class PhoneService : Service() {
     private fun notification(open: OpenPhone): Notification {
         val phone = open.phone
         val id = phone.id
-        val (name, text, paused) = said(phone)
+        val (name, text, paused, off) = said(phone)
         val openIntent = PhoneActivity.pending(this, id, PhoneActivity.OPEN)
         val builder = Notification.Builder(this, RUNNING)
             .setSmallIcon(R.drawable.ic_notification).setColor(COLOUR).setContentTitle(name).setContentText(text)
@@ -178,7 +181,7 @@ class PhoneService : Service() {
             .setGroup(GROUP)
             .addAction(button("Open", openIntent))
             .addAction(button(if (paused) "Resume" else "Pause", Actions.intent(this, id, !paused)))
-            .addAction(button("Turn off", PhoneActivity.pending(this, id, PhoneActivity.TURN_OFF)))
+            .addAction(button(off, PhoneActivity.pending(this, id, PhoneActivity.TURN_OFF)))
         if (Build.VERSION.SDK_INT >= 31) builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
         return builder.build()
     }
