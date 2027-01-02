@@ -4,7 +4,7 @@ What was measured while the firmware 07.20 of the Nokia 5300 XpressMusic learned
 
 The marks [H], [M] and [I] are [those of the handbook](../os/README.md#evidence-marks). "Run" means the unmodified firmware in Nemu, not a real phone. "M" after a number means million instructions since the start, and 235 M are about one second. "Drawing" is Nokia's *Service Schematics RM-174, RM-181 / RM-146, RM-147*, version 1.0, 2006-08-14, with the page.
 
-The 5300 is work in progress, and it is not in the released Nemu yet. Nothing about its lock, its identity or its security data is described here.
+Nothing about its lock, its identity or its security data is described here.
 
 ## Chips
 
@@ -117,7 +117,15 @@ The helper chip of the camera answers at address 0x10, where the 2700 has its se
 - A mode is written to 0x4700, and read at 0x4780 until the chip is there. Mode 0x39 ends as 0x11 [M].
 - The chip makes the finished picture, and JPEG for a photo [I: from the names in the texts].
 
-Nemu has no such chip, so the viewfinder stays black.
+Nemu has a model of this chip, `crates/nemu-family-rap/src/d3300.rs`. Viewfinder, photo and video work with it [H: run].
+
+## In the phone's storage
+
+The file system lies in blocks of 64 KB, where the 2700 has 128 KB. The heads of the blocks and the sectors in them are the same [H: read in three content files]. With that Nemu finds the games in a content file, and can put its certificate for secure pages into the phone, which shows it in its list as "Nemu Internet" [H: run].
+
+## Settings for the internet and picture messages
+
+A content file of an operator has the operator's settings as the default. With those of Era the phone asked for a picture message through 213.158.194.226, port 8080, on the real internet [H: run]. After Nemu's settings are saved and activated, it fetches the message from Nemu [H: run].
 
 ## The radio of the network
 
@@ -197,8 +205,7 @@ The others were not looked at one by one.
 - How does Nokia's boot loader divide the 16 MB of RAM?
 - Which ID does the panel have?
 - Which program does its Bluetooth chip have?
-- How the camera's helper chip hands its pictures over.
-- A card that is in at the start shows in the gallery [H: run]. One that is put in later is noticed, but the firmware had not read it after 3 s.
+- A card that is put in later is in the gallery within some seconds [H: run]. How long exactly was not measured.
 
 ## Sources and thanks
 

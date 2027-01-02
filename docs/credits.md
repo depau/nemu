@@ -397,6 +397,12 @@ No code of these projects is in Nemu. What it knows from them is named where it 
 - Licence: copyright Nokia, all rights reserved
 - What: the chips, pins, keys and battery in `models/rm495.kdl`. Only facts, no drawing or text
 
+### Service documents of the Nokia 5300
+
+- Link: https://archive.org/download/Nokia_Service_Documents/, the schematics RM-174, RM-181 / RM-146, RM-147, version 1.0, and the service manual, level 1 and 2, visited 2027-01-01
+- Licence: copyright Nokia, all rights reserved
+- What: the chips, pins, keys and battery in `models/rm146.kdl`. Only facts, no drawing or text
+
 ### Nokia's service documents of the 5310
 
 - Link: https://archive.org/download/Nokia_Service_Documents/, `5310 xpressmusic RM-303 RM-304.zip`, visited 2027-01-02

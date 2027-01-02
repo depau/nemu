@@ -247,10 +247,9 @@ What we expect to be new for each phone [I: from [the chips of the generations p
 ## Still open on the 5300
 
 - Whether a real DSP raises line 21 at other moments than Nemu does.
-- Without a SIM card, "Contact service" came at 1905 M after the question was accepted, with the version before line 21 as well. Whether it is the same fault is not known [H: two runs in Nemu, 2027-01-01].
 - The real size of the RAM, and with it the reserved areas.
-- The ID of the display, and of the flash chip.
-- The camera and the radio, which are known from the drawing and not yet in the emulator.
+- The ID of the display, and which program its Bluetooth chip has.
+- What its infrared port can do. In Nemu nothing is ever in sight of it.
 
 ## Sources and thanks
 
