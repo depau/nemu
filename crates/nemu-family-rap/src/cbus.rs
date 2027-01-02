@@ -413,6 +413,10 @@ impl CbusState {
         self.update_irq(intc);
     }
 
+    pub(crate) fn has_headset(&self) -> bool {
+        self.headset & HEADSET != 0
+    }
+
     fn betty(&self, register: u32) -> u16 {
         self.regs.get(&(BETTY, register)).copied().unwrap_or(0)
     }

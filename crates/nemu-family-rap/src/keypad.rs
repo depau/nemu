@@ -24,6 +24,9 @@
 //! Pin 0x2E is high while a memory card is in (0xF0185B7C) and has a line for itself
 //! ([`crate::gpio::line`]). The firmware waits for the other level each time.
 //!
+//! Pin 0x2C is the switch in the headset socket: low while a plug is in. The firmware looks for a headset 30 ms after it goes
+//! low, and forgets the headset as soon as it goes high (0xF011C732) \[M\]; that it is this switch is \[I\].
+//!
 //! Pin 0x3D is low while the FM radio wants something (0xF013E8C2). Its handler reads the radio only later, and the
 //! interrupt has to be over at once \[H, probe\]: so it is stored when the pin goes low. The other inputs of the bank read low.
 //!
@@ -77,6 +80,9 @@ pub struct KeypadState {
 const LOW: u32 = u32::MAX;
 /// The same, for the pins that have fallen and were not forgotten.
 const FALLEN: u32 = u32::MAX - 1;
+/// The same, for the switch of the headset socket, and for that pin while the socket is empty.
+const SOCKET: u32 = u32::MAX - 4;
+const EMPTY: u32 = u32::MAX - 5;
 
 impl KeypadState {
     pub(crate) fn new(board: &Board) -> Self {
@@ -94,12 +100,33 @@ impl KeypadState {
             lines.push((gpio::line(0x20 + converter.pin.trailing_zeros()), converter.pin));
             lines.extend([(LOW, 0), (FALLEN, 0)]);
         }
-        KeypadState { matrix, lines, outputs: 0, inputs: 0, pressed: 0, mask: 0, irq_enabled: 0, irq_on_high: 0, card: false, tuner: (tuner, false, false) }
+        let mut state = KeypadState { matrix, lines, outputs: 0, inputs: 0, pressed: 0, mask: 0, irq_enabled: 0, irq_on_high: 0, card: false, tuner: (tuner, false, false) };
+        state.add_socket(board.headset_pin);
+        state
+    }
+
+    /// Connect the switch of the headset socket, if that is not done. Phones saved before 2027-01-02 do not have it.
+    pub(crate) fn add_socket(&mut self, pin: u32) {
+        if pin != 0 && self.entry(SOCKET) == 0 {
+            let line = gpio::line(0x20 + pin.trailing_zeros());
+            match self.lines.iter_mut().find(|l| l.0 == line) {
+                Some((_, pins)) => *pins |= pin,
+                None => self.lines.push((line, pin)),
+            }
+            self.lines.extend([(SOCKET, pin), (EMPTY, pin)]);
+        }
+    }
+
+    /// Put a plug into the headset socket, or take it out.
+    pub(crate) fn set_plug(&mut self, plug: bool, intc: &mut IntcState) {
+        let pin = if plug { 0 } else { self.entry(SOCKET) };
+        self.lines.iter_mut().filter(|l| l.0 == EMPTY).for_each(|l| l.1 = pin);
+        self.update_irq(intc);
     }
 
     fn levels(&self) -> u32 {
         let low = !self.inputs & !self.outputs;
-        let card = self.matrix.card.filter(|_| self.card).unwrap_or(0) | if self.tuner.1 { 0 } else { self.tuner.0 };
+        let card = self.matrix.card.filter(|_| self.card).unwrap_or(0) | if self.tuner.1 { 0 } else { self.tuner.0 } | self.entry(EMPTY);
         let rows = &self.matrix.rows;
         self.matrix.columns.iter().enumerate().fold(card, |levels, (c, column)| {
             let connected = rows.iter().enumerate().any(|(r, row)| self.pressed >> (c * rows.len() + r) & 1 != 0 && low & row != 0);
@@ -108,7 +135,7 @@ impl KeypadState {
     }
 
     fn pending(&self) -> u32 {
-        let levels = self.matrix.columns.iter().chain(&self.matrix.card).fold(0, |all, pin| all | pin);
+        let levels = self.matrix.columns.iter().chain(&self.matrix.card).fold(self.entry(SOCKET), |all, pin| all | pin);
         let stored = if self.tuner.2 { self.tuner.0 } else { 0 } | self.entry(FALLEN);
         (!(self.levels() ^ self.irq_on_high) & levels | stored) & self.irq_enabled
     }
@@ -155,7 +182,7 @@ impl KeypadState {
 
     fn update_irq(&self, intc: &mut IntcState) {
         let pending = self.pending();
-        for &(line, pins) in self.lines.iter().filter(|l| l.0 < FALLEN) {
+        for &(line, pins) in self.lines.iter().filter(|l| l.0 < EMPTY) {
             intc.set_line(line, pending & pins != 0);
         }
     }
@@ -292,6 +319,33 @@ mod tests {
             assert_eq!(pending(), Some(CARD_IRQ));
             assert_eq!(k.read(PENDING, Width::Word), 0x2E - 0x20);
             write(&mut k, next, CARD);
+            assert_eq!(pending(), None);
+        }
+    }
+
+    /// The switch is on the line of the keys. The handler waits for the other level each time (0xF011C732).
+    #[test]
+    fn the_headset_socket_says_when_a_plug_goes_in_and_out() {
+        const SWITCH: u32 = 1 << 12;
+        let mut k = keypad();
+        let (state, intc) = (k.state.clone(), k.intc.clone());
+        // as in a phone that was saved without the switch
+        state.lock().unwrap().lines.retain_mut(|l| { l.1 &= !SWITCH; l.0 < EMPTY });
+        state.lock().unwrap().add_socket(SWITCH);
+        RapIntc::new(intc.clone(), &MmioLog::default()).write(0x0C, IRQ, Width::Word);
+        let pending = || intc.lock().unwrap().pending();
+        write(&mut k, IRQ_ON_LOW, SWITCH);
+        write(&mut k, IRQ_ENABLE, SWITCH);
+        for (plug, next) in [(false, IRQ_ON_LOW), (true, IRQ_ON_HIGH), (false, IRQ_ON_LOW)] {
+            state.lock().unwrap().set_plug(plug, &mut intc.lock().unwrap());
+            assert_eq!(k.read(LEVEL, Width::Word) & SWITCH == 0, plug);
+            write(&mut k, next, SWITCH);
+            assert_eq!(pending(), None);
+        }
+        for (plug, next) in [(true, IRQ_ON_HIGH), (false, IRQ_ON_LOW)] {
+            state.lock().unwrap().set_plug(plug, &mut intc.lock().unwrap());
+            assert_eq!((pending(), k.read(PENDING, Width::Word)), (Some(IRQ), 12));
+            write(&mut k, next, SWITCH);
             assert_eq!(pending(), None);
         }
     }

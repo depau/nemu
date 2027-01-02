@@ -1406,7 +1406,9 @@ impl RapMachine {
 
     /// Plug a headset in or pull it out; `key`: the key on its cable is down. An input like a key press.
     pub fn set_headset(&mut self, on: bool, key: bool) {
-        self.cbus.lock().unwrap().set_headset(on && self.board.headset, key, &mut self.intc.lock().unwrap());
+        let (on, mut intc) = (on && self.board.headset, self.intc.lock().unwrap());
+        self.cbus.lock().unwrap().set_headset(on, key, &mut intc);
+        self.keypad.lock().unwrap().set_plug(on, &mut intc);
     }
 
     /// The stations that the FM radio can receive.

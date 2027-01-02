@@ -230,6 +230,8 @@ impl Snapshot {
         *machine.dsp.lock().unwrap() = DspState::restore(&self.dsp, self.pace.time(self.cpu_icount()));
         *machine.lcd.lock().unwrap() = self.lcd.clone();
         *machine.keypad.lock().unwrap() = self.keypad.clone();
+        machine.keypad.lock().unwrap().add_socket(machine.board.headset_pin);
+        machine.keypad.lock().unwrap().set_plug(self.cbus.has_headset(), &mut machine.intc.lock().unwrap());
         *machine.mmc.lock().unwrap() = MmcState::restore(&self.mmc);
         *machine.sim.lock().unwrap() = self.sim.clone();
         if let (Some(target), Some(saved)) = (&machine.camera, &self.camera) {

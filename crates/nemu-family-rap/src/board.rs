@@ -189,6 +189,8 @@ pub struct Board {
     pub(crate) converter: Option<ConverterChip>,
     /// It has a socket for a headset.
     pub headset: bool,
+    /// The pin of the switch in that socket, as a bit of GPIO bank 1; 0 = not known.
+    pub(crate) headset_pin: u32,
     pub(crate) bluetooth: Option<BluetoothChip>,
     pub(crate) camera: Option<CameraChip>,
 }
@@ -379,6 +381,14 @@ impl Board {
             }
             None => None,
         };
+        let (headset, headset_pin) = match p.find("headset") {
+            Some(mut c) => {
+                let pin = if c.has("detect-pin") { 1 << (c.number("detect-pin", 0x20..=0x3F)? - 0x20) } else { 0 };
+                c.finish()?;
+                (true, pin)
+            }
+            None => (false, 0),
+        };
         let converter = match p.find("stw5210") {
             Some(mut c) => {
                 let (address, pin) = (c.number("address", 0..=0x3FF)? as u16, c.number("irq-pin", 0x20..=0x3F)?);
@@ -391,7 +401,7 @@ impl Board {
             None => None,
         };
         let mut plain = |kind| p.find(kind).map(|c| c.finish()).transpose().map(|found| found.is_some());
-        let (usb, vibra, headset) = (plain("usb")?, plain("vibra")?, plain("headset")?);
+        let (usb, vibra) = (plain("usb")?, plain("vibra")?);
 
         let board = Board {
             model: p.model.clone(),
@@ -416,6 +426,7 @@ impl Board {
             tuner,
             converter,
             headset,
+            headset_pin,
             bluetooth,
             camera,
         };

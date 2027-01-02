@@ -97,7 +97,9 @@ model "RM-495" format=1 family="rap" name="Nokia 5130 XpressMusic" {
         address 0x22 evidence="H"    // 07.97 compares register 0x29 with it (0xF0141028)
         irq-pin 0x3D    // FM_INTX, GenIO61 (drawing, page 3)
     }
-    component "headset" evidence="M"
+    component "headset" evidence="M" {
+        detect-pin 0x2C evidence="H"    // low = a plug is in the socket (0xF011C750)
+    }
     component "vibra" evidence="M"
     component "usb" evidence="M"
     component "card-slot" evidence="M" {

@@ -10,9 +10,8 @@
 //! | `+0x10` | interrupt mask, 1 = off |
 //! | `+0x14` | interrupts, write 1 to clear |
 //!
-//! Each start of the phone resets the accessory, also with an empty socket, and after that each
-//! new headset. One that speaks here answers; for a plain headset and an empty socket the block has to
-//! report that nobody did. 07.15 watches the socket only after that report: its own time limit of 200 ms
+//! The phone resets the accessory after a plug went into the socket. One that speaks here answers; for a
+//! plain headset the block has to report that nobody did. 07.15 goes on only after that report: its own time limit of 200 ms
 //! (0xF011C33E) gives an error that it never recovers from. 07.80 and later take the limit for
 //! the report.
 //!

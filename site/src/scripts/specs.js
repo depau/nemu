@@ -420,7 +420,7 @@ const kinds = {
   avilma: { group: 'Power', title: 'AVILMA', facts: { 'chip-id': ['Chip ID', plain], 'irq-pin': irq, 'power-key': powerKey } },
   betty: { group: 'Power', title: 'BETTY', facts: { 'chip-id': ['Chip ID', plain], 'irq-pin': irq } },
   buzzer: { group: 'Sound and haptics', title: 'Buzzer', draw: response, drawn: ['response'], facts: { response: ['Frequency response', plain] } },
-  headset: { group: 'Sound and haptics', title: 'Headset', facts: {} },
+  headset: { group: 'Sound and haptics', title: 'Headset', facts: { 'detect-pin': ['Plug-detect GPIO', gpio] } },
   'fm-radio': { group: 'Sound and haptics', title: 'FM radio', facts: { address, 'irq-pin': irq } },
   vibra: { group: 'Sound and haptics', title: 'Vibration motor', facts: {} },
   camera: { group: 'Camera and connectivity', title: 'Camera', facts: { address } },
